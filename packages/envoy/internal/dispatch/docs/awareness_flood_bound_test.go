@@ -1,28 +1,23 @@
+//go:build testhooks
+
 package docs
 
-import (
-	"testing"
-	"time"
-)
+import "testing"
 
-// A peer that sends frame after frame of invented awareness clients - some announced and taken
-// away again, some sent as null states straight away - must not grow a room's awareness without
-// limit, on the process its socket is on or on the one the relay reaches: each entry, a tombstone
-// included, is memory until a purge two expiries later, and the frames cost the peer nothing.
-// Here 16 frames of 1,024 clients each reach task A, half taken away again and half sent as nulls,
-// and each room may track no more than its own readers plus the relay's bound of live clients per
-// process: 2 * maxAwarenessClientsPerRoom.
 func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
-	pair.openReader(t, pair.serverA, "alice")
-	pair.openReader(t, pair.serverB, "bob")
+	alice := pair.openReader(t, pair.serverA, "alice")
+	bob := pair.openReader(t, pair.serverB, "bob")
 	aw, resident := pair.taskA.srv.GetAwareness(pair.artifactID)
 	if !resident {
 		t.Fatal("task A's room is not resident, so it has no awareness to flood")
 	}
+	const sentinel = uint64(999_999)
+	setAwareness(t, alice, sentinel, cursorOf("alice", 0))
+	requireAwareness(t, bob, holdsAwareness(sentinel, cursorOf("alice", 0)), "the cursor admitted before the flood")
 
 	const frames, perFrame = 16, 1024
 	next := uint64(1_000_000)
@@ -38,11 +33,13 @@ func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.
 			t.Fatalf("frame %d: %v", frame, err)
 		}
 		next += perFrame
+		setAwareness(t, alice, sentinel, cursorOf("alice", frame+1))
+		requireAwareness(t, bob, holdsAwareness(sentinel, cursorOf("alice", frame+1)), "the admitted cursor's renewal after each flood frame")
 	}
 
 	bound := 2 * maxAwarenessClientsPerRoom
 	waitFor(t, roomWait(t), "task A's relay to have sent what it relays of the frames", func() bool {
-		return relayedClients(pair.taskA, pair.artifactID) == 0
+		return relayedClients(pair.taskA, pair.artifactID) == 1
 	})
 	onA, err := pair.taskA.heldAwarenessClients(pair.artifactID)
 	if err != nil {
@@ -52,21 +49,42 @@ func TestRepeatedAwarenessFloodsDoNotGrowARoomsAwarenessWithoutLimit(t *testing.
 		t.Errorf("after %d frames of %d invented awareness clients, task A's room tracks %d client entries, want at most %d: each frame grows the room by its clients until a purge two expiries later",
 			frames, perFrame, onA, bound)
 	}
-	// What task B takes in arrives through room sync: read its room until it passes the bound or
-	// the relay has had three seconds, sixty coalescing windows, to land.
-	var onB int
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		onB, err = pair.taskB.heldAwarenessClients(pair.artifactID)
-		if err != nil {
-			t.Fatalf("read the awareness task B's room holds: %v", err)
-		}
-		if onB > bound {
-			break
-		}
+	setAwareness(t, alice, sentinel, cursorOf("alice", frames+1))
+	if err := bob.WaitForAwareness(roomWait(t), holdsAwareness(sentinel, cursorOf("alice", frames+1))); err != nil {
+		t.Fatalf("bob on task B never saw the admitted client's renewal after the flood: %v", err)
+	}
+	onB, err := pair.taskB.heldAwarenessClients(pair.artifactID)
+	if err != nil {
+		t.Fatalf("read the awareness task B's room holds: %v", err)
 	}
 	if onB > bound {
 		t.Errorf("after %d frames of %d invented awareness clients on task A, task B's room tracks %d client entries, want at most %d: every relayed removal of a client B never held is stored as a tombstone",
 			frames, perFrame, onB, bound)
 	}
 	t.Logf("task A's room tracks %d client entries, task B's %d (bound %d)", onA, onB, bound)
+	for name, service := range map[string]*Service{"task A": pair.taskA, "task B": pair.taskB} {
+		relay := service.awarenessRelay
+		relay.mu.Lock()
+		room := relay.roomIn(pair.artifactID)
+		records := map[string]int{
+			"states": len(room.states), "owners": len(room.owners), "untold": len(room.untold),
+			"local": len(room.local), "pending": len(room.pending), "inbound": len(room.inbound),
+		}
+		relay.mu.Unlock()
+		total := 0
+		for kind, count := range records {
+			total += count
+			limit := maxAwarenessRecordsPerRoom
+			if kind == "owners" {
+				limit *= 2
+			}
+			if count > limit {
+				t.Errorf("%s keeps %d %s coordination records, want at most %d", name, count, kind, limit)
+			}
+		}
+		t.Logf("%s coordination records: %v, total %d", name, records, total)
+	}
+	if dropped := pair.taskB.awarenessRelay.recordDrops.Load(); dropped == 0 {
+		t.Error("task B counted no new awareness IDs refused at its coordination record bound")
+	}
 }

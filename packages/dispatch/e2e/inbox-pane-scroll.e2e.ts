@@ -1,12 +1,28 @@
-import { type Browser, expect, test } from "@playwright/test";
+/** @stack real every row draws the document in its live room; another session's edit, a reply and
+ *  an event committed elsewhere must reach the open page, and a resumed socket's gap must refresh
+ *  the reads it holds; an approval row reads the version the server names latest against the
+ *  approval it is marked against */
+import { type Browser, expect, type Locator, test } from "@playwright/test";
 
+import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
-import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import {
+  headControls,
+  headMenu,
+  inboxList,
+  inboxPane,
+  openCardMore,
+  openFootConversation,
+  readingViewOf,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import {
   ANCHORED_LINE,
   APPROVAL_FOOT,
   addRowAbove,
+  belowHeadLine,
   blockOffset,
   CHANGED_STEP,
   commitEventElsewhere,
@@ -15,6 +31,7 @@ import {
   FAILING_NOTE,
   focusAfterStaleness,
   headingOffset,
+  headRoom,
   holdThreadReplies,
   INSERTED_HEADING,
   inboxAt,
@@ -28,7 +45,10 @@ import {
   QUESTION_BLOCK,
   type QuestionRun,
   RECOVERY_NOTE,
+  REWORDED_BUDGET,
   restingColumn,
+  rewordBelow,
+  runOutPlacement,
   SECOND_BLOCK,
   SECOND_HEADING,
   SECOND_NOTE,
@@ -43,39 +63,43 @@ import {
   seedTwoThreads,
   session,
   THREAD_REPLY,
-  waitOutPlacement,
   watchLiveEvents,
   watchLiveGap,
   watchWhoAmI,
 } from "./inbox-pane-scroll";
 import { holdReadMarks } from "./inbox-threads";
 import { holdMermaidWorkers } from "./mermaid-helpers";
-import { resetDatabase } from "./seed";
+import { pauseClock } from "./page-clock";
+import { resetDatabase } from "./reset";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";
-
-/**
- * The Inbox reading column keeps the reader's place (INFRA-2512).
- *
- * Two families of row say the column is the reader's: an approval request whose position stands
- * through every drive that reads the signed-in person again, and a question or thread whose
- * column stays where the reader put it while the document is written, the list grows, the live
- * socket drops and the document's own read fails and recovers. Seven opening rows beside them
- * say where the column opens - six with their target far down a long document, one at the
- * start of it after the reader was left far down the same document - so a column that is
- * never written fails them.
- *
- * Everything seeded here is made up: this repository is public, so nothing names a real person,
- * host or project. The seed and the readings are in `inbox-pane-scroll.ts`.
- */
 
 test.beforeEach(async () => {
   await resetDatabase();
 });
 
-// ---------------------------------------------------------------------------
-// The approval request the reader reads down.
-// ---------------------------------------------------------------------------
+interface FirstUnreadAtFoot {
+  readonly inView: boolean;
+  readonly offset: number;
+  readonly text: string;
+}
+
+function firstUnreadAtFoot(pane: Locator): Promise<FirstUnreadAtFoot> {
+  return pane.locator("[data-foot-replies]").evaluate((replies) => {
+    const found = replies.querySelector("[data-inbox-thread-first-unread]");
+    if (found === null) {
+      throw new Error("the open replies at the foot hold no first unread reply");
+    }
+    const area = replies.getBoundingClientRect();
+    const room = Number.parseFloat(getComputedStyle(replies).paddingTop) || 0;
+    const box = found.getBoundingClientRect();
+    return {
+      inView: box.top >= area.top + replies.clientTop - 1 && box.bottom <= area.bottom + 1,
+      offset: box.top - (area.top + replies.clientTop + room),
+      text: found.textContent ?? "",
+    };
+  });
+}
 
 // SLOW(>=2s): four drives, each a committed event, a socket gap or a refocus the page must read.
 test("the approval pane keeps the place the reader scrolled to", async ({ browser }) => {
@@ -94,18 +118,10 @@ test("the approval pane keeps the place the reader scrolled to", async ({ browse
     await expect(pane.getByRole("region", { name: "Document version 1" })).toBeVisible();
     await expect(pane).toContainText(APPROVAL_FOOT);
 
-    // The reader reads down the document. The pane sends an approval request's column to its
-    // start once, when the version's text has been read, so this move comes after that write.
     await moveColumnTo(page, 900);
     const place = (await restingColumn(page)).top;
     expect(place).toBeGreaterThan(400);
 
-    // Each drive commits an event first, so the answer any later read of the signed-in person
-    // gets carries a later event head and is a new object. Without that the drives below would
-    // read the same object again and say nothing.
-
-    // One: the live socket closed, and resumed above the log's head. The page cannot replay
-    // what it missed, so it refreshes every read it holds, the signed-in person's among them.
     await commitEventElsewhere(seed.otherIssueKey, "The ledger keeps a clock of its own.");
     const beforeGap = reads();
     await gap.open();
@@ -113,13 +129,11 @@ test("the approval pane keeps the place the reader scrolled to", async ({ browse
     await expect.poll(reads).toBeGreaterThan(beforeGap);
     expect((await restingColumn(page)).top).toBe(place);
 
-    // Two: an event committed on another issue, which the page's feed carries to it.
     const beforeEvent = events();
     await commitEventElsewhere(seed.otherIssueKey, "The mirror gives the lease back at 02:00.");
     await expect.poll(events).toBeGreaterThan(beforeEvent);
     expect((await restingColumn(page)).top).toBe(place);
 
-    // Three: a row added above the open one, which redraws the list beside the column.
     const added = await addRowAbove();
     await expect(inboxList(page).locator("[data-inbox-row]").first()).toHaveAttribute(
       "data-inbox-row",
@@ -127,15 +141,12 @@ test("the approval pane keeps the place the reader scrolled to", async ({ browse
     );
     expect((await restingColumn(page)).top).toBe(place);
 
-    // Four: the window taken out of focus and given it again past the staleness, which reads
-    // the signed-in person again (`staleTime` 30 s, `refetchOnWindowFocus` on).
     await commitEventElsewhere(seed.otherIssueKey, "The replay budget is three attempts.");
     const beforeFocus = reads();
     await focusAfterStaleness(page);
     await expect.poll(reads).toBeGreaterThan(beforeFocus);
     expect((await restingColumn(page)).top).toBe(place);
 
-    // The document is still drawn, and it is still the version the column opened.
     await expect(pane.getByRole("region", { name: "Document version 1" })).toBeVisible();
     await expect(pane).toContainText(APPROVAL_FOOT);
   } finally {
@@ -143,16 +154,6 @@ test("the approval pane keeps the place the reader scrolled to", async ({ browse
   }
 });
 
-// ---------------------------------------------------------------------------
-// The column the reader moved, in its three shapes.
-// ---------------------------------------------------------------------------
-
-/**
- * One run of the question rows: the reader opens the item, waits the placement's bound out,
- * moves the column below the opened block, and reads the block standing at the top of it after
- * each drive. The block is what the row reads, and not the column's number, because text drawn
- * above the reader moves that number by the browser's own scroll anchoring.
- */
 async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void> {
   const seed = await seedQuestionColumn(run);
   const { threadId } = seed;
@@ -160,46 +161,37 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    // The read marks the thread run would otherwise write are held, so the thread goes on
-    // saying what the reader has not read (`inbox-threads.ts`).
     await holdReadMarks(page);
     const events = watchLiveEvents(page);
     const reads = watchWhoAmI(page);
     const gap = await watchLiveGap(page);
     const text = documentTextRead(page, seed.artifactId);
-    // The thread run serves the thread's replies only once the reader has moved the column.
-    const replies = run === "thread" ? await holdThreadReplies(page, seed.artifactId) : undefined;
+    const replies = threadId === undefined ? undefined : await holdThreadReplies(page, threadId);
     const pane = inboxPane(page);
+    await page.clock.install();
 
     await page.goto(inboxAt(seed.item));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.item);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await waitOutPlacement(page);
+    await runOutPlacement(page);
 
-    // The reader moves the column by writing the scroller's position, which is how a test
-    // drives a scroll the pane's four reader actions do not carry. They stop below the opened
-    // block, so every write a drive makes above them is one the browser's own scroll anchoring
-    // has to absorb.
     await moveColumnBelow(page, seed.blockId, 80);
     let standing = (await restingColumn(page)).block;
     expect(standing).not.toBeNull();
     expect(standing).not.toBe(seed.blockId);
 
     if (replies !== undefined) {
-      // The thread is drawn under its block only now, after the reader moved the column. The
-      // card it draws there is text above the reader, which moves what stands under them; what
-      // this row decides is that the pane wrote the column nothing, which the thread's own
-      // first unread message says by standing nowhere near the top of the column. A thread
-      // that opened at it, as it did before this change, would have put it exactly there.
+      await expect.poll(replies.requested).toBe(true);
+      await expect(pane.getByText(THREAD_REPLY)).toHaveCount(0);
       await replies.release();
       await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
-      const opened = await offsetInColumn(page, "[data-inbox-thread-first-unread]");
-      expect(Math.abs(opened)).toBeGreaterThan(40);
-      standing = (await restingColumn(page)).block;
-      expect(standing).not.toBeNull();
+      await expect(pane.locator("[data-held-foot]").getByText(THREAD_REPLY)).toHaveCount(1);
+      expect(
+        (await restingColumn(page)).block,
+        "the reply lands at the foot and leaves the column where the reader put it"
+      ).toBe(standing);
     }
 
-    // One: another session writes the document, above the block the column was opened at.
     const barBefore = run === "heading" ? await sectionBarTop(page) : 0;
     await editArtifact(
       seed.artifactId,
@@ -213,25 +205,17 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     expect((await restingColumn(page)).block).toBe(standing);
 
     if (run === "heading") {
-      // The bar is drawn for the life of the column, bound or none: the heading the edit put
-      // between the section and the question moves where the bar starts.
       await expect.poll(() => sectionBarTop(page)).toBeGreaterThan(barBefore);
     }
     if (run === "plain") {
-      // A question before any heading has no section, so the pane draws no bar at all.
       await expect(pane.getByTestId("pane-section-bar")).toHaveCount(0);
     }
     if (run === "thread") {
-      // The section's own block is read for the life of the column too: Open page now names
-      // the heading the edit put immediately above the anchored block.
       const heading = await blockId(seed.artifactId, `### ${INSERTED_HEADING}`);
-      await expect(pane.getByRole("link", { name: "Open page" })).toHaveAttribute(
-        "href",
-        new RegExp(`#b-${heading}$`)
-      );
+      const openPage = pane.locator("[data-ask-card-head]").first().locator("[data-inbox-owner]");
+      await expect(openPage).toHaveAttribute("href", new RegExp(`#b-${heading}$`));
     }
 
-    // Two: a row added above the open one in the Inbox list.
     const added = await addRowAbove();
     await expect(inboxList(page).locator("[data-inbox-row]").first()).toHaveAttribute(
       "data-inbox-row",
@@ -239,31 +223,31 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     );
     expect((await restingColumn(page)).block).toBe(standing);
 
-    // Three: an event committed on another issue.
     const beforeEvent = events();
     await commitEventElsewhere(seed.otherIssueKey, "The ledger keeps a clock of its own.");
     await expect.poll(events).toBeGreaterThan(beforeEvent);
     expect((await restingColumn(page)).block).toBe(standing);
 
-    // Four: the live socket closed, and resumed above the log's head, so the page refreshes
-    // every read it holds.
     const beforeGap = reads();
     await gap.open();
-    await expect.poll(() => gap.starts().slice(0, 2)).toEqual([true, false]);
+    await expect
+      .poll(
+        async () => {
+          await page.clock.fastForward(RECONNECT_SPREAD_MS);
+          return gap.starts().slice(0, 2);
+        },
+        { intervals: [50, 50, 100, 200, 500] }
+      )
+      .toEqual([true, false]);
     await expect.poll(reads).toBeGreaterThan(beforeGap);
     expect((await restingColumn(page)).block).toBe(standing);
 
-    // Five: the window taken out of focus and given it again past the staleness.
     await commitEventElsewhere(seed.otherIssueKey, "The replay budget is three attempts.");
     const beforeFocus = reads();
     await focusAfterStaleness(page);
     await expect.poll(reads).toBeGreaterThan(beforeFocus);
     expect((await restingColumn(page)).block).toBe(standing);
 
-    // Six, which is read differently: the read of the document fails with a status the page
-    // does not retry (`isRetryableQueryError` refuses 409 DOCUMENT_UNLOADABLE) and then
-    // succeeds again. The pane draws its card while that read fails, so neither the block nor
-    // the position survives this drive.
     await text.refuse();
     const beforeFailing = events();
     await editArtifact(
@@ -272,17 +256,11 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       session
     );
     await expect.poll(events).toBeGreaterThan(beforeFailing);
-    await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(0);
-    if (run === "thread") {
-      await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();
-    } else {
-      await expect(pane.getByTestId(`ask-${seed.item}`)).toBeVisible();
-    }
+    await expect.poll(text.refused).toBe(true);
+    await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
+    await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
+    expect((await restingColumn(page)).block).toBe(standing);
 
-    // The route served again re-reads nothing on its own: the page holds its reads for 30
-    // seconds. Another session's edit is what asks for the text again, since its
-    // `artifact.version` event invalidates `["artifact", id]` and the text stands under that
-    // key's own prefix.
     await text.serve();
     await editArtifact(
       seed.artifactId,
@@ -295,9 +273,6 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
     await expect(pane.locator("[data-block-id]", { hasText: RECOVERY_NOTE })).toHaveCount(1);
 
-    // What the row reads after the recovery: the reader can scroll again, another session can
-    // write the document, and the column does not move. A second placement, armed by the load
-    // state flipping back, would send it to the opened block's section or to the start.
     await moveColumnBelow(page, seed.blockId, 80);
     standing = (await restingColumn(page)).block;
     expect(standing).not.toBe(seed.blockId);
@@ -313,10 +288,6 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     expect((await restingColumn(page)).block).toBe(standing);
 
     if (threadId !== undefined) {
-      // A reply nobody has read lands while the reader is far below the thread, so the rule
-      // that marks a thread read on sight cannot have reached it. It is delivered before the
-      // fall-back is drawn, because the fall-back's opening scroll runs once, when the thread
-      // is drawn.
       await createArtifactComment(
         seed.artifactId,
         { body: LATE_REPLY, reply_to: threadId },
@@ -324,57 +295,49 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       );
       await expect(pane.getByText(LATE_REPLY_FIRST_LINE)).toHaveCount(1);
 
-      // Then the block the thread is anchored to goes. The pane falls back to the thread's own
-      // card, which opens at its first unread message under Oldest first, the order the pane
-      // keeps by default. That opening is the fall-back's, not the placement's.
       await editArtifact(
         seed.artifactId,
         { ops: [{ find: ANCHORED_LINE, op: "delete" }], summary: "The anchored line goes" },
         session
       );
-      const firstUnread = pane.locator("[data-inbox-thread-first-unread]");
       await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();
+      await openFootConversation(pane);
+      const firstUnread = pane.locator("[data-foot-replies] [data-inbox-thread-first-unread]");
       await expect(firstUnread).toBeVisible();
       await expect(firstUnread).toContainText(THREAD_REPLY);
-      await expect
-        .poll(() => offsetInColumn(page, "[data-inbox-thread-first-unread]"))
-        .toBeLessThanOrEqual(8);
-      expect(await offsetInColumn(page, "[data-inbox-thread-first-unread]")).toBeGreaterThan(-8);
+      await expect.poll(async () => (await firstUnreadAtFoot(pane)).offset).toBeLessThanOrEqual(8);
+      const shown = await firstUnreadAtFoot(pane);
+      expect(shown.offset).toBeGreaterThan(-8);
+      expect(shown.inView, "the first unread reply stands whole in the open replies").toBe(true);
     }
   } finally {
     await alice.close();
   }
 }
 
-// SLOW(>=2s): the 3 s bound waited out, then six drives and a read that fails and recovers.
+// SLOW(>=2s): six drives, each a write, a socket gap or a refocus the page must draw, and a read
 test("the question pane leaves the column where the reader put it, under a heading", async ({
   browser,
 }) => {
   await keepsTheColumn(browser, "heading");
 });
 
-// SLOW(>=2s): the 3 s bound waited out, then six drives and a read that fails and recovers.
+// SLOW(>=2s): six drives, each a write, a socket gap or a refocus the page must draw, and a read
 test("the question pane leaves the column where the reader put it, with no heading above the block", async ({
   browser,
 }) => {
   await keepsTheColumn(browser, "plain");
 });
 
-// SLOW(>=2s): the 3 s bound waited out, then six drives, a failed read and the late reply.
+// SLOW(>=2s): six drives, each a write, a socket gap or a refocus the page must draw, a read that
 test("the question pane leaves the column where the reader put it, for an anchored thread", async ({
   browser,
 }) => {
   await keepsTheColumn(browser, "thread");
 });
 
-// ---------------------------------------------------------------------------
-// Where the column opens.
-// ---------------------------------------------------------------------------
-
-// SLOW(>=2s): a long document seeded and drawn before the placement can be polled for.
-test("a question far down its document opens with its section at the top of the column", async ({
-  browser,
-}) => {
+// SLOW(>=2s): a long document seeded and drawn before the column's resting place can be read.
+test("a question far down its document opens at the card's head", async ({ browser }) => {
   const seed = await seedQuestions();
   const alice = await asUser(browser, "alice");
   try {
@@ -388,18 +351,118 @@ test("a question far down its document opens with its section at the top of the 
       QUESTION
     );
 
-    // The editor draws its blocks after the socket syncs, so the placement is polled for.
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeGreaterThan(-8);
-    // The section stands far down the document, so a column that was never written fails this.
-    expect((await restingColumn(page)).top).toBeGreaterThan(200);
+    expect((await restingColumn(page)).top).toBe(0);
+    const head = await offsetInColumn(page, "[data-ask-card-head]");
+    expect(head).toBeGreaterThanOrEqual(0);
+    expect(head).toBeLessThanOrEqual(48);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): that long document drawn, then placed again at the second question's section.
-test("a second question of the document the column shows opens at its own section", async ({
+// SLOW(>=2s): the same long document, drawn in the phone layout's one column.
+test("a question far down its document opens at the card's head on a phone", async ({
+  browser,
+}) => {
+  const seed = await seedQuestions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const pane = inboxPane(page);
+
+    await page.goto(inboxAt(seed.firstAskId));
+    await expect(readingViewOf(page, seed.firstAskId)).toBeVisible();
+    await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
+      QUESTION
+    );
+
+    expect((await restingColumn(page)).top).toBe(0);
+    const head = await offsetInColumn(page, "[data-ask-card-head]");
+    expect(head).toBeGreaterThanOrEqual(0);
+    expect(head).toBeLessThanOrEqual(48);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): one document with two threads seeded, drawn at 1440, 1024 and 390, each scrolled.
+test("the pane's head keeps a first line at the top of the column, and the phone's head does not", async ({
+  browser,
+}) => {
+  const seed = await seedTwoThreads();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await holdReadMarks(page);
+    const pane = inboxPane(page);
+    const line = pane.locator("[data-pane-head-line]").first();
+
+    for (const width of [1440, 1024]) {
+      const at = `at ${width} px`;
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(inboxAt(seed.firstItem));
+      await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
+      await expect(line, `${at} the head keeps a first line`).toBeVisible();
+      const room = await headRoom(page);
+      expect(room, `${at} the head's first line stands over the column`).toBeGreaterThan(20);
+
+      await expect
+        .poll(() => offsetInColumn(page, "[data-pane-head-line]"), {
+          message: `${at} the head's first line opens at the column's top`,
+        })
+        .toBeLessThanOrEqual(1);
+      await expect
+        .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)), {
+          message: `${at} the anchored section opens under the head's first line`,
+        })
+        .toBeLessThanOrEqual(8);
+      expect(
+        await headingOffset(page, SECTION_HEADING),
+        `${at} the head's first line covers no part of the anchored section`
+      ).toBeGreaterThanOrEqual(room - 2);
+
+      await runOutPlacement(page);
+      await moveColumnBelow(page, seed.blockId, 600);
+      expect((await restingColumn(page)).top, `${at} the reader moved the column`).toBeGreaterThan(
+        200
+      );
+      expect(
+        await offsetInColumn(page, "[data-pane-head-line]"),
+        `${at} the head's first line stays at the column's top`
+      ).toBeLessThanOrEqual(1);
+      expect(await offsetInColumn(page, "[data-pane-head-line]")).toBeGreaterThanOrEqual(-1);
+      const issue = pane
+        .locator("[data-ask-card-head] [data-ask-head-issue]")
+        .filter({ visible: true })
+        .first();
+      await expect(issue, `${at} the head still names the issue`).toBeVisible();
+      const [named, first] = await Promise.all([issue.boundingBox(), line.boundingBox()]);
+      if (named === null || first === null) throw new Error(`${at} the head is not drawn`);
+      expect(
+        [named.y >= first.y - 1, named.y + named.height <= first.y + first.height + 1],
+        `${at} the first line still names the issue`
+      ).toEqual([true, true]);
+    }
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    await page.goto(inboxAt(seed.firstItem));
+    await expect(readingViewOf(page, seed.firstItem)).toBeVisible();
+    await expect(
+      pane.locator("[data-pane-head-line]"),
+      "at 390 px the head stands in the card, as it did"
+    ).toHaveCount(0);
+    expect(
+      await offsetInColumn(page, "[data-ask-card-head]"),
+      "at 390 px the card's head opens at the column's top"
+    ).toBeLessThanOrEqual(48);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): that long document drawn, then drawn again for the second question.
+test("a second question of the document the column shows opens at its own card's head", async ({
   browser,
 }) => {
   const seed = await seedQuestions();
@@ -411,23 +474,23 @@ test("a second question of the document the column shows opens at its own sectio
 
     await page.goto(inboxAt(seed.firstAskId));
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
+    await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
-    // The column already shows this document, so nothing of it is read or drawn again: only
-    // the placement sends it to the second question's own section.
     await selectRow(page, seed.secondAskId);
     await expect(pane.locator(`[data-dispatch-ask-block="${SECOND_BLOCK}"]`)).toContainText(
       SECOND_QUESTION
     );
-    await expect.poll(() => headingOffset(page, SECOND_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECOND_HEADING)).toBeGreaterThan(-8);
-    expect((await restingColumn(page)).top).toBeGreaterThan(200);
+    expect((await restingColumn(page)).top).toBe(0);
+    const head = await offsetInColumn(page, "[data-ask-card-head]");
+    expect(head).toBeGreaterThanOrEqual(0);
+    expect(head).toBeLessThanOrEqual(48);
+    expect(await headingOffset(page, SECOND_HEADING)).toBeGreaterThan(48);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): that long document drawn, then placed again at a question with no section.
+// SLOW(>=2s): that long document drawn, then drawn again for a question with no section.
 test("a second question with no heading above it opens at the start of the column", async ({
   browser,
 }) => {
@@ -440,11 +503,8 @@ test("a second question with no heading above it opens at the start of the colum
 
     await page.goto(inboxAt(seed.firstAskId));
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect((await restingColumn(page)).top).toBeGreaterThan(200);
+    await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
-    // A block before any heading has no section, so the column opens at the document's start
-    // rather than staying where the question before it left the one scroller.
     await selectRow(page, seed.plainAskId);
     await expect(pane.locator(`[data-dispatch-ask-block="${PLAIN_BLOCK}"]`)).toBeVisible();
     await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
@@ -455,7 +515,7 @@ test("a second question with no heading above it opens at the start of the colum
   }
 });
 
-// SLOW(>=2s): the 3 s bound waited out between the two threads of one drawn document.
+// SLOW(>=2s): seeds a document with two threads on one block and opens the pane on each in turn,
 test("a second thread anchored to the same block opens at that block's section", async ({
   browser,
 }) => {
@@ -466,29 +526,32 @@ test("a second thread anchored to the same block opens at that block's section",
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
     const pane = inboxPane(page);
+    await page.clock.install();
 
     await page.goto(inboxAt(seed.firstItem));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.firstItem);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
+    await expect
+      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .toBeLessThanOrEqual(8);
 
-    // The reader reads on, far past the block both threads are anchored to.
-    await waitOutPlacement(page);
+    await runOutPlacement(page);
     await moveColumnBelow(page, seed.blockId, 600);
     expect((await restingColumn(page)).block).not.toBe(seed.blockId);
 
-    // The second thread is a second item, so it arms a placement of its own although it names
-    // the block the first one named.
     await selectRow(page, seed.secondItem);
-    await expect(pane.getByText(SECOND_THREAD_ROOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeGreaterThan(-8);
+    await expect(
+      pane.locator("[data-inbox-thread-turn]").getByText(SECOND_THREAD_ROOT)
+    ).toHaveCount(1);
+    await expect
+      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): two versions seeded and the marked one drawn before the step is read.
 test("Next change moves the column to the next changed block", async ({ browser }) => {
   const seed = await seedApprovalWithMarks();
   const alice = await asUser(browser, "alice");
@@ -500,26 +563,99 @@ test("Next change moves the column to the next changed block", async ({ browser 
     await page.goto(inboxAt(seed.approvalAskId));
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
-    // Where the column rests before the step, which is what the move under it is read against.
-    // A fresh navigation leaves it at its start whatever the pane writes, so this reading says
-    // nothing of its own about where an approval request opens: the rows of
-    // `web/src/features/inbox/ReadingPane.test.tsx` that keep one scroller across two requests
-    // say that.
     await expect.poll(async () => (await restingColumn(page)).top).toBe(0);
 
-    // The first marked block stands far down the document, so the step is a real move.
-    await pane.locator("header").getByRole("button", { exact: true, name: "Next change" }).click();
-    await expect.poll(() => offsetInColumn(page, ".dispatch-change-block")).toBeLessThanOrEqual(8);
-    expect(await offsetInColumn(page, ".dispatch-change-block")).toBeGreaterThan(-8);
+    await (await openCardMore(await headControls(page)))
+      .getByRole("menuitem", { exact: true, name: "Next change" })
+      .click();
+    await expect
+      .poll(() => belowHeadLine(page, offsetInColumn(page, ".dispatch-change-block")))
+      .toBeLessThanOrEqual(8);
+    expect(
+      await belowHeadLine(page, offsetInColumn(page, ".dispatch-change-block"))
+    ).toBeGreaterThan(-8);
     expect((await restingColumn(page)).top).toBeGreaterThan(200);
     await expect(pane.locator(".dispatch-change-block").first()).toContainText(CHANGED_STEP);
+
+    const next = pane
+      .locator("[data-approval-marking]")
+      .getByRole("button", { exact: true, name: "Next change" });
+    const headLine = await pane.locator("[data-pane-head-line]").boundingBox();
+    const standing = await next.boundingBox();
+    if (headLine === null || standing === null) throw new Error("the column draws no Next change");
+    expect(standing.y, "Next change stands under the head's line").toBeGreaterThanOrEqual(
+      headLine.y + headLine.height
+    );
+    expect(standing.y, "Next change stands under the head's line").toBeLessThan(
+      headLine.y + headLine.height + 24
+    );
+    await next.click();
+    expect((await next.boundingBox())?.y, "a press leaves Next change where it is").toBe(
+      standing.y
+    );
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): the diagram is held undrawn, so the row waits the placement's 3 s limit out.
-test("Skip to the answer pressed while the placement runs leaves the column at the answer", async ({
+interface DrawnChangeLine {
+  readonly height: number;
+  readonly nextChange: boolean;
+}
+
+// SLOW(>=2s): an approval with six changes opened at three widths with a mouse and with a finger.
+test("the change line over a marked document is as high at its first drawing as with Next change in it", async ({
+  browser,
+}) => {
+  const seed = await seedApprovalWithMarks();
+  for (const pointer of ["mouse", "finger"] as const) {
+    const alice = await asUser(browser, "alice", { hasTouch: pointer === "finger" });
+    try {
+      for (const size of [
+        { height: 900, width: 1440 },
+        { height: 768, width: 1024 },
+        { height: 844, width: 390 },
+      ]) {
+        const at = `${size.width} px with a ${pointer}`;
+        const page = await alice.newPage();
+        await page.setViewportSize(size);
+        await page.addInitScript(() => {
+          const drawn: { height: number; nextChange: boolean }[] = [];
+          Reflect.set(window, "changeLines", drawn);
+          new MutationObserver(() => {
+            const line = document.querySelector("[data-approval-marking]");
+            if (line === null) return;
+            drawn.push({
+              height: line.getBoundingClientRect().height,
+              nextChange: line.querySelector("button") !== null,
+            });
+          }).observe(document, { characterData: true, childList: true, subtree: true });
+        });
+        await page.goto(inboxAt(seed.approvalAskId));
+        await expect(
+          page
+            .locator("[data-approval-marking]")
+            .getByRole("button", { exact: true, name: "Next change" })
+        ).toBeVisible();
+        const drawn = await page.evaluate(
+          () => Reflect.get(window, "changeLines") as DrawnChangeLine[]
+        );
+        expect(drawn[0]?.nextChange, `${at}: the line's first drawing has no Next change`).toBe(
+          false
+        );
+        expect
+          .soft([...new Set(drawn.map(({ height }) => height))], `${at}: the line's heights`)
+          .toHaveLength(1);
+        await page.close();
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
+// SLOW(>=2s): seeds the questions, holds the diagram undrawn, and waits for another session's
+test("Show in the document pressed while the placement runs leaves the column at the decision, and Skip to the answer pressed after it leaves the column at the answer", async ({
   browser,
 }) => {
   const seed = await seedQuestions();
@@ -527,81 +663,116 @@ test("Skip to the answer pressed while the placement runs leaves the column at t
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    // The diagram above the question is held undrawn, so the placement's quiet never settles
-    // and the press below lands while the placement is still writing the column.
     await holdMermaidWorkers(page);
     const pane = inboxPane(page);
+    await page.clock.install();
 
     await page.goto(inboxAt(seed.firstAskId));
     await expect(pane.locator(`[data-dispatch-ask-block="${QUESTION_BLOCK}"]`)).toContainText(
       QUESTION
     );
-    await pane.getByRole("button", { name: "Skip to the answer" }).click();
+    const card = await headControls(page);
+    const head = card.locator("[data-ask-card-head]").first();
+    const more = head.locator("[data-ask-more]");
+    const pressInMore = async (name: string) => {
+      await more.dispatchEvent("click");
+      await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
+      const entry = headMenu(page).getByRole("menuitem", { name });
+      await expect(entry).toBeVisible();
+      await entry.dispatchEvent("click");
+      await expect(more, `${name} shuts More`).toHaveAttribute("aria-expanded", "false");
+    };
+    await pressInMore("Show in the document");
 
-    // Read once the bound has passed rather than polled for: a placement still holding the
-    // column would have had every drawing pass until then to put it back at the section.
-    await waitOutPlacement(page);
-    expect(await blockOffset(page, QUESTION_BLOCK)).toBeLessThanOrEqual(8);
-    expect(await blockOffset(page, QUESTION_BLOCK)).toBeGreaterThan(-8);
+    await rewordBelow(seed.artifactId);
+    await expect(pane.getByText(REWORDED_BUDGET)).toHaveCount(1);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
+
+    await runOutPlacement(page);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, blockOffset(page, QUESTION_BLOCK))).toBeGreaterThan(-8);
+
+    const option = card.getByRole("radio").first();
+    await pauseClock(page);
+    await pressInMore("Show in the document");
+    await expect(option).not.toBeInViewport();
+    await pressInMore("Skip to the answer");
+    await expect(option).toBeInViewport({ ratio: 1 });
+    await page.clock.resume();
+    await page.evaluate(() => window.__releaseMermaid?.());
+    await expect(
+      pane.getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toHaveCount(1);
+    await runOutPlacement(page);
+    await restingColumn(page);
+    await expect(option).toBeInViewport({ ratio: 1 });
   } finally {
     await alice.close();
   }
 });
 
-// SLOW(>=2s): the 3 s bound waited out before the held replies are served and read.
 test("a thread whose replies are served after the placement opens at its anchored section", async ({
   browser,
 }) => {
   const seed = await seedQuestionColumn("thread");
+  if (seed.threadId === undefined) throw new Error("the seed has no comment thread");
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
-    const replies = await holdThreadReplies(page, seed.artifactId);
+    const replies = await holdThreadReplies(page, seed.threadId);
     const pane = inboxPane(page);
+    await page.clock.install();
 
     await page.goto(inboxAt(seed.item));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.item);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
-    await expect.poll(() => headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    await waitOutPlacement(page);
+    await expect
+      .poll(() => belowHeadLine(page, headingOffset(page, SECTION_HEADING)))
+      .toBeLessThanOrEqual(8);
+    await runOutPlacement(page);
 
-    // The thread is drawn after the placement has been let go, and it is drawn under the
-    // anchored block, below the reader, so nothing it draws moves them. The column is still
-    // where the placement put it, and the thread's own first unread message is not at its top.
+    await expect.poll(replies.requested).toBe(true);
+    await expect(pane.getByText(THREAD_REPLY)).toHaveCount(0);
     await replies.release();
     await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeLessThanOrEqual(8);
-    expect(await headingOffset(page, SECTION_HEADING)).toBeGreaterThan(-8);
-    expect(await offsetInColumn(page, "[data-inbox-thread-first-unread]")).toBeGreaterThan(40);
+    await expect(pane.locator("[data-held-foot]").getByText(THREAD_REPLY)).toHaveCount(1);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
+    await openFootConversation(pane);
+    const shown = await firstUnreadAtFoot(pane);
+    expect(shown.text).toContain(THREAD_REPLY);
+    expect(shown.inView, "the first unread reply stands whole in the open replies").toBe(true);
+    expect(shown.offset).toBeLessThanOrEqual(8);
+    expect(shown.offset).toBeGreaterThan(-8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
   } finally {
     await alice.close();
   }
 });
 
-// The same approval from a server that answers no reading of its texts, which is what a pod of
-// the build before this one serves while a deploy rolls: the version and the baseline it is
-// marked against both arrive as markdown alone. The pane parses them, as every view of a stored
-// text does, so the reader still sees what changed and still has a change to step to - where a
-// baseline read for its reading alone left the approval with no marks at all.
-// @pr: An approval whose answers carry no reading still marks its changed blocks and offers Next change.
-test("an approval whose answers carry no reading still marks what changed @pr", async ({
-  browser,
-}) => {
+test("an approval whose answers carry no reading still marks what changed", async ({ browser }) => {
   const seed = await seedApprovalWithMarks();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    await serveWithoutDisplayTrees(page);
+    const taken = await serveWithoutDisplayTrees(page);
     const pane = inboxPane(page);
 
     await page.goto(inboxAt(seed.approvalAskId));
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
+    expect([...taken], "the version's reading was taken out").toContainEqual(
+      expect.stringMatching(/\?include=text&version=2 markdown_tree$/)
+    );
     await expect(
-      pane.locator("header").getByRole("button", { exact: true, name: "Next change" })
+      pane
+        .locator("[data-approval-marking]")
+        .getByRole("button", { exact: true, name: "Next change" })
     ).toBeEnabled();
     await expect(pane.getByText("Could not load this document version.")).toHaveCount(0);
   } finally {

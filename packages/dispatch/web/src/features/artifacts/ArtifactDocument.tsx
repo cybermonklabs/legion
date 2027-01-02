@@ -1,34 +1,36 @@
+import type { Artifact, IDCandidate } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-
+import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { ambiguousItems, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Artifact, IDCandidate } from "../../api/types";
 import { AddressRedirect, addressWithParam, usePageAddress } from "../../lib/page-address";
+import { DocumentParagraphsActive } from "../doc/document-paragraphs";
 import type { Highlight } from "../doc/highlight";
-import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
-import { ItemMatchList } from "../issue/ItemMatchList";
+import { type DocumentToolbar, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
+import type { ItemMatchList } from "../issue/ItemMatchList";
 import type { MarginOwner } from "../margin/useMarginItems";
-import { useWholeRouteRead } from "../refs/reference-target";
+import { useWholeRouteRead } from "../refs/reference-queries";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import type { DispatchReferenceRoute } from "../refs/routes";
 
-/** The item a document address names, as `?comment=` or `?ask=` writes it. Its id may be written
- *  short, which only the reference it stands for can resolve. */
 interface SelectedItem {
   id: string;
   kind: "ask" | "comment";
 }
 
-/** The reference the address names: the item under the owner of the document it was written on,
- *  which is the owner the server resolves a short id inside, as it does for the item routes. */
+type OwnerProps =
+  | {
+      ItemMatches: ComponentType<ComponentProps<typeof ItemMatchList>>;
+      owner: Extract<MarginOwner, { kind: "issue" }>;
+    }
+  | { ItemMatches?: undefined; owner: Extract<MarginOwner, { kind: "document" }> };
+
 function itemReference(owner: MarginOwner, item: SelectedItem): DispatchReferenceRoute {
   return owner.kind === "issue"
     ? { id: item.id, key: owner.key, kind: item.kind }
     : { item, kind: "document", project: owner.project, slug: owner.slug };
 }
 
-/** The id `route` holds for an item of `kind`, once its short ids have been replaced; undefined
- *  for an answer that named a record of another kind. */
 function itemId(route: DispatchReferenceRoute, kind: SelectedItem["kind"]): string | undefined {
   if (route.kind === "document") {
     return route.item?.kind === kind ? route.item.id : undefined;
@@ -36,32 +38,15 @@ function itemId(route: DispatchReferenceRoute, kind: SelectedItem["kind"]): stri
   return route.kind === kind ? route.id : undefined;
 }
 
-/** Where a document address's `?comment=` or `?ask=` lands, the query half of what
- *  `useItemLanding` does for `/issues/KEY/asks|comments|messages/<id>`. */
 interface SelectedItemLanding {
-  /** The matches an ambiguous short id named, for the list the item routes show; undefined for
-   *  every other answer. */
   candidates: readonly IDCandidate[] | undefined;
-  /** The item's whole id, the only id it is ever read under: undefined while a short id is
-   *  being resolved and for one that names nothing here, which reads as an unknown id does. */
   id: string | undefined;
-  /** The address with the whole id in place of the short one, or undefined where the address
-   *  already holds it and there is nothing to replace. */
   rewrite: string | undefined;
 }
 
-/**
- * Resolves the id the address writes for `item`, then says what the page should do with it: a
- * whole id is kept as written and read under itself, with no added request; a short one is
- * resolved through the reference it stands for (`GET /references?to=`), as every other surface
- * resolves one, and the address is then replaced with the whole id so what a reader copies off
- * the page is unambiguous.
- */
 function useSelectedItem(owner: MarginOwner, item: SelectedItem | undefined): SelectedItemLanding {
   const address = usePageAddress();
   const route = item === undefined ? undefined : itemReference(owner, item);
-  // Only an id written short is resolved; the hook reads nothing for a route that writes every
-  // id whole.
   const { prefix, resolution, route: answered } = useWholeRouteRead(route);
   const whole =
     item === undefined || answered === undefined ? undefined : itemId(answered, item.kind);
@@ -75,27 +60,42 @@ function useSelectedItem(owner: MarginOwner, item: SelectedItem | undefined): Se
 export function ArtifactDocument({
   artifact,
   askId,
+  closeComparison,
   commentId,
+  factsInHeader,
+  firstTextTiming,
+  onEditorHandle,
+  onFirstText,
   highlightTerm,
+  ItemMatches,
   isClosed,
+  paragraphsActive = true,
   owner,
   onToolbarChange,
   onVersionChange,
+  requirementCoverage,
   showDiff,
   version,
-}: {
+}: OwnerProps & {
   artifact: Artifact;
   askId?: string;
+  closeComparison?: ProofDocumentProps["closeComparison"];
   commentId?: string;
+  factsInHeader?: boolean;
+  firstTextTiming?: ProofDocumentProps["firstTextTiming"];
+  onEditorHandle?: ProofDocumentProps["onEditorHandle"];
+  onFirstText?: ProofDocumentProps["onFirstText"];
   highlightTerm?: string;
   isClosed: boolean;
-  owner: MarginOwner;
+  paragraphsActive?: boolean;
   showDiff: boolean;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
   onVersionChange: (version: number | null) => void;
+  requirementCoverage?: ProofDocumentProps["requirementCoverage"];
   version: number | undefined;
 }): ReactNode {
   const user = useQuery(whoAmIQuery());
+  usePageReadsPending(user.isPending);
   const selected: SelectedItem | undefined =
     commentId === undefined
       ? askId === undefined
@@ -103,8 +103,6 @@ export function ArtifactDocument({
         : { id: askId, kind: "ask" }
       : { id: commentId, kind: "comment" };
   const landing = useSelectedItem(owner, selected);
-  // The ask is read under its whole id alone: a prefix is no key anything is cached under. The
-  // comment list is the document's own, the same read whichever comment the address names.
   const askRead = selected?.kind === "ask" ? landing.id : undefined;
   const comments = useQuery({
     enabled: commentId !== undefined,
@@ -151,11 +149,14 @@ export function ArtifactDocument({
     return <p>Loading document…</p>;
   }
 
-  // An ambiguous short id is the one answer that replaces the document: the reader picks which
-  // item they meant, from the list the item routes show, at the address they followed.
-  if (landing.candidates !== undefined && selected !== undefined && owner.kind === "issue") {
+  if (
+    ItemMatches !== undefined &&
+    landing.candidates !== undefined &&
+    selected !== undefined &&
+    owner.kind === "issue"
+  ) {
     return (
-      <ItemMatchList
+      <ItemMatches
         candidates={landing.candidates}
         route={{ id: selected.id, key: owner.key, kind: selected.kind }}
       />
@@ -163,23 +164,30 @@ export function ArtifactDocument({
   }
 
   return (
-    <>
-      {/* The replaced address adds no history entry, so Back still leaves the page the reader
-          came from; the document stays mounted through it. */}
+    <DocumentParagraphsActive.Provider value={paragraphsActive}>
+      {}
       {landing.rewrite === undefined ? null : <AddressRedirect to={landing.rewrite} />}
       <ProofDocument
         artifact={artifact}
+        closeComparison={closeComparison}
+        factsInHeader={factsInHeader}
+        firstTextTiming={firstTextTiming}
+        onEditorHandle={onEditorHandle}
+        onFirstText={onFirstText}
         highlight={highlight}
         highlightTerm={highlightTerm}
+        insertions="menus"
         isClosed={isClosed}
         onToolbarChange={onToolbarChange}
         owner={owner}
         showDiff={showDiff}
+        undo="shared"
         key={artifact.id}
         onVersionChange={onVersionChange}
+        requirementCoverage={requirementCoverage}
         user={user.data}
         version={version}
       />
-    </>
+    </DocumentParagraphsActive.Provider>
   );
 }

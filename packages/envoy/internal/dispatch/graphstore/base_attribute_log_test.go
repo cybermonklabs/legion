@@ -8,35 +8,30 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A node row is the projection of its own tuples (R1 of this change, and this
-// package's own doc): every fact is appended, an attribute that changes is a second tuple
-// carrying the new value, and a tuple holds the write that caused it. The two base attributes
-// every node carries, `visibility` and `state`, are attribute tuples under that rule (R8), so
-// the log and the row have to answer the same thing about them.
-//
-// The half below reads the store the way a reader does - through CurrentValue and History,
-// which answer the tuples alone - and compares that with the row, which is what the visibility
-// predicate and the census read. A build where the two disagree has a row no appended fact
-// explains, and the log cannot be corrected afterwards, because nothing may update a tuple.
-//
-// The other half, that every base attribute tuple carries the write that caused it, is
-// TestEveryBaseAttributeTupleCarriesTheWriteThatCausedIt in internal/dispatch/api: the cause a
-// base attribute carries is decided by the order a request writes its node, its projection row
-// and its event in, so that half drives the real comment create path and reads the event out of
-// `events`.
+const authorOnlyTestKind = "graphstore_author_only_test"
+
+func init() { AdmitAuthorOnly(authorOnlyTestKind) }
+
+type authorOnlyTestAttributes struct{}
+
+func (authorOnlyTestAttributes) HasSupertag(name string) bool {
+	return name == authorOnlyTestKind || NoAttributes{}.HasSupertag(name)
+}
 
 func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
+	seedSupertags(t, ctx, database, authorOnlyTestKind)
 	at := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
 	node := Node{
-		Kind: KindPerson, ID: "base-attribute-move", Supertag: "person",
+		Type: NodeType{kind: authorOnlyTestKind, supertag: authorOnlyTestKind}, ID: "base-attribute-move",
 		Visibility: VisibilityProject, State: StateLive,
 		MadeAt: at, MadeBy: who, SourceEvent: NoEvent,
 	}
@@ -50,13 +45,13 @@ func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 	var row string
 	if err := database.Pool.QueryRow(ctx,
 		`select visibility from graph_nodes where kind = $1 and id = $2`,
-		node.Kind, node.ID).Scan(&row); err != nil {
+		node.Type.Kind(), node.ID).Scan(&row); err != nil {
 		t.Fatalf("read the node row: %v", err)
 	}
 	if row != VisibilityAuthor {
 		t.Fatalf("the row's visibility reads %q after the second write, want %q", row, VisibilityAuthor)
 	}
-	value, held, err := CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeVisibility)
+	value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Type.Kind(), node.ID, AttributeVisibility)
 	if err != nil {
 		t.Fatalf("read the node's visibility out of the log: %v", err)
 	}
@@ -64,7 +59,7 @@ func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 		t.Errorf("the row's visibility is %q and the log's newest value is %q (held %t): the row is not the projection of its tuples",
 			row, value, held)
 	}
-	history, err := History(ctx, database.Pool, node.Kind, node.ID, AttributeVisibility)
+	history, err := History(ctx, database.Pool, node.Type.Kind(), node.ID, AttributeVisibility)
 	if err != nil {
 		t.Fatalf("read the visibility history: %v", err)
 	}
@@ -73,20 +68,13 @@ func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 	}
 }
 
-// TestAWriteThatWaitedOnANodeStatesTheStateItMoved interleaves two writers of one node's state.
-// The first writes it gone and stays open; the second writes it live and queues behind the first's
-// row; the first commits, and then the second. The second moved the row from the gone the first
-// committed back to live, so the row reads live and the newest state tuple must read live too. A
-// write that compared against the row as its statement's snapshot held it - live, from before the
-// first writer committed - saw nothing move and stated nothing, and left the row live under a log
-// whose newest state is gone.
 func TestAWriteThatWaitedOnANodeStatesTheStateItMoved(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
 	node := Node{
-		Kind: KindPerson, ID: "state-interleaved", Supertag: "person",
+		Type: TypePerson, ID: "state-interleaved",
 		Visibility: VisibilityProject, State: StateLive,
 		MadeAt: at, MadeBy: who, SourceEvent: NoEvent,
 	}
@@ -112,13 +100,13 @@ func TestAWriteThatWaitedOnANodeStatesTheStateItMoved(t *testing.T) {
 
 	var row string
 	if err := database.Pool.QueryRow(ctx,
-		`select state from graph_nodes where kind = $1 and id = $2`, node.Kind, node.ID).Scan(&row); err != nil {
+		`select state from graph_nodes where kind = $1 and id = $2`, node.Type.Kind(), node.ID).Scan(&row); err != nil {
 		t.Fatalf("read the node row: %v", err)
 	}
 	if row != StateLive {
 		t.Fatalf("the row's state reads %q after the second write committed, want %q", row, StateLive)
 	}
-	value, held, err := CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeState)
+	value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Type.Kind(), node.ID, AttributeState)
 	if err != nil {
 		t.Fatalf("read the node's state out of the log: %v", err)
 	}
@@ -126,7 +114,7 @@ func TestAWriteThatWaitedOnANodeStatesTheStateItMoved(t *testing.T) {
 		t.Errorf("the row's state is %q and the log's newest state is %q (held %t): the second write compared against the row as it stood before the first committed",
 			row, value, held)
 	}
-	history, err := History(ctx, database.Pool, node.Kind, node.ID, AttributeState)
+	history, err := History(ctx, database.Pool, node.Type.Kind(), node.ID, AttributeState)
 	if err != nil {
 		t.Fatalf("read the state history: %v", err)
 	}

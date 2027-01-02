@@ -1,8 +1,5 @@
 package proxyrules
 
-//ci:reads packages/envoy/internal/cipher/proxyrules/lean/README.md TestTheLeanREADMENamesEveryFunction holds the README's coverage rows to this package's functions
-//ci:reads packages/envoy/internal/cipher/proxyrules/lean/**/*.lean !packages/envoy/internal/cipher/proxyrules/lean/.lake/** TestTheLeanREADMENamesEveryFunction checks each Lean definition a row names exists
-
 import (
 	"go/ast"
 	"go/parser"

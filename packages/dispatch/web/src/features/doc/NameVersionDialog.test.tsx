@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: the Enter that ends an input method's composition below, which user-event cannot mark as one
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { useState } from "react";
+import { pressHeld } from "../../__tests__/held-press";
+import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import { lateEndings } from "../../__tests__/late-endings";
+import { pressIsArmedOwn } from "../../components/focus-place";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { NameVersionDialog } from "./NameVersionDialog";
 
 test("renders nothing when closed", () => {
@@ -22,24 +25,55 @@ test("renders nothing when closed", () => {
     view.unmount();
   }
 });
-test("Save is disabled until the input is non-empty", async () => {
+
+test("Save is held and says why until the input is non-empty", async () => {
   const user = userEvent.setup();
+  const saved: { armed: boolean; summary: string }[] = [];
   const view = render(
-    <NameVersionDialog error={null} onClose={() => {}} onSave={() => {}} open saving={false} />
+    <NameVersionDialog
+      error={null}
+      onClose={() => {}}
+      onSave={(summary) =>
+        saved.push({
+          armed: pressIsArmedOwn(screen.getByRole("button", { name: "Save" })),
+          summary,
+        })
+      }
+      open
+      saving={false}
+    />
   );
+  const reason = "The new version needs a summary of what changed.";
   try {
-    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    const save = screen.getByRole("button", { name: "Save" });
     const input = screen.getByLabelText("What changed?");
-    expect(save.disabled).toBe(true);
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    expect(save).toHaveAccessibleDescription(reason);
+    expect(save).toHaveAttribute("title", reason);
 
     await user.click(input);
     await user.paste("   ");
-    expect(save.disabled).toBe(true);
+    expect(save).toHaveAttribute("aria-disabled", "true");
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.tab();
+    expect(save).not.toHaveFocus();
+    await user.click(save);
+    expect(save).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(saved).toEqual([]);
 
     await user.clear(input);
     await user.click(input);
     await user.paste("Tightened the intro");
-    expect(save.disabled).toBe(false);
+    expect(save).not.toHaveAttribute("aria-disabled");
+    expect(save).not.toHaveAttribute("title");
+    expect(save).toHaveAccessibleDescription("");
+    await user.tab();
+    await user.tab();
+    expect(save).toHaveFocus();
+    await user.click(save);
+    expect(saved).toEqual([{ armed: true, summary: "Tightened the intro" }]);
   } finally {
     view.unmount();
   }
@@ -68,41 +102,45 @@ test("Enter submits the trimmed summary", async () => {
   }
 });
 
-// The Enter that ends an input method's composition - of Japanese, Chinese or Korean - takes the
-// word being composed, and is no Enter of the reader's: it saves nothing. Chromium and Firefox
-// mark it `isComposing`; Safari sends it after the composition's end, unmarked, with keyCode 229
-// (`inputMethodKey`). A plain Enter after it saves the summary.
 test.each([
-  ["isComposing", { isComposing: true, key: "Enter" }],
-  ["keyCode 229", { isComposing: false, key: "Enter", keyCode: 229 }],
-] as const)(
-  "the Enter that ends a composition, marked by %s, saves nothing, and a plain one saves",
-  async (_mark, composing) => {
-    const user = userEvent.setup();
-    const saved: string[] = [];
-    const view = render(
+  ["Save keeps the focus while the version is named", "button", "Save"],
+  [
+    "Enter in the version box keeps the focus in the box while the version is named",
+    "textbox",
+    "What changed?",
+  ],
+] as const)("%s", async (_title, role, name) => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<void>();
+  const saved: string[] = [];
+  function Dialog() {
+    const [saving, setSaving] = useState(false);
+    return (
       <NameVersionDialog
         error={null}
         onClose={() => {}}
-        onSave={(summary) => saved.push(summary)}
+        onSave={(summary) => {
+          saved.push(summary);
+          setSaving(true);
+          void answer.promise.then(() => setSaving(false));
+        }}
         open
-        saving={false}
+        saving={saving}
       />
     );
-    try {
-      const input = screen.getByLabelText("What changed?");
-      await user.click(input);
-      await user.paste("Tightened the intro");
-      // user-event has no form for this: it cannot mark a key as an IME composition.
-      fireEvent.keyDown(input, composing);
-      expect(saved).toEqual([]);
-      await user.keyboard("{Enter}");
-      expect(saved).toEqual(["Tightened the intro"]);
-    } finally {
-      view.unmount();
-    }
   }
-);
+  const view = render(<Dialog />);
+  try {
+    const field = screen.getByLabelText("What changed?");
+    await user.click(field);
+    await user.paste("Tightened the intro");
+    await pressHeld(user, screen.getByRole(role, { name }), { name, sent: () => saved.length });
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeInTheDocument();
+  } finally {
+    await act(async () => answer.resolve());
+    view.unmount();
+  }
+});
 
 test("Enter does nothing while the input is empty", async () => {
   const user = userEvent.setup();
@@ -121,6 +159,31 @@ test("Enter does nothing while the input is empty", async () => {
     await user.click(input);
     await user.keyboard("{Enter}");
     expect(saved).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the Enter that confirms an input method's word saves no version, and a plain Enter saves", async () => {
+  const user = userEvent.setup();
+  const saved: string[] = [];
+  const view = render(
+    <NameVersionDialog
+      error={null}
+      onClose={() => {}}
+      onSave={(summary) => saved.push(summary)}
+      open
+      saving={false}
+    />
+  );
+  try {
+    const input = screen.getByLabelText("What changed?");
+    await user.click(input);
+    await user.paste("Tightened the intro");
+    expect(
+      pressAsInputMethod(input, "Enter", { beforePlain: () => expect(saved).toEqual([]) })
+    ).toEqual({ composing: true, plain: false, safari: true });
+    expect(saved).toEqual(["Tightened the intro"]);
   } finally {
     view.unmount();
   }
@@ -157,36 +220,37 @@ test("a failed save keeps the dialog and the typed summary and shows the error i
     />
   );
   try {
-    expect(within(view.container).getByRole("alert")).toHaveTextContent(
-      "Could not name this version"
-    );
     expect(
-      (within(view.container).getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled
-    ).toBe(true);
+      within(screen.getByRole("dialog", { name: "Name this version" })).getByRole("alert")
+    ).toHaveTextContent("Could not name this version");
+    expect(
+      within(screen.getByRole("dialog", { name: "Name this version" })).getByRole("button", {
+        name: "Save",
+      })
+    ).toHaveAttribute("aria-disabled", "true");
   } finally {
     view.unmount();
   }
 });
 
-// A version the reader stopped may have been named: the dialog says so, and that Save is a press
-// of its own, rather than a failure it cannot know of.
-test("a version the reader stopped says it may have been named, not that it failed", () => {
-  const view = render(
-    <NameVersionDialog
-      error={new SendStoppedError()}
-      onClose={() => {}}
-      onSave={() => {}}
-      open
-      saving={false}
-    />
-  );
-  try {
-    expect(within(view.container).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the new version", "made", {
-        anew: "Saving it again names a new version.",
-      })
+test.each(lateEndings)(
+  "a version %s says it may have been named, not that it failed",
+  (_ending, { stopped }) => {
+    const view = render(
+      <NameVersionDialog error={stopped} onClose={() => {}} onSave={() => {}} open saving={false} />
     );
-  } finally {
-    view.unmount();
+    try {
+      expect(
+        within(screen.getByRole("dialog", { name: "Name this version" })).getByRole("alert")
+          .textContent
+      ).toBe(
+        stoppedWriteNote("the new version", "made", {
+          anew: "Saving it again names a new version.",
+          stopped,
+        })
+      );
+    } finally {
+      view.unmount();
+    }
   }
-});
+);

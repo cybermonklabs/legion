@@ -1,26 +1,28 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
+	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A write to a document no room holds forks the stored document and loads no room while it runs:
-// a room beside the fork would hold a second copy of a heavy document until the write commits.
-// Its publish loads none either, which would hold the document with no reader in it
-// (audit finding 11): the write keeps no fork, its verdict on what it inserted is judged on the
-// store (nothing was lost), and the next read loads the room from the store, holding the write.
 func TestAColdWriteLoadsNoRoom(t *testing.T) {
 	t.Parallel()
 	for _, conditional := range []bool{false, true} {
@@ -59,7 +61,7 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 			if err != nil {
 				t.Fatalf("apply the edit: %v", err)
 			}
-			if write.fork != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.forkMarkdown != nil {
+			if write.fork != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.forkRendering != nil {
 				t.Error("the committed write kept its fork, its rendering, its updates or the renderings beside them")
 			}
 			if service.roomHeld(artifactID) {
@@ -79,12 +81,6 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 	}
 }
 
-// The room a cold write's settlement loads stays resident as any room does (roomIdleTimeout), and
-// the writes after it publish into it, so a run of writes to a document no browser holds, each
-// settled before the next, loads the document once. Only the room a late departure's settlement
-// loads is retired as that settlement ends (retireSettlementRoom). The test's rooms are held
-// resident (holdRoomsResident), so its result does not depend on how long the machine takes to
-// settle.
 func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -118,13 +114,6 @@ func TestColdWritesSettledOneAfterAnotherLoadTheDocumentOnce(t *testing.T) {
 	}
 }
 
-// insideFirstLoadStore runs during once, inside the first store read of room that succeeds after
-// the store is armed and before that read hands its result back. That window is where a test puts
-// what has to happen while a load of this document is running: a browser's room load, which takes
-// no lock a cold write holds, lands there while the write reads the store
-// (TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits), and a hold there keeps the room's own
-// load inside its read (TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad). Every other
-// read goes straight through.
 type insideFirstLoadStore struct {
 	VersionedStore
 	room   string
@@ -132,19 +121,33 @@ type insideFirstLoadStore struct {
 	during func()
 }
 
-func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
-	result, err := s.VersionedStore.Load(ctx, room)
-	if err == nil && room == s.room && s.armed.CompareAndSwap(true, false) {
-		s.during()
-	}
+// LoadRoom and LoadForEdit open the same held window for room loads and cold writes.
+func (s *insideFirstLoadStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
+	result, err := s.VersionedStore.LoadRoom(ctx, room)
+	s.afterRead(room, err)
 	return result, err
 }
 
-// A browser that opens a document and edits it while a cold write is in flight keeps its edit, and
-// so does the write: each lands exactly once, in the room and in the store. A room that loads while
-// the write reads the store is forked from instead of the copy that read made, so the write holds
-// no copy of the document beside the room's own; one that loads after the read meets the write at
-// its publish (LEGION-504).
+func (s *insideFirstLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
+	s.afterRead(room, err)
+	return loaded, err
+}
+
+func (s *insideFirstLoadStore) afterRead(room string, err error) {
+	if err == nil && room == s.room && s.armed.CompareAndSwap(true, false) {
+		s.during()
+	}
+}
+
+func (s *insideFirstLoadStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	loaded, err := s.LoadRoom(ctx, room)
+	if err != nil {
+		return persistence.LoadResult{}, err
+	}
+	return loaded.loadResult(), nil
+}
+
 func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 	t.Parallel()
 	for _, during := range []bool{true, false} {
@@ -161,6 +164,7 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 			deps.Persistence, deps.Settle = store, stagedAhead
 			service := New(deps)
 			testcleanup.Add(t, func() {
+				drainToGiveUp(t, service)
 				if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 					t.Errorf("shutdown document service: %v", err)
 				}
@@ -215,26 +219,67 @@ func TestABrowserOpeningADocumentMidColdWriteKeepsBothEdits(t *testing.T) {
 			}
 			want := "Alpha paragraph.\n\nCharlie paragraph.\n\nBrowser paragraph.\n"
 			requireText(t, service, artifactID, want)
-			// What the room holds is what the store holds once the room is gone.
 			closeDocumentRoom(t, service, artifactID)
 			requireText(t, service, artifactID, want)
 		})
 	}
 }
 
-// closeDocumentRoom closes artifactID's room, flushing it to the store, when one is resident.
-func closeDocumentRoom(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	if service.srv.GetDoc(artifactID) == nil {
-		return
+//nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around the fork, which every goroutine's allocations move.
+func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
+	const versions, added = 8, 512
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	writer := crdt.New()
+	fragment := writer.GetXmlFragment(fragmentName)
+	var tree *pmdoc.Node
+	var history [][]byte
+	for version := 1; version <= versions; version++ {
+		next, _, _, err := pmdoc.ParseWritten(strings.Repeat("A paragraph of the stored history.\n\n", added*version), tree)
+		if err != nil {
+			t.Fatalf("parse version %d: %v", version, err)
+		}
+		held := writer.StateVector()
+		if err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) }); err != nil {
+			t.Fatalf("write version %d: %v", version, err)
+		}
+		tree = next
+		history = append(history, crdt.EncodeStateAsUpdateV1(writer, held))
 	}
-	if err := closeRoomJoined(t, service, artifactID, true); err != nil {
-		t.Fatalf("close the document's room: %v", err)
+	appendUpdates(t, NewPgVersioned(database), artifactID, history...)
+
+	allocated := func(work func()) uint64 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		work()
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
 	}
-	waitForNoLiveDocument(t, service, artifactID)
+	client := crdt.NewClientID()
+	once := allocated(func() {
+		decoded := crdt.New(forkOptions(client)...)
+		for _, update := range history {
+			if err := decodeStoredState(decoded, update); err != nil {
+				t.Errorf("decode the stored history: %v", err)
+			}
+		}
+	})
+	service := &Service{srv: newRoomServer(websocket.NewServer()), persistence: NewPgVersioned(database)}
+	write := &liveWrite{artifactID: artifactID, clientID: client, state: newRoomState()}
+	var fork *crdt.Doc
+	var err error
+	forked := allocated(func() { fork, err = service.coldFork(context.Background(), write, historyHead{head: versions}, 0) })
+	if err != nil || fork == nil || !write.cold {
+		t.Fatalf("fork the stored document: %v (cold %t)", err, write.cold)
+	}
+	if forked >= 2*once {
+		t.Errorf("the cold edit's fork allocated %d bytes, %.1f times the %d bytes of one decode of the stored history: it decoded the history more than once", forked, float64(forked)/float64(once), once)
+	}
+	if read, err := treeOf(fork); err != nil || len(read.Children) != versions*added {
+		t.Fatalf("the fork reads %v (%v), want the %d paragraphs of the stored history", read, err, versions*added)
+	}
 }
 
-// documentToken is the whole-document token a guarded edit passes.
 func documentToken(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	outcome, err := joinedApplyOps(service, artifactID, nil, model.Actor{Kind: "user", ID: "alice"}, nil)

@@ -1,7 +1,6 @@
 package duty_test
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"net"
@@ -15,26 +14,24 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const lockPassTable = `lock table duty_passes in access exclusive mode`
 
-// A period read queued behind the table lock must refuse the pass at its deadline. The default
-// pgx deadline watcher sets the socket deadline when the statement's context ends. The read then
-// fails and pgx cancels the query and closes the connection. Postgres frees the lease when that
-// session ends, not when Exclusive tries to unlock on the closed connection.
 func TestExclusiveBoundsAPeriodReadThatWaitsOnALock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	leases := leasesOf(t, database)
 	ctx := testwait.Context(t)
 	fake := clocktest.New(tickDue)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	const name = "read-bound"
 
@@ -65,15 +62,13 @@ func TestExclusiveBoundsAPeriodReadThatWaitsOnALock(t *testing.T) {
 	waitForRelease(t, database, name)
 }
 
-// A pass can finish while its record waits behind a table lock. The deadline must return true
-// for the work already done, leave its period unserved, and let another session take the lease.
 func TestExclusiveBoundsARecordThatGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	leases := leasesOf(t, database)
 	ctx := testwait.Context(t)
 	fake := clocktest.New(tickDue)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	const name = "record-bound"
 
@@ -97,8 +92,6 @@ func TestExclusiveBoundsARecordThatGetsNoAnswer(t *testing.T) {
 	}
 	advanceLeaseBound(t, fake, "the record", answered, true)
 	requireLeaseDeadlineLog(t, &logs, "dispatch duty: record the pass")
-	// pgx returns the deadline error before its asynchronous cancel reaches Postgres. Keep the
-	// table locked until the server has stopped waiting, or the upsert could still commit.
 	testwait.Until(t, "the canceled record to leave the duty_passes lock queue", func() (bool, bool) {
 		queued, err := storetest.QueuedBehind(ctx, holder, gatePID)
 		if err != nil {
@@ -115,14 +108,12 @@ func TestExclusiveBoundsARecordThatGetsNoAnswer(t *testing.T) {
 	waitForRelease(t, database, name)
 }
 
-// The lease take must refuse the pass when the fake reaches the take's deadline. The held write
-// never reaches Postgres, so another session can take the lease without waiting for cleanup.
 func TestExclusiveBoundsATakeThatGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	fake := clocktest.New(tickDue)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	const name = "take-bound"
 
@@ -144,15 +135,12 @@ func TestExclusiveBoundsATakeThatGetsNoAnswer(t *testing.T) {
 	}
 }
 
-// With no period to record, the pass stalls the next write, the unlock. The unlock deadline must
-// destroy the connection rather than return it to the pool. The finished pass still counts, and
-// another session can take the lease once Postgres ends the original session.
 func TestExclusiveBoundsAnUnlockThatGetsNoAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
 	fake := clocktest.New(tickDue)
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	const name = "unlock-bound"
 
@@ -168,9 +156,59 @@ func TestExclusiveBoundsAnUnlockThatGetsNoAnswer(t *testing.T) {
 	waitForRelease(t, database, name)
 }
 
-func warmPeriodStatements(t *testing.T, ctx context.Context, fake *clocktest.Fake, leases *pgxpool.Pool, name string) {
+func TestPeriodServedBoundsItsRead(t *testing.T) {
+	t.Parallel()
+	var reader deadlineReader
+	if _, err := duty.PeriodServed(t.Context(), &reader, "period-served-bound", tickDue, time.Hour); err != nil {
+		t.Fatalf("PeriodServed: %v", err)
+	}
+	if latest := time.Now().Add(duty.LeaseCallTimeout); !reader.bounded || reader.deadline.After(latest) {
+		t.Fatalf("PeriodServed read the period under deadline %v (bounded %t), want one no later than %v", reader.deadline, reader.bounded, latest)
+	}
+}
+
+func TestPeriodServedReadsThePeriodExclusiveRecorded(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	leases := leasesOf(t, database)
+	const name, period = "period-served-record", time.Hour
+	if !duty.Exclusive(t.Context(), nil, leases, name, tickDue, period, func(context.Context) {}) {
+		t.Fatal("Exclusive served no period")
+	}
+	for _, row := range []struct {
+		name string
+		due  time.Time
+		want bool
+	}{
+		{"the period Exclusive recorded", tickDue, true},
+		{"the next period", tickDue.Add(period), false},
+	} {
+		served, err := duty.PeriodServed(t.Context(), database.Pool, name, row.due, period)
+		if err != nil || served != row.want {
+			t.Fatalf("PeriodServed for %s = %t, %v; want %t", row.name, served, err, row.want)
+		}
+	}
+}
+
+type deadlineReader struct {
+	deadline time.Time
+	bounded  bool
+}
+
+func (r *deadlineReader) QueryRow(ctx context.Context, _ string, _ ...any) pgx.Row {
+	r.deadline, r.bounded = ctx.Deadline()
+	return notServedRow{}
+}
+
+type notServedRow struct{}
+
+func (notServedRow) Scan(dest ...any) error {
+	*dest[0].(*bool) = false
+	return nil
+}
+
+func warmPeriodStatements(t *testing.T, ctx context.Context, fake *clocktest.Fake, leases duty.Leases, name string) {
 	t.Helper()
-	// Prepare the statements before locking the table, so the gate queues on execution.
 	if !duty.ExclusiveOn(ctx, fake, nil, leases, name, tickDue, time.Hour, func(context.Context) {}) {
 		t.Fatal("the warmup pass did not run")
 	}
@@ -200,9 +238,7 @@ func advanceLeaseBound(t *testing.T, fake *clocktest.Fake, statement string, ans
 	}
 }
 
-// requireLeaseDeadlineLog checks the error on the named statement's line, not on a later line
-// about cleanup. The test reads the buffer only after the gate returns.
-func requireLeaseDeadlineLog(t *testing.T, logs *bytes.Buffer, message string) {
+func requireLeaseDeadlineLog(t *testing.T, logs *logtest.Buffer, message string) {
 	t.Helper()
 	output := logs.String()
 	for line := range strings.SplitSeq(output, "\n") {
@@ -215,19 +251,18 @@ func requireLeaseDeadlineLog(t *testing.T, logs *bytes.Buffer, message string) {
 
 func tryLeaseAfterBound(t *testing.T, ctx context.Context, database *store.Store, name string) bool {
 	t.Helper()
-	// The shared pool cannot hand out the gate's session, which could retake its own lock.
 	other, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire another session: %v", err)
 	}
 	defer other.Release()
 	var taken bool
-	if err := other.QueryRow(ctx, duty.TakeLease, duty.LeaseNamespace, name).Scan(&taken); err != nil {
+	if err := other.QueryRow(ctx, duty.TakeLease, advisorystore.LeaseNamespace, name).Scan(&taken); err != nil {
 		t.Fatalf("try taking %s from another session: %v", name, err)
 	}
 	if taken {
 		var freed bool
-		if err := other.QueryRow(ctx, duty.FreeLease, duty.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
+		if err := other.QueryRow(ctx, duty.FreeLease, advisorystore.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
 			t.Fatalf("release %s from the other session: freed %t, error %v", name, freed, err)
 		}
 	}
@@ -238,7 +273,6 @@ func stallingLeasePool(t *testing.T, ctx context.Context, database *store.Store,
 	t.Helper()
 	config := database.Pool.Config()
 	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
-	// An acquire-time ping must not send the first stalled write instead of the take.
 	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 	var dialed atomic.Pointer[stallingConn]
 	dial := config.ConnConfig.DialFunc
@@ -261,14 +295,11 @@ func stallingLeasePool(t *testing.T, ctx context.Context, database *store.Store,
 	if !duty.Exclusive(ctx, nil, leases, warmName, tickDue, 0, func(context.Context) {}) {
 		t.Fatal("the unstalled warmup pass did not run")
 	}
-	// Stall only this socket. pgx uses a separate dial for its cleanup cancel request.
 	conn := dialed.Load()
 	t.Cleanup(func() { _ = conn.Close() })
 	return leases, conn
 }
 
-// stallingConn withholds a write until pgx's context watcher sets a socket deadline or the
-// connection closes. Once broken, it never sends another byte.
 type stallingConn struct {
 	net.Conn
 	stall   atomic.Bool
@@ -291,8 +322,6 @@ func (c *stallingConn) Write(b []byte) (int, error) {
 	default:
 	}
 	_, err := testwait.ReceiveInHelper("stallingConn", "pgx to set a deadline or close the stalled socket", c.broken)
-	// Terminate cannot get through a broken write side. Close the socket so pgx's cleanup does
-	// not have to wait on its read deadline to end the session.
 	_ = c.Close()
 	if err != nil {
 		return 0, err

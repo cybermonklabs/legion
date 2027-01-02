@@ -2,18 +2,18 @@ package bus_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two stream subjects below are the shape a notifying event has: an issue topic and an agent
-// session's copy, each a subject streamSubjects holds, published together on one window.
 const (
 	deniedIssueTopic   = "notifications.dispatch.issue.ACME-7.message.created"
 	deniedSessionTopic = "notifications.agent.session-7.mention.created"
@@ -30,23 +30,12 @@ func streamEnvelope(topic string) contracts.Envelope {
 	}
 }
 
-// windowAnswer is the outcome of a window's send, or a failure of the test when the send is never
-// answered. A denied JetStream send waits out the acknowledgement timeout, so the wait is bounded
-// only by the test binary's deadline (testwait.Receive).
 func windowAnswer(t *testing.T, topic string, outcome <-chan error) error {
 	t.Helper()
 	return testwait.Receive(t, "the answer to the send to "+topic, outcome)
 }
 
-// Every denied JetStream send of one publish window is answered the denial of the subject it sent.
-// A window sends every destination of one event on one connection, so a grant that withholds those
-// subjects has the server report a violation of each; nats.go keeps one last error per connection,
-// which holds only the violation that landed last, so reading it named one send denied and left
-// every other to the acknowledgement timeout, answered as an unreachable NATS. The client records
-// each violation under its own subject instead (recordPublishDenial), and each send reads the one
-// recorded for its subject since it was sent (deniedPublish). Both sends go out before either
-// answer is read, which is how the outbox publishes an event's destinations. Under a grant that
-// covers those same subjects, both sends are accepted.
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in jetStreamGrantedClient).
 func TestAWindowAnswersEachDeniedJetStreamSendItsOwnDenial(t *testing.T) {
 	window := jetStreamGrantedClient(t).WindowUntil(nil)
 	issue := window.PublishAsync(streamEnvelope(deniedIssueTopic))
@@ -93,9 +82,6 @@ func TestAWindowAnswersEachDeniedJetStreamSendItsOwnDenial(t *testing.T) {
 	}
 }
 
-// batchEnvelope is one event of a batch the outbox's scan sends through one window: its own event
-// and its own dedupe key, under the topic it shares with the batch's other events, as two comments
-// a person writes a moment apart on one issue share their issue topic.
 func batchEnvelope(topic, event string) contracts.Envelope {
 	item := streamEnvelope(topic)
 	item.EventID = "evt-" + event
@@ -104,14 +90,7 @@ func batchEnvelope(topic, event string) contracts.Envelope {
 	return item
 }
 
-// Each denied JetStream send of one subject a publish window sent twice is answered a denial of
-// its own message. nats-server refuses every message and reports a violation of each, so a record
-// holding one violation per subject answered one of the two sends and left the other to the
-// acknowledgement timeout, which reads as an unreachable NATS; the client queues the violations of
-// a subject in arrival order (recordPublishDenial) and each send takes the oldest recorded since
-// it was sent (deniedPublish). Both messages go out before either answer is read, which is how the
-// outbox sends a scan's batch. Under a grant that covers the subject, both are accepted and the
-// stream holds both.
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in jetStreamGrantedClient).
 func TestAWindowAnswersEachDeniedSendOfOneSubjectItsOwnDenial(t *testing.T) {
 	window := jetStreamGrantedClient(t).WindowUntil(nil)
 	first := window.PublishAsync(batchEnvelope(deniedIssueTopic, "comment-1"))
@@ -159,5 +138,21 @@ func TestAWindowAnswersEachDeniedSendOfOneSubjectItsOwnDenial(t *testing.T) {
 	}
 	if info.State.Msgs != 2 {
 		t.Fatalf("the stream holds %d messages of the granted sends, want both", info.State.Msgs)
+	}
+}
+
+//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in jetStreamGrantedClient).
+func TestAFastBatchWhoseSendIsDeniedStops(t *testing.T) {
+	client := jetStreamGrantedClient(t, "notifications.dispatch.issue.ACME-8.>")
+	bustest.SetStreamAllowsBatches(t, client.Conn, true)
+	items := make([]contracts.Envelope, 4)
+	for i := range 3 {
+		items[i] = batchEnvelope("notifications.dispatch.issue.ACME-8.message.created", fmt.Sprint("granted-", i))
+	}
+	items[3] = batchEnvelope(deniedIssueTopic, "denied")
+	outcome := testwait.Receive(t, "the batch whose last send is denied", client.WindowUntil(nil).PublishBatchAsync(t.Context(), bus.AsPublished(items)).Outcome)
+	var stopped *bus.BatchStopError
+	if !errors.Is(outcome.Err, bus.ErrBatchStopped) || !errors.As(outcome.Err, &stopped) || !errors.Is(stopped.Cause, bus.ErrPublishDenied) {
+		t.Fatalf("the batch whose last send is denied = %+v, want a stop caused by the denial", outcome)
 	}
 }

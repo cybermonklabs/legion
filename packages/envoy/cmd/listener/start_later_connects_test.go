@@ -1,228 +1,136 @@
 package main
 
 import (
-	"bytes"
+	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// laterStepWatchdog bounds each wait of the test below on a connect of the start, and, on the
-// start's clock (heldFinish), each connect of the held tests after the server admits it.
 const laterStepWatchdog = time.Minute
 
-// mainsTenTries is when main's connect ends on ten dials that all fail for another reason than a
-// refusal: each dial is followed by a wait of a second, the tenth too (connectTrying), and a sleep
-// never ends before its wait, so no such connect ends sooner.
 const mainsTenTries = 10 * time.Second
 
-// mainsEndMargin is how much later than main's own connect, run beside it against the same port,
-// a start of ten such failed dials may end. Both make ten dials to a refused loopback port, which
-// take milliseconds each, and ten waits of a second; all that differs is when the scheduler wakes
-// each one's timers and goroutines, which on this box's runs came to under a tenth of a second
-// (nine waits measured 9.02 to 9.09 s). Half a second is five times that, and stays under the one
-// second an eleventh wait, or any other hang of a second or more after the tenth dial, adds.
-const mainsEndMargin = 500 * time.Millisecond
-
-// mainsConnect runs main's connect, bus.Connect with no credential wait, against urls on a
-// goroutine of its own, beside a start of the test's, and answers a channel that carries how it
-// ended and how long it took (requireMainsEnd reads it).
-func mainsConnect(urls []string) <-chan mainsOutcome {
-	ended := make(chan mainsOutcome, 1)
-	began := time.Now()
-	go func() {
-		client, err := bus.Connect(urls, bus.WithName("mains-connect"))
-		ended <- mainsOutcome{client: client, err: err, took: time.Since(began)}
-	}()
-	return ended
-}
-
-// mainsOutcome is how main's connect (mainsConnect) ended.
-type mainsOutcome struct {
-	client *bus.Client
-	err    error
-	took   time.Duration
-}
-
-// requireMainsEnd fails the test unless took, how long a start of ten dials that failed for another
-// reason than a refusal ran, is no shorter than mainsTenTries and no longer than main's own connect
-// beside it (mainsConnect, read from mains) took plus mainsEndMargin.
-func requireMainsEnd(t *testing.T, what string, took time.Duration, mains <-chan mainsOutcome) {
-	t.Helper()
-	var got mainsOutcome
-	select {
-	case got = <-mains:
-	case <-time.After(laterStepWatchdog):
-		t.Fatalf("watchdog: main's connect beside %s had not returned %s after %s ended", what, laterStepWatchdog, what)
-	}
-	if got.err == nil {
-		got.client.Close()
-		t.Fatalf("main's connect beside %s connected to a port where nothing listens", what)
-	}
-	t.Logf("%s ended %s after it began; main's connect beside it, %s", what, took, got.took)
-	if took < mainsTenTries {
-		t.Errorf("%s ended %s after it began, sooner than main's ten tries a second apart, the tenth followed by its wait too, end, at %s", what, took, mainsTenTries)
-	}
-	if most := got.took + mainsEndMargin; took > most {
-		t.Errorf("%s ended %s after it began, later than main's connect beside it (%s) and %s of margin, %s", what, took, got.took, mainsEndMargin, most)
-	}
-}
-
-// TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries: a connect of the start begun
-// with half a second of the start's 180 s left, as the role lane is when the main client took
-// 179.5 s to get in, still makes main's ten tries a second apart on a dial that fails for another
-// reason than a refusal, here a port where nothing listens, and ends where main's connect beside
-// it ends, a second after its tenth dial: no sooner, so no start ends sooner than main's would,
-// and no later than mainsEndMargin past it, so the wait after the tenth dial hides no hang. A
-// connect that ended at the bound would end after two tries, half a second apart.
 func TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T) {
-	// Not parallel: it requires the role lane's connect to end within mainsEndMargin (500 ms) of
-	// main's connect beside it (requireMainsEnd).
-	start := newNATSStart(listenerCredentialWait)
-	start.once.Do(func() { start.began = time.Now().Add(-listenerCredentialWait + 500*time.Millisecond) })
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	start, clock := heldStart(t, seed)
+	start.once.Do(func() { start.began = clock.fake.Now().Add(-listenerCredentialWait + 500*time.Millisecond) })
 	cfg := config.Service{MachineID: "start-near-the-bound", NATSURLs: []string{"nats://" + testport.Refused(t)}, NATSReplicas: 1}
 	type outcome struct {
-		lane roleLane
-		err  error
-		at   time.Time
+		client *bus.Client
+		err    error
 	}
-	began := time.Now()
-	mains := mainsConnect(cfg.NATSURLs)
 	returned := make(chan outcome, 1)
-	go func() {
-		lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logging.NewWithWriter("test", io.Discard), start)
-		returned <- outcome{lane, err, time.Now()}
-	}()
-	var got outcome
-	select {
-	case got = <-returned:
-	case <-time.After(laterStepWatchdog):
-		t.Fatalf("watchdog: the role lane's connect had not returned %s after it began", laterStepWatchdog)
-	}
-	took := got.at.Sub(began)
+	clock.goStart(func() {
+		client, _, err := bus.ConnectRoleLane(cfg.NATSURLs, cfg.MachineID, func(*nats.Msg) {}, start.options()...)
+		returned <- outcome{client, err}
+	})
+	got, waits := heldFinish(t, clock, returned, "the role lane's connect", mainsTenTries)
 	if got.err == nil {
-		got.lane.stopWatch()
-		got.lane.client.Close()
-		t.Fatalf("the role lane connected to a port where nothing listens, %s after it began", took)
+		got.client.Close()
+		t.Fatalf("the role lane connected to a port where nothing listens, %s after it began on the start's clock", clock.since())
 	}
 	t.Logf("the role lane's connect ended: %v", got.err)
-	requireMainsEnd(t, "the role lane's connect, begun with half a second of the start's bound left,", took, mains)
+	if want := slices.Repeat([]time.Duration{time.Second}, 10); !slices.Equal(waits, want) || clock.since() != mainsTenTries {
+		t.Fatalf("the role lane's connect, begun with half a second of the start's bound left, waited %v and ended %s after it began on the start's clock, want main's ten waits %v, ending at %s: error %v", waits, clock.since(), want, mainsTenTries, got.err)
+	}
 	if refusal := start.refusal.Load(); refusal != nil {
 		t.Fatalf("the start reported a refused dial as a refusal of its credential: %s", *refusal)
 	}
 }
 
-// TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential: the refusal a connect of the start
-// waited out is forgotten once that connect gets in, not once the whole step it belongs to has
-// succeeded. The role lane's connect waits out a refusal of the nkey, the server then admits the
-// nkey but refuses its subscription to the role lane (in the shared queue group and in the
-// machine's), and the step fails after its connect got in. /healthz then answers as on main, and
-// the line main ends the start with (natsStart.stepFailed) names the step's error and no
-// nats_credential: the credential is not what failed. Forgetting the refusal at the step's end
-// would leave /healthz reporting it and the line naming the credential. The start runs on a held
-// clock (heldStart), and the server reloads while the lane's connect waits.
 func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	_, fallback := testnats.User(t)
-	server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback), []string{"-js"}, true)
+	server, uri := testnats.StartConfig(t, nkeyAuthorization(t, fallback), []string{"-js"}, true)
 	cfg := config.Service{MachineID: "start-later-step", NATSURLs: []string{uri}, NATSReplicas: 1}
 	start, clock := heldStart(t, seed)
 	base := serveStartRoutes(t, start)
-	type outcome struct {
-		lane roleLane
-		err  error
-	}
-	returned := make(chan outcome, 1)
+	var logs logtest.Buffer
+	returned := make(chan roleLane, 1)
 	clock.goStart(func() {
-		lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logging.NewWithWriter("test", io.Discard), start)
-		returned <- outcome{lane, err}
+		returned <- startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logging.NewWithWriter("test", &logs), start)
 	})
 	w, early, first := heldNext(t, clock, returned, "the role lane's step")
 	if first {
-		t.Fatalf("the role lane's step returned before the server admitted its nkey: %v", early.err)
+		early.stopWatch()
+		early.client.Close()
+		t.Fatalf("the role lane's step returned before the server admitted its nkey")
 	}
-	if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable {
-		t.Fatalf("/healthz answered %d %v while the role lane's connect waited out a refusal of its nkey, want 503", status, fields)
+	if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable || fields["status"] != "unhealthy" {
+		t.Fatalf("/healthz answered %d %v while the role lane's connect waited out a refusal of its nkey, want 503 unhealthy", status, fields)
 	}
 	refusesRoleLane := fmt.Sprintf("{nkey: %q, permissions: {subscribe: {deny: [%q]}}}", public, contracts.RoleTopicPrefix+">")
-	if err := server.Reload(t, nkeyAuthorization(fallback, refusesRoleLane)); err != nil {
+	if err := server.Reload(t, nkeyAuthorization(t, fallback, refusesRoleLane)); err != nil {
 		t.Fatalf("reload the server with the nkey admitted and its role-lane subscription refused: %v", err)
 	}
 	w.end()
-	// The server admitted the nkey while the lane's connect held its first wait, so the step returns
-	// within laterStepWatchdog of that wait's start on the start's clock.
-	got, _ := heldFinish(t, clock, returned, "the role lane's step", w.at+laterStepWatchdog)
-	if got.err == nil {
-		got.lane.stopWatch()
-		got.lane.client.Close()
-		t.Fatalf("the role lane subscribed where the server refuses its subscription")
+	var refused []map[string]any
+	if !testwait.Holds(laterStepWatchdog, 100*time.Millisecond, func() bool {
+		if refused = linesIn(logs.String(), roleLaneRefusedLine, map[string]any{"level": "ERROR"}); len(refused) > 0 {
+			return true
+		}
+		if held := clock.armed(); held != nil {
+			t.Fatalf("the role lane's step asked for a wait of %s at %s on its clock after the server admitted its nkey, want its connect to get in and the grant to refuse its subscription", held.wait, held.at)
+		}
+		return false
+	}) {
+		t.Fatalf("watchdog: the role lane's step logged no %q within %s of the server admitting its nkey:\n%s", roleLaneRefusedLine, laterStepWatchdog, logs.String())
 	}
-	t.Logf("the role lane's step failed after its connect got in: %v", got.err)
-	// Both checks below report, so a run shows each of the two places the refusal outlived its
-	// connect.
-	if status, fields := probe(t, base, "/healthz"); status != http.StatusOK || fields["status"] != "starting" {
-		t.Errorf("/healthz after the role lane's connect got in and its subscription failed = %d %v, want main's 200 starting", status, fields)
+	t.Logf("the role lane's try failed after its connect got in: %v", refused[0])
+	if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable || fields["status"] != "starting" {
+		t.Errorf("/healthz after the role lane's connect got in and its subscription failed = %d %v, want 503 starting", status, fields)
 	}
-	var line bytes.Buffer
-	start.stepFailed(logging.NewWithWriter("test", &line), "core role subscription failed", got.err, testnats.SeedOnly(seed))
-	if !strings.Contains(line.String(), "core role subscription failed") {
-		t.Fatalf("the line that ends the start is %q, want it to name the step", line.String())
+	if _, named := refused[0]["nats_credential"]; named || strings.Contains(logs.String(), public) {
+		t.Errorf("the line of the refused subscription, %v, names the credential, though its connect got in and the step failed afterwards", refused[0])
 	}
-	if strings.Contains(line.String(), "nats_credential") || strings.Contains(line.String(), public) {
-		t.Errorf("the line that ends the start, %q, names the credential, though its connect got in and the step failed afterwards", line.String())
+	if err := server.Reload(t, nkeyAuthorization(t, fallback, nkeyUser(public))); err != nil {
+		t.Fatalf("reload the server with the nkey admitted and its role-lane subscription granted: %v", err)
 	}
+	lane, _ := heldFinish(t, clock, returned, "the role lane's step", w.at+laterStepWatchdog)
+	lane.stopWatch()
+	lane.client.Close()
 }
 
-// laterConnectRefusedFor is how long TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects
-// has the server refuse the nkey while a later connect of the start runs, on the start's clock
-// (heldStart): past the ten tries a second apart that a connect without the wait makes. Such a
-// connect makes them on the wall clock and returns the refusal before it asks the start's clock for
-// any wait, so the test sees it return while the server still refuses the nkey.
 const laterConnectRefusedFor = 15 * time.Second
 
-// TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects: the listener's start does not
-// end once its main client has connected (connectListenerBus). It goes on to open the role lane
-// (startRoleLane) and the session-consumer connection (startSessionDelivery), each on a connection
-// of its own, and each ends the start when it fails. Behind a hub whose servers reload a new nkey
-// one at a time, the main client can get in through the one server that has reloaded while a later
-// connect meets one that has not. So each later connect waits out a refusal of the credential as
-// the main client does, under the start's own bound (natsStart.options), and /healthz answers 503
-// naming the refusal while it does. The server here admits the nkey for the main client, then
-// refuses it for laterConnectRefusedFor while a later connect runs, then admits it again: the
-// connect has not returned by the time the server admits the nkey again, and then it connects, and
-// /healthz answers as on main. A later connect without the wait ends with the refusal after its ten
-// tries, before the server admits the nkey again. The start runs on a held clock (heldStart), and
-// the server admits the nkey again while the connect waits across laterConnectRefusedFor on it.
 func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing.T) {
 	t.Parallel()
 	logger := logging.NewWithWriter("test", io.Discard)
 	for _, row := range []struct {
-		name string
-		// connect is the later connect under test, as main makes it, answering what closes it.
+		name    string
 		connect func(cfg config.Service, client *bus.Client, start *natsStart) (func(), error)
 	}{
 		{
 			name: "the role lane",
 			connect: func(cfg config.Service, _ *bus.Client, start *natsStart) (func(), error) {
-				lane, err := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logger, start)
-				if err != nil {
-					return nil, err
-				}
+				lane := startRoleLane(cfg, nil, func(*nats.Msg) {}, nil, metrics.New(), logger, start)
 				return func() { lane.stopWatch(); lane.client.Close() }, nil
 			},
 		},
@@ -239,11 +147,6 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// The main client connects on a goroutine of its own (goStart): were it to ask the held
-			// clock for a wait, nothing on the test's goroutine would end it. Its drain is registered
-			// first, so it runs once the clock's release has let it return (heldStart) and the server
-			// has stopped, and it closes a client that connected after the test stopped waiting for
-			// it.
 			type connected struct {
 				client *bus.Client
 				err    error
@@ -254,24 +157,19 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 				if !mainBegun || mainSettled {
 					return
 				}
-				select {
-				case late := <-mainClient:
-					if late.client != nil {
-						late.client.Close()
-					}
-				case <-time.After(startDrainBound):
-					t.Errorf("the start's main client still ran %s after the test's server stopped", startDrainBound)
+				if late := testwait.Receive(t, "the start's main client to return once the test's server stopped", mainClient); late.client != nil {
+					late.client.Close()
 				}
 			})
 			seed, public := testnats.User(t)
 			_, fallback := testnats.User(t)
-			server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback, nkeyUser(public)), []string{"-js"}, true)
+			server, uri := testnats.StartConfig(t, nkeyAuthorization(t, fallback, nkeyUser(public)), []string{"-js"}, true)
 			cfg := config.Service{MachineID: "start-later-connects", NATSURLs: []string{uri}, NATSReplicas: 1}
 			start, clock := heldStart(t, seed)
 			base := serveStartRoutes(t, start)
 			mainBegun = true
 			clock.goStart(func() {
-				client, err := connectListenerBus(cfg, nil, start)
+				client, err := connectListenerBus(cfg, nil, listenerTryInstance, start)
 				mainClient <- connected{client, err}
 			})
 			held, opened, connectedFirst := heldNext(t, clock, mainClient, "the start's main client")
@@ -285,7 +183,7 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 			client := opened.client
 			t.Cleanup(client.Close)
 
-			if err := server.Reload(t, nkeyAuthorization(fallback)); err != nil {
+			if err := server.Reload(t, nkeyAuthorization(t, fallback)); err != nil {
 				t.Fatalf("reload the server without the listener's nkey: %v", err)
 			}
 			type outcome struct {
@@ -314,31 +212,127 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 				if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable || !strings.Contains(fmt.Sprint(fields["error"]), authorizationViolation) {
 					t.Fatalf("/healthz answered %d %v while %s waited out a refusal, want 503 naming %q", status, fields, what, authorizationViolation)
 				}
-				if err := server.Reload(t, nkeyAuthorization(fallback, nkeyUser(public))); err != nil {
+				if err := server.Reload(t, nkeyAuthorization(t, fallback, nkeyUser(public))); err != nil {
 					t.Fatalf("reload the server with the listener's nkey: %v", err)
 				}
 				w.end()
 				break
 			}
-			// The server admitted the nkey again at laterConnectRefusedFor after the connect began
-			// on the start's clock, so the connect returns within laterStepWatchdog of that mark.
 			got, _ := heldFinish(t, clock, returned, what, began+laterConnectRefusedFor+laterStepWatchdog)
 			if got.err != nil {
 				t.Fatalf("%s returned %v %s after it began on the start's clock, want it to connect once the server admits the nkey again", what, got.err, clock.since()-began)
 			}
 			t.Cleanup(got.closer)
-			if status, fields := probe(t, base, "/healthz"); status != http.StatusOK || fields["status"] != "starting" {
-				t.Fatalf("/healthz after %s = %d %v, want main's 200 starting", what, status, fields)
-			}
+			requireStarting(t, base, "after "+what)
 		})
 	}
 }
 
-// The line a start on NATS ends with names the credential only when the start met a refusal of
-// it: an operator who reads "the NATS credential: nkey user ..." looks for that user in the hub's
-// authorization, which is the wrong place when the start ended for another reason, a stream the
-// cluster could not reconcile, say. The JSON lines the later connects end the start with add the
-// credential on the same terms (natsStart.refusedCredential).
+func relayHolding(t *testing.T, uri, name string) (relayed string, reached <-chan struct{}, release func()) {
+	t.Helper()
+	server, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("read the NATS URL %q the relay forwards to: %v", uri, err)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("listen for the relay: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	held, released := make(chan struct{}), make(chan struct{})
+	reach, release := sync.OnceFunc(func() { close(held) }), sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	forward := func(client net.Conn) {
+		defer func() { _ = client.Close() }()
+		upstream, err := net.Dial("tcp", server.Host)
+		if err != nil {
+			return
+		}
+		defer func() { _ = upstream.Close() }()
+		go func() {
+			_, _ = io.Copy(client, upstream)
+			_ = client.Close()
+		}()
+		sent := bufio.NewReader(client)
+		connect, err := sent.ReadString('\n')
+		if err != nil {
+			return
+		}
+		if strings.Contains(connect, `"name":"`+name) {
+			reach()
+			<-released
+		}
+		if _, err := io.WriteString(upstream, connect); err != nil {
+			return
+		}
+		_, _ = io.Copy(upstream, sent)
+	}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go forward(client)
+		}
+	}()
+	through := *server
+	through.Host = listener.Addr().String()
+	return through.String(), held, release
+}
+
+func TestAStartingListenerTakesNoRoleMessageBeforeItCanDecideIt(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	listenertest.Provision(t, uri, nil)
+	conn := testnats.Connect(t, uri)
+	const unheld = "start-moment"
+	role := contracts.RoleTopicPrefix + unheld
+	item := contracts.MessageEnvelope(contracts.Message{Text: "approved, go ahead"}, role, "start-moment")
+	message := marshalListenerEnvelope(t, item)
+	keeps, err := conn.SubscribeSync(bus.KeptRoleSubject(unheld))
+	if err != nil {
+		t.Fatalf("subscribe to the copies kept for %s: %v", role, err)
+	}
+	relayed, reached, release := relayHolding(t, uri, "envoy-session-consumers")
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), relayed, "start-moment")
+	select {
+	case <-reached:
+	case <-listener.Exited:
+		t.Fatalf("the listener exited before it opened its session-consumer connection:\n%s", listener.Output.String())
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the listener never opened its session-consumer connection:\n%s", listener.Output.String())
+	}
+
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	go func() {
+		select {
+		case <-listener.Exited:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if _, err := conn.RequestWithContext(ctx, role, message); !errors.Is(err, nats.ErrNoResponders) {
+		t.Fatalf("a role message sent before the listener had opened its session-consumer connection got %v, want %v: the listener took it, and its state is %v\n%s",
+			err, nats.ErrNoResponders, listener.Cmd.ProcessState, listener.Output.String())
+	}
+
+	release()
+	listener.waitHealthy(t)
+	if err := conn.Publish(role, message); err != nil {
+		t.Fatalf("publish the role message to the started listener: %v", err)
+	}
+	kept, err := keeps.NextMsgWithContext(ctx)
+	if err != nil {
+		t.Fatalf("the started listener kept no copy of the message to a role that nobody holds: %v\n%s", err, listener.Output.String())
+	}
+	var copied contracts.Envelope
+	if err := json.Unmarshal(kept.Data, &copied); err != nil || copied.EventID != item.EventID {
+		t.Fatalf("the started listener kept %s (%v), want the message of the event %s", kept.Data, err, item.EventID)
+	}
+}
+
 func TestTheStartsLastLineNamesTheCredentialOnlyAfterARefusal(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)

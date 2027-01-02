@@ -1,0 +1,123 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "model_go_case_cap")
+load("//bazel/go:test_pipeline.bzl", "part_of")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")
+
+# gazelle:exclude lean
+# gazelle:exclude lean/**
+# gazelle:exclude lean_link_test.go
+
+workspace_sources(name = "tree")
+
+go_library(
+    name = "proxyrules",
+    srcs = [
+        "airlock.go",
+        "scope.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/fold"],
+)
+
+_TEST_DATA = glob(["testdata/**"])
+
+MODEL_TESTS = [
+    "FuzzAirlock",
+    "FuzzKindProfiles",
+    "TestAirlockAgreesOnFixedSeeds",
+    "TestAirlockPreservesRequestBytes",
+    "TestModelAgreesOnHostShapes",
+    "TestTheModelRefusesAHostlessEntry",
+]
+
+go_test(
+    name = "proxyrules_test",
+    size = "small",
+    srcs = [
+        "airlock_fuzz_test.go",
+        "airlock_profiles_fuzz_test.go",
+        "airlock_test.go",
+        "github_profile_test.go",
+        "lean_link_test.go",  # keep
+        "lean_print_table_test.go",
+        "lean_readme_test.go",
+        "scope_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(MODEL_TESTS),
+    ],  # keep
+    data = glob(
+        [
+            "testdata/**",
+            "lean/**",
+        ],
+        exclude = ["lean/lake-manifest.json"],
+    ),
+    embed = [":proxyrules"],
+    shards = 1,  # keep
+    shared_inner = True,
+    deps = [
+        "//packages/envoy/internal/cipher/modelbytes",
+        "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/fold",
+        "//packages/envoy/leanwire",
+    ],
+)
+
+_GO_COMPARISON = model_go_case_cap("formal_model_airlock", None)
+
+# keep
+with_tools_test(
+    name = "formal_model_airlock",
+    size = "small",
+    timeout = "moderate",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "airlock",
+    ],
+    data = _GO_COMPARISON.data + _TEST_DATA + [
+        ":proxyrules_test_inner",
+        "//:MODULE.bazel",
+        "//bazel/go:test2json",
+        "//tests/models:model_leg_catalog_reads",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 300,
+    env = _GO_COMPARISON.env,
+    tags = [
+        "block-network",
+        "cpu:16",
+        "go-case-cap",
+        "resources:memory:8000",
+    ] + part_of("proxyrules_test"),
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "cc",
+        "git",
+        "go_sdk",
+        "jq",
+        "lean",
+        "source_tree",
+    ],
+)
+
+# keep
+filegroup(
+    name = "manifest_paths",
+    srcs = [
+        "airlock.go",
+        "lean_link_test.go",
+        "scope.go",
+    ] + glob([
+        "lean/**",
+        "testdata/fuzz/**",
+        "testdata/model-faults/*.patch",
+    ]),
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)

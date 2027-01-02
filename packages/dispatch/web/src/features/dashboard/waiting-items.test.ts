@@ -2,14 +2,15 @@ import { describe, expect, test } from "bun:test";
 
 import type {
   Comment,
-  Decision,
+  DecisionEntry,
   IssueAskRow,
   IssueCoverage,
   IssueDecisions,
   MyRepliesResponse,
   MyReplyRow,
-} from "../../api/types";
+} from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
+import { decisionHeading } from "../issue/decision-heading";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
 import coverageBody from "./fixtures/coverage.json";
@@ -17,25 +18,40 @@ import decisionsBody from "./fixtures/decisions.json";
 import issueBody from "./fixtures/issue.json";
 import myRepliesBody from "./fixtures/my-replies.json";
 import {
-  type NodeStateRead,
   requestedDocument,
   type WaitingIssue,
   type WaitingReads,
   waitingItems,
 } from "./useWaitingItems";
 
-// The reads of one Dashboard seed (`e2e/dashboard-seed.ts`'s `seedDashboard`), as the server at
-// this branch's head answered them to the reader (`fixtures/README.md`): the issue, its open asks,
-// its decisions, the decisions document's comments after one Change, its coverage and the
-// reader's unread threads of the issue.
 const READER = "alice";
-const ISSUE: WaitingIssue = issueBody;
-const ASKS: readonly IssueAskRow[] = asksOpenBody;
-const DECISIONS: IssueDecisions = decisionsBody;
-const CHANGES: readonly Comment[] = changesBody;
+const ISSUE: WaitingIssue = {
+  ...issueBody,
+  artifacts: issueBody.artifacts.map((artifact) => ({
+    ...artifact,
+    approval: { ...artifact.approval, carries_version: null },
+  })),
+};
+const ASKS: readonly IssueAskRow[] = asksOpenBody.map(({ approval, ...ask }) => {
+  if (approval === undefined) return ask;
+  const { approved, ...request } = approval;
+  return {
+    ...ask,
+    approval: {
+      ...request,
+      ...(approved === undefined ? {} : { approved: { ...approved, carries_version: null } }),
+    },
+  };
+});
+const DECISIONS = decisionsBody as IssueDecisions;
+// Captured from a server of the release before `direct_session_id` and `broadcast_id`; each
+// comment reads as one on the decisions document, of no direct conversation.
+const CHANGES: readonly Comment[] = changesBody.map((change) => ({
+  ...change,
+  direct_session_id: null,
+  broadcast_id: null,
+}));
 const COVERAGE: IssueCoverage = coverageBody;
-// Captured from a server of the release before `resolved_priority` and `priority_from`; each row
-// reads as an issue that inherits none, which no row of this file reads.
 const REPLIES: MyRepliesResponse = {
   ...myRepliesBody,
   rows: myRepliesBody.rows.map((row) => ({ ...row, priority_from: null, resolved_priority: null })),
@@ -47,12 +63,27 @@ function askOf(question: string): IssueAskRow {
   return found;
 }
 
-function decisionOf(heading: string): Decision {
-  const found = (DECISIONS.decisions ?? []).find((decision) => decision.heading === heading);
+function decisionOf(heading: string): DecisionEntry {
+  const found = (DECISIONS.entries ?? []).find((decision) => decisionHeading(decision) === heading);
   if (found === undefined) throw new Error(`the captured decisions hold no "${heading}"`);
   return found;
 }
 
+function heldAsD1(
+  slug: string,
+  decision: DecisionEntry,
+  changedAt = decision.changed_at
+): DecisionEntry {
+  const node = `${ISSUE.key}/${slug}#d1`;
+  const ref = `dispatch://${ISSUE.key}/artifact/${slug}`;
+  return {
+    ...decision,
+    changed_at: changedAt,
+    document: { artifact_id: `${slug}-id`, block: node, block_id: "d1", ref },
+    node: { id: node, kind: "block" },
+    ref: `${ref}#b-d1`,
+  };
+}
 function rowOf(subject: string): MyReplyRow {
   const found = (REPLIES.rows ?? []).find((row) => row.subject === subject);
   if (found === undefined) throw new Error(`the captured threads hold no "${subject}"`);
@@ -73,6 +104,8 @@ const HANDED_ON = askOf("Who reviews the tile words?");
 const APPROVAL = approvalRequest();
 const FIRST = decisionOf("Draw five items at a time");
 const SECOND = decisionOf("Count what waits by its items");
+const ALPHA = heldAsD1("alpha-md", SECOND);
+const BETA = heldAsD1("beta-md", SECOND, "2026-11-25T22:25:00Z");
 const KEPT = decisionOf("Keep the list to what waits on the person");
 const MESSAGE = rowOf("The tiles read the results and the coverage.");
 const COMMENT = rowOf("Does the count drop as soon as I act?");
@@ -80,7 +113,6 @@ const DAEMON = rowOf("Planning started.");
 const VERIFICATION_ID = ISSUE.verification_artifact_id;
 const VERIFICATION = (ISSUE.artifacts ?? []).find((artifact) => artifact.id === VERIFICATION_ID);
 
-/** The issue read with the Verification document's approval as `approval` gives it. */
 function issueWithVerification(
   approval: NonNullable<NonNullable<WaitingIssue["artifacts"]>[number]["approval"]>
 ): WaitingIssue {
@@ -92,7 +124,6 @@ function issueWithVerification(
   };
 }
 
-/** The captured approval request, covering the documents `documents` names. */
 function requestOn(
   documents: NonNullable<NonNullable<IssueAskRow["approval"]>["documents"]>
 ): IssueAskRow {
@@ -112,40 +143,34 @@ function requestOn(
 }
 
 const SPEC_DOCUMENTS = APPROVAL.approval?.documents ?? [];
-/** The request of `include_verification`: the spec and the Verification document together. */
 const BOTH_DOCUMENTS = requestOn([
   ...SPEC_DOCUMENTS,
   { artifact_id: VERIFICATION_ID, name: "verification.md", requested_version: 2, version: 2 },
 ]);
-/** A request on a plan, which the seed's issue does not hold. */
 const PLAN_ID = "4f1c2d3e-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const PLAN_REQUEST = requestOn([
   { artifact_id: PLAN_ID, name: "plan.md", requested_version: 1, version: 1 },
 ]);
 
-/** The issue read with no approval on any document, so it adds no item. */
 const ISSUE_WITHOUT_APPROVALS: WaitingIssue = {
   ...ISSUE,
   artifacts: (ISSUE.artifacts ?? []).map(({ approval: _approval, ...artifact }) => artifact),
 };
 
-/** The captured replies read holding `rows` alone, its `total` saying `total`. */
 function repliesOf(rows: readonly MyReplyRow[], total = rows.length): MyRepliesResponse {
   return { ...REPLIES, rows: [...rows], total };
 }
 
-/** Reads in which nothing waits: each read answered, and holding nothing that waits. */
 const NOTHING: WaitingReads = {
   asks: [],
   changes: [],
   coverage: COVERAGE,
-  decisions: { ...DECISIONS, decisions: [] },
+  decisions: { ...DECISIONS, entries: [] },
   issue: ISSUE_WITHOUT_APPROVALS,
   replies: repliesOf([]),
   viewer: READER,
 };
 
-/** Every read as captured: the seed's whole list. */
 const CAPTURED: WaitingReads = {
   asks: ASKS,
   changes: [],
@@ -156,8 +181,6 @@ const CAPTURED: WaitingReads = {
   viewer: READER,
 };
 
-/** The test id of each item, `<kind>-<id>`, as the browser rows read `dashboard-item-<kind>-<id>`,
- *  in the order the rule answers them. */
 function drawn(reads: Partial<WaitingReads>, base: WaitingReads = NOTHING): readonly string[] {
   return waitingItems({ ...base, ...reads }).map((item) => `${item.kind}-${item.id}`);
 }
@@ -179,29 +202,44 @@ describe("the item table", () => {
   });
 
   test("D1: a decision in the review list is one decision", () => {
-    expect(drawn({ decisions: { ...DECISIONS, decisions: [FIRST] } })).toEqual([
-      `decision-${FIRST.block_id}`,
+    expect(drawn({ decisions: { ...DECISIONS, entries: [FIRST] } })).toEqual([
+      `decision-${FIRST.node.id}`,
     ]);
+  });
+
+  test("D5: two documents that each hold a decision d1 are two decisions, in either order", () => {
+    const both = [`decision-${BETA.node.id}`, `decision-${ALPHA.node.id}`];
+    expect(drawn({ decisions: { ...DECISIONS, entries: [ALPHA, BETA] } })).toEqual(both);
+    expect(drawn({ decisions: { ...DECISIONS, entries: [BETA, ALPHA] } })).toEqual(both);
+  });
+
+  test("D6: a Change on one document's d1 leaves the other document's d1 waiting", () => {
+    const decisions = { ...DECISIONS, entries: [ALPHA, BETA] };
+    const on = ({ document }: DecisionEntry): Comment[] =>
+      CHANGES.map((change) => ({
+        ...change,
+        anchor: change.anchor && { ...change.anchor, artifact_id: document?.artifact_id ?? "" },
+      }));
+    expect(drawn({ changes: on(ALPHA), decisions })).toEqual([`decision-${BETA.node.id}`]);
+    expect(drawn({ changes: on(BETA), decisions })).toEqual([`decision-${ALPHA.node.id}`]);
   });
 
   test("D2: a kept decision is none", () => {
     expect([KEPT.kept?.kept_by, KEPT.waiting_review]).toEqual([READER, false]);
-    expect(drawn({ decisions: { ...DECISIONS, decisions: [KEPT] } })).toEqual([]);
+    expect(drawn({ decisions: { ...DECISIONS, entries: [KEPT] } })).toEqual([]);
   });
 
   test("D3: a decision with a person's Change newer than its words, matched by the anchor of a comments?artifact= row, is none", () => {
-    const second = { ...DECISIONS, decisions: [SECOND] };
-    // The captured Change: the reader's comment anchored on the second decision's words.
+    const second = { ...DECISIONS, entries: [SECOND] };
     expect(CHANGES.map((comment) => [comment.author.id, comment.anchor?.quote])).toEqual([
       [READER, "Chosen so the count and the list agree."],
     ]);
     expect(drawn({ changes: CHANGES, decisions: second })).toEqual([]);
-    // Without it, the decision waits for the reader's review.
-    expect(drawn({ changes: [], decisions: second })).toEqual([`decision-${SECOND.block_id}`]);
+    expect(drawn({ changes: [], decisions: second })).toEqual([`decision-${SECOND.node.id}`]);
   });
 
   test("D4: a decision whose every tie names no statement of the coverage read is none", () => {
-    const tied = new Set((FIRST.links ?? []).map((link) => link.to.ref));
+    const tied = new Set((FIRST.shaped ?? []).map((link) => link.to.ref));
     const untied: IssueCoverage = {
       ...COVERAGE,
       requirements: (COVERAGE.requirements ?? []).filter(
@@ -209,9 +247,7 @@ describe("the item table", () => {
       ),
     };
     expect(untied.requirements?.length).toBeGreaterThan(0);
-    expect(drawn({ coverage: untied, decisions: { ...DECISIONS, decisions: [FIRST] } })).toEqual(
-      []
-    );
+    expect(drawn({ coverage: untied, decisions: { ...DECISIONS, entries: [FIRST] } })).toEqual([]);
   });
 
   test("A1: an approval request on the spec waiting on the reader is one item naming the spec and its version", () => {
@@ -246,6 +282,24 @@ describe("the item table", () => {
     ]);
   });
 
+  test("A4: an approval without a listed document uses its lead, if the row supplies one", () => {
+    const items = waitingItems({
+      ...NOTHING,
+      asks: [requestOn([]), { ...APPROVAL, approval: undefined, id: "no-approval" }],
+    });
+    expect(items.map((item) => (item.kind === "approval" ? item.documents : null))).toEqual([
+      [
+        {
+          artifact_id: ISSUE.primary_artifact_id,
+          name: "spec.md",
+          requested_version: 2,
+          version: 2,
+        },
+      ],
+      [],
+    ]);
+  });
+
   test("S1: the Verification document's approval reads stale, by the reader: one stale item", () => {
     expect([VERIFICATION?.approval?.state, VERIFICATION?.approval?.by?.id]).toEqual([
       "stale",
@@ -268,10 +322,11 @@ describe("the item table", () => {
 
   test("S4: it reads approved after the server carried it: none", () => {
     const approval = VERIFICATION?.approval;
-    if (approval === undefined)
-      throw new Error("the captured Verification document has no approval");
+    if (approval?.version === undefined)
+      throw new Error("the captured Verification document has no approval of a version");
     const carried = issueWithVerification({
       ...approval,
+      carries_version: approval.version,
       state: "approved",
       version: approval.latest_version,
     });
@@ -281,7 +336,6 @@ describe("the item table", () => {
   test("T1: an unread me/replies row whose root_author is a person is one thread item", () => {
     expect(COMMENT.root_author).toMatchObject({ id: READER, kind: "user" });
     expect(drawn({ replies: repliesOf([COMMENT]) })).toEqual([`thread-${COMMENT.thread_id}`]);
-    // An agent's root is no daemon's either.
     expect(drawn({ replies: repliesOf([MESSAGE]) })).toEqual([`thread-${MESSAGE.thread_id}`]);
   });
 
@@ -292,8 +346,6 @@ describe("the item table", () => {
 
   test("O1: an open ask whose thread the reader wrote in and an agent wrote last is one item, in the questions part", () => {
     expect(REPLIED.last_reply?.author.id).not.toBe(READER);
-    // `me/replies` leaves such an ask out (`myRepliesOwner`); a row of it is drawn once all the
-    // same, as the question.
     const askRow: MyReplyRow = {
       ...COMMENT,
       kind: "ask",
@@ -307,38 +359,36 @@ describe("the item table", () => {
     ]);
   });
 
-  test("V1: an open ask whose node in ?view=decisions reads overtaken is none", () => {
-    const node = (state: string): NodeStateRead => ({ id: BY_OPTION.id, state });
-    expect(drawn({ asks: [BY_OPTION], nodes: [node("overtaken")] })).toEqual([]);
-    expect(drawn({ asks: [BY_OPTION], nodes: [node("live")] })).toEqual([
-      `question-${BY_OPTION.id}`,
-    ]);
+  test("V2: a decision to review whose entry reads overtaken is none, though it still waits for review", () => {
+    const first = (state: DecisionEntry["state"]) => ({
+      ...DECISIONS,
+      entries: [{ ...FIRST, state }],
+    });
+    expect(FIRST.waiting_review).toBe(true);
+    expect(drawn({ decisions: first("overtaken") })).toEqual([]);
+    expect(drawn({ decisions: first("live") })).toEqual([`decision-${FIRST.node.id}`]);
   });
 
-  test("V2: a decision to review whose node reads overtaken is none", () => {
-    const node = (state: string): NodeStateRead => ({
-      block_id: FIRST.block_id,
-      id: "7d0e3c1a-2b4f-4e6d-9a8b-1c2d3e4f5a6b",
-      state,
-    });
-    const first = { ...DECISIONS, decisions: [FIRST] };
-    expect(drawn({ decisions: first, nodes: [node("overtaken")] })).toEqual([]);
-    expect(drawn({ decisions: first, nodes: [node("live")] })).toEqual([
-      `decision-${FIRST.block_id}`,
+  test("V3: one document's overtaken d1 leaves the other document's d1 waiting", () => {
+    const over = (entry: DecisionEntry): DecisionEntry => ({ ...entry, state: "overtaken" });
+    const decisions = (entries: DecisionEntry[]) => ({ ...DECISIONS, entries });
+    expect(drawn({ decisions: decisions([over(ALPHA), BETA]) })).toEqual([
+      `decision-${BETA.node.id}`,
+    ]);
+    expect(drawn({ decisions: decisions([ALPHA, over(BETA)]) })).toEqual([
+      `decision-${ALPHA.node.id}`,
     ]);
   });
 
   test("N1: items of each kind at different times stand newest first", () => {
     const items = waitingItems(CAPTURED);
-    // The seed wrote each of its items after every write of the one before it (`items`, newest
-    // first), so its order is the list's.
     expect(items.map((item) => `${item.kind}-${item.id}`)).toEqual([
       `thread-${MESSAGE.thread_id}`,
       `thread-${COMMENT.thread_id}`,
       `stale-${VERIFICATION_ID}`,
       `approval-${APPROVAL.id}`,
-      `decision-${SECOND.block_id}`,
-      `decision-${FIRST.block_id}`,
+      `decision-${SECOND.node.id}`,
+      `decision-${FIRST.node.id}`,
       `question-${REPLIED.id}`,
       `question-${IN_WORDS.id}`,
       `question-${BY_OPTION.id}`,
@@ -359,16 +409,12 @@ describe("the item table", () => {
   });
 });
 
-/** The captured approval request, its ask on `artifactId` and its approval naming `slug`. */
 function requestNaming(artifactId: string | null, slug: string): IssueAskRow {
   const named = APPROVAL.approval_artifact;
   if (named === undefined) throw new Error("the captured approval request names no slug");
   return { ...APPROVAL, approval_artifact: { ...named, slug }, artifact_id: artifactId };
 }
 
-// The document an approval request is on, which the header's approval control for it is drawn on
-// (`requestedDocument`), as `main`'s count read it: the ask's own document, else the one its
-// approval names by slug, else the spec.
 describe("the document an approval request is on", () => {
   test("a request with no artifact_id and no slug the issue holds is on the spec", () => {
     expect(APPROVAL.artifact_id).toBeNull();
@@ -395,7 +441,5 @@ test("nothing waits on a reader whose login has not resolved", () => {
 });
 
 test("no decision is drawn until the Changes read answers, so none drawn leaves on its answer", () => {
-  expect(drawn({ changes: undefined, decisions: { ...DECISIONS, decisions: [SECOND] } })).toEqual(
-    []
-  );
+  expect(drawn({ changes: undefined, decisions: { ...DECISIONS, entries: [SECOND] } })).toEqual([]);
 });

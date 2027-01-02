@@ -1,24 +1,20 @@
+import { Button, Field, Input } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
-import { inputMethodKey } from "../../lib/input-method-key";
 import {
-  backdrop40,
-  card,
-  dangerText,
-  inputClasses,
-  primaryButtonBg,
-  primaryButtonDisabled,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textSecondaryOnSurface,
-} from "../../theme/classes";
-import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+  armHeldClick,
+  heldField,
+  refusedFor,
+  useHeldThroughAnswer,
+} from "../../components/held-press";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { dangerText } from "../../theme/shell-classes";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
+import { doubtedNote } from "../writes/keyed-write";
+
+const BLANK_REFUSAL = "The new version needs a summary of what changed.";
 
 export interface NameVersionDialogProps {
-  /** What the last Save was answered with, or null while none failed. */
   error: Error | null;
   onClose: () => void;
   onSave: (summary: string) => void;
@@ -26,12 +22,6 @@ export interface NameVersionDialogProps {
   saving: boolean;
 }
 
-/**
- * The "Name version" toolbar action's confirmation dialog — an in-app dialog rather than
- * `window.prompt`, matching the app's own focus-trap/Escape/backdrop dialog convention
- * (`useDialog`). Unmounts entirely while closed so `useDialog`'s `open` effect (focus trap,
- * Escape, scroll lock) only ever runs while a caller actually wants it showing.
- */
 export function NameVersionDialog({
   error,
   onClose,
@@ -41,26 +31,24 @@ export function NameVersionDialog({
 }: NameVersionDialogProps): ReactNode {
   const [summary, setSummary] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open });
+  const held = useHeldThroughAnswer(saving);
 
   if (!open) {
     return null;
   }
 
   const trimmed = summary.trim();
+  const refusal = trimmed === "" ? BLANK_REFUSAL : undefined;
 
   const commit = (): void => {
-    if (trimmed === "" || saving) {
+    if (trimmed === "" || held) {
       return;
     }
     onSave(trimmed);
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    // The Enter that ends an input method's composition takes the word composed, and is no
-    // Enter of the reader's: it saves nothing. Safari sends it after its compositionend, with
-    // `isComposing` false and keyCode 229 (`inputMethodKey`).
-    if (event.key !== "Enter" || inputMethodKey(event.nativeEvent)) {
+    if (event.key !== "Enter" || inputMethodKey(event)) {
       return;
     }
     event.preventDefault();
@@ -68,59 +56,45 @@ export function NameVersionDialog({
   };
 
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop40}`} onClick={onClose} />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        <div
-          aria-label="Name this version"
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${card}`}
-          ref={dialog.containerRef}
-          role="dialog"
+    <AppDialog
+      backdrop={40}
+      className="space-y-3 xl:any-pointer-coarse:space-y-4"
+      initialFocusRef={inputRef}
+      label="Name this version"
+      onClose={onClose}
+      placement="top-card"
+      width="sm"
+    >
+      <AppDialogTitle>Name this version</AppDialogTitle>
+      <Field label="What changed?">
+        <Input
+          {...heldField(held)}
+          onChange={(event) => setSummary(event.target.value)}
+          onKeyDown={handleInputKeyDown}
+          ref={inputRef}
+          value={summary}
+        />
+      </Field>
+      {error === null ? null : (
+        <p className={`text-sm ${dangerText}`} role="alert">
+          {doubtedNote(error, "the new version", "made", "Saving it again names a new version.") ??
+            "Could not name this version. Try again."}
+        </p>
+      )}
+      <AppDialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
+            commit();
+          }}
+          pending={held}
+          {...refusedFor(refusal)}
+          variant="primary"
         >
-          <h2 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Name this version</h2>
-          <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
-            What changed?
-            <input
-              className={`mt-1 block w-full rounded-lg border px-2 py-1.5 text-sm font-normal outline-none ${inputClasses(false)}`}
-              disabled={saving}
-              onChange={(event) => setSummary(event.target.value)}
-              onKeyDown={handleInputKeyDown}
-              ref={inputRef}
-              type="text"
-              value={summary}
-            />
-          </label>
-          {error === null ? null : (
-            <p className={`text-sm ${dangerText}`} role="alert">
-              {/* A version the reader stopped may have been named, and Save is a press of its
-                  own, under a key of its own. */}
-              {error instanceof SendStoppedError
-                ? stoppedWriteNote("the new version", "made", {
-                    anew: "Saving it again names a new version.",
-                  })
-                : "Could not name this version. Try again."}
-            </p>
-          )}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-              onClick={onClose}
-              type="button"
-            >
-              Cancel
-            </button>
-            <button
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              disabled={trimmed === "" || saving}
-              onClick={commit}
-              type="button"
-            >
-              {saving ? "Saving…" : "Save"}
-            </button>
-          </div>
-        </div>
-      </div>
-    </>
+          {held ? "Saving…" : "Save"}
+        </Button>
+      </AppDialogActions>
+    </AppDialog>
   );
 }

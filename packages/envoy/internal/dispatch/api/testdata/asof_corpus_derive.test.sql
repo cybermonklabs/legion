@@ -1,22 +1,24 @@
 -- asof_corpus_derive.test.sql: the present rows that a read at a cut joins on, derived from a
--- copy of production's event log, for TestAsOfCostOnACorpusCopy (as_of_cost_test.go). It is a
--- test's fixture, so the route-writer guard (TestOnlyTheIssuePatchWritesTheRoute) leaves it out.
+-- copy of production's event log, for TestAsOfCostOnACorpusCopy (as_of_cost_test.go).
 --
 -- The copy is the table corpus.events, which holds the columns of GET /api/v1/events/log: id,
 -- issue_key, artifact_id, project, seq, type, actor, payload and created_at. The shadows read the
 -- present tables beside events (decision 2 of INFRA-4620's plan), and an event refers to its
 -- issue, its document and its project. So the file writes, in this order: projects, issues,
--- artifacts, artifact_versions and document_search, events, asks, comments and messages. Each row
--- takes the columns that the shadows and the routes read from the events of its item: its first
--- event for the columns that no write changes, its newest event for the others. No event holds the
--- text of a document, so the markdown of each document version is empty. No event holds an
--- embedding, a delivery's row, a priority tuple or a link's row, so those tables stay empty.
+-- artifacts, artifact_versions, artifact_version_counts and document_search, events and
+-- issue_sessions, asks, comments and messages. Each row takes the columns that the shadows and the
+-- routes read from the events of its item: its first event for the columns that no write changes,
+-- its newest event for the others. No event holds the text of a document, so the markdown of each
+-- document version is empty. No event holds an embedding, a delivery's row, a priority tuple or a
+-- link's row, so those tables stay empty.
 --
 -- The test runs the file once, in one transaction, on a migrated database whose events table is
 -- empty. The triggers of these tables are off while the file writes: some of them queue work for
 -- the server's loops (block indexes, reference grammar, search term statistics, embeddings), and
 -- the file writes the columns that the others compute (search vectors, ref_key) itself, with the
--- functions those triggers call.
+-- functions those triggers call, and the tables two of them keep (artifact_version_counts, which
+-- the triggers of artifact_versions write, 20261203071001, and issue_sessions, which the insert
+-- trigger of events writes, 20261204124951).
 begin;
 set local statement_timeout = 0;
 set local lock_timeout = 0;
@@ -27,6 +29,7 @@ alter table public.artifacts disable trigger user;
 alter table public.artifact_versions disable trigger user;
 alter table public.document_search disable trigger user;
 alter table public.events disable trigger user;
+alter table public.event_delivery_state disable trigger user;
 alter table public.asks disable trigger user;
 alter table public.comments disable trigger user;
 alter table public.messages disable trigger user;
@@ -124,7 +127,7 @@ update public.projects p
 
 -- The documents: each document that an artifact.created names, each issue's primary document,
 -- and each one an event refers to that none names, with what its events give. An issue's primary
--- document, its spec, is written with the issue (api/issue_create.go: slug spec, name spec.md), and
+-- document, its spec, is written with the issue (api/issues/issuekit/issue_create.go: slug spec, name spec.md), and
 -- the issue's events name it (primary_artifact_id); no artifact.created does, and no
 -- artifact.version holds its version 1, which the issue's create writes at its own time. A slug
 -- that two documents of one owner hold (a document removed and made again) takes the document's
@@ -251,6 +254,12 @@ select x.artifact_id,
  order by x.artifact_id, (x.version->>'number')::integer, x.event_id
     on conflict (artifact_id, number) do nothing;
 
+-- Each document's count of versions, which the triggers of artifact_versions store where they are
+-- on (artifact_version_counts, 20261203071000).
+insert into public.artifact_version_counts (artifact_id, version_count)
+select a.id, (select count(*) from public.artifact_versions v where v.artifact_id = a.id)
+  from public.artifacts a;
+
 insert into public.document_search (artifact_id, number, created_at, search)
 select distinct on (v.artifact_id) v.artifact_id, v.number, v.created_at, v.search
   from public.artifact_versions v
@@ -259,13 +268,29 @@ select distinct on (v.artifact_id) v.artifact_id, v.number, v.created_at, v.sear
 
 -- The event log itself. A project's own event names its project; every other event names its
 -- issue, its document or nothing, as the log answered it. Each is published, so no outbox picks it.
-insert into public.events (id, issue_key, seq, type, actor, payload, notify, published_at, created_at, artifact_id, project_key)
-select e.id, e.issue_key, coalesce(e.seq, 0), e.type, e.actor, e.payload, false, e.created_at, e.created_at, e.artifact_id,
+insert into public.events (id, issue_key, seq, type, actor, payload, notify, created_at, artifact_id, project_key)
+select e.id, e.issue_key, coalesce(e.seq, 0), e.type, e.actor, e.payload, false, e.created_at, e.artifact_id,
        case when e.issue_key is null and e.artifact_id is null and coalesce(e.project, '') <> '' then e.project end
   from corpus.events e
  order by e.id;
 
+insert into public.event_delivery_state (id, published_at)
+select e.id, e.created_at from corpus.events e order by e.id;
+
 select setval(pg_get_serial_sequence('public.events', 'id'), (select max(e.id) from public.events e));
+
+-- The (issue, session) pairs of the log, each with its first time (20261204124950's
+-- issue_sessions), which events_issue_sessions_inserted writes for each session event while the
+-- events' triggers are on: the rows main's group by reads from events (legion's sessionWrote), with
+-- that trigger's guard. Those triggers are off here, so nothing else writes them.
+insert into public.issue_sessions (issue_key, session_id, first_at)
+select e.issue_key, e.actor->>'id', min(e.created_at)
+  from public.events e
+ where e.issue_key is not null and e.actor->>'kind' = 'session' and e.actor->>'id' is not null
+ group by 1, 2
+    on conflict (issue_key, session_id) do update
+   set first_at = excluded.first_at
+ where excluded.first_at < public.issue_sessions.first_at;
 
 -- The asks: each ask an ask.opened names, its columns from its newest event of its state.
 create temporary table corpus_ask_opened on commit drop as
@@ -445,16 +470,25 @@ update public.messages m
  where c.id = m.id and pg_input_is_valid(c.payload->>'in_reply_to', 'uuid')
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
 
+-- Every corpus message stands for a post of the base, which has a comment of its id. The copy makes
+-- it here, once each message names the one it answers, with comments' triggers off, so its search
+-- vector is written as the corpus comments' is above.
+select public.message_comments_make(array(select id from public.messages));
+update public.comments c
+   set search = public.search_vector('', public.search_text(c.body))
+ where c.moved and c.search is null;
+
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;
 alter table public.artifacts enable trigger user;
 alter table public.artifact_versions enable trigger user;
 alter table public.document_search enable trigger user;
 alter table public.events enable trigger user;
+alter table public.event_delivery_state enable trigger user;
 alter table public.asks enable trigger user;
 alter table public.comments enable trigger user;
 alter table public.messages enable trigger user;
 
 analyze public.projects, public.issues, public.artifacts, public.artifact_versions, public.document_search, public.events,
-        public.asks, public.comments, public.messages;
+        public.issue_sessions, public.asks, public.comments, public.messages;
 commit;

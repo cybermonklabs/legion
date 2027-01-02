@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// TestADevelopmentStoreIsWrittenOnlyForABrokerOnThisMachine: the memory store is a local stack's
-// development store, so a broker whose settings name it is refused unless its host is loopback,
-// before the file the settings name is opened. Control: the same settings from a loopback broker
-// open the writer.
 func TestADevelopmentStoreIsWrittenOnlyForABrokerOnThisMachine(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -29,6 +25,7 @@ func TestADevelopmentStoreIsWrittenOnlyForABrokerOnThisMachine(t *testing.T) {
 		{"http://localhost:8080", true},
 		{"https://broker.example", false},
 		{"https://10.0.0.7", false},
+		{"https://LOCALHOST", false},
 	} {
 		w, err := openSecretBackend(context.Background(), secretstore.WriterOptions{}, cipheraddr.New(row.broker), memorySettings(path))
 		switch {

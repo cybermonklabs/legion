@@ -10,8 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// countingStatements counts, on every connection of a pool, the queries whose text is one of its
-// own.
 type countingStatements struct {
 	text  string
 	count atomic.Int64
@@ -26,27 +24,10 @@ func (c *countingStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d
 
 func (c *countingStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// countingPool is openIsolatedStoreWithPool's configure for a pool whose connections count the
-// queries of one text.
 func countingPool(counter *countingStatements) func(*pgxpool.Config) {
 	return func(config *pgxpool.Config) { config.ConnConfig.Tracer = counter }
 }
 
-// A boot judges and applies what its prepare did not read as recorded, and nothing else. The
-// prepare reads every row of schema_migrations and judges each against the whole set, in one
-// transaction under the runner's advisory key (prepareVersionTable, pgmigrate.ReconcileRecorded);
-// a migration that judgment read as recorded is applied, so the runner takes no locked
-// transaction or connection of its own for it. Before this, a boot of an already-migrated
-// database took one for every migration of the set, on every boot of every process, and 339
-// times over in the dispatch-memory suite, which starts a server per measured window.
-//
-// The three migrates below are the three cases: an empty database, where every migration is
-// applied and judged; the same set again, where nothing is; and a set with one migration more,
-// where that one alone is applied and judged, so the skip cannot be a boot that does nothing.
-//
-// Control: take the `recorded[migration.Version]` skip out of migrateThrough and the second
-// migrate judges all five again (5, not 0), and the third all six (6, not 1), and this fails on
-// the first of them.
 func TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -104,7 +85,101 @@ func TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded(t *testing.T
 	}
 }
 
-// recordedVersionCount is how many versions schema_migrations records.
+const wholeVersionRead = `select version, name, checksum, applied_checksum from "schema_migrations" order by version`
+
+// TestAWalkReadsItsVersionTableWholeAsOftenWhateverItsLength is a walk that judges its version
+// table whole once, not once for each migration (pgmigrate.Judged): a walk of five migrations,
+// a marked index build and a non-transactional drop among them, reads the table whole as often as
+// a walk of one.
+func TestAWalkReadsItsVersionTableWholeAsOftenWhateverItsLength(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	five := fstest.MapFS{
+		"migrations/0001_a.up.sql":         {Data: []byte("create table a (id int)")},
+		"migrations/0002_a_id.up.sql":      {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists a_id on a (id);")},
+		"migrations/0003_b.up.sql":         {Data: []byte("create table b (id int)")},
+		"migrations/0004_drop_a_id.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ndrop index concurrently if exists a_id;")},
+		"migrations/0005_c.up.sql":         {Data: []byte("create table c (id int)")},
+	}
+	one := fstest.MapFS{"migrations/0001_a.up.sql": five["migrations/0001_a.up.sql"]}
+	reads := map[int]int64{}
+	for _, set := range []fstest.MapFS{one, five} {
+		counted := &countingStatements{text: wholeVersionRead}
+		store := openIsolatedStoreWithPool(t, countingPool(counted))
+		if err := store.migrate(ctx, set); err != nil {
+			t.Fatalf("migrate the set of %d: %v", len(set), err)
+		}
+		if got := recordedVersionCount(t, store); got != len(set) {
+			t.Fatalf("schema_migrations holds %d rows after the set of %d", got, len(set))
+		}
+		reads[len(set)] = counted.count.Load()
+	}
+	if reads[1] == 0 {
+		t.Fatalf("the walk of one migration read schema_migrations whole no time: wholeVersionRead is not the statement the runner sends, so the counts prove nothing")
+	}
+	if reads[5] != reads[1] {
+		t.Errorf("the walk of five migrations read schema_migrations whole %d times, the walk of one %d; want as often", reads[5], reads[1])
+	}
+}
+
+type lentPrepares struct {
+	statements, prepares atomic.Int64
+}
+
+func (l *lentPrepares) TraceQueryStart(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	if lentRaw(conn) {
+		l.statements.Add(1)
+	}
+	return ctx
+}
+
+func (*lentPrepares) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*lentPrepares) TracePrepareStart(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareStartData) context.Context {
+	return ctx
+}
+
+func (l *lentPrepares) TracePrepareEnd(_ context.Context, conn *pgx.Conn, data pgx.TracePrepareEndData) {
+	if !data.AlreadyPrepared && lentRaw(conn) {
+		l.prepares.Add(1)
+	}
+}
+
+// TestAWalkPreparesAsManyStatementsWhateverItsLength checks that the runner prepares no statement for an
+// ordinary migration on the connection it holds for that migration, where each step's reset has emptied
+// pgx's statement cache: a walk of five ordinary migrations, two of which first lock the table they alter,
+// prepares as many statements on the runner's connections as a walk of one.
+func TestAWalkPreparesAsManyStatementsWhateverItsLength(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	five := fstest.MapFS{
+		"migrations/0001_a.up.sql":      {Data: []byte("create table a (id int)")},
+		"migrations/0002_b.up.sql":      {Data: []byte("create table b (id int)")},
+		"migrations/0003_a_note.up.sql": {Data: []byte("alter table a add column note text")},
+		"migrations/0004_c.up.sql":      {Data: []byte("create table c (id int)")},
+		"migrations/0005_b_note.up.sql": {Data: []byte("alter table b add column note text")},
+	}
+	one := fstest.MapFS{"migrations/0001_a.up.sql": five["migrations/0001_a.up.sql"]}
+	statements, prepares := map[int]int64{}, map[int]int64{}
+	for _, set := range []fstest.MapFS{one, five} {
+		counted := &lentPrepares{}
+		store := openIsolatedStoreWithPool(t, func(config *pgxpool.Config) { config.ConnConfig.Tracer = counted })
+		if err := store.migrate(ctx, set); err != nil {
+			t.Fatalf("migrate the set of %d: %v", len(set), err)
+		}
+		if got := recordedVersionCount(t, store); got != len(set) {
+			t.Fatalf("schema_migrations holds %d rows after the set of %d", got, len(set))
+		}
+		statements[len(set)], prepares[len(set)] = counted.statements.Load(), counted.prepares.Load()
+	}
+	if statements[5] <= statements[1] {
+		t.Fatalf("the walk of five sent %d statements on the runner's connections, the walk of one %d: the tracer does not see the runner's statements, so the counts prove nothing", statements[5], statements[1])
+	}
+	if prepares[5] != prepares[1] {
+		t.Errorf("the walk of five migrations prepared %d statements on the runner's connections, the walk of one %d; want as many", prepares[5], prepares[1])
+	}
+}
+
 func recordedVersionCount(t *testing.T, store *Store) int {
 	t.Helper()
 	var rows int

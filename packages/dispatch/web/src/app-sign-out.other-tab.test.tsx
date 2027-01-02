@@ -5,27 +5,20 @@ import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError } from "./api/client";
+import { DispatchQueryClient } from "./api/query-client";
+import { limitBackgroundReads, readContext, waitForStart } from "./api/read-purpose";
 import { aliceWrite, otherTab, renderApp } from "./app-sign-out-fixture";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SIGN_OUT_SETTLE_MS } from "./features/shell/sign-in-channel";
-import { writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import { preloadRoute, routeAt } from "./route-loaders";
+import "./features/margin/Margin";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await preloadRoute(routeAt("/"));
 });
 
-// The sign-out rows of another tab's sign-out, which holds this tab's writes for the person it
-// signs out until that tab says how it ended, or goes: the writes are discarded once Dispatch has
-// ended the session, and go on once it still names the person. The rows of this tab's own
-// sign-out are in `app-sign-out.test.tsx`.
-
-// W57. A tab whose sign-out held this tab's writes went without saying how it ended: it closed,
-// crashed or was discarded, so only Dispatch knows whether the sign-out landed. This tab reads
-// who is signed in before it decides. Dispatch's `401 NO_IDENTITY` says the sign-out landed, so
-// the changes the person chose to discard go here too - keeping them would send, at their next
-// sign-in, the very writes they discarded.
 test("the writes held for a tab that went are discarded once whoami says the sign-out landed", async () => {
   jest.useFakeTimers();
   let signedIn = true;
@@ -47,7 +40,6 @@ test("the writes held for a tab that went are discarded once whoami says the sig
 
     signer.say({ signingOut: "alice" });
     await screen.findByText("CORE-1 set to done — Waiting for a sign-out in another tab");
-    // Dispatch answers that tab's sign-out, and it goes before it can say so.
     signedIn = false;
     signer.close();
 
@@ -64,19 +56,115 @@ test("the writes held for a tab that went are discarded once whoami says the sig
   }
 });
 
-// W57. The same tab going while the person is still signed in - its sign-out was refused, or
-// never answered - leaves their writes exactly where they stood. The first read still names
-// them, which settles nothing while that tab's request may still be reaching Dispatch, so the
-// hold stays on and nothing of theirs goes out for `SIGN_OUT_SETTLE_MS`; the read after it still
-// names them, and only then do the writes go on.
-test("the writes held for a tab that went go on once whoami still names the person", async () => {
+test("another person's sign-in is followed at once, with one read for all tabs that report it, and the same person's within the budget", async () => {
+  let login = "alice";
+  const waits: boolean[] = [];
+  const answer = Promise.withResolvers<void>();
+  const app = renderApp({
+    whoAmI: async () => {
+      const start = waitForStart(readContext());
+      waits.push(start !== undefined);
+      await start;
+      if (login === "bob") await answer.promise;
+      return { event_head: "0", kind: "user", login };
+    },
+  });
+  const told: unknown[] = [];
+  const others = new BroadcastChannel("dispatch-sign-in");
+  others.addEventListener("message", (event: MessageEvent) => told.push(event.data));
+  const threeTabsReport = async (ask: string) => {
+    waits.splice(0);
+    for (let tab = 0; tab < 3; tab += 1) others.postMessage(login);
+    others.postMessage({ ask, tab: "tab-2", unsentOf: "alice" });
+    await waitFor(() => expect(told).toContainEqual(expect.objectContaining({ answer: ask })));
+  };
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    limitBackgroundReads({ claim: () => Promise.withResolvers<number>().promise });
+
+    login = "bob";
+    await threeTabsReport("another person");
+    expect(waits).toEqual([false]);
+    answer.resolve();
+    await screen.findByText(wholeText("Signed in as bob"));
+
+    await threeTabsReport("the same person");
+    expect(waits).toEqual([true]);
+  } finally {
+    limitBackgroundReads(undefined);
+    others.close();
+    app.teardown();
+  }
+});
+
+for (const { code, opens, questions, when } of [
+  {
+    code: 1008,
+    opens: true,
+    questions: 2,
+    when: "another tab reports it and Dispatch closes the socket before the answer",
+  },
+  {
+    code: 1006,
+    opens: false,
+    questions: 2,
+    when: "another tab reports it and Dispatch refuses the socket before the answer",
+  },
+  { code: 1008, opens: true, questions: 1, when: "only Dispatch tells it, by closing the socket" },
+]) {
+  test(`a tab follows a sign-out while the budget gives no start, when ${when}`, async () => {
+    let signedIn = true;
+    const waits: boolean[] = [];
+    const answer = Promise.withResolvers<void>();
+    const app = renderApp({
+      queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+      whoAmI: async () => {
+        const start = waitForStart(readContext());
+        waits.push(start !== undefined);
+        await start;
+        if (signedIn) return { event_head: "0", kind: "user", login: "alice" };
+        await answer.promise;
+        throw new ApiError(401, { code: "NO_IDENTITY", error: "unauthorized" });
+      },
+    });
+    const others = new BroadcastChannel("dispatch-sign-in");
+    try {
+      await screen.findByText(wholeText("Signed in as alice"));
+      const socket = await waitFor(() => app.sockets.latest());
+      if (opens) act(() => socket.open());
+      limitBackgroundReads({ claim: () => Promise.withResolvers<number>().promise });
+      signedIn = false;
+      waits.splice(0);
+
+      if (questions === 2) {
+        others.postMessage(null);
+        await waitFor(() => expect(waits).toHaveLength(1));
+      }
+      act(() => socket.drop(code));
+      await waitFor(() => expect(waits).toHaveLength(questions));
+      expect(waits).not.toContain(true);
+      answer.resolve();
+      await screen.findByRole("link", { name: "Sign in with Google" });
+    } finally {
+      limitBackgroundReads(undefined);
+      others.close();
+      app.teardown();
+    }
+  });
+}
+
+test("the writes held for a tab that went go on once whoami still names the person, also where the budget gives no start", async () => {
   jest.useFakeTimers();
   const app = renderApp({
-    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
+    whoAmI: async () => {
+      await waitForStart(readContext());
+      return { event_head: "0", kind: "user", login: "alice" };
+    },
   });
   const signer = otherTab("tab-2");
   try {
     await screen.findByText(wholeText("Signed in as alice"));
+    limitBackgroundReads({ claim: () => Promise.withResolvers<number>().promise });
     await waitFor(() =>
       expect(signer.told).toContainEqual(expect.objectContaining({ here: true }))
     );
@@ -89,7 +177,6 @@ test("the writes held for a tab that went go on once whoami still names the pers
     const held = attempts.length;
     signer.close();
 
-    // Nothing goes out while the question is open, however the first read answered.
     await tick(SIGN_OUT_SETTLE_MS - 500);
     expect(attempts).toHaveLength(held);
     expect(
@@ -105,18 +192,15 @@ test("the writes held for a tab that went go on once whoami still names the pers
     ).toEqual(["CORE-1 set to done"]);
     expect(screen.getByText(wholeText("Signed in as alice"))).toBeTruthy();
   } finally {
+    limitBackgroundReads(undefined);
     realClock();
     signer.close();
     app.teardown();
   }
 });
 
-/** The person this page's whoami names while it answers one. */
 type SignedInUser = { event_head: string; kind: "user"; login: string };
 
-/** The app at `/` for alice, holding a write of hers for another tab's sign-out (`tab-2`), its
- *  whoami answered alice until `signedIn` turns false, and then Dispatch's `401 NO_IDENTITY` -
- *  except a read `parked` is set for, which waits for the test to answer it. */
 async function holdingForAnotherTab() {
   const state: {
     parked?: { promise: Promise<SignedInUser>; resolve: (user: SignedInUser) => void };
@@ -144,9 +228,6 @@ async function holdingForAnotherTab() {
   return { app, attempts, signer, state };
 }
 
-/** Whether alice's held write was discarded, here and in what this tab keeps, with nothing of it
- *  sent after the sign-out and no sign-in page offering it back. Its caller holds the fake
- *  clock: the window nothing goes out in is moved past here rather than waited out. */
 async function discardedFor(app: ReturnType<typeof renderApp>, attempts: string[]) {
   await screen.findByRole("link", { name: "Sign in with Google" });
   expect(writesOf(app.queryClient).rows()).toEqual([]);
@@ -157,10 +238,6 @@ async function discardedFor(app: ReturnType<typeof renderApp>, attempts: string[
   expect(attempts).toHaveLength(made);
 }
 
-// A 401 for a login this tab holds writes for, for another tab's sign-out, is that sign-out
-// landing: Dispatch ended the session the sign-out asked it to end. It discards alice's write
-// whichever reaches this tab first. Here the tab's own sign-in check answers 401 first - Dispatch
-// closed its live socket as it ended the session - while the hold is still on.
 test("a 401 while another tab's sign-out holds the writes discards them, before that tab goes", async () => {
   jest.useFakeTimers();
   const { app, attempts, signer, state } = await holdingForAnotherTab();
@@ -168,7 +245,6 @@ test("a 401 while another tab's sign-out holds the writes discards them, before 
     state.signedIn = false;
     await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
     await discardedFor(app, attempts);
-    // That tab going afterwards changes nothing: there is nothing of alice's left to hold.
     signer.close();
     await tick(200);
     expect(writesOf(app.queryClient).rows()).toEqual([]);
@@ -179,10 +255,6 @@ test("a 401 while another tab's sign-out holds the writes discards them, before 
   }
 });
 
-// The other order: the tab goes first, and the whoami read its going starts was sent before
-// Dispatch ended the session, so it answers 200 - but only after this tab's own sign-in check,
-// read after the session ended, answered 401 under the hold. The 401 decided; the late 200
-// lets go of a hold that has nothing left in it.
 test("a 401 while another tab's sign-out holds the writes discards them, after that tab goes", async () => {
   jest.useFakeTimers();
   const { app, attempts, signer, state } = await holdingForAnotherTab();
@@ -202,17 +274,11 @@ test("a 401 while another tab's sign-out holds the writes discards them, after t
   }
 });
 
-// The third order, the one WebKit takes: the tab goes, its whoami read answers 200 because the
-// sign-out's own request had not reached Dispatch yet, the hold is let go - and Dispatch ends the
-// session a moment later. That release is unsettled (`Writes.releaseUnsettled`), so the lapse
-// that follows it is that sign-out landing late, and the writes it would discard go rather than
-// being kept for a sign-in the person discarded them before.
 test("a 401 just after a gone tab's hold was let go discards the writes it held", async () => {
   jest.useFakeTimers();
   const { app, attempts, signer, state } = await holdingForAnotherTab();
   try {
     signer.close();
-    // Both reads its going makes still name alice, so the hold is let go and the write goes on.
     await waitFor(() =>
       expect(screen.queryByText(/Waiting for a sign-out in another tab/)).not.toBeInTheDocument()
     );
@@ -226,10 +292,6 @@ test("a 401 just after a gone tab's hold was let go discards the writes it held"
   }
 });
 
-// A release that decides over time ends the hold it was deciding about and no later one. The
-// first tab crashes, and while this tab reads who is signed in over `SIGN_OUT_SETTLE_MS` another
-// tab signs the same person out: that sign-out is live, so nothing of theirs goes out when the
-// read comes back, and it is that tab's to end.
 test("a sign-out begun while a gone tab's hold is being decided keeps the writes held", async () => {
   jest.useFakeTimers();
   const { app, attempts, signer } = await holdingForAnotherTab();
@@ -242,14 +304,12 @@ test("a sign-out begun while a gone tab's hold is being decided keeps the writes
     );
     second.say({ signingOut: "alice" });
 
-    // Well past the settle the first release would have ended at: the second sign-out holds.
     await tick(SIGN_OUT_SETTLE_MS + 1_500);
     expect(attempts).toHaveLength(held);
     expect(
       screen.getByText("CORE-1 set to done — Waiting for a sign-out in another tab")
     ).toBeTruthy();
 
-    // It ends as that tab says, and only then do the writes go on.
     second.say({ stillSignedIn: "alice" });
     await waitFor(() => expect(attempts.length).toBeGreaterThan(held));
     expect(screen.queryByText(/Waiting for a sign-out in another tab/)).not.toBeInTheDocument();
@@ -261,8 +321,6 @@ test("a sign-out begun while a gone tab's hold is being decided keeps the writes
   }
 });
 
-// A lapse with no other tab's sign-out holding the writes is a lapse, as before: they are kept
-// for the person's next sign-in.
 test("a 401 with no other tab's sign-out holding the writes keeps them", async () => {
   jest.useFakeTimers();
   const { app, signer, state } = await holdingForAnotherTab();
@@ -283,18 +341,7 @@ test("a 401 with no other tab's sign-out holding the writes keeps them", async (
   }
 });
 
-// W51. Another tab's sign-out holds the person's writes here as a lease, and each held write says
-// what it waits for. A signing-out tab that dies without a word - crashed, killed, frozen - stops
-// saying its sign-out is out, and within 6 s of the last time it did this tab takes it for gone;
-// the writes go on once the sign-in check, read twice over `SIGN_OUT_SETTLE_MS`, still names the
-// person both times.
 test("a tab holding writes for another tab's sign-out resumes them once its lease lapses", async () => {
-  // On the fake clock, so the lease and the settle after it are moved past in steps of
-  // `STEP_MS` rather than waited out, and the time the writes resume is counted in those steps:
-  // the steps are the only thing that moves the clock between the hold and the resume, with the
-  // real turns each step needs for what it set going (`onRealTurns`, one step every
-  // `TURNS_PER_STEP` turns), so no poll of `waitFor`, whose count depends on how loaded the
-  // machine is, moves it (dispatch://INFRA-1505).
   jest.useFakeTimers();
   const app = renderApp({
     whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),

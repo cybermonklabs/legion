@@ -1,116 +1,152 @@
-import { dispatchWritingBox } from "@legion/contracts";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-
+import type { Artifact, ArtifactApproval } from "@legion/contracts";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import {
-  api,
+  Button,
+  Chip,
+  ChipText,
+  type ChipTextProps,
+  type StatedTone,
+  XL_CLEARANCE_FOR_28,
+} from "@legion/design/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type HTMLAttributes,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import {
   type CreateArtifactReviewInput,
+  createArtifactReviewRequest,
   isCapExceeded,
+  isReviewVersionMoved,
   isSpecFormRefusal,
 } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
-import type { Artifact, ArtifactApproval } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { artifactReviewsQuery } from "../../api/queries";
+import { readWithinBound } from "../../api/read-bound";
+import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
+import { armHeldClick } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
+import { QueryError } from "../../components/QueryError";
+import { PagePalette, usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { focusIsLoose } from "../../lib/roving";
+import { pageFailedText, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  backdrop40,
-  card,
   dangerText,
-  focusBorder,
-  focusVisibleRing,
-  growingField,
-  pageFailedText,
-  pageHairBorder,
-  pageHeaderControl,
-  pageInkBorder,
-  pageInkFill,
   pageInkText,
-  pageLineBorder,
   pageMutedText,
-  pagePaperBg,
   pageQuietText,
-  primaryButtonBg,
-  primaryButtonDisabled,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textMutedOnSurface,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
+import { withRefusalReason } from "../inbox/answer-failure";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { Timestamp } from "../refs/Timestamp";
-import { textSourceOf } from "../refs/text-references";
-import { focusOnDocument } from "../shell/roving";
-import { useDialog } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { WHOLE_TEXT } from "../refs/task-comments";
+import { documentSourceOf } from "../refs/text-references";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
+import { KeptWriteNotice } from "../writes/KeptWriteNotice";
+import { doubtedNote, endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
+import { LateStatus } from "../writes/LateStatus";
+import { keptNote, type LateWrite, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useWriteSelection } from "../writes/useWrites";
+import { pressStillReaders } from "../writes/write-store";
+import { notConfirmedText, stillSendingText } from "../writes/write-words";
 import {
-  approvalRefusalKey,
+  approvalRefusalRead,
   type FormRefusalPress,
-  focusIsFreeFor,
+  keptOfVersions,
+  pressOfKeptRetry,
   pressOn,
-  requestVersions,
+  refusedForOlderVersion,
   setFormRefusal,
+  settlePress,
+  showFormRefusal,
+  showKeptRefusal,
   takeFormRefusalFocus,
   useFormRefusal,
+  useFormRefusalFocusOwed,
   useRefusalSurface,
 } from "./form-refusals";
+import { reviewReadKeys } from "./review-reads";
+import { refusedReviews, reviewWrite } from "./review-write";
 
-/**
- * Each colour the chip, its two actions and its two dialogs draw inside `NoTooltips`, the new
- * issue page's, by the role `main`'s colour has: a dialog is the page's paper inside its hairline
- * rule over the icon rail's dark, the one page colour dark in both schemes; its heading and a
- * review are the ink, the reviewer's reason and a label the muted grey, Close and a pending read
- * the quiet grey, a refusal the failed red; Approve and the
- * dialog's Request changes are filled with the ink, as the header's one filled control is, and
- * the other actions are the header's control. The reason box keeps `main`'s focus rule, the
- * application's one focus indicator.
- *
- * They stand in this table, not beside `main`'s classes, because `theme/text-on-background.test.ts`
- * pairs each text class with the nearest enclosing ground of the same file across both branches
- * of a ternary: a page colour written beside `main`'s would pair `main`'s words with the page's
- * paper and the page's words with `main`'s card. Each pair here is one `theme/classes.ts`
- * registers for the page.
- */
+const REVIEW_WORDS = Object.freeze({
+  failed: "Could not record your review.",
+  late: stillSendingText("review", "made"),
+  made: "made",
+  read_then_request:
+    "Close this dialog and read it, then request changes again. Your reason is kept.",
+  read_then_review: "Read it, then review again.",
+  request_changes_anew: "Request changes sends a new review.",
+  what: "your review",
+} as const);
+
+function reviewSubject(artifactId: string): string {
+  return `review:${artifactId}`;
+}
+
+function movedText(refusal: Error, name: string, next: string): string {
+  const lead = endedWithoutVerdict(refusal)
+    ? `${notConfirmedText(REVIEW_WORDS.what, REVIEW_WORDS.made)} A newer version of ${name} was saved.`
+    : `Nothing was recorded, because a newer version of ${name} was saved.`;
+  return `${lead} ${next}`;
+}
+
 const ON_PAGE = {
-  action: `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
-  backdrop: "bg-icon-rail/40",
-  dialog: `${pageHairBorder} ${pagePaperBg}`,
-  dismiss: pageQuietText,
   failure: pageFailedText,
-  filled: `${pageInkFill} refused:cursor-not-allowed refused:bg-page-hair refused:text-page-muted`,
-  heading: pageInkText,
-  label: pageMutedText,
   pending: pageQuietText,
   reason: pageMutedText,
-  reasonBox: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
+  refusal: pageQuietText,
   review: pageInkText,
 } as const;
 
-/** The version an approval speaks for: `version` when the review named one, else the document's
- *  latest. */
+const TONES: Readonly<Record<string, StatedTone>> = {
+  approved: "success",
+  awaiting: "waiting",
+  changes_requested: "refused",
+  stale: "waiting",
+};
+
 export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
 }
 
-/** The chip's words. `latest` is the issue page's word for the latest version, given inside
- *  `NoTooltips` alone: there a stale chip draws the latest version, which its `title` says
- *  everywhere else. */
-function approvalLabel(approval: ArtifactApproval, latest?: string): string {
-  // A plan is approved by its plan review, never by a person, and its chip says so.
+export function documentVersion(approval: ArtifactApproval, artifactId: string): number {
+  return (
+    approval.documents?.find(({ artifact_id }) => artifact_id === artifactId)?.version ??
+    approval.latest_version
+  );
+}
+
+export const APPROVAL_NOT_REQUESTED_LABEL = "Not requested";
+
+export function approvalRequested(
+  approval: ArtifactApproval | null | undefined
+): approval is ArtifactApproval {
+  return approval != null && approval.state !== "draft";
+}
+
+export function approvalLabel(
+  approval: ArtifactApproval,
+  latest?: string,
+  showScope = true
+): string {
   const approved = approval.kind === "plan_review" ? "Approved by plan review" : "Approved";
   const version = approvalVersion(approval);
   switch (approval.state) {
     case "draft":
       return "Draft";
     case "awaiting":
-      return `Awaiting approval${approvalScope(approval)}`;
+      return `Awaiting approval${showScope ? approvalScope(approval) : ""}`;
     case "approved":
       return `${approved} v${version}`;
     case "stale":
@@ -120,14 +156,10 @@ function approvalLabel(approval: ArtifactApproval, latest?: string): string {
     case "changes_requested":
       return "Changes requested";
     default:
-      // The route table carries the state as a plain string. Dispatch writes one of the five
-      // above; one this build does not know reads as itself, as an unknown capability does
-      // (`capabilityLabel`), rather than leaving the chip blank.
       return approval.state;
   }
 }
 
-/** The documents an open request covers, when it covers more than the one being read. */
 function approvalScope(approval: ArtifactApproval): string {
   const documents = approval.documents ?? [];
   if (documents.length < 2) {
@@ -137,242 +169,249 @@ function approvalScope(approval: ArtifactApproval): string {
   return ` of ${named.slice(0, -1).join(", ")} and ${named[named.length - 1]}`;
 }
 
-/** The versions an Approve of `artifact` judges: each document of its open request at the version
- *  the request names, or the document's latest version when the request names it alone
- *  (`requestVersions`), as each card of the request writes them. */
-function approvalVersionsOf(artifact: Artifact): string | undefined {
-  return requestVersions(artifact.approval?.documents, {
-    artifact_id: artifact.id,
-    version: artifact.approval?.latest_version,
-  });
+export function ApprovalText({
+  children,
+  label,
+  room = false,
+  size,
+  state = "draft",
+  wrap = false,
+  ...marks
+}: Pick<HTMLAttributes<HTMLSpanElement>, "children" | "title"> &
+  Pick<ChipTextProps, "size" | "wrap"> & {
+    readonly label?: string;
+    readonly room?: boolean;
+    readonly state?: ArtifactApproval["state"];
+  }): ReactNode {
+  const page = usePageWords();
+  return (
+    <span
+      {...page?.pageChrome}
+      {...marks}
+      aria-hidden={room || undefined}
+      className={`flex ${wrap ? "min-w-0" : "max-w-full shrink-0"} ${room ? "invisible" : ""}`}
+    >
+      <PagePalette>
+        <ChipText
+          label={label ?? page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
+          size={size}
+          tone={TONES[state] ?? "draft"}
+          wrap={wrap}
+        />
+      </PagePalette>
+      {children}
+    </span>
+  );
 }
 
-function ReviewsDialog({
+export function ReviewsDialog({
   artifactId,
   issueKey,
   onClose,
+  restoreFocusTo,
 }: {
   artifactId: string;
-  /** The issue the document is on, which each review's reason is a text of. */
   issueKey: string | null;
   onClose: () => void;
+  restoreFocusTo?: () => HTMLElement | null;
 }): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
   const page = usePageWords();
-  const reviews = useQuery({
-    queryFn: () => api.listArtifactReviews(artifactId),
-    queryKey: ["artifact-reviews", artifactId],
-  });
+  const reviews = useQuery(artifactReviewsQuery(artifactId));
 
   return (
-    <>
-      <div
-        aria-hidden="true"
-        className={`fixed inset-0 z-40 ${page === null ? backdrop40 : ON_PAGE.backdrop}`}
-        onClick={onClose}
-      />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        <div
-          aria-label="Reviews"
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-md space-y-3 rounded-lg border p-4 shadow-xl ${page === null ? card : ON_PAGE.dialog}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <div className="flex items-center justify-between gap-3">
-            <h2
-              className={`text-sm font-semibold ${page === null ? textSecondaryOnSurface : ON_PAGE.heading}`}
-            >
-              Reviews
-            </h2>
-            <button
-              className={`text-sm font-medium ${page === null ? textMutedOnSurface : ON_PAGE.dismiss}`}
-              onClick={onClose}
-              type="button"
-            >
-              Close
-            </button>
-          </div>
-          {reviews.isPending ? (
-            <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
-              Loading reviews…
-            </p>
-          ) : reviews.isError ? (
-            <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}>
-              Could not load reviews.
-            </p>
-          ) : reviews.data.length === 0 ? (
-            <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
-              No reviews yet.
-            </p>
-          ) : (
-            <ul className="space-y-3">
-              {reviews.data.map((review) => (
-                <li key={review.id}>
-                  <p
-                    className={`text-sm font-medium ${page === null ? textPrimaryOnSurface : ON_PAGE.review}`}
-                  >
-                    <AgentName actor={review.actor} inline />{" "}
-                    {review.state === "approved" ? "approved" : "requested changes on"} v
-                    {review.version} · <Timestamp at={review.created_at} />
-                  </p>
-                  {review.reason === null ? null : (
-                    <div
-                      className={`mt-1 text-sm ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
-                    >
-                      <MarkdownBody
-                        markdown={review.reason}
-                        source={textSourceOf("artifact", artifactId, issueKey)}
-                        surface="approval-review-reason"
-                        tree={review.reason_tree}
-                      />
-                    </div>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
+    <PagePalette>
+      <AppDialog
+        backdrop={40}
+        className="space-y-3"
+        label="Reviews"
+        onClose={onClose}
+        placement="top-card"
+        restoreFocusTo={restoreFocusTo}
+        width="md"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <AppDialogTitle>Reviews</AppDialogTitle>
+          <Button onClick={onClose} variant="ghost">
+            Close
+          </Button>
         </div>
-      </div>
-    </>
+        {reviews.isPending ? (
+          <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
+            Loading reviews…
+          </p>
+        ) : reviews.isError ? (
+          <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}>
+            Could not load reviews.
+          </p>
+        ) : reviews.data.length === 0 ? (
+          <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
+            No reviews yet.
+          </p>
+        ) : (
+          <ul className="space-y-3">
+            {reviews.data.map((review) => (
+              <li key={review.id}>
+                <p
+                  className={`text-sm font-medium ${page === null ? textPrimaryOnSurface : ON_PAGE.review}`}
+                >
+                  <AgentName actor={review.actor} inline />{" "}
+                  {review.state === "approved" ? "approved" : "requested changes on"} v
+                  {review.version} · <Timestamp at={review.created_at} />
+                </p>
+                {review.reason === null ? null : (
+                  <div
+                    className={`mt-1 text-sm ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
+                  >
+                    <MarkdownBody
+                      taskComments={WHOLE_TEXT}
+                      markdown={review.reason}
+                      source={documentSourceOf(artifactId, issueKey)}
+                      surface="approval-review-reason"
+                      tree={review.reason_tree}
+                      wholeText
+                    />
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </AppDialog>
+    </PagePalette>
   );
 }
 
 function RequestChangesDialog({
+  documentName,
   error,
   initialReason = "",
   issueKey,
+  late,
   onClose,
+  onStop,
   onSubmit,
+  popupRef,
   project,
   saving,
 }: {
-  /** What the server answered the last request for changes with, or null while none was
-   *  refused. */
+  documentName: string;
   error: Error | null;
-  /** The reason the field opens with: what Dispatch wrote for the author when it refused the
-   *  person's approval for the form of The Spec, else nothing. */
   initialReason?: string;
-  /** The issue the document under review belongs to, where it has one: the picker offers that
-   *  issue's people. */
   issueKey?: string;
+  late?: LateWrite;
   onClose: () => void;
+  onStop?: () => void;
   onSubmit: (reason: string) => void;
-  /** The document's project, whose components the picker offers. */
+  popupRef: (popup: HTMLElement | null) => void;
   project: string;
   saving: boolean;
 }): ReactNode {
   const [reason, setReason] = useState(initialReason);
-  // The dialog moves the focus into the box it opens over, which the field hands back as its
-  // own element (`MentionFieldHandle`).
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: textareaRef, onClose, open: true });
   const page = usePageWords();
   const trimmed = reason.trim();
+  const refusalId = useId();
+  const refusal = trimmed === "" ? "Say what needs to change." : null;
 
   return (
-    <>
-      <div
-        aria-hidden="true"
-        className={`fixed inset-0 z-40 ${page === null ? backdrop40 : ON_PAGE.backdrop}`}
-        onClick={onClose}
-      />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        <div
-          aria-label="Request changes"
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${page === null ? card : ON_PAGE.dialog}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <h2
-            className={`text-sm font-semibold ${page === null ? textSecondaryOnSurface : ON_PAGE.heading}`}
-          >
-            Request changes
-          </h2>
-          {/* Inside `NoTooltips`, while the write is out, the text box is read-only and the
-              submit `aria-disabled`, a press of it doing nothing: `disabled` drops the focus to
-              the body in a browser, and Tab would then leave the dialog. Outside both are
-              `disabled` while the write is out, as on `main`. It grows with its text up to half
-              the window (`growingField`), so the reason that Dispatch wrote after a form refusal
-              shows whole, not in two lines. */}
-          <MentionField
-            className={`text-sm ${growingField}`}
-            body={reason}
-            disabled={page === null && saving}
-            fieldClassName={page === null ? undefined : ON_PAGE.reasonBox}
-            fieldRef={(handle) => {
-              textareaRef.current = handle?.textarea() ?? null;
-            }}
-            issueKey={issueKey}
-            label="Reason"
-            labelClassName={
-              page === null ? undefined : `block text-sm font-medium ${ON_PAGE.label}`
-            }
-            onChange={(change) => setReason(change.body)}
-            onKeyDown={(event) =>
-              submitOnModifiedEnter(event, {
-                onFormlessSubmit: () => {
-                  if (trimmed !== "" && !saving) {
-                    onSubmit(trimmed);
-                  }
-                },
-              })
-            }
-            project={project}
-            readOnly={page !== null && saving}
-            writing={dispatchWritingBox("approval-reason", "approval-reason")}
-          />
-          {error === null ? null : (
-            <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`} role="alert">
-              {/* A reason Dispatch refused for its length says so in its own words, which name
-                  the block and the bound; a review the reader stopped may have been made, and
-                  Request changes is a press of its own; any other failure is worth another try. */}
-              {isCapExceeded(error)
-                ? error.message
-                : error instanceof SendStoppedError
-                  ? stoppedWriteNote("your review", "made", {
-                      anew: "Request changes sends a new review.",
-                    })
-                  : "Could not request changes. Try again."}
-            </p>
-          )}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              // Inside `NoTooltips`, while the write is out, this button reads Close and closes the
-              // dialog as Escape and the backdrop do: `onClose` leaves the write going, and the
-              // dialog gives the focus back to the button that opened it. Once the write has ended
-              // it is Cancel again. Outside it is `disabled` while the write is out, as on `main`.
-              className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${page === null ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : ON_PAGE.action}`}
-              disabled={page === null && saving}
-              onClick={onClose}
-              type="button"
-            >
-              {page !== null && saving ? page.CONTROL_LABELS.close : "Cancel"}
-            </button>
-            <button
-              aria-disabled={(page !== null && saving) || undefined}
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`}
-              disabled={trimmed === "" || (page === null && saving)}
-              onClick={() => {
-                if (saving) {
-                  return;
+    <PagePalette>
+      <AppDialog
+        backdrop={40}
+        className="space-y-3"
+        initialFocusRef={textareaRef}
+        label="Request changes"
+        onClose={onClose}
+        placement="top-card"
+        popupRef={popupRef}
+        width="sm"
+      >
+        <AppDialogTitle>Request changes</AppDialogTitle>
+        {}
+        <MentionField
+          body={reason}
+          fieldRef={(handle) => {
+            textareaRef.current = handle?.textarea() ?? null;
+          }}
+          held={saving}
+          issueKey={issueKey}
+          label="Reason"
+          onChange={(change) => setReason(change.body)}
+          onKeyDown={(event) =>
+            submitOnModifiedEnter(event, {
+              onFormlessSubmit: () => {
+                if (refusal === null && !saving) {
+                  onSubmit(trimmed);
                 }
-                onSubmit(trimmed);
-              }}
-              type="button"
-            >
-              {saving ? "Submitting…" : "Request changes"}
-            </button>
-          </div>
-        </div>
-      </div>
-    </>
+              },
+            })
+          }
+          project={project}
+          start="noteTwoByTouch"
+          writing={dispatchWritingBox("approval-reason", "approval-reason")}
+        />
+        {late === undefined || onStop === undefined ? null : (
+          <LateStatus
+            live={late.live}
+            onStop={onStop}
+            stopping={late.stopping}
+            text={REVIEW_WORDS.late}
+            tone={page === null ? textSecondaryOnSurface : ON_PAGE.reason}
+          />
+        )}
+        {error === null ? null : (
+          <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`} role="alert">
+            {}
+            {isReviewVersionMoved(error)
+              ? movedText(error, documentName, REVIEW_WORDS.read_then_request)
+              : isCapExceeded(error)
+                ? error.message
+                : (doubtedNote(
+                    error,
+                    REVIEW_WORDS.what,
+                    REVIEW_WORDS.made,
+                    REVIEW_WORDS.request_changes_anew
+                  ) ?? "Could not request changes. Try again.")}
+          </p>
+        )}
+        {refusal === null ? null : (
+          <p
+            className={`text-xs ${page === null ? textMutedOnSurface : ON_PAGE.refusal}`}
+            id={refusalId}
+          >
+            {refusal}
+          </p>
+        )}
+        <AppDialogActions>
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              onClose();
+            }}
+            pending={page === null && saving}
+          >
+            {page !== null && saving ? page.CONTROL_LABELS.close : "Cancel"}
+          </Button>
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              onSubmit(trimmed);
+            }}
+            pending={saving}
+            refused={refusal === null ? undefined : { id: refusalId, words: refusal }}
+            variant="primary"
+          >
+            {saving ? "Submitting…" : "Request changes"}
+          </Button>
+        </AppDialogActions>
+      </AppDialog>
+    </PagePalette>
   );
 }
 
-/** The chip's actions: `together`, in one box that does not wrap; otherwise with no box around
- *  them, each its parent's own item, as on `main` (`keepActionsTogether`). */
+function focusPressed(event: MouseEvent<HTMLButtonElement>): void {
+  if (event.detail > 0) event.currentTarget.focus();
+}
+
 function ActionsGroup({
   children,
   together,
@@ -388,188 +427,222 @@ function ActionsGroup({
 }
 
 export interface ApprovalChipProps {
-  /** The words naming the document Approve and Request changes review ("the spec"), for a host
-   *  whose line carries more than one document's actions: `ApprovalSteps` passes it where
-   *  `actionsOn` names two or more documents. Inside `NoTooltips` each action's name then begins
-   *  with the action's own words and says its document, "Approve the spec", "Approve v5 of the
-   *  spec" for a stale approval, "Request changes to the spec", so no two actions of the line
-   *  share a name and a voice user says what they read (WCAG 2.5.3). Not given, the default, and
-   *  everywhere outside `NoTooltips`, where no caller passes it today and the words to join them
-   *  are not loaded, each action is named by its words alone, as on `main`. */
+  pageVersion?: number | "failed" | "loading" | undefined;
   actionsDocument?: string;
-  artifact: Artifact;
-  /** `header`: shown on the document header, with an approval-state chip.
-   * `list` (default): shown in a compact list row. */
+  approve?: boolean;
+  artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
   variant?: "header" | "list";
-  /** The issue header exposes review actions only after an approval request exists. */
   showActions?: boolean;
-  /** `contents` lets a parent flex group place the state chip and actions independently. */
   layout?: "contents" | "inline";
-  /** Whether Approve and Request changes sit in one box that does not wrap, so in a parent's line
-   *  that wraps the two stay together as one item beside the chip. `ApprovalSteps` passes it at
-   *  `layout="contents"`, which the new issue page's header uses. Off, the default, each action is
-   *  its own item, as on `main`. */
   keepActionsTogether?: boolean;
-  /** `compact` draws the chip and its two actions at the size of the new issue page header's
-   *  other pills and controls (the prototype's `.pill` and `.hbtn`): 12 px type, and 24 px tall at
-   *  every width for the chip and for each action, since each is a target and a 24 px target
-   *  holds at every width. `default` is every other host's. */
   size?: "compact" | "default";
-  /** Called beside the chip's own refreshes once the server has recorded the reader's review, so
-   *  a host that selected the approval request learns it was reviewed here. */
   onReviewed?(): void;
 }
 
-/** A review the chip makes: the document it is of, what it says of that document, and, for an
- *  Approve, where and for which version it was pressed (`pressOn`), which a refusal of the form
- *  gives its focus back to. */
 interface DocumentReview {
-  readonly artifact: Artifact;
+  readonly artifact: ApprovalChipProps["artifact"];
   readonly input: CreateArtifactReviewInput;
+  readonly refusalKey: string;
   readonly at?: FormRefusalPress;
 }
 
-/**
- * The document approval indicator: a small badge summarizing `artifact.approval`, clickable to
- * open a popover of every human review (`ArtifactReview`). On the document header only, it also
- * carries the Approve / Request changes actions that write a new review.
- *
- * It holds the review it made and the change-request dialog, with the reason typed into it, so a
- * host that draws it for one document after another keys it by the document (`ArtifactHeader`).
- */
+function approves(body: unknown): boolean {
+  return typeof body === "object" && body !== null && "state" in body && body.state === "approved";
+}
+
 export function ApprovalChip({
   actionsDocument,
+  approve = true,
   artifact,
   keepActionsTogether = false,
   layout = "inline",
   onReviewed,
+  pageVersion,
   size = "default",
   variant = "list",
   showActions = variant === "header",
 }: ApprovalChipProps): ReactNode {
   const { approval } = artifact;
   const [reviewsOpen, setReviewsOpen] = useState(false);
-  const [requestChangesOpen, setRequestChangesOpen] = useState(false);
-  // Dispatch's refusal of the reader's last Approve for the form of The Spec: its words show under
-  // the actions, and the reason it wrote for the author is what Request changes opens with. While
-  // the document's request awaits an answer it is kept for that request (`form-refusals.ts`, by
-  // the request's ask), which each card of the request and the header of each document it names
-  // read too, so a refusal in the header shows in those places and theirs shows here, for the
-  // versions of the request's documents that Approve judged. With no request open it is kept for
-  // the document alone (`approvalRefusalKey`). It holds the press (`DocumentReview.at`), so the
-  // focus goes back to the place where the person pressed.
-  const formRefusalKey = approvalRefusalKey(approval, artifact.id);
-  const formRefusal = useFormRefusal(formRefusalKey, approvalVersionsOf(artifact));
+  const [changesFor, setChangesFor] = useState<number | undefined>(undefined);
+  const requestChangesOpen = changesFor !== undefined;
+  const oldVersionId = useId();
+  const drawsActions = approvalRequested(approval) && variant === "header" && showActions;
+  const refusalsHere = approvalRefusalRead(artifact);
+  const { key: formRefusalKey, versions: formRefusalVersions } = refusalsHere;
+  const formRefusal = useFormRefusal(formRefusalKey, formRefusalVersions);
+  const focusOwed = useFormRefusalFocusOwed(formRefusalKey);
   const refusalSurface = useRefusalSurface();
   const chipRef = useRef<HTMLDivElement>(null);
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
   const tooltips = useTooltips();
   const page = usePageWords();
+  const drawnVersions = useDrawn(formRefusalVersions);
 
   const review = useKeyedWrite({
-    // A form refusal of Approve shows under the actions, and Dispatch refuses the same document
-    // again until its text changes, so the shell's corner offers no Retry for it. Every other
-    // refusal is the corner's, with Retry and Discard.
-    inline: ({ input }, refusal) => input.state === "approved" && isSpecFormRefusal(refusal),
-    // The press carries the document it reviews: the indicator names it, the route takes its id,
-    // and the reads made again are its own, from the press rather than from the render the write
-    // runs under. A refusal of its form is kept for that document's request too.
+    about: ({ at }: DocumentReview) => at?.versions,
+    drawnFor: drawsActions ? reviewSubject(artifact.id) : undefined,
+    detail: ({ input }) => ({ reason: input.reason ?? undefined }),
+    inline: ({ at, input }, refusal) =>
+      at?.versions !== undefined &&
+      at.versions === drawnVersions.current &&
+      input.state === "approved" &&
+      isSpecFormRefusal(refusal),
+    kind: reviewWrite,
     label: ({ artifact: reviewed, input }: DocumentReview) =>
       `${input.state === "approved" ? "Approval" : "Change request"} on ${reviewed.name}`,
+    made: REVIEW_WORDS.made,
+    replacesRefused: (_press, refused) => approves(refused),
     onSettled: () => submitGuard.release(),
-    method: "POST",
-    write: ({ artifact: reviewed, input }, bounds) =>
-      api.createArtifactReview(reviewed.id, input, bounds),
-    onError: (error, { artifact: reviewed, at, input }) => {
-      if (input.state === "approved" && isSpecFormRefusal(error) && at !== undefined) {
-        setFormRefusal(approvalRefusalKey(reviewed.approval, reviewed.id), {
-          error,
-          press: at,
-        });
+    request: ({ artifact: reviewed, input }: DocumentReview) =>
+      createArtifactReviewRequest(reviewed.id, input),
+    subject: ({ artifact: reviewed }: DocumentReview) => reviewSubject(reviewed.id),
+    target: () => undefined,
+    onError: (error, { at, input, refusalKey }) => {
+      if (isReviewVersionMoved(error)) settlePress(at);
+      if (input.state === "approved" && at !== undefined) {
+        showFormRefusal(queryClient, refusalKey, error, at, refusalsHere);
       }
     },
-    onSuccess: (_result, { artifact: reviewed }) => {
-      setFormRefusal(approvalRefusalKey(reviewed.approval, reviewed.id), undefined);
-      // Outside `NoTooltips` the dialog closes as the write lands and the reads the write makes
-      // stale go on after it, as on `main`. Inside, `onSuccess` returns those reads, which
-      // TanStack Query awaits before the write stops pending: Approve, Request changes and the
-      // dialog's submit stay refused, and keep the focus, until the new approval is read, and
-      // only then does a dialog the reader has not closed (`onClose`) close and give the focus
-      // back to the button that opened it. The reads are the reviewed document's, from the
-      // press.
-      if (page === null) setRequestChangesOpen(false);
+    onEndedElsewhere: ({ at, input, refusalKey }, refusal) => {
+      if (input.state === "approved" && refusal !== undefined && at !== undefined) {
+        const elsewhere = { ...at, byReader: false };
+        showFormRefusal(queryClient, refusalKey, refusal, elsewhere, refusalsHere);
+      }
+    },
+    onKeptRefusal: (error, row) => {
+      showKeptRefusal({
+        client: queryClient,
+        error,
+        key: formRefusalKey,
+        row,
+        surface: refusalSurface,
+        versions: formRefusalVersions,
+      });
+    },
+    onKeptSuccess: (_result, write) => {
+      settlePress(pressOfKeptRetry(queryClient, write.id, refusalSurface, write.about));
+      setFormRefusal(formRefusalKey, undefined);
       onReviewed?.();
-      const rereads = [
-        queryClient.invalidateQueries({ queryKey: ["artifact-reviews", reviewed.id] }),
-        queryClient.invalidateQueries({ queryKey: ["artifact", reviewed.id] }),
-        queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey }),
-        ...(reviewed.issue_key === null
-          ? [
-              queryClient.invalidateQueries({
-                queryKey: ["project", reviewed.project, "artifacts"],
-              }),
-              queryClient.invalidateQueries({
-                queryKey: ["artifact-ref", `${reviewed.project}/${reviewed.slug}`],
-              }),
-            ]
-          : [
-              queryClient.invalidateQueries({ queryKey: ["issue", reviewed.issue_key] }),
-              queryClient.invalidateQueries({ queryKey: ["artifacts", reviewed.issue_key] }),
-              queryClient.invalidateQueries({ queryKey: ["asks", reviewed.issue_key] }),
-            ]),
-      ];
-      if (page === null) return;
-      return Promise.all(rereads).then(() => setRequestChangesOpen(false));
+      for (const queryKey of reviewReadKeys(artifact)) {
+        void queryClient.invalidateQueries({ queryKey });
+      }
+    },
+    onSuccess: (_result, { artifact: reviewed, at, refusalKey }) => {
+      setFormRefusal(refusalKey, undefined);
+      settlePress(at);
+      if (page === null) setChangesFor(undefined);
+      onReviewed?.();
+      const rereads = reviewReadKeys(reviewed).map((queryKey) =>
+        queryClient.invalidateQueries({ queryKey })
+      );
+      if (page === null) return readWithinBound(Promise.all(rereads));
+      return Promise.all(rereads).then(() => setChangesFor(undefined));
     },
   });
+  const pending = review.isPending || review.keptPending;
+  const [answeredRefusal, keptReason] = useWriteSelection(
+    `refused:${artifact.id}`,
+    [{ subject: reviewSubject(artifact.id) }],
+    refusedReviews
+  );
 
-  // Inside `NoTooltips` the review sent, by a press of Approve or by the Request changes dialog's
-  // submit, is remembered until its write stops pending, which is once the new approval is read
-  // (`onSuccess` returns its reads, and closes a change request's dialog before the write stops
-  // pending). Approve and Request changes are never `disabled` there, so while they are drawn they
-  // keep the focus, and the dialog gives it back to Request changes as it closes: once the read is
-  // drawn, or at once when the reader closes it with Escape, the backdrop or its Close while the
-  // write is out, which goes on (`onClose`). Once the write stops pending with the dialog closed
-  // and the read has taken the sent review's own button off the page, Approve for an approval and
-  // Request changes for a change request, a focus that fell with it to the document
-  // (`focusOnDocument`) goes to the chip; a focus anywhere else is left where it is. A change
-  // request refused while its dialog is open keeps the dialog open with its error, and the focus
-  // in it. One refused after the reader closed its dialog moves no focus: its refusal is in the
-  // shell's write indicator, and the dialog opened next shows its error, as it shows any refusal
-  // of a review left over, until a submit or a close clears it. The review is forgotten whenever
-  // the write stops pending, landed or not. It is state, not a ref, so the render the press makes
-  // reads the write pending, and a write that ends before its own pending render is drawn still
-  // ends it.
   const [sentReview, setSentReview] = useState<CreateArtifactReviewInput["state"] | null>(null);
+  const sentWatch = useLeavingWatch();
+  const changesPopup = useRef<HTMLElement | null>(null);
+  const holdChangesPopup = useCallback((popup: HTMLElement | null) => {
+    changesPopup.current = popup;
+  }, []);
+  const sentPress = useRef<WritePress>(null);
+  const sendWatched = (state: CreateArtifactReviewInput["state"]) => {
+    setSentReview(state);
+    sentPress.current = pressOfWrite();
+    sentWatch.start(
+      true,
+      (node, by) =>
+        (by === "focus" && node === document.body) ||
+        [chipRef.current, changesPopup.current].some((part) => part?.contains(node) === true)
+    );
+  };
   const approveButton = useRef<HTMLButtonElement>(null);
   const requestChangesButton = useRef<HTMLButtonElement>(null);
   const chipButton = useRef<HTMLButtonElement>(null);
+  const settledAction = useRef<{
+    from: HTMLButtonElement;
+    sent: { readonly current: HTMLButtonElement | null };
+  } | null>(null);
+  const sentButton =
+    sentReview === null ? null : sentReview === "approved" ? approveButton : requestChangesButton;
+  const readSentReviewLoss = useCallback((): boolean => {
+    if (requestChangesOpen || !focusIsLoose(chipRef.current) || sentWatch.held() === undefined) {
+      return false;
+    }
+    if (sentButton === null) {
+      const action = settledAction.current;
+      if (action === null || action.from.isConnected || action.sent.current !== null) return false;
+    } else if (sentButton.current !== null) {
+      return false;
+    }
+    const target = chipButton.current;
+    if (target === null) return false;
+    if (pending) return true;
+    settledAction.current = null;
+    sentWatch.take();
+    target.focus();
+    return document.activeElement === target;
+  }, [sentButton, requestChangesOpen, pending, sentWatch]);
+  useFocusLossOwner(chipRef, readSentReviewLoss);
+
   useEffect(() => {
-    if (sentReview === null || review.isPending) return;
+    if (sentButton === null || pending) return;
+    const active = document.activeElement;
+    settledAction.current =
+      sentWatch.held() !== undefined &&
+      (review.isSuccess || pressStillReaders(sentPress.current)) &&
+      !requestChangesOpen &&
+      active instanceof HTMLButtonElement &&
+      (active === approveButton.current || active === requestChangesButton.current)
+        ? { from: active, sent: sentButton }
+        : null;
+    readSentReviewLoss();
     setSentReview(null);
-    if (requestChangesOpen) return;
-    const sentButton = sentReview === "approved" ? approveButton : requestChangesButton;
-    if (sentButton.current === null && focusOnDocument()) chipButton.current?.focus();
-  }, [sentReview, review.isPending, requestChangesOpen]);
+    if (settledAction.current === null) sentWatch.take();
+  }, [sentButton, pending, review.isSuccess, requestChangesOpen, readSentReviewLoss, sentWatch]);
 
-  // The press a refusal answers keeps the focus on Approve while it is out (`aria-disabled`
-  // below), and a header that its host drew again while the press was out takes the focus it
-  // owes, unless the reader has put the focus elsewhere. Another header of the same document
-  // shows the refusal and takes no focus.
   useEffect(() => {
-    if (formRefusal === undefined) return;
-    if (!takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current)) return;
-    if (focusIsFreeFor(chipRef.current)) approveButton.current?.focus();
-  }, [formRefusal, formRefusalKey, refusalSurface]);
-  if (approval === undefined || approval.state === "draft") {
-    return null;
-  }
+    if (formRefusal === undefined || !focusOwed) return;
+    if (takeFormRefusalFocus(formRefusalKey, refusalSurface, chipRef.current, { kind: "chip" })) {
+      approveButton.current?.focus();
+    }
+  }, [focusOwed, formRefusal, formRefusalKey, refusalSurface]);
+  if (!approvalRequested(approval)) return null;
 
+  const changedSince =
+    tooltips && approval.state === "stale"
+      ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
+      : undefined;
+  const shownVersion = documentVersion(approval, artifact.id);
+  const awaitsReview = approval.state === "awaiting" || approval.version !== shownVersion;
+  const oldVersion =
+    pageVersion === undefined || pageVersion === shownVersion
+      ? undefined
+      : pageVersion === "loading"
+        ? "Wait for the text of this version to load, then review it."
+        : pageVersion === "failed"
+          ? "The text of this version did not load. Load the page again to review it."
+          : `This page shows version ${pageVersion}. Open the current version to review it.`;
+  const refused = oldVersion === undefined ? undefined : { id: oldVersionId, words: oldVersion };
   const approveLabel =
     approval.state === "stale" ? `Approve v${approval.latest_version}` : "Approve";
-  const requestChangesLabel = "Request changes";
-  // Each name begins with the words its action draws (`actionsDocument` says why it is given).
+  const buttonSize = size === "compact" ? "compact" : undefined;
+  const isChangeRequest = review.variables?.input.state === "changes_requested";
+  const changeRequestRefused = isChangeRequest && review.isError;
+  const clearChangeRequestRefusal = () => {
+    if (changeRequestRefused && !submitGuard.held()) review.reset();
+  };
+  const submittingChanges = page === null && review.isPending && isChangeRequest;
+  const requestChangesLabel = submittingChanges ? "Submitting…" : "Request changes";
   const actionNames =
     page === null || actionsDocument === undefined
       ? undefined
@@ -581,103 +654,174 @@ export function ApprovalChip({
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
 
+  const findings = formRefusal ?? (refusedForOlderVersion(review.error) ? review.error : null);
+  const refusalLine = (words: string): ReactNode => (
+    <p
+      className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
+      role="alert"
+    >
+      {words}
+    </p>
+  );
+  const reviewNotice = (): ReactNode => {
+    if (findings !== null) {
+      return refusalLine(
+        writeFailure(
+          { error: findings, method: undefined },
+          REVIEW_WORDS.what,
+          REVIEW_WORDS.made,
+          findings.message,
+          findings.message
+        ).message
+      );
+    }
+    if (isReviewVersionMoved(answeredRefusal)) {
+      return pending || requestChangesOpen || !awaitsReview
+        ? null
+        : refusalLine(movedText(answeredRefusal, artifact.name, REVIEW_WORDS.read_then_review));
+    }
+    if (review.variables?.input.state === "approved" && endedWithoutVerdict(review.error)) {
+      const { message, retryable } = writeFailure(
+        review,
+        REVIEW_WORDS.what,
+        REVIEW_WORDS.made,
+        REVIEW_WORDS.failed
+      );
+      return (
+        <div className="basis-full min-w-0">
+          <QueryError
+            message={message}
+            onRetry={retryable ? () => submitGuard.retryLast(review) : undefined}
+            retrying={pending}
+          />
+        </div>
+      );
+    }
+    const kept = keptOfVersions(review.kept, formRefusalVersions);
+    if (kept === undefined) return null;
+    const retryKept = kept.retry;
+    return (
+      <KeptWriteNotice
+        alert={kept.alert}
+        className="basis-full min-w-0"
+        message={keptNote(kept, REVIEW_WORDS.what, REVIEW_WORDS.made)}
+        onDiscard={kept.discard}
+        onRetry={
+          retryKept &&
+          (() => {
+            const chip = chipRef.current;
+            pressOn(refusalSurface, formRefusalVersions, (node) => chip?.contains(node) === true, {
+              id: kept.id,
+              queryClient,
+            });
+            retryKept();
+          })
+        }
+      />
+    );
+  };
+
   return (
     <div
-      className={layout === "contents" ? "contents" : "inline-flex flex-wrap items-center gap-2"}
+      className={
+        layout === "contents"
+          ? "contents"
+          : `inline-flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`
+      }
       ref={chipRef}
     >
-      <button
-        aria-haspopup="dialog"
-        className={approvalPillClassName(approval.state, size, page !== null)}
-        // Inside `NoTooltips`, the document whose approval this is, which an approval request's
-        // own address puts the focus on.
-        data-approval-artifact={page === null ? undefined : artifact.id}
-        onClick={() => setReviewsOpen(true)}
-        ref={chipButton}
-        title={
-          tooltips && approval.state === "stale"
-            ? `Approved at version ${approval.version}; the latest version is ${approval.latest_version}`
-            : undefined
-        }
-        type="button"
-      >
-        {approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
-      </button>
-      {variant === "header" && showActions ? (
-        <ActionsGroup together={keepActionsTogether}>
-          {approval.state === "approved" ? null : (
-            // One filled button per surface: approving is the action the header wants, and
-            // two outline buttons made a reader choose before reading either. At the new issue
-            // page header's size it is filled with that page's ink, not the application's blue.
-            <button
-              // While the write is out, Approve is `aria-disabled` and a press of it does nothing,
-              // on both sides of `NoTooltips`, so it keeps the focus: a `disabled` button drops it
-              // to the body in a browser, and the reader would meet a refusal of the form with the
-              // focus on the page. The submit guard drops a press while one is out too.
-              aria-disabled={review.isPending || undefined}
-              aria-label={actionNames?.approve}
-              className={
-                size === "compact"
-                  ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
-                  : `min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}` : ON_PAGE.filled}`
-              }
-              onClick={() => {
-                if (review.isPending) {
-                  return;
-                }
-                submitGuard.guard(() => {
-                  // Each press is answered on its own: the refusal of the last one goes with it.
-                  setFormRefusal(formRefusalKey, undefined);
-                  if (page !== null) setSentReview("approved");
-                  review.mutate({
-                    artifact,
-                    at: pressOn(refusalSurface, approvalVersionsOf(artifact)),
-                    input: { state: "approved" },
+      <PagePalette>
+        <Chip
+          aria-description={changedSince}
+          aria-haspopup="dialog"
+          data-approval-artifact={page === null ? undefined : artifact.id}
+          label={approvalLabel(approval, page?.CONTROL_LABELS.approval_latest)}
+          onClick={(event) => {
+            event.currentTarget.focus();
+            setReviewsOpen(true);
+          }}
+          ref={chipButton}
+          size="page"
+          title={changedSince}
+          tone={TONES[approval.state]}
+          wrap
+        />
+        {variant === "header" && showActions ? (
+          <ActionsGroup together={keepActionsTogether}>
+            {!approve || approval.state === "approved" ? null : (
+              <Button
+                aria-label={actionNames?.approve}
+                onClickCapture={focusPressed}
+                onClick={(event) => {
+                  armHeldClick(event);
+                  submitGuard.guard(() => {
+                    settledAction.current = null;
+                    setFormRefusal(formRefusalKey, undefined);
+                    if (page !== null) sendWatched("approved");
+                    const chip = chipRef.current;
+                    review.mutate({
+                      artifact,
+                      at: pressOn(
+                        refusalSurface,
+                        formRefusalVersions,
+                        (node) => chip?.contains(node) === true
+                      ),
+                      input: { state: "approved", version: shownVersion },
+                      refusalKey: formRefusalKey,
+                    });
                   });
-                });
+                }}
+                pending={pending}
+                ref={approveButton}
+                refused={refused}
+                size={buttonSize}
+                variant="primary"
+              >
+                {approveLabel}
+              </Button>
+            )}
+            <Button
+              aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
+              onClick={(event) => {
+                armHeldClick(event);
+                settledAction.current = null;
+                sentWatch.take();
+                if (page === null || isReviewVersionMoved(review.error)) {
+                  clearChangeRequestRefusal();
+                }
+                setChangesFor(shownVersion);
               }}
-              ref={approveButton}
-              type="button"
+              onClickCapture={focusPressed}
+              pending={pending}
+              ref={requestChangesButton}
+              refused={refused}
+              size={buttonSize}
             >
-              {approveLabel}
-            </button>
-          )}
-          <button
-            // Inside `NoTooltips`, while the write is out, this button is `aria-disabled` and a
-            // press of it does nothing: the dialog it opens gives the focus back to it once a
-            // change request lands and its new approval is read, and a `disabled` button takes no
-            // focus, which then falls to the body. Outside it is `disabled` while the write is
-            // out, as on `main`.
-            aria-disabled={(page !== null && review.isPending) || undefined}
-            aria-label={actionNames?.requestChanges}
-            className={
-              size === "compact"
-                ? pageHeaderControl
-                : `min-h-11 rounded-lg border px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${page === null ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : ON_PAGE.action}`
-            }
-            disabled={page === null && review.isPending}
-            onClick={() => {
-              if (review.isPending) {
-                return;
-              }
-              setRequestChangesOpen(true);
-            }}
-            ref={requestChangesButton}
-            type="button"
-          >
-            {requestChangesLabel}
-          </button>
-        </ActionsGroup>
+              {requestChangesLabel}
+            </Button>
+          </ActionsGroup>
+        ) : null}
+      </PagePalette>
+      {}
+      {drawsActions && !requestChangesOpen && review.late !== undefined ? (
+        <LateStatus
+          className="basis-full"
+          live={review.late.live}
+          onStop={review.stop}
+          stopping={review.late.stopping}
+          text={REVIEW_WORDS.late}
+          tone={page === null ? textSecondaryOnSurface : ON_PAGE.reason}
+        />
       ) : null}
-      {/* Its own item of the chip's line, outside the actions' box, which does not wrap. */}
-      {variant === "header" && showActions && formRefusal !== undefined ? (
+      {drawsActions && oldVersion !== undefined ? (
         <p
-          className={`basis-full min-w-0 text-sm whitespace-pre-line [overflow-wrap:anywhere] ${page === null ? dangerText : ON_PAGE.failure}`}
-          role="alert"
+          className={`basis-full min-w-0 text-sm [overflow-wrap:anywhere] ${page === null ? textSecondaryOnSurface : ON_PAGE.reason}`}
+          id={oldVersionId}
         >
-          {formRefusal.message}
+          {oldVersion}
         </p>
       ) : null}
+      {drawsActions ? reviewNotice() : null}
       {reviewsOpen ? (
         <ReviewsDialog
           artifactId={artifact.id}
@@ -685,41 +829,42 @@ export function ApprovalChip({
           onClose={() => setReviewsOpen(false)}
         />
       ) : null}
-      {requestChangesOpen ? (
+      {changesFor === undefined ? null : (
         <RequestChangesDialog
-          // Only a failed request for changes is the dialog's to report: a refused Approve, the
-          // other press this write makes, is reported under the actions or by the shell.
-          error={
-            review.isError && review.variables?.input.state === "changes_requested"
-              ? review.error
-              : null
+          documentName={artifact.name}
+          error={changeRequestRefused ? review.error : null}
+          initialReason={
+            formRefusal?.changesReason === undefined
+              ? keptReason
+              : withRefusalReason(formRefusal.changesReason, keptReason ?? "")
           }
-          initialReason={formRefusal?.changesReason}
           issueKey={artifact.issue_key ?? undefined}
+          late={review.late}
           onClose={() => {
-            // Escape and the backdrop close the dialog at any time, and so does its Close inside
-            // `NoTooltips`, which stands in Cancel's place while the write is out; outside, Cancel
-            // is `disabled` then (`RequestChangesDialog`). Outside `NoTooltips` closing lets go of
-            // the write (`reset`), as on `main`. Inside, a write that is out goes on, and Approve
-            // and Request changes stay refused until it lands and its read is drawn, or until it
-            // ends without landing: `reset` would let them be pressed again before it lands. A
-            // refusal that comes later is shown by the shell's write indicator, as every write's
-            // is. A write that keeps trying never holds the reader in the dialog, whose focus trap
-            // would keep the indicator's Stop trying out of reach. With nothing out, closing
-            // clears the refusal the dialog showed, on both sides.
-            if (page === null || !review.isPending) review.reset();
-            setRequestChangesOpen(false);
+            clearChangeRequestRefusal();
+            if (page === null) {
+              setSentReview(null);
+              settledAction.current = null;
+              sentWatch.take();
+            }
+            setChangesFor(undefined);
           }}
+          onStop={review.stop}
           onSubmit={(reason) =>
             submitGuard.guard(() => {
-              if (page !== null) setSentReview("changes_requested");
-              review.mutate({ artifact, input: { reason, state: "changes_requested" } });
+              sendWatched("changes_requested");
+              review.mutate({
+                artifact,
+                input: { reason, state: "changes_requested", version: changesFor },
+                refusalKey: formRefusalKey,
+              });
             })
           }
+          popupRef={holdChangesPopup}
           project={artifact.project}
-          saving={review.isPending}
+          saving={pending}
         />
-      ) : null}
+      )}
     </div>
   );
 }

@@ -4,6 +4,8 @@
 -- that role, since the daemon's next task for a role waits for that role's turn to end. The
 -- constraint is rewritten whole, naming every kind: this sets the list after every migration that
 -- adds a kind, as 0049 did.
+--
+-- It carries no way back.
 alter table outbox drop constraint outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

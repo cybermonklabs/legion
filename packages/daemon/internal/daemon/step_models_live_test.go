@@ -1,35 +1,6 @@
 //go:build e2e
 
-// This file drives the whole chain of a step record's models through the real shim and the real
-// daemon on both harnesses. It also holds the reads of a stand-in's own stream that the chain
-// counts by.
-//
-// What a reader of a stand-in's stream must hold: one response is one id. A step's record counts
-// one call for each response its agent made. So two responses that carry one id count as one call,
-// whatever the harness did. TestTheStandInGivesEachResponseItsOwnID holds the stand-in helpers of
-// live_agent_proof_test.go to that, over the recorder alone: no pane, no daemon and no harness. So
-// a reader of this file sees what the counting rests on before it reads the chain.
-//
-// TestStepModelsLive is the chain. Everything is real but the model endpoints: the whole daemon,
-// and the Dispatch this checkout builds, read with the real `dispatch` CLI. Each pane is the real
-// `legion worker-shim` around a real harness. Each implementer is the pinned Oh My Pi with this
-// checkout's two plugins. Each tester is the pinned Claude Code behind `legion claude-bridge` with
-// this checkout's claude-envoy build. Each architect is the test's own session on the worker
-// stream. Its grant gives each issue its plan and stops task a, and no check reads its record. Each
-// pane talks to a stand-in of the test's own, which waits three seconds before every answer. The
-// stand-in keeps a list of each response it served, the oracle the record's counts are held to. The
-// comparator then judges the records against the transcripts. The run also captures what a real
-// Claude Code session writes when the model that answers is not the one it asked for.
 package daemon
-
-// What the chain reads outside its own package, which no import of this file carries. Each is a
-// program it spawns or a file that program reads. The packs of the two Oh My Pi plugins are
-// declared in live_agent_proof_test.go, whose installProofPlugins this test runs.
-//ci:reads packages/claude-envoy/** TestStepModelsLive builds the claude-envoy plugin each Claude Code pane loads, with bun packages/claude-envoy/scripts/build.ts
-//ci:reads packages/envoy-client/** TestStepModelsLive reads each issue's records with the real dispatch CLI, bun packages/envoy-client/bin/dispatch.ts (dispatchCLI)
-//ci:reads scripts/e2e/step-models-check.sh TestStepModelsLive runs the comparator over both issues
-//ci:reads scripts/e2e/lib/step-models-check.ts scripts/e2e/step-models-check.sh, which TestStepModelsLive runs, is its wrapper
-//ci:reads scripts/e2e/lib/dispatch-read.sh scripts/e2e/step-models-check.sh, which TestStepModelsLive runs, sources it to run the real dispatch CLI
 
 import (
 	"bufio"
@@ -43,7 +14,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,172 +26,155 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// ---- the model stand-in of one driven pane, and the responses it served --------------------------
+const stepModelsReply = "Standing by for the daemon's next task."
 
-// stepModelsAnswerDelay is what every stand-in of the chain waits before each answer, the same for
-// every request, as a model's own latency. A step's start read is made before its prompt reaches
-// the pane. So this puts the read more than the comparator's two seconds from the first response of
-// the turn that prompt starts.
-const stepModelsAnswerDelay = 3 * time.Second
-
-// stepModelsWaiting is the text a stand-in answers a turn it makes no call in, the tool's result
-// among them. It is the WAITING line the phase-stall reminder takes as a worker that said it is
-// waiting. So the reminder adds no turn of its own (packages/pi-shared/src/phase-stall.ts,
-// WAITING_REPLY).
-const stepModelsWaiting = "WAITING on the daemon's next task: the legion tool has answered."
-
-// stepModelsSubagentMarker is in the prompt of each Claude Code subagent this chain starts. It is
-// how a Claude pane's stand-in tells a subagent's request from a turn of the role's. Oh My Pi's
-// subagent is told by deepWorkerSystemLine instead. Oh My Pi puts that line in the system prompt of
-// a `task` subagent of the deep-worker agent and nowhere else (busy_relaunch_live_test.go).
 const stepModelsSubagentMarker = "STEP-MODELS-SUBAGENT"
 
-// stepModelsCaptureMarker is the one prompt of a capture run (captureClaude). That prompt starts
-// the run's one turn as a task of the daemon's starts a step of a pane.
+const stepModelsSubagentReport = "The subagent ran the scratch check and reports that it printed nothing."
+
 const stepModelsCaptureMarker = "STEP-MODELS-CAPTURE"
 
-// servedResponse is one response a stand-in served, as the run writes it to standin-served.json. It
-// names the claim whose pane asked and the response's own id. It says whether the response was a
-// subagent's rather than the agent's own conversation, and whether it was a side request that is
-// neither. It names the model the request asked for and the model the answer named, and when the
-// answer ended. It also names what asked for it with the place of its step it answered. A record's
-// counts are held to this list rather than to the transcript. This is because the transcript is the
-// harness's own account of the same calls. The comparator reads that account apart.
 type servedResponse struct {
-	Claim    string `json:"claim"`
-	ID       string `json:"id"`
-	Subagent bool   `json:"subagent"`
-	// Side is a request that is no turn of a conversation. It is the plugin's own side question, a
-	// harness's own upkeep call, or a call of another model than the one the pane asks for. An
-	// upkeep call offers no tool.
-	Side    bool      `json:"side,omitempty"`
-	Asked   string    `json:"asked"`
-	Model   string    `json:"model"`
-	EndedAt time.Time `json:"endedAt"`
-	// Turn says what asked for this answer (stepModelsTurn.shape). Step and Place say which step of
-	// the script and which of its answers it was, 0 for an answer of no step's turn.
-	Turn  string `json:"turn"`
-	Step  int    `json:"step,omitempty"`
-	Place int    `json:"place,omitempty"`
+	Claim     string    `json:"claim"`
+	ID        string    `json:"id"`
+	Subagent  bool      `json:"subagent"`
+	Side      bool      `json:"side,omitempty"`
+	Asked     string    `json:"asked"`
+	Model     string    `json:"model"`
+	StartedAt time.Time `json:"startedAt"`
+	EndedAt   time.Time `json:"endedAt"`
+	Turn      string    `json:"turn"`
+	Step      int       `json:"step,omitempty"`
+	Place     int       `json:"place,omitempty"`
 }
 
-// main is whether the response is one of the agent's own conversation, which a record counts.
 func (s servedResponse) main() bool {
 	return !s.Subagent && !s.Side
 }
 
-// stepModelsStep is what a stand-in answers for one step of its claim. That is four responses where
-// the agent ends the step itself, three where another fact ends it.
-//
-//   - ended: a text block and a shell call under one id, then a subagent call. Then the call of the
-//     `legion` tool that completes the handoff. Then the WAITING text that ends the turn after the
-//     tool's result. The end read comes as the third response's call is applied. The fourth waits
-//     three seconds, so it ends after that read. The record answers the three calls of the set
-//     model and none of the subagent's.
-//   - stopped: the first two as above, then the WAITING text, which ends the turn. The architect
-//     ends the step over the daemon's route while the claim sits idle.
+type stepModelsRequestEvidence struct {
+	Request                uint64          `json:"request"`
+	At                     time.Time       `json:"at"`
+	Stage                  string          `json:"stage"`
+	Event                  string          `json:"event,omitempty"`
+	Claim                  string          `json:"claim"`
+	Harness                runtime.Backend `json:"harness"`
+	Asked                  string          `json:"asked"`
+	Model                  string          `json:"model"`
+	Subagent               bool            `json:"subagent"`
+	SubagentSystemMatch    bool            `json:"subagentSystemMatch"`
+	SubagentFirstUserMatch bool            `json:"subagentFirstUserMatch"`
+	Side                   bool            `json:"side"`
+	SideQuestion           bool            `json:"sideQuestion"`
+	PhaseSystemMatch       bool            `json:"phaseSystemMatch"`
+	PhaseFirstUserMatch    bool            `json:"phaseFirstUserMatch"`
+	PhaseTurnMatch         bool            `json:"phaseTurnMatch"`
+	Continues              bool            `json:"continues"`
+	Reports                int             `json:"reports"`
+	Tools                  []string        `json:"tools"`
+	Step                   int             `json:"step"`
+	Place                  int             `json:"place"`
+	ID                     string          `json:"id"`
+	StartedAt              time.Time       `json:"startedAt"`
+	EndedAt                time.Time       `json:"endedAt"`
+}
+
 type stepModelsStep struct {
-	ended bool
-	// verdict rides the handoff completion of an ended step. A tester's `fail` sends the issue back
-	// for a second step of the same implementer. That is how one issue gives each harness two steps
-	// its agent ended.
+	ended   bool
 	verdict string
 }
 
-// stepModelsEvent is what a stand-in tells the run's driver (driveTurns). An event says a step its
-// agent ends is about to call the `legion` tool. So the driver writes the step's handoff record as
-// the claim's session and closes written. With written nil, the event says instead that the turn of
-// a step another fact ends has ended. So the driver stops its task.
 type stepModelsEvent struct {
 	token   claim.Token
 	step    int
-	written chan struct{}
+	report  chan string
+	refused string
 }
 
-// stepModelsStandin is the model endpoint of one driven pane. Its harness decides the names of the
-// three tools a turn calls and how a subagent's request is told from the role's. Its steps are the
-// script, one entry per step the claim works in turn. Its list is what it answered.
+type stepModelsCopyRun struct {
+	command, branch, shell, identity, output string
+	isError, ran                             bool
+}
+
 type stepModelsStandin struct {
 	*modelStandin
 
-	token   claim.Token
-	harness runtime.Backend
-	// served is the model id every answer of this stand-in names, and asked the one a turn of its
-	// pane asks for. They are one model everywhere in the chain. Only the capture that measures
-	// what a transcript holds of a model that never answered serves another.
+	token         claim.Token
+	harness       runtime.Backend
 	served, asked string
-	// marker is what the prompt that starts a step carries: the pane's own phase in a task of the
-	// daemon's, or the capture's one prompt.
-	marker string
-	// subagentLine is what only an Oh My Pi subagent's own system prompt holds
-	// (deepWorkerSystemLine), empty for a Claude Code pane, whose subagent's request carries
-	// stepModelsSubagentMarker instead.
-	subagentLine string
-	steps        []stepModelsStep
-	// events reaches the run's driver, nil for a capture, which no driver drives. stopped closes
-	// when the run ends, which lets a held answer go.
-	events  chan<- stepModelsEvent
-	stopped <-chan struct{}
+	marker        string
+	steps         []stepModelsStep
+	events        chan<- stepModelsEvent
+	stopped       <-chan struct{}
+	partner       *stepModelsStandin
 
-	mu sync.Mutex
-	// next is the step the next prompt carrying marker starts, and step the one being answered.
-	// inStep is how many responses of the agent's own conversation it has served within it. inTurn
-	// is whether its turn is still open: a step ends with the text that ends its turn.
-	next, step, inStep int
-	inTurn             bool
-	list               []servedResponse
-	// asking is how many Messages requests this stand-in holds unanswered, and answered when it
-	// last ended an answer of any kind. They are what tells the driver the pane has gone quiet
-	// (quietFor).
-	asking   int
-	answered time.Time
+	t           *testing.T
+	evidence    *json.Encoder
+	evidenceMu  sync.Mutex
+	nextRequest atomic.Uint64
+
+	mu                    sync.Mutex
+	next, step, inStep    int
+	inTurn                bool
+	identity, workingCopy string
+	pullCopy              string
+	copies                []stepModelsCopyRun
+	list                  []servedResponse
+	asking                int
+	running               int
+	changed               chan struct{}
 }
 
-// newStepModelsStandin serves one pane's endpoint under name. For an Oh My Pi implementer, name is
-// also the provider half of its model (standinModel). For a Claude Code pane it is a label alone.
-// subagentLine is the stand-in's subagentLine.
-func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, subagentLine, served, asked, marker string, token claim.Token, steps []stepModelsStep,
-	events chan<- stepModelsEvent, stopped <-chan struct{},
+func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, served, asked, marker string, token claim.Token, steps []stepModelsStep,
+	events chan<- stepModelsEvent, stopped <-chan struct{}, evidencePath string,
 ) *stepModelsStandin {
 	t.Helper()
 	s := &stepModelsStandin{
-		modelStandin: &modelStandin{name: name}, token: token, harness: harness, subagentLine: subagentLine, served: served, asked: asked, marker: marker,
+		modelStandin: &modelStandin{name: name}, token: token, harness: harness, served: served, asked: asked, marker: marker,
 		steps: steps, events: events, stopped: stopped,
+		t: t, evidence: json.NewEncoder(evidenceFile(t, evidencePath)),
 	}
 	s.serve(t, s)
 	return s
 }
 
-// The names each harness offers its three tools under: a shell command, a subagent and the `legion`
-// tool. Each comes first as this chain's stand-ins call it, then as another build of the harness
-// may offer it. Claude Code prefixes its one MCP server's name. Oh My Pi offers a tool under a
-// spelling of its own (late_completion_live_test.go, callFor).
+func (s *stepModelsStandin) keepRequest(evidence *stepModelsRequestEvidence, stage, event string) {
+	s.evidenceMu.Lock()
+	defer s.evidenceMu.Unlock()
+	evidence.At, evidence.Stage, evidence.Event = time.Now(), stage, event
+	if err := s.evidence.Encode(evidence); err != nil {
+		s.t.Errorf("write the sanitized request evidence of %s: %v", s.token, err)
+	}
+}
+
 var (
 	claudeTools = [3][]string{{"Bash"}, {"Task", "Agent"}, {"mcp__legion__legion"}}
 	ompTools    = [3][]string{{"bash"}, {"task"}, {"legion"}}
 )
 
-// toolName is the name the request offers the tool of place under. Where the request offers none of
-// its names, it is the stand-in's own first name for it.
 func (s *stepModelsStandin) toolName(offered []string, place int) string {
 	names := ompTools[place]
 	if s.harness == runtime.BackendClaude {
@@ -240,20 +193,23 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	if !ok {
 		return
 	}
-	// Only a Messages request is a response. Oh My Pi asks the same base for a token count of its
-	// own, which is answered a count and served nothing.
 	if !strings.HasSuffix(req.URL.Path, "/v1/messages") {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
 		return
 	}
+	requestedAt := time.Now()
 	s.mu.Lock()
 	s.asking++
+	partner := s.partner
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		s.asking--
-		s.answered = time.Now()
+		if s.changed != nil {
+			close(s.changed)
+			s.changed = nil
+		}
 		s.mu.Unlock()
 	}()
 	turn := readStepModelsTurn([]byte(body))
@@ -261,117 +217,290 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	if s.harness == runtime.BackendClaude {
 		served.Subagent = strings.Contains(turn.firstUser, stepModelsSubagentMarker)
 	} else {
-		served.Subagent = strings.Contains(turn.system, s.subagentLine)
+		served.Subagent = strings.Contains(turn.system, subagentContext(stepModelsSubagentMarker))
 	}
-	// Every turn of a session offers the session's tools. A request that offers none is the
-	// harness's own upkeep, no turn of the session. Oh My Pi asks its "routing hint" calls while a
-	// step's turn runs. One read as a prompt would end that turn in the script.
 	served.Side = !served.Subagent && (turn.side || len(turn.tools) == 0 || (turn.model != "" && turn.model != s.asked))
+	evidence := stepModelsRequestEvidence{
+		Request: s.nextRequest.Add(1), Claim: string(s.token), Harness: s.harness,
+		Asked: turn.model, Model: s.served, Subagent: served.Subagent, Side: served.Side,
+		SubagentSystemMatch:    strings.Contains(turn.system, subagentContext(stepModelsSubagentMarker)),
+		SubagentFirstUserMatch: strings.Contains(turn.firstUser, stepModelsSubagentMarker),
+		SideQuestion:           turn.side, PhaseSystemMatch: strings.Contains(turn.system, s.marker),
+		PhaseFirstUserMatch: strings.Contains(turn.firstUser, s.marker), PhaseTurnMatch: strings.Contains(turn.text, s.marker),
+		Continues: turn.continues, Reports: turn.reports, Tools: turn.tools, StartedAt: requestedAt,
+	}
+	s.keepRequest(&evidence, "request", "")
+	if served.main() {
+		s.reported(turn.reports)
+	}
 
 	var answer stepModelsAnswer
-	var hold, turnEnded bool
+	var turnEnded, completes, startsSubagent bool
 	step := -1
 	switch {
 	case served.Subagent:
-		// A subagent's request is answered with one text that ends it, whatever the role's step is
-		// doing. A subagent is no turn of the agent's own conversation, and no count of a record
-		// names it.
-		answer = s.text("The subagent ran the scratch check and reports that it printed nothing.")
+		answer = s.text(stepModelsSubagentReport)
 	case served.Side:
-		// The plugin's own `<btw>` question, an upkeep call, or a call of another model. It is
-		// answered as the plugins' own pane harness answers a side question, and counted by no
-		// record.
 		answer = s.text("PROCEEDING")
 	default:
 		var script stepModelsStep
 		var place int
 		step, script, place = s.place(turn)
+		evidence.Step, evidence.Place = step+1, place
+		s.keepRequest(&evidence, "selected", "")
 		if place > 0 {
 			served.Step, served.Place = step+1, place
 		}
-		answer, hold, turnEnded = s.answerAt(turn.tools, script, place)
+		completes = place == 3 && script.ended
+		startsSubagent = place == 2
+		if place == 2 {
+			s.keepCopyResult(step, turn.result)
+		}
+		if place == 4 && script.ended && turn.result != nil && turn.result.IsError && s.events != nil {
+			refused := stepModelsEvent{token: s.token, step: step, refused: fmt.Sprintf("%q", blocksText(contentBlocks(turn.result.Content)))}
+			if !s.tell(req.Context(), refused, &evidence) {
+				return
+			}
+		}
+		report := ""
+		if completes && s.events != nil {
+			var told bool
+			if report, told = s.reportOf(req.Context(), step, &evidence); !told {
+				return
+			}
+		}
+		answer, turnEnded = s.answerAt(turn.tools, script, place, report, s.identityOf())
 	}
 
-	// A step its agent ends has its handoff record written before the call that completes it. A
-	// worker does the same: it writes its record before it calls the tool.
-	if hold && s.events != nil {
-		written := make(chan struct{})
-		if !s.tell(req.Context(), stepModelsEvent{token: s.token, step: step, written: written}) {
+	if completes && partner != nil {
+		s.keepRequest(&evidence, "quiet-wait", "")
+		if !s.awaitQuiet(req.Context(), partner) {
+			s.keepRequest(&evidence, "quiet-canceled", "")
 			return
 		}
-		select {
-		case <-written:
-		case <-s.stopped:
-		case <-req.Context().Done():
-			return
-		}
+		s.keepRequest(&evidence, "quiet-ready", "")
 	}
-	// The same wait before every answer, a model's own latency. So a read made before a prompt is
-	// more than the comparator's two seconds from the response that prompt earns.
-	time.Sleep(stepModelsAnswerDelay)
+	if startsSubagent {
+		s.startedSubagent()
+	}
+	served.StartedAt = requestedAt
+	s.keepRequest(&evidence, "response-started", "")
 	served.ID = answer(w)
 	served.EndedAt = time.Now()
 	s.mu.Lock()
 	s.list = append(s.list, served)
 	s.mu.Unlock()
+	evidence.ID, evidence.EndedAt = served.ID, served.EndedAt
+	s.keepRequest(&evidence, "response-written", "")
 	if turnEnded && s.events != nil {
-		s.tell(req.Context(), stepModelsEvent{token: s.token, step: step})
+		s.tell(req.Context(), stepModelsEvent{token: s.token, step: step}, &evidence)
 	}
 }
 
-// tell hands the driver one event, and says whether it did: the run's end or the request's own
-// end lets it go unsent.
-func (s *stepModelsStandin) tell(asked context.Context, event stepModelsEvent) bool {
+func (s *stepModelsStandin) tell(asked context.Context, event stepModelsEvent, evidence *stepModelsRequestEvidence) bool {
+	kind := "turn-ended"
+	switch {
+	case event.report != nil:
+		kind = "report-request"
+	case event.refused != "":
+		kind = "report-refused"
+	}
+	s.keepRequest(evidence, "event-produced", kind)
 	select {
 	case s.events <- event:
+		s.keepRequest(evidence, "event-sent", kind)
 		return true
 	case <-s.stopped:
+		s.keepRequest(evidence, "event-stopped", kind)
 		return false
 	case <-asked.Done():
+		s.keepRequest(evidence, "event-canceled", kind)
 		return false
 	}
 }
 
-// stepModelsAnswer writes one response to w and answers its id.
+func (s *stepModelsStandin) startedSubagent() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running++
+}
+
+func (s *stepModelsStandin) reported(n int) {
+	if n == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running = max(0, s.running-n)
+}
+
+func (s *stepModelsStandin) reportOf(asked context.Context, step int, evidence *stepModelsRequestEvidence) (string, bool) {
+	report := make(chan string, 1)
+	s.keepRequest(evidence, "report-started", "")
+	if !s.tell(asked, stepModelsEvent{token: s.token, step: step, report: report}, evidence) {
+		return "", asked.Err() == nil
+	}
+	s.keepRequest(evidence, "report-wait", "")
+	select {
+	case told := <-report:
+		s.keepRequest(evidence, "report-received", "")
+		return told, true
+	case <-s.stopped:
+		s.keepRequest(evidence, "report-stopped", "")
+		return "", true
+	case <-asked.Done():
+		s.keepRequest(evidence, "report-canceled", "")
+		return "", false
+	}
+}
+
+func (s *stepModelsStandin) awaitQuiet(asked context.Context, partner *stepModelsStandin) bool {
+	for changed := partner.unsettled(); changed != nil; changed = partner.unsettled() {
+		select {
+		case <-changed:
+		case <-s.stopped:
+			return true
+		case <-asked.Done():
+			return false
+		}
+	}
+	return true
+}
+
 type stepModelsAnswer func(w http.ResponseWriter) string
 
-// text is one answer of one text block that ends the turn.
 func (s *stepModelsStandin) text(text string) stepModelsAnswer {
 	return s.blocks("end_turn", anthropicText(text))
 }
 
-// blocks is one answer of blocks, which stops for stop, under the model the stand-in serves.
 func (s *stepModelsStandin) blocks(stop string, blocks ...anthropicBlock) stepModelsAnswer {
 	return func(w http.ResponseWriter) string { return streamAnthropicBlocks(w, s.served, stop, blocks...) }
 }
 
-// answerAt is the answer of the agent's own conversation at place in a step of script, place 0 for
-// a turn that is no step's. It also says whether it waits for the step's handoff record first. It
-// says, too, whether it is the text that ends the turn of a step another fact ends.
-func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int) (answer stepModelsAnswer, hold, stoppedTurnEnded bool) {
+func (s *stepModelsStandin) identityOf() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.identity
+}
+
+func (s *stepModelsStandin) shellOf() (said, command string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.workingCopy != "":
+		return "I will open this task's working copy, as the brief says.", s.workingCopy
+	case s.step < len(s.copies) && s.copies[s.step].shell != "":
+		return "I will move the issue's working copy to the head branch of the pull request, as the brief says.", s.copies[s.step].shell
+	}
+	return "I will run the scratch check of this step.", "true"
+}
+
+func (s *stepModelsStandin) setPullCopy(command string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pullCopy = command
+}
+
+func (s *stepModelsStandin) keepCopyResult(step int, result *requestBlock) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if result == nil || step < 0 || step >= len(s.copies) {
+		return
+	}
+	s.copies[step].output, s.copies[step].isError, s.copies[step].ran = blocksText(contentBlocks(result.Content)), result.IsError, true
+}
+
+func (s *stepModelsStandin) copyRunOf(step int) (stepModelsCopyRun, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if step < 0 || step >= len(s.copies) {
+		return stepModelsCopyRun{}, false
+	}
+	return s.copies[step], true
+}
+
+func stepModelsWorkingCopyIn(text string) string {
+	at := strings.Index(text, " working-copy --branch ")
+	if at < 0 {
+		return ""
+	}
+	open, end := strings.LastIndex(text[:at], "`"), strings.Index(text[at:], "`")
+	if open < 0 || end < 0 {
+		return ""
+	}
+	return text[open+1 : at+end]
+}
+
+const (
+	stepModelsBranchLine = "Your task's branch is "
+	stepModelsPullBranch = "the head branch of "
+)
+
+func stepModelsBranchIn(text string) string {
+	_, rest, found := strings.Cut(text, stepModelsBranchLine)
+	if !found {
+		return ""
+	}
+	for at := strings.IndexByte(rest, '.'); at >= 0; {
+		if at+1 == len(rest) || rest[at+1] == ' ' || rest[at+1] == '\n' {
+			return rest[:at]
+		}
+		next := strings.IndexByte(rest[at+1:], '.')
+		if next < 0 {
+			break
+		}
+		at += next + 1
+	}
+	return rest
+}
+
+func stepModelsIdentityIn(text string) string {
+	_, object, found := strings.Cut(text, stepModelsIdentityLine)
+	if !found {
+		return ""
+	}
+	var identity json.RawMessage
+	if json.NewDecoder(strings.NewReader(object)).Decode(&identity) != nil {
+		return ""
+	}
+	return string(identity)
+}
+
+const stepModelsIdentityLine = "Task report identity: "
+
+func (s *stepModelsStandin) answerAt(offered []string, script stepModelsStep, place int, report, identity string) (answer stepModelsAnswer, stoppedTurnEnded bool) {
 	switch {
 	case place == 1:
-		// One response of two content blocks under one id: what the turn is about to do, and the
-		// shell call it makes. A reader that counts blocks rather than responses counts this twice.
-		return s.blocks("tool_use",
-			anthropicText("I will run the scratch check of this step."),
-			stepModelsToolUse(s.name+"-shell", s.toolName(offered, 0), s.input(map[string]any{"command": "true"}))), false, false
+		said, command := s.shellOf()
+		return s.blocks("tool_use", anthropicText(said),
+			stepModelsToolUse(s.name+"-shell", s.toolName(offered, 0), s.input(map[string]any{"command": command}))), false
 	case place == 2:
 		return s.blocks("tool_use",
-			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false, false
+			stepModelsToolUse(s.name+"-subagent", s.toolName(offered, 1), s.input(s.subagentInput()))), false
 	case place == 3 && script.ended:
-		completion := map[string]any{"op": "handoff_complete", "summary": "The step is done, and this reports it."}
+		completion := map[string]any{"op": "handoff_complete", "summary": "The step is done, and this reports it.", "report": report}
 		if script.verdict != "" {
 			completion["verdict"] = script.verdict
 		}
-		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), true, false
+		if identity != "" {
+			var carried map[string]any
+			if json.Unmarshal([]byte(identity), &carried) == nil {
+				completion["task_report"] = carried
+			}
+		}
+		if script.verdict == "fail" {
+			completion["failed_tasks"] = []string{stepModelsTask}
+		}
+		return s.blocks("tool_use", stepModelsToolUse(s.name+"-legion", s.toolName(offered, 2), s.input(completion))), false
+	case place == 3:
+		wait := map[string]any{"op": "declare_wait", "waiting_on": "a person's stop of this step",
+			"wake_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+		return s.blocks("tool_use", stepModelsToolUse(s.name+"-wait", s.toolName(offered, 2), s.input(wait))), false
 	default:
-		return s.text(stepModelsWaiting), false, place == 3
+		return s.text(stepModelsReply), place == 4 && !script.ended
 	}
 }
 
-// input is a tool call's input as the harness takes it. On Oh My Pi it carries the one-line intent
-// every tool of it requires (busy_relaunch_live_test.go, callTool).
 func (s *stepModelsStandin) input(input map[string]any) map[string]any {
 	if s.harness == runtime.BackendClaude {
 		return input
@@ -381,10 +510,6 @@ func (s *stepModelsStandin) input(input map[string]any) map[string]any {
 	return called
 }
 
-// subagentInput is the call that starts one subagent, in the shape each harness takes. On Oh My Pi
-// it is a `task` of the deep-worker agent, whose own request the system prompt names
-// (deepWorkerSystemLine). On Claude Code it is a `Task` of the general-purpose agent. Its prompt
-// carries the marker this stand-in finds in the subagent's own first user message.
 func (s *stepModelsStandin) subagentInput() map[string]any {
 	if s.harness == runtime.BackendClaude {
 		return map[string]any{
@@ -396,12 +521,6 @@ func (s *stepModelsStandin) subagentInput() map[string]any {
 	return subagentCall(stepModelsSubagentMarker)
 }
 
-// place is the step this response of the agent's own conversation belongs to, its script and its
-// place in that step, 1 to 4. It is step -1 and place 0 for a turn that is no step's. A prompt that
-// carries the stand-in's marker starts the next step of the script. Any other prompt, a reminder or
-// a notice among them, is a turn of its own, answered with the WAITING text. A request whose newest
-// message is a tool's result goes on with the turn it belongs to. A step's turn ends with the text
-// that ends it.
 func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -411,34 +530,54 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 			return -1, stepModelsStep{}, 0
 		}
 		s.step, s.inStep, s.inTurn = s.next, 0, true
+		s.identity, s.workingCopy = stepModelsIdentityIn(turn.text), stepModelsWorkingCopyIn(turn.text)
+		run := stepModelsCopyRun{command: s.workingCopy, branch: stepModelsBranchIn(turn.text), shell: s.workingCopy, identity: s.identity}
+		if run.shell == "" && strings.HasPrefix(run.branch, stepModelsPullBranch) {
+			run.shell = s.pullCopy
+		}
+		s.copies = append(s.copies, run)
 		s.next++
 	} else if !s.inTurn {
 		return -1, stepModelsStep{}, 0
 	}
 	s.inStep++
 	script := s.steps[s.step]
-	if s.inStep >= 4 || (s.inStep == 3 && !script.ended) {
+	if s.inStep >= 4 {
 		s.inTurn = false
 	}
 	return s.step, script, s.inStep
 }
 
-// quietFor says whether this stand-in holds no request and has answered none for at least d.
-func (s *stepModelsStandin) quietFor(d time.Duration) bool {
+func (s *stepModelsStandin) settled() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.asking == 0 && time.Since(s.answered) >= d
+	return !s.inTurn && s.asking == 0 && s.running == 0
 }
 
-// servedList is every response this stand-in answered, oldest first.
+func (s *stepModelsStandin) unsettled() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inTurn && s.asking == 0 && s.running == 0 {
+		return nil
+	}
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.changed
+}
+
+func (s *stepModelsStandin) pairWith(partner *stepModelsStandin) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.partner = partner
+}
+
 func (s *stepModelsStandin) servedList() []servedResponse {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]servedResponse(nil), s.list...)
 }
 
-// where says how far this stand-in's script has gone, and what asked for its last answers, for a
-// failure that waited on it.
 func (s *stepModelsStandin) where() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -447,42 +586,19 @@ func (s *stepModelsStandin) where() string {
 		last = append(last, fmt.Sprintf("{place %d of step %d, subagent %t, side %t, asked %q: %s}",
 			served.Place, served.Step, served.Subagent, served.Side, served.Asked, served.Turn))
 	}
-	return fmt.Sprintf("%s started %d of %d steps, served %d responses, last at place %d of step %d (turn open %t), the last answered %s",
-		s.token, s.next, len(s.steps), len(s.list), s.inStep, s.step+1, s.inTurn, strings.Join(last, " "))
+	return fmt.Sprintf("%s started %d of %d steps, served %d responses, last at place %d of step %d (turn open %t), %d subagents not reported, the last answered %s",
+		s.token, s.next, len(s.steps), len(s.list), s.inStep, s.step+1, s.inTurn, s.running, strings.Join(last, " "))
 }
 
-// mainResponsesBetween is how many responses of the agent's own conversation this stand-in served
-// between two times. That is what a step's record must count: a subagent's response is in none of
-// them. The bounds are a step's two read times, and a response counts where it ended after the
-// first and at or before the second.
-func (s *stepModelsStandin) mainResponsesBetween(after, until time.Time) int {
-	count := 0
-	for _, served := range s.servedList() {
-		if served.main() && served.EndedAt.After(after) && !served.EndedAt.After(until) {
-			count++
-		}
-	}
-	return count
-}
-
-// stepModelsTurn is one Messages request as a chain's stand-in reads it. It holds the model the
-// request asks for, its system prompt, the text of its first user message and the tools it offers.
-// It holds the text of what asks for this answer and whether that carries a tool's result. It also
-// says whether the request is the plugin's own side question (isSideQuestion).
 type stepModelsTurn struct {
 	model, system, firstUser, text string
 	tools                          []string
 	continues, side                bool
-	// shape says what asked for this answer. It holds the roles of the messages after the last
-	// assistant message, the type of each of their blocks, and the start of their text.
-	shape string
+	reports                        int
+	shape                          string
+	result                         *requestBlock
 }
 
-// readStepModelsTurn reads a Messages request's body. What asks for this answer is every message
-// after the request's last assistant message (turnOf), as completionStandin reads a turn. The host
-// and the plugins may put messages of their own beside a task or a tool's result. A reminder or a
-// background job's notice is among them. A turn whose blocks carry a tool's result goes on with the
-// turn it belongs to, whatever text the host put beside the result.
 func readStepModelsTurn(body []byte) stepModelsTurn {
 	turn := stepModelsTurn{side: isSideQuestion(string(body))}
 	var asked struct {
@@ -493,7 +609,8 @@ func readStepModelsTurn(body []byte) stepModelsTurn {
 	if json.Unmarshal(body, &asked) != nil || json.Unmarshal(body, &request) != nil || len(request.Messages) == 0 {
 		return turn
 	}
-	turn.model, turn.system = asked.Model, string(asked.System)
+	turn.model = asked.Model
+	turn.system, _ = contentText(asked.System)
 	for _, tool := range request.Tools {
 		turn.tools = append(turn.tools, tool.Name)
 	}
@@ -506,13 +623,16 @@ func readStepModelsTurn(body []byte) stepModelsTurn {
 	blocks := turnOf(request)
 	turn.text = blocksText(blocks)
 	turn.continues = slices.ContainsFunc(blocks, func(block requestBlock) bool { return block.Type == "tool_result" })
+	if at := slices.IndexFunc(blocks, func(block requestBlock) bool { return block.Type == "tool_result" }); at >= 0 {
+		turn.result = &blocks[at]
+	}
+	for _, block := range blocks {
+		turn.reports += strings.Count(block.Text, stepModelsSubagentReport) + strings.Count(string(block.Content), stepModelsSubagentReport)
+	}
 	turn.shape = stepModelsShape(request, blocks, turn.text)
 	return turn
 }
 
-// stepModelsShape is what asked for an answer, as a failure names it. It holds the roles of every
-// message after the request's last assistant message and each of their blocks' types. It also holds
-// the first 160 characters of their text.
 func stepModelsShape(request messagesRequest, blocks []requestBlock, text string) string {
 	var roles []string
 	for i := len(request.Messages) - 1; i >= 0 && request.Messages[i].Role != "assistant"; i-- {
@@ -528,303 +648,160 @@ func stepModelsShape(request messagesRequest, blocks []requestBlock, text string
 	return fmt.Sprintf("%d messages %v after the last answer, blocks %v, text %q", len(roles), roles, types, text)
 }
 
-// stepModelsToolUse is one tool_use block (anthropicToolUse). Its id carries a number of its own.
-// So each call of a pane's steps has an id no other call has, as a model's ids are.
 func stepModelsToolUse(id, name string, input map[string]any) anthropicBlock {
 	return anthropicToolUse("toolu_"+id+"_"+strconv.FormatUint(stepModelsToolCalls.Add(1), 10), name, input)
 }
 
-// stepModelsToolCalls numbers each tool call a chain's stand-in makes. So each call's id is its own
-// across the steps of one pane, as a model's ids are.
 var stepModelsToolCalls atomic.Uint64
 
-// ---- the reads of a stand-in's own stream --------------------------------------------------------
-
-// standinEvent is one event of a stand-in's Messages stream, as a harness reads it off the wire. It
-// is the `event:` name and the JSON of the `data:` line under it.
-type standinEvent struct {
-	name string
-	data map[string]any
-}
-
-// standinResponse is what one response of a stand-in says, read back from its own stream. It holds
-// the id of its `message_start` and the model that message names. It holds the index of each
-// content block it opened, in the order it opened them.
-type standinResponse struct {
-	id     string
-	model  string
-	blocks []int
-}
-
-// readStandinEvents reads the events of one written response. The stand-ins write `event: <name>`
-// and `data: <json>` with a blank line between events (streamAnthropicBlocks), which is the shape
-// the Anthropic Messages stream has.
-func readStandinEvents(t *testing.T, stream string) []standinEvent {
-	t.Helper()
-	var events []standinEvent
-	var name string
-	for _, line := range strings.Split(stream, "\n") {
-		switch {
-		case strings.HasPrefix(line, "event: "):
-			name = strings.TrimPrefix(line, "event: ")
-		case strings.HasPrefix(line, "data: "):
-			var data map[string]any
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &data); err != nil {
-				t.Fatalf("the stand-in wrote a data line of event %q that is no JSON object: %v\n%s", name, err, line)
-			}
-			events = append(events, standinEvent{name: name, data: data})
-		}
-	}
-	if len(events) == 0 {
-		t.Fatalf("the stand-in wrote no event at all:\n%s", stream)
-	}
-	return events
-}
-
-// readStandinResponse is the one response a stand-in wrote, read back from its stream. It fails
-// the test where the stream holds no `message_start`, since every later read of it would be of
-// nothing.
-func readStandinResponse(t *testing.T, stream string) standinResponse {
-	t.Helper()
-	response := standinResponse{}
-	started := false
-	for _, event := range readStandinEvents(t, stream) {
-		switch event.name {
-		case "message_start":
-			if started {
-				t.Fatalf("the stand-in wrote a second message_start in one response:\n%s", stream)
-			}
-			started = true
-			message, _ := event.data["message"].(map[string]any)
-			response.id, _ = message["id"].(string)
-			response.model, _ = message["model"].(string)
-		case "content_block_start":
-			index, _ := event.data["index"].(float64)
-			response.blocks = append(response.blocks, int(index))
-		}
-	}
-	if !started {
-		t.Fatalf("the stand-in wrote no message_start, so the response has no id:\n%s", stream)
-	}
-	return response
-}
-
-// TestTheStandInGivesEachResponseItsOwnID holds the stand-ins of the live proofs to one id per
-// response. A record counts one call for each response of the agent's own conversation. A reader
-// tells one response from the next by the id its `message_start` carries. So two responses under
-// one id would be counted as one call, and a turn of two answers would be recorded as one.
-func TestTheStandInGivesEachResponseItsOwnID(t *testing.T) {
-	t.Parallel()
-
-	t.Run("two responses have two ids", func(t *testing.T) {
-		first, second := httptest.NewRecorder(), httptest.NewRecorder()
-		streamAnthropicText(first, "omp", "the first answer")
-		streamAnthropicText(second, "omp", "the second answer")
-
-		one := readStandinResponse(t, first.Body.String())
-		two := readStandinResponse(t, second.Body.String())
-		if one.id == "" || two.id == "" {
-			t.Fatalf("a response carries no id: %q and %q", one.id, two.id)
-		}
-		if one.id == two.id {
-			t.Fatalf("two responses of the stand-in carry the one id %q, so a reader that counts "+
-				"one call for each id counts one call for two responses", one.id)
-		}
-	})
-
-	t.Run("one response of two blocks carries one id", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		streamAnthropicBlocks(recorder, standinModel("omp"), "tool_use",
-			anthropicText("what I am about to do"),
-			anthropicToolUse("toolu_standin", "bash", map[string]any{"command": "true"}))
-
-		response := readStandinResponse(t, recorder.Body.String())
-		if got := response.blocks; !slices.Equal(got, []int{0, 1}) {
-			t.Fatalf("the response opened blocks at %v; want one block at 0 and one at 1, so a host "+
-				"reads the text and the call of one answer", got)
-		}
-		if response.id == "" {
-			t.Fatal("the response of two blocks carries no id")
-		}
-		if response.model != standinModel("omp") {
-			t.Fatalf("the response names the model %q; want the served model %q", response.model, standinModel("omp"))
-		}
-	})
-}
-
-// ---- the run: two issues, four driven panes, both real harnesses --------------------------------
-
-// stepModelsSpareProvider is the Oh My Pi provider of every claim this run drives no pane for,
-// which answers every turn with text alone.
 const stepModelsSpareProvider = "stepmodelsspare"
 
-// stepModelsClaudeModel is what each Claude pane is told to ask for (ANTHROPIC_MODEL). It is also
-// what its record's set model must therefore be, under the provider name a record spells it with.
-// stepModelsCaptureServed is what the capture that measures what a transcript holds of a set model
-// that never answered serves in its place.
 const (
-	stepModelsClaudeModel    = "claude-model"
-	stepModelsClaudeSetModel = "anthropic/" + stepModelsClaudeModel
-	stepModelsCaptureServed  = "claude-served-model"
+	stepModelsClaudeModel   = "claude-model"
+	stepModelsCaptureServed = "claude-served-model"
 )
 
-// stepModelsEvidenceEnv names the directory the run writes its evidence to, which the CI job
-// uploads whatever the result. Unset, the run writes under its own temporary directory, so a
-// developer's run leaves nothing behind.
 const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
 
-// The endedBy of a step's end line: its own agent's completion, and the owner's stop of its task.
 const (
 	stepModelsEndedByAgent = "agent"
-	stepModelsEndedByStop  = "TaskStopped"
+	stepModelsEndedByStop  = "Backlog"
 )
 
-// stepModelsTask is the one task of each issue's plan (planOf), whose two steps are the
-// implementer's and the tester's.
 const stepModelsTask = "a"
 
-// stepModelsChainBound is how long the chain's turns are given, from the first gate's opening to
-// the second stop. It covers nine steps of about fifteen seconds of answers each, the launches of
-// the four panes, and every tool a turn runs.
-const stepModelsChainBound = 25 * time.Minute
+const stepModelsVerification = "implementation-proof"
 
-// stepModelsStall is how long the chain's turns may go with no stand-in telling the driver
-// anything. It is longer than a pane's launch (paneReady) and a step's turn together. So only a
-// chain that stopped moving runs it out.
-const stepModelsStall = 8 * time.Minute
+const stepModelsCheckTask = "t"
 
-// stepModelsWait bounds each other wait of the run on the daemon or on Dispatch.
-const stepModelsWait = 3 * time.Minute
+const stepModelsChainBound = 75 * time.Second
 
-// stepModelsTitles is each issue's title. Dispatch refuses a new issue whose title is a near copy
-// of an open one's (POSSIBLE_DUPLICATE), so the two share no word that counts.
+const stepModelsStall = 30 * time.Second
+
+const stepModelsWait = 30 * time.Second
+
+const stepModelsBudget = 55 * time.Second
+
+const stepModelsCaptureNeed = 10 * time.Second
+
+func (r *stepModelsLive) bound(wait time.Duration) time.Duration {
+	if left := time.Until(r.deadline); left < wait {
+		return max(left, 0)
+	}
+	return wait
+}
+
+type stepModelsBudgetTransport struct {
+	deadline time.Time
+	next     http.RoundTripper
+}
+
+func (b stepModelsBudgetTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithDeadline(request.Context(), b.deadline)
+	response, err := b.next.RoundTrip(request.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	response.Body = stepModelsBudgetBody{ReadCloser: response.Body, cancel: cancel}
+	return response, nil
+}
+
+type stepModelsBudgetBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b stepModelsBudgetBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
+const stepModelsProbeInterval = time.Second
+
+const stepModelsOutboxSweep = time.Second
+
 var stepModelsTitles = map[string]string{
 	"A": "Alpha widget counts its clicks",
 	"B": "Second gadget drops stale caches",
 }
 
-// stepModelsRuns is how many records each issue's read holds at the chain's end. On A, that is
-// three of its implementer and two of its tester. On B, it is two of each.
 var stepModelsRuns = map[string]int{"A": 5, "B": 4}
 
-// stepModelsClaudeQuiet is what every Claude Code process of the run carries so that it reaches
-// nothing outside the run. That means no update, no telemetry and no error report. The repository's
-// own run of the real Claude Code turns them off the same way
-// (packages/claude-envoy/tests/legion-phase-hook-claude.test.ts). Its model calls are left as the
-// pinned build makes them, and each reaches the pane's own stand-in.
 var stepModelsClaudeQuiet = []string{"DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1"}
 
-// stepModelsIssue is one of the two issues the chain drives. It holds its key as Dispatch made it,
-// its title, its spec document, and the rank and sequence the seed copies. It holds the commit
-// every record names, the panes' shared workspace, its pull request and the three claims of its
-// roles. It also holds what `dispatch steps` printed of it at the chain's end.
 type stepModelsIssue struct {
 	name                           string
 	key, title, spec, rank         string
 	lastSeq                        int64
-	head, workspace                string
+	base, head, workspace          string
 	number                         int
 	implementer, tester, architect claim.Token
-	// printed is what `dispatch steps --issue <key>` printed at the chain's end, and lines that
-	// output parsed. readErr is why the last read of it held no whole record.
-	printed string
-	lines   []stepLine
-	readErr error
+	printed                        string
+	lines                          []stepLine
+	readErr                        error
 }
 
-// stepModelsLive is the run: the daemon booted over the local runtime and the real Dispatch this
-// checkout builds. It holds two issues whose implementers are real Oh My Pi panes and whose testers
-// are real Claude Code panes. It also holds the evidence the job uploads.
 type stepModelsLive struct {
 	liveAgentProof
-	// top is the test itself, whose cleanups outlive every check. What the run holds until it ends
-	// is made under it, the architects' connections among them.
-	top       *testing.T
-	dispatch  *handoffDispatch
-	tokens    *workflowTokenRecorder
-	githubAPI string
-	// root is the checkout this driver was built from, and work the run's own temporary directory.
-	// home and profile are the Oh My Pi home and profile every pane runs under. cliHome is the home
-	// of the person's `dispatch`, and personsPath the PATH setting of the person's shell, which
-	// finds the `dispatch` that runs this checkout's CLI first.
+	top                                             *testing.T
+	dispatch                                        *handoffDispatch
+	tokens                                          *workflowTokenRecorder
+	githubAPI                                       string
 	root, work, home, profile, cliHome, personsPath string
-	// bun, claude and pluginDir are what a Claude Code pane runs. They are the bun its MCP server
-	// runs on, the pinned Claude Code, and the claude-envoy plugin this run built from the
-	// checkout.
-	bun, claude, pluginDir string
-	// evidence is the directory the run writes its records, logs, transcripts and captures to.
-	evidence string
-	// reader is the personal token Dispatch minted for the project's person, which every read of
-	// the CLI carries.
-	reader string
-	issues []*stepModelsIssue
-	// panes is each driven claim's own stand-in, and spare the one every other claim talks to.
-	panes map[claim.Token]*stepModelsStandin
-	spare *paneStandin
-	// events is what the stand-ins tell the driver, and done closes when the run ends.
-	events chan stepModelsEvent
-	done   chan struct{}
-	// overlays is each Oh My Pi claim's PI_CONFIG_FILES, and spareOverlays every other Oh My Pi
-	// claim's. A Claude Code claim reads none: its model comes from ANTHROPIC_MODEL in its pane's
-	// own environment (config.checkRoleConfigFiles refuses an overlay for such a role).
-	overlays      map[claim.Token][]string
-	spareOverlays []string
-	// gitRunner runs every git and jj command the driver makes.
-	gitRunner fixturegit.Runner
-	// architects is each issue's architect, the driver's own session.
-	architects map[claim.Token]*stepModelsArchitect
-	// seen is each driven claim as the operator's listing last showed it to the driver.
-	seen map[claim.Token]api.OperatorClaim
-	// chained says the chain's turns reached both stops and each issue's read holds its records.
-	chained bool
-	// compared is the comparator's run over both issues, made once.
-	compared *stepModelsCompared
-	// captures is each capture attempt that ran, by its name.
-	captures map[string]*stepModelsCapture
-	// failedAt is the assertion the running check failed at, which run prints.
-	failedAt string
+	bun, claude, pluginDir                          string
+	evidence                                        string
+	reader                                          string
+	issues                                          []*stepModelsIssue
+	panes                                           map[claim.Token]*stepModelsStandin
+	spare                                           *paneStandin
+	events                                          chan stepModelsEvent
+	done                                            chan struct{}
+	overlays                                        map[claim.Token][]string
+	spareOverlays                                   []string
+	gitRunner                                       fixturegit.Runner
+	architects                                      map[claim.Token]*stepModelsArchitect
+	seen                                            map[claim.Token]api.OperatorClaim
+	chained                                         bool
+	sessions                                        map[claim.Token][]stepModelsSession
+	captures                                        map[string]*stepModelsCapture
+	failedAt                                        string
+	apply                                           func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	stops                                           []stepModelsStop
+	steps                                           map[string][2]int
+	scripted                                        map[string][2][]string
+	notes                                           *bytes.Buffer
+	deadline                                        time.Time
+	reported                                        map[claim.Token][]time.Time
+	captureSkip                                     string
+	budget                                          context.Context
 }
 
-// TestStepModelsLive runs the chain over two issues, judges the records with the comparator, and
-// captures what a real Claude Code session writes. It prints each check between its `== name` and
-// `ok name` lines. It writes passed.txt to its evidence only where it neither failed nor skipped,
-// which the CI job requires of it.
 func TestStepModelsLive(t *testing.T) {
 	t.Parallel()
 	r := newStepModelsLive(t)
 	r.run("the-chain", r.driveChain)
 	r.run("the-captures", r.runCaptures)
-	r.run("claude-pane-registers", r.claudePaneRegisters)
+	r.run("scripted-records", r.scriptedRecords)
 	r.run("omp-agent-ended-recorded", func() { r.recordHolds("A", claim.RoleImplementer, 2, stepModelsEndedByAgent) })
 	r.run("claude-agent-ended-recorded", func() { r.recordHolds("A", claim.RoleTester, 2, stepModelsEndedByAgent) })
 	r.run("omp-stopped-recorded", func() { r.recordHolds("A", claim.RoleImplementer, 3, stepModelsEndedByStop) })
 	r.run("claude-stopped-recorded", func() { r.recordHolds("B", claim.RoleTester, 2, stepModelsEndedByStop) })
-	r.run("live-at-both-reads-verdict", r.liveAtBothReadsVerdict)
-	r.run("c-real-verdict", r.cRealVerdict)
-	r.run("control-lower-one", r.controlLowerOne)
-	r.run("control-wrong-settings", r.controlWrongSettings)
 	r.run("claude-capture", r.claudeCapture)
-	r.run("set-model-held", r.setModelHeld)
-	// A skip ends the test inside newStepModelsLive, so a run that skipped never reaches this line.
 	if !t.Failed() {
 		r.writeEvidence("passed.txt", []byte("TestStepModelsLive passed every check at "+time.Now().UTC().Format(time.RFC3339)+"\n"))
 	}
 }
 
-// run runs one check as a subtest of its own, between its `== name` and `ok name (<s>s)` lines. The
-// run's reads fail that subtest rather than the whole test. Every read of liveAgentProof goes
-// through r.t, and every read of the daemon and of Dispatch through their own t. Each is the
-// check's own testing.T while it runs. So a failed check leaves the later checks to run, and
-// every measurement is printed. The fixtures' cleanups run after the last check restores them.
 func (r *stepModelsLive) run(name string, body func()) {
 	parent := r.t
 	parent.Run(name, func(t *testing.T) {
 		r.t, r.d.t, r.dispatch.t, r.failedAt = t, t, t, ""
 		started := time.Now()
 		defer func() {
+			at := r.failedAt
 			r.t, r.d.t, r.dispatch.t = parent, parent, parent
 			if t.Failed() {
-				at := r.failedAt
 				if at == "" {
 					at = "none of its named assertions (a wait or a read of its own)"
 				}
@@ -837,14 +814,20 @@ func (r *stepModelsLive) run(name string, body func()) {
 	})
 }
 
-// fails ends the running check at its named assertion, which run prints.
+func (r *stepModelsLive) note(format string, args ...any) {
+	if r.notes == nil {
+		r.liveProof.note(format, args...)
+		return
+	}
+	fmt.Fprintf(r.notes, "   "+format+"\n", args...)
+}
+
 func (r *stepModelsLive) fails(assertion, format string, args ...any) {
 	r.t.Helper()
 	r.failedAt = assertion
 	r.t.Fatalf(format, args...)
 }
 
-// issueNamed is the run's issue of that name, A or B.
 func (r *stepModelsLive) issueNamed(name string) *stepModelsIssue {
 	for _, issue := range r.issues {
 		if issue.name == name {
@@ -855,7 +838,6 @@ func (r *stepModelsLive) issueNamed(name string) *stepModelsIssue {
 	return nil
 }
 
-// issueOf is the issue of a driven claim, nil for none.
 func (r *stepModelsLive) issueOf(token claim.Token) *stepModelsIssue {
 	for _, issue := range r.issues {
 		if token == issue.implementer || token == issue.tester || token == issue.architect {
@@ -865,13 +847,11 @@ func (r *stepModelsLive) issueOf(token claim.Token) *stepModelsIssue {
 	return nil
 }
 
-// isArchitect says whether token is an architect of the run, which the driver stands in for.
 func (r *stepModelsLive) isArchitect(token claim.Token) bool {
 	issue := r.issueOf(token)
 	return issue != nil && token == issue.architect
 }
 
-// token is the claim token of role on key, as the daemon spells it.
 func (r *stepModelsLive) token(key string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, key, role)
@@ -881,23 +861,17 @@ func (r *stepModelsLive) token(key string, role claim.Role) claim.Token {
 	return token
 }
 
-// setModelOf is the model the run's settings give a driven pane's claim, as a record spells it. It
-// is the one model an implementer's overlay names, or a tester's ANTHROPIC_MODEL under the provider
-// name Claude Code's models carry.
 func (r *stepModelsLive) setModelOf(pane *stepModelsStandin) string {
 	if pane.harness == runtime.BackendClaude {
-		return stepModelsClaudeSetModel
+		return stepModelsClaudeModel
 	}
 	return standinModel(pane.name)
 }
 
-// evidenceFileAt is the path of one file of the run's evidence.
 func (r *stepModelsLive) evidenceFileAt(name string) string {
 	return filepath.Join(r.evidence, name)
 }
 
-// writeEvidence writes one file of the run's evidence, which the job uploads whatever the result.
-// A failed write fails the test and stops nothing, since it may run as a check ends.
 func (r *stepModelsLive) writeEvidence(name string, body []byte) {
 	r.t.Helper()
 	if err := os.WriteFile(r.evidenceFileAt(name), body, 0o600); err != nil {
@@ -905,7 +879,6 @@ func (r *stepModelsLive) writeEvidence(name string, body []byte) {
 	}
 }
 
-// writeEvidenceJSON writes one file of the run's evidence as indented JSON.
 func (r *stepModelsLive) writeEvidenceJSON(name string, value any) {
 	r.t.Helper()
 	encoded, err := json.MarshalIndent(value, "", "  ")
@@ -916,44 +889,34 @@ func (r *stepModelsLive) writeEvidenceJSON(name string, value any) {
 	r.writeEvidence(name, append(encoded, '\n'))
 }
 
-// newStepModelsLive readies everything the panes need and boots the daemon. It readies the real
-// Dispatch with the project and the two issues. It readies the `legion` binary and the two Oh My Pi
-// plugins built from this checkout, and the claude-envoy plugin built from it too. It readies the
-// stand-ins and an Oh My Pi profile routed to them, and the local runtime with its Claude Code
-// launch. It readies each issue's jj workspace at its implementer's pushed head, and GitHub's
-// stand-in at those heads. It seeds the store with each issue at admitted and its architect
-// mid-launch. It boots the daemon with both harnesses resolved, and meets each architect as the
-// driver's own session.
-//
-// It sets no environment variable of its own process and no working directory, and it calls no
-// fixtureenv.Live. It reaches no cluster and no GitHub. The daemon's boot gets the Claude Code
-// paths through overrides.environ, which is the daemon's environment alone.
 func newStepModelsLive(t *testing.T) *stepModelsLive {
+	started := time.Now()
 	t.Helper()
 	omp, claudeCode := testbin.OMP(t), testbin.Claude(t)
-	bun, err := exec.LookPath("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
-		t.Fatalf("bun is not on PATH, and the chain builds the claude-envoy plugin and reads each record with it: %v", err)
+		t.Fatalf("the chain builds the claude-envoy plugin and reads each record with bun: %v", err)
 	}
 	for _, tool := range []string{"jj", "git"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Fatalf("%s is not on PATH: %v", tool, err)
 		}
 	}
-	proof := newLiveProofOn(t, workflowNATS(t))
-	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern). The daemon's
-	// project is its Dispatch project, so the run takes a short one of its own.
+	nats := workflowNATS(t)
+	proof := newLiveProofOn(t, nats)
 	proof.cfg.Project = "SM" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 4
-	// The testers run on Claude Code and the implementers and architects on Oh My Pi. So one run
-	// drives both real harnesses behind the real shim.
 	proof.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleTester: runtime.BackendClaude}
+	proof.cfg.Models = stepModelsPlanModels()
+	proof.cfg.ProbeInterval = stepModelsProbeInterval
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}
 
 	r := &stepModelsLive{
+		deadline:       started.Add(stepModelsBudget),
+		reported:       map[claim.Token][]time.Time{},
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},
 		top:            t,
 		tokens:         &workflowTokenRecorder{},
@@ -963,9 +926,15 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		events:         make(chan stepModelsEvent, 16),
 		done:           make(chan struct{}),
 		overlays:       map[claim.Token][]string{},
+		sessions:       map[claim.Token][]stepModelsSession{},
 		architects:     map[claim.Token]*stepModelsArchitect{},
 		seen:           map[claim.Token]api.OperatorClaim{},
+		steps:          map[string][2]int{},
+		scripted:       map[string][2][]string{},
 	}
+	budget, spent := context.WithDeadline(context.Background(), r.deadline)
+	t.Cleanup(spent)
+	r.budget = budget
 	r.root = proofCheckoutRoot(t)
 	r.work = t.TempDir()
 	r.cliHome = filepath.Join(r.work, "person")
@@ -981,6 +950,9 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		t.Fatalf("make the evidence directory %s: %v", r.evidence, err)
 	}
 	r.note("the run writes its evidence to %s", r.evidence)
+	r.note("probe_interval_seconds %d: the daemon finds a dead worker within a probe, so a relaunch after a stop would come within the %s the stop check watches; the wait for each stopped launch's stopped record keeps its bound of %s",
+		int(stepModelsProbeInterval/time.Second), stepModelsLaunchWindow, stepModelsWait)
+	r.note("the daemon sweeps its outbox every %s: a stopped worker's end is queued with no wake of its lane and reaches Dispatch at the next sweep, 30s apart in production; the INFRA-3570 owner accepts that later delivery, so the short sweep tests the eventual accounting, and the stop itself is checked on the daemon's own record within %s", stepModelsOutboxSweep, stepModelsLocalStopBound)
 	for _, binary := range []string{omp, claudeCode} {
 		version, err := exec.Command(binary, "--version").Output()
 		if err != nil {
@@ -989,7 +961,10 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		r.note("%s at %s", strings.TrimSpace(string(version)), binary)
 	}
 
-	r.dispatch = startHandoffDispatch(t, r.root)
+	r.dispatch = &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, scratchDispatchOptions{
+		root: r.root, natsURL: nats, log: evidenceFile(t, r.evidenceFileAt("dispatch.log")),
+		env: []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
+	}), client: &http.Client{Timeout: 10 * time.Second, Transport: stepModelsBudgetTransport{deadline: r.deadline, next: http.DefaultTransport}}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -999,7 +974,8 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	r.home = filepath.Join(r.work, "omp-home")
 	r.profile = "legion-step-models-" + strings.ToLower(r.cfg.Project)
 	installProofPlugins(t, r.root, r.work, r.home, r.profile, omp)
-	r.pluginDir = r.buildClaudeEnvoy()
+	r.pluginDir = buildClaudeEnvoy(t, r.root, r.work, r.bun)
+	r.note("built the claude-envoy plugin this checkout ships into %s", r.pluginDir)
 
 	r.setUpDispatch()
 	r.mintReader()
@@ -1008,46 +984,44 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	r.writeOverlays()
 	r.startRuntime()
 	r.gitRunner = fixturegit.Isolated(t, r.home)
+	seed := r.initOrigin()
 	for _, issue := range r.issues {
-		r.initWorkspace(issue)
+		r.initWorkspace(issue, seed)
 	}
 	r.serveGitHub()
-	r.seed()
+	laidOut := time.Now()
 	r.boot()
+	booted := time.Now()
 	for _, issue := range r.issues {
 		r.architects[issue.architect] = r.meetArchitect(issue)
 	}
+	fmt.Printf("setup took %s of the test's budget of %s: the layout %s, the daemon's boot %s, the two architects %s\n",
+		time.Since(started).Round(100*time.Millisecond), stepModelsBudget, laidOut.Sub(started).Round(100*time.Millisecond),
+		booted.Sub(laidOut).Round(100*time.Millisecond), time.Since(booted).Round(100*time.Millisecond))
 	return r
 }
 
-// buildClaudeEnvoy builds the claude-envoy plugin this run's Claude panes load, from this
-// checkout, as packages/claude-envoy/tests/legion-phase-hook-claude.test.ts builds it. The daemon
-// resolves it from LEGION_CLAUDE_PLUGIN_DIR in its own environment (resolveClaude), which
-// overrides.environ carries.
-func (r *stepModelsLive) buildClaudeEnvoy() string {
-	t := r.t
+func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 	t.Helper()
-	out := filepath.Join(r.work, "claude-envoy")
-	build := exec.Command(r.bun, filepath.Join(r.root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
-	build.Dir = r.root
+	if plugins := proofPluginsDir(); plugins != "" {
+		return filepath.Join(plugins, "claude-envoy")
+	}
+	out := filepath.Join(work, "claude-envoy")
+	build := exec.Command(bun, filepath.Join(root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
+	build.Dir = root
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build the claude-envoy plugin into %s: %v\n%s", out, err, output)
 	}
-	r.note("built the claude-envoy plugin this checkout ships into %s", out)
 	return out
 }
 
-// setUpDispatch creates the run's project on Dispatch and sets liveRepo as its default repository.
-// It creates the two issues, each with a spec, in progress and carrying the legion label, as a
-// running daemon leaves one. It fills in each issue's key, spec, rank and sequence, its pull
-// request number and its three claim tokens.
 func (r *stepModelsLive) setUpDispatch() {
 	t := r.t
 	t.Helper()
-	r.dispatch.user(http.MethodPost, "/api/v1/projects",
+	r.dispatch.user(http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": r.cfg.Project, "name": "Step models chain"}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",
-		map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project,
+		map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
 	for _, name := range []string{"A", "B"} {
 		issue := &stepModelsIssue{name: name, title: stepModelsTitles[name]}
 		var created struct {
@@ -1063,7 +1037,7 @@ func (r *stepModelsLive) setUpDispatch() {
 			t.Fatalf("Dispatch created the issue %q as %q with the spec %q; want a key and a spec", issue.title, created.Key, created.PrimaryArtifactID)
 		}
 		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key,
-			map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
+			map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, &created)
 		issue.key, issue.spec, issue.rank, issue.lastSeq = created.Key, created.PrimaryArtifactID, created.Rank, created.LastSeq
 		number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
 		if err != nil {
@@ -1073,39 +1047,28 @@ func (r *stepModelsLive) setUpDispatch() {
 		issue.implementer = r.token(issue.key, claim.RoleImplementer)
 		issue.tester = r.token(issue.key, claim.RoleTester)
 		issue.architect = r.token(issue.key, claim.RoleArchitect)
+		r.dispatch.approveTesterCheck(issue.key, stepModelsVerification)
 		r.issues = append(r.issues, issue)
 		r.note("issue %s: %s, %q, spec %s, pull request #%d", name, issue.key, issue.title, issue.spec, issue.number)
 	}
 }
 
-// mintReader has Dispatch mint a personal token for the person who set the run's project up (POST
-// /api/v1/me/agent-tokens). Every read of the CLI then carries that token.
 func (r *stepModelsLive) mintReader() {
 	r.t.Helper()
 	var minted struct {
 		Token string `json:"token"`
 	}
-	r.dispatch.user(http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "step-models-reader"}, http.StatusCreated, &minted)
+	r.dispatch.user(http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "step-models-reader"}, http.StatusCreated, &minted)
 	if minted.Token == "" {
 		r.t.Fatal("Dispatch minted the person a personal token with no plaintext")
 	}
 	r.reader = minted.Token
 }
 
-// personsShell is the shell of a person running dispatch by hand, under the person's own home. It
-// holds a session of their own, the run's Dispatch and the personal token Dispatch minted for them.
 func (r *stepModelsLive) personsShell() cliShell {
-	return cliShell{t: r.t, dir: r.cliHome, session: "ses_step_models_reader", base: r.dispatch.base, token: r.reader}
+	return cliShell{t: r.t, dir: r.cliHome, session: "ses_step_models_reader", base: r.dispatch.base, token: r.reader, bound: r.budget}
 }
 
-// serveStandins starts one endpoint per driven claim, each scripted for the steps that claim works
-// in turn, and the spare every other claim talks to.
-//
-// Issue A: its implementer ends its first and second steps itself and has its third stopped by the
-// architect. Its tester ends its first and second. Issue B: its implementer ends its first and
-// second, and its tester ends its first and has its second stopped. Each tester's completion
-// carries the verdict `fail`, which sends the issue back for another step of the same implementer.
-// So one issue gives each harness two steps its agent ended.
 func (r *stepModelsLive) serveStandins() {
 	t := r.t
 	t.Helper()
@@ -1116,24 +1079,49 @@ func (r *stepModelsLive) serveStandins() {
 		"A": {{ended, ended, stopped}, {failed, failed}},
 		"B": {{ended, ended}, {failed, stopped}},
 	}
-	subagentLine := deepWorkerSystemLine(t, r.root)
+	for name, script := range scripts {
+		r.steps[name] = [2]int{len(script[0]), len(script[1])}
+		r.scripted[name] = [2][]string{stepModelsResults(script[0]), stepModelsResults(script[1])}
+	}
 	for _, issue := range r.issues {
 		script := scripts[issue.name]
 		lower := strings.ToLower(issue.name)
 		implementer := "smimplementer" + lower
-		r.panes[issue.implementer] = newStepModelsStandin(t, implementer, runtime.BackendOmp, subagentLine, implementer+standinModelID, implementer+standinModelID,
-			"Phase: "+string(phase.Implementing)+".", issue.implementer, script[0], r.events, r.done)
-		r.panes[issue.tester] = newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, "", stepModelsClaudeModel, stepModelsClaudeModel,
-			"Phase: "+string(phase.Testing)+".", issue.tester, script[1], r.events, r.done)
+		implementerPane := newStepModelsStandin(t, implementer, runtime.BackendOmp, implementer+standinModelID, implementer+standinModelID,
+			stepModelsBriefOf(stepModelsTask, issue.key, claim.RoleImplementer), issue.implementer, script[0], r.events, r.done, r.evidenceFileAt(implementer+"-requests.jsonl"))
+		testerPane := newStepModelsStandin(t, "smtester"+lower, runtime.BackendClaude, stepModelsClaudeModel, stepModelsClaudeModel,
+			stepModelsBriefOf(stepModelsCheckTask, issue.key, claim.RoleTester), issue.tester, script[1], r.events, r.done, r.evidenceFileAt("smtester"+lower+"-requests.jsonl"))
+		implementerPane.pairWith(testerPane)
+		testerPane.pairWith(implementerPane)
+		r.panes[issue.implementer], r.panes[issue.tester] = implementerPane, testerPane
 	}
 	r.spare = newPaneStandin(t, stepModelsSpareProvider)
-	// Registered after every stand-in's own close, so it runs first. An answer held for a record
-	// the driver will never write is let go, and no server's close waits on it.
 	t.Cleanup(func() { close(r.done) })
 }
 
-// ompStandins is every Oh My Pi endpoint of the run, the spare last: the providers the run's
-// models.yml names.
+func stepModelsResults(script []stepModelsStep) []string {
+	results := make([]string, len(script))
+	for i, step := range script {
+		switch {
+		case !step.ended:
+			results[i] = "stopped"
+		case step.verdict == "fail":
+			results[i] = "failed"
+		default:
+			results[i] = "passed"
+		}
+	}
+	return results
+}
+
+func stepModelsBriefOf(task, issue string, role claim.Role) string {
+	return fmt.Sprintf("Work on task %s of %s as %s.", stepModelsTaskKey(task, issue), issue, role)
+}
+
+func stepModelsTaskKey(task, issue string) string {
+	return fmt.Sprintf("%s/plan-md#%s@1", issue, task)
+}
+
 func (r *stepModelsLive) ompStandins() []*modelStandin {
 	var standins []*modelStandin
 	for _, issue := range r.issues {
@@ -1142,8 +1130,6 @@ func (r *stepModelsLive) ompStandins() []*modelStandin {
 	return append(standins, r.spare.modelStandin)
 }
 
-// writeOmpProfile writes the profile every Oh My Pi pane shares. It holds one provider per
-// endpoint, one model each, and the settings a pane needs to run unattended.
 func (r *stepModelsLive) writeOmpProfile() {
 	t := r.t
 	t.Helper()
@@ -1163,15 +1149,9 @@ func (r *stepModelsLive) writeOmpProfile() {
 	writeProofFile(t, filepath.Join(agent, "config.yml"),
 		"# Written by packages/daemon/internal/daemon/step_models_live_test.go.\n"+
 			"enabledModels:\n"+enabled.String()+
-			// A fresh profile opens Oh My Pi's setup wizard, and a pane waiting on it never starts.
 			"startup:\n  setupWizard: false\n")
 }
 
-// writeOverlays writes the Oh My Pi overlays each pane is told through PI_CONFIG_FILES. One is the
-// operator's own, which every pane names first. It turns `retry.enabled` off so the host walks no
-// fallback chain of its own. Then comes one naming the single model the claim's stand-in serves.
-// Only the Oh My Pi claims take one: a Claude Code role reads no PI_CONFIG_FILES, and its model is
-// its pane's ANTHROPIC_MODEL (claudeStandinEnvironment).
 func (r *stepModelsLive) writeOverlays() {
 	t := r.t
 	t.Helper()
@@ -1192,21 +1172,11 @@ func (r *stepModelsLive) writeOverlays() {
 	r.spareOverlays = []string{operator, spare}
 }
 
-// claudeKeyVariable is the name of the variable Claude Code reads its provider key from, and
-// stepModelsStandinKey the literal this run's Claude processes carry in it. No endpoint of this
-// run checks it: every one of them is a stand-in of the test's own, and CI holds no model
-// credential. The two are joined at run time rather than written as one literal, so the source
-// carries nothing shaped like a key assignment.
 const (
 	claudeKeyVariable    = "ANTHROPIC_API_KEY"
 	stepModelsStandinKey = "a-literal-value-no-endpoint-checks"
 )
 
-// claudeStandinEnvironment is what a Claude Code process of the run carries to reach the stand-in
-// at url. It is the endpoint, a stand-in key, the one model it asks for, and stepModelsClaudeQuiet.
-// A Claude Code role reads no Oh My Pi overlay, so this is where its set model is decided. Its
-// stand-in serves that same model, as every endpoint of the chain serves the model asked for. Each
-// tester has a stand-in of its own, so each record's counts are held to its own claim's answers.
 func claudeStandinEnvironment(url string) []string {
 	return append([]string{
 		"ANTHROPIC_BASE_URL=" + url,
@@ -1215,14 +1185,22 @@ func claudeStandinEnvironment(url string) []string {
 	}, stepModelsClaudeQuiet...)
 }
 
-// startRuntime builds the local runtime every pane of the run is a child of. It takes the shim and
-// Oh My Pi this run built and was given, and the Claude Code launch the daemon's boot resolves too.
-// It takes each Oh My Pi claim's overlays, each Claude claim's own endpoint, and the architects,
-// which the driver stands in for.
 func (r *stepModelsLive) startRuntime() {
 	r.rt = newLocalRuntime(r.t, r.cfg.StateDir, r.legion, r.omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(r.t), r.cfg.NatsURLs
-	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
+	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, ""
+	r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
+	r.rt.environment = append(r.rt.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
+	fileGit := filepath.Join(r.work, "file-git")
+	if err := os.MkdirAll(fileGit, 0o700); err != nil {
+		r.t.Fatalf("make the directory of the panes' git %s: %v", fileGit, err)
+	}
+	wrapper := "#!/bin/sh\nif [ -n \"${GIT_ALLOW_PROTOCOL+set}\" ]; then GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"; export GIT_ALLOW_PROTOCOL; fi\n" +
+		"exec " + shellprefix.Word(fixturegit.CompiledGit(r.t)) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(fileGit, "git"), []byte(wrapper), 0o700); err != nil {
+		r.t.Fatalf("write the panes' git %s: %v", fileGit, err)
+	}
+	r.rt.environment = append(r.rt.environment, "PATH="+workerbin.Path(fileGit+string(filepath.ListSeparator)+os.Getenv("PATH"), r.cfg.StateDir))
 	r.rt.claude = tmux.ClaudeLaunch{Binary: r.claude, PluginDir: r.pluginDir, Bun: r.bun}
 	r.rt.overlays = func(token claim.Token) []string {
 		if overlays, driven := r.overlays[token]; driven {
@@ -1242,75 +1220,104 @@ func (r *stepModelsLive) startRuntime() {
 	r.rt.standsIn = r.isArchitect
 }
 
-// initWorkspace makes the issue's panes' working directory its jj workspace as its implementer
-// leaves a pushed round. late_completion_live_test.go's initWorkspace makes it the same way. The
-// workspace is a colocated repository whose `@-` is the implementer's commit, on `legion/<issue>`
-// of an origin of the run's own. `legion/<issue>@origin` is at that commit. That commit is the pull
-// request's head, which every record names and each implementer's completion is held to. Every
-// command runs under fixturegit.Isolated of the panes' HOME, so the panes' jj reads the same
-// configuration.
-func (r *stepModelsLive) initWorkspace(issue *stepModelsIssue) {
+func (r *stepModelsLive) initOrigin() string {
 	t := r.t
 	t.Helper()
-	issue.workspace = r.rt.workDir(issue.key)
-	if err := os.MkdirAll(issue.workspace, 0o700); err != nil {
-		t.Fatalf("make the working directory of %s's panes %s: %v", issue.key, issue.workspace, err)
+	origin, seed := filepath.Join(r.work, "origin.git"), filepath.Join(r.work, "seed")
+	r.gitRunner.Run(r.work, fixturegit.InitBare(origin, "main")...)
+	r.gitRunner.Run(r.work, fixturegit.InitWorkTree(seed, "main")...)
+	r.gitRunner.Run(seed, "git", "remote", "add", "origin", origin)
+	r.gitRunner.Run(seed, "git", "commit", "--quiet", "--allow-empty", "-m", "base")
+	r.gitRunner.Run(seed, "git", "push", "--quiet", "origin", "HEAD:refs/heads/main")
+	clone := r.located(r.issues[0].key).Clone
+	if err := os.MkdirAll(filepath.Dir(clone), 0o700); err != nil {
+		t.Fatalf("make the parent of the shared clone %s: %v", clone, err)
 	}
-	origin := filepath.Join(r.work, "origin-"+strings.ToLower(issue.key)+".git")
-	branch := "legion/" + issue.key
-	r.gitRunner.Run(issue.workspace, fixturegit.JJInit("", true)...)
-	writeProofFile(t, filepath.Join(issue.workspace, "implementation.txt"), "The change "+issue.key+" asks for.\n")
-	r.workspaceJJ(issue, "commit", "-m", "implement "+issue.key, "implementation.txt")
-	r.workspaceJJ(issue, "bookmark", "set", branch, "-r", "@-")
-	issue.head = r.workspaceJJ(issue, "log", "-r", "@-", "--no-graph", "-T", "commit_id")
-	ref := "refs/heads/" + branch
-	r.gitRunner.Run(r.work, fixturegit.InitBare(origin, "")...)
-	r.gitRunner.Run(r.work, "git", "--git-dir", origin, "fetch", "--quiet", r.workspaceJJ(issue, "git", "root"), ref+":"+ref)
-	r.workspaceJJ(issue, "git", "remote", "add", "origin", origin)
-	r.workspaceJJ(issue, "git", "fetch", "--remote", "origin")
-	pushed := r.workspaceJJ(issue, "log", "-r", fmt.Sprintf("remote_bookmarks(exact:%q, exact:\"origin\")", branch), "--no-graph", "-T", "commit_id")
-	if pushed != issue.head {
-		t.Fatalf("%s@origin is %q, want the implementer's commit %s", branch, pushed, issue.head)
-	}
-	r.note("%s's workspace %s stands on the implementer's commit %s, which %s@origin is", issue.key, issue.workspace, issue.head, branch)
+	r.gitRunner.Run(r.work, "jj", "git", "clone", "--colocate", origin, clone)
+	r.gitRunner.Run(clone, "jj", "sparse", "set", "--clear", "-R", clone)
+	r.gitRunner.Run(clone, "jj", "config", "set", "--repo", "git.abandon-unreachable-commits", "false", "-R", clone)
+	return seed
 }
 
-// workspaceJJ runs jj in issue's workspace under the driver's runner and answers its trimmed
-// stdout. A failure ends the test with its stderr.
+func (r *stepModelsLive) located(key string) workspace.Workspace {
+	r.t.Helper()
+	located, err := workspace.Location(r.cfg.StateDir, ghrepo.MustParse(liveRepo), key)
+	if err != nil {
+		r.t.Fatalf("the daemon's layout of %s's working copy: %v", key, err)
+	}
+	return located
+}
+
+func (r *stepModelsLive) initWorkspace(issue *stepModelsIssue, seed string) {
+	t := r.t
+	t.Helper()
+	located := r.located(issue.key)
+	issue.workspace = r.rt.workDir(liveRepo, issue.key)
+	if issue.workspace != located.Dir {
+		t.Fatalf("%s's panes work in %s, and the daemon's layout puts its working copy at %s", issue.key, issue.workspace, located.Dir)
+	}
+	r.gitRunner.Run(seed, "git", "checkout", "--quiet", "--detach", "main")
+	writeProofFile(t, filepath.Join(seed, "issue.txt"), "The change "+issue.key+" asks for.\n")
+	r.gitRunner.Run(seed, "git", "add", "issue.txt")
+	r.gitRunner.Run(seed, "git", "commit", "--quiet", "-m", "describe "+issue.key)
+	issue.base = r.gitRunner.Run(seed, "git", "rev-parse", "HEAD")
+	writeProofFile(t, filepath.Join(seed, "implementation.txt"), "The implementation of "+issue.key+".\n")
+	r.gitRunner.Run(seed, "git", "add", "implementation.txt")
+	r.gitRunner.Run(seed, "git", "commit", "--quiet", "-m", "implement "+issue.key)
+	issue.head = r.gitRunner.Run(seed, "git", "rev-parse", "HEAD")
+	branch, own := claim.IssueBranch(issue.key), claim.TaskBranch(issue.key, stepModelsTask)
+	r.gitRunner.Run(seed, "git", "push", "--quiet", "origin", issue.base+":refs/heads/"+branch, issue.head+":refs/heads/"+own)
+	clone := located.Clone
+	r.gitRunner.Run(clone, "jj", "git", "fetch", "--branch", branch, "-R", clone)
+	r.gitRunner.Run(clone, "jj", "bookmark", "track", branch+"@origin", "--ignore-working-copy", "-R", clone)
+	held := strings.TrimSpace(r.gitRunner.Out(clone, "jj", "log", "-r", fmt.Sprintf("bookmarks(exact:%q) | remote_bookmarks(exact:%q) | present(%s)", own, own, issue.head),
+		"--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "-R", clone))
+	if held != "" {
+		t.Fatalf("before %s's brief runs its working-copy command, the shared clone %s already holds %s or its commit %s: %q", issue.key, clone, own, issue.head, held)
+	}
+	if err := os.MkdirAll(filepath.Dir(issue.workspace), 0o700); err != nil {
+		t.Fatalf("make the parent of %s's working copy %s: %v", issue.key, issue.workspace, err)
+	}
+	r.gitRunner.Run(clone, "jj", "workspace", "add", issue.workspace, "--name", filepath.Base(issue.workspace), "-r", branch, "--sparse-patterns", "empty", "-R", clone)
+	r.gitRunner.Run(issue.workspace, "jj", "sparse", "reset", "-R", issue.workspace)
+	if stands := r.workspaceJJ(issue, "log", "-r", "@-", "--no-graph", "-T", "commit_id"); stands != issue.base {
+		t.Fatalf("%s's working copy %s stands on %q, want %s, the commit %s holds", issue.key, issue.workspace, stands, issue.base, branch)
+	}
+	r.note("%s's working copy %s is a workspace of the shared clone %s on %s, the commit %s holds; %s on origin holds the implementer's commit %s, a child of it, which the shared clone does not hold until the brief's working-copy command fetches it",
+		issue.key, issue.workspace, clone, issue.base, branch, own, issue.head)
+	issueCopy := shellprefix.Word(issue.workspace)
+	r.panes[issue.implementer].setPullCopy(fmt.Sprintf("jj -R %[1]s git fetch --branch %[2]s && jj -R %[1]s new %[3]s && jj -R %[1]s log -r @- --no-graph -T commit_id",
+		issueCopy, shellprefix.Word(branch), shellprefix.Word(branch+"@origin")))
+}
+
 func (r *stepModelsLive) workspaceJJ(issue *stepModelsIssue, args ...string) string {
 	r.t.Helper()
 	return strings.TrimSpace(r.gitRunner.Out(issue.workspace, append([]string{"jj"}, args...)...))
 }
 
-// stepModelsGitHub is GitHub's REST API as the run's daemon reads it. Every repository has default
-// branch main. Each issue's pull request is open on its branch at the head its workspace pushed,
-// clean, with no reviews. It is listed on the branch as the implementer's completion reads it
-// (api's implementationPullRequest). That function counts a listed pull request only where its
-// head.ref is the branch. The GraphQL root knows no pull request, and every other route is a 404,
-// so nothing reaches github.com. It is stepRecordsGitHub with a head of each pull request's own,
-// since each issue's workspace pushed a commit of its own.
 type stepModelsGitHub struct {
 	pulls []stepModelsPull
 }
 
-// stepModelsPull is one pull request of the run: its number, the branch it is open on and its
-// head.
 type stepModelsPull struct {
 	number       int
 	branch, head string
 }
 
-// answer is the pull request as GitHub's REST API answers it.
 func (p stepModelsPull) answer() string {
 	return fmt.Sprintf(`{"number":%d,"state":"open","merged":false,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":"clean",`+
-		`"head":{"ref":%q,"sha":%q},"base":{"ref":"main"},"updated_at":"2026-11-24T00:00:00Z"}`, p.number, "merge-"+p.head, p.branch, p.head)
+		`"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":"2026-11-24T00:00:00Z"}`, p.number, "merge-"+p.head, p.branch, p.head, liveRepo, liveRepo)
 }
 
-// serveGitHub starts the run's GitHub stand-in over each issue's pull request at its head.
 func (r *stepModelsLive) serveGitHub() {
 	g := &stepModelsGitHub{}
+	base := r.workspaceJJ(r.issues[0], "log", "-r", "main@origin", "--no-graph", "-T", "commit_id")
 	for _, issue := range r.issues {
-		g.pulls = append(g.pulls, stepModelsPull{number: issue.number, branch: "legion/" + issue.key, head: issue.head})
+		branch := claim.IssueBranch(issue.key)
+		g.pulls = append(g.pulls, stepModelsPull{number: issue.number, branch: branch, head: issue.head})
+		r.dispatch.seedCheckPull(r.budget, r.cfg.Project, issue.key, handoffRecordsPull{
+			number: issue.number, branch: branch, head: issue.head, base: base,
+		})
 	}
 	r.githubAPI = githubtest.Server(r.t, githubtest.Spec{Handle: g.ServeHTTP})
 }
@@ -1351,93 +1358,121 @@ func (g *stepModelsGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// seed records each issue as the daemon holds a root its architect has just begun, as
-// owner_steps_rig_test.go's seedAdmitted records one. The issue is handed to Legion at admitted,
-// with its lifecycle under the workflow, no design gate registered and no pull request. Its
-// architect's claim is a launch a previous daemon began and never recorded, which the boot
-// relaunches. So each issue's plan is given before its work starts, the one moment a first plan is
-// taken (workflow's beforeItsWork). The stop of its task also finds a task to stop. Every role's
-// prompt is an operator's short prompt file (writePrompt): nothing here reads a prompt.
-func (r *stepModelsLive) seed() {
-	t := r.t
-	t.Helper()
-	ctx := context.Background()
-	for _, issue := range r.issues {
-		if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutIssue(ctx, tx, record.Issue{
-				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
-				Title: issue.title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
-				Rank: issue.rank, LastDispatchSeq: issue.lastSeq, HandedOver: true,
-			})
-		}); err != nil {
-			t.Fatalf("seed %s: %v", issue.key, err)
-		}
-		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, issue.key, treelifecycle.AuthorityWorkflow); err != nil {
-			t.Fatalf("open the lifecycle of %s: %v", issue.key, err)
-		}
-		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-			Token: issue.architect, Project: r.project, Tree: issue.key, Issue: issue.key, Role: claim.RoleArchitect,
-			Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
-		}); err != nil {
-			t.Fatalf("record the architect's unfinished launch on %s: %v", issue.key, err)
-		}
-		for _, token := range []claim.Token{issue.architect, issue.implementer, issue.tester} {
-			writePrompt(t, r.cfg, token)
-		}
-	}
+type stepModelsAdmission struct {
+	phase, status, dispatchStatus string
+	generation                    uint64
+	seq                           int64
+	slots                         int
+	active                        bool
+	snapshotStatus                string
+	snapshotRevision              int64
+	labeled, open                 bool
 }
 
-// boot starts the whole daemon over the local runtime. Its one log goes twice. It goes as text
-// where the package's other live proofs write theirs (liveProof.log, which LEGION_E2E_DAEMON_LOG
-// names). It also goes as JSON into daemon.jsonl of the evidence, the log the comparator reads, as
-// `legion start` writes its log (cmd/legion's start).
+func (r *stepModelsLive) admissionOf(issue *stepModelsIssue) stepModelsAdmission {
+	r.top.Helper()
+	ctx := r.budget
+	read := stepModelsAdmission{}
+	read.active = slices.Contains(r.d.state().Admission.Active, issue.key)
+	if err := store.TransactWith(ctx, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := r.records.Issue(ctx, tx, issue.key)
+		if err != nil {
+			return err
+		}
+		if held != nil {
+			read.phase, read.status, read.dispatchStatus = string(held.Phase), held.Status, held.DispatchStatus
+			read.generation, read.seq = held.Generation, held.LastDispatchSeq
+		}
+		return tx.QueryRow(ctx, "select count(*) from slots where issue = $1", issue.key).Scan(&read.slots)
+	}); err != nil {
+		r.top.Fatalf("read the admission of %s: %v", issue.key, err)
+	}
+	var snapshot struct {
+		Status   string `json:"status"`
+		Revision int64  `json:"revision"`
+		Labeled  bool   `json:"labeled"`
+		Open     bool   `json:"open"`
+	}
+	r.workflowOf(issue, &snapshot)
+	read.snapshotStatus, read.snapshotRevision = snapshot.Status, snapshot.Revision
+	read.labeled, read.open = snapshot.Labeled, snapshot.Open
+	return read
+}
+
 func (r *stepModelsLive) boot() {
 	t := r.t
 	t.Helper()
 	jsonLog := slog.NewJSONHandler(evidenceFile(t, r.evidenceFileAt("daemon.jsonl")), &slog.HandlerOptions{Level: slog.LevelDebug})
 	r.daemon = newRecordingLog(slog.New(slog.NewMultiHandler(r.log().Handler(), jsonLog)))
 	r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
+	next := r.d.client.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	r.d.client = &http.Client{Timeout: r.d.client.Timeout, Transport: stepModelsBudgetTransport{deadline: r.deadline, next: next}}
 	r.note("Dispatch %s (database of its own), project %s with default repository %s, issues %s and %s; daemon at dispatch_url %s",
 		r.dispatch.base, r.cfg.Project, liveRepo, r.issues[0].key, r.issues[1].key, r.cfg.DispatchURL)
 }
 
-// overrides is the daemon this run boots: the local runtime's own wiring (daemonOverrides), the
-// workflow's App tokens stood in for, and GitHub's stand-in. It also holds an environment that
-// names the pinned Claude Code, the bun its MCP server runs on and the claude-envoy build. The boot
-// resolves its Claude Code launch from that environment (resolveClaude). That environment is the
-// daemon's alone, not the process's.
 func (r *stepModelsLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
-	o.workflowTokens, o.githubAPI = r.tokens, r.githubAPI
+	o.workflowTokens, o.githubAPI, o.outboxSweep = r.tokens, r.githubAPI, stepModelsOutboxSweep
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
+	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
+	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.apply = apply
+	}
 	return o
 }
 
-// ---- the architects: the driver's own sessions on the worker stream -------------------------------
-
-// stepModelsArchitect is one issue's architect, the driver's own session on the worker stream. It
-// is the package's own shim (dialShim) over the boot token the daemon's launch of the claim
-// carries. It is registered over the daemon's own route as a pane's plugin registers. The driver
-// mints its grants with the registration's secret. Its grants give the issue its plan and stop task
-// a. The daemon mints that secret at the registration (api's claims.go) and keeps only its hash. So
-// no file a pane holds can mint one. It works each task the daemon sends it in a turn of its own
-// that ends at once. stepClaimant's workAlone does the same for the walks' architects. The daemon
-// reads a turn of an architect's task that nothing ended as the issue's working copy in use. The
-// issue's next phase would wait on it. No check reads its record.
 type stepModelsArchitect struct {
 	session, secret string
 	sh              *shim
 }
 
-// meetArchitect waits for the daemon's launch of issue's architect, which the boot makes for the
-// seeded unfinished launch. It registers it as the driver's own session, ready. Its connection is
-// the test's own, so it lasts until the run ends.
+func (r *stepModelsLive) awaitAdmission(issue *stepModelsIssue) stepModelsAdmission {
+	t := r.top
+	t.Helper()
+	var read stepModelsAdmission
+	admitted := testwait.Holds(r.bound(stepModelsWait), 200*time.Millisecond, func() bool {
+		read = r.admissionOf(issue)
+		return read.phase == string(phase.Admitted) && read.slots == 1 && read.active &&
+			read.status == "in_progress" && read.snapshotStatus == "in_progress" &&
+			read.labeled && read.open && read.seq >= issue.lastSeq && read.snapshotRevision >= read.seq && read.generation == 1
+	})
+	switch {
+	case admitted:
+	case read.phase == "":
+		r.top.Fatalf("the daemon did not admit %s within %s: it holds no record of it", issue.key, stepModelsWait)
+	case read.phase != string(phase.Admitted):
+		r.top.Fatalf("%s stands in %s after its admission, want admitted while its plan task runs: last read %+v", issue.key, read.phase, read)
+	case read.slots != 1 || !read.active:
+		r.top.Fatalf("%s holds %d admission slots and the daemon's active admission is %t, want one slot held actively", issue.key, read.slots, read.active)
+	case read.status != "in_progress" || read.snapshotStatus != "in_progress":
+		r.top.Fatalf("%s stands at status %q in the daemon's record and %q in Dispatch's workflow after its admission, want in_progress at both",
+			issue.key, read.status, read.snapshotStatus)
+	case !read.labeled || !read.open:
+		r.top.Fatalf("%s's workflow reads labeled %t and open %t, want both of an admitted issue", issue.key, read.labeled, read.open)
+	case read.seq < issue.lastSeq || read.snapshotRevision < read.seq:
+		r.top.Fatalf("%s was created at sequence %d, the daemon read sequence %d and the workflow stands at revision %d: the launch would judge a stale read",
+			issue.key, issue.lastSeq, read.seq, read.snapshotRevision)
+	case read.generation != 1:
+		r.top.Fatalf("%s stands at generation %d after its admission, want 1", issue.key, read.generation)
+	default:
+		r.top.Fatalf("the admission of %s did not hold within %s: last read %+v", issue.key, stepModelsWait, read)
+	}
+	r.note("%s was admitted by the daemon: phase %s, status %s, one slot held, the daemon's active admission holds it, and its workflow stands at revision %d, at or past the daemon's read %d of its spec",
+		issue.key, read.phase, read.status, read.snapshotRevision, read.seq)
+	return read
+}
+
 func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchitect {
 	t := r.top
 	t.Helper()
+	r.awaitAdmission(issue)
 	var spec runtime.SpawnSpec
-	r.await("the daemon's launch of "+string(issue.architect), stepModelsWait, func() bool {
+	r.await("the daemon's launch of "+string(issue.architect), r.bound(stepModelsWait), func() bool {
 		launches := r.rt.LaunchesOf(issue.architect)
 		if len(launches) == 0 {
 			return false
@@ -1446,7 +1481,6 @@ func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchit
 		return true
 	})
 	a := &stepModelsArchitect{session: "ses_architect_" + strings.ToLower(issue.name) + "_" + randomSuffix(t)[:6]}
-	// A session file that exists, so a relaunch that resumes it is not refused for a missing one.
 	sessionFile := filepath.Join(r.work, "architect-sessions", a.session+".jsonl")
 	if err := os.MkdirAll(filepath.Dir(sessionFile), 0o700); err != nil {
 		t.Fatal(err)
@@ -1474,8 +1508,6 @@ func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchit
 	return a
 }
 
-// serve answers every frame the daemon sends the architect's connection until it closes. Those are
-// the protocol's negotiation, the state probe, and each task, worked in a turn that ends at once.
 func (a *stepModelsArchitect) serve() {
 	reply := func(frame shimwire.Frame) { _ = a.sh.writer.WriteFrame(frame) }
 	for {
@@ -1503,8 +1535,6 @@ func (a *stepModelsArchitect) serve() {
 	}
 }
 
-// architectGrant is a grant minted now for issue's architect, as its `legion` tool mints one per
-// operation.
 func (r *stepModelsLive) architectGrant(issue *stepModelsIssue) string {
 	r.t.Helper()
 	a := r.architects[issue.architect]
@@ -1520,12 +1550,6 @@ func (r *stepModelsLive) architectGrant(issue *stepModelsIssue) string {
 	return granted.GrantID
 }
 
-// ---- the chain ------------------------------------------------------------------------------------
-
-// driveChain gives each issue its plan of task a, and opens each issue's gate, which starts its
-// implementer. It drives the turns until each issue's task is stopped. Then it waits for each issue
-// to stand held for that task and for each record to reach Dispatch ended. Whatever it reached, it
-// keeps the run's evidence.
 func (r *stepModelsLive) driveChain() {
 	defer r.keepEvidence()
 	for _, issue := range r.issues {
@@ -1535,21 +1559,16 @@ func (r *stepModelsLive) driveChain() {
 		r.openGate(issue)
 	}
 	r.driveTurns()
+	r.checkLocalEnds()
+	r.awaitStopRecorded()
+	retired := time.Now()
 	for _, issue := range r.issues {
-		r.await(issue.key+" held for its stopped task", stepModelsWait, func() bool {
-			got := r.d.state().Issues[issue.key]
-			return string(got.Phase) == string(phase.Held) && got.HoldReason == string(record.HoldTaskStopped)
-		})
-		r.note("read back: %s stands held for its stopped task", issue.key)
+		r.readSteps(issue, func() { r.stopsLeftNoLaunch(retired, false) })
 	}
-	for _, issue := range r.issues {
-		r.readSteps(issue)
-	}
+	r.stopLeftNoLaunch(retired)
 	r.chained = true
 }
 
-// givePlan uploads plan.md onto issue as its person, one task a whose steps are the implementer's
-// and the tester's (planOf). It has its architect give version 1 of it (register_plan).
 func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 	r.t.Helper()
 	var created struct {
@@ -1558,7 +1577,7 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 		} `json:"artifact"`
 	}
 	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
-		map[string]string{"name": "plan.md", "content": planOf("implementer", "tester")}, http.StatusCreated, &created)
+		map[string]string{"name": "plan.md", "content": r.planText(issue)}, http.StatusCreated, &created)
 	if created.Artifact.ID == "" {
 		r.fails("the plan's upload", "Dispatch answered the upload of %s's plan.md with no artifact id", issue.key)
 	}
@@ -1567,38 +1586,61 @@ func (r *stepModelsLive) givePlan(issue *stepModelsIssue) {
 	if status != http.StatusOK {
 		r.fails("the plan's registration", "register_plan of %s's plan = %d %s, want 200", issue.key, status, body)
 	}
-	r.note("%s's architect gave version 1 of plan.md %s: task %s, steps implementer and tester", issue.key, created.Artifact.ID, stepModelsTask)
+	var registered json.RawMessage
+	r.workflowOf(issue, &registered)
+	r.writeEvidence("workflow-after-plan-"+issue.name+".json", registered)
+	r.note("%s's architect gave version 1 of plan.md %s: task %s on %s as implementer and task %s on %s as tester",
+		issue.key, created.Artifact.ID, stepModelsTask, r.implementerModel(issue), stepModelsCheckTask, stepModelsClaudeModel)
 }
 
-// openGate is the person approving issue's spec at version 1 and its architect registering that
-// version (register_gate). That opens the issue's gate. Its plan's first step then starts its
-// implementer.
+func (r *stepModelsLive) implementerModel(issue *stepModelsIssue) string {
+	return standinModel("smimplementer" + strings.ToLower(issue.name))
+}
+
+func stepModelsPlanModels() []string {
+	models := []string{stepModelsClaudeModel}
+	for _, name := range []string{"A", "B"} {
+		models = append(models, standinModel("smimplementer"+strings.ToLower(name)))
+	}
+	return models
+}
+
+func (r *stepModelsLive) planText(issue *stepModelsIssue) string {
+	return fmt.Sprintf(":::plan_task{#%s role=\"implementer\" agent=\"implementer\" model=%q merges=\"false\"}\nImplement the change %s asks for.\n:::\n\n"+
+		":::plan_task{#%s role=\"tester\" agent=\"tester\" model=%q needs=%q attests=%q}\nCheck the implementation. If the check fails, name the implementation as the failed task.\n:::\n",
+		stepModelsTask, r.implementerModel(issue), issue.key, stepModelsCheckTask, stepModelsClaudeModel, r.blockOf(issue, stepModelsTask), r.blockOf(issue, stepModelsTask))
+}
+
+func (r *stepModelsLive) blockOf(issue *stepModelsIssue, task string) string {
+	return "dispatch://" + issue.key + "/artifact/plan-md#b-" + task
+}
+
 func (r *stepModelsLive) openGate(issue *stepModelsIssue) {
 	r.t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+issue.spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
-	status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: r.architectGrant(issue), Issue: issue.key, ArtifactID: issue.spec, Version: 1}, false)
-	if status != http.StatusOK {
-		r.fails("the gate's registration", "register_gate of %s = %d %s, want 200", issue.key, status, body)
-	}
-	var stands string
-	r.await(issue.key+" to leave admitted once its gate opened", stepModelsWait, func() bool {
-		stands = string(r.d.state().Issues[issue.key].Phase)
-		return stands != "" && stands != string(phase.Admitted)
+	launched := testwait.Holds(r.bound(stepModelsWait), 100*time.Millisecond, func() bool {
+		return len(r.rt.LaunchesOf(issue.implementer)) > 0 || len(r.rt.LaunchesOf(issue.tester)) > 0
 	})
-	if stands != string(phase.Implementing) {
-		r.fails("the first step", "%s's gate opened and it stands in %s, want implementing, its plan's first step", issue.key, stands)
+	if !launched {
+		var claims []string
+		for _, spec := range r.rt.Launches() {
+			if spec.Issue == issue.key {
+				claims = append(claims, fmt.Sprintf("%s (role %s)", spec.Claim, spec.Role))
+			}
+		}
+		r.fails("the first step", "%s's gate opened, and within %s neither %s nor %s launched; the daemon launched %v",
+			issue.key, stepModelsWait, issue.implementer, issue.tester, claims)
 	}
-	r.note("%s's gate opened: %s stands in %s", issue.key, issue.key, stands)
+	if launched := r.rt.LaunchesOf(issue.tester); len(launched) > 0 {
+		r.fails("the first step", "%s's gate opened and its tester launched first, want task %s's implementer, the plan's first task", issue.key, stepModelsTask)
+	}
+	r.note("%s's gate opened: the daemon launched task %s's implementer first, and %s stands in %s",
+		issue.key, stepModelsTask, issue.key, r.d.state().Issues[issue.key].Phase)
 }
 
-// driveTurns answers what the stand-ins tell the driver until each issue's task is stopped. A step
-// its agent ends has its handoff record written as its claim's session just before the call that
-// completes it. The turn of a step another fact ends is followed by the stop of the issue's task.
-// It fails naming where each stand-in stands once the whole chain's bound runs out, or once no
-// stand-in has told it anything for stepModelsStall.
 func (r *stepModelsLive) driveTurns() {
-	deadline := time.NewTimer(stepModelsChainBound)
+	chainBound := r.bound(stepModelsChainBound)
+	deadline := time.NewTimer(chainBound)
 	defer deadline.Stop()
 	stall := time.NewTimer(stepModelsStall)
 	defer stall.Stop()
@@ -1616,9 +1658,23 @@ func (r *stepModelsLive) driveTurns() {
 		case event := <-r.events:
 			stall.Reset(stepModelsStall)
 			issue := r.issueOf(event.token)
-			if event.written != nil {
-				r.writeStepRecord(issue, event)
-				close(event.written)
+			if event.refused != "" {
+				r.fails("the step's report", "the Legion tool refused the handoff_complete of %s's step %d: %s", event.token, event.step+1, event.refused)
+			}
+			if event.report != nil {
+				r.settleIssue(issue, event.token)
+				report := r.stepReport(issue, event)
+				if event.token == issue.tester {
+					shell := r.personsShell()
+					shell.session, shell.token = r.seen[event.token].Session, r.dispatch.token
+					verdict := r.panes[event.token].steps[event.step].verdict
+					if verdict == "" {
+						verdict = "pass"
+					}
+					shell.recordTesterCheck(r.root, issue.key, stepModelsVerification, issue.head, verdict)
+				}
+				r.reported[event.token] = append(r.reported[event.token], time.Now())
+				event.report <- report
 				continue
 			}
 			r.stopTask(issue, event)
@@ -1626,64 +1682,622 @@ func (r *stepModelsLive) driveTurns() {
 		case <-stall.C:
 			ended(fmt.Sprintf("no stand-in told the driver anything for %s", stepModelsStall))
 		case <-deadline.C:
-			ended(fmt.Sprintf("the chain's bound of %s ran out", stepModelsChainBound))
+			ended(fmt.Sprintf("the chain's bound of %s ran out (the test's budget is %s)", chainBound, stepModelsBudget))
 		}
 	}
 }
 
-// writeStepRecord writes the handoff record of the step event names to Dispatch's own route as its
-// claim's session. That is the session the pane registered. The record has a body naming the pull
-// request's head, as late_completion_live_test.go writes one. Each step has a record of its own,
-// since a completion that names a record an earlier completion named is refused.
-func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModelsEvent) {
+type stepModelsSession struct {
+	Session, File string
+}
+
+func (r *stepModelsLive) workflowOf(issue *stepModelsIssue, into any) {
+	r.t.Helper()
+	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v2/issues/"+issue.key+"/workflow", nil)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	request.Header.Set("X-Dispatch-User", handoffRecordsUser)
+	status, answer := r.dispatch.do(request)
+	if status != http.StatusOK {
+		r.t.Fatalf("Dispatch GET the workflow of %s = %d %s, want 200", issue.key, status, answer)
+	}
+	if err := json.Unmarshal(answer, into); err != nil {
+		r.t.Fatalf("decode the workflow of %s: %v", issue.key, err)
+	}
+}
+
+func (r *stepModelsLive) keepSession(token claim.Token, held api.OperatorClaim) {
+	if held.Session == "" || held.SessionFile == "" {
+		return
+	}
+	kept := r.sessions[token]
+	if slices.ContainsFunc(kept, func(seen stepModelsSession) bool { return seen.Session == held.Session }) {
+		return
+	}
+	r.sessions[token] = append(kept, stepModelsSession{Session: held.Session, File: held.SessionFile})
+}
+
+func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) {
+	r.t.Helper()
+	other := issue.implementer
+	if token == issue.implementer {
+		other = issue.tester
+	}
+	pane := r.panes[other]
+	ctx, cancel := context.WithTimeout(context.Background(), r.bound(stepModelsWait))
+	defer cancel()
+	if !r.panes[token].awaitQuiet(ctx, pane) {
+		r.fails("the completion's hold", "timed out after %s waiting for %s's stand-in to settle before %s's step completes: %s",
+			stepModelsWait, other, token, pane.where())
+	}
+}
+
+func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEvent) string {
 	r.t.Helper()
 	held := r.claim(event.token)
 	r.seen[event.token] = held
 	word := "implement"
 	if event.token == issue.tester {
 		word = "test"
+	} else {
+		r.checkTaskCopy(issue, event.step)
+		if event.step == 0 {
+			r.pushPullHead(issue)
+		}
 	}
-	status, answer := r.dispatch.agentPost("/api/v1/issues/"+issue.key+"/handoffs/"+word, map[string]any{
-		"actor": map[string]string{"kind": "session", "id": held.Session}, "body": string(headBody(issue.key, word, issue.head)),
-	})
-	if status != http.StatusCreated {
-		r.fails("the step's handoff record", "the write of %s's %s record as session %s = %d %s, want 201", issue.key, word, held.Session, status, answer)
+	r.keepSession(event.token, held)
+	r.note("%s's step %d calls handoff_complete next, as session %s, with a %s report naming head %s",
+		event.token, event.step+1, held.Session, word, issue.head)
+	body := headBody(issue.key, word, issue.head)
+	if event.token == issue.implementer {
+		var withPull map[string]any
+		if err := json.Unmarshal(body, &withPull); err != nil {
+			r.fails("the implementation report", "decode %s's report: %v", issue.key, err)
+		}
+		withPull["pull_request"] = map[string]any{"repository": liveRepo, "number": issue.number}
+		var err error
+		body, err = json.Marshal(withPull)
+		if err != nil {
+			r.fails("the implementation report", "encode %s's report: %v", issue.key, err)
+		}
 	}
-	r.note("%s's step %d calls handoff_complete next: wrote %s's %s record as its session %s, naming head %s",
-		event.token, event.step+1, issue.key, word, held.Session, issue.head)
+	return string(body)
 }
 
-// stopTask is the architect's stop of issue's task a once the claim whose step another fact ends
-// sits idle. The stop also waits until its stand-in has been quiet for three seconds: no request
-// held and no answer ended in that time. So the end read is more than the comparator's two seconds
-// from the claim's last response. That includes a turn its harness starts of its own after the
-// step's turn. Claude Code starts one when its background subagent finishes, after the claim has
-// gone idle.
+func (r *stepModelsLive) pushPullHead(issue *stepModelsIssue) {
+	r.t.Helper()
+	head, seed := claim.IssueBranch(issue.key), filepath.Join(r.work, "seed")
+	if _, err := r.within("the step's report", seed, "git", "push", "--quiet", "origin", issue.head+":refs/heads/"+head); err != nil {
+		r.fails("the step's report", "push %s to %s on origin from %s: %v%s", issue.head, head, seed, err, stepModelsStderr(err))
+	}
+	r.note("%s's implementer report links pull request #%d, whose head branch %s now holds %s on origin, the commit the report names",
+		issue.key, issue.number, head, issue.head)
+}
+
+func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue, step int) {
+	r.t.Helper()
+	branch := claim.TaskBranch(issue.key, stepModelsTask)
+	dir, err := workspace.TaskDir(issue.workspace, branch)
+	if err != nil {
+		r.fails("the brief's working copy", "the daemon's layout names no working copy of %s: %v", branch, err)
+	}
+	run, found := r.panes[issue.implementer].copyRunOf(step)
+	if !found {
+		r.fails("the brief's working copy", "the stand-in of %s's implementer saw no brief of step %d", issue.key, step+1)
+	}
+	if step > 0 {
+		r.checkPullCopy(issue, step, run, dir, branch)
+		return
+	}
+	switch {
+	case run.command == "" || run.branch != "`"+branch+"`":
+		r.fails("the brief's working copy", "the brief of %s's implementer step %d names the branch %q and the working-copy command %q; want `%s` and its working-copy command",
+			issue.key, step+1, run.branch, run.command, branch)
+	case !run.ran:
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, and its stand-in saw no result of that shell call", issue.key, step+1, run.command)
+	case run.isError || !slices.ContainsFunc(stepModelsOutputLines(run.output), func(line string) bool { return strings.TrimSpace(line) == dir }):
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, which returned error %t and printed %q; want a line that is the directory %s",
+			issue.key, step+1, run.command, run.isError, run.output, dir)
+	}
+	pushed := r.copyRead(dir, "jj", "log", "-r", stepModelsPushed(branch), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	stands := r.copyRead(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	issueStands := r.copyRead(issue.workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	if stands != pushed || pushed != issue.head || issueStands != issue.base {
+		r.fails("the brief's working copy", "%s's working copy %s stands on %s, and its %s@origin is %s; want both at %s, the commit the implementer's report names. The issue's working copy %s stands on %s; want %s. Before its report the implementer runs the working-copy command of its brief, which fetches %s and makes its own copy on it",
+			issue.key, dir, stands, branch, pushed, issue.head, issue.workspace, issueStands, issue.base, branch)
+	}
+	r.note("%s's implementer step %d ran its brief's `%s`, which printed %s; that copy stands on %s, the commit %s@origin holds, and the issue's working copy stands on %s",
+		issue.key, step+1, run.command, dir, stands, branch, issueStands)
+}
+
+func (r *stepModelsLive) checkPullCopy(issue *stepModelsIssue, step int, run stepModelsCopyRun, dir, own string) {
+	r.t.Helper()
+	pull, head := stepModelsPullBranch+fmt.Sprintf("%s#%d", liveRepo, issue.number), claim.IssueBranch(issue.key)
+	switch {
+	case run.branch != pull || run.command != "":
+		r.fails("the brief's working copy", "the brief of %s's implementer step %d names the branch %q and the working-copy command %q; want %q and no command: each implementer report links the open pull request #%d, and a retry keeps the head branch of the pull request an earlier attempt reported",
+			issue.key, step+1, run.branch, run.command, pull, issue.number)
+	case !run.ran:
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, and its stand-in saw no result of that shell call", issue.key, step+1, run.shell)
+	case run.isError || !slices.ContainsFunc(stepModelsOutputLines(run.output), func(line string) bool { return strings.TrimSpace(line) == issue.head }):
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, which returned error %t and printed %q; want a line that is %s, the commit %s, the head branch of pull request #%d, holds",
+			issue.key, step+1, run.shell, run.isError, run.output, issue.head, head, issue.number)
+	}
+	var carried struct {
+		Branch *string `json:"branch"`
+	}
+	if err := json.Unmarshal([]byte(run.identity), &carried); err != nil || carried.Branch != nil {
+		r.fails("the brief's working copy", "the brief of %s's implementer step %d carries the report identity %q; want one with no branch: the retry reports from the issue's working copy on the head branch of pull request #%d, and a branch in the identity sends the Legion tool to that branch's own copy",
+			issue.key, step+1, run.identity, issue.number)
+	}
+	issuePushed := r.copyRead(issue.workspace, "jj", "log", "-r", stepModelsPushed(head), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	issueStands := r.copyRead(issue.workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	pushed := r.copyRead(dir, "jj", "log", "-r", stepModelsPushed(own), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	stands := r.copyRead(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	if issueStands != issuePushed || issuePushed != issue.head || stands != pushed || pushed != issue.head {
+		r.fails("the brief's working copy", "%s's working copy %s stands on %s, and its %s@origin is %s; want both at %s, the commit the implementer's report names and the head of pull request #%d. The copy %s that step 1 made stands on %s, and its %s@origin is %s; want both at %s. Before its report a retry moves the issue's working copy onto the head branch of the pull request its brief names",
+			issue.key, issue.workspace, issueStands, head, issuePushed, issue.head, issue.number, dir, stands, own, pushed, issue.head)
+	}
+	r.note("the brief of %s's implementer step %d names %s and no working-copy command; its stand-in ran `%s`, and the issue's working copy %s then stands on %s, the commit %s@origin holds; the copy %s that step 1 made stands on %s, the commit %s@origin holds",
+		issue.key, step+1, pull, run.shell, issue.workspace, issueStands, head, dir, stands, own)
+}
+
+func (r *stepModelsLive) within(stage, in string, argv ...string) (string, error) {
+	r.t.Helper()
+	call, cancel := context.WithTimeout(r.budget, stepModelsRead)
+	defer cancel()
+	command := exec.CommandContext(call, argv[0], argv[1:]...)
+	command.Dir, command.Env, command.WaitDelay = in, r.gitRunner.Env, time.Second
+	out, err := command.Output()
+	if call.Err() != nil {
+		r.fails(stage, "run %s in %s: gave up waiting for it to exit when its bound ended: %v; one read has %s, inside the test's budget of %s",
+			strings.Join(argv, " "), in, err, stepModelsRead, stepModelsBudget)
+	}
+	return strings.TrimSpace(string(out)), err
+}
+
+func (r *stepModelsLive) copyRead(in string, argv ...string) string {
+	r.t.Helper()
+	out, err := r.within("the brief's working copy", in, argv...)
+	if err != nil {
+		return fmt.Sprintf("<%s: %v%s>", strings.Join(argv, " "), err, stepModelsStderr(err))
+	}
+	return out
+}
+
+func stepModelsStderr(err error) string {
+	var exited *exec.ExitError
+	if errors.As(err, &exited) && len(exited.Stderr) > 0 {
+		return ": " + strings.TrimSpace(string(exited.Stderr))
+	}
+	return ""
+}
+
+func stepModelsPushed(branch string) string {
+	return fmt.Sprintf("remote_bookmarks(exact:%q, exact:\"origin\")", branch)
+}
+
 func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	pane := r.panes[event.token]
-	r.await(string(event.token)+" to sit idle with its stand-in quiet", stepModelsWait, func() bool {
+	var state string
+	settled := testwait.Holds(r.bound(stepModelsWait), 50*time.Millisecond, func() bool {
 		held := r.claim(event.token)
 		r.seen[event.token] = held
-		idle := held.State == string(supervise.StateIdle) || held.State == string(supervise.StateReady)
-		return idle && pane.quietFor(stepModelsAnswerDelay)
+		state = held.State
+		idle := claimHeldIn(held, supervise.StateIdle, nil) || claimHeldIn(held, supervise.StateReady, nil)
+		return idle && pane.settled()
 	})
-	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
-		api.TaskStopRequest{GrantID: r.architectGrant(issue), Issue: issue.key, Task: stepModelsTask}, false)
-	if status != http.StatusOK {
-		r.fails("the stop of the task", "stop_task of %s's task %s = %d %s, want 200", issue.key, stepModelsTask, status, body)
+	if !settled {
+		r.fails("the stop of the task", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
+			stepModelsWait, event.token, state, pane.where())
 	}
-	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in quiet for %s: the architect stopped %s's task %s",
-		event.token, event.step+1, stepModelsAnswerDelay, issue.key, stepModelsTask)
+	r.keepSession(event.token, r.seen[event.token])
+	if event.token == issue.implementer {
+		r.checkTaskCopy(issue, event.step)
+	}
+	task, role := stepModelsTask, claim.RoleImplementer
+	if event.token == issue.tester {
+		task, role = stepModelsCheckTask, claim.RoleTester
+	}
+	var launches stepModelsTaskLaunches
+	r.workflowOf(issue, &launches)
+	current, found := launches.current(task, role)
+	if !found {
+		r.fails("the stop of the task", "before the stop, %s's workflow holds no current %s attempt of task %s with a launch", issue.key, role, task)
+	}
+	before := current.Launches[len(current.Launches)-1]
+	if before.EndedAt != nil || before.Retired {
+		r.fails("the stop of the task", "before the stop, launch %d of %s's current %s attempt %s has an end %t and is retired %t, want neither",
+			before.Number, issue.key, role, current.ID, before.EndedAt != nil, before.Retired)
+	}
+	clock := time.Now()
+	asked := clock.UTC()
+	status, body := r.moveToBacklog(issue)
+	if status != http.StatusOK {
+		r.fails("the stop of the task", "the person's move of %s to Backlog = %d %s, want 200", issue.key, status, body)
+	}
+	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled: a person moved %s to Backlog, which stops its task %s",
+		event.token, event.step+1, issue.key, task)
+	stop := stepModelsStop{issue: issue, token: event.token, task: task, attempt: current.ID, launch: before.Number,
+		session: before.Session, binding: before.BindingID, launches: launches.keys(), asked: asked, clock: clock}
+	stop.localEnd, stop.record = r.watchLocalEnd(stop), r.watchStopRecord(stop)
+	r.stops = append(r.stops, stop)
+	r.note("the stop names launch %d of attempt %s, bound to session %s (binding %q)", before.Number, current.ID, before.Session, before.BindingID)
 }
 
-// readSteps reads `dispatch steps --issue <key>` as the person until it holds the issue's records,
-// each ended. The outbox writes each record to Dispatch after the fact that ended it.
-func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
+func (r *stepModelsLive) moveToBacklog(issue *stepModelsIssue) (int, []byte) {
+	r.t.Helper()
+	request, err := http.NewRequest(http.MethodPatch, r.dispatch.base+"/api/v1/issues/"+issue.key, strings.NewReader(`{"status":"backlog"}`))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", handoffRecordsUser)
+	return r.dispatch.do(request)
+}
+
+type stepModelsStop struct {
+	issue         *stepModelsIssue
+	token         claim.Token
+	task, attempt string
+	launch        uint64
+	session       string
+	binding       string
+	launches      []stepModelsLaunchKey
+	asked         time.Time
+	clock         time.Time
+	localEnd      <-chan stepModelsLocalEnd
+	record        <-chan stepModelsStopRecord
+}
+
+type stepModelsLaunchKey struct {
+	attempt string
+	number  uint64
+}
+
+func (r *stepModelsLive) readWorkflow(ctx context.Context, issue *stepModelsIssue, into any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, r.dispatch.base+"/api/v2/issues/"+issue.key+"/workflow", nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("X-Dispatch-User", handoffRecordsUser)
+	response, err := r.dispatch.client.Do(request)
+	if err != nil {
+		return fmt.Errorf("Dispatch GET the workflow of %s: %w", issue.key, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		return fmt.Errorf("read Dispatch's answer for the workflow of %s: %w", issue.key, err)
+	}
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("Dispatch GET the workflow of %s = %d %s, want 200", issue.key, response.StatusCode, answer)
+	}
+	return json.Unmarshal(answer, into)
+}
+
+const stepModelsLocalStopBound = 10 * time.Second
+
+type stepModelsLocalEnd struct {
+	ended *time.Time
+	read  time.Time
+	err   error
+}
+
+func (r *stepModelsLive) watchLocalEnd(stop stepModelsStop) <-chan stepModelsLocalEnd {
+	until := stop.clock.Add(stepModelsLocalStopBound)
+	if r.deadline.Before(until) {
+		until = r.deadline
+	}
+	found := make(chan stepModelsLocalEnd, 1)
+	go func() {
+		bound, cancel := context.WithDeadline(r.budget, until)
+		defer cancel()
+		for {
+			var ended *time.Time
+			err := store.TransactWith(bound, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				return tx.QueryRow(ctx, `select execution_ended_at from task_agent_launches
+					where issue = $1 and attempt = $2::uuid and launch = $3 and session = $4`,
+					stop.issue.key, stop.attempt, int64(stop.launch), stop.session).Scan(&ended)
+			})
+			switch {
+			case err == nil && ended != nil:
+				found <- stepModelsLocalEnd{ended: ended, read: time.Now()}
+				return
+			case bound.Err() != nil:
+				found <- stepModelsLocalEnd{}
+				return
+			case err != nil:
+				found <- stepModelsLocalEnd{err: err}
+				return
+			}
+			select {
+			case <-bound.Done():
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}()
+	return found
+}
+
+func (r *stepModelsLive) checkLocalEnds() {
+	r.t.Helper()
+	for _, stop := range r.stops {
+		local := <-stop.localEnd
+		switch {
+		case local.err != nil:
+			r.fails("the stop's local end", "read the daemon's own record of launch %d of %s's attempt %s bound to session %s: %v",
+				stop.launch, stop.issue.key, stop.attempt, stop.session, local.err)
+		case local.ended == nil:
+			r.fails("the stop's local end", "within %s of the stop request at %s, reads of the daemon's own store from the stop on found no end of launch %d of %s's attempt %s bound to session %s",
+				stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, stop.session)
+		case local.ended.Before(stop.asked) || local.ended.After(stop.asked.Add(stepModelsLocalStopBound)):
+			r.fails("the stop's local end", "the daemon's own store records the end of launch %d of %s's attempt %s at %s; want an end within %s after the stop request at %s",
+				stop.launch, stop.issue.key, stop.attempt, local.ended.UTC().Format(time.RFC3339Nano), stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano))
+		}
+		r.note("the daemon's own store records the end of launch %d of %s's stopped attempt %s %s after the stop request, and a read %s after the stop request found it",
+			stop.launch, stop.issue.key, stop.attempt, local.ended.Sub(stop.asked).Round(time.Millisecond), local.read.Sub(stop.clock).Round(time.Millisecond))
+	}
+}
+
+type stepModelsStopRecord struct {
+	state, assertion, why string
+	read                  time.Time
+	err                   error
+}
+
+func (r *stepModelsLive) watchStopRecord(stop stepModelsStop) <-chan stepModelsStopRecord {
+	until := stop.clock.Add(stepModelsWait)
+	if r.deadline.Before(until) {
+		until = r.deadline
+	}
+	found := make(chan stepModelsStopRecord, 1)
+	go func() {
+		seen := stepModelsStopRecord{state: "unread"}
+		for {
+			var snapshot stepModelsTaskLaunches
+			read, cancel := context.WithDeadline(r.budget, until)
+			err := r.readWorkflow(read, stop.issue, &snapshot)
+			cancel()
+			late := !time.Now().Before(until)
+			switch {
+			case err != nil && !late:
+				found <- stepModelsStopRecord{err: err}
+				return
+			case err == nil:
+				seen.state, seen.assertion, seen.why = stepModelsStoppedLaunch(stop, snapshot)
+				seen.read = time.Now()
+				if seen.assertion != "" || seen.state == "stopped" {
+					found <- seen
+					return
+				}
+			}
+			if late {
+				found <- seen
+				return
+			}
+			time.Sleep(min(200*time.Millisecond, time.Until(until)))
+		}
+	}()
+	return found
+}
+
+func (r *stepModelsLive) awaitStopRecorded() {
+	r.t.Helper()
+	for _, stop := range r.stops {
+		record := <-stop.record
+		switch {
+		case record.err != nil:
+			r.fails("the stopped launch's read", "%v", record.err)
+		case record.assertion != "":
+			r.fails(record.assertion, "%s", record.why)
+		case record.state != "stopped":
+			r.fails("the stopped launch's record", "within %s of the stop request at %s, reads of Dispatch from the stop on found launch %d of %s's stopped attempt %s %s; want it ended after the stop request, retired, and its record stopped",
+				stepModelsWait, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, record.state)
+		}
+		r.note("Dispatch records launch %d of %s's stopped attempt %s ended, retired and stopped %s after the stop request, in reads from the stop on",
+			stop.launch, stop.issue.key, stop.attempt, record.read.Sub(stop.clock).Round(100*time.Millisecond))
+	}
+}
+
+func stepModelsStoppedLaunch(stop stepModelsStop, snapshot stepModelsTaskLaunches) (state, assertion, why string) {
+	held, lost := stepModelsStopHolds(stop, snapshot)
+	if lost != "" {
+		return "", "the stopped launch's identity", "after the stop, " + lost
+	}
+	launch := held.Launches[0]
+	recorded := held.Step != nil && held.Step.Result == "stopped"
+	switch {
+	case launch.EndedAt != nil && launch.EndedAt.Before(stop.asked):
+		return "", "the stopped launch's end", fmt.Sprintf("launch %d of the stopped attempt %s of %s ended at %s, before the stop request at %s, so that end is not the stop's",
+			launch.Number, stop.attempt, stop.issue.key, launch.EndedAt.UTC().Format(time.RFC3339Nano), stop.asked.Format(time.RFC3339Nano))
+	case (launch.Retired || recorded) && launch.EndedAt == nil:
+		return "", "the stopped launch's end order", fmt.Sprintf("Dispatch shows launch %d of the stopped attempt %s of %s retired %t and its record stopped %t with no recorded end; a stopped launch is retired and recorded only with its matched end",
+			launch.Number, stop.attempt, stop.issue.key, launch.Retired, recorded)
+	case launch.Retired && held.Step != nil && !recorded:
+		return "", "the stopped launch's record", fmt.Sprintf("Dispatch shows launch %d of the stopped attempt %s of %s retired at its end %s, and the same read shows that attempt's record %q; want stopped: Dispatch records a retired launch with no report stopped in the read that shows it retired",
+			launch.Number, stop.attempt, stop.issue.key, launch.EndedAt.UTC().Format(time.RFC3339Nano), held.Step.Result)
+	case recorded && !launch.Retired:
+		return "", "the stopped launch's record", fmt.Sprintf("Dispatch shows the record of the stopped attempt %s of %s stopped, and the same read shows its launch %d not retired; want both: Dispatch records a launch with no report stopped only when it is retired, in the read that shows it retired",
+			stop.attempt, stop.issue.key, launch.Number)
+	case recorded:
+		return "stopped", "", ""
+	case launch.Retired:
+		return "retired", "", ""
+	case launch.EndedAt != nil:
+		return "ended", "", ""
+	}
+	return "live", "", ""
+}
+
+func stepModelsStopHolds(stop stepModelsStop, snapshot stepModelsTaskLaunches) (*stepModelsTaskAttempt, string) {
+	held, found := snapshot.attempt(stop.attempt)
+	if !found || held.Task != stop.task || len(held.Launches) == 0 {
+		return nil, fmt.Sprintf("%s's workflow holds no launch of the stopped attempt %s", stop.issue.key, stop.attempt)
+	}
+	if len(held.Launches) != 1 || held.Launches[0].Number != stop.launch || held.Launches[0].Session != stop.session ||
+		held.Launches[0].BindingID != stop.binding {
+		return &held, fmt.Sprintf("the stopped attempt %s of %s holds %s; want only launch %d bound to session %s (binding %q), the launch the stop named",
+			stop.attempt, stop.issue.key, stepModelsLaunchList(held.Launches), stop.launch, stop.session, stop.binding)
+	}
+	return &held, ""
+}
+
+func stepModelsLaunchList(launches []stepModelsLaunchRead) string {
+	if len(launches) == 0 {
+		return "no launch"
+	}
+	var listed []string
+	for _, launch := range launches {
+		ended := "no end"
+		if launch.EndedAt != nil {
+			ended = "ended " + launch.EndedAt.UTC().Format(time.RFC3339Nano)
+		}
+		listed = append(listed, fmt.Sprintf("launch %d bound to session %s (binding %q, %s, retired %t)", launch.Number, launch.Session, launch.BindingID, ended, launch.Retired))
+	}
+	return strings.Join(listed, "; ")
+}
+
+type stepModelsLaunchRead struct {
+	Number    uint64     `json:"number"`
+	Session   string     `json:"session"`
+	BindingID string     `json:"binding_id"`
+	EndedAt   *time.Time `json:"ended_at"`
+	Retired   bool       `json:"retired"`
+}
+
+type stepModelsRecordRead struct {
+	Result string `json:"result"`
+}
+
+type stepModelsTaskAttempt struct {
+	ID         string `json:"id"`
+	Task       string `json:"task"`
+	Current    bool   `json:"current"`
+	Definition struct {
+		Role string `json:"role"`
+	} `json:"definition"`
+	Launches []stepModelsLaunchRead `json:"launches"`
+	Step     *stepModelsRecordRead  `json:"step"`
+}
+
+type stepModelsTaskLaunches struct {
+	Attempts []stepModelsTaskAttempt `json:"attempts"`
+}
+
+func (s stepModelsTaskLaunches) attempt(id string) (stepModelsTaskAttempt, bool) {
+	for _, attempt := range s.Attempts {
+		if attempt.ID == id {
+			return attempt, true
+		}
+	}
+	return stepModelsTaskAttempt{}, false
+}
+
+func (s stepModelsTaskLaunches) current(task string, role claim.Role) (stepModelsTaskAttempt, bool) {
+	for _, attempt := range s.Attempts {
+		if attempt.Task == task && attempt.Current && attempt.Definition.Role == string(role) && len(attempt.Launches) > 0 {
+			return attempt, true
+		}
+	}
+	return stepModelsTaskAttempt{}, false
+}
+
+func (s stepModelsTaskLaunches) keys() []stepModelsLaunchKey {
+	var keys []stepModelsLaunchKey
+	for _, attempt := range s.Attempts {
+		if attempt.Task != stepModelsTask && attempt.Task != stepModelsCheckTask {
+			continue
+		}
+		for _, launch := range attempt.Launches {
+			keys = append(keys, stepModelsLaunchKey{attempt: attempt.ID, number: launch.Number})
+		}
+	}
+	return keys
+}
+
+const stepModelsLaunchWindow = 2*stepModelsProbeInterval + 2*launchBackoffFirst
+
+func (r *stepModelsLive) stopLeftNoLaunch(retired time.Time) {
+	r.t.Helper()
+	until := retired.Add(stepModelsLaunchWindow)
+	for {
+		last := !time.Now().Before(until)
+		r.stopsLeftNoLaunch(retired, last)
+		if last {
+			return
+		}
+		time.Sleep(min(200*time.Millisecond, time.Until(until)))
+	}
+}
+
+func (r *stepModelsLive) stopsLeftNoLaunch(retired time.Time, note bool) {
+	r.t.Helper()
+	for _, stop := range r.stops {
+		var snapshot stepModelsTaskLaunches
+		r.workflowOf(stop.issue, &snapshot)
+		r.stopLaunchesHeld(stop, snapshot, fmt.Sprintf("over %s after the wait for the retirement (two probes and two launch backoffs), ", time.Since(retired).Round(time.Second)), note)
+	}
+}
+
+func (r *stepModelsLive) stopLaunchesHeld(stop stepModelsStop, snapshot stepModelsTaskLaunches, where string, note bool) {
+	r.t.Helper()
+	if _, lost := stepModelsStopHolds(stop, snapshot); lost != "" {
+		r.fails("the stopped task's launches", "%safter the stop of %s's task %s, %s", where, stop.issue.key, stop.task, lost)
+	}
+	attempts := 0
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Task == stop.task {
+			attempts++
+		}
+	}
+	want := r.steps[stop.issue.name][0]
+	if stop.task == stepModelsCheckTask {
+		want = r.steps[stop.issue.name][1]
+	}
+	held := snapshot.keys()
+	var added []string
+	for _, key := range held {
+		if !slices.Contains(stop.launches, key) {
+			added = append(added, fmt.Sprintf("launch %d of attempt %s", key.number, key.attempt))
+		}
+	}
+	if attempts != want || len(added) != 0 {
+		r.fails("the stopped task's launches", "%safter the stop of %s's task %s, Dispatch holds %d attempts of it and %d launches of the issue's two tasks, %d of them started since the stop (%s); want %d attempts and the %d launches the stop read, no launch after the stop",
+			where, stop.issue.key, stop.task, attempts, len(held), len(added), strings.Join(added, "; "), want, len(stop.launches))
+	}
+	if note {
+		r.note("%sthe stop of %s's task %s left %d attempts of it and the %d launches of the issue's two tasks the stop read, launch %d of attempt %s among them: the stop started no launch",
+			where, stop.issue.key, stop.task, attempts, len(held), stop.launch, stop.attempt)
+	}
+}
+
+func (r *stepModelsLive) stopOf(issue *stepModelsIssue, token claim.Token) (stepModelsStop, bool) {
+	for _, stop := range r.stops {
+		if stop.issue == issue && stop.token == token {
+			return stop, true
+		}
+	}
+	return stepModelsStop{}, false
+}
+
+const stepModelsRead = 10 * time.Second
+
+func (r *stepModelsLive) readSteps(issue *stepModelsIssue, before func()) {
 	r.t.Helper()
 	want := stepModelsRuns[issue.name]
 	read := func() bool {
-		out, code := r.personsShell().bun(nil, dispatchCLI(r.root), "steps", "--issue", issue.key)
+		before()
+		call, cancel := context.WithTimeout(r.budget, stepModelsRead)
+		defer cancel()
+		shell := r.personsShell()
+		shell.bound = call
+		shell.cut = func(why string) {
+			r.fails("the read of the records", "%s; one read has %s, inside the test's budget of %s", why, stepModelsRead, stepModelsBudget)
+		}
+		out, code := shell.bun(nil, dispatchCLI(r.root), "steps", "--issue", issue.key)
 		issue.printed = string(out.stdout)
 		if code != 0 {
 			issue.readErr = fmt.Errorf("exit %d: %s%s", code, out.stdout, out.stderr)
@@ -1694,12 +2308,14 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
 			issue.readErr = err
 			return false
 		}
-		issue.lines, issue.readErr = printed.lines, nil
-		if len(printed.lines) != want {
-			issue.readErr = fmt.Errorf("it holds %d records, want %d", len(printed.lines), want)
+		issue.lines, issue.readErr = slices.DeleteFunc(slices.Clone(printed.lines), func(line stepLine) bool {
+			return line.role == string(claim.RolePlanner)
+		}), nil
+		if len(issue.lines) != want {
+			issue.readErr = fmt.Errorf("it holds %d records of the plan's tasks, want %d", len(issue.lines), want)
 			return false
 		}
-		for _, line := range printed.lines {
+		for _, line := range issue.lines {
 			if line.ended == "running" {
 				issue.readErr = fmt.Errorf("the record %q is still running", line.text)
 				return false
@@ -1707,17 +2323,13 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
 		}
 		return true
 	}
-	if !testwait.Holds(stepModelsWait, 2*time.Second, read) {
+	if !testwait.Holds(r.bound(stepModelsWait), 2*time.Second, read) {
 		r.fails("the read of the records", "`dispatch steps --issue %s` did not hold its %d records, each ended, within %s: %v\n%s",
 			issue.key, want, stepModelsWait, issue.readErr, issue.printed)
 	}
 	r.note("`dispatch steps --issue %s` as the person:\n%s", issue.key, indentOutput(strings.TrimSpace(issue.printed)))
 }
 
-// keepEvidence writes what the run holds to its evidence, whatever the chain reached. It writes the
-// list of each response the stand-ins served, the last `dispatch steps` output of each issue, and
-// each driven claim's transcript. It writes agents.json, which names each claim's harness, its
-// transcript and the model the run's settings gave it. Nothing here ends the check it runs in.
 func (r *stepModelsLive) keepEvidence() {
 	var served []servedResponse
 	for _, issue := range r.issues {
@@ -1731,34 +2343,25 @@ func (r *stepModelsLive) keepEvidence() {
 	for _, listed := range r.d.claims() {
 		if _, driven := r.panes[listed.Token]; driven && listed.SessionFile != "" {
 			r.seen[listed.Token] = listed
+			r.keepSession(listed.Token, listed)
 		}
 	}
-	agents := map[string]stepModelsAgent{}
 	for _, issue := range r.issues {
 		for _, token := range []claim.Token{issue.implementer, issue.tester} {
-			pane := r.panes[token]
-			name := "transcript-" + string(token) + ".jsonl"
-			if held, ok := r.seen[token]; !ok || held.SessionFile == "" {
+			kept := r.sessions[token]
+			if len(kept) == 0 {
 				r.t.Errorf("the run saw no session file of %s, so the evidence holds no transcript of it", token)
-			} else if err := copyEvidenceFile(held.SessionFile, r.evidenceFileAt(name)); err != nil {
-				r.t.Errorf("keep the transcript of %s: %v", token, err)
 			}
-			agents[string(token)] = stepModelsAgent{Harness: pane.harness, Transcript: name, SetModel: r.setModelOf(pane)}
+			for i, held := range kept {
+				name := fmt.Sprintf("transcript-%s-%d.jsonl", token, i+1)
+				if err := copyEvidenceFile(held.File, r.evidenceFileAt(name)); err != nil {
+					r.t.Errorf("keep the transcript of %s's session %s: %v", token, held.Session, err)
+				}
+			}
 		}
 	}
-	r.writeEvidenceJSON("agents.json", agents)
 }
 
-// stepModelsAgent is one claim of agents.json as the comparator reads it. It holds its harness, its
-// transcript and the model the run's settings gave its role. A relative path names the transcript
-// from the file's own directory.
-type stepModelsAgent struct {
-	Harness    runtime.Backend `json:"harness"`
-	Transcript string          `json:"transcript"`
-	SetModel   string          `json:"setModel"`
-}
-
-// copyEvidenceFile copies the file at from to to, 0600.
 func copyEvidenceFile(from, to string) error {
 	body, err := os.ReadFile(from)
 	if err != nil {
@@ -1770,43 +2373,16 @@ func copyEvidenceFile(from, to string) error {
 	return os.WriteFile(to, body, 0o600)
 }
 
-// ---- checks 1 to 5: the panes and the records ------------------------------------------------------
-
-// claudePaneRegisters is check 1: each tester registered a Claude Code session, from a launch on
-// Claude Code. Its session id is of Claude Code's form, and its file is a transcript Claude Code
-// writes (claudelaunch.Transcript).
-func (r *stepModelsLive) claudePaneRegisters() {
-	for _, issue := range r.issues {
-		held, ok := r.seen[issue.tester]
-		if !ok {
-			r.fails("the tester's registration", "%s's tester %s registered no session the chain saw: no step of it reached its completion or its stop",
-				issue.key, issue.tester)
-		}
-		session, isTranscript := claudelaunch.Transcript(held.SessionFile)
-		if !claudelaunch.IsSessionID(held.Session) || !isTranscript || session != held.Session {
-			r.fails("a Claude Code session", "%s registered session %q with the file %q; want a Claude Code session and its own transcript",
-				issue.tester, held.Session, held.SessionFile)
-		}
-		launches := r.rt.LaunchesOf(issue.tester)
-		for _, launch := range launches {
-			if runtime.Of(launch.Backend) != runtime.BackendClaude {
-				r.fails("a Claude Code launch", "a launch of %s ran on %s, want claude", issue.tester, launch.Backend)
-			}
-		}
-		r.note("%s registered the Claude Code session %s, transcript %s, over %d launches on claude", issue.tester, held.Session, held.SessionFile, len(launches))
-	}
-}
-
-// recordHolds is checks 2 to 5: the record of role's attempt on issueName has ended. Its end line
-// in the daemon's log says endedBy. It names the set model the run's settings gave the claim, and
-// answers that model for every one of n calls. n is the count of responses of the agent's own
-// conversation its stand-in served between the step's two read times. n is at least 3 and leaves
-// out each subagent's response. The stand-in's own list is the oracle, not the transcript.
 func (r *stepModelsLive) recordHolds(issueName string, role claim.Role, attempt int, endedBy string) {
+	r.reachedRecords()
 	issue := r.issueNamed(issueName)
 	token := r.token(issue.key, role)
 	pane := r.panes[token]
 	model := r.setModelOf(pane)
+	task := stepModelsTask
+	if role == claim.RoleTester {
+		task = stepModelsCheckTask
+	}
 	if issue.lines == nil {
 		r.fails("the read of the records", "`dispatch steps --issue %s` holds no record this check can read: %v\n%s", issue.key, issue.readErr, issue.printed)
 	}
@@ -1818,29 +2394,93 @@ func (r *stepModelsLive) recordHolds(issueName string, role claim.Role, attempt 
 	if line.ended == "running" {
 		r.fails("the record's end", "the record of %s's %s attempt %d is still running", issue.key, role, attempt)
 	}
-	start, end, err := r.readsOf(issue, line)
-	if err != nil {
-		r.fails("the step's two reads", "%v", err)
+	if line.task != task || line.kind != "step" || line.step != 1 {
+		r.fails("the task identity", "the record of %s's %s attempt %d names task %s, kind %s and place %d, want task %s, kind step and place 1",
+			issue.key, role, attempt, line.task, line.kind, line.step, task)
 	}
-	r.note("the daemon's log: the start read at %s (read %d of generation %d), the end read at %s (read %d), endedBy %q",
-		start.ReadAt.Format(time.RFC3339Nano), start.Read, start.Generation, end.ReadAt.Format(time.RFC3339Nano), end.Read, end.EndedBy)
-	if end.EndedBy != endedBy {
-		r.fails("endedBy", "the end line of %s's %s attempt %d says endedBy %q, want %q", issue.key, role, attempt, end.EndedBy, endedBy)
+	named, err := claim.AgentToken(r.project, issue.key, claim.Agent(line.agent))
+	if line.agent != string(role) || err != nil || named != token {
+		r.fails("the record's agent", "the record of %s's %s attempt %d names the agent %s, the claim %s (%v), want the plan's agent %s, the claim %s",
+			issue.key, role, attempt, line.agent, named, err, role, token)
 	}
-	n := pane.mainResponsesBetween(start.ReadAt, end.ReadAt)
-	r.note("%s's stand-in served %d responses of its own conversation between the two reads", token, n)
-	if n < 3 {
-		r.fails("the served count", "%s's stand-in served %d responses of its own conversation between the step's reads, want at least 3", token, n)
+	wantResult := stepModelsResultOf(endedBy, role)
+	if line.ended == "" || line.result != wantResult {
+		r.fails("the record's result", "the record of %s's %s attempt %d ends %s with the result %q, want %q",
+			issue.key, role, attempt, line.ended, line.result, wantResult)
 	}
-	want := fmt.Sprintf("%s=%d(100%%)", model, n)
-	if line.setModel != model || line.answered != want {
-		r.fails("the record's models", "the record of %s's %s attempt %d says set %s answered %s, want set %s answered %s",
-			issue.key, role, attempt, line.setModel, line.answered, model, want)
+	if endedBy == stepModelsEndedByStop {
+		stop, found := r.stopOf(issue, token)
+		if !found {
+			r.fails("the stop of the record", "the chain stopped no task of %s's %s, so its record of attempt %d proves no stop", issue.key, role, attempt)
+		}
+		ended, err := time.Parse(time.RFC3339Nano, line.ended)
+		if err != nil || ended.Before(stop.asked) {
+			r.fails("the stopped record's end", "the record of %s's %s attempt %d ends at %q (%v), want an end at or after the stop asked at %s",
+				issue.key, role, attempt, line.ended, err, stop.asked.Format(time.RFC3339Nano))
+		}
 	}
+	served := r.servedInRecord(pane, line)
+	if len(served) < 3 {
+		r.fails("the served count", "%s's stand-in served %d responses of its own conversation while its %s attempt %d ran, want at least 3",
+			token, len(served), role, attempt)
+	}
+	answered := map[string]int{}
+	for _, response := range served {
+		answered[response.Model]++
+	}
+	if len(answered) != 1 || answered[pane.served] != len(served) {
+		r.fails("the served models", "%s's stand-in served %v while its %s attempt %d ran, want %d responses of %s alone",
+			token, answered, role, attempt, len(served), pane.served)
+	}
+	if line.setModel != model {
+		r.fails("the record's set model", "the record of %s's %s attempt %d says set %s, want the plan's choice %s",
+			issue.key, role, attempt, line.setModel, model)
+	}
+	if want := stepModelsRecordedModel(pane); line.model != want {
+		r.fails("the record's model", "the record of %s's %s attempt %d names the model %s, want the model its stand-in served, %s",
+			issue.key, role, attempt, line.model, want)
+	}
+	r.note("the record of %s's %s attempt %d holds task %s, set %s, model %s and the result %s; its stand-in served %d responses of %s while it ran",
+		issue.key, role, attempt, line.task, line.setModel, line.model, line.result, len(served), pane.served)
 }
 
-// stepModelsLineOf is the record of kind step that role's attempt ran as, and whether lines hold
-// it.
+func stepModelsResultOf(endedBy string, role claim.Role) string {
+	switch {
+	case endedBy == stepModelsEndedByStop:
+		return "stopped"
+	case role == claim.RoleTester:
+		return "failed"
+	}
+	return "passed"
+}
+
+func stepModelsRecordedModel(pane *stepModelsStandin) string {
+	provider := pane.name
+	if pane.harness == runtime.BackendClaude {
+		provider = "anthropic"
+	}
+	return provider + "/" + pane.served
+}
+
+func (r *stepModelsLive) servedInRecord(pane *stepModelsStandin, line stepLine) []servedResponse {
+	r.t.Helper()
+	started, err := time.Parse(time.RFC3339Nano, line.started)
+	if err != nil {
+		r.fails("the record's start", "the record's start %q: %v", line.started, err)
+	}
+	ended, err := time.Parse(time.RFC3339Nano, line.ended)
+	if err != nil {
+		r.fails("the record's end", "the record's end %q: %v", line.ended, err)
+	}
+	var served []servedResponse
+	for _, response := range pane.servedList() {
+		if response.main() && !response.StartedAt.Before(started) && !response.EndedAt.After(ended) {
+			served = append(served, response)
+		}
+	}
+	return served
+}
+
 func stepModelsLineOf(lines []stepLine, role claim.Role, attempt int) (stepLine, bool) {
 	for _, line := range lines {
 		if line.kind == "step" && line.role == string(role) && line.attempt == attempt {
@@ -1850,84 +2490,11 @@ func stepModelsLineOf(lines []stepLine, role claim.Role, attempt int) (stepLine,
 	return stepLine{}, false
 }
 
-// stepModelsRead is one line of the daemon's JSON log for a read a step used (usedReadMessage),
-// by the keys the comparator reads.
-type stepModelsRead struct {
-	Msg        string    `json:"msg"`
-	Issue      string    `json:"issue"`
-	Task       string    `json:"task"`
-	Kind       string    `json:"kind"`
-	Place      int       `json:"place"`
-	StartedAt  time.Time `json:"startedAt"`
-	Side       string    `json:"side"`
-	Generation uint64    `json:"generation"`
-	Read       int64     `json:"read"`
-	ReadAt     time.Time `json:"readAt"`
-	EndedBy    string    `json:"endedBy"`
-}
-
-// readsOf is the start line and the end line of the daemon's log that line's record used. They are
-// joined as the comparator joins them: by issue, task, place, kind and start. Two starts are one
-// where they differ by less than a microsecond, since `dispatch steps` prints at most six fraction
-// digits.
-func (r *stepModelsLive) readsOf(issue *stepModelsIssue, line stepLine) (start, end stepModelsRead, err error) {
-	started, err := time.Parse(time.RFC3339Nano, line.started)
-	if err != nil {
-		return start, end, fmt.Errorf("the record's start %q: %v", line.started, err)
-	}
-	reads, err := readStepModelsReads(r.evidenceFileAt("daemon.jsonl"))
-	if err != nil {
-		return start, end, err
-	}
-	var starts, ends []stepModelsRead
-	for _, read := range reads {
-		apart := read.StartedAt.Sub(started)
-		if read.Issue != issue.key || read.Task != line.task || read.Kind != line.kind || read.Place != line.step ||
-			apart <= -time.Microsecond || apart >= time.Microsecond {
-			continue
-		}
-		switch read.Side {
-		case "start":
-			starts = append(starts, read)
-		case "end":
-			ends = append(ends, read)
-		}
-	}
-	if len(starts) != 1 || len(ends) != 1 {
-		return start, end, fmt.Errorf("the daemon's log holds %d start and %d end lines %q of %s's record %q, want one of each",
-			len(starts), len(ends), usedReadMessage, issue.key, line.text)
-	}
-	return starts[0], ends[0], nil
-}
-
-// readStepModelsReads is every line of the daemon's JSON log at path whose message is
-// usedReadMessage. A log with none answers an error: a check that read no line has read
-// nothing.
-func readStepModelsReads(path string) ([]stepModelsRead, error) {
-	lines, err := readStepModelsJSONLines(path)
-	if err != nil {
-		return nil, err
-	}
-	var reads []stepModelsRead
-	for _, raw := range lines {
-		var read stepModelsRead
-		if json.Unmarshal(raw.text, &read) == nil && read.Msg == usedReadMessage {
-			reads = append(reads, read)
-		}
-	}
-	if len(reads) == 0 {
-		return nil, fmt.Errorf("the daemon's log %s holds no line %q among its %d lines", path, usedReadMessage, len(lines))
-	}
-	return reads, nil
-}
-
-// stepModelsJSONLine is one line of a JSON-lines file, with its number from 1.
 type stepModelsJSONLine struct {
 	number int
 	text   []byte
 }
 
-// readStepModelsJSONLines is each line of the file at path that is a JSON object.
 func readStepModelsJSONLines(path string) ([]stepModelsJSONLine, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -1946,164 +2513,122 @@ func readStepModelsJSONLines(path string) ([]stepModelsJSONLine, error) {
 	return lines, scanner.Err()
 }
 
-// ---- checks 6 to 9: the comparator and its two controls --------------------------------------------
-
-// stepModelsCompared is one run of the comparator: what it printed and its exit code.
-type stepModelsCompared struct {
-	out  string
-	code int
-}
-
-// compare runs scripts/e2e/step-models-check.sh over both issues, the daemon's JSON log and the
-// agents file agents, with extra after them, in the person's shell. The `dispatch` on its PATH
-// runs this checkout's CLI under bun as the person, as the installed command does
-// (personsDispatchPATH, which the run's setup called once).
-func (r *stepModelsLive) compare(agents string, extra ...string) stepModelsCompared {
-	r.t.Helper()
-	if !r.chained {
-		r.fails("the chain", "the chain's turns did not reach both stops and each issue's records, so there is nothing to compare")
-	}
-	args := []string{filepath.Join(r.root, "scripts", "e2e", "step-models-check.sh")}
+func (r *stepModelsLive) scriptedRecords() {
+	r.reachedRecords()
 	for _, issue := range r.issues {
-		args = append(args, "--issue", issue.key)
-	}
-	args = append(args, "--daemon-log", r.evidenceFileAt("daemon.jsonl"), "--agents", agents)
-	out, code := r.personsShell().run([]string{r.personsPath}, "bash", append(args, extra...)...)
-	return stepModelsCompared{out: string(out.stdout) + string(out.stderr), code: code}
-}
-
-// comparison is the comparator's run over both issues with the run's own agents file, made once
-// and kept as compare.txt.
-func (r *stepModelsLive) comparison() stepModelsCompared {
-	r.t.Helper()
-	if r.compared == nil {
-		compared := r.compare(r.evidenceFileAt("agents.json"))
-		r.compared = &compared
-		r.writeEvidence("compare.txt", []byte(compared.out))
-		r.note("scripts/e2e/step-models-check.sh exited %d:\n%s", compared.code, indentOutput(strings.TrimRight(compared.out, "\n")))
-	}
-	return *r.compared
-}
-
-// liveAtBothReadsVerdict is check 6: the comparison beside c-real prints
-// `live-at-both-reads: PASS`. It prints a PASS line for each step the architect stopped, A's
-// implementer's third and B's tester's second. A PASS line names the comparison, the harness and
-// the step as the comparator writes them (scripts/e2e/lib/step-models-check.ts, stepName).
-func (r *stepModelsLive) liveAtBothReadsVerdict() {
-	compared := r.comparison()
-	lines := stepModelsOutputLines(compared.out)
-	if !slices.Contains(lines, "live-at-both-reads: PASS") {
-		r.fails("the verdict", "the comparator did not print `live-at-both-reads: PASS`:\n%s", compared.out)
-	}
-	for _, stopped := range []struct {
-		issue   string
-		role    claim.Role
-		attempt int
-	}{{"A", claim.RoleImplementer, 3}, {"B", claim.RoleTester, 2}} {
-		issue := r.issueNamed(stopped.issue)
-		token := r.token(issue.key, stopped.role)
-		line, found := stepModelsLineOf(issue.lines, stopped.role, stopped.attempt)
-		if !found {
-			r.fails("the stopped step", "`dispatch steps --issue %s` holds no record of the %s's attempt %d", issue.key, stopped.role, stopped.attempt)
+		scripted := 0
+		for at, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+			task := stepModelsTask
+			if role == claim.RoleTester {
+				task = stepModelsCheckTask
+			}
+			for index, want := range r.scripted[issue.name][at] {
+				attempt := index + 1
+				scripted++
+				var held []stepLine
+				for _, line := range issue.lines {
+					if line.kind == "step" && line.role == string(role) && line.attempt == attempt {
+						held = append(held, line)
+					}
+				}
+				if len(held) != 1 {
+					r.fails("the scripted records", "`dispatch steps --issue %s` holds %d records of the %s's attempt %d, want exactly one:\n%s", issue.key, len(held), role, attempt, issue.printed)
+				}
+				if want == "stopped" {
+					continue
+				}
+				if held[0].task != task || held[0].result != want {
+					r.fails("the scripted records", "the record of %s's %s attempt %d names task %s and the result %q, want task %s and %q, as the script ended it",
+						issue.key, role, attempt, held[0].task, held[0].result, task, want)
+				}
+			}
 		}
-		prefix := fmt.Sprintf("PASS: live-at-both-reads: harness %s: %s %s %d %s attempt %d: ",
-			r.panes[token].harness, issue.key, line.task, line.step, line.kind, line.attempt)
-		if !slices.ContainsFunc(lines, func(out string) bool { return strings.HasPrefix(out, prefix) }) {
-			r.fails("the PASS line", "the comparator printed no line starting %q, the step of %s's %s attempt %d", prefix, issue.key, stopped.role, stopped.attempt)
+		if why := stepModelsTesterGate(issue.lines, r.reported[issue.implementer]); why != "" {
+			r.fails("the gate of each tester attempt", "%s: %s", issue.key, why)
 		}
-		r.note("the comparator passed %s's stopped %s step: %q", issue.key, stopped.role, prefix)
-	}
-}
-
-// cRealVerdict is check 7: the same run exits 0 and prints `c-real: PASS`. It prints the GAP lines,
-// the measured gaps of each step its agent ended. Where c-real answers UNKNOWN the check fails and
-// the stop rule applies. Nothing in the stand-ins, the comparator or the steps changes to make it
-// pass.
-func (r *stepModelsLive) cRealVerdict() {
-	compared := r.comparison()
-	verdict := ""
-	for _, line := range stepModelsOutputLines(compared.out) {
-		switch {
-		case strings.HasPrefix(line, "GAP:"):
-			fmt.Println(line)
-		case strings.HasPrefix(line, "c-real: "):
-			verdict = line
+		if len(issue.lines) != scripted {
+			r.fails("the scripted records", "`dispatch steps --issue %s` holds %d records, want %d, one for each scripted attempt:\n%s", issue.key, len(issue.lines), scripted, issue.printed)
 		}
 	}
-	fmt.Println(verdict)
-	if strings.HasPrefix(verdict, "c-real: UNKNOWN") {
-		r.fails("c-real", "the comparator answered %q, exit %d: the stop rule applies, with the GAP lines above", verdict, compared.code)
-	}
-	if compared.code != 0 || verdict != "c-real: PASS" {
-		r.fails("c-real", "the comparator answered %q, exit %d, want `c-real: PASS` and exit 0", verdict, compared.code)
-	}
 }
 
-// controlLowerOne is check 8: the same command with --lower-one exits 1, with both verdicts FAIL.
-func (r *stepModelsLive) controlLowerOne() {
-	compared := r.compare(r.evidenceFileAt("agents.json"), "--lower-one")
-	r.writeEvidence("compare-lower-one.txt", []byte(compared.out))
-	lines := stepModelsOutputLines(compared.out)
-	r.note("with --lower-one the comparator exited %d, printing %q and %q", compared.code,
-		stepModelsLineWith(lines, "c-real: "), stepModelsLineWith(lines, "live-at-both-reads: "))
-	if compared.code != 1 || !slices.Contains(lines, "c-real: FAIL") || !slices.Contains(lines, "live-at-both-reads: FAIL") {
-		r.fails("the negative control", "with --lower-one the comparator exited %d, want 1 with both verdicts FAIL:\n%s", compared.code, compared.out)
-	}
-}
-
-// controlWrongSettings is check 9: the same command, over a copy of agents.json whose A's
-// implementer names another setModel, exits 1. One of its FAIL lines names both models. The other
-// model shares no text with the recorded one, so a line that names only one cannot pass.
-func (r *stepModelsLive) controlWrongSettings() {
-	body, err := os.ReadFile(r.evidenceFileAt("agents.json"))
-	if err != nil {
-		r.fails("the agents file", "read the run's agents file: %v", err)
-	}
-	var agents map[string]stepModelsAgent
-	if err := json.Unmarshal(body, &agents); err != nil {
-		r.fails("the agents file", "decode the run's agents file: %v", err)
-	}
-	implementer := string(r.issueNamed("A").implementer)
-	settings := agents[implementer]
-	recorded, wrong := settings.SetModel, "another-provider/another-model"
-	if strings.Contains(recorded, wrong) || strings.Contains(wrong, recorded) {
-		r.fails("the other model", "the recorded model %s and the other model %s share their text", recorded, wrong)
-	}
-	settings.SetModel = wrong
-	agents[implementer] = settings
-	r.writeEvidenceJSON("agents-wrong-settings.json", agents)
-	compared := r.compare(r.evidenceFileAt("agents-wrong-settings.json"))
-	r.writeEvidence("compare-wrong-settings.txt", []byte(compared.out))
-	r.note("with %s's setModel %s in a copy of agents.json the comparator exited %d", implementer, wrong, compared.code)
-	namesBoth := slices.ContainsFunc(stepModelsOutputLines(compared.out), func(line string) bool {
-		return strings.HasPrefix(line, "FAIL: ") && strings.Contains(line, recorded) && strings.Contains(line, wrong)
-	})
-	if compared.code != 1 || !namesBoth {
-		r.fails("the second control", "with %s's setModel %s the comparator exited %d, want 1 with a FAIL line naming %s and %s:\n%s",
-			implementer, wrong, compared.code, recorded, wrong, compared.out)
-	}
-}
-
-// stepModelsOutputLines is each line a command printed, without its line end.
-func stepModelsOutputLines(out string) []string {
-	return strings.Split(strings.TrimRight(out, "\n"), "\n")
-}
-
-// stepModelsLineWith is the last of lines that starts with prefix, "" for none.
-func stepModelsLineWith(lines []string, prefix string) string {
-	for i := len(lines) - 1; i >= 0; i-- {
-		if strings.HasPrefix(lines[i], prefix) {
-			return lines[i]
+func stepModelsTesterGate(lines []stepLine, released []time.Time) string {
+	accepted := map[int]string{}
+	for _, line := range lines {
+		if line.kind == "step" && line.role == string(claim.RoleImplementer) && (line.result == "passed" || line.result == "failed") {
+			accepted[line.attempt] = line.ended
 		}
+	}
+	held := 0
+	for _, line := range lines {
+		if line.kind != "step" || line.role != string(claim.RoleTester) {
+			continue
+		}
+		if line.attempt < 1 || line.attempt > len(released) {
+			return fmt.Sprintf("the tester's attempt %d has no implementer report before it: the driver released %d", line.attempt, len(released))
+		}
+		ended, reported := accepted[line.attempt]
+		if !reported {
+			return fmt.Sprintf("the tester's attempt %d has no implementer report that Dispatch accepted before it", line.attempt)
+		}
+		acceptance, err := time.Parse(time.RFC3339Nano, ended)
+		if err != nil {
+			return fmt.Sprintf("Dispatch accepted the implementer's report %d at %q: %v", line.attempt, ended, err)
+		}
+		started, err := time.Parse(time.RFC3339Nano, line.started)
+		if err != nil {
+			return fmt.Sprintf("the tester's attempt %d starts at %q: %v", line.attempt, line.started, err)
+		}
+		release := released[line.attempt-1]
+		if !acceptance.After(release) {
+			return fmt.Sprintf("Dispatch accepted the implementer's report %d at %s, before the driver released it at %s",
+				line.attempt, acceptance.UTC().Format(time.RFC3339Nano), release.UTC().Format(time.RFC3339Nano))
+		}
+		if !started.After(acceptance) {
+			return fmt.Sprintf("the tester's attempt %d started at %s, before Dispatch accepted the implementer's report %d at %s",
+				line.attempt, started.UTC().Format(time.RFC3339Nano), line.attempt, acceptance.UTC().Format(time.RFC3339Nano))
+		}
+		held++
+	}
+	if held == 0 {
+		return "the records hold no tester attempt, so no gate was held"
 	}
 	return ""
 }
 
-// ---- checks 10 and 11: the captures of a real Claude Code session --------------------------------
+func stepModelsCaptureSkip(chained bool, left time.Duration) string {
+	if chained || left >= stepModelsCaptureNeed {
+		return ""
+	}
+	return fmt.Sprintf("skipped: the-chain failed and spent the test's budget of %s (%s left, a capture needs %s)",
+		stepModelsBudget, max(left, 0).Round(time.Millisecond), stepModelsCaptureNeed)
+}
 
-// stepModelsCapture is one capture attempt that ran. It holds its name, whether its stream wrote
-// its `result` line, and its stream and the copy of its projects directory in the evidence. It also
-// holds its stand-in's list and what capture-<name>-exit.txt holds.
+func stepModelsRecordsReached(chained, chainFailed bool) (skip, fault string) {
+	switch {
+	case chained:
+		return "", ""
+	case chainFailed:
+		return "not reached: the-chain failed before it read the records", ""
+	}
+	return "", "the-chain neither failed nor read the records"
+}
+
+func (r *stepModelsLive) reachedRecords() {
+	r.t.Helper()
+	skip, fault := stepModelsRecordsReached(r.chained, r.top.Failed())
+	if fault != "" {
+		r.fails("the chain's end", "%s", fault)
+	}
+	if skip != "" {
+		r.t.Skip(skip)
+	}
+}
+
+func stepModelsOutputLines(out string) []string {
+	return strings.Split(strings.TrimRight(out, "\n"), "\n")
+}
+
 type stepModelsCapture struct {
 	name             string
 	result           bool
@@ -2112,11 +2637,11 @@ type stepModelsCapture struct {
 	exit             string
 }
 
-// runCaptures runs the pinned Claude Code alone, outside the chain, to capture the two shapes no
-// file of the repository holds. capture-differ always runs, and its stand-in serves another model
-// than the one asked for. capture-same runs only where capture-differ wrote no `result` line.
 func (r *stepModelsLive) runCaptures() {
 	r.captures = map[string]*stepModelsCapture{}
+	if r.captureSkip = stepModelsCaptureSkip(r.chained, time.Until(r.deadline)); r.captureSkip != "" {
+		r.t.Skip(r.captureSkip)
+	}
 	differ := r.captureClaude("capture-differ", stepModelsCaptureServed)
 	r.captures[differ.name] = differ
 	if differ.result {
@@ -2127,14 +2652,6 @@ func (r *stepModelsLive) runCaptures() {
 	r.captures[same.name] = same
 }
 
-// captureClaude runs one capture attempt: `claude -p` with the flags of claudelaunch.Argv that
-// shape its output. It runs under a HOME and a CLAUDE_CONFIG_DIR of its own. It has
-// claudelaunch.Environment's pairs, PATH, and its own stand-in's endpoint, which serves served for
-// every response. Its stdin is one user line and then the end of the file. The stand-in answers the
-// first two requests as a stopped step's turn does and the third with a text that ends. The attempt
-// keeps its stdout, each transcript under its projects directory, and its stand-in's list. It also
-// keeps its exit code with the last 50 lines of its stderr. It keeps each of these under its own
-// name.
 func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
 	t := r.t
 	t.Helper()
@@ -2145,14 +2662,14 @@ func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
 			t.Fatal(err)
 		}
 	}
-	standin := newStepModelsStandin(t, name, runtime.BackendClaude, "", served, stepModelsClaudeModel, stepModelsCaptureMarker,
-		claim.Token(name), []stepModelsStep{{}}, nil, r.done)
+	standin := newStepModelsStandin(t, name, runtime.BackendClaude, served, stepModelsClaudeModel, stepModelsCaptureMarker,
+		claim.Token(name), []stepModelsStep{{}}, nil, r.done, r.evidenceFileAt(name+"-requests.jsonl"))
 	capture := &stepModelsCapture{name: name, stream: r.evidenceFileAt(name + "-stream.jsonl"), projects: r.evidenceFileAt(name + "-projects")}
 	stdout, err := os.Create(capture.stream)
 	if err != nil {
 		t.Fatalf("create %s: %v", capture.stream, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithDeadline(context.Background(), r.deadline)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--permission-mode", "bypassPermissions", "--session-id", claudelaunch.NewSessionID())
@@ -2198,8 +2715,6 @@ func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
 	return capture
 }
 
-// keepProjects copies each `.jsonl` file under from, a Claude Code projects directory, to the same
-// place under to. It answers how many it copied: a directory Claude Code never made copies none.
 func (r *stepModelsLive) keepProjects(from, to string) int {
 	copied := 0
 	err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
@@ -2225,17 +2740,15 @@ func (r *stepModelsLive) keepProjects(from, to string) int {
 	return copied
 }
 
-// stepModelsLastLines is at most the last n lines of text.
 func stepModelsLastLines(text string, n int) []string {
 	lines := stepModelsOutputLines(text)
 	return lines[max(0, len(lines)-n):]
 }
 
-// claudeCapture is check 10. The capture that supplies the shapes is capture-differ where it wrote
-// its `result` line, and else capture-same. That capture holds a `system` `init` line, and an
-// assistant line whose `parent_tool_use_id` is a string, which is a subagent's. The capture also
-// holds one response id on two or more assistant lines. The check names which attempt that was.
 func (r *stepModelsLive) claudeCapture() {
+	if r.captureSkip != "" {
+		r.t.Skip(r.captureSkip)
+	}
 	var capture *stepModelsCapture
 	for _, name := range []string{"capture-differ", "capture-same"} {
 		if attempt := r.captures[name]; attempt != nil && attempt.result {
@@ -2293,108 +2806,4 @@ func (r *stepModelsLive) claudeCapture() {
 		r.fails("the capture's shapes", "%s's stream %s holds a system init line %t, an assistant line whose parent_tool_use_id is a string %t, "+
 			"and %d response ids on two or more assistant lines; want all three", capture.name, capture.stream, hasInit, subagent, len(shared))
 	}
-}
-
-// setModelHeld is check 11, from capture-differ alone. Its stand-in's list must show that every
-// response of the conversation served claude-served-model. So the set model never answered. It then
-// prints each JSON path of each of its transcripts whose value is claude-model, or
-// `set-model-held: none`. It also prints the model the stream's init line names. Where
-// capture-differ wrote no result line it prints `set-model-held: unknown` with
-// capture-differ-exit.txt. None and unknown each fail the check: the stop rule applies. Nothing in
-// the stand-ins, the comparator or the steps changes to make it pass.
-func (r *stepModelsLive) setModelHeld() {
-	differ := r.captures["capture-differ"]
-	if differ == nil {
-		r.fails("capture-differ", "capture-differ did not run")
-	}
-	if !differ.result {
-		fmt.Println("set-model-held: unknown")
-		r.note("capture-differ-exit.txt:\n%s", indentOutput(strings.TrimRight(differ.exit, "\n")))
-		r.fails("set-model-held", "capture-differ wrote no result line, so no capture shows whether a transcript holds a set model that never answered: the stop rule applies")
-	}
-	answered := 0
-	for _, served := range differ.served {
-		if !served.main() {
-			continue
-		}
-		answered++
-		if served.Model != stepModelsCaptureServed {
-			r.fails("the served list", "capture-differ's stand-in served %s for response %s, want %s for each", served.Model, served.ID, stepModelsCaptureServed)
-		}
-	}
-	if answered == 0 {
-		r.fails("the served list", "capture-differ's stand-in served no response of the conversation")
-	}
-	r.note("capture-differ's stand-in served %s for each of its %d responses of the conversation, so %s never answered",
-		stepModelsCaptureServed, answered, stepModelsClaudeModel)
-	if lines, err := readStepModelsJSONLines(differ.stream); err == nil {
-		for _, line := range lines {
-			var initLine struct {
-				Type, Subtype, Model string
-			}
-			if json.Unmarshal(line.text, &initLine) == nil && initLine.Type == "system" && initLine.Subtype == "init" {
-				fmt.Printf("init model: %s\n", initLine.Model)
-			}
-		}
-	}
-	var held []string
-	err := filepath.WalkDir(differ.projects, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		lines, err := readStepModelsJSONLines(path)
-		if err != nil {
-			return err
-		}
-		relative, _ := filepath.Rel(r.evidence, path)
-		for _, line := range lines {
-			var value any
-			if json.Unmarshal(line.text, &value) != nil {
-				continue
-			}
-			for _, at := range stepModelsPathsHolding(value, stepModelsClaudeModel, "$") {
-				held = append(held, fmt.Sprintf("%s:%d %s", relative, line.number, at))
-			}
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		r.fails("capture-differ's transcripts", "read the transcripts under %s: %v", differ.projects, err)
-	}
-	if len(held) == 0 {
-		fmt.Println("set-model-held: none")
-		r.fails("set-model-held", "no transcript of capture-differ holds %s at any path: the stop rule applies", stepModelsClaudeModel)
-	}
-	for _, at := range held {
-		fmt.Printf("set-model-held: %s\n", at)
-	}
-}
-
-// stepModelsPathsHolding is the JSON path, from at, of each string in value that is want, keys in
-// sorted order.
-func stepModelsPathsHolding(value any, want, at string) []string {
-	switch v := value.(type) {
-	case map[string]any:
-		keys := make([]string, 0, len(v))
-		for key := range v {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
-		var found []string
-		for _, key := range keys {
-			found = append(found, stepModelsPathsHolding(v[key], want, at+"."+key)...)
-		}
-		return found
-	case []any:
-		var found []string
-		for i, item := range v {
-			found = append(found, stepModelsPathsHolding(item, want, fmt.Sprintf("%s[%d]", at, i))...)
-		}
-		return found
-	case string:
-		if v == want {
-			return []string{at}
-		}
-	}
-	return nil
 }

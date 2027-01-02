@@ -11,12 +11,6 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A worker whose agent registered a session and was then stopped still records that session, and
-// `legion claims retry --fresh-session` starts the claim in a new session rather than resuming
-// it: the runtime is asked to spawn, with no transcript to resume. A retry without the flag
-// resumes the session a stopped claim records, so the new session here is the flag's doing. The
-// claim is a phase worker's because the daemon refuses the operator's stop of the tree's root
-// claim.
 func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -24,12 +18,12 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	d.ready(architectClaim)
 	const workerClaim = legionclaim.Token("legion-legion-legion-209-implementer")
 	d.succeed(append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))...)
+		"--role", "implementer")...)
 	d.ready(workerClaim)
 
 	stopped := d.succeed(append(append([]string{"stop"}, d.reach()...), "--claim", string(workerClaim))...)
-	if !strings.Contains(stopped, " retired ") {
-		t.Fatalf("stop stdout = %q, want the worker retired", stopped)
+	if !strings.Contains(stopped, " queued ") {
+		t.Fatalf("stop stdout = %q, want the worker queued, its session ended", stopped)
 	}
 	m, ok := d.claimSupervisor.Machine(workerClaim)
 	if !ok {
@@ -44,15 +38,12 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 
 	seen := d.lastOperatorRequest()
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(workerClaim)+"/retry")
-	if want := `{"freshSession":true}`; string(seen.body) != want {
-		t.Fatalf("retry --fresh-session sent %q, want %q", seen.body, want)
+	if want := `{"freshSession":true}`; string(seen.Body) != want {
+		t.Fatalf("retry --fresh-session sent %q, want %q", seen.Body, want)
 	}
-	if !strings.Contains(out, " launching ") {
-		t.Fatalf("retry --fresh-session stdout = %q, want the claim launching again", out)
+	if !strings.Contains(out, " starting ") {
+		t.Fatalf("retry --fresh-session stdout = %q, want the claim starting again", out)
 	}
-	// The retry answers once its start is under way, before the start reaches the runtime, so
-	// the row reads the runtime once the start's call has come: the spawn, after which this start
-	// asks for no resume.
 	started := runtimeCallsOf(t, d.runtime, "Spawn", spawns+1)
 	if got := len(d.runtime.CallsOf("Resume")); got != resumes {
 		t.Fatalf("the runtime saw %d resumes, want the stopped session left alone", got-resumes)
@@ -65,23 +56,14 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	}
 }
 
-// A fresh session whose phase restart the workflow refused answers 200 with the claim and that
-// refusal (api.FreshSessionResponse.PhaseNotRestarted, served on the operator's retry as
-// api.OperatorClaim.PhaseNotRestarted). The claim's own line says the claim is back, so the
-// refusal is a line of its own under it: without it an operator reads a success and no word of
-// the work nothing handed the claim. Every other answer carries no refusal and prints the
-// claim's line alone.
-//
-// The claim is a phase worker's, since that is the only claim the daemon writes this answer for:
-// an architect is never started through a phase at all (api's freshSession).
 func TestARetryWhosePhaseRestartWasRefusedPrintsTheRefusalUnderTheClaim(t *testing.T) {
 	t.Parallel()
 	const implementerClaim = legionclaim.Token("legion-legion-legion-209-implementer")
 	retried := api.OperatorClaim{Token: implementerClaim, Tree: "LEGION-208", Issue: "LEGION-209",
 		Role: "implementer", Generation: 3, State: "launching", PluginContract: api.DaemonAPIVersion()}
 	line := string(implementerClaim) + " implementer LEGION-209 launching - 3 " + thisBinarysContract + " - - - -\n"
-	refusal := "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched " +
-		string(implementerClaim) + ": its tree lingers, and a lingering tree's members stay where they stood"
+	refusal := "the tree LEGION-208 is lingering after it left the workflow, so the operator's restart of the implementer of " +
+		"LEGION-209 changed nothing"
 	for _, tc := range []struct {
 		name  string
 		claim api.OperatorClaim

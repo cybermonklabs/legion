@@ -1,6 +1,6 @@
 ---
 title: Skills
 parent: legion
+depends_on: {}
 paths: [skills]
 ---
-The Markdown instructions that guide the architect, the phase workers, the controller, and every agent using Dispatch and Envoy.

@@ -3,60 +3,48 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// subcommand is an argument envoy-dispatch takes in place of serving. run gets the arguments
-// after the name and what the settings table read.
 type subcommand struct {
-	name string
-	run  func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int
+	name        string
+	run         func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int
+	writesLines bool
 }
 
-// subcommands are every argument envoy-dispatch takes in place of serving: runSubcommand both
-// dispatches on this table and names it, in this order, when it refuses an argument.
 var subcommands = []subcommand{
-	{"backfill-block-ids", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
-		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
-		if err != nil {
-			fmt.Fprintf(stdout, "backfill-block-ids: %v\n", err)
-			return 1
-		}
-		return backfillBlockIDs(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
-	}},
-	{"backfill-anchor-blocks", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
-		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
-		if err != nil {
-			fmt.Fprintf(stdout, "backfill-anchor-blocks: %v\n", err)
-			return 1
-		}
-		return backfillAnchorBlocks(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
-	}},
-	{"backfill-graph-store", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "ci-purge", writesLines: true, run: ciPurge},
+	{name: "ci-backfill", writesLines: true, run: ciBackfill},
+	{name: "ci-lane", writesLines: true, run: ciLane},
+	{name: "backfill-graph-store", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
 	}},
-	{"rebuild-refs", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "rebuild-refs", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		serverURL := loadServerURL(env)
 		origins, err := rebuildRefsOrigins(env, serverURL)
 		if err != nil {
@@ -65,59 +53,114 @@ var subcommands = []subcommand{
 		}
 		return rebuildRefs(ctx, env.get("DATABASE_URL"), serverURL, origins, stdout)
 	}},
-	{"redeliver-webhooks", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return redeliverWebhooks(ctx, args, env, stdout)
+	{name: "redeliver-webhooks", writesLines: true, run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return redeliverWebhooks(ctx, args, env, stdout, slog.Default())
 	}},
-	{"census", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "census", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"versions", func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
+	{name: "versions", run: func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"backfill-files", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return backfillFiles(ctx, args, env.get("DATABASE_URL"), strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), stdout)
+	{name: "backfill-files", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+		return backfillFiles(ctx, args, env.get("DATABASE_URL"), strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")), files.Open, stdout)
 	}},
-	{"stored-order", func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
+	{name: "lens-kind-add", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), stdout)
 	}},
-	{"project-owner", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	{name: "load-card-corpus", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return loadCardCorpus(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
-	{"settings", func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "delivery-audit", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return deliveryAudit(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "deploy-pointer", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return deployPointerCommand(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return giveProject(ctx, args, env, stdout, stderr)
+	}},
+	{name: "key-fill", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return keyFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "recount-search-words", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return recountSearchWords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "end-search-index-step", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return endSearchIndexStep(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "row-security", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return rowSecurity(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "config", run: configCommand},
+	{name: "migrate", run: migrateCommand},
+	{name: "issue-records", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+		return issueRecords(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+	}},
+	{name: "merge-window-tail", run: mergeWindowTail},
+	{name: "versions-repack-check", run: versionsRepackCheck},
+	{name: "settings", run: func(_ context.Context, _ []string, _ settingValues, stdout, stderr io.Writer) int {
 		if err := writeSettings(stdout); err != nil {
 			fmt.Fprintf(stderr, "settings: %v\n", err)
 			return 1
 		}
 		return 0
 	}},
-	{"routes", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "routes", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeRouteIndex(args, stdout, stderr)
 	}},
-	{"openapi", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+	{name: "route-declarations", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeRouteDeclarations(args, stdout, stderr)
+	}},
+	{name: "mounted-paths", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeMountedPaths(args, stdout, stderr)
+	}},
+	{name: "operating-limits", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeOperatingLimits(args, stdout, stderr)
+	}},
+	{name: "problem-types", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
+		return writeProblemTypes(args, stdout, stderr)
+	}},
+	{name: "openapi", run: func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)
 	}},
 }
 
-// runSubcommand runs the subcommand args name and returns its exit code. A name it does not know
-// is refused with exit 2 rather than falling through to the server: the server migrates the
-// database at boot, so a deployment running `envoy-dispatch census` on an image that predates
-// the subcommand must get a refusal, never a boot that applies the migrations the census was to
-// inspect.
+func subcommandNamed(name string) (subcommand, bool) {
+	i := slices.IndexFunc(subcommands, func(sub subcommand) bool { return sub.name == name })
+	if i < 0 {
+		return subcommand{}, false
+	}
+	return subcommands[i], true
+}
+
+func writeRegistry[T any](name, key string, args []string, rows func() []T, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", name, args[0])
+		return 2
+	}
+	if err := json.NewEncoder(stdout).Encode(map[string][]T{key: rows()}); err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
+		return 1
+	}
+	return 0
+}
+
 func runSubcommand(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
+	if sub, ok := subcommandNamed(args[0]); ok {
+		return sub.run(ctx, args[1:], env, stdout, stderr)
+	}
 	names := make([]string, len(subcommands))
 	for i, sub := range subcommands {
-		if sub.name == args[0] {
-			return sub.run(ctx, args[1:], env, stdout, stderr)
-		}
 		names[i] = sub.name
 	}
 	fmt.Fprintf(stderr, "envoy-dispatch: unknown subcommand %q; the subcommands are %s, and envoy-dispatch with no argument serves\n", args[0], strings.Join(names, ", "))
 	return 2
 }
 
-// writeRouteIndex runs `envoy-dispatch routes`: the body the route index of one version of the API
-// answers, read from the table alone. With no flag it is GET /api/v1's; --version 2 is GET
-// /api/v2's.
 func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("routes", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -133,33 +176,31 @@ func writeRouteIndex(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "routes: --version %d: the API's versions are 1 and 2\n", *version)
 		return 2
 	}
-	if err := api.WriteRouteIndex(stdout, *version); err != nil {
+	if err := app.WriteRouteIndex(stdout, *version); err != nil {
 		fmt.Fprintf(stderr, "routes: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-// writeOpenAPIDocument runs `envoy-dispatch openapi` over the OpenAPI document of each version of
-// the API (api.RenderOpenAPI). With no flag it writes each document where the repository commits
-// it, found from the working directory; --check writes nothing at all — it renders each document
-// to memory and holds its committed artifact to it, printing, for each that differs, a unified
-// diff and then the line that names the file stale and the command that fixes it, the convention
-// packages/contracts/scripts/gen-go.ts follows for every file it generates, and exiting 1.
-// --version 1 or 2 takes that version's document alone, and --out <path>, which needs it, names
-// the file to write, or with --check to compare, in place of the committed one (- writes stdout).
 func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("openapi", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	version := flags.Int("version", 0, "the version of the API whose document alone to write or check: 1 or 2; both where it is left out")
-	out := flags.String("out", "", "write the --version document to this path instead of the committed one (- for stdout); with --check, the file compared")
-	check := flags.Bool("check", false, "compare each committed document with a fresh render, write nothing, and exit 1 on a difference")
+	version := flags.Int("version", 0, "the version of the API whose public document alone to write or check: 1 or 2; every document of this build where it is left out")
+	out := flags.String("out", "", "write the --version document to this path instead of its entries (- for stdout); with --check, compare this file")
+	check := flags.Bool("check", false, "compare committed entries with a fresh render, write nothing, and exit 1 on a difference")
+	against := flags.String("against", "", "compare the document in this file, the base's, with the head's in the file named after it, or with a fresh render of the same version; write nothing, exit 1 on a difference and 2 where they cannot be compared")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	switch {
+	case *against != "" && (*version != 0 || *out != "" || *check || flags.NArg() > 1):
+		fmt.Fprintln(stderr, "openapi: --against takes the base document and at most the head document, and no other flag")
+		return 2
+	case *against != "":
+		return compareOpenAPIDocuments(*against, flags.Args(), stdout, stderr)
 	case flags.NArg() > 0:
-		fmt.Fprintf(stderr, "openapi: unexpected argument %q; the flags are --version, --out and --check\n", flags.Arg(0))
+		fmt.Fprintf(stderr, "openapi: unexpected argument %q; the flags are --version, --out, --check and --against\n", flags.Arg(0))
 		return 2
 	case *version != 0 && *version != 1 && *version != 2:
 		fmt.Fprintf(stderr, "openapi: --version %d: the API's versions are 1 and 2\n", *version)
@@ -168,7 +209,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "openapi: --out names one file: name the version of its document with --version 1 or 2")
 		return 2
 	}
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		fmt.Fprintf(stderr, "openapi: %v\n", err)
 		return 1
@@ -178,7 +219,10 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		if *version != 0 && file.Version != *version {
 			continue
 		}
-		path, fix := *out, "envoy-dispatch openapi"
+		path, fix := *out, "`envoy-dispatch openapi`"
+		if file.Path == api.OpenAPITestHooksDocumentPath {
+			fix = "`go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy"
+		}
 		if path == "" {
 			found, err := committedOpenAPIPath(file.Path)
 			if err != nil {
@@ -187,7 +231,20 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 			}
 			path = found
 		} else {
-			fix = fmt.Sprintf("envoy-dispatch openapi --version %d --out %s", file.Version, path)
+			fix = fmt.Sprintf("`envoy-dispatch openapi --version %d --out %s`", file.Version, path)
+		}
+		if *out == "" {
+			if *check {
+				if err := openapifiles.Check(path, file.Bytes); err != nil {
+					fmt.Fprintf(stderr, "%v\nRegenerate with %s and commit the entries.\n", err, fix)
+					stale = true
+				}
+				continue
+			}
+			if err := openapifiles.Write(path, file.Bytes); err != nil {
+				fmt.Fprintf(stderr, "openapi: %v\n", err)
+				return 1
+			}
 		}
 		switch {
 		case *check:
@@ -211,7 +268,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			fmt.Fprint(stdout, diff)
-			fmt.Fprintf(stderr, "%s is stale: run `%s` and commit the result.\n", path, fix)
+			fmt.Fprintf(stderr, "%s is stale: run %s.\n", path, fix)
 			stale = true
 		case path == "-":
 			if _, err := stdout.Write(file.Bytes); err != nil {
@@ -231,11 +288,6 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// committedOpenAPIPath finds where the repository commits the document at relative, a path from
-// the repository root, by walking up from the working directory to the first directory that holds
-// its parent directory, so `openapi` reads and writes the same file whether it is run from the
-// repository root or from a package in it, and writes a document the repository does not hold
-// yet where it belongs.
 func committedOpenAPIPath(relative string) (string, error) {
 	directory, err := os.Getwd()
 	if err != nil {
@@ -255,18 +307,17 @@ func committedOpenAPIPath(relative string) (string, error) {
 	}
 }
 
-// openMigrated opens the database a document subcommand works on, brings it to the current
-// schema (openMigratedWithoutBlockSchema) and installs the block schema the store's type nodes
-// build (schemanodes.InstallFromStore), as the server's boot does beside its own migration run,
-// so a subcommand that parses, renders or writes a document holds it to the store's types rather
-// than to the file this binary embeds. It reports each failure on out under the subcommand's
-// label. The caller closes the returned store's pool.
 func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	database, ok := openMigratedWithoutBlockSchema(ctx, label, databaseURL, out)
 	if !ok {
 		return nil, false
 	}
-	if err := schemanodes.InstallFromStore(ctx, database.Pool); err != nil {
+	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
+		fmt.Fprintf(out, "%s: raise event ids: %v\n", label, err)
+		database.Pool.Close()
+		return nil, false
+	}
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		fmt.Fprintf(out, "%s: install the block schema from the store: %v\n", label, err)
 		database.Pool.Close()
 		return nil, false
@@ -274,17 +325,12 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 	return database, true
 }
 
-// openMigratedWithoutBlockSchema opens the database a DB subcommand works on and brings it to the
-// current schema, and installs no block schema. backfill-files opens its database here: it moves
-// file bytes and parses no document, so the store's types are nothing it reads, and a store whose
-// types this build cannot install is no reason for it to refuse. It reports each failure on out
-// under the subcommand's label. The caller closes the returned store's pool.
 func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
 		return nil, false
 	}
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, migrationOptions()...)
 	if err != nil {
 		fmt.Fprintf(out, "%s: open database: %v\n", label, err)
 		return nil, false
@@ -297,67 +343,27 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 	return database, true
 }
 
-// gatedDocumentService is the document service a backfill command writes through: a store and a
-// broker, the server's origins (rebuildRefsOrigins), and the form gate of The Spec that specRoots
-// names (api.NewSpecForm), the same gate the server sets on its own. A settlement the command
-// runs, of a document a server left owing one, so carries a person's approval as the server's
-// settlement would, and carries none over a text that breaks the form. A value of specRoots that
-// is no list of issue keys is reported on out under label, and the service is shut down.
-func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins, label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Origins: origins})
-	if _, err := api.NewSpecForm(specRoots, origins, service); err != nil {
-		fmt.Fprintf(out, "%s: %v\n", label, err)
-		_ = service.Shutdown(context.Background())
-		return nil, false
-	}
-	return service, true
+const recipientsAtCommitSetting = "DISPATCH_RECIPIENTS_AT_COMMIT"
+
+func recipientsByLookup(env settingValues) (bool, error) {
+	return fillOff(env, recipientsAtCommitSetting)
 }
 
-func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
-	database, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, out)
-	if !ok {
-		return 1
-	}
-	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-block-ids", out)
-	if !ok {
-		return 1
-	}
-	defer service.Shutdown(context.Background())
-	reports, err := service.BackfillBlockIDs(ctx)
+func commandBroker(env settingValues) (*events.Broker, error) {
+	byLookup, err := recipientsByLookup(env)
 	if err != nil {
-		fmt.Fprintf(out, "backfill-block-ids: %v\n", err)
-		return 1
+		return nil, err
 	}
-	exitCode := 0
-	for _, report := range reports {
-		if !writeBlockIDBackfillReport(out, report) {
-			exitCode = 1
-		}
-	}
-	return exitCode
+	return newBroker(byLookup), nil
 }
 
-// backfillGraphStore runs `envoy-dispatch backfill-graph-store`: it writes the nodes and
-// tuples of every comment, document block and block reference written before the node and
-// tuple store existed, the node of every issue, document, ask and message written before its
-// kind's writer wrote one, and the project of every comment and block node written before a node
-// named its project, in batches, one transaction each (graphcensus.Backfill). It appends no
-// event of its own: a fact whose row's own event cannot be found carries the store's sentinel
-// as its cause. It is safe to run again: a row that already names its node is left alone, so a
-// run interrupted anywhere carries on from where it stopped.
-//
-// A block's parent is left to the block index: the run marks each document it touched owed
-// one, and `census --store` reads a difference on every backfilled block until that
-// reconciliation has drained the mark, since the reconciliation is the one writer of
-// document_blocks.parent_block_id.
 func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) int {
 	database, ok := openMigrated(ctx, "backfill-graph-store", databaseURL, out)
 	if !ok {
 		return 1
 	}
 	defer database.Pool.Close()
-	report, err := graphcensus.Backfill(ctx, database, out)
+	report, err := graphcensus.Backfill(poolguard.WithTransactionTracking(ctx), database, out)
 	if err != nil {
 		fmt.Fprintf(out, "backfill-graph-store: %v\n", err)
 		return 1
@@ -370,49 +376,7 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 	return 0
 }
 
-func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
-	database, ok := openMigrated(ctx, "backfill-anchor-blocks", databaseURL, out)
-	if !ok {
-		return 1
-	}
-	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-anchor-blocks", out)
-	if !ok {
-		return 1
-	}
-	defer service.Shutdown(context.Background())
-	reports, err := service.BackfillBlockIDs(ctx)
-	if err != nil {
-		fmt.Fprintf(out, "backfill-anchor-blocks: stamp document blocks: %v\n", err)
-		return 1
-	}
-	for _, report := range reports {
-		if report.Err != nil {
-			fmt.Fprintf(out, "backfill-anchor-blocks: stamp document %s: %v\n", report.ArtifactID, report.Err)
-			return 1
-		}
-	}
-	result, err := service.BackfillAnchorBlocks(ctx)
-	if err != nil {
-		fmt.Fprintf(out, "backfill-anchor-blocks: %v\n", err)
-		return 1
-	}
-	writeAnchorBlockBackfillReport(out, result)
-	return 0
-}
-
-// backfillFiles moves every uploaded file's bytes from Postgres into the bucket
-// DISPATCH_FILE_STORE_BUCKET names, opened by files.Open as the server opens it, so the two never
-// read one value as two stores (files.BackfillRows); with --verify-only it reads back every
-// file already moved and checks it against its row's hash, moving nothing (files.VerifyRows); with
-// --restore, the rollback, it writes every moved file's bytes back into its row from the bucket
-// (files.RestoreRows). Each pass names the rows it could not do and goes on past them, exits 1
-// when any failed, and can be run again at any time; the server serves a row from its bytes
-// whenever it holds them. The move refuses, with exit 1 and before it touches a row, while a live
-// server process has no bucket (bucketlessProcesses): that process serves a file only from its row.
-// It reads and writes file versions alone, never a document's, so it installs no block schema
-// (openMigratedWithoutBlockSchema).
-func backfillFiles(ctx context.Context, args []string, databaseURL, bucket string, out io.Writer) int {
+func backfillFiles(ctx context.Context, args []string, databaseURL, bucket string, openStore func(ctx context.Context, setting string) (files.Store, error), out io.Writer) int {
 	flags := flag.NewFlagSet("backfill-files", flag.ContinueOnError)
 	flags.SetOutput(out)
 	verifyOnly := flags.Bool("verify-only", false, "read back every file already moved and check it against its row's hash, moving nothing")
@@ -450,7 +414,7 @@ func backfillFiles(ctx context.Context, args []string, databaseURL, bucket strin
 			return 1
 		}
 	}
-	fileStore, err := files.Open(ctx, bucket)
+	fileStore, err := openStore(ctx, bucket)
 	if err != nil {
 		fmt.Fprintf(out, "backfill-files: %v\n", err)
 		return 1
@@ -478,10 +442,6 @@ func backfillFiles(ctx context.Context, args []string, databaseURL, bucket strin
 	return 0
 }
 
-// bucketlessProcesses names each live server process with no bucket (processes.Bucketless): one
-// started without DISPATCH_FILE_STORE_BUCKET, or one of a build that predates the fleet columns
-// (PredatesFleetColumns), which registers no file_store. Each is named by its instance id, its
-// build and when it started.
 func bucketlessProcesses(ctx context.Context, database *store.Store) ([]string, error) {
 	bucketless, err := processes.Bucketless(ctx, database.Pool)
 	if err != nil {
@@ -498,12 +458,10 @@ func bucketlessProcesses(ctx context.Context, database *store.Store) ([]string, 
 	return named, nil
 }
 
-// loadServerURL resolves the dashboard origin exactly as the server does, for a subcommand
-// that parses reference text.
 func loadServerURL(env settingValues) string {
 	envoyConfig, err := loadEnvoyConfig(env, config.LoadOptions{})
 	if err != nil {
-		slog.Error("dispatch: load envoy config", "error", err)
+		logEnvoyConfigRefusal(err)
 		os.Exit(1)
 	}
 	if envoyConfig.Dispatch == nil {
@@ -512,14 +470,6 @@ func loadServerURL(env settingValues) string {
 	return envoyConfig.Dispatch.ServerURL
 }
 
-// rebuildRefsOrigins is the server's origins as rebuild-refs reads dashboard links of
-// (text.ServerOrigins): serverURL, the canonical origin, then DISPATCH_SERVED_ORIGINS and
-// DISPATCH_FORMER_ORIGINS as the server takes them beside it. A link at any of them is a
-// reference, so a rebuild that read fewer would drop every link written at the others. A value
-// the server would refuse is refused here too (parseAddressLists, proofOriginEntries,
-// checkServedOrigins), so rebuild-refs stops before it opens the database. backfill-block-ids
-// and backfill-anchor-blocks read their document service's origins here too
-// (gatedDocumentService).
 func rebuildRefsOrigins(env settingValues, serverURL string) (text.Origins, error) {
 	boot := bootConfig{DevSignIn: env.get("DISPATCH_DEV_SIGNIN") == "1"}
 	var err error
@@ -535,17 +485,13 @@ func rebuildRefsOrigins(env settingValues, serverURL string) (text.Origins, erro
 	return text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins), nil
 }
 
-// rebuildRefs reparses every reference source and reconciles the refs index with it, reading a
-// dashboard URL of one of origins (rebuildRefsOrigins) as a reference. It refuses an empty server
-// URL: text.Extract recognises same-origin dashboard URLs only against the origins it is given, so
-// an empty value would delete every URL-form mention.
 func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins text.Origins, out io.Writer) int {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(out, "rebuild-refs: DATABASE_URL is required")
 		return 1
 	}
 	if strings.TrimSpace(serverURL) == "" {
-		fmt.Fprintln(out, "rebuild-refs: dispatch.server_url is required to recognise dashboard URLs; refusing to drop URL-form mentions")
+		fmt.Fprintln(out, "rebuild-refs: Set DISPATCH_SERVER_URL, or set dispatch.serverUrl in envoy.json. A rebuild without the server URL would delete references written as dashboard URLs.")
 		return 1
 	}
 	database, ok := openMigrated(ctx, "rebuild-refs", databaseURL, out)
@@ -553,9 +499,7 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 		return 1
 	}
 	defer database.Pool.Close()
-	// rebuild-refs opens a transaction per source, so it marks its context like the other
-	// commands: a read taken inside one is refused rather than left to deadlock the pool.
-	report, err := refs.RebuildAll(store.WithTransactionTracking(ctx), database.Pool, origins)
+	report, err := refs.RebuildAll(poolguard.WithTransactionTracking(ctx), database.Pool, origins)
 	if err != nil {
 		fmt.Fprintf(out, "rebuild-refs: %v\n", err)
 		return 1
@@ -565,24 +509,6 @@ func rebuildRefs(ctx context.Context, databaseURL, serverURL string, origins tex
 }
 
 func writeRebuildRefsReport(out io.Writer, report refs.Rebuild) {
-	fmt.Fprintf(out, "rebuild-refs: documents=%d asks=%d comments=%d messages=%d orphans=%d edges=%d blocks_owed=%d items_owed=%d\n",
-		report.Documents, report.Asks, report.Comments, report.Messages, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
-}
-
-func writeAnchorBlockBackfillReport(out io.Writer, result docs.AnchorBlockBackfill) {
-	fmt.Fprintf(out, "backfill-anchor-blocks: asks=%d comments=%d skipped=%d\n", result.Asks, result.Comments, result.Skipped)
-}
-
-func writeBlockIDBackfillReport(out io.Writer, report docs.BlockIDBackfill) bool {
-	switch {
-	case report.Err != nil:
-		fmt.Fprintf(out, "%s error (%v)\n", report.ArtifactID, report.Err)
-		return false
-	case report.Skipped != "":
-		fmt.Fprintf(out, "%s skipped (%s)\n", report.ArtifactID, report.Skipped)
-		return true
-	default:
-		fmt.Fprintf(out, "%s stamped=%d\n", report.ArtifactID, report.Stamped)
-		return true
-	}
+	fmt.Fprintf(out, "rebuild-refs: documents=%d asks=%d comments=%d orphans=%d edges=%d blocks_owed=%d items_owed=%d\n",
+		report.Documents, report.Asks, report.Comments, report.Orphans, report.Edges, report.BlocksOwed, report.ItemsOwed)
 }

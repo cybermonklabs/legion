@@ -1,21 +1,19 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { ArchitectureSource, DisplayTree, IssueComponents } from "@legion/contracts";
+import type { ArchitectureTree } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
+import { expectSaidUnderClosedDetails, InDetails, pressDetails } from "../../__tests__/in-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type {
-  ArchitectureSource,
-  ArchitectureTree,
-  DisplayTree,
-  IssueComponents,
-} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import {
@@ -33,6 +31,7 @@ beforeAll(async () => {
 const tree: ArchitectureTree = {
   components: [
     {
+      dependencies: [],
       depends_on: [],
       done: 0,
       external: false,
@@ -48,6 +47,7 @@ const tree: ArchitectureTree = {
       total: 0,
     },
     {
+      dependencies: [],
       depends_on: [],
       done: 0,
       external: true,
@@ -63,6 +63,7 @@ const tree: ArchitectureTree = {
       total: 0,
     },
     {
+      dependencies: [],
       depends_on: [],
       done: 0,
       external: false,
@@ -120,15 +121,11 @@ const source: ArchitectureSource = {
   repo: "legion/legion",
 };
 
-// Queries are scoped to this render's container: bun runs every test file in
-// one document, and a sibling file's un-unmounted render would otherwise leak
-// its links into a `screen`-wide role query.
-/** `architecture` is the project's tree, or `undefined` for a project without a source (its
- *  source list is empty). `reasonTree` is the tree the issue read sends of a `none` reason. */
 function renderLine(
   components: IssueComponents,
   architecture: ArchitectureTree | undefined,
-  reasonTree?: DisplayTree
+  reasonTree?: DisplayTree,
+  around: (line: ReactNode) => ReactNode = (line) => line
 ) {
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
   const getArchitecture = spyOn(api, "getArchitecture");
@@ -147,16 +144,18 @@ function renderLine(
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <IssueComponentsLine
-          issue={{
-            components,
-            key: "CORE-7",
-            project: "CORE",
-            status: "todo",
-            title: "Ship",
-            ...(reasonTree === undefined ? {} : { components_reason_tree: reasonTree }),
-          }}
-        />
+        {around(
+          <IssueComponentsLine
+            issue={{
+              components,
+              key: "CORE-7",
+              project: "CORE",
+              status: "todo",
+              title: "Ship",
+              ...(reasonTree === undefined ? {} : { components_reason_tree: reasonTree }),
+            }}
+          />
+        )}
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -176,8 +175,6 @@ function renderLine(
   };
 }
 
-// An answer of no source makes the line read-only, and says why and where a source is added
-// (dispatch://INFRA-5200): the reader sees the reason the picker is not there.
 test("IssueComponentsLine reads Not attached, and without an architecture source says why it is read-only and links to Settings", async () => {
   const view = renderLine(
     { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -185,7 +182,6 @@ test("IssueComponentsLine reads Not attached, and without an architecture source
   );
   try {
     await waitFor(() => expect(view.listProjectArchitectureSources).toHaveBeenCalledTimes(1));
-    // It is the value of the Components row of the header's Details, which names it.
     await waitFor(() =>
       expect(view.q.getByTestId("issue-components").textContent).toBe(
         `Not attached${NO_SOURCE} ${ADD_SOURCE}`
@@ -195,14 +191,12 @@ test("IssueComponentsLine reads Not attached, and without an architecture source
     expect(
       view.q.queryByRole("button", { name: "Edit components of CORE-7" })
     ).not.toBeInTheDocument();
-    // No source: the tree is never asked for.
     expect(view.getArchitecture).not.toHaveBeenCalled();
   } finally {
     view.unmountAll();
   }
 });
 
-/** The line for an issue with no components of its own, over a sources read `read` answers. */
 function renderOverSources(read: () => Promise<ArchitectureSource[]>) {
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
   listProjectArchitectureSources.mockImplementationOnce(read);
@@ -238,8 +232,6 @@ function renderOverSources(read: () => Promise<ArchitectureSource[]>) {
   };
 }
 
-// While the sources read is out the line says so and offers no control: a picker drawn then
-// would go again, with no word, when the answer is no source (dispatch://INFRA-5200).
 test("while the sources read is out the line says it is loading and offers no control", async () => {
   const answer = Promise.withResolvers<ArchitectureSource[]>();
   const view = renderOverSources(() => answer.promise);
@@ -254,8 +246,6 @@ test("while the sources read is out the line says it is loading and offers no co
   }
 });
 
-// A failed read says the components are unavailable, with Retry, rather than taking the editor
-// away without a word; the retried answer offers the picker (dispatch://INFRA-5200, c-review F6).
 test("a failed source read says Components unavailable with Retry, and a retried answer offers the picker", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<ArchitectureSource[]>();
@@ -310,10 +300,6 @@ test("IssueComponentsLine shows a none attachment with its reason, drawn as the 
     undefined
   );
   try {
-    // The reason draws through the one renderer, which loads its engine on the first body of the
-    // page, so the words arrive a commit after the line. Once the project's sources answered that
-    // there are none, the line is its words and why it is read-only; the one link is the one to
-    // where a source is added.
     await waitFor(() =>
       expect(view.q.getByTestId("issue-components").textContent).toBe(
         `None — hiring, not code${NO_SOURCE} ${ADD_SOURCE}`
@@ -326,31 +312,30 @@ test("IssueComponentsLine shows a none attachment with its reason, drawn as the 
   }
 });
 
-// The reason is a stored text its writer typed in a box with the reference picker, and the issue
-// read sends the reading the server made of it (`components_reason_tree`): the line draws that
-// tree and parses nothing on the page's thread. The tree reads differently from the markdown
-// beside it, so a line drawn from a parse of the markdown would end `not code` and count a parse.
 test("IssueComponentsLine draws a none attachment's reason from the tree the issue read sends", async () => {
   const reasonTree = displayTree("hiring, **not** code, for now");
   const parses = countEngineParses();
-  const view = renderLine(
-    { mode: "none", ids: [], unknown: [], reason: "hiring, **not** code", inherited_from: null },
-    undefined,
-    reasonTree
-  );
   try {
-    // The line is the value of the Components row of the header's Details, which names it, and
-    // once the project's sources answered that there are none it says why it is read-only.
-    await waitFor(() =>
-      expect(view.q.getByTestId("issue-components").textContent).toBe(
-        `None — hiring, not code, for now${NO_SOURCE} ${ADD_SOURCE}`
-      )
+    const view = renderLine(
+      { mode: "none", ids: [], unknown: [], reason: "hiring, **not** code", inherited_from: null },
+      undefined,
+      reasonTree
     );
-    expect(within(view.q.getByTestId("issue-components")).getByText("not").tagName).toBe("STRONG");
-    expect(parses.count()).toBe(0);
+    try {
+      await waitFor(() =>
+        expect(view.q.getByTestId("issue-components").textContent).toBe(
+          `None — hiring, not code, for now${NO_SOURCE} ${ADD_SOURCE}`
+        )
+      );
+      expect(within(view.q.getByTestId("issue-components")).getByText("not").tagName).toBe(
+        "STRONG"
+      );
+      expect(parses.count()).toBe(0);
+    } finally {
+      view.unmountAll();
+    }
   } finally {
     parses.restore();
-    view.unmountAll();
   }
 });
 
@@ -364,15 +349,11 @@ test("with architecture sources the line offers the picker with every source's c
     view.patchIssue.mockResolvedValue({} as never);
     const trigger = await view.q.findByRole("button", { name: "Edit components of CORE-7" });
     expect(trigger.textContent).toBe("Set components");
-    // The header decides editability from the source list alone: the tree (refetched on
-    // every issue event in the project) waits for the picker.
     expect(view.getArchitecture).not.toHaveBeenCalled();
     await user.click(trigger);
     await waitFor(() => expect(view.getArchitecture).toHaveBeenCalledTimes(1));
     const option = await screen.findByRole("option", { name: "dispatch-server · Dispatch server" });
     const listbox = screen.getByRole("listbox", { name: "Components options" });
-    // Both sources' components are offered; the external one is not, since the server
-    // refuses to attach it.
     expect(
       within(listbox)
         .getAllByRole("option")
@@ -380,8 +361,6 @@ test("with architecture sources the line offers the picker with every source's c
     ).toEqual(["dispatch-server · Dispatch server", "infra-cluster · Cluster"]);
     await user.click(option);
     await user.click(screen.getByRole("option", { name: "infra-cluster · Cluster" }));
-    // The picker's own Escape handler sits on the search input, so the press has to reach it:
-    // focusing it directly leaves the open picker as the clicks left it.
     screen.getByRole("combobox", { name: "Search components" }).focus();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(view.patchIssue).toHaveBeenCalledTimes(1));
@@ -409,8 +388,6 @@ test("an explicit set naming components of two sources shows each as a bare id c
     tree
   );
   try {
-    // Each chip is its bare id; once the project's sources answered, the "+" after them is the
-    // picker's trigger for the issue's own set.
     await waitFor(() =>
       expect(view.q.getByTestId("issue-components").textContent).toBe(
         "dispatch-serverinfra-cluster+"
@@ -421,35 +398,49 @@ test("an explicit set naming components of two sources shows each as a bare id c
   }
 });
 
-// A save the reader stopped may have been made: the line says so, and that a new save is a press
-// of its own, rather than the stopped write's own words, which are a composer's, of a message.
-test("components the reader stopped say they may have been saved, not a message's words", async () => {
-  const view = renderLine(
-    { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
-    tree
-  );
-  try {
-    view.patchIssue.mockRejectedValue(
-      new NetworkError("/api/v1/issues/CORE-7", new TypeError("Failed to fetch"))
+test.each(lateEndings)(
+  "components %s say they may have been saved, not a message's words",
+  async (_ending, { end, stopped }) => {
+    const view = renderLine(
+      { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+      tree,
+      undefined,
+      (line) => <InDetails label="Components">{line}</InDetails>
     );
-    await userEvent
-      .setup()
-      .click(await view.q.findByRole("button", { name: "Edit components of CORE-7" }));
-    const option = await screen.findByRole("option", { name: "dispatch-server · Dispatch server" });
-    jest.useFakeTimers();
-    const user = userOnFakeClock();
-    await user.click(option);
-    screen.getByRole("combobox", { name: "Search components" }).focus();
-    await user.keyboard("{Escape}");
-    await stopTheLateWrite(view.queryClient);
-    expect(view.q.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the components of CORE-7", "saved", {
+    try {
+      view.patchIssue.mockRejectedValue(
+        new NetworkError("/api/v1/issues/CORE-7", new TypeError("Failed to fetch"))
+      );
+      act(() => {
+        view.queryClient.setQueryData(["whoami"], {
+          event_head: "0",
+          kind: "user",
+          login: "alice",
+        });
+      });
+      pressDetails(true);
+      await userEvent
+        .setup()
+        .click(await view.q.findByRole("button", { name: "Edit components of CORE-7" }));
+      const option = await screen.findByRole("option", {
+        name: "dispatch-server · Dispatch server",
+      });
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      await user.click(option);
+      screen.getByRole("combobox", { name: "Search components" }).focus();
+      await user.keyboard("{Escape}");
+      await end(view.queryClient, view.patchIssue);
+      const words = stoppedWriteNote("the components of CORE-7", "saved", {
         anew: "They are read again from Dispatch, and saving them again sends a new write.",
-      })
-    );
-  } finally {
-    realClock();
-    view.unmountAll();
-    view.queryClient.clear();
+        stopped,
+      });
+      expect(view.q.getByRole("alert").textContent).toBe(words);
+      expectSaidUnderClosedDetails("Components", words, stopped);
+    } finally {
+      realClock();
+      view.unmountAll();
+      view.queryClient.clear();
+    }
   }
-});
+);

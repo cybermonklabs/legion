@@ -25,23 +25,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
-// writerRigs are the rigs the writer contract runs on, by Backend.ID(): each store's writer as
-// OpenWriter opens it, over its fake. A store the registry holds with no row fails
-// TestEachRegisteredStoreRunsTheWriterContract.
 var writerRigs = map[string]func(t *testing.T) secretstoretest.WriterRig{
-	"aws":    awsWriterRig,
-	"gcp":    gcpWriterRig,
-	"memory": memoryWriterRig,
+	"aws":         awsWriterRig,
+	"gcp":         gcpWriterRig,
+	"memory":      memoryWriterRig,
+	"onepassword": onePasswordWriterRig,
 }
 
-// TestEachRegisteredStoreRunsTheWriterContract runs the writer contract on every store the
-// registry holds, on its row of writerRigs, and fails for a registered store with no row, so no
-// store joins the registry without running the writer contract against its fake.
-//
-// The named revert: take a store's row out, and the test fails naming the store.
 func TestEachRegisteredStoreRunsTheWriterContract(t *testing.T) {
 	stores := backends.All()
 	if len(stores) == 0 {
@@ -57,8 +52,6 @@ func TestEachRegisteredStoreRunsTheWriterContract(t *testing.T) {
 	}
 }
 
-// awsWriterRig is the AWS writer over awstest.Local with one-shot losses and denials of its write
-// calls (awsHooked), signed in to the broker's account.
 func awsWriterRig(t *testing.T) secretstoretest.WriterRig {
 	const (
 		account = "111122223333"
@@ -95,8 +88,6 @@ func awsWriterRig(t *testing.T) secretstoretest.WriterRig {
 	}
 }
 
-// awsHooked is awstest.Local with one-shot losses and denials of the writer's calls; each armed
-// loss is set once its call applied and its answer was lost.
 type awsHooked struct {
 	*awstest.Local
 	mu   sync.Mutex
@@ -104,7 +95,6 @@ type awsHooked struct {
 	deny map[string]string
 }
 
-// awsCalls are the Secrets Manager operations each writer call kind makes.
 var awsCalls = map[string][]string{
 	"create": {"CreateSecret"}, "set": {"PutSecretValue"}, "tags": {"TagResource", "UntagResource"},
 	"delete": {"DeleteSecret"}, "restore": {"RestoreSecret"},
@@ -121,8 +111,6 @@ func (a *awsHooked) kindOf(op string) string {
 	return ""
 }
 
-// around runs apply for op, refusing it first where its kind is to be denied, and losing its
-// answer after it where its kind is to be lost.
 func around[T any](a *awsHooked, op string, apply func() (T, error)) (T, error) {
 	var zero T
 	kind := a.kindOf(op)
@@ -167,8 +155,6 @@ func (a *awsHooked) RestoreSecret(ctx context.Context, in *secretsmanager.Restor
 	return around(a, "RestoreSecret", func() (*secretsmanager.RestoreSecretOutput, error) { return a.Local.RestoreSecret(ctx, in, o...) })
 }
 
-// gcpWriterRig is the GCP writer over the fake Secret Manager, under a person's Application Default
-// Credentials.
 func gcpWriterRig(t *testing.T) secretstoretest.WriterRig {
 	fake := gcptest.NewFakeSecretManager()
 	opts := gcptest.Failing(t)
@@ -228,8 +214,6 @@ func gcpWriterRig(t *testing.T) secretstoretest.WriterRig {
 	}
 }
 
-// memoryWriterRig is the memory store's writer over an empty secrets file of its own; another
-// writer's retag is a second writer over the same file.
 func memoryWriterRig(t *testing.T) secretstoretest.WriterRig {
 	const prefix = "example/agent-secrets/"
 	path := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -262,4 +246,22 @@ func memoryWriterRig(t *testing.T) secretstoretest.WriterRig {
 			}
 		},
 	}
+}
+
+func onePasswordWriterRig(t *testing.T) secretstoretest.WriterRig {
+	const prefix = "cipher-"
+	fake := &onepasswordtest.Fake{}
+	faults := onepasswordtest.NewFaults(fake)
+	opts := onepasswordtest.Failing(t)
+	onepasswordtest.Use(t, &opts, faults, onepassword.OpAccount{Email: "Ada@Example.com"})
+	w, err := onepassword.Backend{}.OpenWriter(context.Background(), secretstore.Settings{
+		Store: onepassword.Name, Prefix: prefix,
+		Fields: map[string]string{"onepassword_vault": onePasswordVault},
+		Words:  func(s string) string { return s },
+	}, secretstore.WriterOptions{Stores: []secretstore.StoreOptions{opts}})
+	if err != nil {
+		t.Fatalf("OpenWriter: %v", err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	return faults.WriterRig(w, prefix, fake)
 }

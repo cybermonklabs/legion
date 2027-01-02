@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
@@ -11,16 +12,26 @@ import (
 // Requester is an enrolled session or pod as the policy sees it.
 type Requester struct {
 	// Operator is the email of the person whose machine login the session enrolled under. For a
-	// pod it is the person a person's pod login carried, while BROKER_POD_OPERATORS still maps the
-	// pod's account to that person (requests.Machine.requester), and empty for any other pod.
+	// pod it is the person a person's pod login carried, while the pod still acts for that person
+	// (requests.Machine.requester, enroll.Service.ActingPerson): BROKER_POD_OPERATORS maps the
+	// pod's account to them, or, for a person's pod of a role namespace, a read of its namespace's
+	// roster group two hours old or newer lists them. Empty for any other pod.
 	Operator string
-	// Service is the service of the machine login that enrolled the session, set only when the
-	// session is a pod whose verified service account is one of the accounts BROKER_SERVICES maps
-	// to that same service (requests.Machine.requester); empty otherwise. A service may list
-	// several accounts, but each account is listed once and proves exactly one service, since a
-	// machine login's service is its own claim and only the pod's account can prove it: an
-	// account listed for another service, or for none, proves nothing here.
+	// Service is the service the session asks as (requests.Machine.serviceOf). For a pod it is
+	// the service BROKER_SERVICES binds the pod's verified service account to, while that service
+	// is the service of the login that enrolled the pod or one BROKER_SERVICE_ENROLLERS lists for
+	// that login's service (enroll.PodService): a pod a legion-daemon login enrolled under
+	// legion-daemon=legion-worker asks as legion-worker. For a machine's own session it is its
+	// credential's service, while BROKER_VM_SERVICES lists the machine's account for that service.
+	// Empty otherwise: the account proves the service, and the login's service alone proves none,
+	// so an account bound or listed for no service, or for a service other than those above,
+	// proves nothing here.
 	Service string
+	// GoogleSessionService is the service of the verified runtime for a google-session grant.
+	// A person's VM sign-in can prove this service without acting as it for other secrets. A
+	// google-session secret's requesters alone are matched against it (Secret.lists): a secret a
+	// service owns is that service's own, which is Service, so its owner rule admits no person.
+	GoogleSessionService string
 	// Withheld is the names the session's operator withheld from it by revoking a grant of them
 	// the session got without asking (requests.Machine.RevokeByApprover). Evaluate answers each,
 	// and every other name served from the same source (Set.Withholds), as a human-tier secret.
@@ -29,10 +40,10 @@ type Requester struct {
 	// member: a person an access list admitted from outside the deployment's sign-in domain, who
 	// sees only the projects that name them (projectaccess.MemberRestricted). That person is the
 	// session's enrollment's operator, which is not Operator for a person's pod that
-	// BROKER_POD_OPERATORS no longer maps (requests.Machine.restrictedOperator). The request
-	// machine asks Dispatch before any transaction opens (requests.Machine.Projects), so the
-	// policy reads it as plain data. Evaluate denies such a requester every secret,
-	// ReasonRestrictedMember.
+	// BROKER_POD_OPERATORS no longer maps, or whose role namespace's roster group no longer admits
+	// its person (requests.Machine.restrictedOperator). The request machine asks Dispatch before
+	// any transaction opens (requests.Machine.Projects), so the policy reads it as plain data.
+	// Evaluate denies such a requester every secret, ReasonRestrictedMember.
 	Restricted bool
 	// Projects is the projects the credential names that its person may see, as the caller
 	// resolved them: a session's enrollment's list, or the project an operator's entry maps a
@@ -48,6 +59,7 @@ type Requester struct {
 	// so Evaluate stays pure and is safe to call while a lock is held. A secret tagged with a
 	// project it holds no state for is ErrNoProjectState.
 	ProjectStates map[string]ProjectState
+	PlacementRole string
 }
 
 // Decision is how the policy answers one requester's ask for one name.
@@ -62,6 +74,12 @@ type Decision struct {
 	// Reason names the rule behind a Deny the policy can name, and is empty for every other
 	// decision: a caller tells a session why it was refused without reading the policy itself.
 	Reason string
+	// UnreadGroups is, for a Deny of ReasonRequesterGroupUnread, the address of each group the
+	// secret's requesters tag names that had no fresh read at the one look that decided it, in
+	// the tag's order and joined with ", "; it is "" for every other decision. A paused grant's
+	// refusal names them (requests' RequesterGroupUnread). It is a string, not a list, so that a
+	// Decision stays comparable.
+	UnreadGroups string
 }
 
 // ReasonRestrictedMember is the Reason of a Deny for a requester whose person Dispatch calls a
@@ -159,6 +177,25 @@ func CallerReason(reason string) string {
 // policy's to see.
 const ReasonSignInOff = "a person must approve it, and this broker signs nobody in (BROKER_SIGNIN=off)"
 
+// RequesterRestriction returns the refusal from a name's placement and requesters rules, and, for
+// ReasonRequesterGroupUnread, the address of each group with no fresh read that decided it, as the
+// one look at each group that decided it found them (Secret.lists), in the tag's order.
+func (s *Set) RequesterRestriction(name string, r Requester) (reason string, unreadGroups []string) {
+	secret := s.Secrets[name]
+	if secret.RequesterRole != "" && (r.Operator == "" || r.PlacementRole != secret.RequesterRole) {
+		return ReasonRequesterNotListed, nil
+	}
+	if secret.Requesters != "" {
+		if listed, unread := secret.lists(r, s.Groups()); !listed {
+			if len(unread) > 0 {
+				return ReasonRequesterGroupUnread, unread
+			}
+			return ReasonRequesterNotListed, nil
+		}
+	}
+	return "", nil
+}
+
 // Evaluate answers r's ask for name. A name the set does not serve is ErrUnknownSecret, or, where
 // the profiles file says why, ErrProfileRefused for a profile that failed or a github-app secret
 // no profile names, and ErrServedOnlyAsProfiles for a source profiles of other names use, each
@@ -170,13 +207,14 @@ const ReasonSignInOff = "a person must approve it, and this broker signs nobody 
 // (Secret.Requesters) is denied, ReasonRequesterNotListed, to every requester the list does not
 // name, a group entry naming those the set's group reader admits (Set.Groups), before owner and
 // tier are read at all; ReasonRequesterGroupUnread where a group entry's group is not read fresh
-// and might name the person. A secret tagged with a project (Secret.Project, which a profile
+// and might name the person, with those groups in Decision.UnreadGroups. A secret tagged with a project (Secret.Project, which a profile
 // holds from its source) is then read by ProjectRule: no state is ErrNoProjectState, a project
 // Dispatch does not hold is denied to everyone (ReasonProjectMissing), and a private project is
 // denied to a credential that does not name it (ReasonProjectNotNamed); a public project, and a
-// private one r names, go on to owner and tier unchanged. An agent-tier secret a group owns goes
-// to a session whose person the group reader admits to that group, and is an approval request to
-// the group for anyone else. A name withheld from r (Requester.Withheld), or served from the
+// private one r names, go on to owner and tier. An agent-tier secret a group owns goes at once
+// to a member's session. An agent-tier Google service-account secret also goes at once to a
+// session whose registered service is listed. Other eligible requests wait for group approval.
+// A name withheld from r (Requester.Withheld), or served from the
 // source of a name that is (Set.Withholds), is decided as a human-tier secret: what r would have
 // got at once is an approval request to the owner, or to anyone for a shared secret, and a
 // service's own secret, which no person approves, is denied.
@@ -192,14 +230,8 @@ func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 	if r.Restricted {
 		return Decision{Outcome: Deny, Reason: ReasonRestrictedMember, Source: secret.Source}, nil
 	}
-	if secret.Requesters != "" {
-		if listed, unread := secret.lists(r, s.Groups()); !listed {
-			reason := ReasonRequesterNotListed
-			if unread {
-				reason = ReasonRequesterGroupUnread
-			}
-			return Decision{Outcome: Deny, Reason: reason, Source: secret.Source}, nil
-		}
+	if reason, unread := s.RequesterRestriction(name, r); reason != "" {
+		return Decision{Outcome: Deny, Reason: reason, Source: secret.Source, UnreadGroups: strings.Join(unread, ", ")}, nil
 	}
 	switch reason, err := ProjectRule(secret.Project, r); {
 	case err != nil:
@@ -207,10 +239,6 @@ func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 	case reason != "":
 		return Decision{Outcome: Deny, Reason: reason, Source: secret.Source}, nil
 	}
-	// After the project rule: a secret whose use a private project's owner limits goes to such a
-	// credential only behind the airlock, where the proxy holds each post to the channels that
-	// owner named, which only a kind puts a name behind (Secret.Proxy). Outside it the release
-	// hands over the real token, which the session could then spend anywhere.
 	if secret.ProjectChannels != "" && secret.Proxy == "" && r.ListsPrivate() {
 		return Decision{Outcome: Deny, Reason: ReasonProjectChannelsNeedAirlock, Source: secret.Source}, nil
 	}
@@ -224,7 +252,8 @@ func (s *Set) Evaluate(name string, r Requester) (Decision, error) {
 		}
 	case secret.Tier == TierAgent && !withheld && (secret.ownership == ownerShared ||
 		secret.ownership == ownerPerson && record.CanonicalLogin(r.Operator) == secret.Owner ||
-		secret.ownership == ownerGroup && record.GroupAdmits(s.Groups(), secret.Owner, r.Operator)):
+		secret.ownership == ownerGroup && (record.GroupAdmits(s.Groups(), secret.Owner, r.Operator) ||
+			secret.Type() == TypeGoogleServiceAccount && r.Service != "" && slices.Contains(secret.requesterNames(), r.Service))):
 		d.Outcome = Automatic
 	default:
 		d.Outcome, d.Approver = Approval, secret.approver()

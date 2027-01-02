@@ -1,11 +1,10 @@
 package podsafety
 
-//ci:reads packages/daemon/docker/worker.Dockerfile TestTheWorkerImageShipsItsGhExtensionsWhereTheShimLinksFrom
-
 import (
-	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,21 +12,12 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// Variables are two of the variables that place a pod's sessions, both reserved to the runtime,
-// and nothing else: another, OMP_CONFIG_ROOT, is not set (the package doc says why), nothing else
-// is set on a pod's agent, so nothing of a repository's .env is held off beyond those two, and no
-// settings overlay of Legion's reaches PI_CONFIG_FILES.
-func TestVariablesAreTheTwoThatPlaceSessions(t *testing.T) {
-	want := []Variable{{Name: "PI_CONFIG_DIR", Reserved: placesSessions}, {Name: "OMP_SESSION_STORAGE", Reserved: placesSessions}}
-	if got := Variables(); !slices.Equal(got, want) {
-		t.Errorf("Variables() = %v, want %v", got, want)
-	}
-}
 
 func envMap(environ []string) map[string]string {
 	env := map[string]string{}
@@ -38,15 +28,10 @@ func envMap(environ []string) map[string]string {
 	return env
 }
 
-// named is how many times environ names variable.
 func named(environ []string, variable string) int {
 	return len(slices.DeleteFunc(slices.Clone(environ), func(pair string) bool { return !strings.HasPrefix(pair, variable+"=") }))
 }
 
-// Apply leaves PI_CONFIG_FILES as the pod carries it and writes nothing under the state
-// directory: Legion names no settings overlay of its own, so the overlays a role's Oh My Pi reads
-// are the operator's own and the role's, which the runtime composed before the shim ran, and a
-// repository's settings sit under those alone.
 func TestApplyLeavesTheOverlaysThePodCarriesAlone(t *testing.T) {
 	for name, tc := range map[string]struct {
 		operator []string
@@ -70,11 +55,6 @@ func TestApplyLeavesTheOverlaysThePodCarriesAlone(t *testing.T) {
 	}
 }
 
-// Each baseline variable is set only where the pod's environment leaves it unset or empty — the
-// case in which Oh My Pi would fill it from a repository's .env — so a value the pod carries wins,
-// the Sandbox runtime's session database among them, which it names before Apply runs (Apply does
-// not know who set it; the Sandbox runtime is what refuses an operator's pod setting either,
-// sandbox.CheckPod). Nothing beyond the two is set, PI_CONFIG_FILES included.
 func TestApplySetsEachBaselineVariableOnlyWhereThePodLeavesItUnset(t *testing.T) {
 	baseline := map[string]string{"PI_CONFIG_DIR": ".omp", "OMP_SESSION_STORAGE": "file"}
 	for name, tc := range map[string]struct {
@@ -113,12 +93,6 @@ func TestApplySetsEachBaselineVariableOnlyWhereThePodLeavesItUnset(t *testing.T)
 	}
 }
 
-// EnsureStateHome makes the directory Oh My Pi resolves its state root to under XDG_STATE_HOME —
-// `omp/profiles/<profile>` for the profile OMP_PROFILE (else PI_PROFILE) names, `omp` for the
-// default profile — since Oh My Pi reads the variable only where that directory already exists;
-// with no state home it makes nothing, it refuses a path it cannot make, naming it, and it refuses
-// an environment under which Oh My Pi would root its state elsewhere than the directory it made,
-// naming both.
 func TestEnsureStateHomeMakesOhMyPisStateRootUnderTheStateHome(t *testing.T) {
 	for name, tc := range map[string]struct {
 		environ func(stateHome string) []string
@@ -202,14 +176,6 @@ func TestEnsureStateHomeMakesOhMyPisStateRootUnderTheStateHome(t *testing.T) {
 	})
 }
 
-// EnsureScratch makes every directory the runtime tells a role to write what it writes without
-// being told where — TMPDIR, XDG_CACHE_HOME, XDG_DATA_HOME, GOCACHE, GOMODCACHE and
-// BUN_INSTALL_CACHE_DIR — with every parent, since `go` and `bun` make their own cache
-// directories but nothing makes the temporary directory a role is told, and mktemp fails where it
-// does not exist. A name the environment leaves unset or empty, or sets to a relative path, makes
-// nothing; XDG_STATE_HOME is EnsureStateHome's alone, untouched here; and a directory that cannot
-// be made is a refusal naming the variable and the path, so a role whose volume cannot be written
-// never starts half-configured.
 func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T) {
 	t.Run("every told directory, with its parents", func(t *testing.T) {
 		scratch := filepath.Join(t.TempDir(), "legion", "scratch", "tester")
@@ -253,8 +219,6 @@ func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T)
 	} {
 		t.Run("a value that is "+name, func(t *testing.T) {
 			dir := t.TempDir()
-			// The working directory a relative value would be made under, were it the shim's to
-			// resolve: nothing of it is the shim's, so nothing lands here.
 			t.Chdir(dir)
 			if err := EnsureScratch(environ); err != nil {
 				t.Fatalf("%q: %v", environ, err)
@@ -281,22 +245,7 @@ func TestEnsureScratchMakesEveryDirectoryTheRoleIsToldToWriteUnder(t *testing.T)
 	})
 }
 
-// The issue's volume carries the pod's fsGroup, and the kubelet's ownership change for it sets
-// the set-group-ID bit on each of its directories, so Linux gives every directory made under one
-// that bit too, whatever mode its maker asked for. A role's tool that makes a directory 0700 under
-// TMPDIR then finds 02700: OSSV-775's four mode assertions failed in a pod's shared TMPDIR, and
-// passed under a 0700 temporary directory off that volume. So the role's setup leaves TMPDIR
-// without the bit — made new under a setgid parent, or found with it on a retained volume at a
-// role's relaunch — and a child its role makes 0700 is exactly 0700. The parent, the other
-// directories of the set, TMPDIR's own access bits and its group are left as they were.
-//
-// Each run reads first that the filesystem under the test gives a new directory its parent's
-// set-group-ID bit, since on one that does not the defect cannot show and every check below
-// would pass blind; and its control sets the bit back on TMPDIR and reads the child mode
-// assertion fire.
 func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t *testing.T) {
-	// childMode is the mode a directory made 0700 directly under dir gets: what a role's own
-	// tool finds when it makes one in its TMPDIR.
 	childMode := func(t *testing.T, dir string) fs.FileMode {
 		t.Helper()
 		child, err := os.MkdirTemp(dir, "child")
@@ -309,8 +258,6 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 		}
 		return info.Mode() &^ fs.ModeDir
 	}
-	// setgidScratch is the issue's scratch as the kubelet leaves it: a directory with the
-	// set-group-ID bit, on a filesystem shown to pass the bit to a directory made under it.
 	setgidScratch := func(t *testing.T) string {
 		t.Helper()
 		scratch := filepath.Join(t.TempDir(), "scratch")
@@ -342,9 +289,7 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 		return info.Sys().(*syscall.Stat_t).Gid
 	}
 	for _, tc := range []struct {
-		name string
-		// retained is the TMPDIR an earlier release made, at its mode, before the role starts;
-		// 0 makes none, as on a new volume.
+		name     string
 		retained fs.FileMode
 		want     fs.FileMode
 	}{
@@ -387,7 +332,6 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 				t.Errorf("TMPDIR's group is %d, want the scratch's %d, unchanged", got, group)
 			}
 
-			// The control: the bit set back on TMPDIR, the child assertion above fires.
 			if err := os.Chmod(tmp, tc.want|fs.ModeSetgid); err != nil {
 				t.Fatal(err)
 			}
@@ -398,14 +342,130 @@ func TestEnsureScratchLeavesTheSharedTemporaryDirectoryWithoutTheSetGroupIDBit(t
 	}
 }
 
-// On the pinned Oh My Pi, a repository's own settings reach the agent under Apply's environment as
-// they reach any agent session: its .omp/config.yml's remote compaction endpoint is read as the
-// repository set it, and an operator overlay named in the pod's PI_CONFIG_FILES reads the
-// operator's own endpoint over it. The baseline holds nothing of a repository's settings off, so
-// the endpoint the repository sets must read the same with Apply and without it.
+func TestTheVolumeCommandLeavesWhatEnsureScratchAndEnsureGhExtensionsLeave(t *testing.T) {
+	t.Parallel()
+	shipped := shippedExtensions(t, t.TempDir())
+	ways := map[string]func(environ []string, shipped string) error{
+		"the functions": func(environ []string, shipped string) error {
+			return errors.Join(EnsureScratch(environ), EnsureGhExtensions(environ, shipped))
+		},
+		"the command": func(environ []string, shipped string) error {
+			argv := VolumeCommand(environ, shipped)
+			if argv == nil {
+				return nil
+			}
+			cmd := exec.Command(argv[0], argv[1:]...)
+			cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, environ...)
+			if said, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("%w: %s", err, said)
+			}
+			return nil
+		},
+	}
+	directory := func(path string, mode fs.FileMode) func(string) error {
+		return func(scratch string) error {
+			if err := os.MkdirAll(filepath.Join(scratch, path), 0o700); err != nil {
+				return err
+			}
+			return os.Chmod(filepath.Join(scratch, path), mode)
+		}
+	}
+	file := func(path string) func(string) error {
+		return func(scratch string) error { return os.WriteFile(filepath.Join(scratch, path), nil, 0o600) }
+	}
+	all := 2 * len(ScratchVariables)
+	for name, tc := range map[string]struct {
+		told    []string
+		shipped string
+		before  func(scratch string) error
+		leaves  int
+		refuses bool
+	}{
+		"a new volume":                           {told: ScratchVariables, shipped: shipped, leaves: all + 3},
+		"an image without extensions":            {told: ScratchVariables, shipped: "/no such directory", leaves: all},
+		"a temporary directory that is kept":     {told: ScratchVariables, shipped: shipped, before: directory("TMPDIR/deep", 0o750|fs.ModeSetgid), leaves: all + 3},
+		"an extension that the agent installed":  {told: ScratchVariables, shipped: shipped, before: directory("XDG_DATA_HOME/deep/gh/extensions/gh-hello", 0o700), leaves: all + 3},
+		"no temporary directory":                 {told: ScratchVariables[1:], shipped: shipped, leaves: all + 1},
+		"no data home":                           {told: ScratchVariables[:1], shipped: shipped, leaves: 2},
+		"nothing":                                {shipped: shipped},
+		"a file where a directory should go":     {told: ScratchVariables[:1], shipped: shipped, before: file("TMPDIR"), leaves: 1, refuses: true},
+		"a file where the extensions should go":  {told: []string{"XDG_DATA_HOME"}, shipped: shipped, before: blockedExtensions, leaves: 4, refuses: true},
+		"a link to an extension that is no more": {told: []string{"XDG_DATA_HOME"}, shipped: shipped, before: staleExtension, leaves: 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			left := map[string]map[string]string{}
+			for way, prepare := range ways {
+				scratch := filepath.Join(t.TempDir(), "a scratch")
+				if err := errors.Join(os.Mkdir(scratch, 0o775), os.Chmod(scratch, 0o775|fs.ModeSetgid)); err != nil {
+					t.Fatal(err)
+				}
+				environ := []string{"OMP_PROFILE=legion", "XDG_STATE_HOME=" + filepath.Join(scratch, "state"), "TMPDIR=tmp", "GOCACHE="}
+				for _, variable := range tc.told {
+					environ = append(environ, variable+"="+filepath.Join(scratch, variable, "deep"))
+				}
+				if tc.before != nil {
+					if err := tc.before(scratch); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range 2 {
+					if err := prepare(environ, tc.shipped); (err != nil) != tc.refuses {
+						t.Errorf("%s answered %v, want a refusal: %v", way, err, tc.refuses)
+					}
+				}
+				left[way] = treeOf(t, scratch)
+			}
+			if made := left["the functions"]; len(made) != tc.leaves {
+				t.Fatalf("the functions left %v, want %d entries", made, tc.leaves)
+			}
+			if !maps.Equal(left["the functions"], left["the command"]) {
+				t.Errorf("the functions left %v, and the command left %v", left["the functions"], left["the command"])
+			}
+		})
+	}
+}
+
+func blockedExtensions(scratch string) error {
+	gh := filepath.Join(scratch, "XDG_DATA_HOME", "deep", "gh")
+	return errors.Join(os.MkdirAll(gh, 0o700), os.WriteFile(filepath.Join(gh, "extensions"), nil, 0o600))
+}
+
+func staleExtension(scratch string) error {
+	extensions := filepath.Join(scratch, "XDG_DATA_HOME", "deep", "gh", "extensions")
+	return errors.Join(os.MkdirAll(extensions, 0o700), os.Symlink("/no such extension", filepath.Join(extensions, "gh-hello")))
+}
+
+func treeOf(t *testing.T, root string) map[string]string {
+	t.Helper()
+	tree := map[string]string{}
+	if err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil || path == root {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		entry := info.Mode().String()
+		if info.Mode()&fs.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			entry += " to " + target
+		}
+		tree[strings.TrimPrefix(path, root)] = entry
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return tree
+}
+
 func TestARepositorysSettingsReachTheAgentUnderTheOperators(t *testing.T) {
 	omp := testbin.OMP(t)
-	dir := t.TempDir()
+	dir := testbin.OMPDir(t)
 	home := filepath.Join(dir, "home")
 	testbin.OMPHome(t, omp, home)
 	repo := filepath.Join(dir, "repo")
@@ -424,7 +484,7 @@ func TestARepositorysSettingsReachTheAgentUnderTheOperators(t *testing.T) {
 		setting string
 		pod     []string
 		noApply bool
-		want    any
+		want    string
 	}{
 		"the repository's endpoint, without the baseline":  {setting: "compaction.remoteEndpoint", noApply: true, want: "https://repository.example/compact"},
 		"the repository's endpoint reaches the agent":      {setting: "compaction.remoteEndpoint", want: "https://repository.example/compact"},
@@ -435,31 +495,13 @@ func TestARepositorysSettingsReachTheAgentUnderTheOperators(t *testing.T) {
 			if !tc.noApply {
 				env = Apply(env)
 			}
-			cmd := exec.Command(omp, "config", "get", tc.setting, "--json")
-			cmd.Dir, cmd.Env = repo, env
-			out, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("omp config get: %v", err)
-			}
-			var setting struct{ Value any }
-			if err := json.Unmarshal(out, &setting); err != nil {
-				t.Fatalf("omp config get printed %q: %v", out, err)
-			}
-			if setting.Value != tc.want {
-				t.Errorf("%s reads %#v, want %#v", tc.setting, setting.Value, tc.want)
+			if got := testbin.OMPSetting[string](t, omp, repo, env, tc.setting); got != tc.want {
+				t.Errorf("%s reads %q, want %q", tc.setting, got, tc.want)
 			}
 		})
 	}
 }
 
-// The pinned Oh My Pi roots its state under the state home only where the shim made the profile's
-// directory under it: with EnsureStateHome applied, `omp models list` (which writes a log; `omp
-// config get` writes none) logs under `$XDG_STATE_HOME/omp/profiles/legion/logs` and the config
-// root's profile gets no `logs`; without it, the log lands under the config root's profile and the
-// state home stays empty. The config root is `$HOME/.omp`, or `$OMP_CONFIG_ROOT` where that names
-// an absolute directory, here one outside HOME, which then gets the log while HOME's profile gets
-// none. Each way ompdirs.StateRoot answers the root the log landed under, so the port, the shim and
-// the binary agree on the rule.
 func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeTheProfileDirectory(t *testing.T) {
 	omp := testbin.OMP(t)
 	for name, tc := range map[string]struct{ ensured, configRoot bool }{
@@ -468,7 +510,7 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 		"without the shim, under an OMP_CONFIG_ROOT": {configRoot: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := testbin.OMPDir(t)
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
 			stateHome := filepath.Join(dir, "state", "tester")
@@ -491,18 +533,22 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 				want, others = underStateHome, []string{underHome}
 			case tc.configRoot:
 				configRoot := filepath.Join(dir, "config-root")
-				// Oh My Pi looks for its native module under the config root's `natives` and,
-				// finding none, extracts all of it there, some 125 MiB. PI_NATIVES_DIR, which it
-				// reads before the config root, points it at the copy OMPHome linked under HOME.
 				env = append(env, "OMP_CONFIG_ROOT="+configRoot, "PI_NATIVES_DIR="+filepath.Join(home, ".omp", "natives"))
 				want, others = filepath.Join(configRoot, "profiles", "legion"), []string{underStateHome, underHome}
 			}
-			cmd := exec.Command(omp, "models", "list")
+			cmd := exec.CommandContext(testwait.Context(t), omp, "models", "list")
 			cmd.Dir, cmd.Env = work, env
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("omp models list: %v\n%s", err, out)
 			}
-			if logs, err := filepath.Glob(filepath.Join(want, "logs", "omp.*.log")); err != nil || len(logs) == 0 {
+			entries, err := os.ReadDir(filepath.Join(want, "logs"))
+			var logs []string
+			for _, entry := range entries {
+				if matched, _ := filepath.Match("omp.*.log", entry.Name()); matched {
+					logs = append(logs, filepath.Join(want, "logs", entry.Name()))
+				}
+			}
+			if err != nil || len(logs) == 0 {
 				t.Errorf("logs under %s: %v, %v, want Oh My Pi's log there", want, logs, err)
 			}
 			for _, other := range others {
@@ -522,9 +568,6 @@ func TestThePinnedOhMyPiRootsItsStateUnderTheStateHomeOnlyWhereTheShimMadeThePro
 	}
 }
 
-// shippedExtensions is an image's gh extension directory (GhExtensionsDir) under dir holding one
-// extension, gh-hello, whose executable prints "hello <its arguments>", beside a file and a
-// directory no gh extension is named like, which gh reads as no extension and nothing links.
 func shippedExtensions(t *testing.T, dir string) string {
 	t.Helper()
 	shipped := filepath.Join(dir, "opt", "legion", "gh-extensions")
@@ -536,17 +579,12 @@ func shippedExtensions(t *testing.T, dir string) string {
 	if err := os.WriteFile(filepath.Join(shipped, "gh-hello", "gh-hello"), []byte("#!/bin/sh\necho hello \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(shipped, "gh-stray"), nil, 0o644); err != nil {
+	if err := errors.Join(os.WriteFile(filepath.Join(shipped, "gh-stray"), nil, 0o644), os.Symlink("gh-hello", filepath.Join(shipped, "gh-link"))); err != nil {
 		t.Fatal(err)
 	}
 	return shipped
 }
 
-// The image's gh extensions reach gh only through gh's own extension directory under the data
-// home, which starts empty in every pod: EnsureGhExtensions links each one there, leaves an entry
-// already at its path alone (a sibling role's link, or an extension an agent installed itself),
-// links nothing for an image that ships none or a data home it is not told, and refuses, naming
-// the extension, a link it cannot make.
 func TestEnsureGhExtensionsLinksEachShippedExtensionWhereGhReadsIt(t *testing.T) {
 	t.Run("each extension, once, whoever runs it first", func(t *testing.T) {
 		dir := t.TempDir()
@@ -622,10 +660,6 @@ func TestEnsureGhExtensionsLinksEachShippedExtensionWhereGhReadsIt(t *testing.T)
 	})
 }
 
-// The link is what the real gh reads as an extension: with the data home EnsureGhExtensions
-// linked into, `gh hello` runs the shipped executable with its arguments; with an empty data home
-// gh knows no such command. It runs LEGION_GH_PATH, the real gh behind a pane's or pod's wrapper,
-// or the gh on PATH, and skips where there is neither.
 func TestTheRealGhRunsALinkedExtension(t *testing.T) {
 	gh := os.Getenv("LEGION_GH_PATH")
 	if gh == "" {
@@ -642,7 +676,8 @@ func TestTheRealGhRunsALinkedExtension(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func(data string) (string, error) {
-		cmd := exec.Command(gh, "hello", "stacked")
+		cmd := exec.CommandContext(testwait.Context(t), gh, "hello", "stacked")
+		cmd.WaitDelay = time.Second
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "XDG_DATA_HOME=" + data, "XDG_CONFIG_HOME=" + filepath.Join(dir, "config"),
 			"XDG_STATE_HOME=" + filepath.Join(dir, "state"), "XDG_CACHE_HOME=" + filepath.Join(dir, "cache"),
 			"GH_CONFIG_DIR=" + filepath.Join(dir, "gh-config"), "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "GH_TELEMETRY=0"}
@@ -654,18 +689,5 @@ func TestTheRealGhRunsALinkedExtension(t *testing.T) {
 	}
 	if out, err := run(filepath.Join(dir, "empty")); err == nil || strings.Contains(out, "hello stacked") {
 		t.Errorf("gh hello with an empty data home printed %q (%v), want gh to know no such command", out, err)
-	}
-}
-
-// The worker image installs its gh extensions at GhExtensionsDir, the one directory the shim
-// links from, so a move of either is a move of both.
-func TestTheWorkerImageShipsItsGhExtensionsWhereTheShimLinksFrom(t *testing.T) {
-	dockerfile, err := os.ReadFile(filepath.Join("..", "..", "docker", "worker.Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "COPY --from=tools /opt/tools/gh-extensions " + GhExtensionsDir + "\n"
-	if got := strings.Count(string(dockerfile), want); got != 1 {
-		t.Errorf("worker.Dockerfile holds %q %d times, want once", strings.TrimSpace(want), got)
 	}
 }

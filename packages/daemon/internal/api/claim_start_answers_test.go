@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -22,24 +24,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The tests of dispatch://INFRA-5649: what the operator's and the controller's claim routes answer
-// when the start they ask for waits for an admission slot (R1), when the start is refused after a
-// fresh session has left the claim's session behind (R2), when the caller is below the contract
-// that changed those answers (R3), and while the start a retry or a resume runs has not ended (R4).
-
-// slotBaseContract() is the contract just below the entry this change adds (claimStartContract): a
-// caller there reads the answers it read before.
 func slotBaseContract() int { return entryNumber(claimStartContract) - 1 }
 
-// slotNewContract() is the number of the entry this change adds (claimStartContract), which the
-// build's order gives it (entryNumber): a caller stating it is served the new answers. Both are
-// functions: no package-level initializer reads a value the registry derives (registerEntry).
 func slotNewContract() int { return entryNumber(claimStartContract) }
 
-// waitingTree records LEGION-208, the root, standing in planning, so the workflow's restart of a
-// worker on its child LEGION-209 is not refused for a tree that lingers.
 func waitingTree(t *testing.T, h *harness) {
 	t.Helper()
 	root := "LEGION-208"
@@ -47,10 +39,7 @@ func waitingTree(t *testing.T, h *harness) {
 		Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
 }
 
-// failedWorkerInPhase is LEGION-209's worker on role, registered and ready, with the issue standing in the
-// phase at, then failed: its process was found gone and the runtime refused every relaunch. The
-// issue holds no admission slot unless the case puts one there (slotOf).
-func failedWorkerInPhase(t *testing.T, h *harness, role claim.Role, at phase.Phase) claim.Token {
+func exhaustedWorkerInPhase(t *testing.T, h *harness, role claim.Role, at phase.Phase) claim.Token {
 	t.Helper()
 	waitingTree(t, h)
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", role)
@@ -66,13 +55,12 @@ func failedWorkerInPhase(t *testing.T, h *harness, role claim.Role, at phase.Pha
 	if err := m.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *loc, Kind: runtime.Gone}}); err == nil {
 		t.Fatal("the relaunches the runtime refused answered no error")
 	}
-	if got := h.stored(token); got.State != supervise.StateFailed || got.Session != "ses_"+string(role) {
-		t.Fatalf("the %s is %s recording session %q, want it failed on ses_%s", role, got.State, got.Session, role)
+	if got := h.stored(token); got.State != supervise.StateExhausted || got.Session != "ses_"+string(role) {
+		t.Fatalf("the %s is %s recording session %q, want it exhausted on ses_%s", role, got.State, got.Session, role)
 	}
 	return token
 }
 
-// slotOf gives issue an admission slot, as admission's promotion does.
 func slotOf(t *testing.T, h *harness, issue string) {
 	t.Helper()
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -82,7 +70,6 @@ func slotOf(t *testing.T, h *harness, issue string) {
 	}
 }
 
-// blockedBy has the mirror of Dispatch say issue is blocked by blocker, which is in progress.
 func blockedBy(t *testing.T, h *harness, issue, blocker string) {
 	t.Helper()
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -98,7 +85,6 @@ func blockedBy(t *testing.T, h *harness, issue, blocker string) {
 	}
 }
 
-// claimableStarts is every start row of issue that a lane may run now (record.Store.DueRows).
 func claimableStarts(t *testing.T, h *harness, issue string) []record.OutboxRow {
 	t.Helper()
 	var due []record.OutboxRow
@@ -122,32 +108,28 @@ func claimableStarts(t *testing.T, h *harness, issue string) []record.OutboxRow 
 	return starts
 }
 
-// stating is the header of a caller that states contract as its plugin's.
 func stating(contract int) http.Header {
 	return http.Header{pluginContractHeader: {strconv.Itoa(contract)}}
 }
 
-// R1: a fresh session of a failed tester whose issue stands in testing, a phase that keeps an
-// admission slot, while the issue holds none, queues the phase's start behind that slot and runs
-// nothing. Both doors name the wait, the claim stays failed with no session, and a caller at the
-// base contract reads no sentence, as before.
 func TestAFreshSessionWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h, _ := freshSessionWorkflow(t)
-			token := failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
+			token := exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
 			spawns, resumes := len(h.runtime.CallsOf("Spawn")), len(h.runtime.CallsOf("Resume"))
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleTester, nil)
 
 			door.wantStartAnswered(t, recorder)
-			want := string(token) + " stays failed with its recorded session ses_tester left behind, and the start of its phase testing " +
+			want := string(token) + " stays exhausted with its recorded session ses_tester left behind, and the start of its phase testing " +
 				"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"
 			if got := freshSessionNote(t, recorder); got != want {
 				t.Errorf("the answer says %q, want %q", got, want)
 			}
-			if after := h.stored(token); after.State != supervise.StateFailed || after.Session != "" {
-				t.Errorf("the claim is %s recording session %q, want it failed with no session", after.State, after.Session)
+			if after := h.stored(token); after.State != supervise.StateExhausted || after.Session != "" {
+				t.Errorf("the claim is %s recording session %q, want it exhausted with no session", after.State, after.Session)
 			}
 			if got := len(h.runtime.CallsOf("Spawn")) + len(h.runtime.CallsOf("Resume")); got != spawns+resumes {
 				t.Errorf("the runtime was asked for %d launches, want the %d made before: the start waits for the slot", got, spawns+resumes)
@@ -155,7 +137,7 @@ func TestAFreshSessionWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 		})
 		t.Run(door.name+" stating the base contract", func(t *testing.T) {
 			h, _ := freshSessionWorkflow(t)
-			failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
+			exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleTester, stating(slotBaseContract()))
 
@@ -167,43 +149,39 @@ func TestAFreshSessionWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	}
 }
 
-// R1: the plain `legion claims retry` of a failed tester whose issue holds no slot answers 202, as
-// it did, and names the wait, with the claim still failed on the session it recorded.
 func TestAPlainRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
+	t.Parallel()
 	h, _ := freshSessionWorkflow(t)
-	token := failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
+	token := exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
 
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
 
 	if recorder.Code != http.StatusAccepted {
 		t.Fatalf("the retry = %d, want 202; body %s", recorder.Code, recorder.Body)
 	}
-	want := string(token) + " stays failed, and the start of its phase testing " +
+	want := string(token) + " stays exhausted, and the start of its phase testing " +
 		"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"
 	if got := freshSessionNote(t, recorder); got != want {
 		t.Errorf("the answer says %q, want %q", got, want)
 	}
-	if after := h.stored(token); after.State != supervise.StateFailed || after.Session != "ses_tester" {
-		t.Errorf("the claim is %s recording session %q, want it failed on the session it recorded", after.State, after.Session)
+	if after := h.stored(token); after.State != supervise.StateExhausted || after.Session != "ses_tester" {
+		t.Errorf("the claim is %s recording session %q, want it exhausted on the session it recorded", after.State, after.Session)
 	}
 }
 
-// R1: the controller's own plain retry, through the agent door, of a failed tester whose issue
-// holds no slot answers 202 with the claim's state still failed and the wait named in
-// phaseNotRestarted; where the issue holds its slot it names none, and a caller below the new
-// contract is served the answer without the key.
 func TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
+	t.Parallel()
 	t.Run("the issue holds no slot", func(t *testing.T) {
 		h, _ := freshSessionWorkflow(t)
-		token := failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
+		token := exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
 
 		wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleTester),
-			http.StatusAccepted, AgentActionResponse{State: "failed", PhaseNotRestarted: string(token) + " stays failed, and the start of its phase testing " +
+			http.StatusAccepted, AgentActionResponse{State: string(ClaimExhausted), PhaseNotRestarted: string(token) + " stays exhausted, and the start of its phase testing " +
 				"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"})
 	})
 	t.Run("the issue holds its slot", func(t *testing.T) {
 		h, _ := freshSessionWorkflow(t)
-		failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
+		exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
 		slotOf(t, h, "LEGION-209")
 
 		recorder := askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleTester)
@@ -215,7 +193,7 @@ func TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	})
 	t.Run("a caller below the new contract", func(t *testing.T) {
 		h, _ := freshSessionWorkflow(t)
-		failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
+		exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
 
 		recorder := h.request(http.MethodPost, "/legion/v1/agents/retry",
 			ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: "LEGION-209", Role: string(claim.RoleTester)}, stating(slotBaseContract()))
@@ -225,18 +203,124 @@ func TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	})
 }
 
-// R1: the wait names the issues the issue waits on, read from the mirror of Dispatch.
+func TestRetryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T) {
+	t.Parallel()
+	retryOfRetiredReviewerUsesItsIssuesCurrentTree(t, false)
+}
+
+func TestRetryDoesNotJoinALaterOperatorLifetimeOfThePreviousTree(t *testing.T) {
+	t.Parallel()
+	retryOfRetiredReviewerUsesItsIssuesCurrentTree(t, true)
+}
+
+func retryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T, reopenOldTree bool) {
+	t.Helper()
+	h, _ := freshSessionWorkflow(t)
+	const issue, oldTree, newTree = "LEGION-209", "LEGION-208", "LEGION-210"
+	const session = "ses_reviewer"
+	token, _ := h.launchIn(oldTree, issue, claim.RoleReviewer)
+	h.ready(token, session, 1)
+	if stopped := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); stopped.Code != http.StatusOK {
+		t.Fatalf("stop reviewer = %d: %s", stopped.Code, stopped.Body)
+	}
+	if before := h.stored(token); before.State != supervise.StateQueued || before.Tree != oldTree || before.Session != session {
+		t.Fatalf("before retry: state = %s, tree = %s, session = %s", before.State, before.Tree, before.Session)
+	}
+
+	parent := newTree
+	h.recordIssue(record.Issue{Key: issue, Project: testDispatchProject, Tree: newTree, Parent: &parent,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: issue,
+		Generation: 4, Phase: phase.Implementing, Status: "in_progress"})
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, newTree, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	linger := time.Now().Add(-time.Minute)
+	h.recordIssue(record.Issue{Key: oldTree, Project: testDispatchProject, Tree: oldTree, Title: oldTree,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Generation: 1, Phase: phase.Done, Status: "done", LingerUntil: &linger})
+	closed, reserved, err := h.store.ReserveWorkflowTreeCleanup(h.ctx, testProject, oldTree, 1)
+	if err != nil || !reserved {
+		t.Fatalf("reserve previous tree cleanup: reserved = %t, err = %v", reserved, err)
+	}
+	if err := h.store.CleanupReservedTree(h.ctx, testProject, oldTree, closed.Epoch, h.runtime); err != nil {
+		t.Fatalf("confirm previous tree cleanup: %v", err)
+	}
+	if reopenOldTree {
+		later, err := h.store.OpenTreeLifecycle(h.ctx, testProject, oldTree, treelifecycle.AuthorityOperator)
+		if err != nil || !later.HeldByOperator() || later.Epoch != closed.Epoch+1 {
+			t.Fatalf("reopen previous tree for the operator: lifecycle = %+v, err = %v", later, err)
+		}
+	}
+
+	retried := askAgentAction(t, h, "/legion/v1/agents/retry", issue, claim.RoleReviewer)
+	if retried.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d, want 202: %s", retried.Code, retried.Body)
+	}
+	startEnded(h, token)
+	after := h.stored(token)
+	if after.State != supervise.StateLaunching || after.Tree != newTree || after.OperatorTree || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s (the operator's %t), session = %s; want launching in the workflow's %s on %s",
+			after.State, after.Tree, after.OperatorTree, after.Session, newTree, session)
+	}
+}
+
+func TestRetryKeepsTheTreeAnOperatorStillHolds(t *testing.T) {
+	t.Parallel()
+	h, _ := freshSessionWorkflow(t)
+	const issue, operatorTree, workflowTree = "LEGION-209", "LEGION-208", "LEGION-210"
+	const session = "ses_reviewer"
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, operatorTree, treelifecycle.AuthorityOperator); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, workflowTree, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	parent := workflowTree
+	h.recordIssue(record.Issue{Key: issue, Project: testDispatchProject, Tree: workflowTree, Parent: &parent,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: issue,
+		Generation: 4, Phase: phase.Implementing, Status: "in_progress"})
+
+	spawned := h.operator(http.MethodPost, "/legion/v1/operator/claims",
+		SpawnRequest{Tree: operatorTree, Issue: issue, Role: claim.RoleReviewer})
+	if spawned.Code != http.StatusCreated {
+		t.Fatalf("spawn reviewer = %d, want 201: %s", spawned.Code, spawned.Body)
+	}
+	token, err := claim.NewToken(testProject, issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ready(token, session, 1)
+	if stopped := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); stopped.Code != http.StatusOK {
+		t.Fatalf("stop reviewer = %d: %s", stopped.Code, stopped.Body)
+	}
+	if before := h.stored(token); before.State != supervise.StateQueued || before.Tree != operatorTree || before.Session != session {
+		t.Fatalf("before retry: state = %s, tree = %s, session = %s", before.State, before.Tree, before.Session)
+	}
+
+	retried := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+	if retried.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d, want 202: %s", retried.Code, retried.Body)
+	}
+	startEnded(h, token)
+	after := h.stored(token)
+	if after.State != supervise.StateLaunching || after.Tree != operatorTree || !after.OperatorTree || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s (the operator's %t), session = %s; want launching in the operator's %s on %s",
+			after.State, after.Tree, after.OperatorTree, after.Session, operatorTree, session)
+	}
+}
+
 func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h, _ := freshSessionWorkflow(t)
-			token := failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
+			token := exhaustedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
 			blockedBy(t, h, "LEGION-209", "LEGION-300")
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
 			door.wantStartAnswered(t, recorder)
-			want := string(token) + " stays failed with its recorded session ses_implementer left behind, and the start of its phase implementing " +
+			want := string(token) + " stays exhausted with its recorded session ses_implementer left behind, and the start of its phase implementing " +
 				"waits for an admission slot of LEGION-209, which holds none and waits on LEGION-300; `read_state` (`legion claims list`) shows its state"
 			if got := freshSessionNote(t, recorder); got != want {
 				t.Errorf("the answer says %q, want %q", got, want)
@@ -245,39 +329,60 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 	}
 }
 
-// R1: a suspended worker runs again at once, in a new session, and only its phase's task waits
-// for the slot; the sentence says both.
-func TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns(t *testing.T) {
+func TestAFreshSessionOfAWorkerWhoseIssueHoldsNoSlotStartsNoProcessBesideTheOneThatRuns(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
-		t.Run(door.name, func(t *testing.T) {
-			h, _ := freshSessionWorkflow(t)
-			waitingTree(t, h)
-			// The controller's suspension, which both doors may lift: the agent door refuses the
-			// controller an agent the operator's suspension holds (agentDoor).
-			token := controllerSuspendedImplementer(t, h)
+		for _, tc := range []struct {
+			name    string
+			start   func(t *testing.T, h *harness) claim.Token
+			blocker string
+			says    string
+			state   supervise.ClaimState
+			spawns  int
+		}{
+			{"an ended worker stays queued", endedImplementer, "",
+				"stays queued with its recorded session ses_implementer left behind, and the start of its phase", supervise.StateQueued, 0},
+			{"an ended worker of a blocked issue stays queued", endedImplementer, "LEGION-300",
+				"stays queued with its recorded session ses_implementer left behind, and the start of its phase", supervise.StateQueued, 0},
+			{"a ready worker's process is replaced", readyImplementer, "",
+				"is back in a new session, and the task of its phase", supervise.StateLaunching, 1},
+		} {
+			t.Run(door.name+": "+tc.name, func(t *testing.T) {
+				h, _ := freshSessionWorkflow(t)
+				waitingTree(t, h)
+				token := tc.start(t, h)
+				none := "holds none"
+				if tc.blocker != "" {
+					blockedBy(t, h, "LEGION-209", tc.blocker)
+					none += " and waits on " + tc.blocker
+				}
+				spawns := len(h.runtime.CallsOf("Spawn"))
 
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
+				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
-			door.wantStartAnswered(t, recorder)
-			want := string(token) + " is back in a new session, and the task of its phase implementing " +
-				"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"
-			if got := freshSessionNote(t, recorder); got != want {
-				t.Errorf("the answer says %q, want %q", got, want)
-			}
-			m, _ := h.supervisor.Machine(token)
-			if after := m.Claim(); after.State != supervise.StateLaunching || after.Session != "" {
-				t.Errorf("the claim is %s recording session %q, want it launching in a new session", after.State, after.Session)
-			}
-		})
+				door.wantStartAnswered(t, recorder)
+				want := string(token) + " " + tc.says + " implementing waits for an admission slot of LEGION-209, which " + none +
+					"; `read_state` (`legion claims list`) shows its state"
+				if got := freshSessionNote(t, recorder); got != want {
+					t.Errorf("the answer says %q, want %q", got, want)
+				}
+				if after := startEnded(h, token); after.State != tc.state || after.Session != "" {
+					t.Errorf("the claim is %s recording session %q, want it %s with no session", after.State, after.Session, tc.state)
+				}
+				if got := len(h.runtime.CallsOf("Spawn")) - spawns; got != tc.spawns {
+					t.Errorf("the fresh session made %d spawns, want %d", got, tc.spawns)
+				}
+			})
+		}
 	}
 }
 
-// R1: where the issue holds its slot the start is claimable at once, and no sentence is written.
 func TestAFreshSessionOfAWorkerWhoseIssueHoldsItsSlotNamesNoWait(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h, _ := freshSessionWorkflow(t)
-			failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
+			exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
 			slotOf(t, h, "LEGION-209")
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleTester, nil)
@@ -293,43 +398,42 @@ func TestAFreshSessionOfAWorkerWhoseIssueHoldsItsSlotNamesNoWait(t *testing.T) {
 	}
 }
 
-// refusedAfterTheForget is the sentence of a fresh session whose start was refused once the
-// claim's recorded session had been left behind (R2).
 func refusedAfterTheForget(token claim.Token, session, refusal string, state supervise.ClaimState) string {
 	return string(token) + " left its recorded session " + session + " behind for a fresh session, and its start was refused: " +
 		refusal + ". It is " + string(state) + " now, with no session recorded; `read_state` (`legion claims list`) shows its state"
 }
 
-// R2: once the fresh session has left the session behind, the workflow's refusal of the restart
-// changes nothing of that: the claim has changed, so both doors answer 200 with the refusal, and
-// the claim stays retired with no session. It takes the place of
-// TestTheOperatorsRefusedFreshSessionRetryHasAlreadyForgottenTheSession, which held the 409.
+func exhaustedImplementer(t *testing.T, handler intake.Handler) (*harness, claim.Token) {
+	t.Helper()
+	h := freshSessionHarness(t, handler)
+	return h, exhaustedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
+}
+
 func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
-			facts := &heldRetrier{lingers: true}
-			h, token := stoppedImplementer(t, facts)
-			heldIssue(t, h, phase.Implementing)
+			const reason = "the worker's step is no longer current"
+			facts := &factRecorder{refusal: &intake.Refusal{Status: http.StatusConflict, Code: "PHASE_NOT_RESTARTED", Message: reason}}
+			h, token := exhaustedImplementer(t, facts)
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("the fresh session = %d, want 200: the forget changed the claim; body %s", recorder.Code, recorder.Body)
 			}
-			want := refusedAfterTheForget(token, "ses_implementer", "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched "+
-				string(token)+": its tree lingers, and a lingering tree's members stay where they stood", supervise.StateRetired)
+			wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: token, FreshSession: true})
+			want := refusedAfterTheForget(token, "ses_implementer", reason, supervise.StateExhausted)
 			if got := freshSessionNote(t, recorder); got != want {
 				t.Errorf("the answer says %q, want %q", got, want)
 			}
-			if after := h.stored(token); after.State != supervise.StateRetired || after.Session != "" || after.SessionFile != "" {
-				t.Errorf("the claim is %s recording session %q (%q), want it retired with no session", after.State, after.Session, after.SessionFile)
+			if after := h.stored(token); after.State != supervise.StateExhausted || after.Session != "" || after.SessionFile != "" {
+				t.Errorf("the claim is %s recording session %q (%q), want it exhausted with no session", after.State, after.Session, after.SessionFile)
 			}
 		})
 	}
 }
 
-// failingRestarter fails the restart of a phase as a store failure would: the fact's apply answers
-// an error, which restartWorkedPhase answers 500. Every fact is recorded first.
 type failingRestarter struct{ factRecorder }
 
 func (r *failingRestarter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -340,14 +444,11 @@ func (r *failingRestarter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fac
 	return result, err
 }
 
-// R2 names refusals: a failure of the daemon's own after the forget is none, so the restart the
-// store did not take stays a 500 at both doors, and its error says the session was left behind,
-// since the claim changed. Answered 200 as "its start was refused", the caller would read a start
-// the workflow refused where the daemon only failed to record it.
 func TestARestartThatFailsAfterTheForgetStaysAFailure(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
-			h, token := stoppedImplementer(t, &failingRestarter{})
+			h, token := exhaustedImplementer(t, &failingRestarter{})
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
@@ -366,36 +467,63 @@ func TestARestartThatFailsAfterTheForgetStaysAFailure(t *testing.T) {
 	}
 }
 
-// failedRoot is the tree's root architect, spawned by the operator, registered and ready, then
-// failed: its process was found gone and the runtime refused every relaunch.
+// failedArchitect fails a running architect as the daemon fails a claim whose session name another
+// claim holds (supervise.SessionConflict). An architect spends no budget: the launches the runtime
+// refuses keep it launching, so a test reaches a failed architect through an end that spends none.
+func failedArchitect(t *testing.T, h *harness, token claim.Token) supervise.Claim {
+	t.Helper()
+	m, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatalf("the supervisor holds no machine of %s", token)
+	}
+	if err := m.Handle(h.ctx, supervise.SessionConflict{Claim: token, Reason: "session name not its own: session " + m.Claim().Session}); err != nil {
+		t.Fatalf("fail %s over a session name not its own: %v", token, err)
+	}
+	failed := h.stored(token)
+	if failed.State != supervise.StateFailed {
+		t.Fatalf("the architect is %s, want it failed over a session name not its own", failed.State)
+	}
+	return failed
+}
+
+// wantArchitectStillRetrying checks what the launches the runtime refused leave of an architect,
+// which spends no budget: it stays launching with no process and no failure, counting the refused
+// launches, and holds the wake that launches it again.
+func wantArchitectStillRetrying(t *testing.T, h *harness, token claim.Token, failures int) supervise.Claim {
+	t.Helper()
+	m, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatalf("the supervisor holds no machine of %s", token)
+	}
+	stored := h.stored(token)
+	if stored.State != supervise.StateLaunching || stored.Locator != nil || stored.Failure != "" || stored.Budgets.LaunchFailures != failures {
+		t.Fatalf("the architect whose launches the runtime refused is %s over %+v failing %q with budgets %+v, "+
+			"want it launching with no process and no failure, counting %d refused launches", stored.State, stored.Locator, stored.Failure, stored.Budgets, failures)
+	}
+	if held := m.View().WakeWaiting; held == nil || held.Kind != supervise.WakeLaunchHeld {
+		t.Fatalf("the architect holds wake %+v, want a %s wake that launches it again", held, supervise.WakeLaunchHeld)
+	}
+	return stored
+}
+
 func failedRoot(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
 	}
 	h.ready(architectToken, "ses_architect", 1)
-	refused := fake.SpawnResult{Err: errors.New("the runtime refused the relaunch")}
-	h.runtime.ScriptResume(refused, refused)
-	m, _ := h.supervisor.Machine(architectToken)
-	if err := m.Handle(h.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Gone}}); err == nil {
-		t.Fatal("the relaunches the runtime refused answered no error")
-	}
-	if got := h.stored(architectToken); got.State != supervise.StateFailed || got.Session != "ses_architect" {
-		t.Fatalf("the root is %s recording session %q, want it failed on ses_architect", got.State, got.Session)
+	if got := failedArchitect(t, h, architectToken); got.Session != "ses_architect" {
+		t.Fatalf("the failed root records session %q, want ses_architect", got.Session)
 	}
 	return architectToken
 }
 
-// R2: the machine's own refusal of the retry that would start a failed architect, met after the
-// fresh session left its session behind, is answered as the workflow's refusal is: 200 at both
-// doors with the refusal in the sentence, and the claim failed with no session.
 func TestAMachineRetryRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := failedRoot(t, h)
-			// The tree's cleanup is reserved, so the retry's admission of the claim is refused
-			// (supervise's revive, store.AdmitClaim).
 			if _, err := h.store.Pool().Exec(h.ctx, "update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'"); err != nil {
 				t.Fatalf("reserve the tree's cleanup: %v", err)
 			}
@@ -418,49 +546,35 @@ func TestAMachineRetryRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	}
 }
 
-// R2: a claim suspended before the request is not stopped by the fresh session, only left without
-// its session, and then its resume is the start: once the forget ran, the machine's refusal of that
-// resume is answered as the other refusals after the forget are, 200 at both doors with the refusal
-// in the sentence, and the claim stays suspended with no session. The suspension is the
-// controller's, which both doors may lift (agentDoor refuses the controller the operator's).
-func TestAResumeRefusedAfterTheForgetOnASuspendedClaimAnswersTheRefusal(t *testing.T) {
+func TestAFreshSessionRefusedForAnEndedClaimLeavesTheClaimAsItWas(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
-			token := controllerSuspendedImplementer(t, h)
-			// The tree's cleanup is reserved, so the resume's admission of the claim is refused
-			// (supervise's revive, store.AdmitClaim).
+			token := holdingItsSlot(endedImplementer)(t, h)
 			if _, err := h.store.Pool().Exec(h.ctx, "update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'"); err != nil {
 				t.Fatalf("reserve the tree's cleanup: %v", err)
 			}
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("the fresh session = %d, want 200: the forget changed the claim; body %s", recorder.Code, recorder.Body)
+			if recorder.Code < 400 {
+				t.Fatalf("the fresh session = %d, want the refusal: nothing of the claim changed; body %s", recorder.Code, recorder.Body)
 			}
-			note := freshSessionNote(t, recorder)
-			prefix := string(token) + " left its recorded session ses_implementer behind for a fresh session, and its start was refused: "
-			suffix := ". It is suspended now, with no session recorded; `read_state` (`legion claims list`) shows its state"
-			if !strings.HasPrefix(note, prefix) || !strings.HasSuffix(note, suffix) || len(note) == len(prefix)+len(suffix) {
-				t.Errorf("the answer says %q, want %q, the machine's refusal, then %q", note, prefix, suffix)
-			}
-			if after := h.stored(token); after.State != supervise.StateSuspended || after.Session != "" {
-				t.Errorf("the claim is %s recording session %q, want it suspended with no session", after.State, after.Session)
+			if after := h.stored(token); after.State != supervise.StateQueued || after.Session != "ses_implementer" {
+				t.Errorf("the claim is %s recording session %q, want it queued on ses_implementer as before", after.State, after.Session)
 			}
 		})
 	}
 }
 
-// R3: a caller below the contract that changed these answers is answered as before: no sentence
-// for a start that waits for a slot, and the refusal itself, as an error, for a start refused after
-// the forget. A caller at this daemon's own contract gets the new answers.
 func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
+	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		for _, contract := range []int{slotBaseContract(), slotNewContract()} {
 			t.Run(door.name+": a start that waits for a slot, stating "+strconv.Itoa(contract), func(t *testing.T) {
 				h, _ := freshSessionWorkflow(t)
-				failedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
+				exhaustedWorkerInPhase(t, h, claim.RoleTester, phase.Testing)
 
 				recorder := door.ask(t, h, "LEGION-209", claim.RoleTester, stating(contract))
 
@@ -474,14 +588,16 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 				}
 			})
 			t.Run(door.name+": a restart refused after the forget, stating "+strconv.Itoa(contract), func(t *testing.T) {
-				facts := &heldRetrier{lingers: true}
-				h, token := stoppedImplementer(t, facts)
-				heldIssue(t, h, phase.Implementing)
+				const refusal = "the worker's step is no longer current"
+				facts := &factRecorder{refusal: &intake.Refusal{Status: http.StatusConflict, Code: "PHASE_NOT_RESTARTED", Message: refusal}}
+				h, token := exhaustedImplementer(t, facts)
 
 				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, stating(contract))
 
-				refusal := "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched " + string(token) +
-					": its tree lingers, and a lingering tree's members stay where they stood"
+				wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: token, FreshSession: true})
+				if after := h.stored(token); after.State != supervise.StateExhausted || after.Session != "" || after.SessionFile != "" {
+					t.Errorf("refused restart left the claim %s recording session %q (%q)", after.State, after.Session, after.SessionFile)
+				}
 				if contract == slotBaseContract() {
 					wantRefusal(t, recorder, http.StatusConflict, refusal)
 					return
@@ -489,7 +605,7 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 				if recorder.Code != http.StatusOK {
 					t.Fatalf("the fresh session asked at %d = %d, want 200; body %s", contract, recorder.Code, recorder.Body)
 				}
-				if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", refusal, supervise.StateRetired); got != want {
+				if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", refusal, supervise.StateExhausted); got != want {
 					t.Errorf("the answer says %q, want %q", got, want)
 				}
 			})
@@ -497,9 +613,6 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 	}
 }
 
-// hungStart is a runtime whose every start of a claim hangs until the test lets it go: the start
-// under Kubernetes that waits minutes on a pod. fail is what each start answers once let go, nil
-// for a start that comes up.
 type hungStart struct {
 	gate chan struct{}
 	once sync.Once
@@ -523,29 +636,18 @@ func hangStarts(t *testing.T, h *harness, fail error) *hungStart {
 
 func (s *hungStart) release() { s.once.Do(func() { close(s.gate) }) }
 
-// answerWithin is ask's answer, or a failure of the test when none comes within one second.
 func answerWithin(t *testing.T, what string, ask func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- ask() }()
-	select {
-	case recorder := <-answered:
-		return recorder
-	case <-time.After(time.Second):
-		t.Fatalf("%s did not answer within one second while its start hung", what)
-		return nil
-	}
+	return testwait.Receive(t, what+" to answer while its start hung", answered)
 }
 
-// startEnded waits for the decision that runs the claim's start to end: Machine.Claim waits for
-// the decision in flight.
 func startEnded(h *harness, token claim.Token) supervise.Claim {
 	m, _ := h.supervisor.Machine(token)
 	return m.Claim()
 }
 
-// operatorLaunching is the claim an operator route answered, held to the claim written launching
-// at a generation above before.
 func operatorLaunching(t *testing.T, recorder *httptest.ResponseRecorder, before uint64) OperatorClaim {
 	t.Helper()
 	if recorder.Code != http.StatusAccepted {
@@ -555,16 +657,34 @@ func operatorLaunching(t *testing.T, recorder *httptest.ResponseRecorder, before
 	if err := json.Unmarshal(recorder.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode %s: %v", recorder.Body, err)
 	}
-	if got.State != string(supervise.StateLaunching) || got.Generation <= before {
-		t.Fatalf("the answer is %s at generation %d, want launching above generation %d", got.State, got.Generation, before)
+	if got.State != string(ClaimStarting) || got.InTurn || got.Generation <= before {
+		t.Fatalf("the answer is %s (in a turn %t) at generation %d, want starting, in no turn, above generation %d", got.State, got.InTurn, got.Generation, before)
 	}
 	return got
 }
 
-// R4: the operator's retry of a failed architect is the machine's own, and answers once the
-// claim is written launching, while its start still hangs; the claim reaches ready once the start
-// ends. At main the route waits in Machine.Handle for the whole start.
+func retryEndsAfterItsAnswer(t *testing.T, h *harness, ended error, level slog.Level) claim.Token {
+	t.Helper()
+	token := failedRoot(t, h)
+	before := h.stored(token).Generation
+	hung := hangStarts(t, h, ended)
+	recorder := answerWithin(t, "the retry of the failed architect", func() *httptest.ResponseRecorder {
+		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+	})
+	operatorLaunching(t, recorder, before)
+	hung.release()
+	lines := h.serverLog.waitLines(t, testwait.Context(t), "api: a start answered while it ran ended in an error")
+	if len(lines) != 1 || !strings.Contains(lines[0], "level="+level.String()+" ") || !strings.Contains(lines[0], "claim="+string(token)) {
+		t.Fatalf("the start's end was logged as %q, want one line at %s naming %s", lines, level, token)
+	}
+	if errorLines := h.serverLog.lines("level=ERROR"); level != slog.LevelError && len(errorLines) != 0 {
+		t.Fatalf("the start's end logged %q at Error, want nothing at Error", errorLines)
+	}
+	return token
+}
+
 func TestARetryOfAFailedArchitectAnswersWhileItsStartRuns(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token := failedRoot(t, h)
 	before := h.stored(token).Generation
@@ -583,63 +703,33 @@ func TestARetryOfAFailedArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	}
 }
 
-// R4: the operator's resume of a suspended architect answers once the claim is written launching.
-func TestAResumeOfASuspendedArchitectAnswersWhileItsStartRuns(t *testing.T) {
-	h := newHarness(t)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
-		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
-	}
-	h.ready(architectToken, "ses_architect", 1)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/suspend", nil); recorder.Code != http.StatusOK {
-		t.Fatalf("suspend = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	before := h.stored(architectToken).Generation
-	hung := hangStarts(t, h, nil)
-
-	recorder := answerWithin(t, "the resume of the suspended architect", func() *httptest.ResponseRecorder {
-		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/resume", nil)
-	})
-
-	got := operatorLaunching(t, recorder, before)
-	hung.release()
-	startEnded(h, architectToken)
-	h.ready(architectToken, "ses_architect", got.Generation)
-	if after := h.stored(architectToken); after.State != supervise.StateReady {
-		t.Errorf("the architect is %s once its start ended, want ready", after.State)
-	}
-}
-
-// R4: the controller's own resume_agent, through the agent door, of an architect it suspended
-// answers once the claim is written launching, 202, while its start still hangs; the claim
-// reaches ready once the start ends. Posted through Machine.Handle, the door would wait out the
-// whole start, as the operator's resume did before this change.
-func TestTheControllersResumeOfASuspendedArchitectAnswersWhileItsStartRuns(t *testing.T) {
-	h := newHarness(t)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
-		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
-	}
-	h.ready(architectToken, "ses_architect", 1)
-	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-208", claim.RoleArchitect),
-		http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
-	hung := hangStarts(t, h, nil)
-
-	recorder := answerWithin(t, "the controller's resume of the suspended architect", func() *httptest.ResponseRecorder {
-		return askAgentAction(t, h, "/legion/v1/agents/resume", "LEGION-208", claim.RoleArchitect)
-	})
-
-	wantAgentActionAnswer(t, recorder, http.StatusAccepted, AgentActionResponse{State: "launching"})
-	hung.release()
-	after := startEnded(h, architectToken)
-	h.ready(architectToken, "ses_architect", after.Generation)
-	if got := h.stored(architectToken); got.State != supervise.StateReady {
-		t.Errorf("the architect is %s once its start ended, want ready", got.State)
+func TestAStartAnsweredWhileItRanThatEndsInALaunchWaitIsLoggedAsAWarning(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		ended error
+		level slog.Level
+	}{
+		{"a launch that waits for what its spec reads",
+			fmt.Errorf("Dispatch no longer allows the architect to start: %w", supervise.ErrLaunchWaits), slog.LevelWarn},
+		{"an issue that stopped before its process was made",
+			fmt.Errorf("spawn the architect: %w", runtime.ErrProcessStartStopped), slog.LevelWarn},
+		{"a launch wait joined to a fault",
+			errors.Join(supervise.ErrLaunchWaits, errors.New("the store did not answer")), slog.LevelError},
+		{"control: a refusal that is no wait", errors.New("the runtime refused the start"), slog.LevelError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			token := retryEndsAfterItsAnswer(t, h, tc.ended, tc.level)
+			if got := h.stored(token); tc.level == slog.LevelWarn && got.State != supervise.StateLaunching {
+				t.Fatalf("the architect whose launch waits is %s, want launching: it is tried again after retryAfter", got.State)
+			}
+		})
 	}
 }
 
-// R4: a fresh session of an architect answers once the claim is written launching, through both
-// doors and both of its starts: the retry of a failed one, and the resume of an idle one the
-// request suspended itself.
 func TestAFreshSessionOfAnArchitectAnswersWhileItsStartRuns(t *testing.T) {
+	t.Parallel()
 	idle := freshSessionCaseNamed(t, "an idle root architect")
 	for _, door := range freshSessionDoors() {
 		for _, arm := range []struct {
@@ -680,42 +770,32 @@ func TestAFreshSessionOfAnArchitectAnswersWhileItsStartRuns(t *testing.T) {
 	}
 }
 
-// R4: an operator's task for a suspended claim revives it (supervise's deliverResuming), and the
-// deliver is answered once the claim is written launching, 202, as the resume is, while the start
-// hangs; the claim reaches ready once the start ends, holding the task. At main the route waited
-// in Machine.Handle for the whole start.
-func TestAnOperatorsDeliverToASuspendedClaimAnswersWhileItsStartRuns(t *testing.T) {
+func TestAnOperatorsDeliverToAnEndedClaimQueuesTheTaskAndStartsNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the root = %d, want 201; body %s", recorder.Code, recorder.Body)
 	}
 	h.ready(architectToken, "ses_architect", 1)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/suspend", nil); recorder.Code != http.StatusOK {
-		t.Fatalf("suspend = %d, want 200; body %s", recorder.Code, recorder.Body)
-	}
-	before := h.stored(architectToken).Generation
-	hung := hangStarts(t, h, nil)
+	ended(t, h, architectToken)
+	launches := len(h.runtime.CallsOf("Spawn")) + len(h.runtime.CallsOf("Resume"))
 
-	recorder := answerWithin(t, "the deliver to the suspended architect", func() *httptest.ResponseRecorder {
-		return h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver", DeliverRequest{Task: "Look at the tree again."})
-	})
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/deliver", DeliverRequest{Task: "Look at the tree again."})
 
-	got := operatorLaunching(t, recorder, before)
-	if got.Pending == nil || got.Pending.Task != "Look at the tree again." {
-		t.Errorf("the deliver answered the pending task %+v, want the operator's task", got.Pending)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the deliver = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
-	hung.release()
-	startEnded(h, architectToken)
-	h.ready(architectToken, "ses_architect", got.Generation)
-	if after := h.stored(architectToken); after.State != supervise.StateReady && after.State != supervise.StateWorking {
-		t.Errorf("the architect is %s once its start ended, want it ready or at work on the task", after.State)
+	after := h.stored(architectToken)
+	if after.State != supervise.StateQueued || after.Pending == nil || after.Pending.Task != "Look at the tree again." {
+		t.Errorf("the architect is %s holding %+v, want it queued holding the operator's task", after.State, after.Pending)
+	}
+	if got := len(h.runtime.CallsOf("Spawn")) + len(h.runtime.CallsOf("Resume")); got != launches {
+		t.Errorf("the deliver asked the runtime for %d launches, want none", got-launches)
 	}
 }
 
-// R4: a start that fails after the route answered leaves its failure in the claim's state, which
-// `legion claims list` reads: the answer said the start was under way, and the state says how it
-// ended.
-func TestAStartThatFailsAfterTheAnswerReachesTheClaimsState(t *testing.T) {
+func TestAStartThatFailsAfterTheAnswerReachesTheClaimsStateWhileTheArchitectRetries(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token := failedRoot(t, h)
 	before := h.stored(token).Generation
@@ -728,6 +808,7 @@ func TestAStartThatFailsAfterTheAnswerReachesTheClaimsState(t *testing.T) {
 	operatorLaunching(t, recorder, before)
 	hung.release()
 	startEnded(h, token)
+	wantArchitectStillRetrying(t, h, token, 3)
 	listed := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list = %d, want 200; body %s", listed.Code, listed.Body)
@@ -740,16 +821,14 @@ func TestAStartThatFailsAfterTheAnswerReachesTheClaimsState(t *testing.T) {
 		if c.Token != token {
 			continue
 		}
-		if c.State != string(supervise.StateFailed) || !strings.Contains(c.LastStartFailure, "the runtime refused the start") || c.Failure == nil {
-			t.Fatalf("the list shows %s with start failure %q and failure %+v, want it failed by the start's refusal", c.State, c.LastStartFailure, c.Failure)
+		if c.State != string(ClaimStarting) || !strings.Contains(c.LastStartFailure, "the runtime refused the start") || c.Failure != nil {
+			t.Fatalf("the list shows %s with start failure %q and failure %+v, want it starting again, showing the start's refusal and no failure", c.State, c.LastStartFailure, c.Failure)
 		}
 		return
 	}
 	t.Fatalf("the list holds no claim %s: %s", token, listed.Body)
 }
 
-// freshSessionCaseNamed is the case of freshSessionCases with that name, so a test that reuses one
-// case's start holds no position in that table.
 func freshSessionCaseNamed(t *testing.T, name string) freshSessionCase {
 	t.Helper()
 	for _, c := range freshSessionCases() {
@@ -761,14 +840,10 @@ func freshSessionCaseNamed(t *testing.T, name string) freshSessionCase {
 	return freshSessionCase{}
 }
 
-// wantStartAnswered holds the status of a fresh session that started the agent, or queued its
-// phase's start, at this door: the controller's fresh_session answers 200, as its route answers
-// every success (AnswerFreshSession), and the operator's retry route 202, the start under way or
-// queued (dispatch://INFRA-5649 R1, R4), so a regression at either door fails here.
 func (d freshSessionDoor) wantStartAnswered(t *testing.T, recorder *httptest.ResponseRecorder) {
 	t.Helper()
 	want := http.StatusAccepted
-	if d.by == supervise.SuspendedByController {
+	if d.by == supervise.AskedByController {
 		want = http.StatusOK
 	}
 	if recorder.Code != want {

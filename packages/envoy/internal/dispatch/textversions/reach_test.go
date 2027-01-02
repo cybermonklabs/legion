@@ -19,22 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reachMargin is the margin the reach tests compute the reach with, on their store and on their
-// fill (store.Store.TextVersionsReachMargin, filler.reachMargin): 50 ms where every serving
-// process computes it with 1 s, so their waits on the database's clock pass it sooner. It is a
-// span on the database's clock, which no clock of the module reaches, and no verdict reads it:
-// each test waits until that clock has passed it (pastTheMargin), and then asserts which
-// transaction or event holds the reach back. That the store and the fill compute the reach with
-// it, and not with the 1 s a margin they ignored would leave, reachFixture checks for every
-// reach test before it runs.
 const reachMargin = 50 * time.Millisecond
 
-// TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent holds the reach before the start of a
-// transaction that wrote an event and is still open: transaction A writes an event and stays open
-// while B's later event commits. The horizon stands below A's event, so a pass of the fill writes
-// neither, and the reach it stores and the reach a read computes stay before A's start; once A
-// commits and before the fill writes its event they still do. Once the fill runs, the reach passes
-// both starts and both events have their rows.
 func TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent(t *testing.T) {
 	t.Parallel()
 	database, broker, fill := reachFixture(t)
@@ -45,7 +31,7 @@ func TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent(t *testing.T) {
 	pastTheMargin(t, database, begun.startedAt)
 	aEvent := appendCommentEvent(t, a, broker, "comment.created", uuid.NewString(), "The audit starts on Tuesday.", aStart)
 	b := begun.commit(t, broker, otherIssue)
-	if _, err := fill.pass(ctx); err != nil {
+	if _, err := fill.Pass(ctx); err != nil {
 		t.Fatalf("a pass of the fill while A is open: %v", err)
 	}
 	if rows := textversionstest.RowsOf(t, database, aEvent, b.id); rows != 0 {
@@ -63,13 +49,6 @@ func TestTheReachStaysBeforeAnOpenTransactionThatWroteAnEvent(t *testing.T) {
 	awaitReachPast(t, database, aStart, b.startedAt)
 }
 
-// TestTheReachStaysBeforeAnOpenTransactionThatHasWrittenNothing holds the reach before the start
-// of an open transaction that has written no event yet: transaction A begins and has written
-// nothing while B's event commits, and the fill writes B's event, which the horizon passes since
-// A holds no transaction id. The reach stays before A's start all the same, since A can still
-// write an event that carries it; once A writes one and commits, and before the fill writes it,
-// the reach still does. Once the fill runs, the reach passes both starts and both events have
-// their rows.
 func TestTheReachStaysBeforeAnOpenTransactionThatHasWrittenNothing(t *testing.T) {
 	t.Parallel()
 	database, broker, fill := reachFixture(t)
@@ -96,13 +75,6 @@ func TestTheReachStaysBeforeAnOpenTransactionThatHasWrittenNothing(t *testing.T)
 	awaitReachPast(t, database, aStart, b.startedAt)
 }
 
-// TestTheReachStaysBeforeACommittedEventTheFillHasNotWritten holds the reach before the start of a
-// committed event the fill has not written, though the cursor stands past a later one: A begins
-// first and B second, B's event commits, and then A's, which draws the later id and carries the
-// earlier start. A batch up to the horizon a pass read before A committed writes B's event and
-// not A's, so the cursor stands past an event whose start is later than A's; the reach it stores
-// and the reach a read computes stay before A's start, which no transaction holds open any more.
-// Once the fill runs, the reach passes both starts and both events have their rows.
 func TestTheReachStaysBeforeACommittedEventTheFillHasNotWritten(t *testing.T) {
 	t.Parallel()
 	database, broker, fill := reachFixture(t)
@@ -119,6 +91,7 @@ func TestTheReachStaysBeforeACommittedEventTheFillHasNotWritten(t *testing.T) {
 	if safe != b.id {
 		t.Fatalf("the horizon is %d; want B's event %d, the newest", safe, b.id)
 	}
+	_, log := fill.horizon.ProvenLog()
 	aEvent := appendCommentEvent(t, a, broker, "comment.created", uuid.NewString(), "The audit starts on Tuesday.", aStart)
 	if err := a.Commit(ctx); err != nil {
 		t.Fatalf("commit A: %v", err)
@@ -126,7 +99,7 @@ func TestTheReachStaysBeforeACommittedEventTheFillHasNotWritten(t *testing.T) {
 	if aEvent <= b.id {
 		t.Fatalf("A's event %d does not come after B's %d", aEvent, b.id)
 	}
-	if _, err := fill.batch(ctx, safe); err != nil {
+	if _, err := fill.batch(ctx, safe, log); err != nil {
 		t.Fatalf("a batch up to the horizon read before A committed: %v", err)
 	}
 	textversionstest.RequireRowsOf(t, database, textversionstest.OneEach(b.id))
@@ -141,11 +114,6 @@ func TestTheReachStaysBeforeACommittedEventTheFillHasNotWritten(t *testing.T) {
 	awaitReachPast(t, database, aStart, b.startedAt)
 }
 
-// TestTheReachStaysBeforeANoInheritMembersOpenTransaction: a login the test creates NOINHERIT,
-// a member of a role that may insert into events and holding no privilege of its own, can write
-// an event after a SET ROLE. While it holds a transaction open, later events commit and the fill
-// writes them, and the reach stays before that transaction's start; once it ends, the reach
-// passes it.
 func TestTheReachStaysBeforeANoInheritMembersOpenTransaction(t *testing.T) {
 	t.Parallel()
 	database, broker, fill := reachFixture(t)
@@ -186,91 +154,167 @@ func TestTheReachStaysBeforeANoInheritMembersOpenTransaction(t *testing.T) {
 	awaitReachPast(t, database, heldStart, b.startedAt)
 }
 
-// TestTheReachHoldsForATransactionWhoseStartItCannotRead: the reach is read by a role that cannot
-// read another role's transaction start, one without pg_read_all_stats and in no role of the
-// other's, as a deployment's Dispatch role may be. While a role that may insert into events holds
-// a transaction open, the reach that reader computes does not move, though the database's clock
-// passes that transaction's start by the margin; once that role may insert no more and holds a
-// transaction open again, the reach moves. The test creates both login roles; a database that
-// refuses it fails the test, naming why.
 func TestTheReachHoldsForATransactionWhoseStartItCannotRead(t *testing.T) {
 	t.Parallel()
-	database, _, _ := reachFixture(t)
+	f := newHiddenWriter(t)
 	ctx := t.Context()
-	writer, writerPassword := createLoginRole(t, database, "writer", "")
-	reader, readerPassword := createLoginRole(t, database, "reader", "")
-	for _, statement := range []string{
-		`grant insert on events to ` + writer,
-		`grant select on events, search_text_versions_fill to ` + reader,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	var readsStats, readsWriter bool
-	if err := database.Pool.QueryRow(ctx, `
-		select pg_has_role($1, 'pg_read_all_stats', 'USAGE'), pg_has_role($1, $2, 'USAGE')
-	`, reader, writer).Scan(&readsStats, &readsWriter); err != nil {
-		t.Fatalf("read the reader's roles: %v", err)
-	}
-	if readsStats || readsWriter {
-		t.Fatalf("the reader has pg_read_all_stats: %t, has the writer's privileges: %t; want neither", readsStats, readsWriter)
-	}
-	asWriter := storeAs(t, database, writer, writerPassword)
-	asReader := storeAs(t, database, reader, readerPassword)
-	stored := readCursorRow(t, database).reach
-	if stored == nil {
-		t.Fatal("the caught-up fill stored no reach")
-	}
-
-	held, heldStart := textversionstest.BeginTransaction(t, asWriter)
+	held, heldStart := textversionstest.BeginTransaction(t, f.asWriter)
 	defer func() { _ = held.Rollback(context.Background()) }()
-	var shownStart *time.Time
-	if err := asReader.Pool.QueryRow(ctx, `
-		select a.xact_start from pg_stat_activity a join pg_roles r on r.oid = a.usesysid
-		 where r.rolname = $1 and a.datname = current_database()
-	`, writer).Scan(&shownStart); err != nil {
-		t.Fatalf("read the writer's backend as the reader: %v", err)
-	}
-	if shownStart != nil {
-		t.Fatalf("the reader reads the writer's transaction start %s; want it hidden", shownStart)
-	}
-	first := reachAs(t, asReader)
-	// Past the margin, a reach computed would be past the writer's start, which T0 − margin
-	// bounds.
-	pastTheMargin(t, database, heldStart)
-	second := reachAs(t, asReader)
-	if !first.Equal(*stored) || !second.Equal(*stored) {
+	f.requireHidden(t)
+	first := reachAs(t, f.asReader)
+	pastTheMargin(t, f.database, heldStart)
+	second := reachAs(t, f.asReader)
+	if !first.Equal(f.stored) || !second.Equal(f.stored) {
 		t.Fatalf("while the writer's transaction is open the reader reads the reach %s, then %s; want the stored %s both times",
-			first, second, stored)
+			first, second, f.stored)
 	}
 	if err := held.Rollback(ctx); err != nil {
 		t.Fatalf("end the writer's transaction: %v", err)
 	}
 
-	if _, err := database.Pool.Exec(ctx, `revoke insert on events from `+writer); err != nil {
-		t.Fatalf("revoke the writer's insert: %v", err)
-	}
-	idle, idleStart := textversionstest.BeginTransaction(t, asWriter)
+	f.exec(t, `revoke insert on events from `+f.writer)
+	idle, idleStart := textversionstest.BeginTransaction(t, f.asWriter)
 	defer func() { _ = idle.Rollback(context.Background()) }()
-	pastTheMargin(t, database, idleStart)
-	if third := reachAs(t, asReader); !third.After(second) {
+	pastTheMargin(t, f.database, idleStart)
+	if third := reachAs(t, f.asReader); !third.After(second) {
 		t.Fatalf("while a role that may not insert into events holds a transaction open the reader reads the reach %s; want it past %s",
 			third, second)
 	}
 }
 
-// reachFixture is a database holding textversionstest.Issue and otherIssue, a broker, and a fill
-// on it caught up with one event, so it has stored a reach from a cursor at the log's newest
-// event. The store and the fill compute the reach with reachMargin, which the fixture checks: once
-// the database's clock is past the event's start by 1.1 × reachMargin (pastTheMargin), one batch
-// of the fill stores a reach after that start, and a read of the reach then
-// (store.TextVersionsReach) answers one after the stored one, which it computes itself. A fill
-// that ignored its margin would store a reach at least 1 s before the batch's T0, so before the
-// event's start, and a store that ignored its own would compute one at least 1 s before the
-// read's T0, so before the stored one, which the read then answers: either fails here, unless the
-// batch runs 1 s or more after the event's start, or the read 950 ms or more after the batch. The
-// check waits only on the margin every reach test waits on.
+func TestTheReachStaysBeforeATransactionThatWasJustBeginningAtTheFirstLook(t *testing.T) {
+	t.Parallel()
+	database, _, _ := reachFixture(t)
+	ctx := t.Context()
+	held, heldStart := textversionstest.BeginTransaction(t, database)
+	defer func() { _ = held.Rollback(context.Background()) }()
+	var pid int32
+	if err := held.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the open transaction's process: %v", err)
+	}
+	pastTheMargin(t, database, heldStart)
+	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
+		create schema looks;
+		create table looks.beginning as select %d as pid;
+		create view looks.pg_stat_activity as
+			select a.pid, a.datname, a.usesysid, a.application_name, a.backend_type,
+			       case when b.pid is null then a.state else 'active' end as state,
+			       case when b.pid is null then a.xact_start end as xact_start
+			  from pg_catalog.pg_stat_activity a left join looks.beginning b on b.pid = a.pid
+	`, pid)); err != nil {
+		t.Fatalf("show the open transaction as one that is just beginning: %v", err)
+	}
+	looks := storetest.NewCommitBetweenReads("pg_stat_activity")
+	reader := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "looks, pg_catalog, public"
+		config.ConnConfig.Tracer = looks
+	})
+	reader.TextVersionsReachMargin = reachMargin
+	stored := readCursorRow(t, database).reach
+	if reach := reachAs(t, reader); !reach.Equal(*stored) {
+		t.Fatalf("while every look shows a transaction with no start the reach read is %s; want the stored %s", reach, stored)
+	}
+	looks.Arm(func() {
+		if _, err := database.Pool.Exec(ctx, `delete from looks.beginning`); err != nil {
+			t.Errorf("show the transaction's start after the first look: %v", err)
+		}
+	})
+	reach := reachAs(t, reader)
+	if want := heldStart.Add(-time.Microsecond); !looks.Fired() || !reach.Equal(want) {
+		t.Fatalf("with a transaction that shows its start %s from the second look on (looked: %t) the reach read is %s; want %s, just before it, and not the stored %s",
+			heldStart, looks.Fired(), reach, want, stored)
+	}
+}
+
+func TestTheReachPassesASessionWhoseHiddenTransactionIsAnotherOneAtTheNextLook(t *testing.T) {
+	t.Parallel()
+	f := newHiddenWriter(t)
+	ctx := t.Context()
+	f.exec(t, `grant insert on events to `+f.reader)
+	shown, shownStart := textversionstest.BeginTransaction(t, f.asReader)
+	defer func() { _ = shown.Rollback(context.Background()) }()
+	ending, _ := textversionstest.BeginTransaction(t, f.asWriter)
+	defer func() { _ = ending.Rollback(context.Background()) }()
+	f.requireHidden(t)
+	pastTheMargin(t, f.database, shownStart)
+	var nextStart time.Time
+	f.looks.Arm(func() {
+		for _, tx := range []pgx.Tx{shown, ending} {
+			if err := tx.Rollback(ctx); err != nil {
+				t.Errorf("end a transaction between two looks: %v", err)
+			}
+		}
+		var next pgx.Tx
+		next, nextStart = textversionstest.BeginTransaction(t, f.asWriter)
+		t.Cleanup(func() { _ = next.Rollback(context.Background()) })
+	})
+	reach := reachAs(t, f.asReader)
+	if !f.looks.Fired() {
+		t.Fatal("the read of the reach never looked at the open transactions")
+	}
+	if !reach.After(shownStart) || !reach.Before(nextStart) {
+		t.Fatalf("the transactions of the first look ended and the writer began another one at %s, and the reader reads the reach %s; want one before that and after %s, where a transaction began that only the first look saw (stored: %s)",
+			nextStart, reach, shownStart, f.stored)
+	}
+}
+
+type hiddenWriter struct {
+	database, asWriter, asReader *store.Store
+	writer, reader               string
+	looks                        *storetest.CommitBetweenReads
+	stored                       time.Time
+}
+
+func newHiddenWriter(t *testing.T) hiddenWriter {
+	t.Helper()
+	database, _, _ := reachFixture(t)
+	f := hiddenWriter{database: database, looks: storetest.NewCommitBetweenReads("pg_stat_activity")}
+	var writerPassword, readerPassword string
+	f.writer, writerPassword = createLoginRole(t, database, "writer", "")
+	f.reader, readerPassword = createLoginRole(t, database, "reader", "")
+	f.exec(t, `grant insert on events to `+f.writer)
+	f.exec(t, `grant select on events, search_text_versions_fill to `+f.reader)
+	var readsStats, readsWriter bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select pg_has_role($1, 'pg_read_all_stats', 'USAGE'), pg_has_role($1, $2, 'USAGE')
+	`, f.reader, f.writer).Scan(&readsStats, &readsWriter); err != nil {
+		t.Fatalf("read the reader's roles: %v", err)
+	}
+	if readsStats || readsWriter {
+		t.Fatalf("the reader has pg_read_all_stats: %t, has the writer's privileges: %t; want neither", readsStats, readsWriter)
+	}
+	f.asWriter = storeAs(t, database, f.writer, writerPassword)
+	f.asReader = storetest.TracedStore(t, storeAs(t, database, f.reader, readerPassword), f.looks)
+	f.asReader.TextVersionsReachMargin = reachMargin
+	stored := readCursorRow(t, database).reach
+	if stored == nil {
+		t.Fatal("the caught-up fill stored no reach")
+	}
+	f.stored = *stored
+	return f
+}
+
+func (f hiddenWriter) exec(t *testing.T, statement string) {
+	t.Helper()
+	if _, err := f.database.Pool.Exec(t.Context(), statement); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+}
+
+func (f hiddenWriter) requireHidden(t *testing.T) {
+	t.Helper()
+	var start *time.Time
+	if err := f.asReader.Pool.QueryRow(t.Context(), `
+		select a.xact_start from pg_stat_activity a join pg_roles r on r.oid = a.usesysid
+		 where r.rolname = $1 and a.datname = current_database()
+	`, f.writer).Scan(&start); err != nil {
+		t.Fatalf("read the writer's backend as the reader: %v", err)
+	}
+	if start != nil {
+		t.Fatalf("the reader reads the writer's transaction start %s; want it hidden", start)
+	}
+}
+
 func reachFixture(t *testing.T) (*store.Store, *events.Broker, *filler) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -284,7 +328,8 @@ func reachFixture(t *testing.T) (*store.Store, *events.Broker, *filler) {
 		t.Fatalf("catch the fill up: %v", err)
 	}
 	pastTheMargin(t, database, committed.startedAt)
-	if _, err := fill.batch(t.Context(), committed.id); err != nil {
+	_, log := fill.horizon.ProvenLog()
+	if _, err := fill.batch(t.Context(), committed.id, log); err != nil {
 		t.Fatalf("a batch of the caught-up fill: %v", err)
 	}
 	stored := readCursorRow(t, database).reach
@@ -299,15 +344,11 @@ func reachFixture(t *testing.T) (*store.Store, *events.Broker, *filler) {
 	return database, broker, fill
 }
 
-// openComment is the transaction of a comment.created that commitComment begins and commits at
-// once, begun by beginComment and committed later (commit), so a test can begin it before a wait.
 type openComment struct {
 	tx        pgx.Tx
 	startedAt time.Time
 }
 
-// beginComment begins an openComment on database, rolled back once the test ends where it has not
-// committed.
 func beginComment(t *testing.T, database *store.Store) openComment {
 	t.Helper()
 	tx, startedAt := textversionstest.BeginTransaction(t, database)
@@ -315,8 +356,6 @@ func beginComment(t *testing.T, database *store.Store) openComment {
 	return openComment{tx: tx, startedAt: startedAt}
 }
 
-// commit appends the comment.created of a new comment on issue in c's transaction, as
-// commitComment does, and commits it.
 func (c openComment) commit(t *testing.T, broker *events.Broker, issue string) committedEvent {
 	t.Helper()
 	id := appendComment(t, c.tx, broker, issue, c.startedAt)
@@ -326,13 +365,6 @@ func (c openComment) commit(t *testing.T, broker *events.Broker, issue string) c
 	return committedEvent{id: id, startedAt: c.startedAt}
 }
 
-// pastTheMargin waits until the database's clock is past start by 1.1 × reachMargin, main's ratio
-// of its wait to its margin. A reach is never later than T0 − reachMargin
-// (store.ComputeTextVersionsReach), so a reach read before then stays before start whatever the
-// computation reads; past it only start's own transaction, or an event that carries it, holds the
-// reach at or before start, which is what the reach tests prove. A test that begins B's
-// transaction before the wait passes B's start, the later one, so the margin holds back neither
-// start once the wait is over. Its one bound is the shared wait's.
 func pastTheMargin(t *testing.T, database *store.Store, start time.Time) {
 	t.Helper()
 	past := start.Add(reachMargin * 11 / 10)
@@ -346,8 +378,6 @@ func pastTheMargin(t *testing.T, database *store.Store, start time.Time) {
 	})
 }
 
-// requireReachBefore holds the reach the fill stored, and the reach a read computes now
-// (store.TextVersionsReach), before at.
 func requireReachBefore(t *testing.T, database *store.Store, at time.Time, when string) {
 	t.Helper()
 	stored := readCursorRow(t, database).reach
@@ -363,9 +393,6 @@ func requireReachBefore(t *testing.T, database *store.Store, at time.Time, when 
 	}
 }
 
-// awaitReachPast waits until the reach a read computes is past every one of times, which it is
-// once the margin has passed since the last of them and no transaction or unwritten event holds it
-// back. Its one bound is the shared wait's, whose failure names the reach it read last.
 func awaitReachPast(t *testing.T, database *store.Store, times ...time.Time) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the reach to pass %v", times), func() (string, bool) {
@@ -381,7 +408,6 @@ func awaitReachPast(t *testing.T, database *store.Store, times ...time.Time) {
 	})
 }
 
-// reachAs reads the reach as database's role, which must have reached a time.
 func reachAs(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	reach, reached, err := database.TextVersionsReach(t.Context())
@@ -391,9 +417,6 @@ func reachAs(t *testing.T, database *store.Store) time.Time {
 	return reach
 }
 
-// createRole creates a role named for kind with options, which CREATE ROLE takes, and drops it
-// once the test ends, its privileges on this database's tables revoked first. A database that
-// refuses to create it fails the test, naming what the test needs.
 func createRole(t *testing.T, database *store.Store, kind, options string) string {
 	t.Helper()
 	name := "keyword_fill_" + kind + "_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
@@ -414,18 +437,12 @@ func createRole(t *testing.T, database *store.Store, kind, options string) strin
 	return name
 }
 
-// createLoginRole creates a login role named for kind, with options and a password of its own
-// (createRole), and answers its name and password.
 func createLoginRole(t *testing.T, database *store.Store, kind, options string) (string, string) {
 	t.Helper()
 	password := strings.ReplaceAll(uuid.NewString(), "-", "")
 	return createRole(t, database, kind, "login password '"+password+"' "+options), password
 }
 
-// storeAs is a store on database's own database that connects as role, closed once the test
-// ends, before role is dropped. It computes the reach with database's margin
-// (store.Store.TextVersionsReachMargin), which storetest.Reopened, building a store of its pool
-// alone, leaves at zero.
 func storeAs(t *testing.T, database *store.Store, role, password string) *store.Store {
 	t.Helper()
 	reopened := storetest.Reopened(t, database, func(config *pgxpool.Config) {

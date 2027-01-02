@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// liveEventSeed is one event a test writes directly, oldest first.
 type liveEventSeed struct {
 	kind    string
 	actor   string
@@ -20,7 +19,6 @@ type liveEventSeed struct {
 	at      time.Time
 }
 
-// seedLiveEvents writes each event on issue LIVE-1, oldest first, and returns the ids they took.
 func seedLiveEvents(t *testing.T, database *store.Store, seeds []liveEventSeed) []int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -48,11 +46,8 @@ func seedLiveEvents(t *testing.T, database *store.Store, seeds []liveEventSeed) 
 	return ids
 }
 
-// liveUser is the actor of the events a test writes.
 const liveUser = `{"kind":"user","id":"alice"}`
 
-// EventCursorCheck reads the newest event's id and the time of the event at the cursor; once the
-// cursor's row is gone (a reset of the log), cursorAt is nil.
 func TestEventCursorCheckReadsTheNewestEventAndTheCursorsRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -107,7 +102,6 @@ func TestEventCursorCheckReadsTheNewestEventAndTheCursorsRow(t *testing.T) {
 	}
 }
 
-// cursorCheck is one answer of EventCursorCheck.
 type cursorCheck struct {
 	maxID    int64
 	cursorAt *time.Time
@@ -131,11 +125,8 @@ func (c cursorCheck) String() string {
 	return fmt.Sprintf("newest id %d, cursor's row %s", c.maxID, cursorAt)
 }
 
-// resetAfterFirstStatement is a queryer that resets the event log the moment the first statement
-// read through it has answered, which is a reset committing in the middle of whatever read that
-// statement began.
 type resetAfterFirstStatement struct {
-	Queryer
+	store.Queryer
 	reset func()
 	fired bool
 }
@@ -149,7 +140,6 @@ func (q *resetAfterFirstStatement) QueryRow(ctx context.Context, sql string, arg
 	}}
 }
 
-// scanThen is a row that runs after once its Scan has answered.
 type scanThen struct {
 	row   pgx.Row
 	after func()
@@ -161,13 +151,6 @@ func (r scanThen) Scan(dest ...any) error {
 	return err
 }
 
-// A reset of the event log (here a `truncate events restart identity` and its refill; e2e/seed.ts
-// deletes the rows and restarts the ids, which does the same) that
-// commits while EventCursorCheck is reading must leave the answer describing one log, the old one
-// or the new one. A mixed answer - the old log's newest id with no row at the cursor in the new
-// one - is one the relay would take for a reset to the old log's head: it would move its cursor
-// there, and the new log's lower ids would then read as a second reset that closed the
-// subscription opened after the first (api's TestEventStreamRelayRecoversWhenTheEventLogIsReset).
 func TestEventCursorCheckReadsOneLogWhenTheLogIsResetMidCheck(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -179,7 +162,7 @@ func TestEventCursorCheckReadsOneLogWhenTheLogIsResetMidCheck(t *testing.T) {
 		{kind: "issue.updated", actor: liveUser, payload: `{}`, at: base.Add(2 * time.Minute)},
 	})
 	cursor := ids[1]
-	check := func(q Queryer) cursorCheck {
+	check := func(q store.Queryer) cursorCheck {
 		t.Helper()
 		maxID, cursorAt, err := EventCursorCheck(ctx, q, cursor)
 		if err != nil {

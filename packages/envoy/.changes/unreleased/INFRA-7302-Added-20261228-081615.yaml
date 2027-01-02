@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `envoy-infra:gcp:Dispatch` takes three more optional plain inputs: `meaningVectorArms` renders
+  `DISPATCH_MEANING_VECTOR_ARMS` (`on` for true, `off` for false), `meaningPrewarmScope` renders
+  `DISPATCH_MEANING_PREWARM_SCOPE` and `meaningPrewarmSessions` renders
+  `DISPATCH_MEANING_PREWARM_SESSIONS`. Each renders on the app's `envoy-dispatch` container only when
+  given, so a deployment that gives none renders the pod it rendered before. The component now
+  refuses, before anything registers and naming the input, a `meaningGraphBuildMemory`,
+  `meaningGraphBuildCpus`, `meaningGraphBuildWorkers`, `meaningPrewarmScope` or
+  `meaningPrewarmSessions` that Dispatch would refuse at boot, so a wrong value fails the preview and
+  not the pods' start. `clusterOnly` refuses the three new inputs, as it refuses every input that
+  configures Dispatch.
+time: 2026-12-28T08:16:15Z
+custom:
+  Issue: INFRA-7302

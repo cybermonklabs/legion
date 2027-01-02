@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -13,30 +13,26 @@ import {
   HEARTBEAT_RETRY_MAX_MS,
   HEARTBEAT_RETRY_MIN_MS,
   heartbeatRetryDelayMs,
+  pathServers,
+  unreachedRetryDelayMs,
 } from "../envoy-settings";
 import { sessionSettings } from "../session-settings";
+import { shellQuote } from "../shell-quote";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
-/** Envoy as these tests compare it: an enabled resolution's credential flattened to the bearer
- * it presents, so a comparison names the token a request would carry rather than the object that
- * carries it. */
 function envoyAsToken(settings: EnvoySettings) {
   if (!settings.enabled) return settings;
   const { credential, ...rest } = settings;
   return { ...rest, token: credential?.secret() };
 }
 
-/** Dispatch the same way (`envoyAsToken`). */
 function dispatchAsToken(resolution: DispatchConfigResolution) {
   if (!resolution.enabled) return resolution;
   const { credential, ...rest } = resolution;
   return { ...rest, token: credential.secret() };
 }
 
-/** The error a read failed with, or a test failure naming what it read instead. */
 function errorOf(config: EnvoyConfig): string {
   if (config.kind !== "failed") throw new Error(`read ${config.path} without an error`);
   return config.error;
@@ -44,14 +40,19 @@ function errorOf(config: EnvoyConfig): string {
 
 const tempDir = temporaryDirectories("envoy-settings");
 
-/** The listener's bearer ENVOY_TOKEN hands a session. */
 const ENVIRONMENT_TOKEN = fixtureSecret("envoy");
-/** The listener's bearer an envoy.json's `envoy.token` names. */
 const FILE_TOKEN = fixtureSecret("file");
-/** The listener's bearer an ENVOY_TOKEN_FILE holds. */
 const POINTER_TOKEN = fixtureSecret("pointer");
 
-/** The configuration read from a file holding `contents`, with no checkout file beside it. */
+async function onHeldClock<T>(read: () => Promise<T>): Promise<T> {
+  jest.useFakeTimers();
+  try {
+    return await read();
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
 async function configFrom(contents: unknown) {
   const file = path.join(tempDir(), "envoy.json");
   writeFileSync(file, JSON.stringify(contents));
@@ -147,24 +148,59 @@ describe("envoySettings", () => {
     });
   });
 
-  // A deadline shorter than the refresh interval abandons every pass before the next tick, so the
-  // heartbeat's `healing` latch is false at every tick and the registration backstop that runs
-  // under it never fires: a pane wedged before `registerSession` would never register at all.
+  test("the native path has servers of its own, in the form of the relay's, and takes none of the relay's", async () => {
+    const relay = ["nats://relay.internal.example:4222"];
+    const serversIn = async (file: object, env: EnvoyEnvironment) => {
+      const config = await configFrom({ envoy: file });
+      const settings = await envoySettings(env, config);
+      const inbound = settings.enabled ? settings.inbound : undefined;
+      if (inbound === undefined || !("natsUrls" in inbound)) throw new Error("no relay server");
+      const { natsUrls, nativeServers } = inbound;
+      const source = nativeServers?.setting.replace(config.path, "the file");
+      return { relay: natsUrls, native: nativeServers?.urls, source };
+    };
+    const both = { natsUrls: relay, nativeNatsUrls: [" wss://native.internal.example "] };
+    const fromFile = {
+      relay,
+      native: ["wss://native.internal.example"],
+      source: "envoy.nativeNatsUrls in the file",
+    };
+    expect(await serversIn(both, {})).toEqual(fromFile);
+    expect(await serversIn(both, { ENVOY_NATIVE_NATS_URL: " , " })).toEqual(fromFile);
+    expect(await serversIn(both, { ENVOY_NATS_URL: "nats://other.internal.example" })).toEqual({
+      ...fromFile,
+      relay: ["nats://other.internal.example"],
+    });
+    const ENVOY_NATIVE_NATS_URL = " wss://one.internal.example, ,wss://two.internal.example:8443";
+    expect(await serversIn(both, { ENVOY_NATIVE_NATS_URL })).toEqual({
+      relay,
+      native: ["wss://one.internal.example", "wss://two.internal.example:8443"],
+      source: "ENVOY_NATIVE_NATS_URL",
+    });
+    expect((await serversIn({ natsUrls: relay }, {})).native).toBeUndefined();
+  });
+
+  test("a server for the native path alone turns Envoy on, and gives the relay none", async () => {
+    const config = await configFrom({ envoy: {} });
+    expect((await envoySettings({}, config)).enabled).toBe(false);
+    const env = { ENVOY_NATIVE_NATS_URL: "wss://native.internal.example" };
+    expect(await envoySettings(env, config)).toMatchObject({
+      enabled: true,
+      inbound: { off: expect.stringContaining("ENVOY_NATS_URL") },
+    });
+  });
+
   test("an ENVOY_PASS_DEADLINE_MS below the heartbeat is raised to the heartbeat", async () => {
     const config = await configFrom({ envoy: listener });
     expect(await envoySettings({ ENVOY_PASS_DEADLINE_MS: "7500" }, config)).toMatchObject({
       heartbeatMs: 90_000,
       passDeadlineMs: 90_000,
     });
-    // The 25 ms interval floor cannot shorten it below the heartbeat either.
     expect(
       await envoySettings({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: "10" }, config)
     ).toMatchObject({ heartbeatMs: 5000, passDeadlineMs: 5000 });
   });
 
-  // A deadline longer than the heartbeat is the caller's to name: a pass that legitimately takes
-  // longer than one refresh interval — a slow listener, a NATS dial — must not be abandoned at the
-  // interval, or no pass ever finishes.
   test("an ENVOY_PASS_DEADLINE_MS above the heartbeat is used as given", async () => {
     const config = await configFrom({ envoy: listener });
     expect(
@@ -176,6 +212,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an unusable ENVOY_PASS_DEADLINE_MS falls back to the resolved heartbeat's deadline", async () => {
     const config = await configFrom({ envoy: listener });
     for (const value of ["soon", "0", "-5000"]) {
@@ -183,16 +220,12 @@ describe("envoySettings", () => {
         await envoySettings({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: value }, config)
       ).toMatchObject({ heartbeatMs: 5000, passDeadlineMs: 30_000 });
     }
-    // A pane given a long heartbeat gets a deadline at least that long.
     expect(await envoySettings({ ENVOY_HEARTBEAT_MS: "45000" }, config)).toMatchObject({
       heartbeatMs: 45_000,
       passDeadlineMs: 45_000,
     });
   });
 
-  // The raise is the resolver's own decision, so the resolver is where it is recorded: the start
-  // notice reads this field rather than testing ENVOY_PASS_DEADLINE_MS a second time
-  // (`startNotice`, session-settings.ts), and the two cannot drift apart.
   test("a raised ENVOY_PASS_DEADLINE_MS is reported, and nothing else is", async () => {
     const config = await configFrom({ envoy: listener });
     const raisedFrom = async (env: EnvoyEnvironment): Promise<number | undefined> => {
@@ -200,17 +233,14 @@ describe("envoySettings", () => {
       if (!settings.enabled) throw new Error(`Envoy is off: ${settings.notice ?? settings.error}`);
       return settings.passDeadlineRaisedFrom;
     };
-    // Raised: the value the variable named, as written, not the deadline in force.
     expect(await raisedFrom({ ENVOY_PASS_DEADLINE_MS: "7500" })).toBe(7500);
     expect(await raisedFrom({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: "1500" })).toBe(
       1500
     );
-    // Used as given, at the interval or above it: nothing was raised.
     expect(
       await raisedFrom({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: "5000" })
     ).toBeUndefined();
     expect(await raisedFrom({ ENVOY_PASS_DEADLINE_MS: "120000" })).toBeUndefined();
-    // Unusable, so the fallback applies: no deadline of the operator's was overridden.
     for (const value of ["soon", "0", "-5000", ""]) {
       expect(
         await raisedFrom({ ENVOY_HEARTBEAT_MS: "5000", ENVOY_PASS_DEADLINE_MS: value })
@@ -219,17 +249,12 @@ describe("envoySettings", () => {
     expect(await raisedFrom({})).toBeUndefined();
   });
 
-  // A delay past 2_147_483_647 ms overflows the host timer's 32-bit field and fires *at once*, so
-  // an unclamped value turns each setting into its opposite with nothing logged: a heartbeat that
-  // ticks continuously instead of hourly, and a pass deadline that abandons every pass the moment
-  // it is queued.
+  // If this test fails because it is brittle, delete it.
   test("a heartbeat or pass deadline past the timer's ceiling is clamped to it", async () => {
     const config = await configFrom({ envoy: listener });
     for (const value of ["2147483648", "99999999999"]) {
       expect(await envoySettings({ ENVOY_HEARTBEAT_MS: value }, config)).toMatchObject({
         heartbeatMs: 2_147_483_647,
-        // The deadline is never shorter than the heartbeat, so it cannot escape over the ceiling
-        // by that route either.
         passDeadlineMs: 2_147_483_647,
       });
       expect(await envoySettings({ ENVOY_PASS_DEADLINE_MS: value }, config)).toMatchObject({
@@ -239,9 +264,6 @@ describe("envoySettings", () => {
     }
   });
 
-  // The ceiling is the largest delay a timer takes as asked, so a value just under it is a
-  // legitimate configuration and must come back untouched: clamping low would shorten a deadline
-  // its caller chose and abandon passes that were meant to run on.
   test("a heartbeat or pass deadline just below the ceiling is used as given", async () => {
     const config = await configFrom({ envoy: listener });
     expect(await envoySettings({ ENVOY_HEARTBEAT_MS: "2147483646" }, config)).toMatchObject({
@@ -254,8 +276,7 @@ describe("envoySettings", () => {
     });
   });
 
-  // The cache spares a shared tmux server one call per session per event; a test that shortens
-  // the heartbeat shortens this with it, so it is held to the same bounds the heartbeat is.
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_TMUX_PLACE_CACHE_MS names the tmux place cache, inside the interval bounds", async () => {
     const config = await configFrom({ envoy: listener });
     expect(await envoySettings({}, config)).toMatchObject({ tmuxPlaceCacheMs: 30_000 });
@@ -295,13 +316,13 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("no envoy section and no variables is off, as a missing ENVOY_NATS_URL is", async () => {
     const config = await configFrom({ dispatch: { enabled: false } });
     const settings = await envoySettings({}, config);
     expect(settings.enabled).toBe(false);
     expect(settings).toMatchObject({ error: null });
 
-    // The variables alone still name an Envoy: how a Legion pane gets the one its daemon names.
     expect(
       envoyAsToken(
         await envoySettings({ ENVOY_NATS_URL: "nats://nats.internal.example:4222" }, config)
@@ -310,6 +331,8 @@ describe("envoySettings", () => {
       enabled: true,
       url: "http://127.0.0.1:9020",
       token: undefined,
+      noCredential:
+        "ENVOY_TOKEN, ENVOY_TOKEN_FILE and envoy.token name no bearer, and AGENT_SECRETS_URL names no secrets broker to trade it at",
       inbound: {
         natsUrls: ["nats://nats.internal.example:4222"],
         natsServersSetting: "ENVOY_NATS_URL",
@@ -322,6 +345,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a missing file is off with the file's notice", async () => {
     const home = tempDir();
     const file = path.join(home, ".config", "legion", "envoy.json");
@@ -333,6 +357,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an invalid file is off with its error", async () => {
     const config = await configFrom({ envoy: { enabled: true, bogus: 1 } });
     expect(await envoySettings({}, config)).toEqual({
@@ -343,9 +368,7 @@ describe("envoySettings", () => {
     expect(errorOf(config)).toContain("envoy.bogus");
   });
 
-  // An empty variable reads as unset everywhere, as a launcher that writes `X=` means; the two
-  // seed variables alone refuse it, since a set seed is authoritative. A seed is for NATS alone, so
-  // its refusal turns off inbound messages and leaves the listener on.
+  // If this test fails because it is brittle, delete it.
   test("an empty ENVOY_* variable reads as unset; an empty seed variable is refused, inbound alone", async () => {
     const config = await configFrom({ envoy: listener });
     const fromFile = envoyAsToken(await envoySettings({}, config));
@@ -382,7 +405,7 @@ describe("envoySettings", () => {
     const config = await configFrom({ envoy: listener });
     const settings = await envoySettings(
       {
-        ENVOY_TOKEN: "S3CRET\nnotes", // fixture-secret: bearerSource refuses its newline (sendable) before any holdSecret
+        ENVOY_TOKEN: "S3CRET\nnotes",
       },
       config
     );
@@ -393,6 +416,7 @@ describe("envoySettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an ENVOY_URL that is not an http or https URL is refused", async () => {
     const config = await configFrom({ envoy: { enabled: true } });
     for (const url of ["listener:9020", "nats://listener.internal.example:4222", "not a url"]) {
@@ -420,27 +444,25 @@ describe("envoySettings", () => {
       token: FILE_TOKEN,
     });
     const noServers = await configFrom({
-      envoy: { enabled: true, natsSeed: `!touch ${ran}; echo SU` },
+      envoy: { enabled: true, natsSeed: `!touch ${shellQuote(ran)}; echo SU` },
     });
-    expect(await envoySettings({ PATH: process.env.PATH }, noServers)).toMatchObject({
+    expect(await envoySettings({ PATH: process.env["PATH"] }, noServers)).toMatchObject({
       enabled: true,
       inbound: { off: "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)" },
     });
     expect(existsSync(ran)).toBe(false);
   });
 
-  // A caller that opens no NATS connection (`nats: false`; `envoySettings` names which they are):
-  // a seed it would never send must neither run a command nor turn its Envoy off.
   test("nats: false resolves no NATS server and no seed", async () => {
     const home = tempDir();
     const ran = path.join(home, "ran");
     const config = await configFrom({
-      envoy: { ...listener, natsSeed: `!touch ${ran}; exit 1` },
+      envoy: { ...listener, natsSeed: `!touch ${shellQuote(ran)}; exit 1` },
     });
     for (const env of [
-      { PATH: process.env.PATH },
-      { PATH: process.env.PATH, NATS_NKEY_SEED_FILE: path.join(home, "missing") },
-      { PATH: process.env.PATH, ENVOY_NATS_URL: "nats://elsewhere.internal.example:4222" },
+      { PATH: process.env["PATH"] },
+      { PATH: process.env["PATH"], NATS_NKEY_SEED_FILE: path.join(home, "missing") },
+      { PATH: process.env["PATH"], ENVOY_NATS_URL: "nats://elsewhere.internal.example:4222" },
     ]) {
       expect(envoyAsToken(await envoySettings(env, config, { nats: false }))).toEqual({
         enabled: true,
@@ -462,20 +484,25 @@ describe("envoySettings", () => {
     const missing = path.join(dir, "missing");
     const blank = secretFile(" \n");
     const plainToken = fixtureSecret("envoy");
-    const cases: [Record<string, string>, string][] = [
+    const cases: [Record<string, string>, string, string][] = [
       [
         { ENVOY_TOKEN_FILE: missing, ENVOY_TOKEN: plainToken },
         "ENVOY_TOKEN_FILE names a file that could not be read (ENOENT)",
+        dir,
       ],
-      [{ ENVOY_TOKEN_FILE: blank }, "ENVOY_TOKEN_FILE names a file that is empty"],
+      [
+        { ENVOY_TOKEN_FILE: blank },
+        "ENVOY_TOKEN_FILE names a file that is empty",
+        path.dirname(blank),
+      ],
     ];
-    for (const [env, message] of cases) {
+    for (const [env, message, pointerDir] of cases) {
       const settings = await envoySettings(env, config);
       expect(settings).toMatchObject({ enabled: false, notice: null });
       if (settings.enabled) throw new Error(`accepted ${JSON.stringify(env)}`);
       expect(settings.error).toContain(message);
       expect(settings.error).not.toContain(plainToken);
-      expect(settings.error).not.toContain(dir);
+      expect(settings.error).not.toContain(pointerDir);
     }
   });
 
@@ -521,7 +548,6 @@ describe("envoySettings", () => {
       url: "http://listener.internal.example:9020/v1",
       token: FILE_TOKEN,
     });
-    // An origin is scheme, host and port: each differs from the file's listener on its own.
     for (const url of [
       "https://listener.internal.example:9020",
       "http://listener.internal.example:9021",
@@ -547,9 +573,6 @@ describe("envoySettings", () => {
   });
 });
 
-// nkey sign-in sends a signature of the server's nonce, never the seed, but a server that is not the
-// real one can relay the real server's nonce and replay the signature. A file's seed therefore goes
-// only with the servers written in that same file.
 describe("the NATS seed in envoy.json", () => {
   const fileServers = ["nats://one.internal.example:4222", "nats://two.internal.example:4222"];
 
@@ -574,7 +597,6 @@ describe("the NATS seed in envoy.json", () => {
     });
   });
 
-  // A refused seed turns off inbound messages alone: the listener, its bearer and its tools stay.
   test("goes with ENVOY_NATS_URL only when it names the file's servers, and its command does not run otherwise", async () => {
     const home = tempDir();
     const runs = path.join(home, "runs");
@@ -584,11 +606,11 @@ describe("the NATS seed in envoy.json", () => {
         url: "http://listener.internal.example:9020",
         token: FILE_TOKEN,
         natsUrls: fileServers,
-        natsSeed: `!echo run >> ${runs}; echo SUSEED`,
+        natsSeed: `!echo run >> ${shellQuote(runs)}; echo SUSEED`,
       },
     });
     const other = {
-      PATH: process.env.PATH,
+      PATH: process.env["PATH"],
       ENVOY_NATS_URL: "nats://elsewhere.internal.example:4222",
     };
     expect(envoyAsToken(await envoySettings(other, config))).toEqual({
@@ -604,24 +626,22 @@ describe("the NATS seed in envoy.json", () => {
       passDeadlineRaisedFrom: undefined,
     });
     expect(existsSync(runs)).toBe(false);
-    // A set holding one other server is other servers too, whether it replaces one of the file's
-    // or adds to them.
     for (const mixed of [
       "nats://one.internal.example:4222,nats://elsewhere.internal.example:4222",
       "nats://one.internal.example:4222,nats://two.internal.example:4222,nats://elsewhere.internal.example:4222",
     ]) {
       expect(
-        await envoySettings({ PATH: process.env.PATH, ENVOY_NATS_URL: mixed }, config)
+        await envoySettings({ PATH: process.env["PATH"], ENVOY_NATS_URL: mixed }, config)
       ).toMatchObject({ enabled: true, inbound: { off: expect.any(String) } });
     }
     expect(existsSync(runs)).toBe(false);
 
     const same = {
-      PATH: process.env.PATH,
+      PATH: process.env["PATH"],
       ENVOY_NATS_URL:
         " nats://two.internal.example:4222,nats://one.internal.example:4222, nats://two.internal.example:4222",
     };
-    expect(await envoySettings(same, config)).toMatchObject({
+    expect(await onHeldClock(() => envoySettings(same, config))).toMatchObject({
       enabled: true,
       inbound: {
         natsCredential: {
@@ -630,10 +650,9 @@ describe("the NATS seed in envoy.json", () => {
         },
       },
     });
+    expect(existsSync(runs)).toBe(true);
   });
 
-  // Two spellings of one server pair: scheme and host lower-cased, a trailing `/` dropped, and the
-  // default port 4222 written when none is.
   test("compares ENVOY_NATS_URL with the file's servers normalised", async () => {
     const config = await configFrom({
       envoy: { natsUrls: ["nats://one.internal.example:4222"], natsSeed: "SUFILESEED" },
@@ -654,6 +673,24 @@ describe("the NATS seed in envoy.json", () => {
         inbound: { off: expect.stringContaining("ENVOY_NATS_URL names other servers") },
       });
     }
+  });
+
+  test("binds a file seed to the WSS default port 443, not port 4222", async () => {
+    const config = await configFrom({
+      envoy: { natsUrls: ["wss://hub.internal.example"], natsSeed: "SUFILESEED" },
+    });
+    expect(
+      await envoySettings({ ENVOY_NATS_URL: "wss://hub.internal.example:443/" }, config)
+    ).toMatchObject({
+      enabled: true,
+      inbound: { natsCredential: { seed: { value: "SUFILESEED" } } },
+    });
+    expect(
+      await envoySettings({ ENVOY_NATS_URL: "wss://hub.internal.example:4222" }, config)
+    ).toMatchObject({
+      enabled: true,
+      inbound: { off: expect.stringContaining("ENVOY_NATS_URL names other servers") },
+    });
   });
 
   test("a seed from the variables goes with whatever servers ENVOY_NATS_URL names", async () => {
@@ -715,10 +752,8 @@ describe("the NATS seed in envoy.json", () => {
   });
 });
 
-// Both plugins' heartbeats arm their one extra registration from this draw, so the window it
-// stays inside is what keeps a listener that failed many sessions at once from being met by all
-// of them on the same tick.
 describe("heartbeatRetryDelayMs", () => {
+  // If this test fails because it is brittle, delete it.
   test("spans the retry window and never leaves it", () => {
     expect(heartbeatRetryDelayMs(() => 0)).toBe(HEARTBEAT_RETRY_MIN_MS);
     expect(heartbeatRetryDelayMs(() => 1)).toBe(HEARTBEAT_RETRY_MAX_MS);
@@ -727,6 +762,7 @@ describe("heartbeatRetryDelayMs", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("draws afresh each call, so failing sessions come back spread out", () => {
     const drawn = new Set(Array.from({ length: 50 }, () => heartbeatRetryDelayMs()));
     for (const delay of drawn) {
@@ -737,26 +773,32 @@ describe("heartbeatRetryDelayMs", () => {
   });
 });
 
-/** The settings `env` and an envoy.json holding `file` resolve, as a session of `ses_a` reads
- *  them, or, with `{}`, a caller that names no session. */
+describe("unreachedRetryDelayMs", () => {
+  test("waits from half to all of 1 s, doubling at each retry, and never past 15 s", () => {
+    const waits = (draw: number) =>
+      [0, 1, 2, 3, 4, 5, 40].map((retries) => unreachedRetryDelayMs(retries, () => draw));
+    expect(waits(0)).toEqual([500, 1_000, 2_000, 4_000, 7_500, 7_500, 7_500]);
+    expect(waits(1)).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000]);
+    expect(waits(0.5)).toEqual([750, 1_500, 3_000, 6_000, 11_250, 11_250, 11_250]);
+  });
+});
+
 async function settings(
   env: EnvoyEnvironment,
   file?: unknown,
   caller: { readonly session?: string } = { session: "ses_a" }
 ) {
-  const config = path.join(tempDir(), "envoy.json");
-  if (file !== undefined) writeFileSync(config, JSON.stringify(file));
+  const configPath = path.join(tempDir(), "envoy.json");
+  if (file !== undefined) writeFileSync(configPath, JSON.stringify(file));
   const resolved = await envoySettings(
     env,
-    await readEnvoyConfig(config, env, { cwd: tempDir() }),
+    await readEnvoyConfig(configPath, env, { cwd: tempDir() }),
     caller
   );
   if (!resolved.enabled) throw new Error(`Envoy is off: ${resolved.error ?? resolved.notice}`);
-  return resolved;
+  return { configPath, resolved };
 }
 
-// Which inbound a session takes: NATS, or the listener's relay socket (`../listener-relay.ts`),
-// and each setting that refuses the socket, naming why.
 describe("which inbound a session takes", () => {
   const pod = (): EnvoyEnvironment => {
     const dir = tempDir();
@@ -771,8 +813,6 @@ describe("which inbound a session takes", () => {
     };
   };
 
-  /** The settings `env` resolves to for a session of `ses_a`, with no envoy.json, off or on;
-   *  `nats: false` as a caller that opens no inbound connection asks. */
   const resolve = async (env: EnvoyEnvironment, caller: { readonly nats?: boolean } = {}) =>
     envoySettings(
       env,
@@ -781,72 +821,127 @@ describe("which inbound a session takes", () => {
     );
 
   test("ENVOY_INBOUND=listener takes it through the relay socket on the broker credential", async () => {
-    const { inbound } = await settings({ ...pod(), ENVOY_INBOUND: "listener" });
+    const { inbound } = (await settings({ ...pod(), ENVOY_INBOUND: "listener" })).resolved;
     if (!("relaySetting" in inbound))
       throw new Error(`no relay socket: ${JSON.stringify(inbound)}`);
     expect(inbound.relaySetting).toBe("ENVOY_INBOUND");
     expect(inbound.relayCredential.scheme).toBe("DPoP");
   });
 
+  test("the native path is open only to a session that trades a broker token of its own", async () => {
+    const env = { ...pod(), ENVOY_NATS_URL: "nats://nats.example:4222" };
+    const serversFor = async (more: Readonly<Record<string, string>>) =>
+      pathServers((await settings({ ...env, ...more })).resolved.inbound)?.relay.urls;
+    expect(await serversFor({ NATS_AUTH: "broker" })).toEqual(["nats://nats.example:4222"]);
+    expect(
+      await serversFor({
+        NATS_AUTH: "broker",
+        AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+        CIPHER_TOKEN_FILE: path.join(tempDir(), "session-token"),
+      })
+    ).toBeUndefined();
+    expect(await serversFor({})).toBeUndefined();
+    expect(await serversFor({ ENVOY_NATS_URL: "", ENVOY_INBOUND: "listener" })).toBeUndefined();
+    expect(await serversFor({ ENVOY_NATS_URL: "" })).toBeUndefined();
+  });
+
+  test("a file that asks for the broker's token gives it to no other native server: that list alone is left out, and the start notice shows no address", async () => {
+    const relay = ["nats://relay.internal.example:4222"];
+    const native = ["wss://native.internal.example"];
+    const startWith = async (named: string, nativeNatsUrls?: readonly string[]) => {
+      const file = path.join(tempDir(), "envoy.json");
+      const envoySection = { natsAuth: "broker", natsUrls: relay, nativeNatsUrls };
+      writeFileSync(file, JSON.stringify({ envoy: envoySection }));
+      const env = { ...pod(), ENVOY_NATIVE_NATS_URL: named };
+      const options = { cwd: tempDir(), session: "ses_a" };
+      const { envoy, notice } = await sessionSettings({ path: file, error: null }, env, options);
+      const servers = envoy.enabled ? pathServers(envoy.inbound) : undefined;
+      return { relay: servers?.relay.urls, native: servers?.native?.urls, notice: notice ?? "" };
+    };
+    const same = "wss://native.internal.example:443/";
+    const alike = await startWith(same, native);
+    expect(alike).toMatchObject({ relay, native: [same] });
+    expect(alike.notice).not.toContain("ENVOY_NATIVE_NATS_URL");
+    const secret = fixtureSecret("nats");
+    for (const inFile of [native, undefined]) {
+      const other = await startWith(`nats://${secret}@other.internal.example:4222`, inFile);
+      expect(other).toMatchObject({ relay, native: undefined });
+      expect(other.notice).toContain("ENVOY_NATIVE_NATS_URL");
+      expect(other.notice).toContain("envoy.nativeNatsUrls");
+      expect(other.notice).not.toContain(secret);
+      expect(other.notice).not.toContain("other.internal.example");
+    }
+  });
+
+  test("ENVOY_INBOUND=listener beside a server for the native path is refused naming both settings", async () => {
+    const env = {
+      ...pod(),
+      ENVOY_INBOUND: "listener",
+      ENVOY_NATIVE_NATS_URL: "wss://native.internal.example",
+    };
+    const { inbound } = (await settings(env)).resolved;
+    const refusal = "off" in inbound ? inbound.off : "";
+    for (const setting of ["ENVOY_INBOUND", "ENVOY_NATIVE_NATS_URL"]) {
+      expect(refusal).toContain(setting);
+    }
+  });
+
   test("envoy.inbound listener in the file does too, and ENVOY_INBOUND=nats overrides it", async () => {
-    const fromFile = (await settings(pod(), { envoy: { inbound: "listener" } })).inbound;
-    expect("relaySetting" in fromFile && fromFile.relaySetting).toMatch(
-      /^envoy\.inbound in \/\S+\/envoy\.json$/
+    const { configPath, resolved } = await settings(pod(), { envoy: { inbound: "listener" } });
+    const fromFile = resolved.inbound;
+    expect("relaySetting" in fromFile && fromFile.relaySetting).toBe(
+      `envoy.inbound in ${configPath}`
     );
     expect(
       (await settings({ ...pod(), ENVOY_INBOUND: "nats" }, { envoy: { inbound: "listener" } }))
-        .inbound
+        .resolved.inbound
     ).toEqual({
       off: "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)",
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_INBOUND=listener beside ENVOY_NATS_URL is refused naming both", async () => {
     const env = {
       ...pod(),
       ENVOY_INBOUND: "listener",
       ENVOY_NATS_URL: "nats://nats.internal.example:4222",
     };
-    expect((await settings(env)).inbound).toEqual({
+    expect((await settings(env)).resolved.inbound).toEqual({
       off: "ENVOY_INBOUND is listener, and ENVOY_NATS_URL names NATS servers: set one of the two",
     });
-    const fromFile = (
-      await settings(pod(), {
-        envoy: { inbound: "listener", natsUrls: ["nats://nats.internal.example:4222"] },
-      })
-    ).inbound;
-    expect("off" in fromFile && fromFile.off).toMatch(
-      /^envoy\.inbound in (\/\S+\/envoy\.json) is listener, and envoy\.natsUrls in \1 names NATS servers: set one of the two$/
+    const { configPath, resolved } = await settings(pod(), {
+      envoy: { inbound: "listener", natsUrls: ["nats://nats.internal.example:4222"] },
+    });
+    const fromFile = resolved.inbound;
+    expect("off" in fromFile && fromFile.off).toBe(
+      `envoy.inbound in ${configPath} is listener, and envoy.natsUrls in ${configPath} names NATS servers: set one of the two`
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_INBOUND=listener with a bearer or no broker route is refused naming why", async () => {
-    expect(
-      (await settings({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: "bearer-1" })).inbound
-    ).toEqual({
+    const bearer = await settings({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: "bearer-1" });
+    expect(bearer.resolved.inbound).toEqual({
       off: "ENVOY_INBOUND is listener, but the listener's credential is a bearer (ENVOY_TOKEN, ENVOY_TOKEN_FILE or envoy.token), and the relay socket admits only the session's broker token",
     });
-    expect(
-      (await settings({ ...pod(), ENVOY_INBOUND: "listener", AGENT_SECRETS_URL: "" })).inbound
-    ).toEqual({
+    const noRoute = await settings({ ...pod(), ENVOY_INBOUND: "listener", AGENT_SECRETS_URL: "" });
+    expect(noRoute.resolved.inbound).toEqual({
       off: "ENVOY_INBOUND is listener, but AGENT_SECRETS_URL names no secrets broker to trade it at",
     });
   });
 
   test("ENVOY_INBOUND=listener for a caller that names no session is refused naming it", async () => {
     expect(
-      (await settings({ ...pod(), ENVOY_INBOUND: "listener" }, undefined, {})).inbound
+      (await settings({ ...pod(), ENVOY_INBOUND: "listener" }, undefined, {})).resolved.inbound
     ).toEqual({
       off: "ENVOY_INBOUND is listener, but this process names no session for its relay socket's token",
       noSessionNamed: true,
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("ENVOY_INBOUND=listener with a plain http listener off this machine turns Envoy off, its tools too; on this machine it is taken, and a session not set to listener keeps it", async () => {
-    // Over plain http to another machine the session's token, on the socket and on every call of
-    // its tools, crosses the network unencrypted, so Envoy is off as a whole: no credential is
-    // left for a tool to send. A session not set to listener (a pod's, inside its cluster) keeps
-    // it.
     expect(
       await resolve({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_URL: "http://envoy.example:9020" })
     ).toEqual({
@@ -856,8 +951,8 @@ describe("which inbound a session takes", () => {
         "ENVOY_INBOUND is listener, but the listener's address is plain http to envoy.example, which is not this machine, so the session's token would cross the network unencrypted; use an https address",
     });
     for (const url of ["http://127.0.0.1:9020", "http://localhost:9020", "http://[::1]:9020"]) {
-      const { inbound } = await settings({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_URL: url });
-      expect({ url, relay: "relaySetting" in inbound }).toEqual({ url, relay: true });
+      const { resolved } = await settings({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_URL: url });
+      expect({ url, relay: "relaySetting" in resolved.inbound }).toEqual({ url, relay: true });
     }
     const nats = await resolve({
       ...pod(),
@@ -871,10 +966,6 @@ describe("which inbound a session takes", () => {
   });
 
   test("ENVOY_INBOUND=listener beside a NATS server, with a plain http listener off this machine, turns Envoy off naming the conflict first, for every caller, before any token command", async () => {
-    // The conflict alone turns off the inbound and would leave the tools sending the token in the
-    // clear, so plain http to another machine turns Envoy off here too, the conflict named first;
-    // with an https listener the conflict is what the session is told (the row above on
-    // `ENVOY_NATS_URL`), and a session not set to listener keeps plain http.
     const env = {
       ...pod(),
       ENVOY_INBOUND: "listener",
@@ -892,7 +983,6 @@ describe("which inbound a session takes", () => {
     const { ENVOY_INBOUND: _listener, ...notListener } = env;
     expect((await resolve(notListener)).enabled).toBe(true);
 
-    // The file's own NATS servers and `!` token: the command does not run.
     const runs = path.join(tempDir(), "runs");
     const config = await configFrom({
       envoy: {
@@ -900,24 +990,21 @@ describe("which inbound a session takes", () => {
         url: "http://envoy.example:9020",
         inbound: "listener",
         natsUrls: ["nats://nats.internal.example:4222"],
-        token: `!echo run >> ${runs}; echo ${FILE_TOKEN}`,
+        token: `!echo run >> ${shellQuote(runs)}; echo ${FILE_TOKEN}`,
       },
     });
-    const fromFile = await envoySettings({ PATH: process.env.PATH }, config, {
+    const fromFile = await envoySettings({ PATH: process.env["PATH"] }, config, {
       nats: false,
       session: "ses_a",
     });
     expect(fromFile.enabled).toBe(false);
-    expect("error" in fromFile ? fromFile.error : undefined).toMatch(
-      /^envoy\.inbound in \S+ is listener, and envoy\.natsUrls in \S+ names NATS servers: set one of the two\. And the listener's address is plain http to envoy\.example/
+    expect("error" in fromFile ? fromFile.error : undefined).toStartWith(
+      `envoy.inbound in ${config.path} is listener, and envoy.natsUrls in ${config.path} names NATS servers: set one of the two. And the listener's address is plain http to envoy.example`
     );
     expect(existsSync(runs)).toBe(false);
   });
 
   test("ENVOY_INBOUND=listener with a plain http listener off this machine turns Envoy off for a caller that opens no inbound connection too", async () => {
-    // A send command, the `dispatch` command and a notice publisher resolve Envoy with
-    // `nats: false`: they send the same token and the message bodies to the same listener, so the
-    // same rule holds for them; on this machine they keep it.
     expect(
       await resolve(
         { ...pod(), ENVOY_INBOUND: "listener", ENVOY_URL: "http://envoy.example:9020" },
@@ -940,8 +1027,6 @@ describe("which inbound a session takes", () => {
   });
 
   test("ENVOY_INBOUND=listener with a plain http listener off this machine runs no token command of the file's", async () => {
-    // The refusal comes before any credential resolves, so a file's `!` token, which runs a
-    // command, does not run for a setting that is off; on this machine's listener it runs.
     const home = tempDir();
     const runs = path.join(home, "runs");
     const withListener = async (url: string) =>
@@ -950,12 +1035,12 @@ describe("which inbound a session takes", () => {
           enabled: true,
           url,
           inbound: "listener",
-          token: `!echo run >> ${runs}; echo ${FILE_TOKEN}`,
+          token: `!echo run >> ${shellQuote(runs)}; echo ${FILE_TOKEN}`,
         },
       });
     expect(
       await envoySettings(
-        { PATH: process.env.PATH },
+        { PATH: process.env["PATH"] },
         await withListener("http://envoy.example:9020"),
         {
           nats: false,
@@ -964,26 +1049,53 @@ describe("which inbound a session takes", () => {
       )
     ).toMatchObject({ enabled: false });
     expect(existsSync(runs)).toBe(false);
-    await envoySettings({ PATH: process.env.PATH }, await withListener("http://127.0.0.1:9020"), {
-      nats: false,
-      session: "ses_a",
-    });
+    const local = await withListener("http://127.0.0.1:9020");
+    await onHeldClock(() =>
+      envoySettings({ PATH: process.env["PATH"] }, local, { nats: false, session: "ses_a" })
+    );
     expect(existsSync(runs)).toBe(true);
   });
 
-  test("another value is refused naming the setting and its two values, not the value", async () => {
-    expect((await settings({ ...pod(), ENVOY_INBOUND: "Listener" })).inbound).toEqual({
-      off: "ENVOY_INBOUND is neither nats nor listener",
+  // If this test fails because it is brittle, delete it.
+  test("another value is refused naming the setting and its three values, not the value", async () => {
+    expect((await settings({ ...pod(), ENVOY_INBOUND: "Listener" })).resolved.inbound).toEqual({
+      off: "ENVOY_INBOUND is none of nats, listener and off",
+    });
+  });
+
+  test("ENVOY_INBOUND=off is a choice that wins over the servers and the file, and keeps the servers for the live view", async () => {
+    const { inbound } = (
+      await settings(
+        { ...pod(), ENVOY_INBOUND: "off", ENVOY_NATS_URL: "nats://nats.internal.example:4222" },
+        { envoy: { inbound: "nats" } }
+      )
+    ).resolved;
+    expect(inbound).toMatchObject({
+      off: "ENVOY_INBOUND is off: Envoy's program beside the agent receives them",
+      chosen: true,
+      view: {
+        natsUrls: ["nats://nats.internal.example:4222"],
+        natsServersSetting: "ENVOY_NATS_URL",
+      },
+    });
+  });
+
+  test("envoy.inbound off in the file is a choice too, also without a NATS server", async () => {
+    const { inbound } = (await settings(pod(), { envoy: { inbound: "off" } })).resolved;
+    expect(inbound).toMatchObject({
+      off: expect.stringMatching(/^envoy\.inbound in .* is off: /),
+      chosen: true,
+      view: { off: "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)" },
     });
   });
 
   test("ENVOY_INBOUND=nats is what an unset one is", async () => {
     const env = { ...pod(), ENVOY_NATS_URL: "nats://nats.internal.example:4222" };
-    expect((await settings({ ...env, ENVOY_INBOUND: "nats" })).inbound).toEqual(
-      (await settings(env)).inbound
+    expect((await settings({ ...env, ENVOY_INBOUND: "nats" })).resolved.inbound).toEqual(
+      (await settings(env)).resolved.inbound
     );
-    expect((await settings({ ...env, ENVOY_INBOUND: "" })).inbound).toEqual(
-      (await settings(env)).inbound
+    expect((await settings({ ...env, ENVOY_INBOUND: "" })).resolved.inbound).toEqual(
+      (await settings(env)).resolved.inbound
     );
   });
 

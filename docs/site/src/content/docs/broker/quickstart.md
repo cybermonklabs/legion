@@ -66,16 +66,18 @@ agent-secrets: waiting for ada@example.com to approve it on the secrets broker: 
 
 The approver is the one the broker recorded when the agent asked: the secret's owner; for a secret
 a Google group owns, any member of that group, which the line names as `group:<address>`; or, for a
-shared secret, anyone signed in to the broker. Tell that person, not whoever you believe owns the
-secret: a request goes to whomever its owner tag named at the moment it was made.
+shared secret, anyone signed in to the broker. That person decides the request, not whoever you
+believe owns the secret: a request goes to whomever its owner tag named at the moment it was made.
+Where there is a Dispatch, the request already waits in a Dispatch Inbox, so ask no one to approve
+it; without one, give that person the page.
 `agent-secrets request` and `agent-secrets status` print the same `waiting for …` line while the
 request waits. If that person's approval on the broker's page leaves the request `still pending; it
 was not decided`, something changed after the request was made
 ([Approvals](/legion/broker/concepts/#approvals) says what each change does).
-Usually the secret's owner changed: run `agent-secrets cancel <request id>` and ask again, and the
-new request goes to the current owner. If instead the session's operator withheld one of the names,
-the request waits on anyone, and the broker still serves that name to the session, the operator can
-approve it, so ask them. Otherwise no one can approve it: cancel it and request the names
+Usually the secret's owner changed: run `agent-secrets cancel <request id>` and request it again,
+and the new request goes to the current owner. If instead the session's operator withheld one of
+the names, the request waits on anyone, and the broker still serves that name to the session, the
+operator can approve it. Otherwise no one can approve it: cancel it and request the names
 separately, one request per approver, leaving out any name the broker no longer serves ([approving
 a request](/legion/broker/guides/approve-a-request/#decide-it) says what each line that page
 prints means).
@@ -128,9 +130,9 @@ deploying with a 18-character key
 
 The grant outlives the command: it lasts 15 minutes for a human-tier secret such as this one and
 12 hours otherwise (or until the session ends for a secret tagged `default-grant=session`), unless
-the agent asked for another lifetime with `--ttl`. Meanwhile the same session asking for exactly the same secrets gets it again without
-asking anyone; `agent-secrets self` lists the session's live grants, and the broker and kind of
-store they are at:
+the agent asked for another lifetime with `--ttl`. A repeat from the same session can reuse the
+grant. `agent-secrets self` lists the enrollment's pending requests and live grants, with the
+session and reason for each, and names the broker and store:
 
 ```console
 $ agent-secrets self
@@ -141,7 +143,11 @@ projects: -
 lease_expires_at: 2026-10-03T03:36:40Z
 source: the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 grant: f5167d29-1789-4719-8e8c-9aec6f1229e7 (request ce11549a-ab03-4a13-95cf-896961c36fc0, expires 2026-10-11T03:56:07Z)
+  session: -
+  reason: Deploy the example service
 grant: be34ed2a-78e2-4457-9a75-71283a87c16b (request 7db349e6-ad3c-4f40-86d7-c6a38e899306, expires 2026-10-11T03:56:07Z)
+  session: -
+  reason: -
 ```
 
 ## When the answer is no
@@ -160,7 +166,7 @@ not serve is refused at once, naming the broker it asked:
 
 ```console
 $ agent-secrets NO_SUCH_SECRET -- true
-agent-secrets: no agent secret has this name (UNKNOWN_SECRET); asked the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
+agent-secrets: NO_SUCH_SECRET: the broker does not serve a secret by this name to this session (UNKNOWN_SECRET); asked the broker AGENT_SECRETS_URL names (AWS Secrets Manager)
 ```
 
 [Troubleshooting](/legion/broker/guides/troubleshooting/) lists every refusal and what to do about

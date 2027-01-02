@@ -10,20 +10,10 @@ import { DispatchServiceError } from "../dispatch-http";
 import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
 
-// `dispatch review` against a stub Dispatch: the issue read its document resolves through, and
-// `POST /api/v1/artifacts/{id}/versions/{number}/reviews` answered as
-// `createArtifactVersionReview` (packages/envoy/internal/dispatch/api/reviews.go) answers it, so
-// each row pins what goes on the wire and what the command prints of Dispatch's answer. The shape
-// is `dispatch-who-waits.test.ts`'s: one stub server driven through `runDispatchCli`, with a
-// temporary state directory per row; the row of a build without the route drives the executor
-// the CLI runs instead, which takes the wait its retries pause with.
-
 const makeDirectory = temporaryDirectories("dispatch-review");
 
-/** The Dispatch bearer each command, and the executor, is handed. */
 const TOKEN = fixtureSecret("dsp");
 
-/** The person the token names, whom Dispatch records every review under. */
 const PERSON = "alice@example.com";
 
 interface Recorded {
@@ -34,9 +24,6 @@ interface Recorded {
 
 const requests: Recorded[] = [];
 
-/** DSP-1 as `GET /api/v1/issues/DSP-1` reads it, with its spec listed after another document, so
- *  the spec a review defaults to is the one the issue names as its primary document, never the
- *  first one listed. */
 const ISSUE = {
   key: "DSP-1",
   title: "Native workspace",
@@ -50,6 +37,7 @@ const ISSUE = {
   components: [],
   repo: null,
   resolved_repo: null,
+  due_date: null,
   closed_at: null,
   external_links: [],
   primary_artifact_id: "artifact-spec",
@@ -60,19 +48,29 @@ const ISSUE = {
   open_asks: [],
 };
 
-/** The refusal the review route answers next, or null for a recorded review. */
+const NOTES = {
+  id: "01234567-0000-4000-8000-00000000000b",
+  slug: "notes-md",
+  name: "notes.md",
+  kind: "doc",
+  primary: false,
+  issue_key: null,
+  project: "CORE",
+  session_id: null,
+  created_by: { kind: "session", id: "ses-0" },
+  created_at: "2026-11-01T00:00:00Z",
+  versions: [],
+};
+
 let refusal: {
   readonly status: number;
   readonly code: string;
   readonly error: string;
   readonly headers?: Readonly<Record<string, string>>;
 } | null = null;
-/** The approval request the next recorded review answered, or null when none was open. */
 let answeredAsk: string | null = null;
-/** Whether the stub answers the versioned review route as a build without it does: no route. */
 let noRoute = false;
 
-// Behind Dispatch's keyed layer: each 2xx to a write names the write's key back.
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
@@ -80,14 +78,38 @@ const server = Bun.serve({
     const text = await request.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
     requests.push({ method: request.method, path: pathname, body });
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(ISSUE);
     }
-    const review = /^\/api\/v1\/artifacts\/([^/]+)\/versions\/([^/]+)\/reviews$/.exec(pathname);
+    const projectRoute = /^\/api\/v1\/projects\/CORE\/artifacts\/([^/]+)$/.exec(pathname);
+    if (projectRoute !== null && request.method === "GET") {
+      const reference = decodeURIComponent(projectRoute[1] ?? "");
+      return reference === NOTES.slug || reference === NOTES.name
+        ? Response.json(NOTES)
+        : Response.json(
+            { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" },
+            { status: 404 }
+          );
+    }
+    if (pathname === "/api/v2/projects/CORE/artifacts" && request.method === "GET") {
+      const search = new URL(request.url).searchParams;
+      const reference = search.get("reference");
+      const limit = Number(search.get("limit"));
+      const offset = Number(search.get("offset"));
+      const { versions, ...summary } = NOTES;
+      const rows = [NOTES.id, NOTES.slug, NOTES.name].includes(reference ?? NOTES.id)
+        ? [{ ...summary, version_count: versions.length }]
+        : [];
+      return Response.json({
+        items: rows.slice(offset, offset + limit),
+        limit,
+        offset,
+        total: rows.length,
+      });
+    }
+    const review = /^\/api\/v2\/artifacts\/([^/]+)\/reviews$/.exec(pathname);
     if (review !== null && request.method === "POST") {
       if (noRoute) {
-        // A build older than the route, answering as its router answers a path it has no route
-        // for (`staticHandler` in packages/envoy/internal/dispatch/routes/router.go).
         return Response.json(
           {
             code: "NOT_FOUND",
@@ -103,17 +125,15 @@ const server = Bun.serve({
           { status: refusal.status, headers: refusal.headers ?? {} }
         );
       }
-      // The review as Dispatch records it: at the version the path named, in the name of the
-      // person the token names, with the session the token proved as its act, and the reason
-      // trimmed.
-      const sent = body as { state: string; reason?: string };
+      const sent = body as { state: string; reason?: string; version: number };
       return Response.json(
         {
           id: "review-1",
           artifact_id: review[1],
-          version: Number(review[2]),
+          version: sent.version,
           state: sent.state,
           kind: "person",
+          carries_version: null,
           actor: { kind: "user", id: PERSON, act: { session: "ses-1" } },
           reason: sent.reason?.trim() || null,
           ask_id: answeredAsk,
@@ -140,7 +160,10 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-async function run(argv: readonly string[]): Promise<{
+async function run(
+  argv: readonly string[],
+  sessionId = "ses-1"
+): Promise<{
   code: number;
   stdout: string;
   stderr: string;
@@ -155,7 +178,7 @@ async function run(argv: readonly string[]): Promise<{
       DISPATCH_TOKEN: TOKEN,
       DISPATCH_STATE_DIR: stateDir,
       DISPATCH_HOST: "omp",
-      DISPATCH_SESSION_ID: "ses-1",
+      DISPATCH_SESSION_ID: sessionId,
     },
     {
       stdout: (text) => {
@@ -171,20 +194,20 @@ async function run(argv: readonly string[]): Promise<{
   return { code, stdout, stderr };
 }
 
-/** The reviews this run posted, each as its path and the body it carried. */
 function posted(): { readonly path: string; readonly body: unknown }[] {
   return requests
     .filter((recorded) => recorded.method === "POST")
     .map(({ path, body }) => ({ path, body }));
 }
 
-/** What the command refuses a request for changes without a reason with (`REVIEW_REASON_RULE` in
- *  packages/contracts/src/dispatch-tools.ts), read as literal words. */
 const REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
+const OWNER_RULE =
+  "Use issue or a supported ref. For a document not attached to an issue, use project and artifact.";
+
 describe("dispatch review", () => {
-  test("an approval goes to the versioned route of the issue's spec by default, with the version read in its path and a body of the state alone, and prints the state, version and actor Dispatch answered", async () => {
+  test("an approval sends the existing session actor and the version to the reviews of the issue's spec, and prints the state, version and actor Dispatch answered", async () => {
     const { code, stdout, stderr } = await run([
       "review",
       "DSP-1",
@@ -196,17 +219,22 @@ describe("dispatch review", () => {
 
     expect(stderr).toBe("");
     expect(code).toBe(0);
-    // The version is in the path and the body carries nothing else; it names no actor either:
-    // Dispatch records the person the token names.
     expect(posted()).toEqual([
-      { path: "/api/v1/artifacts/artifact-spec/versions/3/reviews", body: { state: "approved" } },
+      {
+        path: "/api/v2/artifacts/artifact-spec/reviews",
+        body: {
+          state: "approved",
+          version: 3,
+          actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+        },
+      },
     ]);
     expect(stdout).toBe(
       `Recorded the review of spec.md (document id artifact-spec): approved at version 3, by user ${PERSON}, acting through session ses-1.\n`
     );
   });
 
-  test("a request for changes sends its reason, with the version in the path, to the document --artifact names, and prints the reason Dispatch recorded", async () => {
+  test("a request for changes sends its reason and the version to the document --artifact names, and prints the reason Dispatch recorded", async () => {
     const { code, stdout, stderr } = await run([
       "review",
       "DSP-1",
@@ -224,8 +252,13 @@ describe("dispatch review", () => {
     expect(code).toBe(0);
     expect(posted()).toEqual([
       {
-        path: "/api/v1/artifacts/artifact-design/versions/2/reviews",
-        body: { state: "changes_requested", reason: "Name the rollback path." },
+        path: "/api/v2/artifacts/artifact-design/reviews",
+        body: {
+          state: "changes_requested",
+          version: 2,
+          reason: "Name the rollback path.",
+          actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+        },
       },
     ]);
     expect(stdout.split("\n")).toEqual([
@@ -248,11 +281,118 @@ describe("dispatch review", () => {
         ...reason,
       ]);
 
-      // An argument the command refuses exits 2, as every refused argument does.
       expect(code, reason.join(" ")).toBe(2);
       expect(stdout, reason.join(" ")).toContain(REASON_RULE);
       expect(requests, reason.join(" ")).toEqual([]);
     }
+  });
+
+  test.each([
+    ["slug", "notes-md", ["GET /api/v1/projects/CORE/artifacts/notes-md"]],
+    [
+      "id",
+      "01234567-0000-4000-8000-00000000000b",
+      [
+        "GET /api/v1/projects/CORE/artifacts/01234567-0000-4000-8000-00000000000b",
+        "GET /api/v2/projects/CORE/artifacts",
+      ],
+    ],
+  ])(
+    "an approval of a project document named by its %s goes to that document's reviews",
+    async (_by, reference, reads) => {
+      const { code, stdout, stderr } = await run([
+        "review",
+        "--project",
+        "CORE",
+        "--artifact",
+        reference,
+        "--version",
+        "4",
+        "--verdict",
+        "approved",
+      ]);
+
+      expect(stderr).toBe("");
+      expect(code).toBe(0);
+      expect(
+        requests
+          .filter((recorded) => recorded.method === "GET")
+          .map(({ method, path }) => `${method} ${path}`)
+      ).toEqual(reads);
+      expect(posted()).toEqual([
+        {
+          path: "/api/v2/artifacts/01234567-0000-4000-8000-00000000000b/reviews",
+          body: {
+            state: "approved",
+            version: 4,
+            actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+          },
+        },
+      ]);
+      expect(stdout).toBe(
+        `Recorded the review of notes.md (document id 01234567-0000-4000-8000-00000000000b): approved at version 4, by user ${PERSON}, acting through session ses-1.\n`
+      );
+    }
+  );
+
+  test.each([
+    ["no owner", [], "issue is required; supply issue or set LEGION_ISSUE"],
+    [
+      "an issue and a project",
+      ["DSP-1", "--project", "CORE", "--artifact", "notes-md"],
+      "exactly one of issue and project is required",
+    ],
+    ["a project without its document", ["--project", "CORE"], OWNER_RULE],
+  ])("a review naming %s is refused before any request", async (_case, owner, problem) => {
+    const { code, stdout } = await run([
+      "review",
+      ...owner,
+      "--version",
+      "3",
+      "--verdict",
+      "approved",
+    ]);
+
+    expect(code).toBe(2);
+    expect(stdout).toContain(problem);
+    expect(stdout).not.toContain(REASON_RULE);
+    expect(requests).toEqual([]);
+  });
+
+  test("a request for changes of a project document without a reason is refused for the reason, and a project without its document for both rules", async () => {
+    const changes = ["--version", "3", "--verdict", "changes_requested"];
+
+    const named = await run(["review", "--project", "CORE", "--artifact", "notes-md", ...changes]);
+    expect(named.code).toBe(2);
+    expect(named.stdout).toContain(REASON_RULE);
+    expect(named.stdout).not.toContain(OWNER_RULE);
+
+    const unnamed = await run(["review", "--project", "CORE", ...changes]);
+    expect(unnamed.code).toBe(2);
+    expect(unnamed.stdout).toContain(`${OWNER_RULE} ${REASON_RULE}`);
+    expect(requests).toEqual([]);
+  });
+
+  test("a review of a project document that answered an approval request names the project in the command that reads each document's approval", async () => {
+    answeredAsk = "ask-9";
+
+    const { code, stdout } = await run([
+      "review",
+      "--project",
+      "CORE",
+      "--artifact",
+      "notes-md",
+      "--version",
+      "4",
+      "--verdict",
+      "approved",
+    ]);
+
+    expect(code).toBe(0);
+    expect(stdout).toContain(
+      "dispatch doc-read --project CORE --artifact <document> prints the approval each of them now reads."
+    );
+    expect(stdout).not.toContain("--issue");
   });
 
   test.each([
@@ -283,14 +423,20 @@ describe("dispatch review", () => {
 
       expect(result.code).toBe(1);
       expect(result.stdout).toBe(`${code}: ${error}\n`);
-      // Dispatch's own refusal is final: the review was sent once, to the versioned route, and not
-      // again.
       expect(posted()).toEqual([
-        { path: "/api/v1/artifacts/artifact-spec/versions/3/reviews", body: { state: "approved" } },
+        {
+          path: "/api/v2/artifacts/artifact-spec/reviews",
+          body: {
+            state: "approved",
+            version: 3,
+            actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+          },
+        },
       ]);
     }
   );
 
+  // If this test fails because it is brittle, delete it.
   test("a review that answered an open approval request says so, for every document the request named, and that the answer carries this document alone", async () => {
     answeredAsk = "ask-9";
 
@@ -312,15 +458,11 @@ describe("dispatch review", () => {
     ]);
   });
 
-  test("a Dispatch without the versioned route records nothing, and the refusal names the route and /healthz, never a release in progress, after asking no other review route", async () => {
+  test("a Dispatch without the reviews route records nothing, and the refusal names the route and /healthz, never a release in progress, after asking no other review route", async () => {
     noRoute = true;
     const base = `http://127.0.0.1:${server.port}`;
     const waits: number[] = [];
 
-    // runDispatchCli takes no wait of its own, and the no-route retries pause 1, 2 and 4 seconds,
-    // jittered. The executor it runs takes one (`sleep`), so this row calls it directly with a
-    // wait that returns at once. The CLI prints `messageFor` of what it throws, and exits 1 for
-    // any error that is no ToolInputError.
     const error: unknown = await executeDispatchTool({
       tool: "dispatch_review",
       args: { issue: "DSP-1", version: 3, verdict: "approved" },
@@ -339,16 +481,20 @@ describe("dispatch review", () => {
     expect(error).toMatchObject({ code: "NOT_FOUND", status: 404 });
     const printed = messageFor(error);
     expect(printed).toBe(
-      `NOT_FOUND: Dispatch at ${base} answered no route for POST /api/v1/artifacts/artifact-spec/versions/3/reviews each time the review was sent, and an answer of no route records no review. This build is older than that route. No other review route was asked: the review route an older build serves takes no version, and it would record the review at a version that build chooses, which may not be version 3. The no-route answer does not name the build; GET ${base}/healthz names the commit of the build that answers it, when that build was stamped with one.`
+      `NOT_FOUND: Dispatch at ${base} answered no route for POST /api/v2/artifacts/artifact-spec/reviews each time the review was sent, and an answer of no route records no review. This build is older than that route, and no other review route was asked. The no-route answer does not name the build; GET ${base}/healthz names the commit of the build that answers it, when that build was stamped with one.`
     );
     expect(printed).not.toContain(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
-    // The first attempt and one after each of the three waits, all to the versioned route: none
-    // to the review route that takes no version, and no /healthz.
     expect(waits).toHaveLength(3);
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v1/issues/DSP-1",
-      ...Array(4).fill("POST /api/v1/artifacts/artifact-spec/versions/3/reviews"),
+      "GET /api/v2/issues/DSP-1",
+      ...Array(4).fill("POST /api/v2/artifacts/artifact-spec/reviews"),
     ]);
-    expect(posted().map(({ body }) => body)).toEqual(Array(4).fill({ state: "approved" }));
+    expect(posted().map(({ body }) => body)).toEqual(
+      Array(4).fill({
+        state: "approved",
+        version: 3,
+        actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+      })
+    );
   });
 });

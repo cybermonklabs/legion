@@ -1,46 +1,57 @@
-import type { ReactNode } from "react";
-
-import type { AskOptionWithTrees } from "../../api/types";
+import type { AskOptionWithTrees } from "@legion/contracts";
+import { ChoiceMark, Icon, PaletteScope } from "@legion/design/ui";
+import { type ReactNode, useId } from "react";
+import { heldChoice } from "../../components/held-press";
 import {
-  borderDefault,
+  askAnswerBand,
   cardHoverBorder,
-  linkText,
   pageHairBorder,
   pageInkBorder,
-  pageInkText,
   pageMarkBg,
-  pageMutedText,
   pageRowHoverBg,
   selectedCardBg,
-  selectedCardBorder,
+  surfaceMutedHoverBg,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "../../theme/classes";
+import {
+  borderDefault,
+  linkText,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+  textMutedOnSurface,
+} from "../../theme/shell-classes";
+import type { AskOptionDigit } from "../inbox/option-digits";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
 
-/** The shape of an option's row, whichever palette draws it. */
-const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-2 text-sm";
+const ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg border px-3 py-3 text-sm leading-5";
 
-/**
- * The colours of an option's row by the palette its host hands (`AskPalette`), as
- * `issue-page/DecisionActions.tsx` keeps its own: `main`'s are the classes every surface of
- * today's pages draws, and the new issue page's take the role `main`'s colour has - a row's rule
- * is the hairline, a row under the pointer is on the mark grey (`pageRowHoverBg`), a chosen or a
- * recorded choice is the ink's rule on the mark grey where `main` draws its selected card, the
- * label and the recorded choice's tick are the ink and the description the muted grey. Each pair
- * is one `theme/classes.ts` registers for the page (the ink and the muted grey on the paper and
- * on the mark grey).
- */
+const BARE_ROW_SHAPE = "flex min-h-11 items-start gap-3 rounded-lg py-3 text-sm leading-5";
+
+const BARE_TONES = {
+  main: {
+    choice: `cursor-pointer ${surfaceMutedHoverBg}`,
+    chosen: `cursor-pointer ${selectedCardBg}`,
+  },
+  page: {
+    choice: `cursor-pointer ${pageRowHoverBg}`,
+    chosen: `cursor-pointer ${pageMarkBg}`,
+  },
+} as const;
+
+export const settledInk = { main: textMutedOnSurface, page: pageQuietText } as const;
+
 const TONES = {
   main: {
     choice: `${borderDefault} cursor-pointer ${cardHoverBorder}`,
-    chosen: `${borderDefault} cursor-pointer ${selectedCardBorder} ${selectedCardBg}`,
+    chosen: `${borderDefault} cursor-pointer ${selectedCardBg}`,
     description: textOptionDescription,
     label: textPrimaryOnSurface,
     record: borderDefault,
-    recorded: `${borderDefault} ${selectedCardBorder} ${selectedCardBg}`,
+    recorded: `${borderDefault} ${selectedCardBg}`,
     tick: linkText,
   },
   page: {
@@ -54,11 +65,54 @@ const TONES = {
   },
 } as const;
 
-/** The label/description column is a flex item; `min-w-0` overrides its `min-width: auto` so it
- *  shrinks to the row and `MarkdownBody`'s own `break-words` folds a long word. The row's parent
- *  `<fieldset>` needs `min-w-0` too: its UA default `min-inline-size: min-content` would let the
- *  longest unbroken word widen the fieldset past a narrow card before anything here applies. The
- *  label and the description are drawn inline through the caller's renderer (R17). */
+const QUIET_SHAPE = "flex items-start gap-2 text-sm leading-prose";
+
+function QuietOptionText({
+  chosen,
+  option,
+  renderText,
+  source,
+}: {
+  chosen: boolean;
+  option: AskOptionWithTrees;
+  renderText: AskTextRenderer;
+  source?: TextSource;
+}): ReactNode {
+  const label = renderText({
+    markdown: option.label,
+    source,
+    surface: "ask-option-text",
+    tree: option.label_tree,
+    variant: "inline",
+  });
+  return (
+    <span className="min-w-0">
+      <span className="inline-grid" data-ask-option-label="">
+        <span aria-hidden className="invisible col-start-1 row-start-1 font-semibold">
+          {label}
+        </span>
+        <span
+          className={`col-start-1 row-start-1 ${chosen ? "font-semibold text-page-decision" : "text-page-ink"}`}
+        >
+          {label}
+        </span>
+      </span>
+      {option.description === undefined || option.description === "" ? null : (
+        <span className="text-page-muted" data-ask-option-description="">
+          {" "}
+          {renderText({
+            markdown: option.description,
+            source,
+            surface: "ask-option-text",
+            tree: option.description_tree,
+            variant: "inline",
+          })}
+        </span>
+      )}
+    </span>
+  );
+}
+
 function OptionText({
   option,
   palette,
@@ -83,7 +137,7 @@ function OptionText({
         })}
       </span>
       {option.description === undefined ? null : (
-        <span className={`mt-0.5 block text-sm ${tones.description}`}>
+        <span className={`mt-1 block text-sm ${tones.description}`}>
           {renderText({
             markdown: option.description,
             source,
@@ -97,76 +151,153 @@ function OptionText({
   );
 }
 
-/** A choosable option: a radio or checkbox row. The `name` groups radios per ask. `hotkey` marks
- * the input `data-ask-option` so the Inbox's number keys 1–9 pick it (the real options of the
- * focused ask, not Other). */
 export function AskChoiceRow({
+  bare = false,
   checked,
   className = "",
-  disabled = false,
-  hotkey = false,
+  form,
+  held = false,
+  hotkey,
   multiple,
   name,
   onChange,
+  onReselect,
   option,
+  other = false,
   palette = "main",
+  quiet = false,
   renderText,
   source,
 }: {
+  bare?: boolean;
   checked: boolean;
   className?: string;
-  disabled?: boolean;
-  hotkey?: boolean;
+  form?: string;
+  held?: boolean;
+  hotkey?: AskOptionDigit | undefined;
   multiple: boolean;
   name: string;
   onChange: () => void;
+  onReselect?: () => void;
   option: AskOptionWithTrees;
-  /** The palette the row draws in (`TONES`): `main`'s, unless the ask body's host hands the
-   *  page's. */
+  other?: boolean;
   palette?: AskPalette;
+  quiet?: boolean;
   renderText: AskTextRenderer;
-  /** The ask whose option this is (`TextSource`), so a `#id` in its label resolves against the
-   *  document that ask is scoped to; none where the option is a document block's own
-   *  attribute, which no ask row stands behind. */
   source?: TextSource;
 }): ReactNode {
-  const tones = TONES[palette];
-  // A chosen option takes the same border and fill the recorded answer shows afterwards, so
-  // choosing and having chosen read alike.
+  const tones = bare ? BARE_TONES[palette] : TONES[palette];
+  const markId = useId();
   return (
-    <label className={`${ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`}>
-      <input
-        checked={checked}
-        data-ask-option={hotkey ? "" : undefined}
-        disabled={disabled}
-        name={name}
-        onChange={onChange}
-        type={multiple ? "checkbox" : "radio"}
-      />
-      <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+    <label
+      className={
+        quiet
+          ? `${QUIET_SHAPE} cursor-pointer ${className}`
+          : `${bare ? BARE_ROW_SHAPE : ROW_SHAPE} ${checked ? tones.chosen : tones.choice} ${className}`
+      }
+      htmlFor={markId}
+    >
+      <PaletteScope name={quiet || palette === "page" ? "page" : null}>
+        <ChoiceMark
+          {...heldChoice(held, onChange)}
+          aria-keyshortcuts={hotkey}
+          checked={checked}
+          data-ask-option={other ? undefined : ""}
+          data-ask-option-key={hotkey}
+          form={form}
+          id={markId}
+          name={name}
+          onClick={held || multiple || !checked ? undefined : onReselect}
+          size={quiet ? "small" : "regular"}
+          type={multiple ? "checkbox" : "radio"}
+        />
+      </PaletteScope>
+      {quiet ? (
+        <QuietOptionText chosen={checked} option={option} renderText={renderText} source={source} />
+      ) : (
+        <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+      )}
     </label>
   );
 }
 
-/** A recorded option: ticked and tinted when it was chosen. */
 export function AskRecordRow({
+  bare = false,
   className = "",
   option,
   palette = "main",
+  quiet = false,
   renderText,
   selected,
   source,
 }: {
+  bare?: boolean;
   className?: string;
   option: AskOptionWithTrees;
-  /** The palette the row draws in (`TONES`), as `AskChoiceRow`'s. */
   palette?: AskPalette;
+  quiet?: boolean;
   renderText: AskTextRenderer;
   selected: boolean;
-  /** The ask whose option this is (`TextSource`); see `AskChoiceRow`. */
   source?: TextSource;
 }): ReactNode {
   const tones = TONES[palette];
+  if (quiet) {
+    return (
+      <li className={QUIET_SHAPE} data-selected={selected}>
+        <span
+          className="w-3 shrink-0 text-page-quiet"
+          {...(selected
+            ? { "aria-label": ASK_RECORD_WORDS.option_selected, role: "img" }
+            : { "aria-hidden": true })}
+        >
+          {selected ? "●" : "○"}
+        </span>
+        <QuietOptionText
+          chosen={selected}
+          option={option}
+          renderText={renderText}
+          source={source}
+        />
+      </li>
+    );
+  }
+  if (bare) {
+    const quietInk = selected ? askAnswerBand[palette].quiet : settledInk[palette];
+    const described = option.description !== undefined && option.description !== "";
+    return (
+      <li
+        className="col-span-full grid grid-cols-subgrid items-start text-sm"
+        data-selected={selected}
+      >
+        <span
+          className={`col-start-1 row-start-1 min-w-0 font-medium wrap-break-word ${selected ? askAnswerBand[palette].ink : quietInk}${described ? "" : " -col-end-1"}`}
+          data-ask-option-label=""
+        >
+          {renderText({
+            markdown: option.label,
+            source,
+            surface: "ask-option-text",
+            tree: option.label_tree,
+            variant: "inline",
+          })}
+        </span>
+        {described ? (
+          <span
+            className={`col-start-1 row-start-2 min-w-0 wrap-break-word ${quietInk} @min-[30rem]/ask-options:col-start-2 @min-[30rem]/ask-options:row-start-1`}
+            data-ask-option-description=""
+          >
+            {renderText({
+              markdown: option.description ?? "",
+              source,
+              surface: "ask-option-text",
+              tree: option.description_tree,
+              variant: "inline",
+            })}
+          </span>
+        ) : null}
+      </li>
+    );
+  }
   return (
     <li
       className={`${ROW_SHAPE} ${selected ? tones.recorded : `${tones.record} ${className}`}`}
@@ -175,10 +306,10 @@ export function AskRecordRow({
       {selected ? (
         <span
           aria-label={ASK_RECORD_WORDS.option_selected}
-          className={`font-semibold ${tones.tick}`}
+          className={`flex h-5 w-3 shrink-0 items-center justify-center ${tones.tick}`}
           role="img"
         >
-          ✓
+          <Icon name="check" />
         </span>
       ) : (
         <span aria-hidden className="w-3" />

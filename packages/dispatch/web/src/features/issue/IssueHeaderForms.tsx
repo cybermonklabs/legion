@@ -1,53 +1,44 @@
-import { type FormEvent, type ReactNode, useEffect, useRef } from "react";
+import { Button, Field, Input } from "@legion/design/ui";
+import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
+import { closedField, refusedFor } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
-import { inputMethodKey } from "../../lib/input-method-key";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
+import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
 import {
-  borderTransparent,
   dangerText,
   focusVisibleRing,
-  inputClasses,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonText,
-  surfaceMutedStrongBg,
-  textMutedHoverToSecondary,
   textMutedOnSurface,
-  textSecondaryHoverToPrimary,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { buildIssuePath, sessionOfAddress } from "../refs/routes";
+import { buildIssuePath } from "../refs/page-routes";
+import { sessionOfAddress } from "../refs/party-mention";
 import type { IssueDrafts } from "./useIssueDrafts";
 
-/** What the issue's message route is, said under its value in Details, with the id
- *  `routeHintId`, which the route's control and its editor each name. */
 export const routeHint =
   "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim.";
 export const routeHintId = "issue-route-hint";
 
-const saveButton = `min-h-11 rounded px-2 py-1 text-sm font-medium disabled:cursor-not-allowed md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonDisabledText}`;
-const cancelButton = `min-h-11 rounded border px-2 py-1 text-sm font-medium md:min-h-8 ${borderTransparent} ${textMutedHoverToSecondary}`;
-const fieldBox = `w-full rounded px-2 py-1 text-sm outline-none md:w-64 ${inputClasses(true)}`;
+const ROUTE_RULE = "A message route must be role:[a-z0-9-]+ or session:[0-9a-f-]{16,}.";
+const CLOSED_ISSUE_ROUTE_REFUSAL = "This issue is closed. Reopen it to change the message route.";
+const CLOSED_ISSUE_PARENT_REFUSAL = "This issue is closed. Reopen it to change the parent.";
+const FORM_ROW = "flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-4";
+const FIELD_WIDTH = "w-full min-w-0 md:w-64";
 
 interface HeaderFormProps {
   drafts: IssueDrafts;
   isClosed: boolean;
-  /** Gives the edit up and closes the editor: its Cancel and its Escape. */
   onCancel: () => void;
-  /** Closes the editor after a save that was sent or queued. */
   onSaved: () => void;
-  /** Whether the header's issue write is out, which holds Save. */
+  ref?: Ref<HTMLFormElement>;
   saving: boolean;
 }
 
-/**
- * The input an editor opens on: the control that opened it unmounts with the press, so without
- * this the focus would drop to the body and a keyboard reader would have to find the form again.
- */
 function useFocusOnOpen() {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -56,16 +47,45 @@ function useFocusOnOpen() {
   return input;
 }
 
-/**
- * The editor of the issue's message route. Its groups, in this order, wrapping whole: the route's
- * field, then Save route and Cancel, then the line that says why a route is refused, drawn only
- * while the draft is no route.
- */
+function useEditorHandOff(
+  onEditingChange: (editing: boolean) => void,
+  onCancel: () => void
+): {
+  formRef: Ref<HTMLFormElement>;
+  onCancel: () => void;
+  onSaved: () => void;
+  opener: Ref<HTMLButtonElement>;
+} {
+  const opener = useRef<HTMLButtonElement>(null);
+  const pressed = useRef(false);
+  const formLeft = useFormFocusHandOff(() => (pressed.current ? opener.current : null));
+  const formRef = useCallback(
+    (form: HTMLFormElement | null) => {
+      if (form !== null) pressed.current = false;
+      return formLeft(form);
+    },
+    [formLeft]
+  );
+  return {
+    formRef,
+    onCancel: () => {
+      pressed.current = true;
+      onCancel();
+    },
+    onSaved: () => {
+      pressed.current = true;
+      onEditingChange(false);
+    },
+    opener,
+  };
+}
+
 export function IssueRouteForm({
   drafts,
   isClosed,
   onCancel,
   onSaved,
+  ref,
   saving,
 }: HeaderFormProps): ReactNode {
   const input = useFocusOnOpen();
@@ -73,59 +93,54 @@ export function IssueRouteForm({
     event.preventDefault();
     if (drafts.requestRouteSubmit()) onSaved();
   };
+  const refusal = isClosed
+    ? CLOSED_ISSUE_ROUTE_REFUSAL
+    : drafts.routeIsValid
+      ? undefined
+      : { id: "issue-route-help", words: ROUTE_RULE };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save}>
-      <input
-        aria-label="Message route"
-        aria-describedby={`${routeHintId} issue-route-help`}
-        className={fieldBox}
-        disabled={isClosed}
-        id="issue-route"
-        onChange={(event) => drafts.writeRoute(event.target.value)}
-        onKeyDown={(event) => {
-          // The Escape that drops an input method's composition is no key of the reader's: it
-          // gives up the composition, not the edit. Safari sends it after its compositionend, with
-          // `isComposing` false and keyCode 229 (`inputMethodKey`).
-          if (inputMethodKey(event.nativeEvent)) return;
-          if (event.key === "Escape") onCancel();
-        }}
-        placeholder="role:legion-controller-core"
-        ref={input}
-        value={drafts.route}
-      />
-      {/* Save and Cancel are one group: the form wraps it whole onto the next line. */}
+    <form className={FORM_ROW} onSubmit={save} ref={ref}>
+      <div className={FIELD_WIDTH}>
+        <Field describedBy={`${routeHintId} issue-route-help`} label="Message route" labelHidden>
+          <Input
+            {...closedField(isClosed)}
+            onChange={(event) => drafts.writeRoute(event.target.value)}
+            onKeyDown={(event) => {
+              if (inputMethodKey(event)) return;
+              if (event.key === "Escape") onCancel();
+            }}
+            placeholder="role:legion-controller-core"
+            ref={input}
+            value={drafts.route}
+          />
+        </Field>
+      </div>
+      {}
       <span className="inline-flex shrink-0 items-center gap-2">
-        <button
-          className={saveButton}
-          disabled={isClosed || !drafts.routeIsValid || saving}
-          type="submit"
-        >
+        <Button pending={saving} {...refusedFor(refusal)} type="submit">
           Save route
-        </button>
-        <button className={cancelButton} onClick={onCancel} type="button">
+        </Button>
+        <Button onClick={onCancel} variant="ghost">
           Cancel
-        </button>
+        </Button>
       </span>
       <span
         className={drafts.routeIsValid ? "sr-only" : `text-sm ${dangerText}`}
         id="issue-route-help"
       >
-        A message route must be role:[a-z0-9-]+ or session:[0-9a-f-]{`{16,}`}.
+        {ROUTE_RULE}
       </span>
     </form>
   );
 }
 
-/**
- * The editor of the issue's parent, a key in `project` or in another project. Its groups, in this
- * order, wrapping whole: the key's field, then Save parent and Cancel.
- */
 export function IssueParentForm({
   drafts,
   isClosed,
   onCancel,
   onSaved,
   project,
+  ref,
   saving,
 }: HeaderFormProps & { project: string }): ReactNode {
   const input = useFocusOnOpen();
@@ -133,33 +148,31 @@ export function IssueParentForm({
     event.preventDefault();
     if (drafts.requestParentSubmit()) onSaved();
   };
+  const refusal = isClosed ? CLOSED_ISSUE_PARENT_REFUSAL : undefined;
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save}>
-      <label className="sr-only" htmlFor="issue-parent">
-        Parent
-      </label>
-      <input
-        aria-describedby="issue-parent-help"
-        className={fieldBox}
-        disabled={isClosed}
-        id="issue-parent"
-        onChange={(event) => drafts.writeParent(event.target.value)}
-        onKeyDown={(event) => {
-          // The Escape that drops an input method's composition is no key of the reader's.
-          if (inputMethodKey(event.nativeEvent)) return;
-          if (event.key === "Escape") onCancel();
-        }}
-        placeholder={`${project}-12`}
-        ref={input}
-        value={drafts.parent}
-      />
+    <form className={FORM_ROW} onSubmit={save} ref={ref}>
+      <div className={FIELD_WIDTH}>
+        <Field describedBy="issue-parent-help" label="Parent" labelHidden>
+          <Input
+            {...closedField(isClosed)}
+            onChange={(event) => drafts.writeParent(event.target.value)}
+            onKeyDown={(event) => {
+              if (inputMethodKey(event)) return;
+              if (event.key === "Escape") onCancel();
+            }}
+            placeholder={`${project}-12`}
+            ref={input}
+            value={drafts.parent}
+          />
+        </Field>
+      </div>
       <span className="inline-flex shrink-0 items-center gap-2">
-        <button className={saveButton} disabled={isClosed || saving} type="submit">
+        <Button pending={saving} {...refusedFor(refusal)} type="submit">
           Save parent
-        </button>
-        <button className={cancelButton} onClick={onCancel} type="button">
+        </Button>
+        <Button onClick={onCancel} variant="ghost">
           Cancel
-        </button>
+        </Button>
       </span>
       <span className="sr-only" id="issue-parent-help">
         Parent issue key, in {project} or another project; leave empty to clear the parent.
@@ -168,27 +181,19 @@ export function IssueParentForm({
   );
 }
 
-/** Whether an editor of Details is open, held by the header, which closes it with Details. */
-interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved"> {
+interface DetailsEditorProps extends Omit<HeaderFormProps, "onSaved" | "ref"> {
   editing: boolean;
   onEditingChange: (editing: boolean) => void;
 }
 
-/**
- * The value of the Message route row of today's issue header's Details. Its groups, in this
- * order: the route - a control that opens its editor, which a `session:` route draws as the agent
- * it names, with that agent's live link - or, while the reader edits it, the editor
- * (`IssueRouteForm`); then what a route is, on a line of its own (`routeHint`).
- */
 export function IssueRouteDetails({
   editing,
   onEditingChange,
   ...form
 }: DetailsEditorProps): ReactNode {
   const { drafts, isClosed } = form;
-  const agentText = useAgentText();
-  // A `session:` route is an agent: its button names it as `AgentName` does, with the agent's own
-  // live link beside it. A role route is its address.
+  const agentText = useAgentText(drafts.route);
+  const handOff = useEditorHandOff(onEditingChange, form.onCancel);
   const routeSession = sessionOfAddress(drafts.route);
   const routeLabel = `Messages default to ${
     drafts.route === ""
@@ -204,6 +209,7 @@ export function IssueRouteDetails({
       className={`inline-flex min-h-11 min-w-0 max-w-full items-center truncate rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
+      ref={handOff.opener}
       title={drafts.route === "" ? undefined : drafts.route}
       type="button"
     >
@@ -213,17 +219,23 @@ export function IssueRouteDetails({
   return (
     <>
       {editing ? (
-        <IssueRouteForm {...form} onSaved={() => onEditingChange(false)} />
+        <IssueRouteForm
+          {...form}
+          onCancel={handOff.onCancel}
+          onSaved={handOff.onSaved}
+          ref={handOff.formRef}
+        />
       ) : routeSession === undefined ? (
         routeButton(drafts.route === "" ? "No route" : drafts.route)
       ) : (
         <AgentName
           className="inline-flex min-w-0 max-w-full items-center"
-          control={routeButton}
           kind="control"
           sessionId={routeSession}
           storedTitle={undefined}
-        />
+        >
+          {routeButton}
+        </AgentName>
       )}
       <p className={`mt-1 text-xs ${textMutedOnSurface}`} id={routeHintId}>
         {routeHint}
@@ -232,11 +244,6 @@ export function IssueRouteDetails({
   );
 }
 
-/**
- * The value of the Parent row of today's issue header's Details. Its groups, in this order,
- * wrapping whole: the parent's key as a link, when it has one, then the control that opens the
- * editor ("None" or "Edit"); or, while the reader edits it, the editor (`IssueParentForm`).
- */
 export function IssueParentDetails({
   editing,
   onEditingChange,
@@ -244,8 +251,18 @@ export function IssueParentDetails({
   project,
   ...form
 }: DetailsEditorProps & { parent: string | null; project: string }): ReactNode {
+  const handOff = useEditorHandOff(onEditingChange, form.onCancel);
+  const refusal = form.isClosed ? CLOSED_ISSUE_PARENT_REFUSAL : undefined;
   if (editing) {
-    return <IssueParentForm {...form} onSaved={() => onEditingChange(false)} project={project} />;
+    return (
+      <IssueParentForm
+        {...form}
+        onCancel={handOff.onCancel}
+        onSaved={handOff.onSaved}
+        project={project}
+        ref={handOff.formRef}
+      />
+    );
   }
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-2">
@@ -257,18 +274,14 @@ export function IssueParentDetails({
           {parent}
         </Link>
       )}
-      <button
-        // The name starts with the word on the button - "None" or "Edit" - because a name that
-        // does not contain the visible text leaves the control out of reach of a voice user
-        // (WCAG 2.5.3, axe's `label-content-name-mismatch`).
+      <Button
         aria-label={parent === null ? "None, set parent issue" : "Edit parent issue"}
-        className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
-        disabled={form.isClosed}
         onClick={() => onEditingChange(true)}
-        type="button"
+        ref={handOff.opener}
+        {...refusedFor(refusal)}
       >
         {parent === null ? "None" : "Edit"}
-      </button>
+      </Button>
     </span>
   );
 }

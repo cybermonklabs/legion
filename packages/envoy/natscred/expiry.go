@@ -1,6 +1,7 @@
 package natscred
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -8,16 +9,13 @@ import (
 	"time"
 )
 
-// claims are the claims of a platform identity token this package reads, unverified: the client
-// holds the token it presents and reads only when it lapses and whom it names, which the auth
-// service decides for itself when the token is presented.
 type claims struct {
+	Issuer  string `json:"iss"`
 	Subject string `json:"sub"`
 	Email   string `json:"email"`
 	Expiry  int64  `json:"exp"`
 }
 
-// errNotAJWT is a token whose payload this package cannot read.
 var errNotAJWT = errors.New("natscred: the token is not a JWT whose claims can be read")
 
 func claimsOf(raw string) (claims, error) {
@@ -36,8 +34,8 @@ func claimsOf(raw string) (claims, error) {
 	return read, nil
 }
 
-// expiryOf is when raw, a platform identity token, lapses, read from its 'exp' unverified.
-func expiryOf(raw string) (time.Time, error) {
+// ExpiryOf is when raw, a service token, ends, by its own claim. It verifies nothing.
+func ExpiryOf(raw string) (time.Time, error) {
 	read, err := claimsOf(raw)
 	if err != nil {
 		return time.Time{}, err
@@ -48,20 +46,21 @@ func expiryOf(raw string) (time.Time, error) {
 	return time.Unix(read.Expiry, 0), nil
 }
 
-// Identity is the account raw, a platform identity token, names, read unverified: a Google
-// identity token's email, and otherwise its subject, which for a projected Kubernetes token is
-// system:serviceaccount:<namespace>:<name>. It is what a service says it connects as; the auth
-// service verifies the token and decides for itself.
+// Identity is the account of raw, a service token: its email where it names one, as Google's does, and else its
+// subject. It verifies nothing.
 func Identity(raw string) (string, error) {
+	_, account, err := IssuerAndAccount(raw)
+	return account, err
+}
+
+// IssuerAndAccount are who signed raw, a service token, by its own claim, and its Identity. It verifies nothing.
+func IssuerAndAccount(raw string) (issuer, account string, err error) {
 	read, err := claimsOf(raw)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	switch {
-	case read.Email != "":
-		return read.Email, nil
-	case read.Subject != "":
-		return read.Subject, nil
+	if account = cmp.Or(read.Email, read.Subject); account == "" {
+		return "", "", errors.New("natscred: the token names no account")
 	}
-	return "", errors.New("natscred: the token names no account")
+	return read.Issuer, account, nil
 }

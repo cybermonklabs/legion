@@ -8,74 +8,39 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// publishDeliveryWindow bounds a confirmed send through POST /v1/messages/publish, counted from the
-// request's arrival: every read, forward and pause of the send happens inside it. It keeps the
-// answer inside envoy-client's 5 s attempt, the Legion daemon's 10 s client and the listener's 10 s
-// write timeout, and leaves room for two forwards of roleForwardTimeout, so a forward the stream
-// did not acknowledge storing is made again.
 const publishDeliveryWindow = 4 * time.Second
 
-// publishRetryPause is the wait between one failed attempt of a confirmed send and the next, so a
-// recipient whose connection is down is not sent a burst of forwards that reach nobody.
 const publishRetryPause = 100 * time.Millisecond
 
-// sendOutcome is how a confirmed send ended, or how its recipient did. An answer that carries a
-// reason carries the outcome's string (listenerwire.RoleSendFailure and CapabilityRefusal). A
-// send's log line names the outcome as its reason attribute and deliveryStatus's label for it as
-// its delivery_status attribute, so the reason reads as the answer does and delivery_status reads
-// as the role lane's own lines and the messagesDelivered count do.
 type sendOutcome string
 
 const (
-	// sendDelivered is a send the stream stored for its recipient, which reads it from its own
-	// session consumer.
-	sendDelivered sendOutcome = "delivered"
-	// sendDedupe is a recipient this route had already stored this dedupe key for, so it was not
-	// sent the message again.
-	sendDedupe sendOutcome = "dedupe"
-	// sendSkipped is a role send from the role's own holder, the role lane's echo skip.
-	sendSkipped sendOutcome = "skipped"
-	// sendUnclaimed and sendHolderLapsed are a role send with no live holder that kept nothing -
-	// keep: false, a role token no claim can name, a keep that would tell nobody (keepTellsNobody),
-	// or a keep that failed other than one the bus refused before it sent anything (keepNotSent) -
-	// answered 404 (roleSend.noHolder).
-	sendUnclaimed    sendOutcome = sendOutcome(roles.Unclaimed)
-	sendHolderLapsed sendOutcome = sendOutcome(roles.Lapsed)
-	// sendDeliveryFailed is a recipient the stream stored no forward for: none live to forward to,
-	// a read that failed or ran out of time, or a forward it did not acknowledge storing.
+	sendDelivered      sendOutcome = "delivered"
+	sendDedupe         sendOutcome = "dedupe"
+	sendSkipped        sendOutcome = "skipped"
+	sendUnclaimed      sendOutcome = sendOutcome(roles.Unclaimed)
+	sendHolderLapsed   sendOutcome = sendOutcome(roles.Lapsed)
 	sendDeliveryFailed sendOutcome = "delivery_failed"
-	// sendCapability is a role holder that cannot take the payload's delivery mode, answered 403.
-	sendCapability sendOutcome = "capability"
-	// sendKept is a role send with no live holder whose message the listener kept on the role's
-	// kept lane instead of refusing it, answered 202 (roleSend.kept).
-	sendKept sendOutcome = sendOutcome(roleKeptDeliveryStatus)
-	// sendFailed is a send refused as requestRecord.refuseBusUnavailable maps it (a forward or
-	// publish NATS refuses or the grant denies, or a keep the bus refused before it sent anything,
-	// keepNotSent), or a role send whose first resolution of the holder failed, answered as GET
-	// /v1/roles/<role> answers it.
-	sendFailed sendOutcome = "failed"
-	// sendHandedOff is a role send with no live holder that the daemon of the role's newest Legion
-	// session took (roleSend.noHolder, handOffToLegion), answered 200 with that session as
-	// recipient. It is counted and logged under the label the agent subject's hand-off takes
-	// (legionHandedOffDeliveryStatus, offerAgentDeliveryToLegion), and its line names that session.
-	sendHandedOff sendOutcome = sendOutcome(legionHandedOffDeliveryStatus)
+	sendCapability     sendOutcome = "capability"
+	sendKept           sendOutcome = sendOutcome(roleKeptDeliveryStatus)
+	sendFailed         sendOutcome = "failed"
+	sendHandedOff      sendOutcome = sendOutcome(legionHandedOffDeliveryStatus)
 )
 
-// deliveryStatus is the label the role lane gives the same outcome, which the route counts under
-// messagesDelivered and logs as delivery_status, so the route's counts and lines read as the
-// lane's: an unclaimed role is skipped, a kept message reads as the lane's own kept, a message
-// handed to a stopped agent's daemon reads handed_off as the agent subject's hand-off does, and
-// every outcome that is neither taken, skipped, kept nor handed off is failed.
 func (o sendOutcome) deliveryStatus() string {
 	switch o {
 	case sendDelivered, sendDedupe, sendSkipped, sendKept, sendHandedOff:
@@ -87,164 +52,101 @@ func (o sendOutcome) deliveryStatus() string {
 	}
 }
 
-// forwardWindow is one forward's wait for the stream's acknowledgement that it stored it:
-// roleForwardTimeout, or what is left of the send when that is less.
-func forwardWindow(ctx context.Context) time.Duration {
+func forwardWindow(ctx context.Context, client *bus.Client) time.Duration {
 	deadline, _ := ctx.Deadline()
-	return min(roleForwardTimeout, time.Until(deadline))
+	return min(cmp.Or(client.RequestWait(), roleForwardTimeout), time.Until(deadline))
 }
 
-// pauseBeforeRetry waits publishRetryPause, or until ctx ends, and reports whether the send has time
-// left for another attempt.
 func pauseBeforeRetry(ctx context.Context) bool {
-	return waitUnlessDone(ctx, publishRetryPause) == nil && ctx.Err() == nil
+	return clock.Real().Sleep(ctx, publishRetryPause) == nil && ctx.Err() == nil
 }
 
-// forwardAndWait forwards item to subject, under msgID as its Nats-Msg-Id when that is not empty,
-// through the delivery configuration's forwardRole and waits for its outcome, which is the form a
-// caller that answers for the forward needs: the publish route answers its sender with what the
-// forward did, and the kept lane's drain moves its cursor past the copy (walkKeptRole), where the
-// role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
-// that it stored the forward, nothing more: the holder answers no receipt and reads the stored
-// copy from its session consumer (startRoleForward).
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration) (bus.StoredAck, error) {
-	wait, err := cfg.forwardRole(subject, item, msgID, window)
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
+	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep)
 	if err != nil {
 		return bus.StoredAck{}, err
 	}
 	return wait()
 }
 
-// forwardRefused reports whether a forward failed in a way another attempt repeats: NATS refuses
-// the envelope or subject however often it is sent (bus.ErrRefused), or the listener's grant does
-// not allow the subject (bus.ErrPublishDenied). A role send answers it at once, as
-// requestRecord.refuseBusUnavailable maps it (413 or 400 for a refusal, 403 for a denial).
 func forwardRefused(err error) bool {
 	return errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied)
 }
 
-// confirm records that the stream stored item, the message under its dedupe key, for sessionID
-// through the route, at sequence. The route's own record (listenerDeps.confirmed) is what a later
-// send of the same key reads, so envoy-client's retry of a send skips a recipient the first
-// attempt stored it for; the delivery handlers' cache is told too, so they do not deliver the same
-// key to it again. It also records the forward under the request that made it
-// (forwardRequest), which a later echo of the same request reads (settledBeforeForward).
-func (d *listenerDeps) confirm(item contracts.Envelope, sessionID string, sequence uint64) {
-	d.confirmed.RecordStored(item.DedupeKey, sessionID, sequence)
-	d.confirmed.RecordForward(forwardRequest(item), sessionID, sequence)
-	d.delivery.dedupeCache.Record(item.DedupeKey, sessionID)
+func (d *listenerDeps) confirm(item, held contracts.Envelope, sessionID string, sequence uint64) {
+	key := bus.MsgIDKey(item)
+	d.confirmed.RecordStored(key, sessionID, sequence)
+	d.confirmed.RecordForward(forwardRequestOf(item, key), sessionID, sequence)
+	attempt, err := d.delivery.ledger.Attempt(key.String(), sessionID)
+	if err != nil {
+		d.delivery.logger.Warn(ledgerUnavailableLine, slog.String("operation", "attempt"), slog.String("session_id", sessionID), slog.String("dedupe_key", item.DedupeKey), slog.String("error", err.Error()))
+		return
+	}
+	recordForwarded(*d.delivery, sessionID, item, attempt, forwardRecord(sessionID, item, held, sequence))
 }
 
-// forwardRequest is the key the route's record keeps a role forward under for an echo to read:
-// everything that makes two role sends the same request, which a repeat of one has in common with
-// it - the sender (source and source_session), the role topic and the dedupe key - so a repeat
-// reads the forward of its own request and never one another sender, or the same sender to
-// another role, made under the same key.
 func forwardRequest(item contracts.Envelope) string {
-	return strings.Join([]string{item.Source, item.SourceSession, item.Topic, item.DedupeKey}, "\x00")
+	return forwardRequestOf(item, bus.MsgIDKey(item))
 }
 
-// roleSend is one role message through the publish route. The route does not publish on the role
-// lane: it forwards the envelope to the holder's agent subject itself and answers 200 once the
-// stream stored that forward for the holder's session consumer, or with the failure once
-// publishDeliveryWindow from arrived has passed, so its sender learns whether the message was kept
-// for its holder. No holder answers a receipt (startRoleForward), so the 200 is the stream's word
-// rather than the holder's. It publishes no delivery exception: the sender has the answer. Every
-// answer goes through record, the route's one line per request (request_record.go), and is then
-// settled: counted, and logged on the send's own delivery line.
-//
-// Each answer marks the message's take from its sender's count (record.charge) before it is
-// written: a wake reported, a forward the stream stored, a forward that failed with no refusal,
-// which the stream may have stored for the holder it went to, and a window that ended cost one.
-// The mark of a forward that may have been stored stands whatever the send answers next
-// (senderCharge.stored): a forward refused, an echo, a repeat the route's own record or the kept
-// lane answers, and a 403. A repeat the kept lane answers is forgiven, which cancels the wake's
-// mark alone, and so is a keep whose own publish the bus refused before it sent anything
-// (senderCharge.published); every other answer marks nothing, so where no forward may have been
-// stored the route's deferred settle gives the take back.
+func forwardRequestOf(item contracts.Envelope, key bus.MsgKey) string {
+	return strings.Join([]string{item.Source, item.SourceSession, item.Topic, key.String()}, "\x00")
+}
+
+type unsettledForward struct {
+	msgID string
+	err   error
+}
+
 type roleSend struct {
-	w      http.ResponseWriter
-	record *requestRecord
-	d      *listenerDeps
-	// ctx is the request's own send window (sendToRole): it bounds the leader read this send's
-	// answers confirm the holder by (shownHolder) and the hand-off its give-up makes (noHolder).
-	ctx context.Context
-	// scope is the edge's scope of the request (edgeScopeOf), nil on every other listener: the
-	// holders this send's answers may name (edgeScope.holderConfirmed).
-	scope *edgeScope
-	item  contracts.Envelope
-	// expectsReply is the request's own expects_reply bytes, whichever of the field's spellings
-	// it wrote, which each answer writes back for the envelope it answers (expectsReplyAnswer,
-	// api.go): the forwarded envelope's, or the kept copy's for a repeat a keep answers (kept). The
-	// envelope the holder is forwarded is untouched by it, and carries the parsed value.
-	expectsReply json.RawMessage
-	role         string
-	// keep is the request's keep field as the route read it, true when it set none: whether
-	// this send's give-up keeps the message for the role's next holder (noHolder). It is the
-	// send's own rather than the envelope's, so no copy the listener forwards and no answer it
-	// writes carries it.
-	keep bool
-	// optedOut is the request's handoff field read as "handoff": false: the message is then never
-	// handed to a stopped Legion agent's daemon (noHolder, handOffToLegion), which is how the
-	// daemon's own notices keep their 404 and its outbox row its retry.
-	optedOut bool
-	arrived  time.Time
-	holder   string
-	// shown is the resolution that named holder as this send's answers name it (shownHolder,
-	// edgeScope.holderConfirmed): the resolution itself on every listener but the edge, and at the
-	// edge the resolution of a role no claim holds for a holder the scope does not show, which the
-	// send still forwards to. Its HolderState is the state the holder's own record put it in, so the
-	// 200 and the 202 of a holder that is not live can say it (GET /v1/roles/<role> says it the
-	// same way): a 200 is answered only for a holder a resolution read live, and a 202 kept for a
-	// lapsed holder carries unresponsive or gone (kept).
-	shown roles.Resolution
-	// warnings is what the route's answers name of the topic's old form (store.Registry.ReadRole):
-	// the 200 and the 202 carry it, as the subscribe and claim routes' answers carry theirs.
-	warnings []string
-	attempts int
-	// duplicate is whether the forward this send answers is another request's copy the stream
-	// already held, which is then the stored forward's envelope (deliveredHeld). A forward this
-	// very send made on an earlier attempt, whose acknowledgement was lost, is its own copy and
-	// carries no duplicate.
-	duplicate bool
-	// sender is who the request speaks for, which decides how much of a copy the stream or the
-	// kept lane already held the 200 or the 202 may carry (requestSender.answer).
-	sender requestSender
-	// unanswered is set once a forward of this send failed with no refusal, which may have stored
-	// the message for the holder it went to (sendToRole), so a copy a later duplicate verdict names
-	// may be that forward's (deliveredHeld).
-	unanswered bool
+	w             http.ResponseWriter
+	record        *requestRecord
+	d             *listenerDeps
+	ctx           context.Context
+	scope         *edgeScope
+	private       *privateHold
+	item          contracts.Envelope
+	expectsReply  json.RawMessage
+	role          string
+	keep          bool
+	retention     bus.Keep
+	connectedOnly bool
+	handoffAsked  *bool
+	arrived       time.Time
+	holder        string
+	holderEpoch   uint64
+	shown         roles.Resolution
+	warnings      []string
+	attempts      int
+	duplicate     bool
+	sender        requestSender
+	unanswered    bool
+	unsettled     []unsettledForward
+	missUnread    error
+	vouched       *vouchedSend
+	older         *olderKept
+	searched      bus.KeptSearch
+	handingOver   bool
+	warnedUnread  bool
 }
 
-// shownHolder is the holder this send's answers may name: result for a holder the scope shows and the
-// stream's leader confirms is a writer's record (edgeScope.holderConfirmed), and the resolution of a
-// role no claim holds for any other - a server-written holder record, and a confirmation read that
-// did not answer, among them. The send forwards to result.Holder whatever this names, so a read that
-// did not answer fails closed to naming no holder rather than refusing a delivery that still happens.
-// A nil scope names result as it is, at no read's cost.
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
-	readCtx, cancel := withRoleHolderReadBound(s.ctx, s.d.clk())
+	readCtx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	shown, err := s.scope.holderConfirmed(readCtx, s.d.sessions, result)
+	if err == nil {
+		shown, err = s.private.shownHolder(s.d.sessions, s.d.known, shown)
+	}
 	if err != nil {
 		return roles.Resolution{State: roles.Unclaimed}
 	}
 	return shown
 }
 
-// hold makes result's holder the one this send forwards to, and result as the scope shows it the
-// one its answers name (shownHolder).
 func (s *roleSend) hold(result roles.Resolution) {
-	s.holder, s.shown = result.Holder, s.shownHolder(result)
+	s.holder, s.holderEpoch, s.shown = result.Holder, result.HolderEpoch, s.shownHolder(result)
 }
 
-// settle counts and logs the send's outcome, the one delivery line a send writes, once its answer
-// is written. It counts and logs as delivery_status the label the role lane gives the same outcome,
-// and logs the outcome itself as reason. Its event_id is the copy the stream or the kept lane held
-// where the send answered one (requestRecord.held), as the request's own line names it, whatever
-// the answer carries. Its session is the send's holder: the one it forwarded to, the one its
-// resolution named, or, for a message handed off, the stopped agent's session it was handed to
-// (noHolder).
 func (s *roleSend) settle(outcome sendOutcome) {
 	s.d.delivery.messagesDelivered.Inc([2]string{"delivery_status", outcome.deliveryStatus()})
 	level := slog.LevelWarn
@@ -260,95 +162,74 @@ func (s *roleSend) settle(outcome sendOutcome) {
 		slog.String("reason", string(outcome)),
 		slog.String("dedupe_key", s.item.DedupeKey),
 		slog.Int("attempts", s.attempts),
-		slog.String("elapsed", time.Since(s.arrived).String()))
+		slog.String("elapsed", s.d.clk().Now().Sub(s.arrived).String()))
 }
 
-// delivered answers 200 with the envelope, the holder it was stored for and the state that
-// holder's record put it in, which GET /v1/roles/<role> names the same way (shown).
-func (s *roleSend) delivered(outcome sendOutcome) {
+func (s *roleSend) delivered(outcome sendOutcome, shown roles.Resolution, epochOf string) {
 	s.record.holder = s.holder
-	s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Holder: s.shown.Holder, HolderState: s.shown.HolderState, Duplicate: s.duplicate, Warnings: s.warnings})
+	answered := s.sender.authorization.envelope(s.item)
+	if shown.Holder == "" || shown.Holder != epochOf {
+		answered.HolderEpoch = nil
+	}
+	s.record.accept(s.w, listenerwire.PublishResponse{Envelope: answered, ExpectsReply: expectsReplyAnswer(s.expectsReply, answered.ExpectsReply), Holder: shown.Holder, HolderState: shown.HolderState, Duplicate: s.duplicate, Warnings: s.warnings})
 	s.settle(outcome)
 }
 
-// deliveredHeld answers a forward the stream already held on recipient's agent subject, as
-// delivered does: 200 with the answer of the forward the stream holds at seq, read back
-// (storedCopy) with the forward mark taken off its dedupe key, so the request's record line and
-// the delivery line name the copy the stream holds; the forward whole for its own sender, and for
-// anyone else the key-taken answer or the envelope this send built (requestSender.answer).
-// recipient is the holder this send forwards to, or, for an echo's repeat, the earlier holder the
-// route stored this key's forward for (settledBeforeForward); the answer still names the holder
-// this send resolved. duplicate is whether the copy is another request's, which is when its
-// event_id is not this send's: a forward this very send made on an earlier attempt, whose
-// acknowledgement was lost, carries this send's own. A copy that cannot be read, a sequence of 0
-// among them, is answered as a refused forward is (refused): the 503 refuseBusUnavailable writes
-// for errStoredCopyUnread, marking the charge with nothing more than the forward already did.
-// After a forward of this send that failed with no refusal (unanswered), the copy may be that
-// forward's, so the 503 says maybe_stored too (mayBeOwnUnread), as the send and topic routes'
-// does after a resend (publishHeld). The read's error names recipient's agent subject: refused
-// judges the holder this send resolved (shownForwardError), and an echo's earlier holder, which
-// this send did not resolve, is named at the edge only where the stream's leader confirms its
-// record is a writer's registration the scope shows (edgeScope.namesHolderConfirmed), and
-// otherwise answered in the listener's own words (hideHolder); a confirmation read that does not
-// answer fails closed to naming no holder, as shownHolder does.
 func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint64, outcome sendOutcome) {
-	held, err := storedCopy(ctx, s.d.client, contracts.LegacyAgentSubject(recipient), s.forwarded(), seq)
-	if err != nil {
-		if s.unanswered {
-			err = mayBeOwnUnread{err}
+	if held, _, read := s.heldCopy(ctx, recipient, seq); read {
+		s.deliveredCopy(held, recipient, outcome)
+	}
+}
+
+func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, bus.StoredMessage, bool) {
+	held, stored, err := readStoredFrame(ctx, s.d.client, *s.d.delivery, contracts.LegacyAgentSubject(recipient), s.forwardedTo(recipient), seq)
+	if err == nil {
+		return held, stored, true
+	}
+	if s.unanswered {
+		err = mayBeOwnUnread{err}
+	}
+	if recipient != s.holder {
+		readCtx, cancel := clock.WithShownTimeout(s.d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
+		named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
+		cancel()
+		if namedErr == nil && named {
+			hidden, hideErr := s.private.hidesSession(s.d.sessions, s.d.known, recipient)
+			named = hideErr == nil && !hidden
 		}
-		if recipient != s.holder {
-			readCtx, cancel := withRoleHolderReadBound(ctx, s.d.clk())
-			named, namedErr := s.scope.namesHolderConfirmed(readCtx, s.d.sessions, recipient)
-			cancel()
-			if namedErr != nil || !named {
-				err = hideHolder(s.d.delivery.logger, "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder",
-					s.role, recipient, "read role "+s.role+"'s forward to its earlier holder", err)
-			}
+		line := "listener read no stored copy of a role forward to an earlier holder the private rule may hide; its answer names no holder"
+		if s.scope != nil {
+			line = "edge listener read no stored copy of a role forward to an earlier holder; its answer names no holder"
 		}
-		s.refused(err)
-		return
+		if namedErr != nil || !named {
+			err = hideHolder(s.d.delivery.logger, line, s.role, recipient, "read role "+s.role+"'s forward to its earlier holder", err)
+		}
+	}
+	s.refused(err)
+	return contracts.Envelope{}, bus.StoredMessage{}, false
+}
+
+func (s *roleSend) deliveredCopy(held contracts.Envelope, recipient string, outcome sendOutcome) {
+	shown := s.shown
+	if role := roleframe.RoleOf(held); role != "" && role != s.role {
+		shown = roles.Resolution{}
 	}
 	held.DedupeKey = strings.TrimPrefix(held.DedupeKey, roleForwardDedupePrefix)
 	s.duplicate = s.record.answerStored(&s.item, held, s.sender)
-	s.delivered(outcome)
+	s.accept(s.duplicate, func() { s.delivered(outcome, shown, recipient) })
 }
 
-// noSourceSessionNotKept ends the error of the 404 a role send that names no source session gets
-// from a role with no live holder (requestRecord.refuseRoleNoSourceSession).
-const noSourceSessionNotKept = "; nothing was kept, because the publish names no source_session: " +
-	"a kept copy that no session took within its hour would expire with no notice to its sender"
+const (
+	noSourceSessionNotKept     = "; nothing was kept, because the publish " + noSourceSessionTellsNobody
+	noSourceSessionSendNotKept = "; nothing was kept, because the send " + noSourceSessionTellsNobody
+	noSourceSessionTellsNobody = "names no source_session: " +
+		"a kept copy that no session took within its hour would expire with no notice to its sender"
+)
 
-// keepTellsNobody reports whether a copy this send kept would expire with no word to anyone: the
-// send asks to be kept and its copy is bus.KeptCopyUnanswered, naming no source session and
-// delivering no Dispatch post. The walk that drops a copy at the end of its hour sends its dead
-// letter to the copy's source session and to nobody else, and tells Dispatch of a copy of its
-// delivery of a post with an expiry notice (judgeKeptRoleCopy), which Dispatch settles that
-// delivery's attempt by. A send that would tell nobody is refused rather than kept when its role
-// has no live holder (noHolder), so its sender learns at once that nothing waits for the role,
-// where a 202 kept would have promised a copy whose loss it is never told of. Dispatch's delivery
-// of a post names no source session and is kept, since Dispatch hears of its copy's end.
 func (s *roleSend) keepTellsNobody() bool {
-	return s.keep && bus.ClassifyKeptCopy(s.item) == bus.KeptCopyUnanswered
+	return s.keep && bus.ClassifyKeptCopyFor(s.item, s.retention.For) == bus.KeptCopyUnanswered
 }
 
-// resolve resolves the role's holder within ctx (roles.ResolveHolder). Only a send whose keep
-// would tell nobody (keepTellsNobody) is resolved from the buckets' stream leaders alone
-// (resolveRoleHolderFromLeaders): such a send asks the route to hold the message, and a
-// resolution that finds no live holder refuses it with nothing kept (noHolder). missConfirmed
-// asks keepTellsNobody too, to know that such a send's miss was read from the leaders already.
-//
-// Every other send reads as GET /v1/roles/<role> reads (roleHolderSessions), Dispatch's delivery
-// of a post among them. A send that asks to be kept and names a session, or delivers a Dispatch
-// post, is kept when that read finds no live holder, and the keep hands the role's kept lane to
-// the session that holds the role live (keepForNextHolder), so a copy of a bucket that is behind
-// costs the message a pass through the lane and loses it nothing. A `keep: false` send and a send
-// whose keep failed get the 404 with nothing kept on that read: the first asked for no keep and
-// holds the message itself, so a copy that is behind costs it one more send from its own queue,
-// and the second is a keep the bus did not store, whose 404 tells the sender to run its own
-// fallback as every 404 of this route does. So neither pays a read of the leaders on every send:
-// only a send whose miss a hand-off could take is resolved again from the leaders before its
-// message is handed off (missConfirmed).
 func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 	if s.keepTellsNobody() {
 		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
@@ -356,269 +237,300 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
 }
 
-// noHolder answers a role with no live holder. A Legion role whose newest session's daemon
-// answers for it takes the message through that daemon (handOffForRequest), whether the role's
-// issue has left the workflow or not: that agent has stopped, failed or been suspended with the
-// role unclaimed, the daemon's idle release among what suspends it, and the daemon answers this
-// message now from its own conversation, or wakes the agent for it. It is answered 200 with the
-// envelope, the stopped agent's session as recipient and no holder: recipient takes the place of
-// the holder a delivered send names (listenerwire.PublishResponse.Recipient). A repeat under one
-// dedupe key whose hand-off the stream already held is answered that hand-off's envelope, read
-// back as a stored forward is and with duplicate where it is another request's
-// (answerHandedOff). Its delivery line counts and logs it handed_off, naming the session it was
-// handed to rather than the holder the resolution found (sendHandedOff, settle). It raises
-// no refusal exception and no wake report either, since nothing was refused and the daemon
-// decides what wakes the agent. A hand-off whose publish failed, and one whose stored copy cannot
-// be read back, are answered as any publish the bus refused is (refused). The hand-off costs the
-// sender what its publish stored (senderCharge.published).
-//
-// No read can take a hand-off back, so noHolder hands off only once the role's holder, resolved
-// from the buckets' stream leaders alone (resolveRoleHolderFromLeaders), is found not live either
-// (missConfirmed). A send whose keep would tell nobody resolved its holder so from the start
-// (resolve), and result is then that confirmation. Every other send's result is a resolution over
-// this listener's cache of the holder's record and direct gets (roleHolderSessions, sendToRole),
-// which can read as not live a holder the leaders hold live: the cached record, read live when the
-// resolution looks it up, can pass its live deadline before the resolution judges it; on a
-// replicated bucket the role bucket's copy can answer the claim as it stood before a takeover,
-// naming the previous holder, which is not live; and the session bucket's copy can answer that the
-// session that took the role has no record yet. Each way a hand-off would give the daemon of the
-// role's stopped agent a message the role's live holder never receives. A leader resolution that
-// names a live holder, and one that did not answer, hand off nothing, and the message is answered
-// below from result, as such a miss was answered before the hand-off existed: kept, while this
-// send's keep flag asks for it, by the keep that hands the lane to whoever holds the role now
-// after a leader resolution of its own (handOverKeptRole), so a session that took the role
-// receives it at once. The confirmation is asked only of a message the hand-off can take at all
-// (legionHandoff.mayHandOff: this listener has a hand-off, the body did not opt out, the source is
-// not envoy, and the role is a Legion workflow role's), and only once the role's project is found
-// to answer, before the registry is scanned for the role's newest session (answeringAgent, which
-// asks it as the target's confirmMiss), so a publish that can never be handed off, a plain Envoy
-// role's among them, and one to a role whose project does not answer pay no read for it.
-//
-// A role the registry holds no entry for, and one whose project does not answer, hand off
-// nothing, so the message is kept below as it was before the hand-off existed (INFRA-514).
-//
-// For a state the listener keeps for (roleKeepable: a role nobody claims, and a claim whose
-// holder is not live), and while this send's own keep flag asks for it, it keeps the message for
-// the role's next live holder and hands the lane to whoever holds the role now, both in the one
-// keep both give-up paths take (keepForNextHolder), and answers kept's 202. A keep that kept
-// nothing - one this send's keep flag turned off, one under a role token no claim can name, a keep
-// that failed, logged by keepRoleMessage - is answered as a send that kept nothing is, since the
-// sender's own fallback must run when the message was not kept: writeRoleHolderError's 404
-// (unclaimed or holder_lapsed), which the Legion daemon reads as notify.ErrNoHolder, recorded
-// role_unclaimed or role_lapsed, with its refusal exception (publishRefusalException). The role
-// lane counts an unclaimed role skipped and a lapsed holder failed when its own keep fails. A keep
-// whose publish went out and was never acknowledged (bus.ErrUnacknowledged) is answered so too, as
-// at main, although it may have stored the copy: what each role route answers is unchanged here,
-// and a sender that publishes again after the 404 gives the role's next holder the message once
-// more, which at-least-once delivery allows.
-//
-// The one keep that fails without that 404 is a keep the bus refuses before it sends anything,
-// because the deployed stream, as the listener's client last read its subjects, does not capture
-// the role's kept lane (bus.ErrSubjectNotDeployed), as during a hub move's quiesce. It is asked
-// before the wake (keptLaneRefusal) and answered the not-sent 503 recorded subject_not_deployed,
-// with no wake, no refusal exception and no charge (keepNotSent). A keep whose own publish
-// (bus.Client.PublishStoredAck) the bus refuses so, after a narrowing the client read since that
-// question, is answered the same 503 and costs nothing, though its wake has gone out
-// (senderCharge.published).
-//
-// A send whose keep would tell nobody (keepTellsNobody: no source session, and no Dispatch post
-// delivered) keeps nothing and gets that same 404, with the same reason, holder fields and
-// exception, its error naming the role and saying that nothing was kept and why
-// (noSourceSessionNotKept), recorded role_no_source_session
-// (requestRecord.refuseRoleNoSourceSession). Its resolution was read from the buckets' leaders
-// (resolve), and is the confirmation a hand-off asks for too (missConfirmed).
-// A 404 rather than any other status, because every client of this route already reads
-// it as "nothing was kept, run your own fallback" (the Legion daemon's notify.ErrNoHolder,
-// envoy-client's EnvoyApiError), and no client retries it: envoy-client retries nothing below 500,
-// and to a plain HTTP client it is no retry signal, as a 429 or a 503 would be. Dispatch's
-// delivery of a post (bus.KeptCopyDispatchDelivery) names no source session and is kept, and raises the
-// role's wake, as every kept send does: its copy's end is told to Dispatch, which settles the
-// delivery's attempt, recorded queued until then, as undelivered.
-//
-// It is also the one place a message to a Legion role of a released issue pod that no daemon
-// answers for is seen at all, so once nothing was handed off, and no keep was refused before it,
-// it raises the wake report beside the answer, before either answer and waiting for neither
-// (reportRoleWake). Both answers need it: a message kept for the role's next holder waits, for one
-// hour at most, until a live session holds the role again, and a publish with keep: false keeps
-// nothing and is still answered 404, so only the wake brings the released pod back to claim the
-// role, drain what was kept for it (drainKeptRole) and take the sender's next attempt. The report
-// names the role and nothing else; which daemon owns it, and whether any claim of that role is
-// released, is for the daemons to decide, and a daemon acts on it only for a released claim of its
-// own, so for a role whose newest agent is not released the wake raised after the hand-off rather
-// than before it changes nothing.
 func (s *roleSend) noHolder(result roles.Resolution) {
-	handed, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
-		roleToken: s.role, optedOut: s.optedOut, confirmMiss: s.missConfirmed,
+	if s.connectedOnly {
+		s.refuse(nil, func() {
+			s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
+				fmt.Sprintf("role %s has no live holder, and a publish that asks for a running session keeps nothing", s.role))
+		})
+		return
+	}
+	keepable := s.keep && roleKeepable(s.role, result)
+	tellsNobody := keepable && s.keepTellsNobody()
+	optedOut := tellsNobody && s.d.keepRoleWithoutSourceSession
+	if s.handoffAsked != nil {
+		optedOut = !*s.handoffAsked
+	}
+	handed, stored, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
+		roleToken: s.role, optedOut: optedOut, confirmMiss: s.missConfirmed,
 	}, s.record, s.sender, &s.item)
+	duplicate := false
+	if stored != nil {
+		handed, duplicate = stored.handoff, s.record.answerStored(&s.item, stored.held, s.sender)
+	}
 	switch {
 	case err != nil:
-		s.refused(err)
+		s.refused(s.shownHandoffError(err))
 		return
 	case handed != nil:
-		s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: handed.TargetSession, Duplicate: duplicate, Warnings: s.warnings})
-		s.holder = handed.TargetSession
-		s.settle(sendHandedOff)
+		s.accept(duplicate, func() {
+			s.record.accept(s.w, listenerwire.PublishResponse{Envelope: s.item, ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply), Recipient: shownHandoffRecipient(s.ctx, s.d, s.scope, s.private, handed), Duplicate: duplicate, Warnings: s.warnings})
+			s.holder = handed.TargetSession
+			s.settle(sendHandedOff)
+		})
 		return
 	}
-	keepable := s.keep && roleKeepable(result)
-	tellsNobody := keepable && s.keepTellsNobody()
-	if keepable && !tellsNobody {
-		if refusal := keptLaneRefusal(*s.d.delivery, s.role); refusal != nil {
-			s.keepNotSent(refusal)
+	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
+	keeps := keepable && !refuseNoSourceSession
+	if s.missUnread != nil && !keeps {
+		s.refuse(nil, func() { s.unresolved(s.missUnread) })
+		return
+	}
+	if s.record.handedOver() && s.sender.daemon {
+		kept, err := s.keptByAnEarlierTry()
+		if err != nil {
+			s.refuse(nil, func() { s.unresolved(err) })
+			return
+		}
+		if kept != nil {
+			reportRoleWake(s.d, s.d.delivery.logger, s.role, true)
+			s.kept(result, *kept)
 			return
 		}
 	}
-	reportRoleWake(s.d, s.d.delivery.logger, s.role)
-	// The wake is what this message costs its sender, whether it is kept or answered 404 below,
-	// but for a keep the bus refused before it sent anything.
+	if keeps {
+		if err := s.d.keptForwardTooLarge(s.item); err != nil {
+			s.refused(err)
+			return
+		}
+		s.retention = keepForDirectController(s.role, s.item, s.sender, s.retention)
+		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
+			s.keepFailed(refusal)
+			return
+		}
+		if keepsNothing(*s.d.delivery, s.role) == nil {
+			if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.origin(), s.retention)); err != nil {
+				s.record.charge.keepFailed(err)
+				s.refused(err)
+				return
+			}
+		}
+	} else {
+		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
+	}
 	s.record.charge.woke()
-	refuse := s.record.refuseRoleHolder
-	if keepable {
-		if tellsNobody {
-			refuse = s.record.refuseRoleNoSourceSession
-		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item); err == nil {
+	refuseRole := s.record.refuseRoleHolder
+	if refuseNoSourceSession {
+		refuseRole = s.record.refuseRoleNoSourceSession
+	}
+	if keeps {
+		kept, err := s.keepForNextHolder()
+		if _, away := awayOf(err); away {
+			s.record.charge.keepFailed(err)
+			s.refused(err)
+			return
+		}
+		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
+		if err == nil {
+			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
+				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
+					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
+				return
+			}
 			s.kept(result, kept)
 			return
-		} else if notSent(err) {
-			// A narrowing the client read after keptLaneRefusal: the keep sent nothing, so it
-			// costs nothing, its wake included.
-			s.record.charge.published(bus.StoredAck{}, err)
-			s.keepNotSent(err)
+		}
+		if errors.Is(err, bus.ErrTooLarge) {
+			s.record.charge.keepFailed(err)
+			s.refused(err)
+			return
+		}
+		if keepUnanswered(err) || !keepStoredNothing(err) || s.vouched != nil && !errors.Is(err, errRoleNotKeepable) {
+			s.record.charge.keepFailed(err)
+			s.keepFailed(err)
 			return
 		}
 	}
-	refuse(s.w, s.role, s.shownHolder(result))
-	// The 404 is written; the refusal's own bus signal goes out behind it (publishRefusalException).
-	publishRefusalException(s.d.client, s.d.delivery.logger, s.d.delivery.edge, s.item, result)
-	outcome := sendHolderLapsed
-	if result.State == roles.Unclaimed {
-		outcome = sendUnclaimed
+	s.refuse(nil, func() {
+		shown := s.shownHolder(result)
+		var held []string
+		if shown.State == roles.Unclaimed {
+			held = s.heldUnderProjects()
+		}
+		refuseRole(s.w, s.role, shown, held)
+		publishRefusalException(*s.d.delivery, s.item, result)
+		outcome := sendHolderLapsed
+		if result.State == roles.Unclaimed {
+			outcome = sendUnclaimed
+		}
+		s.settle(outcome)
+	})
+}
+
+// heldUnderProjects are the topics on which the roles of projects that have s's bare name are held, as this listener's
+// list of the roles has them, on whichever side each is served. It leaves out each role and each holder that the sender
+// may not know of.
+func (s *roleSend) heldUnderProjects() []string {
+	asked, _ := contracts.RoleClaimOf(s.role)
+	if asked.Project != contracts.NoProject {
+		return nil
 	}
-	s.settle(outcome)
+	ctx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, roleHolderAskWait)
+	defer cancel()
+	claims, err := s.d.heldRoles().bySession(ctx)
+	if err != nil {
+		return nil
+	}
+	var held []string
+	for holder, keys := range claims {
+		for _, key := range keys {
+			project, name := contracts.ParseRoleClaimKey(key)
+			if project == contracts.NoProject || name != asked.Role {
+				continue
+			}
+			if shown, err := s.private.holds(key); err == nil && shown && s.shownRecipient(holder) != "" {
+				held = append(held, contracts.RoleTopicPrefix+key)
+			}
+		}
+	}
+	slices.Sort(held)
+	return held
 }
 
-// keepNotSent answers a send whose keep the bus refused before it sent anything, because the
-// deployed stream, as the listener's client last read its subjects, does not capture the role's
-// kept lane (keptLaneRefusal, or the keep's own publish, bus.Client.PublishStoredAck): the not-sent
-// 503 with Retry-After: 1, recorded subject_not_deployed (requestRecord.refuseBusUnavailable,
-// notSent), counted and logged failed. Nothing was refused for the role and nothing was kept, so no
-// refusal exception goes out; the same message sent again is kept once the stream captures the
-// lane again and the listener has read that.
-func (s *roleSend) keepNotSent(err error) {
-	s.record.refuseBusUnavailable(s.w, err)
-	s.settle(sendFailed)
+func (s *roleSend) shownRecipient(id string) string {
+	return shownRecipient(s.ctx, s.d, s.scope, s.private, id)
 }
 
-// missConfirmed reports whether the role still has no live holder when its holder is read from the
-// buckets' stream leaders alone (resolveRoleHolderFromLeaders): the confirmation noHolder asks for
-// before a hand-off, through the hand-off's target (confirmMiss). noHolder is handed only a
-// resolution of resolve's that found no live holder, so for a send whose keep would tell nobody
-// (keepTellsNobody), whose resolutions are the leaders' (resolve), that resolution is the
-// confirmation, and nothing is read again. Every other send's holder is resolved again, within the
-// send's window and roleHolderReadTimeout, whichever ends first. A resolution that names a live
-// holder, or that did not answer, confirms nothing. One that did not answer is logged here, once,
-// with the read's own error: the send's answer and its delivery line come from the first
-// resolution and do not name it.
+func shownRecipient(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) string {
+	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
+	defer cancel()
+	named, err := sessionShown(readCtx, d, scope, hold, id)
+	if err == nil && named {
+		named, err = holdShowsAgent(readCtx, d, hold, id)
+	}
+	if err != nil || !named {
+		return ""
+	}
+	return id
+}
+
+func sessionShown(ctx context.Context, d *listenerDeps, scope *edgeScope, hold *privateHold, id string) (bool, error) {
+	named, err := scope.namesHolderConfirmed(ctx, d.sessions, id)
+	if err != nil || !named {
+		return false, err
+	}
+	hidden, err := hold.hidesSession(d.sessions, d.known, id)
+	return !hidden, err
+}
+
+func holdShowsAgent(ctx context.Context, d *listenerDeps, hold *privateHold, id string) (bool, error) {
+	if !hold.mayHide() {
+		return true, nil
+	}
+	return agentShows(d.handoff.agentEntry(ctx, id, hold), hold)
+}
+
+func (s *roleSend) shownHandoffError(err error) error {
+	var failed *handoffFailed
+	if !errors.As(err, &failed) || shownHandoffRecipient(s.ctx, s.d, s.scope, s.private, failed.handoff) != "" {
+		return err
+	}
+	session := failed.handoff.TargetSession
+	return hideHolder(s.d.delivery.logger, "listener's legion hand-off of a role message failed; its answer names no session", s.role, session,
+		strings.ReplaceAll(err.Error(), session, "(hidden)"), err)
+}
+
+func (s *roleSend) keepFailed(err error) {
+	err = s.unreadAfterForward(err)
+	s.refuse(err, func() {
+		s.record.refuseBusUnavailable(s.w, err)
+		s.settle(sendFailed)
+	})
+}
+
 func (s *roleSend) missConfirmed() bool {
 	if s.keepTellsNobody() {
 		return true
 	}
-	ctx, cancel := withRoleHolderReadBound(s.ctx, s.d.clk())
+	ctx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	confirmed, err := resolveRoleHolderFromLeaders(ctx, s.d, s.role)
-	if err != nil {
-		s.d.delivery.logger.Warn("listener role send could not confirm from the leader that its role has no live holder, so nothing is handed off",
-			slog.String("role", s.role),
-			slog.String("event_id", s.item.EventID),
-			slog.String("error", err.Error()))
+	if err == nil && confirmed.State != roles.Live {
+		return true
+	}
+	shown := confirmed.Holder == ""
+	switch {
+	case err == nil:
+		shown = s.shownHolder(confirmed).State != roles.Unclaimed
+		err = fmt.Errorf("the leader names a live holder of role %s, which this listener's own read did not", s.role)
+	case !shown:
+		shown = s.shownRecipient(confirmed.Holder) != ""
+	}
+	s.d.delivery.logger.Warn("listener role send could not confirm from the leader that its role has no live holder, so nothing is handed off",
+		slog.String("role", s.role),
+		slog.String("event_id", s.item.EventID),
+		slog.String("error", err.Error()))
+	if !shown {
 		return false
 	}
-	return confirmed.State != roles.Live
+	s.missUnread = err
+	return false
 }
 
-// kept answers 202 with the envelope the role's kept lane holds for the message (kept.item): kept
-// is true, kept_reason names the state the resolution found - unclaimed, or holder_lapsed for a
-// claim whose holder is not live (roleKeepable) - and kept_until names the end of the copy's hour,
-// until which the walk forwards it to the next session that holds the role live. A lapsed
-// holder's answer names that holder, its state and when it last registered, as the 404
-// holder_lapsed names them, so its sender learns all the 404 told it and that the claim stands.
-// The message reaches the role's next live holder through a handover (drainKeptRole), so this is
-// an answer rather than a refusal, and it settles under its own outcome so the send still writes
-// exactly one delivery line.
-//
-// A repeat of a dedupe key whose copy is still on the lane inside its hour stored nothing new
-// (storeKeptRoleCopy), so the answer comes from that first copy, and the request's record line
-// and the send's delivery line name its event id: the copy whole for its own sender, and for
-// anyone else the key-taken answer or the envelope this send built (requestSender.answer). Such a
-// repeat is forgiven: it costs its sender nothing, though noHolder's wake report marked its
-// charge, unless an earlier forward of the same send failed with no refusal, which may have stored
-// the message for the holder it went to and marked the charge so (sendToRole).
-//
-// 202 rather than 200, so a sender tells the three answers of a role send apart by status alone:
-// 200, the message is with a live holder; 202, no live session holds the role and the message
-// waits on the role's kept lane until kept_until; 404, nothing was kept and the sender's own
-// fallback must run, as decided on 2026-10-31. A send that names no source session is never
-// answered 202 (noHolder): no one would be told if its copy expired - but Dispatch's delivery of a
-// post, whose copy's end is told to Dispatch (bus.KeptCopyDispatchDelivery).
 func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
 	if kept.repeat {
 		s.record.charge.forgive()
 	}
-	// The kept copy is another request's when its event_id is not this send's, whether the keep
-	// read it as a repeat or answered its own resend or in-process refusal with it, which the 202
-	// says with duplicate as a 200 does (deliveredHeld), and which tells a client the key-taken
-	// answer another sender gets (requestSender.answer) from a whole one.
 	duplicate := s.record.answerStored(&s.item, kept.item, s.sender)
 	s.hold(result)
-	s.record.holder = s.holder
-	// At the edge a lapsed holder the scope does not show is named as no holder at all, as GET
-	// /v1/roles/<role> names it (shownHolder, which hold called).
-	answer := listenerwire.PublishResponse{
-		Envelope:     s.item,
-		ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply),
-		Holder:       s.shown.Holder,
-		HolderState:  s.shown.HolderState,
-		Kept:         true,
-		KeptReason:   s.shown.State,
-		KeptUntil:    kept.until,
-		Duplicate:    duplicate,
-		Warnings:     s.warnings,
-	}
-	if s.shown.LastSeen != 0 {
-		answer.LastSeen = &s.shown.LastSeen
-	}
-	s.record.acceptWith(s.w, http.StatusAccepted, answer)
-	s.settle(sendKept)
+	s.accept(duplicate, func() {
+		s.record.holder = s.holder
+		answer := listenerwire.PublishResponse{
+			Envelope:     s.sender.authorization.envelope(s.item),
+			ExpectsReply: expectsReplyAnswer(s.expectsReply, s.item.ExpectsReply),
+			Holder:       s.shown.Holder,
+			HolderState:  s.shown.HolderState,
+			Kept:         true,
+			KeptReason:   s.shown.State,
+			KeptUntil:    kept.until,
+			Duplicate:    duplicate,
+			Warnings:     s.warnings,
+		}
+		if s.shown.LastSeen != 0 {
+			answer.LastSeen = &s.shown.LastSeen
+		}
+		s.record.acceptWith(s.w, http.StatusAccepted, answer)
+		s.settle(sendKept)
+	})
 }
 
-// unresolved answers a first resolution of the holder that did not resolve, as a failed read of
-// the role's claim is answered (refuseRoleClaimRead), each under its own outcome; at the edge a
-// holder's session read that did not answer names no holder (edgeScope.unresolved).
 func (s *roleSend) unresolved(err error) {
-	refuseRoleClaimRead(s.w, s.record, s.role, s.scope.unresolved(s.role, err, s.d.delivery.logger))
+	refuseRoleClaimRead(s.w, s.record, s.role, err)
 	s.settle(sendFailed)
 }
 
-// refused answers a forward NATS refuses however often it is sent, or one the listener's grant
-// denies (forwardRefused), as requestRecord.refuseBusUnavailable maps it, and a stored copy that
-// could not be read back (deliveredHeld) the same way. The refusal's own text, and the read's,
-// names the subject the forward went to, the holder's agent subject, so at the edge, for a holder
-// the scope does not show, the answer is in the listener's own words under the same status, and
-// the error goes to the log (shownForwardError). The refused forward stored nothing, so it marks
-// nothing: an earlier forward of the same send that may have stored the message has marked the
-// charge already (sendToRole).
+func (s *roleSend) unreadAfterForward(err error) error {
+	if errors.Is(err, errStoredCopyUnread) && (len(s.unsettled) > 0 || s.record.handedOver()) {
+		return mayBeOwnUnread{err}
+	}
+	return err
+}
+
+func (s *roleSend) accept(duplicate bool, answer func()) {
+	if hidesTheSender := duplicate && s.item.Source == ""; hidesTheSender && s.record.handedOver() {
+		s.refuse(nil, answer)
+		return
+	}
+	answer()
+}
+
 func (s *roleSend) refused(err error) {
-	s.record.holder = s.holder
-	s.record.refuseBusUnavailable(s.w, s.shownForwardError("edge listener's forward of a role message was refused, or its stored copy not read; its answer names no holder", err))
-	s.settle(sendFailed)
+	err = s.unreadAfterForward(err)
+	s.refuse(err, func() {
+		s.record.holder = s.holder
+		s.record.refuseBusUnavailable(s.w, s.shownForwardError("edge listener's forward of a role message was refused, or its stored copy not read; its answer names no holder", err))
+		s.settle(sendFailed)
+	})
 }
 
-// shownForwardError is err, a forward's error, as this send's answer may give it. Such an error
-// can name the subject the forward went to, the holder's agent subject, so at the edge, for a
-// holder the scope does not show (shown, set by hold from shownHolder's leader-confirmed
-// resolution, reads unclaimed: edgeScope.holderConfirmed), it is the listener's
-// own words with err beneath, which still decides the answer's status, code and Retry-After, and
-// err goes to the log under line (hideHolder). Every other holder's answer carries err as it is.
+func (s *roleSend) refuse(err error, answer func()) {
+	if len(s.unsettled) > 0 && !leavesStoreUnsettled(err) {
+		s.windowEnded()
+		return
+	}
+	answer()
+}
+
 func (s *roleSend) shownForwardError(line string, err error) error {
 	if s.shown.State != roles.Unclaimed {
 		return err
@@ -626,10 +538,6 @@ func (s *roleSend) shownForwardError(line string, err error) error {
 	return hideHolder(s.d.delivery.logger, line, s.role, s.holder, "forward role "+s.role+"'s message to its holder", err)
 }
 
-// deliveryFailed answers the 504 delivery_failed of a send no forward of which the route counts as
-// delivered to its holder, with message as its error: the body names the event, its dedupe key,
-// the holder the send may show (shown) and the attempts it made, and the request's record names
-// the holder its forwards went to. timedOut and answeredLateForward are its two callers.
 func (s *roleSend) deliveryFailed(message string) {
 	s.record.holder = s.holder
 	s.record.refuseWith(s.w, http.StatusGatewayTimeout, outcomeDeliveryFailed, listenerwire.RoleSendFailure{
@@ -643,111 +551,49 @@ func (s *roleSend) deliveryFailed(message string) {
 	s.settle(sendDeliveryFailed)
 }
 
-// timedOut answers the 504 of a send whose window ended with no forward the stream stored for its
-// holder, recorded delivery_failed (deliveryFailed). A 504 costs its sender one whether or not a
-// forward went out, so also when the window ended before the first forward, or on resolutions that
-// failed or found the holder not live: the limit holds a 504 to be the answer after which the
-// listener cannot say whether it stored the message, and does not tell a 504 that forwarded
-// nothing from the rest.
 func (s *roleSend) timedOut() {
 	s.record.charge.stored()
 	s.deliveryFailed(fmt.Sprintf("role %s: event %s was not stored for its holder %s within %s (%s)",
 		s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), publishDeliveryWindow, sendDeliveryFailed))
 }
 
-// answeredLateForward answers forwarded, which the stream stored at seq for the send's holder, when
-// the stream stored it later than the fence and this route's budget after resolvedAt, the
-// resolution that chose that holder (roles.ForwardStoredTooLate), and reports whether it answered.
-// A forward stored in time answers nothing here. A late one is answered by what its withdrawal
-// finds (withdrawLateForward says the rule): a withdrawn forward is the 504 delivery_failed a send
-// whose window ended gets (deliveryFailed), its error wrapping roles.ErrForwardStoredTooLate, so
-// every client that retries a 504 sends the message again and the retry resolves the holder
-// afresh; a forward that could be neither withdrawn nor left standing is the 503 maybe_stored
-// (maybeStored), since a takeover may still copy it or no pass may ever copy it; and a forward its
-// holder still holds the role for, or that a takeover's copy already carries, answers nothing
-// here, and the send is answered as delivered. The forward stored a copy, which marked the charge
-// (sendToRole), and the route's record holds no forward for an answered one (confirm), so its
-// retry is judged as a first send.
-func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time, forwarded contracts.Envelope, seq uint64) bool {
-	stored := s.d.delivery.now()
-	if !roles.ForwardStoredTooLate(resolvedAt, stored, sendRequestBudget) {
-		return false
-	}
-	late := fmt.Errorf("role %s: event %s was stored for its holder %s %s after that holder was resolved: %w",
-		s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), stored.Sub(resolvedAt).Round(time.Second), roles.ErrForwardStoredTooLate)
-	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, s.role, s.holder, forwarded, seq)
-	switch {
-	case err != nil:
-		s.maybeStored(fmt.Errorf("%w: %w, and it could not be withdrawn, so a takeover may still copy it: %w", bus.ErrUnacknowledged, late, err))
-	case withdrawn:
-		s.deliveryFailed(late.Error())
-	default:
-		return false
-	}
-	return true
-}
-
-// maybeStored answers a send whose forward the stream may yet hold for its holder, with err: the
-// 503 with Retry-After and listenerwire.CodeMaybeStored the send and publish routes give a request
-// that may have been stored (writeBusUnavailable), never a 504 that would tell its sender nothing
-// was stored. Two ends give it, and neither marks the charge here, since the forward that may
-// have stored the message marked it (sendToRole):
-//   - The window ended after the send's last forward ended while an earlier forward under the
-//     same Nats-Msg-Id was still in process (earlierAttemptInProcess, windowEnded), answered under
-//     earlierAttemptInProcessPrefix and recorded earlier_attempt_in_process, where a send whose
-//     window ends otherwise is the 504 (timedOut). err is the error as sendToRole kept it, already
-//     judged by the holder its forward went to (shownForwardError), so a holder the send resolved
-//     since judges nothing.
-//   - A forward stored past its fence that could not be withdrawn (answeredLateForward). The
-//     route's record holds no forward for the send (confirm), so the retry is judged as a first
-//     send.
 func (s *roleSend) maybeStored(err error) {
 	s.record.holder = s.holder
 	s.record.refuseBusUnavailable(s.w, err)
 	s.settle(sendDeliveryFailed)
 }
 
-// windowEnded answers a send whose window ended with no forward the stream stored for its holder:
-// maybeStored when its last forward ended in process (inProcess, that forward's error), and the
-// 504 (timedOut) otherwise.
-func (s *roleSend) windowEnded(inProcess error) {
-	if inProcess != nil {
-		s.maybeStored(inProcess)
+func (s *roleSend) windowEnded() {
+	if len(s.unsettled) > 0 {
+		s.maybeStored(s.unsettled[0].err)
 		return
 	}
 	s.timedOut()
 }
 
-// settledBeforeForward judges the message to a holder the send has not checked yet, whose session
-// entry is entry, by beforeForward, the rules the role lane applies before it forwards, and reports
-// whether it answered: an echo (the source session holds the role), answered 200 with nothing
-// forwarded; a holder this route already stored this dedupe key for, answered as that stored
-// forward with nothing forwarded (deliveredHeld: 200 with it, or the stored-copy 503 when it
-// cannot be read back); a holder that cannot take the payload's delivery mode, answered 403 with
-// the refusal sendHandler gives, recorded capability_refused as sendHandler records it.
-//
-// An echo is answered with its own envelope, which no forward stored, unless the route's record
-// names a forward the stream stored for another holder for the same request: the same sender,
-// role and dedupe key (forwardRequest, dedupe.Cache.Forward) - a session that sent to the role,
-// took it, and repeats. The record is written for each holder a send of the request was answered
-// for past the echo check: a forward the stream confirmed (confirm), and a repeat the route's
-// record answered (the forwardRepeat case below), such as another sender's under the same key,
-// or the same sender's to another role the same holder holds. So it never names the echo's
-// holder, which is the request's own source session (beforeForward).
-// The repeat is answered as that stored forward (deliveredHeld on the earlier holder's subject),
-// never with the new envelope built for the repeat, whose event_id no stored message carries.
-// The record is the listener's own and lasts 10 minutes; a repeat after that or on another
-// listener answers its own new envelope, as at main. No stream lookup finds the earlier forward
-// by the request alone, since its message id names the earlier holder's subject.
-//
-// None of those answers marks the charge: each stores nothing, and an earlier forward of the same
-// send that failed with no refusal, which may have stored the message for the holder it went to,
-// has marked the charge already (sendToRole).
-//
-// The dedupe check reads the route's own record (listenerDeps.confirmed), not the delivery
-// handlers' cache: agentSubjectDelivery and fanoutDelivery record a key there for every delivery
-// they make or hand over, so a role send under a key one of them saw would be answered 200 for a
-// holder the route never forwarded it to.
+func (s *roleSend) settleForward(msgID string) {
+	s.unsettled = slices.DeleteFunc(s.unsettled, func(forward unsettledForward) bool { return forward.msgID == msgID })
+}
+
+func (s *roleSend) leaveForwardUnsettled(msgID string, err error) {
+	s.settleForward(msgID)
+	s.unsettled = append(s.unsettled, unsettledForward{msgID: msgID, err: err})
+}
+
+func forwardMayHaveStored(err error) bool {
+	var answered *nats.APIError
+	switch {
+	case errors.Is(err, nats.ErrNoResponders), errors.Is(err, bus.ErrWindowEndedBeforePublish), errors.Is(err, bus.ErrReconnecting),
+		bus.RequestUnsent(err), errors.As(err, &answered):
+		return false
+	}
+	return true
+}
+
+func forwardUnsettled(err error) bool {
+	return leavesStoreUnsettled(err) || !forwardRefused(err) && forwardMayHaveStored(err)
+}
+
 func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.SessionEntry) bool {
 	verdict := beforeForward(s.item, s.holder, entry, s.d.confirmed.Seen)
 	switch verdict.kind {
@@ -757,87 +603,68 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 		if earlier, seq, stored := s.d.confirmed.Forward(forwardRequest(s.item)); stored {
 			s.deliveredHeld(ctx, earlier, seq, sendSkipped)
 		} else {
-			s.delivered(sendSkipped)
+			s.delivered(sendSkipped, s.shown, s.holder)
 		}
 	case forwardRepeat:
-		// The route stored this key's forward for this holder, and its record keeps the
-		// sequence the stream holds that forward at, which is the copy this repeat answers. A
-		// record that lapsed since the verdict read it is forwarded again, which the stream
-		// answers as a duplicate naming the same copy.
-		seq, recorded := s.d.confirmed.Stored(s.item.DedupeKey, s.holder)
+		seq, recorded := s.d.confirmed.Stored(bus.MsgIDKey(s.item), s.holder)
 		if !recorded {
 			return false
 		}
-		// Recorded under this request too, as a forward the stream confirmed is (confirm), so
-		// its sender's repeat after it takes the role, an echo, answers the same copy.
-		s.d.confirmed.RecordForward(forwardRequest(s.item), s.holder, seq)
-		s.deliveredHeld(ctx, s.holder, seq, sendDedupe)
-	default:
-		s.record.holder = s.holder
-		// The refusal names the holder and its title, which an edge answer names only for a
-		// holder the scope shows (shown).
-		refusal := verdict.refusal
-		if s.shown.State == roles.Unclaimed {
-			refusal = fmt.Sprintf("the holder of role %s cannot take this message's delivery mode", s.role)
+		held, _, withdrawn, answered := s.standing(ctx, seq)
+		if answered {
+			return true
 		}
-		s.record.refuseWith(s.w, http.StatusForbidden, outcomeCapabilityRefused, listenerwire.CapabilityRefusal{
-			Error:  refusal,
-			Reason: string(sendCapability),
-			Holder: s.shown.Holder,
+		if withdrawn {
+			return false
+		}
+		s.d.confirmed.RecordForward(forwardRequest(s.item), s.holder, seq)
+		s.deliveredCopy(held, s.holder, sendDedupe)
+	default:
+		s.refuse(nil, func() {
+			s.record.holder = s.holder
+			refusal := verdict.refusal
+			if s.shown.State == roles.Unclaimed {
+				refusal = fmt.Sprintf("the holder of role %s cannot take this message's delivery mode", s.role)
+			}
+			s.record.refuseWith(s.w, http.StatusForbidden, outcomeCapabilityRefused, listenerwire.CapabilityRefusal{
+				Error:  refusal,
+				Reason: string(sendCapability),
+				Holder: s.shown.Holder,
+			})
+			s.settle(sendCapability)
 		})
-		s.settle(sendCapability)
 	}
 	return true
 }
 
-// sendToRole delivers a role message through the publish route, answering through record. request
-// is the body the route read, and its keep, handoff and expects_reply fields, which are this
-// send's own and travel on no copy the listener forwards or keeps, are read here. The first
-// resolution reads the holder as an HTTP lookup does (roles.ResolveHolder), within
-// sendRequestBudget of arrived as GET /v1/roles/<role> reads it, and gives that route's answers: a
-// role with no live holder - no claim, or a claim whose holder is not live - is kept for the
-// role's next live holder and answered 202 while the request's keep field asks for it, true when
-// it set none (roleKeepable), else 404 unclaimed or holder_lapsed (noHolder), which a send that
-// names no source session and delivers no Dispatch post (keepTellsNobody) also gets, read from the
-// buckets' leaders (resolve), unless the daemon of the role's newest Legion session takes it first
-// (handOffToLegion), which the request's "handoff": false turns off (optedOutOfHandoff); and for a
-// resolution that failed the lookup's 503 or 500 (unresolved). The first attempt forwards to that
-// holder without reading the claim again; every other attempt resolves the holder again, so a
-// holder that relaunched under a new session between attempts gets the next one. On those
-// attempts an unclaimed role is answered as the first resolution answers it, since the claim
-// itself is gone; a holder that stopped answering keeps its claim and fails that attempt only, as
-// a read that failed does, so a holder that comes back inside the window still gets the message,
-// and a send whose window ends on such attempts is a 504 that kept nothing: the sender is told the
-// send failed for the holder its first resolution read live.
-// Each attempt forwards the same envelope, under the role forward's dedupe key and under one
-// Nats-Msg-Id, the key and the holder's subject (bus.ForwardMsgID), and waits what is left of the
-// send, at most roleForwardTimeout, for the stream's acknowledgement that it stored it; that
-// acknowledgement is the send's 200, since the holder answers nothing and reads the stored copy
-// from its session consumer (startRoleForward). The stream, which captures agent subjects,
-// therefore keeps one copy of the forward however many attempts there are. Every read takes ctx,
-// the send's window, so none outlasts it: a send whose window ends is answered 504, unless its
-// last forward ended while an earlier forward under its Nats-Msg-Id was still in process, which
-// is the 503 maybe_stored (windowEnded). The request's own expects_reply bytes are what each
-// answer writes back for the envelope it answers (expectsReplyAnswer, api.go); the envelope this
-// send forwards and keeps carries the envelope's own value. scope is the edge's scope of the
-// request, nil on every other listener: an answer names only a holder it shows
-// (edgeScope.holderConfirmed), and the send forwards to the holder whatever it names. sender is
-// who the request speaks for (senderOf), which decides how much of a copy the stream or the kept
-// lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
-// form.
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string) {
-	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
+func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
+	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
-		optedOut: optedOutOfHandoff(request.MessageBody), arrived: arrived, warnings: warnings}
-	// The sender is stamped before the holder is resolved, so the copy a keep stores carries the
-	// sender's title, roles and directory exactly as the forward of a live delivery does: the
-	// envelope is kept as it is here (keepRoleMessage), and the holder that is handed it later
-	// reads the same stamp this send's own 202 names.
-	send.item.Sender = senderStamp(ctx, d.registry, d.sessions, item.SourceSession)
-	firstCtx, cancelFirst := context.WithDeadline(ctx, arrived.Add(sendRequestBudget))
+		retention: retention, connectedOnly: request.ConnectedOnly,
+		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
+	if side := d.sides.of(role); !side.listener() {
+		send.pass(r, request, side)
+		return
+	}
+	record.writeRoleSend()
+	send.countTooLarge(r)
+	if vouched == nil {
+		named := item.SourceSession
+		if record.handedOver() && sender.daemon {
+			named = sender.tokenSession
+		}
+		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, named, contracts.SubjectProjects(item.Topic)...)
+	}
+	if err := d.tooLargeToPublish(send.item, bus.StoredMsgID(send.item), d.client.TooLargeToPublishAs); err != nil {
+		send.refused(err)
+		return
+	}
+	budget, cancelBudget := d.clk().WithDeadline(ctx, arrived.Add(listenerSendRequestBudget))
+	firstCtx, cancelFirst := clock.WithShownDeadline(budget)
 	resolvedAt := d.delivery.now()
 	first, err := send.resolve(firstCtx)
 	cancelFirst()
+	cancelBudget()
 	if err != nil {
 		send.unresolved(err)
 		return
@@ -851,18 +678,24 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 		return
 	}
 	checked := send.holder
-	forwarded := send.forwarded()
 	resolved := first
-	// inProcess is the error of the send's last forward when that forward ended while an earlier
-	// forward under its Nats-Msg-Id was still in process, and nil otherwise (windowEnded).
-	var inProcess error
+	past := pastWithdrawn{keep: bus.ForwardKeep(send.origin(), retention)}
+	if vouched != nil {
+		past.keep.Since = arrived
+	}
+	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, send.origin())
+	pastLate := false
+	var beyond pastPlanted
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
 			resolvedAt = d.delivery.now()
 			resolved, err = send.resolve(ctx)
 			if err != nil && ctx.Err() != nil {
-				// The window ended under the resolution: what it read says nothing more.
 				break
+			}
+			if _, away := awayOf(err); away {
+				send.refused(err)
+				return
 			}
 		}
 		if resolved.Holder != "" {
@@ -870,8 +703,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 		}
 		switch {
 		case err != nil:
-			// Retried below, as every resolution not answered here is.
-		case resolved.State == roles.Unclaimed:
+		case resolved.State == roles.Unclaimed && len(send.unsettled) > 0:
+			send.windowEnded()
+			return
+		case resolved.State == roles.Unclaimed || resolved.State == roles.Lapsed && (send.connectedOnly || send.older != nil && len(send.unsettled) == 0):
 			send.noHolder(resolved)
 			return
 		case resolved.State == roles.Live:
@@ -881,68 +716,131 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 					return
 				}
 			}
-			window := forwardWindow(ctx)
+			if send.behindKept(ctx) {
+				break
+			}
+			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
-				send.windowEnded(inProcess)
+				send.windowEnded()
+				return
+			}
+			subject := contracts.LegacyAgentSubject(send.holder)
+			forwarded := send.forwardedTo(send.holder)
+			attempt, sentAs, keep := past.forward(forwarded, send.holder, subject, resolvedAt)
+			msgID := beyond.from(sentAs)
+			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
+			if past.msgID == "" && send.keep {
+				key := sendersKey(item.DedupeKey)
+				keep.Receipt = owedReceipt(role, msgID, key, send.item, retention)
+				if receiptProject != "" {
+					keep.Receipt = bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role, Project: receiptProject}
+				}
+			}
+			if past.msgID == "" && attempt.Source == "dispatch" {
+				if err := d.client.FirstCopyTooLarge(attempt, msgID, keep); err != nil {
+					send.refused(err)
+					return
+				}
+			}
+			if err := d.stampedTooLarge(attempt); err != nil {
+				send.refused(err)
+				return
+			}
+			if err := d.client.RelayFrameTooLarge(subject, attempt, msgID, keep); err != nil {
+				send.refused(err)
+				return
+			}
+			if err := roleCopyAdmissionTooLarge(d.client, role, attempt, keep); err != nil {
+				send.refused(err)
 				return
 			}
 			send.attempts++
-			subject := contracts.LegacyAgentSubject(send.holder)
-			// The forward carries the same Nats-Msg-Id on every attempt, so the stream, which
-			// captures agent subjects, keeps one copy of it per message and recipient however
-			// many attempts this send makes.
-			ack, err := d.delivery.forwardAndWait(subject, forwarded, bus.ForwardMsgID(forwarded.DedupeKey, subject), window)
+			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
 			if err == nil {
 				send.record.charge.stored()
-				if send.answeredLateForward(ctx, resolvedAt, forwarded, ack.Sequence) {
+				if ack.Duplicate && send.planted(ctx, ack.Sequence) {
+					send.settleForward(msgID)
+					beyond = pastPlanted{sentAs: sentAs, msgID: pastOtherMsgID(bus.KeyedMsgID(forwarded, subject), ack.Sequence)}
+					continue
+				}
+				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, past.keep, ack)
+				if answered {
 					return
 				}
-				d.confirm(item, send.holder, ack.Sequence)
+				if withdrawn != nil {
+					if pastLate {
+						send.maybeStored(fmt.Errorf("%w: role %s: event %s was stored late for its holder %s twice, and both were withdrawn",
+							errLateFrameUnsettled, role, item.EventID, cmp.Or(send.shown.Holder, "(none)")))
+						return
+					}
+					pastLate = true
+					past = *withdrawn
+					send.settleForward(msgID)
+					fresh, cancelFresh := d.clk().WithTimeout(context.WithoutCancel(send.ctx), publishDeliveryWindow)
+					defer cancelFresh()
+					var cancelShown context.CancelFunc
+					ctx, cancelShown = clock.WithShownDeadline(fresh)
+					defer cancelShown()
+					send.ctx = ctx
+					continue
+				}
+				held := attempt
 				if ack.Duplicate {
-					send.deliveredHeld(ctx, send.holder, ack.Sequence, sendDelivered)
+					var stored bus.StoredMessage
+					var withdrawn, answered bool
+					if held, stored, withdrawn, answered = send.standing(ctx, ack.Sequence); answered {
+						return
+					}
+					if withdrawn {
+						send.settleForward(msgID)
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: keepPastWithdrawn(*d.delivery, originCopyRoute, past.keep, stored)}
+						continue
+					}
+				}
+				d.confirm(item, held, send.holder, ack.Sequence)
+				if ack.Duplicate || past.msgID != "" {
+					send.deliveredCopy(held, send.holder, sendDelivered)
 					return
 				}
-				send.delivered(sendDelivered)
+				send.item.HolderEpoch = attempt.HolderEpoch
+				send.delivered(sendDelivered, send.shown, send.holder)
 				return
 			}
 			if errors.Is(err, bus.ErrDuplicateWithoutSequence) {
-				// The stream answered the forward a duplicate of a copy it names no sequence of,
-				// and no later reply comes: the 503 that asks again, at once, costing what a
-				// forward that may have been stored costs.
 				send.record.charge.stored()
 				send.deliveredHeld(ctx, send.holder, 0, sendDelivered)
 				return
 			}
-			if forwardRefused(err) {
+			if _, away := awayOf(err); away {
 				send.refused(err)
 				return
 			}
-			// A forward that failed with no refusal may have been stored for its holder, so it
-			// costs its sender one whatever this send answers next, and a copy a later verdict
-			// names may be its own (deliveredHeld).
+			if forwardRefused(err) && !leavesStoreUnsettled(err) {
+				send.refused(err)
+				return
+			}
 			send.record.charge.stored()
 			send.unanswered = true
-			// The error is kept as the answer may give it, judged now by the holder this forward
-			// went to (shownForwardError): a later pass may hold another holder, one the edge
-			// shows, while the error names this one's agent subject.
-			inProcess = nil
 			if earlierAttemptInProcess(err) {
-				inProcess = send.shownForwardError("edge listener's role send ended while an earlier forward was in process; its answer names no holder", err)
+				send.leaveForwardUnsettled(msgID, send.shownForwardError("edge listener's role send ended while an earlier forward was in process; its answer names no holder", err))
+			} else if forwardUnsettled(err) {
+				send.leaveForwardUnsettled(msgID, fmt.Errorf("%w: role %s: event %s may be stored: the stream did not acknowledge an earlier forward of it: %w",
+					bus.ErrUnacknowledged, role, item.EventID, send.shownForwardError("edge listener's role forward went unacknowledged; its answer names no holder", err)))
 			}
 		}
-		// Any resolution not answered above (a holder past the live window, which keeps its
-		// claim, or a read that failed) fails this attempt only.
 		if !pauseBeforeRetry(ctx) {
 			break
 		}
 	}
-	send.windowEnded(inProcess)
+	send.reportOlderKept()
+	send.windowEnded()
 }
 
-// forwarded is the envelope this send forwards to a holder: its own, under the role forward's
-// dedupe key (roleForwardDedupePrefix and the envelope's key), on the holder's agent subject.
-func (s *roleSend) forwarded() contracts.Envelope {
+func (s *roleSend) forwardedTo(holder string) contracts.Envelope {
 	forwarded := s.item
-	forwarded.DedupeKey = roleForwardDedupePrefix + s.item.DedupeKey
+	forwarded.DedupeKey = callersForwardKey(s.item)
+	if s.vouched != nil {
+		forwarded.DedupeKey = contracts.RoleForwardDedupeKey(s.item, holder)
+	}
 	return forwarded
 }

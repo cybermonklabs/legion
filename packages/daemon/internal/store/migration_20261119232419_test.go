@@ -7,20 +7,8 @@ import (
 	"time"
 )
 
-// backstopArmedAtVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const backstopArmedAtVersion = 20261119232419
 
-// 20261119232419 adds pod_wake_backstops.armed_at, the moment the release that armed a backstop
-// computed its due time from, which the backstop of an issue waiting on another issue is
-// measured from (dispatch://INFRA-2746 R9). No row written before it says when it was armed, so
-// every row the upgrade finds, open or fired, reads its own due time: such a row holds the pod of
-// a waiting issue at most backstop_minutes past a day. A row inserted afterwards by a write that
-// does not name the column — a rolled-back release's own arming, or a test's insert by hand —
-// reads the moment of its insert, which is when that release arms it.
-//
-// The negative control is the write of the column before the migration, which the database
-// refuses as a column it does not know.
 func TestEveryBackstopRowTheUpgradeFindsReadsArmedAtItsDueTimeAndALaterInsertReadsNow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -48,8 +36,8 @@ func TestEveryBackstopRowTheUpgradeFindsReadsArmedAtItsDueTimeAndALaterInsertRea
 		t.Fatalf("writing armed_at before the migration = %v, want the column to be unknown", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the backstop's arm time: %v", err)
+	if applied := migrateThrough(t, store, backstopArmedAtVersion); applied != 1 {
+		t.Fatalf("migrate through the backstop's arm time applied %d migrations, want it alone", applied)
 	}
 
 	armedAt := func(role string) time.Time {
@@ -69,7 +57,6 @@ func TestEveryBackstopRowTheUpgradeFindsReadsArmedAtItsDueTimeAndALaterInsertRea
 		}
 	}
 
-	// An insert that names no such column, as the release before writes its own rows.
 	if _, err := store.Pool().Exec(ctx, `insert into pod_wake_backstops (project, issue, role, release_id, due_at)
 		values ('legion', 'LEGION-208', 'reviewer', 0, now() + interval '1 hour')`); err != nil {
 		t.Fatalf("insert a backstop row that does not name armed_at: %v", err)

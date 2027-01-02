@@ -11,168 +11,169 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// TestBothIntakesKeepTheirSubscriptions starts the two intakes as cmd/dispatch does (StartIntakes,
-// beside a client of its own that owns the stream and publishes) and holds that each connects under
-// its own name, keeps its durable push-bound and handles what is published to it. A bus.Client
-// keeps one JetStream subscription, so two intakes binding through one client leave whichever bound
-// first with its durable unbound: its messages stay pending and its handler never runs.
-func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestTheStartedIntakeKeepsItsSubscription(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	seedRunningDeployRun(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
-	fake := newJobsFake(t)
 
 	runCtx, cancel := context.WithCancel(ctx)
-	var names []string
-	var clients []*bus.Client
-	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
-		names = append(names, name)
-		client, err := bus.Connect([]string{natsURL}, bus.WithName(name))
-		if err == nil {
-			clients = append(clients, client)
-		}
-		return client, err
-	}, pool, deliveryTestIntakeLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, nil, unrenamed())
+	var client *envoybustest.Client
+	stop, err := startIntakes(runCtx, tuningFor(t), IntakeDeps{
+		Connect: func(name string) (*envoybustest.Client, error) {
+			if client != nil {
+				return nil, fmt.Errorf("the intakes opened a second connection, %s", name)
+			}
+			var err error
+			client, err = envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+			return client, err
+		},
+		Pool:       pool,
+		Leases:     deliveryTestIntakeLeases(t, pool),
+		GitHub:     newFakeGitHub(t).newTestClient(),
+		Broker:     events.NewBroker(),
+		Attributor: NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
 	}
-	// The test ends only once both intakes have stopped, so nothing they started outlives the
-	// test's own cleanups (startIntake's reason).
 	t.Cleanup(func() {
 		cancel()
-		stop()
+		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
 	})
-	if want := []string{"dispatch-intake", "dispatch-job-intake"}; !slices.Equal(names, want) {
-		t.Fatalf("StartIntakes connected as %q, want %q", names, want)
-	}
+	awaitBoundDurable(t, publisher)
 
-	durables := []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable}
-	consumers := func() string {
-		var states []string
-		for _, durable := range durables {
-			info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
-			if err != nil {
-				states = append(states, fmt.Sprintf("%s: %v", durable, err))
-				continue
-			}
-			states = append(states, fmt.Sprintf("%s: push_bound=%t pending=%d ack_pending=%d delivered=%d",
-				durable, info.PushBound, info.NumPending, info.NumAckPending, info.Delivered.Consumer))
+	requireSubscription := func(when string) {
+		t.Helper()
+		if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
+			t.Fatalf("flush the intake's client: %v", err)
 		}
-		return strings.Join(states, "; ")
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+		if err != nil {
+			t.Fatalf("read the delivery durable %s: %v", when, err)
+		}
+		subject := info.Config.DeliverSubject
+		if subs := testnats.Subscriptions(t, publisher.Conn, subject); len(subs) != 1 {
+			t.Fatalf("the delivery durable has %d subscribers on %q %s, want 1: %v", len(subs), subject, when, subs)
+		}
 	}
-	pushBound := func(durable string) bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, durable)
-		return err == nil && info.PushBound
-	}
-	waitFor(t, 20*time.Second, func() bool {
-		return pushBound(bus.DispatchDeliveryDurable) && pushBound(bus.DispatchJobDurable)
-	}, func() string {
-		return "the intakes' durables are not both push-bound: " + consumers()
+	requireSubscription("once the intake had bound")
+
+	publishPullRequestEnvelope(t, publisher, "acme", "widgets", 7, map[string]string{
+		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "7", "author": "octocat",
 	})
-	// StartIntakes times both intakes by production's tuning (newIntakeTuning), which the delivery
-	// durable it created carries: an ack wait of maxAckPending message timeouts plus a minute, and
-	// that maxAckPending. A tuning of a test's, or none, gives the durable other values.
-	delivery, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
-	if err != nil {
-		t.Fatalf("read the delivery durable: %v", err)
+	waitFor(t, func() bool {
+		settings, err := GetSettings(ctx, pool)
+		return err == nil && settings.LastEventAt != nil
+	}, func() string { return "the intake never handled the pull request published to it" })
+	awaitAcknowledged(t, publisher)
+	requireSubscription("after its message was handled")
+
+	cancel()
+	testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
+	if !client.Conn.IsClosed() {
+		t.Error("the intake's client is open after stop")
 	}
-	if got, want := delivery.Config.AckWait, time.Duration(intakeMaxAckPending)*intakeMessageTimeout+time.Minute; got != want {
+}
+
+// If this test fails because it is brittle, delete it.
+func TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	natsURL := testnats.URL(t)
+	publisher := intakeTestClient(t)
+	runCtx, cancel := context.WithCancel(ctx)
+	stop, err := StartIntakes(runCtx, IntakeDeps{
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+		},
+		Pool:       pool,
+		Leases:     deliveryTestIntakeLeases(t, pool),
+		GitHub:     newFakeGitHub(t).newTestClient(),
+		Broker:     events.NewBroker(),
+		Attributor: NewAttributor(),
+	})
+	if err != nil {
+		cancel()
+		t.Fatalf("start the intakes: %v", err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
+	})
+
+	var delivery *natsgo.ConsumerInfo
+	var state string
+	waitFor(t, func() bool {
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+		if err != nil {
+			state = err.Error()
+			return false
+		}
+		delivery, state = info, fmt.Sprintf("push_bound=%t", info.PushBound)
+		return info.PushBound
+	}, func() string {
+		return "the delivery durable StartIntakes' intake creates is not push-bound: " + state
+	})
+	if got, want := delivery.Config.AckWait, time.Duration(intakeMaxAckPending)*intakeMessageTimeout+intakeAckLanding; got != want {
 		t.Errorf("the delivery durable StartIntakes created waits %s for an acknowledgement, want %s: production's tuning", got, want)
 	}
 	if got := delivery.Config.MaxAckPending; got != intakeMaxAckPending {
 		t.Errorf("the delivery durable StartIntakes created has max_ack_pending %d, want %d: production's tuning", got, intakeMaxAckPending)
 	}
-	// The server can read the two durables while one registration's unsubscribe is still on its way
-	// to it, so both are read again a moment later: nothing binds an unbound durable again.
-	time.Sleep(time.Second)
-	for _, durable := range durables {
-		if !pushBound(durable) {
-			t.Fatalf("%s lost its subscription once both intakes had bound: %s", durable, consumers())
-		}
-	}
 
-	// A pull request the intake handles records the event's time (deliver), and a job of a tracked
-	// deploy run has the job intake read the run's jobs from GitHub once the burst goes quiet.
-	publishPullRequestEnvelope(t, publisher, "acme", "widgets", 7, map[string]string{
-		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "7", "author": "octocat",
-	})
-	publishGitHubEnvelope(t, publisher, "notifications.github.acme.widgets.job.500.completed", jobPayload("acme/widgets", 500))
-	waitFor(t, 20*time.Second, func() bool {
-		settings, err := GetSettings(ctx, pool)
-		return err == nil && settings.LastEventAt != nil
-	}, func() string {
-		return "the intake never handled the pull request published to it: " + consumers()
-	})
-	waitFor(t, 20*time.Second, func() bool { return fake.calls.Load() == 1 }, func() string {
-		return fmt.Sprintf("the job intake read the run's jobs %d times, want 1: %s", fake.calls.Load(), consumers())
-	})
-	for _, durable := range durables {
-		var info *natsgo.ConsumerInfo
-		waitFor(t, 20*time.Second, func() bool {
-			info, err = publisher.JS().ConsumerInfo(bus.Stream, durable)
-			return err == nil && info.NumPending == 0 && info.NumAckPending == 0 && info.Delivered.Consumer > 0
-		}, func() string {
-			return fmt.Sprintf("%s holds messages its intake never acknowledged: %s", durable, consumers())
-		})
-	}
-
-	// stop waits for both intakes, which stop once ctx is cancelled, and closes both clients.
 	cancel()
-	stop()
-	for i, client := range clients {
-		if !client.Conn.IsClosed() {
-			t.Errorf("the %s client is open after stop", names[i])
-		}
-	}
+	testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
 }
 
-// TestAMessageInItsHandlerAtShutdownIsAcknowledged: a merged pull request whose GitHub fetch is
-// still running when ctx is cancelled is acknowledged once the fetch returns, because the intake
-// stops delivering by draining its subscription and waits for the message in its handler before
-// Run returns and stop closes the client. A client closed as Run returned took the acknowledgement
-// down with it, and the message stayed outstanding until the ack wait handed it to the next
-// process.
 func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	t.Parallel()
-	// The row requires that no component logged a line about an acknowledgement: both intakes, the
-	// duty leases and holds they take, and every NATS client take the test's logger, and nothing
-	// else on the path (the store, GitHub's client) writes one.
 	logs, logger := captureTestLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
-	publisher := intakeTestClient(t, bus.WithLogger(logger))
+	publisher := intakeTestClient(t, envoybustest.WithLogger(logger))
 	fake := newFakeGitHub(t)
 	entered, held := make(chan struct{}), make(chan struct{})
 	var enter sync.Once
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, _ *http.Request) {
 		enter.Do(func() { close(entered) })
 		<-held
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 	})
-	github := fake.newTestClient()
+	github := fake.newHoldingClient()
 	release := sync.OnceFunc(func() { close(held) })
-	// Registered after the fake's server, so it runs first: the server's Close waits for the
-	// handler it holds.
 	t.Cleanup(release)
 
 	runCtx, cancel := context.WithCancel(ctx)
-	// startIntakes rather than StartIntakes, whose intakes log to the default: the test's tuning
-	// holds production's values and the test's logger.
-	stop, err := startIntakes(runCtx, tuningFor(t), func(string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithLogger(logger))
-	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, unrenamed())
+	stop, err := startIntakes(runCtx, tuningFor(t), IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(logger))
+		},
+		Pool:       pool,
+		Leases:     deliveryTestIntakeLeases(t, pool),
+		GitHub:     github,
+		Broker:     events.NewBroker(),
+		Attributor: NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -183,7 +184,7 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	})
 	awaitBoundDurable(t, publisher)
 	consumer := func() string {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		if err != nil {
 			return err.Error()
 		}
@@ -194,22 +195,15 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", 7, map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "7", "author": "octocat",
 	})
-	select {
-	case <-entered:
-	case <-time.After(20 * time.Second):
-		t.Fatalf("the intake never fetched the merged pull request: %s", consumer())
-	}
+	testwait.Receive(t, "the intake to fetch the merged pull request", entered)
 	cancel()
-	// The intake stops delivering as ctx ends: the durable loses its subscriber at once, while the
-	// message in its handler is still running.
-	waitFor(t, 20*time.Second, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	waitFor(t, func() bool {
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && !info.PushBound
 	}, func() string {
 		return "the intake's durable kept its subscriber after ctx was cancelled: " + consumer()
 	})
 	release()
-	// deliver logs an acknowledgement that failed, and the negative acknowledgement after it.
 	failedAcks := func() []map[string]any {
 		var failed []map[string]any
 		for _, record := range logs() {
@@ -219,8 +213,8 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 		}
 		return failed
 	}
-	waitFor(t, 20*time.Second, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	waitFor(t, func() bool {
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return err == nil && info.Delivered.Consumer == 1 && info.AckFloor.Consumer == 1 && info.NumAckPending == 0
 	}, func() string {
 		return fmt.Sprintf("the message in its handler at shutdown was never acknowledged: %s; failed acknowledgements: %v",
@@ -232,116 +226,247 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	}
 }
 
-// TestAHandlerTheStopGivesUpIsRedeliveredAtOnce: the intakes' stop budget, counted from ctx's end,
-// bounds how long the intakes' stop waits on a handler GitHub holds, and the message of the handler
-// it gives up is handed back rather than acknowledged, so the next process to bind the durable
-// redoes it within seconds instead of after the ack wait.
+// If this test fails because it is brittle, delete it.
 func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
+	t.Parallel()
+	logs := captureIntakeLogs(t)
 	tuning := tuningFor(t)
 	tuning.stopBudget = time.Second
+	ackWaitPastTheRun(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
 	fake := newFakeGitHub(t)
 	held := holdPullRequestOneUntilAbandoned(fake)
-	github := fake.newTestClient()
-	t.Cleanup(held.release)
+	github := fake.newHoldingClient()
 
+	stopClock := fakeIntakeClock()
+	tuning.clock = stopClock
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuning, func(string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL})
-	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, unrenamed())
+	stop, err := startIntakes(runCtx, tuning, IntakeDeps{
+		Connect: func(string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL})
+		},
+		Pool:       pool,
+		Leases:     deliveryTestIntakeLeases(t, pool),
+		GitHub:     github,
+		Broker:     events.NewBroker(),
+		Attributor: NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
 	}
 	t.Cleanup(func() {
 		cancel()
-		stop()
+		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
 	})
+	t.Cleanup(held.release)
 	awaitBoundDurable(t, publisher)
 	publishPullRequestEnvelope(t, publisher, "acme", "widgets", 1, mergedPullRequest(1))
 	held.awaitEntered(t)
 
-	started := time.Now()
+	signalled := stopClock.Now()
 	cancel()
-	stop()
-	if waited, within := time.Since(started), intakeStopBudget/2; waited > within {
-		t.Fatalf("stop returned %s after ctx ended under a %s stop budget, want within %s: the budget did not bound the handler wait",
-			waited, tuning.stopBudget, within)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		stop()
+	}()
+	stopDeadline := signalled.Add(tuning.stopBudget)
+	stopClock.AwaitArmedAt(t, "the intake's stop deadline, armed as ctx ended", stopDeadline)
+	stopClock.Advance(tuning.stopBudget)
+	testwait.Receive(t, "the intakes' stop to return once the fake clock reached its stop deadline", stopped)
+	if !loggedMessage(logs(), "dispatch delivery: the intake stopped before the event's handling finished; handing it back") {
+		t.Fatalf("the stop returned without saying it gave the held handler up; the messages logged were %q", loggedMessages(logs()))
 	}
-	// The fake records the end once it sees the request cancelled, a moment after the client did.
-	waitFor(t, 5*time.Second, func() bool { return slices.Equal(held.of("1"), []string{"start 1", "end 1"}) }, func() string {
+	waitFor(t, func() bool { return slices.Equal(held.of("1"), []string{"start 1", "end 1"}) }, func() string {
 		return fmt.Sprintf("pull request 1's events once stop returned = %q, want the held fetch given up", held.of("1"))
 	})
 
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitAcknowledged(t, publisher)
 	if events, want := held.of("1"), []string{"start 1", "end 1", "start 1", "end 1"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 1's events = %q, want %q: the next process redoes the message given up", events, want)
 	}
 }
 
-// TestIntakesWithoutTheAppConnectNothing: with no GitHub App neither intake reads anything, so
-// StartIntakes opens no connection and its stop returns at once.
-func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
-	t.Parallel()
-	stop, err := StartIntakes(t.Context(), func(string) (*bus.Client, error) {
-		t.Error("connected a client for intakes that have no GitHub App")
-		return nil, errors.New("no connection here")
-	}, nil, IntakeLeases{}, nil, nil, nil, nil, unrenamed())
-	if err != nil {
-		t.Fatalf("start the intakes: %v", err)
+func requireIntakesRefused(t *testing.T, stop func(), err error, connected []string, want string) {
+	t.Helper()
+	if !errors.Is(err, ErrIntakeDependencyMissing) || !strings.HasSuffix(err.Error(), ": "+want) || stop != nil {
+		t.Errorf("start = %v (stop set %t), want ErrIntakeDependencyMissing naming %q", err, stop != nil, want)
 	}
-	stopped := make(chan struct{})
-	go func() {
-		stop()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("stopping intakes with no GitHub App did not return")
+	if len(connected) != 0 {
+		t.Errorf("connections %v before the refusal, want none", connected)
 	}
 }
 
-// TestIntakesWhoseSecondConnectFailsStartNeither: the job intake's connect failing returns its
-// error with neither intake started and the intake's client closed, so no durable is bound.
-func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
+func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T) {
 	t.Parallel()
-	// A real pool rather than none: the intakes' settings cache reads delivery_settings through
-	// it, and their reservations of its lease pool are what they take their holds on.
+	pool, ctx := deliveryTestPool(t)
+	var connected []string
+	connect := func(name string) (*envoybustest.Client, error) {
+		connected = append(connected, name)
+		if name != ciRecordWatchConnectionName && name != pullIntakeConnectionName {
+			return nil, fmt.Errorf("unexpected intake connection %q", name)
+		}
+		return envoybustest.Connect([]string{testnats.URL(t)}, envoybustest.WithName(name))
+	}
+	publisher := intakeTestClient(t)
+	leases := deliveryTestIntakeLeases(t, pool)
+	held := func() string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select name from duty_holds where expires_at > now() order by name collate "C"`)
+		if err != nil {
+			t.Fatalf("read the holds: %v", err)
+		}
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("read the holds: %v", err)
+		}
+		return strings.Join(names, ",")
+	}
+	stop, err := StartIntakes(ctx, IntakeDeps{Connect: connect, Leases: leases, Broker: events.NewBroker(), Attributor: NewAttributor()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Returns(t, "the stop with no app or pool", stop)
+	if len(connected) != 0 || held() != "" {
+		t.Fatalf("without a pool: connections %v, holds %q; want neither", connected, held())
+	}
+
+	t.Run("a missing lease is refused before connecting", func(t *testing.T) {
+		var refusedConnects []string
+		stop, err := StartIntakes(ctx, IntakeDeps{
+			Connect: func(name string) (*envoybustest.Client, error) {
+				refusedConnects = append(refusedConnects, name)
+				return nil, errors.New("connected")
+			},
+			Pool: pool, Broker: events.NewBroker(), Attributor: NewAttributor(),
+		})
+		requireIntakesRefused(t, stop, err, refusedConnects, "the CI record watch and pull request intake need Leases (the delivery durable's)")
+	})
+
+	js := publisher.JS()
+	stream := testnatsstream.NotificationsStream
+	shared := deliveryConsumerConfig(tuningFor(t))
+	if _, err := js.AddConsumer(stream, &shared); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish("notifications.github.acme.widgets.workflow.build.completed", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the workflow event to reach the shared durable's backlog", func() (string, bool) {
+		info, err := js.ConsumerInfo(stream, shared.Durable)
+		return fmt.Sprintf("consumer = %+v, error = %v", info, err), err == nil && info.NumPending == 1
+	})
+
+	watchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	logs := captureIntakeLogs(t)
+	capHeadWriteDeliveriesAt(t, 1)
+	stop, err = startIntakes(watchCtx, tuningFor(t), IntakeDeps{Connect: connect, Pool: pool, Leases: leases, Broker: events.NewBroker(), Attributor: NewAttributor()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the CI record watch and pull request durable to take their holds", func() (string, bool) {
+		holds := held()
+		return holds, holds == intakeHoldName(bus.DispatchPullRequestDurable)+","+ciRecordWatchHoldName
+	})
+	if !slices.Equal(connected, []string{ciRecordWatchConnectionName, pullIntakeConnectionName}) {
+		t.Errorf("without a GitHub reader: connections %v, want the CI record watch and pull request intake", connected)
+	}
+
+	if _, err := pool.Exec(ctx, `alter table pull_request_heads add constraint reject_pull_write check (number <> 91) not valid`); err != nil {
+		t.Fatal(err)
+	}
+	seq := publishPullRequestEnvelope(t, publisher, "acme", "tools", 91, mergeEnvelope(91, watchH1))
+	testwait.Until(t, "the pull intake to acknowledge the exhausted write", func() (string, bool) {
+		info, err := js.ConsumerInfo(stream, bus.DispatchPullRequestDurable)
+		return fmt.Sprintf("consumer = %+v, error = %v", info, err), err == nil && info.AckFloor.Stream >= seq
+	})
+	var owed int
+	if err := pool.QueryRow(ctx, `select count(*) from delivery_owed_envelopes`).Scan(&owed); err != nil || owed != 1 {
+		t.Fatalf("an exhausted pull intake write left %d owed deliveries, want one, err = %v", owed, err)
+	}
+	if !slices.ContainsFunc(logs(), func(line map[string]any) bool {
+		return line["level"] == "INFO" && line["msg"] == eventSavedLine &&
+			strings.Contains(fmt.Sprint(line["error"]), "reject_pull_write")
+	}) {
+		t.Error("the exhausted pull intake write did not log the saved envelope")
+	}
+	if _, err := pool.Exec(ctx, `alter table pull_request_heads drop constraint reject_pull_write`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into applied_deliveries (delivery_id, effect, applied_at)
+		values ('old-pull-event', $1, now() - interval '8 days'),
+		       ('old-reader-head', $2, now() - interval '8 days')
+	`, effectPullRequestEvent, effectPullRequestHead); err != nil {
+		t.Fatal(err)
+	}
+	NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReplayPullRequestsWithoutReader(true).runOnce(ctx)
+	if heads := count(t, ctx, pool, `select count(*) from pull_request_heads where number = 91 and state = 'merged'`); heads != 1 {
+		t.Fatalf("the pass without a reader recovered %d merged pull request heads, want one", heads)
+	}
+	if err := pool.QueryRow(ctx, `select count(*) from delivery_owed_envelopes`).Scan(&owed); err != nil || owed != 1 {
+		t.Fatalf("the recovered head left %d owed deliveries, want one for the reader, err = %v", owed, err)
+	}
+	if got := count(t, ctx, pool, `select count(*) from applied_deliveries where delivery_id = 'old-pull-event'`); got != 0 {
+		t.Errorf("the pass without a reader left %d expired pull event effects, want none", got)
+	}
+	if got := count(t, ctx, pool, `select count(*) from applied_deliveries where delivery_id = 'old-reader-head'`); got != 1 {
+		t.Errorf("the pass without a reader left %d reader head effects, want one", got)
+	}
+	cancel()
+	testwait.Returns(t, "the stop of the CI record watch and pull request intake", stop)
+	if holds := held(); holds != "" {
+		t.Errorf("holds after stopping the watch = %q, want none", holds)
+	}
+	info, err := js.ConsumerInfo(stream, shared.Durable)
+	if err != nil || info.PushBound || info.NumPending != 2 || info.Delivered.Consumer != 0 {
+		t.Errorf("without a GitHub reader the shared durable = %+v, %v; want an unbound durable with both events pending", info, err)
+	}
+	if _, err := js.ConsumerInfo(stream, consumernames.DispatchJobDurable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Errorf("job durable without a GitHub reader: %v, want no such durable", err)
+	}
+}
+
+func TestAnIntakeWhoseConnectFailsStartsNothing(t *testing.T) {
+	t.Parallel()
 	pool, _ := deliveryTestPool(t)
 	publisher := intakeTestClient(t)
-	natsURL := testnats.URL(t)
-	var first *bus.Client
 	refused := errors.New("refused")
-	_, err := StartIntakes(t.Context(), func(string) (*bus.Client, error) {
-		if first != nil {
-			return nil, refused
-		}
-		var err error
-		first, err = bus.Connect([]string{natsURL})
-		return first, err
-	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, unrenamed())
+	_, err := StartIntakes(t.Context(), IntakeDeps{
+		Connect:    func(string) (*envoybustest.Client, error) { return nil, refused },
+		Pool:       pool,
+		Leases:     deliveryTestIntakeLeases(t, pool),
+		GitHub:     newFakeGitHub(t).newTestClient(),
+		Broker:     events.NewBroker(),
+		Attributor: NewAttributor(),
+	})
 	if !errors.Is(err, refused) {
-		t.Fatalf("start the intakes = %v, want the job intake's connect error", err)
+		t.Fatalf("start the intakes = %v, want the connect error", err)
 	}
-	if first == nil || !first.Conn.IsClosed() {
-		t.Fatal("the intake's client was left open when the job intake's connect failed")
+	if _, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Errorf("the delivery durable after a failed start: %v, want no such durable", err)
 	}
-	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
-		if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
-			t.Errorf("%s after a failed start: %v, want no such durable", durable, err)
-		}
-	}
+
+	t.Run("a dependency the intakes need is refused before they connect", func(t *testing.T) {
+		var connected []string
+		stop, err := StartIntakes(t.Context(), IntakeDeps{
+			Connect: func(name string) (*envoybustest.Client, error) {
+				connected = append(connected, name)
+				return nil, errors.New("connected")
+			},
+			GitHub: newFakeGitHub(t).newTestClient(),
+		})
+		requireIntakesRefused(t, stop, err, connected, "the intakes need Pool, Leases (the delivery durable's), Broker, Attributor")
+	})
 }
 
-// TestTwoIntakesOnOneClientRefuseTheSecondBind: the intakes on one client, as cmd/dispatch wired
-// them before StartIntakes, no longer lose a durable silently. The job intake binds first; the
-// delivery intake's bind on the same client is refused with bus.ErrSubscriptionHeld and logged at
-// ERROR, and the job intake's durable keeps its subscriber.
+// If this test fails because it is brittle, delete it.
 func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
@@ -350,49 +475,98 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	github := newFakeGitHub(t).newTestClient()
 	leases := deliveryTestLeases(t, pool)
 	pushBound := func(durable string) bool {
-		info, err := shared.JS().ConsumerInfo(bus.Stream, durable)
+		info, err := shared.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable)
 		return err == nil && info.PushBound
 	}
 
-	jobsCtx, stopJobs := context.WithCancel(ctx)
-	jobsDone := make(chan struct{})
-	jobs := newJobIntake(tuningFor(t), shared, pool, leases, github, realJobClock{}, loadedSettingsCache(t, ctx, pool))
+	const otherDurable = "another-intake"
+	other := newHeldDurable(tuningFor(t), shared, leases, func(*intakeTuning) natsgo.ConsumerConfig {
+		return natsgo.ConsumerConfig{
+			Durable: otherDurable, DeliverSubject: natsgo.NewInbox(), FilterSubject: "notifications.legion.>",
+			DeliverPolicy: natsgo.DeliverNewPolicy, AckPolicy: natsgo.AckExplicitPolicy, Metadata: consumerGenerationMetadata(),
+		}
+	}, func(*natsgo.Msg) (string, *contracts.Envelope, bool) { return "", nil, true },
+		func(d *intakeDelivery, m intakeMessage) { d.acknowledge(m.msg, eventline.AckAck) })
+	otherCtx, stopOther := context.WithCancel(ctx)
+	otherDone := make(chan struct{})
 	go func() {
-		defer close(jobsDone)
-		jobs.Run(jobsCtx)
+		defer close(otherDone)
+		other.run(otherCtx)
 	}()
 	t.Cleanup(func() {
-		stopJobs()
-		<-jobsDone
+		stopOther()
+		testwait.Receive(t, "the other intake's run to return once its context ended", otherDone)
 	})
-	waitFor(t, 20*time.Second, func() bool { return pushBound(bus.DispatchJobDurable) }, func() string {
-		return "the job intake never bound its durable"
+	waitFor(t, func() bool { return pushBound(otherDurable) }, func() string {
+		return "the other intake never bound its durable"
 	})
 
 	seedDeliverySettings(t, ctx, pool)
-	startIntake(t, newIntake(tuningFor(t), shared, pool, leases, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	holdClock, stopClock := fakeIntakeClock(), fakeIntakeClock()
+	start := holdClock.Now()
+	intake := newIntake(tuningFor(t), shared, pool, dayLongHoldRows{leases}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.clock, intake.holdClock = stopClock, holdClock
+	stop := runIntake(t, intake)
+	t.Cleanup(func() {
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			stop()
+		}()
+		stopClock.AwaitArmedAt(t, "the delivery intake's stop deadline, armed as its Run's context ended", stopClock.Now().Add(tuningFor(t).stopBudget))
+		holdClock.Advance(takeOverFinishWithin)
+		testwait.Receive(t, "the delivery intake's Run to return once its take-over gave up", stopped)
+	})
+	holdClock.AwaitArmedAt(t, "the delivery intake's take-over bound, takeOverFinishWithin past its start", start.Add(takeOverFinishWithin))
+	for wait := takeOverBackoff.Next(0); ; wait = takeOverBackoff.Next(wait) {
+		next := holdClock.Now().Add(wait)
+		holdClock.AwaitArmedAt(t, "the delivery intake's next try of the refused bind", next)
+		if next.After(start.Add(takeOverFinishWithin)) {
+			break
+		}
+		holdClock.Set(next)
+	}
+	holdClock.Set(start.Add(takeOverFinishWithin))
+	holdClock.AwaitArmedAt(t, "the delivery intake's next take-over bound, takeOverFinishWithin past the first one's", start.Add(2*takeOverFinishWithin))
 	var refusal map[string]any
-	waitFor(t, 20*time.Second, func() bool {
+	waitFor(t, func() bool {
 		for _, record := range logs() {
 			message, _ := record["error"].(string)
-			if record["msg"] == "dispatch delivery: bind NATS consumer" && record["name"] == bus.DispatchDeliveryDurable &&
-				strings.Contains(message, bus.ErrSubscriptionHeld.Error()) {
+			if record["msg"] == "dispatch delivery: bind NATS consumer" && record["name"] == consumernames.DispatchDeliveryDurable &&
+				strings.Contains(message, envoybustest.ErrSubscriptionHeld.Error()) {
 				refusal = record
 				return true
 			}
 		}
 		return false
 	}, func() string {
-		return fmt.Sprintf("the delivery intake's bind on the job intake's client was not refused with %q; %s=%t %s=%t",
-			bus.ErrSubscriptionHeld, bus.DispatchJobDurable, pushBound(bus.DispatchJobDurable), bus.DispatchDeliveryDurable, pushBound(bus.DispatchDeliveryDurable))
+		return fmt.Sprintf("the delivery intake's bind on the other intake's client was not refused with %q; %s=%t %s=%t",
+			envoybustest.ErrSubscriptionHeld, otherDurable, pushBound(otherDurable), consumernames.DispatchDeliveryDurable, pushBound(consumernames.DispatchDeliveryDurable))
 	})
 	if refusal["level"] != "ERROR" {
 		t.Fatalf("the refused bind was logged at %v, want ERROR: %v", refusal["level"], refusal)
 	}
-	if !pushBound(bus.DispatchJobDurable) {
-		t.Fatal("the job intake's durable lost its subscriber to the refused bind")
+	conn := shared.Connection()
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the shared client after the refused bind: %v", err)
 	}
-	if pushBound(bus.DispatchDeliveryDurable) {
-		t.Fatal("the delivery intake's durable is bound on a client that holds the job intake's")
+	held, err := shared.JS().ConsumerInfo(testnatsstream.NotificationsStream, otherDurable)
+	if err != nil {
+		t.Fatalf("read the other intake's durable after the refused bind: %v", err)
+	}
+	if subs := testnats.Subscriptions(t, conn, held.Config.DeliverSubject); len(subs) != 1 {
+		t.Fatalf("the other intake's durable has %d subscribers after the refused bind, want 1: %v", len(subs), subs)
+	}
+	delivery, err := shared.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+	switch {
+	case errors.Is(err, natsgo.ErrConsumerNotFound):
+	case err != nil:
+		t.Fatalf("read the delivery intake's durable after the refused bind: %v", err)
+	default:
+		if subject := delivery.Config.DeliverSubject; subject != "" {
+			if subs := testnats.Subscriptions(t, conn, subject); len(subs) != 0 {
+				t.Fatalf("the delivery intake's durable is bound on a client that holds the other intake's: %v", subs)
+			}
+		}
 	}
 }

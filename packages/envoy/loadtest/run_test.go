@@ -1,83 +1,684 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"math"
-	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// arrivals runs openLoop over times in the past, so it never sleeps, and records each arrival:
-// whether it is in the window, and the plan that fire draws from the stream after it.
-func arrivals(seed uint64, rate float64, start, winStart, winEnd time.Time) (in []bool, plans []uint64) {
-	openLoop(context.Background(), seed, 1, ratePlan(rate, start, winStart, nil), winStart, winEnd, func(r *rand.Rand, _ time.Time, inWindow bool) {
-		in = append(in, inWindow)
-		plans = append(plans, r.Uint64())
+func TestAForeignRunCannotRestartTheLocalStack(t *testing.T) {
+	isolatePG(t)
+	dir := t.TempDir()
+	t.Setenv("LOADTEST_ROOT", dir)
+	marker := filepath.Join(dir, "restarted")
+	command := filepath.Join(dir, "restart.sh")
+	if err := os.WriteFile(command, []byte("touch -- '"+strings.ReplaceAll(marker, "'", `'\''`)+"'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOADTEST_STACK_SH", command)
+	agent := credentialFileAt(t, "dispatch-token", "fixture\n")
+	listener := credentialFileAt(t, "listener-token", "fixture\n")
+	err := runLoad([]string{
+		"-allow-foreign", "-restart-at", "1s", "-events", "0", "-requests", "0", "-sessions", "1",
+		"-url", "http://127.0.0.1:1", "-listener", "http://127.0.0.1:2",
+		"-nats", "nats://127.0.0.1:3", "-nats-mon", "http://127.0.0.1:4",
+		"-pprof", "http://127.0.0.1:5", "-pg", "postgres://postgres@127.0.0.1:1/foreign?sslmode=disable",
+		"-token-file", agent, "-listener-token-file", listener,
 	})
-	return in, plans
+	if err == nil || !strings.Contains(err.Error(), "-restart-at restarts the local stack's Dispatch") {
+		t.Fatalf("a foreign restart answered %v, want the local-only refusal", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the refused foreign run reached the local restart command: %v", err)
+	}
 }
 
-func TestOpenLoopSchedule(t *testing.T) {
-	start := time.Now().Add(-2 * time.Hour)
-	winStart, winEnd := start.Add(40*time.Second), start.Add(100*time.Second)
-	const rate = 100.0
+//nolint:paralleltest // isolatePG sets the PG environment and HOME with t.Setenv, which panics in a parallel test.
+func TestARestartRunRefusesThePreflightBeforeItReadsItsSeed(t *testing.T) {
+	isolatePG(t)
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	_, portText, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	root, other := filepath.Join(dir, "root"), filepath.Join(dir, "other")
+	stack := testStack()
+	stack.PIDs = stackPIDs{}
+	stack.Ports.Dispatch, stack.Ports.Listener, stack.Ports.NATSMonitor = port, port, port
+	data, err := json.Marshal(stack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{root, other} {
+		writeRunRootFixture(t, path, "stack.json", string(data))
+	}
+	writeRunRootFixture(t, dir, "routes.txt", "1 cli agent GET /api/v2/projects\n")
+	t.Setenv("LOADTEST_ROOT", root)
+	err = runLoad([]string{
+		"-restart-at", "1s", "-preflight-mix", "judged", "-route-mix", filepath.Join(dir, "routes.txt"),
+		"-stack", filepath.Join(other, "stack.json"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "-preflight-mix") || !strings.Contains(err.Error(), "-restart-at") {
+		t.Fatalf("a preflight with -restart-at and another root's stack answered %v, want a refusal of -restart-at beside -preflight-mix", err)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("the refused preflight sent %d requests to the selected stack's Dispatch", n)
+	}
+}
 
-	in, plans := arrivals(7, rate, start, winStart, winEnd)
-	againIn, againPlans := arrivals(7, rate, start, winStart, winEnd)
-	if !slices.Equal(in, againIn) || !slices.Equal(plans, againPlans) {
-		t.Fatal("one seed gave two schedules")
+func TestRunRestartTargetsTheCommandRootsStack(t *testing.T) {
+	isolatePG(t)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, otherPlans := arrivals(8, rate, start, winStart, winEnd); slices.Equal(plans, otherPlans) {
-		t.Fatal("another seed gave the same schedule")
+	common := filepath.Join(wd, "common.sh")
+	for _, tc := range []struct {
+		name             string
+		root             string
+		selected         string
+		cwd              string
+		fallback         string
+		input            string
+		redirectMetadata bool
+		startupOutput    bool
+		noRestart        bool
+		noScript         bool
+		refuse           bool
+	}{
+		{name: "default"},
+		{name: "explicit root stack", selected: "root"},
+		{name: "relative selected stack", selected: "relative"},
+		{name: "relative command root", root: "relative"},
+		{name: "command root directory symlink", root: "symlink"},
+		{name: "command root symlink with actual selected file", root: "symlink", selected: "root"},
+		{name: "selected directory symlink", selected: "directory symlink"},
+		{name: "selected file symlink", selected: "file symlink"},
+		{name: "other root", selected: "other", refuse: true},
+		{name: "copied metadata", selected: "copy", refuse: true},
+		{name: "separate hardlink name", selected: "hardlink", refuse: true},
+		{name: "root metadata symlink", redirectMetadata: true, refuse: true},
+		{name: "root metadata symlink with selected target", selected: "other", redirectMetadata: true, refuse: true},
+		{name: "no restart with other root", selected: "other", noRestart: true},
+		{name: "no restart with root metadata symlink", redirectMetadata: true, noRestart: true},
+		{name: "no restart without command root or script", root: "missing", selected: "other", noRestart: true, noScript: true},
+		{name: "restart without script", noScript: true},
+		{name: "physical PWD relative stack", cwd: "physical root", selected: "cwd"},
+		{name: "logical PWD relative stack", cwd: "logical root", selected: "cwd"},
+		{name: "logical PWD relative root", cwd: "logical root", root: "cwd", selected: "command"},
+		{name: "logical PWD relative root and default stack", cwd: "logical root", root: "cwd"},
+		{name: "physical PWD relative selected parent", cwd: "physical child", selected: "parent"},
+		{name: "logical PWD relative selected parent", cwd: "logical child", selected: "parent"},
+		{name: "logical PWD relative root parent", cwd: "logical child", root: "parent", selected: "command"},
+		{name: "logical PWD relative root parent and default stack", cwd: "logical child", root: "parent"},
+		{name: "relative root refuses physical-only parent", cwd: "logical child", root: "parent", selected: "root", refuse: true},
+		{name: "relative stack refuses logical textual parent", cwd: "logical child", root: "logical parent", selected: "parent", refuse: true},
+		{name: "absolute selected symlink then parent", selected: "absolute symlink parent"},
+		{name: "relative selected symlink then parent", cwd: "fixture", selected: "relative symlink parent"},
+		{name: "absolute root symlink then parent", root: "absolute symlink parent", selected: "command"},
+		{name: "relative root symlink then parent", cwd: "fixture", root: "relative symlink parent", selected: "command"},
+		{name: "absolute root symlink then parent and default stack", root: "absolute symlink parent"},
+		{name: "relative root symlink then parent and default stack", cwd: "fixture", root: "relative symlink parent"},
+		{name: "absolute selected symlink parent refuses lexical root", root: "fixture", selected: "absolute symlink parent", refuse: true},
+		{name: "relative selected symlink parent refuses lexical root", cwd: "fixture", root: "fixture", selected: "relative symlink parent", refuse: true},
+		{name: "absolute root symlink parent refuses physical-only stack", root: "absolute symlink parent", selected: "root", refuse: true},
+		{name: "relative root symlink parent refuses physical-only stack", cwd: "fixture", root: "relative symlink parent", selected: "root", refuse: true},
+		{name: "no restart with logical PWD and another root", cwd: "logical child", root: "parent", selected: "logical parent", noRestart: true},
+		{name: "root trailing spaces and tab", root: "whitespace", selected: "command"},
+		{name: "root trailing newline follows shell substitution", root: "newline", selected: "command"},
+		{name: "root trailing newline default stack", root: "newline"},
+		{name: "root trailing newline refuses unstripped stack", root: "newline", selected: "raw", refuse: true},
+		{name: "unset root TMPDIR fallback", fallback: "unset", selected: "command"},
+		{name: "empty root TMPDIR fallback", fallback: "empty"},
+		{name: "unset root relative TMPDIR fallback", cwd: "fixture", root: "relative symlink parent", fallback: "unset", selected: "command"},
+		{name: "empty root relative TMPDIR fallback default stack", cwd: "fixture", root: "relative symlink parent", fallback: "empty"},
+		{name: "unset root absolute TMPDIR fallback default stack", root: "absolute symlink parent", fallback: "unset"},
+		{name: "empty root absolute TMPDIR fallback", root: "absolute symlink parent", fallback: "empty", selected: "command"},
+		{name: "relative root default seed", cwd: "fixture", root: "relative symlink parent", selected: "command", input: "default seed"},
+		{name: "absolute root default seed", root: "absolute symlink parent", input: "default seed"},
+		{name: "logical PWD default seed", cwd: "logical child", root: "parent", input: "default seed"},
+		{name: "BASH_ENV startup stdout default seed", cwd: "logical child", root: "parent", input: "default seed", startupOutput: true},
+		{name: "unset root fallback default seed", cwd: "fixture", root: "relative symlink parent", fallback: "unset", input: "default seed"},
+		{name: "empty root fallback default seed", cwd: "fixture", root: "relative symlink parent", fallback: "empty", input: "default seed"},
+		{name: "relative root default polls", cwd: "fixture", root: "relative symlink parent", selected: "command", input: "default polls"},
+		{name: "logical PWD default polls", cwd: "logical child", root: "parent", input: "default polls"},
+		{name: "no restart logical PWD default seed uses raw root", cwd: "logical child", root: "parent", input: "default seed", noRestart: true},
+		{name: "no restart logical PWD default polls uses raw root", cwd: "logical child", root: "parent", input: "default polls", noRestart: true},
+		{name: "explicit seed remains selected", cwd: "fixture", root: "relative symlink parent", input: "explicit seed"},
+		{name: "explicit polls remains selected", cwd: "fixture", root: "relative symlink parent", input: "explicit polls"},
+		{name: "explicit replay inputs and keys remain selected", cwd: "logical child", root: "parent", input: "explicit replay"},
+		{name: "explicit replay selected key reaches its event", cwd: "logical child", root: "parent", input: "explicit replay selected key"},
+		{name: "explicit replay excluded key skips its event", cwd: "logical child", root: "parent", input: "explicit replay excluded key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			root, other := filepath.Join(dir, "root"), filepath.Join(dir, "other")
+			rootChild, logicalParent := filepath.Join(root, "child"), filepath.Join(dir, "logical-parent")
+			for _, path := range []string{rootChild, other, logicalParent, filepath.Join(dir, "whitespace \t"), filepath.Join(dir, "whitespace \t\n")} {
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rootAlias := filepath.Join(dir, "root-alias")
+			cwdAlias, parentAlias := filepath.Join(logicalParent, "cwd"), filepath.Join(dir, "through-child")
+			for path, target := range map[string]string{rootAlias: root, cwdAlias: rootChild, parentAlias: rootChild} {
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cwds := map[string][2]string{
+				"": {wd, wd}, "physical root": {root, root}, "logical root": {root, rootAlias},
+				"physical child": {rootChild, rootChild}, "logical child": {rootChild, cwdAlias}, "fixture": {dir, dir},
+			}
+			cwd, ok := cwds[tc.cwd]
+			if !ok {
+				t.Fatalf("unknown cwd fixture %q", tc.cwd)
+			}
+			t.Chdir(cwd[0])
+			t.Setenv("PWD", cwd[1])
+			relativeRoot, err := filepath.Rel(cwd[0], root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parentRoot := parentAlias + string(os.PathSeparator) + ".."
+			roots := map[string]string{
+				"": root, "relative": relativeRoot, "symlink": rootAlias, "missing": filepath.Join(dir, "missing-root"),
+				"cwd": ".", "parent": "..", "logical parent": logicalParent, "fixture": dir,
+				"absolute symlink parent": parentRoot, "relative symlink parent": filepath.FromSlash("through-child/.."),
+				"whitespace": filepath.Join(dir, "whitespace \t"), "newline": filepath.Join(dir, "whitespace \t\n"),
+			}
+			commandRoot, ok := roots[tc.root]
+			if !ok {
+				t.Fatalf("unknown root fixture %q", tc.root)
+			}
+			t.Setenv("LOADTEST_ROOT", commandRoot)
+			t.Setenv("LOADTEST_SRC", dir)
+			if tc.startupOutput {
+				writeRunRootFixture(t, dir, "bash-env.sh", "printf '%s' '/startup-output'\n")
+				t.Setenv("BASH_ENV", filepath.Join(dir, "bash-env.sh"))
+			}
+			if tc.fallback != "" {
+				t.Setenv("TMPDIR", commandRoot)
+				t.Setenv("LOADTEST_ROOT", "")
+				switch tc.fallback {
+				case "unset":
+					if err := os.Unsetenv("LOADTEST_ROOT"); err != nil {
+						t.Fatal(err)
+					}
+				case "empty":
+				default:
+					t.Fatalf("unknown fallback fixture %q", tc.fallback)
+				}
+				commandRoot += string(os.PathSeparator) + "dispatch-loadtest"
+			}
+			for _, path := range []string{root, dir, logicalParent} {
+				if err := os.MkdirAll(filepath.Join(path, "dispatch-loadtest"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			oracleRoot := root
+			if !tc.noRestart || tc.input != "" {
+				oracleRoot = commonCommandRoot(t, common)
+			}
+			stack := testStack()
+			stack.Root = root
+			data, err := json.Marshal(stack)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rootStack, otherStack := filepath.Join(root, "stack.json"), filepath.Join(other, "stack.json")
+			fixtureRoots := []string{
+				root, other, dir, logicalParent, oracleRoot, filepath.Join(root, "dispatch-loadtest"),
+				filepath.Join(dir, "dispatch-loadtest"), filepath.Join(logicalParent, "dispatch-loadtest"),
+				filepath.Join(dir, "whitespace \t"), filepath.Join(dir, "whitespace \t\n"),
+			}
+			for _, path := range fixtureRoots {
+				stackData := data
+				if tc.selected == "" && tc.input == "" && !tc.noRestart && !tc.refuse && path != oracleRoot {
+					stackData = []byte(`{"non_oracle_stack":`)
+				}
+				if err := os.WriteFile(filepath.Join(path, "stack.json"), stackData, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.redirectMetadata {
+				if err := os.Remove(rootStack); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(otherStack, rootStack); err != nil {
+					t.Fatal(err)
+				}
+			}
+			marker := filepath.Join(dir, "restarted")
+			command := filepath.Join(dir, "restart.sh")
+			if err := os.WriteFile(command, []byte("touch -- '"+strings.ReplaceAll(marker, "'", `'\''`)+"'\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.noScript {
+				command = ""
+			}
+			t.Setenv("LOADTEST_STACK_SH", command)
+			out, seed := filepath.Join(dir, "output"), filepath.Join(dir, "missing-seed.json")
+			replayInput := strings.HasPrefix(tc.input, "explicit replay")
+			args := []string{"-events", "0", "-requests", "0", "-duration", "2s", "-out", out}
+			if !replayInput {
+				args = append(args, "-sessions", "1")
+			}
+			wantError := "read seed:"
+			if tc.input != "" && !replayInput {
+				for _, path := range fixtureRoots {
+					writeRunRootFixture(t, path, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"PHYSICAL-SEED","project":"FIXTURE"}]}`)
+					writeRunRootFixture(t, path, "polls-seed.json", `{"qmap_ask":["physical-only-poll"]}`)
+				}
+			}
+			switch tc.input {
+			case "":
+				args = append(args, "-seed", seed)
+			case "default seed", "explicit seed":
+				seed = filepath.Join(oracleRoot, "seed.json")
+				key := "ORACLE-SEED"
+				if tc.noRestart {
+					writeRunRootFixture(t, oracleRoot, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"ORACLE-SEED","project":"FIXTURE"}]}`)
+					seed, key = filepath.Join(root, "seed.json"), "PHYSICAL-SEED"
+				}
+				if tc.input == "explicit seed" {
+					seed, key = filepath.Join(other, "seed.json"), "EXPLICIT-SEED"
+					args = append(args, "-seed", seed)
+				}
+				writeRunRootFixture(t, filepath.Dir(seed), filepath.Base(seed), `{"projects":["FIXTURE"],"issues":[{"key":"`+key+`","project":"FIXTURE"}]}`)
+				wantError = "issue " + key + " has no"
+			case "default polls", "explicit polls":
+				seed = filepath.Join(other, "seed.json")
+				writeRunRootFixture(t, other, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"FIXTURE-1","project":"FIXTURE"}]}`)
+				polls := filepath.Join(oracleRoot, "polls-seed.json")
+				if tc.noRestart {
+					polls = filepath.Join(root, "polls-seed.json")
+				}
+				if tc.input == "explicit polls" {
+					polls = filepath.Join(other, "polls-seed.json")
+					args = append(args, "-polls-seed", polls)
+				}
+				writeRunRootFixture(t, filepath.Dir(polls), filepath.Base(polls), `{"qmap_doc_blocks":["oracle-poll-document"]}`)
+				routes := filepath.Join(dir, "polls-routes.txt")
+				writeRunRootFixture(t, dir, "polls-routes.txt", "1 browser person GET /api/v1/references/questions?kind=artifact&id={qmap_doc_blocks}\n")
+				args = append(args, "-seed", seed, "-event-mix", "comment=1", "-route-mix", routes, "-editors", "1", "-editor-docs", "2")
+				seed, wantError = "", "-editor-docs 2 is more than the seed's 1 specs"
+			case "explicit replay", "explicit replay selected key", "explicit replay excluded key":
+				for _, path := range fixtureRoots {
+					writeRunRootFixture(t, path, "replay-inputs/bundle.meta.json", `{"root_decoy":`)
+					writeRunRootFixture(t, path, "replay-keys.txt", "ACME-1\n")
+				}
+				payload := `{"id":"explicit-replay-message","body":"explicit replay body"}`
+				if tc.input != "explicit replay" {
+					payload = `{"id":"explicit-replay-message","body":17}`
+				}
+				const text = "# Explicit replay\n"
+				inputs := replayRequestBundle(t, text, []int{len(text)}, captureEvent{kind: "message.created", body: payload})
+				keysDir := t.TempDir()
+				keys := "ACME-1\n"
+				if tc.input == "explicit replay excluded key" {
+					keys = "EXCLUDED-1\n"
+				}
+				writeRunRootFixture(t, keysDir, "replay-keys.txt", keys)
+				args = append(args, "-source", "replay", "-replay-inputs", inputs, "-replay-keys-file", filepath.Join(keysDir, "replay-keys.txt"),
+					"-replay-rate", "1", "-replay-reads", "0", "-replay-roster", "1", "-replay-to", "2s", "-editors", "1", "-editor-docs", "2")
+				seed, wantError = "", "-editor-docs 2 is more than the seed's 0 specs"
+				if tc.input == "explicit replay selected key" {
+					wantError = "event 1 (message.created): json: cannot unmarshal number"
+				}
+			default:
+				t.Fatalf("unknown input fixture %q", tc.input)
+			}
+			if !tc.noRestart {
+				args = append(args, "-restart-at", "1s")
+			}
+			relativeStack, err := filepath.Rel(cwd[0], rootStack)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selections := map[string]string{
+				"": "", "root": rootStack, "command": filepath.Join(oracleRoot, "stack.json"), "relative": relativeStack,
+				"directory symlink": filepath.Join(rootAlias, "stack.json"), "file symlink": filepath.Join(dir, "selected.json"),
+				"other": otherStack, "copy": filepath.Join(dir, "copied.json"), "hardlink": filepath.Join(dir, "hardlink.json"),
+				"cwd": "stack.json", "parent": filepath.FromSlash("../stack.json"), "logical parent": filepath.Join(logicalParent, "stack.json"),
+				"fixture": filepath.Join(dir, "stack.json"), "absolute symlink parent": parentRoot + string(os.PathSeparator) + "stack.json",
+				"relative symlink parent": filepath.FromSlash("through-child/../stack.json"), "raw": commandRoot + string(os.PathSeparator) + "stack.json",
+			}
+			selected, ok := selections[tc.selected]
+			if !ok {
+				t.Fatalf("unknown selected-file fixture %q", tc.selected)
+			}
+			switch tc.selected {
+			case "file symlink":
+				err = os.Symlink(rootStack, selected)
+			case "copy":
+				err = os.WriteFile(selected, data, 0o600)
+			case "hardlink":
+				err = os.Link(rootStack, selected)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if selected != "" {
+				args = append(args, "-stack", selected)
+			}
+			env := os.Environ()
+			err = runLoad(args)
+			switch {
+			case tc.refuse:
+				if err == nil || !strings.Contains(err.Error(), "-restart-at") || !strings.Contains(err.Error(), "-stack") {
+					t.Errorf("restart using %q with command root %q answered %v, want a restart target identity refusal", selected, commandRoot, err)
+				}
+			case tc.noScript && !tc.noRestart:
+				if err == nil || !strings.Contains(err.Error(), "-restart-at restarts the local stack's Dispatch") {
+					t.Errorf("restart without its inherited command answered %v, want the local-only refusal", err)
+				}
+			default:
+				if err == nil || !strings.Contains(err.Error(), wantError) || tc.input == "" && !strings.Contains(err.Error(), seed) {
+					t.Errorf("compatible stack selection answered %v, want %q from %q after preflight (common.sh root %q)", err, wantError, seed, oracleRoot)
+				}
+				if tc.input == "" && !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("missing explicit seed answered %v, want os.ErrNotExist", err)
+				}
+			}
+			if !slices.Equal(os.Environ(), env) {
+				t.Error("run changed the inherited environment")
+			}
+			for _, path := range []string{out, marker} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("preflight created %q: %v", path, err)
+				}
+			}
+		})
 	}
+}
 
-	// A Poisson schedule: about rate arrivals per second from start to the window end, and the
-	// window's share of them about its share of that time.
-	span := winEnd.Sub(start).Seconds()
-	if want := rate * span; math.Abs(float64(len(in))-want) > 0.05*want {
-		t.Fatalf("%d arrivals over %.0f s at %g/s, want about %.0f", len(in), span, rate, want)
+func commonCommandRoot(t *testing.T, common string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", `set -e; source "$1"; resolve_paths; printf '\0%s\0' "$ROOT"`, "loadtest-root-oracle", common)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("common.sh resolve_paths: %v", err)
 	}
-	inWindow := 0
-	for _, x := range in {
-		if x {
-			inWindow++
+	framed, ok := strings.CutSuffix(string(out), "\x00")
+	if i := strings.LastIndexByte(framed, 0); ok && i >= 0 {
+		if root := framed[i+1:]; filepath.IsAbs(root) {
+			owned, err := filepath.EvalSymlinks(os.Getenv("LOADTEST_SRC"))
+			if err != nil || os.Getenv("LOADTEST_SRC") == "" {
+				t.Fatalf("the command-root oracle needs LOADTEST_SRC as the fixture's owned directory: %v", err)
+			}
+			if rel, err := filepath.Rel(owned, root); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+				t.Fatalf("common.sh resolve_paths returned %q, outside the fixture's owned directory %q", root, owned)
+			}
+			return root
 		}
 	}
-	share, want := float64(inWindow)/float64(len(in)), winEnd.Sub(winStart).Seconds()/span
-	if math.Abs(share-want) > 0.03 {
-		t.Fatalf("%.3f of the arrivals are in the window, want about %.3f", share, want)
-	}
+	t.Fatalf("common.sh resolve_paths returned no absolute root frame: %q", out)
+	return ""
+}
 
-	if in, _ := arrivals(7, 0, start, winStart, winEnd); len(in) != 0 {
-		t.Fatalf("a rate of 0 fired %d arrivals", len(in))
+func writeRunRootFixture(t *testing.T, root, name, content string) {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// TestAForeignRunsMetaHoldsNoTokenOrPassword: under -allow-foreign the URLs are flags and the
-// tokens come from files, and meta.json records them as the normalized flag list: each token file
-// as its path alone, each URL without its userinfo, the user too, since nats.go takes a user with
-// no password as the auth token; a comma-separated -nats server list loses every element's, and
-// -pg is recorded from pgx's own parse as its hosts, ports and database alone. A -pg that sets a
-// password is refused before a run records anything (readCredentials), and the cases below that
-// give one hold the redactor itself to every spelling of it, since a URL read from -pg-file is
-// recorded through the same redactEndpoint. Neither meta.json nor the log holds a token, a
-// password or a NATS token user.
+//nolint:paralleltest // testRunRootMetadata changes the process environment and working directory with t.Setenv and t.Chdir.
+func TestScheduledRunMetadataUsesTheCommandRoot(t *testing.T) {
+	testRunRootMetadata(t, true)
+}
+
+//nolint:paralleltest // testRunRootMetadata changes the process environment and working directory with t.Setenv and t.Chdir.
+func TestNoRestartRunMetadataUsesTheRawRoot(t *testing.T) {
+	testRunRootMetadata(t, false)
+}
+
+func testRunRootMetadata(t *testing.T, restart bool) {
+	t.Helper()
+	isolatePG(t)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := filepath.Join(wd, "common.sh")
+	dir := t.TempDir()
+	physical := filepath.Join(dir, "physical")
+	child := filepath.Join(physical, "child")
+	if err := os.MkdirAll(child, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logical := filepath.Join(dir, "logical")
+	if err := os.Mkdir(logical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(logical, "cwd")
+	if err := os.Symlink(child, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(child)
+	t.Setenv("PWD", alias)
+	t.Setenv("LOADTEST_ROOT", "..")
+	t.Setenv("LOADTEST_SRC", dir)
+	t.Setenv("LOADTEST_STACK_SH", filepath.Join(dir, "must-not-run.sh"))
+	t.Setenv("LOADTEST_SERVER_CPUS", "0")
+	t.Setenv("LOADTEST_SERVER_CPU_COUNT", "1")
+	oracleRoot := commonCommandRoot(t, common)
+	decoyRoot := filepath.Join(dir, "metadata-root")
+	if oracleRoot == physical || oracleRoot == decoyRoot {
+		t.Fatalf("metadata fixture roots overlap: command=%q physical=%q metadata=%q", oracleRoot, physical, decoyRoot)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/varz":
+			_, _ = w.Write([]byte(`{"server_name":"loadtest-abc"}`))
+		case "/api/v2/projects":
+			if r.Header.Get("Authorization") != "Bearer agent-secret" {
+				http.Error(w, "wrong agent token", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		case "/v1/sessions":
+			if r.Header.Get("Authorization") != "Bearer listener-secret" {
+				http.Error(w, "wrong listener token", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		case ssePath:
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(": fixture\n\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	_, portText, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack := testStack()
+	stack.Root, stack.PIDs = decoyRoot, stackPIDs{}
+	stack.Ports.Postgres, stack.Ports.Dispatch, stack.Ports.Listener, stack.Ports.NATSMonitor = 1, port, port, port
+	data, err := json.Marshal(stack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{physical, oracleRoot, decoyRoot} {
+		writeRunRootFixture(t, root, "stack.json", string(data))
+		writeRunRootFixture(t, root, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"FIXTURE-1","project":"FIXTURE"}]}`)
+	}
+	writeRunRootFixture(t, physical, "seed.meta.json", `{"fixture":"physical-only-seed"}`)
+	writeRunRootFixture(t, physical, "bin/envoy-dispatch.json", `{"dispatch_commit":"physical-only-build","dispatch_binary_sha256":"physical-sha","fixture":"physical-build-record"}`)
+	writeRunRootFixture(t, oracleRoot, "seed.meta.json", `{"fixture":"oracle-seed"}`)
+	writeRunRootFixture(t, oracleRoot, "bin/envoy-dispatch.json", `{"dispatch_commit":"oracle-build","dispatch_binary_sha256":"oracle-sha","fixture":"oracle-build-record"}`)
+	writeRunRootFixture(t, decoyRoot, "seed.meta.json", `{"fixture":"metadata-root-seed"}`)
+	writeRunRootFixture(t, decoyRoot, "bin/envoy-dispatch.json", `{"dispatch_commit":"metadata-root-build","dispatch_binary_sha256":"metadata-root-sha","fixture":"metadata-root-build-record"}`)
+	out := filepath.Join(dir, "output")
+	env := os.Environ()
+	args := []string{
+		"-events", "0", "-requests", "0", "-sessions", "1", "-event-mix", "comment=1",
+		"-duration", "2s", "-out", out, "-box-busy-before", "0",
+		"-build-commit", "explicit-build", "-build-dirty",
+	}
+	if restart {
+		args = append(args, "-restart-at", "1s")
+	}
+	err = runLoad(args)
+	if err == nil || !strings.Contains(err.Error(), "refused before the window: Dispatch runs with GOMAXPROCS") {
+		t.Fatalf("run (restart=%t) answered %v, want the GOMAXPROCS refusal after recording metadata", restart, err)
+	}
+	data, err = os.ReadFile(filepath.Join(out, "meta.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta metaFile
+	if err := json.Unmarshal(data, &meta); err != nil {
+		t.Fatal(err)
+	}
+	var seedMeta, buildMeta map[string]string
+	if err := json.Unmarshal(meta.SeedMeta, &seedMeta); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(meta.DispatchBuild, &buildMeta); err != nil {
+		t.Fatal(err)
+	}
+	wantSeed, wantCommit, wantSHA, wantRecord := "oracle-seed", "oracle-build", "oracle-sha", "oracle-build-record"
+	if !restart {
+		wantSeed, wantCommit, wantSHA, wantRecord = "physical-only-seed", "physical-only-build", "physical-sha", "physical-build-record"
+	}
+	if seedMeta["fixture"] != wantSeed {
+		t.Errorf("run (restart=%t) read seed metadata %q, want %q: %s", restart, seedMeta["fixture"], wantSeed, data)
+	}
+	if meta.DispatchCommit != wantCommit || meta.DispatchBinarySHA256 != wantSHA || buildMeta["fixture"] != wantRecord {
+		t.Errorf("run (restart=%t) read build metadata from another root, want commit=%q sha=%q fixture=%q: %s", restart, wantCommit, wantSHA, wantRecord, data)
+	}
+	if meta.BuildCommit != "explicit-build" || !meta.BuildDirty {
+		t.Errorf("explicit build flags changed precedence: build_commit=%q build_dirty=%t", meta.BuildCommit, meta.BuildDirty)
+	}
+	if !slices.Equal(os.Environ(), env) {
+		t.Error("run changed the inherited environment")
+	}
+}
+
+func TestPrepareReplayMetadataUsesTheCommandRoot(t *testing.T) {
+	server := os.Getenv("LEGION_TEST_PG_DSN")
+	if server == "" {
+		if os.Getenv("LOADTEST_PG_TESTS") == "required" {
+			t.Fatal("LEGION_TEST_PG_DSN is empty in the required Postgres target")
+		}
+		t.Skip("LEGION_TEST_PG_DSN is not set")
+	}
+	isolatePG(t)
+	dsn := testdb.DatabaseOn(t, server, "", "loadtest_replay_root")
+	pool, err := pgxpool.New(t.Context(), dsn)
+	if err != nil {
+		t.Fatal("open the replay metadata fixture database")
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(t.Context(), replayIDsDDL); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	common := filepath.Join(wd, "common.sh")
+	dir := t.TempDir()
+	physical, logical := filepath.Join(dir, "physical"), filepath.Join(dir, "logical")
+	child := filepath.Join(physical, "child")
+	for _, path := range []string{child, logical} {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	alias := filepath.Join(logical, "cwd")
+	if err := os.Symlink(child, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(child)
+	t.Setenv("PWD", alias)
+	t.Setenv("LOADTEST_ROOT", "..")
+	t.Setenv("LOADTEST_SRC", dir)
+	t.Setenv("LOADTEST_GOMAXPROCS", "3")
+	oracleRoot := commonCommandRoot(t, common)
+	writeRunRootFixture(t, physical, "replay/last-reset.json", `{"seed_dump_sha256":"physical-dump","checksum":{"md5":"physical-checksum"}}`)
+	writeRunRootFixture(t, physical, "bin/envoy-dispatch.json", `{"dispatch_commit":"physical-replay-build"}`)
+	writeRunRootFixture(t, oracleRoot, "replay/last-reset.json", `{"seed_dump_sha256":"oracle-dump","checksum":{"md5":"oracle-checksum"}}`)
+	writeRunRootFixture(t, oracleRoot, "bin/envoy-dispatch.json", `{"dispatch_commit":"oracle-replay-build"}`)
+	env := os.Environ()
+	commandRoot, err := resolveCommandRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &step{
+		cfg: runConfig{
+			commandRoot: commandRoot, ep: endpoints{pg: dsn},
+			replay: &replaySetup{plan: &replayPlan{}, inputs: replayInputs{RateFactor: 0.25}},
+		},
+		lg: log.New(io.Discard, "", 0),
+	}
+	if err := st.prepareReplay(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	meta := st.replay.meta
+	var reset struct {
+		Checksum map[string]string `json:"checksum"`
+	}
+	if err := json.Unmarshal(meta.LastReset, &reset); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Inputs.SeedDumpSHA256 != "oracle-dump" || meta.Inputs.DispatchCommit != "oracle-replay-build" || reset.Checksum["md5"] != "oracle-checksum" {
+		t.Errorf("prepareReplay read another root's metadata: inputs=%+v last_reset=%s", meta.Inputs, meta.LastReset)
+	}
+	if meta.Inputs.RateFactor != 0.25 || meta.Inputs.GOMAXPROCS != 3 {
+		t.Errorf("prepareReplay changed configured replay inputs: %+v", meta.Inputs)
+	}
+	if !slices.Equal(os.Environ(), env) {
+		t.Error("replay preparation changed the inherited environment")
+	}
+}
+
 func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	t.Setenv("LOADTEST_ROOT", t.TempDir())
 	isolatePG(t)
@@ -92,15 +693,7 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	}
 	for _, c := range []struct {
 		args, want []string
-		// Fragments of a case's own credentials, found in no output. meta.json and the log
-		// also hold text this machine supplies: the temporary root's path, the CPU model, the
-		// kernel release, and the login name and the resolver's address in pgx's connect
-		// error. Only the root's path changes between runs, in one run of decimal digits -
-		// os.MkdirTemp writes a uint32, so at most ten of them, between the test's name and a
-		// "/" - so every fragment here holds a character that is not a digit, or more than
-		// ten digits. A shorter run of digits, "123", matched that path by chance and failed
-		// the test at random on any pull request.
-		secrets []string
+		secrets    []string
 	}{
 		{
 			args: []string{"-allow-foreign", "-token-file", agentFile, "--listener-token-file=" + listenerFile, "-name", "-token", "-pg", pg},
@@ -121,12 +714,10 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			},
 		},
 		{
-			// A -nats URL whose user is the NATS token.
 			args: []string{"-allow-foreign", "-token-file", agentFile, "-listener-token-file", listenerFile, "-nats", "nats://" + natsToken + "@127.0.0.1:3"},
 			want: []string{"-allow-foreign=true", "-listener-token-file=" + listenerFile, "-nats=nats://127.0.0.1:3", "-token-file=" + agentFile},
 		},
 		{
-			// A -nats server list and a -pg host list, credentials in more than the first element.
 			args: []string{
 				"-allow-foreign", "-token-file", agentFile, "-listener-token-file", listenerFile,
 				"-nats", "nats://" + natsToken + "@127.0.0.1:3,nats://loadgen:" + password + "@127.0.0.1:6",
@@ -138,10 +729,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			},
 		},
 		{
-			// A -pg password or password parameter with a comma, which pgx reads whole: the
-			// value is one URL, not a list, and no fragment of the password is recorded. The
-			// password starts with digits, which net/url reads as a port, so a redactor built
-			// on net/url parses this value and records the fragment instead of refusing it.
 			args:    foreignPG("postgres://u:58302917406,zx-9k@h/db"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"58302917406", "zx-9k"},
@@ -157,8 +744,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			secrets: []string{"zq7-vk3", "63019458277", "mn5-jd"},
 		},
 		{
-			// pgx ends the userinfo at the first @ before any /, so a # or ? in the password
-			// stays in it, where net/url would read a fragment or a query.
 			args:    foreignPG("postgres://u:#hush-6rw3@h/db"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"hush-6rw3"},
@@ -174,8 +759,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 			secrets: []string{"74120596338", "vr4-mq7"},
 		},
 		{
-			// pgx splits the query at & alone and reads no fragment, so ; and # stay in the
-			// password parameter; sslpassword is a secret too.
 			args:    foreignPG("postgres://h/db?sslmode=disable&password=ws4-kd9;jt6-pb"),
 			want:    recordedPG("postgres://h:5432/db"),
 			secrets: []string{"ws4-kd9", "jt6-pb"},
@@ -201,8 +784,7 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 		if ef.tokenFile != agentFile || ef.listenerTokenFile != listenerFile || !ef.allowForeign {
 			t.Fatalf("%q parsed to token file %q, listener token file %q: the test does not pass the tokens", c.args, ef.tokenFile, ef.listenerTokenFile)
 		}
-		var logged bytes.Buffer
-		// The endpoints hold the tokens as readCredentials reads them out of the two files.
+		var logged logtest.Buffer
 		cfg := runConfig{
 			name: *name, allowForeign: true, boxBusyBefore: 0, args: recordedArgs(fs),
 			ep: endpoints{pg: ef.pg, token: agent, listenerToken: listener, pids: map[string]int{}},
@@ -223,529 +805,6 @@ func TestAForeignRunsMetaHoldsNoTokenOrPassword(t *testing.T) {
 	}
 }
 
-// TestStepFailsWhenItsCommitRowsWereNotRead: the committed, receipt and delivery columns depend on
-// the commit rows, so a step whose read of them failed fails, naming it; a failed read of the other
-// probes marks its own table and does not fail the step.
-func TestStepFailsWhenItsCommitRowsWereNotRead(t *testing.T) {
-	const commitsErr = `read public.loadtest_event_commits (is commit-trigger.sql installed?): ERROR: relation "public.loadtest_event_commits" does not exist (SQLSTATE 42P01)`
-	err := stepFailure(summary{Events: eventsSummary{CommitsError: commitsErr}})
-	if err == nil {
-		t.Fatal("a step whose commit rows were not read does not fail")
-	}
-	if !strings.Contains(err.Error(), commitsErr) || !strings.Contains(err.Error(), "events.commits_error") {
-		t.Fatalf("error %q does not name the commit-row read and its summary.json key", err)
-	}
-
-	gone := stackExit{Name: "dispatch", PID: 4242, FirstSeenGone: time.Date(2026, 10, 27, 9, 0, 15, 0, time.UTC)}
-	both := stepFailure(summary{Events: eventsSummary{CommitsError: commitsErr}, StackExits: []stackExit{gone}})
-	if both == nil || !strings.Contains(both.Error(), "pid 4242") || !strings.Contains(both.Error(), commitsErr) {
-		t.Fatalf("error %v does not name both the stack exit and the commit-row read", both)
-	}
-
-	otherReads := summary{
-		Resources:       &resourcesSummary{PGReadErrors: 5, PprofReadErrors: 2, XIDReadError: "xid probe: failed to connect"},
-		CommitOrderLock: lockSummary{Errors: 1},
-		UngrantedLocks:  ungrantedSummary{Errors: 160},
-	}
-	if err := stepFailure(otherReads); err != nil {
-		t.Fatalf("failed reads that feed no committed, receipt or delivery column fail the step: %v", err)
-	}
-}
-
-// TestTheReportCarriesTheStreamsConsumersAndRefusesAStepThatGrewAboveTwiceItsSessions: the step's
-// report holds ENVOY_NOTIFICATIONS's own consumer_count at the step's start and at its end,
-// beside the sessions the step registered; a step whose end count stands more than twice those
-// sessions above its start count fails and names the difference, the bound and the sessions, one
-// at the bound passes, a step whose start or end read failed is neither judged on a difference
-// the run cannot take nor read as a stream that held none, and the standing consumers a step
-// inherits never refuse it, however few sessions it registered.
-func TestTheReportCarriesTheStreamsConsumersAndRefusesAStepThatGrewAboveTwiceItsSessions(t *testing.T) {
-	count := func(n int) *int { return &n }
-	report := func(name string, registered int, c streamConsumers) summary {
-		return summary{Config: summaryConfig{Step: name, Sessions: registered},
-			Sessions: sessionsSummary{Registered: registered, StreamConsumers: c}}
-	}
-	churn := report("churn", 1000, streamConsumers{Start: count(2), End: count(2003)})
-	err := stepFailure(churn)
-	if err == nil {
-		t.Fatal("a step that gained 2,001 consumers against the 1,000 sessions it registered does not fail")
-	}
-	for _, want := range []string{bus.Stream, "2001", "2000", "1000", "sessions.stream_consumers"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the failure %q does not name %q: the difference, the bound it passed, the sessions and the key that holds the counts", err, want)
-		}
-	}
-	if err := stepFailure(report("fleet", 1000, streamConsumers{Start: count(2), End: count(2002)})); err != nil {
-		t.Errorf("a step that gained twice the sessions it registered fails: %v", err)
-	}
-	// The listener's durable and Dispatch's consumer stand through every step: the old rule,
-	// which judged the end count alone, refused this healthy one-session step at 3 against 2.
-	if err := stepFailure(report("one", 1, streamConsumers{Start: count(2), End: count(3)})); err != nil {
-		t.Errorf("a step of one session fails on the consumers that stood before it: %v", err)
-	}
-
-	unread := report("unread", 1000, streamConsumers{Start: count(2), EndError: "stream info ENVOY_NOTIFICATIONS: nats: timeout"})
-	if err := stepFailure(unread); err != nil {
-		t.Errorf("a step whose end read failed fails on a count the run does not have: %v", err)
-	}
-	unstarted := report("unstarted", 1000, streamConsumers{StartError: "stream info ENVOY_NOTIFICATIONS: nats: timeout", End: count(9000)})
-	if err := stepFailure(unstarted); err != nil {
-		t.Errorf("a step whose start read failed is judged on a difference the run cannot take: %v", err)
-	}
-	none := summary{Config: summaryConfig{Step: "none"}, Sessions: sessionsSummary{StreamConsumers: streamConsumers{Start: count(2), End: count(3)}}}
-	if err := stepFailure(none); err != nil {
-		t.Errorf("a step that registered no session, and so gives the rule no denominator, fails: %v", err)
-	}
-
-	text := section(renderTables([]stepData{{name: "churn", sum: churn}, {name: "unread", sum: unread}}), "Session delivery, listener and NATS")
-	// The stream's own consumers, before the server-wide /jsz count in the next column.
-	const streamConsumersCol = 10
-	if cells := rowCells(text, "churn"); cells == nil || cells[streamConsumersCol] != "2 / 2,003 (1,000)" {
-		t.Errorf("the churning step's row holds no start and end count beside its sessions: %q\n%s", cells, text)
-	}
-	if cells := rowCells(text, "unread"); cells == nil || cells[streamConsumersCol] != "2 / ? (1,000)" {
-		t.Errorf("the step whose end read failed shows a count it never read: %q\n%s", cells, text)
-	}
-}
-
-// TestMetaRecordsAFailedPostgresVersionRead: meta.json's postgres_version is empty when it could not
-// be read, and postgres_version_error says why, so an empty version is never a silent gap.
-func TestMetaRecordsAFailedPostgresVersionRead(t *testing.T) {
-	t.Setenv("LOADTEST_ROOT", t.TempDir())
-	var logged bytes.Buffer
-	cfg := runConfig{boxBusyBefore: 0, ep: endpoints{pg: "postgres://postgres@127.0.0.1:1/dispatch?sslmode=disable", pids: map[string]int{}}}
-	meta := collectMeta(context.Background(), cfg, log.New(&logged, "", 0))
-	if meta.PostgresVersion != "" || meta.PostgresVersionError == "" {
-		t.Fatalf("postgres_version %q, postgres_version_error %q: want empty and the error", meta.PostgresVersion, meta.PostgresVersionError)
-	}
-	b, err := json.Marshal(meta)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"postgres_version_error":`) {
-		t.Fatalf("meta.json lacks postgres_version_error:\n%s", b)
-	}
-}
-
-// TestMetaKeepsTheQuietGatesReadingsBesideBoxBusyBefore: run-step.sh's quiet-box gate passes
-// loadgen run every reading it took and its bar, and meta.json keeps the reading the step started
-// on (the last), every reading and the bar beside box_busy_before, which stays the reading
-// run-step.sh took after the gate. A step run without the gate records null for all three. Flags
-// that describe no gate that started a step are refused.
-func TestMetaKeepsTheQuietGatesReadingsBesideBoxBusyBefore(t *testing.T) {
-	t.Setenv("LOADTEST_ROOT", t.TempDir())
-	gate, err := parseBusyGate("0.4200,0.0400", 0.10, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	meta := func(g busyGate) string {
-		cfg := runConfig{boxBusyBefore: 0.01, busyGate: g, ep: endpoints{pg: unreachablePG, pids: map[string]int{}}}
-		b, err := json.Marshal(collectMeta(context.Background(), cfg, log.New(io.Discard, "", 0)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b)
-	}
-	gated := meta(gate)
-	if want := `"box_busy_before":0.01,"box_busy_before_window_s":5,"box_busy_gate":0.04,"box_busy_gate_readings":[0.42,0.04],"box_busy_gate_max":0.1,`; !strings.Contains(gated, want) {
-		t.Errorf("meta.json lacks %s:\n%s", want, gated)
-	}
-	ungated := meta(busyGate{})
-	if want := `"box_busy_before":0.01,"box_busy_before_window_s":5,"box_busy_gate":null,"box_busy_gate_readings":null,"box_busy_gate_max":null,`; !strings.Contains(ungated, want) {
-		t.Errorf("meta.json of a step run without the gate lacks %s:\n%s", want, ungated)
-	}
-
-	if g, err := parseBusyGate("", -1, false); err != nil || len(g.readings) != 0 {
-		t.Errorf("no gate flags parsed to %+v, %v; want no gate", g, err)
-	}
-	if g, err := parseBusyGate("0.1000", 0.10, true); err != nil || !slices.Equal(g.readings, []float64{0.1}) {
-		t.Errorf("a reading at the bar parsed to %+v, %v; want the gate that started on it", g, err)
-	}
-	for _, c := range []struct {
-		readings string
-		bar      float64
-		barGiven bool
-		want     string
-	}{
-		{"0.4200", -1, false, "-box-busy-gate needs -box-busy-gate-max"},
-		{"", 0.10, true, "-box-busy-gate-max needs -box-busy-gate"},
-		{"0.0400", 1.5, true, "-box-busy-gate needs -box-busy-gate-max, a fraction between 0 and 1"},
-		{"0.4200,1.5", 0.10, true, `"1.5" is not a fraction between 0 and 1`},
-		{"0.4200,", 0.10, true, `"" is not a fraction between 0 and 1`},
-		{"0.0400,0.4200", 0.10, true, "ends on 0.42, above -box-busy-gate-max 0.1: the quiet-box gate starts a step only on a reading at or under its bar"},
-	} {
-		if _, err := parseBusyGate(c.readings, c.bar, c.barGiven); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("-box-busy-gate %q -box-busy-gate-max %g (given %t): refusal %v, want one with %q", c.readings, c.bar, c.barGiven, err, c.want)
-		}
-	}
-}
-
-// cgroupFiles is a cgroup root of the test's own: each file of files, its name a path under the
-// root, holding its text.
-func cgroupFiles(t *testing.T, files map[string]string) string {
-	t.Helper()
-	root := t.TempDir()
-	for name, text := range files {
-		path := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return root
-}
-
-// TestMetaRecordsThePodsCPUQuotaBesideTheTwoLists: meta.json records the CPU quota the pod's
-// processes share as its cgroup gives it (cgroup v2's cpu.max text, else cgroup v1's quota and
-// period), that quota in whole CPUs, rounded down, as common.sh's quota_cpus counts them, and the
-// generator's list beside the server's: a pinned server is throttled with the rest of the pod once
-// they together pass the quota. No quota is null CPUs; a pod whose cgroup files cannot be read
-// records null for both.
-func TestMetaRecordsThePodsCPUQuotaBesideTheTwoLists(t *testing.T) {
-	t.Setenv("LOADTEST_ROOT", t.TempDir())
-	for _, c := range []struct {
-		name  string
-		files map[string]string
-		want  string
-	}{
-		{"cgroup v2, a quota of 8", map[string]string{"cpu.max": "800000 100000\n"}, `"cpu_quota":"800000 100000","quota_cpus":8`},
-		{"cgroup v2, 2.5 CPUs", map[string]string{"cpu.max": "250000 100000\n"}, `"cpu_quota":"250000 100000","quota_cpus":2`},
-		{"cgroup v2, no quota", map[string]string{"cpu.max": "max 100000\n"}, `"cpu_quota":"max 100000","quota_cpus":null`},
-		{"cgroup v1, a quota of 3", map[string]string{"cpu/cpu.cfs_quota_us": "300000\n", "cpu/cpu.cfs_period_us": "100000\n"},
-			`"cpu_quota":"300000 100000","quota_cpus":3`},
-		{"cgroup v1, no quota", map[string]string{"cpu/cpu.cfs_quota_us": "-1\n", "cpu/cpu.cfs_period_us": "100000\n"},
-			`"cpu_quota":"-1 100000","quota_cpus":null`},
-		{"no cgroup file", nil, `"cpu_quota":null,"quota_cpus":null`},
-	} {
-		cfg := runConfig{boxBusyBefore: 0, serverCPUs: "0,1", serverCPUCount: 2, generatorCPUs: "2,3,4,5,6,7",
-			cgroupRoot: cgroupFiles(t, c.files), ep: endpoints{pg: unreachablePG, pids: map[string]int{}}}
-		b, err := json.Marshal(collectMeta(context.Background(), cfg, log.New(io.Discard, "", 0)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := `"server_cpus":"0,1","server_cpu_count":2,"generator_cpus":"2,3,4,5,6,7",` + c.want; !strings.Contains(string(b), want) {
-			t.Errorf("%s: meta.json lacks %s:\n%s", c.name, want, b)
-		}
-	}
-}
-
-// TestSummaryCarriesThePodsThrottlingOverTheWindow: the pod's cgroup cpu.stat, read at the
-// window's start and at its end, gives summary.json how often and how long CFS stopped the pod's
-// processes over the window: cgroup v2's nr_throttled and throttled_usec, cgroup v1's nr_throttled
-// and throttled_time in nanoseconds. A cpu.stat not read at either end, or one without those
-// counters (the cpu controller off), leaves both null, never 0.
-func TestSummaryCarriesThePodsThrottlingOverTheWindow(t *testing.T) {
-	v2 := func(periods, usec int64) string {
-		return cgroupFiles(t, map[string]string{"cpu.stat": fmt.Sprintf(
-			"usage_usec 9000000\nuser_usec 6000000\nsystem_usec 3000000\nnr_periods 900\nnr_throttled %d\nthrottled_usec %d\nnr_bursts 0\nburst_usec 0\n", periods, usec)})
-	}
-	v1 := func(periods, ns int64) string {
-		return cgroupFiles(t, map[string]string{"cpu/cpu.stat": fmt.Sprintf("nr_periods 900\nnr_throttled %d\nthrottled_time %d\n", periods, ns)})
-	}
-	const unread = `"cpu_throttled_periods":null,"cpu_throttled_ms":null`
-	for _, c := range []struct {
-		name, start, end, want string
-	}{
-		{"cgroup v2", v2(40, 1_250_000), v2(52, 1_590_500), `"cpu_throttled_periods":12,"cpu_throttled_ms":340.5`},
-		{"cgroup v1", v1(7, 2_000_000_000), v1(9, 2_150_000_000), `"cpu_throttled_periods":2,"cpu_throttled_ms":150`},
-		{"never throttled", v2(0, 0), v2(0, 0), `"cpu_throttled_periods":0,"cpu_throttled_ms":0`},
-		{"no cpu.stat at the start", cgroupFiles(t, nil), v2(52, 1_590_500), unread},
-		{"no cpu.stat at the end", v2(40, 1_250_000), cgroupFiles(t, nil), unread},
-		{"the cpu controller off", cgroupFiles(t, map[string]string{"cpu.stat": "usage_usec 9000000\n"}), v2(52, 1_590_500), unread},
-	} {
-		var r resourcesSummary
-		r.CPUThrottledPeriods, r.CPUThrottledMs = throttledOver(readCPUThrottle(c.start), readCPUThrottle(c.end))
-		b, err := json.Marshal(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(b), c.want) {
-			t.Errorf("%s: summary.json's resources lack %s:\n%s", c.name, c.want, b)
-		}
-	}
-}
-
-// TestMetaRecordsTheDispatchBuildOfEveryStep: a step's meta.json names the Dispatch binary it ran
-// (bin/envoy-dispatch.json), not only the checkout's commit, so a step run with
-// LOADTEST_DISPATCH_COMMIT names the Dispatch it measured. A synthetic step records it too.
-func TestMetaRecordsTheDispatchBuildOfEveryStep(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("LOADTEST_ROOT", root)
-	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	const build = `{"dispatch_commit":"35efd326","dispatch_binary_sha256":"ab12","go_version":"go1.27.1","newest_migration":134}`
-	if err := os.WriteFile(filepath.Join(root, "bin", "envoy-dispatch.json"), []byte(build), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	var logged bytes.Buffer
-	cfg := runConfig{buildCommit: "checkout99", boxBusyBefore: 0, ep: endpoints{pg: unreachablePG, pids: map[string]int{}}}
-	meta := collectMeta(context.Background(), cfg, log.New(&logged, "", 0))
-	if meta.BuildCommit != "checkout99" {
-		t.Fatalf("build_commit %q: want the checkout's commit", meta.BuildCommit)
-	}
-	if meta.DispatchCommit != "35efd326" || meta.DispatchBinarySHA256 != "ab12" {
-		t.Fatalf("dispatch_commit %q, dispatch_binary_sha256 %q: want the build record's", meta.DispatchCommit, meta.DispatchBinarySHA256)
-	}
-	b, err := json.Marshal(meta)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"dispatch_build":`) || !strings.Contains(string(b), `"go_version":"go1.27.1"`) {
-		t.Fatalf("meta.json lacks the whole build record:\n%s", b)
-	}
-	// No build record: the fields are empty and the log says so, and the step is not stopped.
-	t.Setenv("LOADTEST_ROOT", t.TempDir())
-	logged.Reset()
-	meta = collectMeta(context.Background(), cfg, log.New(&logged, "", 0))
-	if meta.DispatchCommit != "" || meta.DispatchBuild != nil || !strings.Contains(logged.String(), "no Dispatch build record") {
-		t.Fatalf("without the record: dispatch_commit %q, log %q", meta.DispatchCommit, logged.String())
-	}
-}
-
-// TestMetaRecordsTheGOMAXPROCSDispatchRunsWith: meta.json's gomaxprocs is read back from the
-// running Dispatch's /proc/<pid>/environ, not from a variable of loadgen's own, beside the server
-// CPU list and its count. A step pinned to a list whose count Dispatch's GOMAXPROCS is not, or
-// whose GOMAXPROCS could not be read, is refused before its window, naming both numbers; one on
-// the list's count, or unpinned, is not.
-func TestMetaRecordsTheGOMAXPROCSDispatchRunsWith(t *testing.T) {
-	t.Setenv("LOADTEST_ROOT", t.TempDir())
-	t.Setenv("GOMAXPROCS", "7") // loadgen's own, which is not Dispatch's
-	// dispatch starts a process with env, standing in for a running Dispatch.
-	dispatch := func(env ...string) int {
-		cmd := exec.Command("sleep", "60")
-		cmd.Env = append([]string{"PATH=/usr/bin:/bin"}, env...)
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		})
-		return cmd.Process.Pid
-	}
-	meta := func(serverCPUs string, count, pid int) metaFile {
-		cfg := runConfig{boxBusyBefore: 0, serverCPUs: serverCPUs, serverCPUCount: count,
-			ep: endpoints{pg: unreachablePG, pids: map[string]int{"dispatch": pid}}}
-		return collectMeta(context.Background(), cfg, log.New(io.Discard, "", 0))
-	}
-	two, thirtyTwo, unset := dispatch("GOMAXPROCS=2"), dispatch("GOMAXPROCS=32"), dispatch()
-
-	onList := meta("0-1", 2, two)
-	if onList.GOMAXPROCS != "2" || onList.GOMAXPROCSError != "" || onList.ServerCPUs != "0-1" || onList.ServerCPUCount == nil || *onList.ServerCPUCount != 2 {
-		t.Fatalf("meta.json gomaxprocs %q (%q) on server CPUs %q (%v); want 2, Dispatch's own, on 0-1, 2 CPUs",
-			onList.GOMAXPROCS, onList.GOMAXPROCSError, onList.ServerCPUs, onList.ServerCPUCount)
-	}
-	if err := gomaxprocsRefusal(onList); err != nil {
-		t.Errorf("a Dispatch on GOMAXPROCS 2 pinned to 2 CPUs is refused: %v", err)
-	}
-	b, err := json.Marshal(onList)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, w := range []string{`"gomaxprocs":"2"`, `"server_cpus":"0-1"`, `"server_cpu_count":2`} {
-		if !strings.Contains(string(b), w) {
-			t.Errorf("meta.json lacks %s:\n%s", w, b)
-		}
-	}
-
-	for _, c := range []struct {
-		name string
-		m    metaFile
-		want []string
-	}{
-		{"GOMAXPROCS 32", meta("0-1", 2, thirtyTwo), []string{"refused before the window", "Dispatch runs with GOMAXPROCS 32", "LOADTEST_SERVER_CPUS='0-1', 2 CPUs", "pinned to 2 CPUs with GOMAXPROCS 32 is not the bed any reading names"}},
-		{"no GOMAXPROCS", meta("3", 1, unset), []string{"GOMAXPROCS unset", "LOADTEST_SERVER_CPUS='3', 1 CPU:"}},
-		{"no Dispatch pid", meta("0-1", 2, 0), []string{"GOMAXPROCS unread (no Dispatch pid"}},
-	} {
-		err := gomaxprocsRefusal(c.m)
-		if err == nil {
-			t.Errorf("%s: a Dispatch pinned to %s CPUs is not refused (meta.json gomaxprocs %q)", c.name, c.m.ServerCPUs, c.m.GOMAXPROCS)
-			continue
-		}
-		for _, w := range c.want {
-			if !strings.Contains(err.Error(), w) {
-				t.Errorf("%s: the refusal %q lacks %q", c.name, err, w)
-			}
-		}
-	}
-
-	unpinned := meta("", 0, thirtyTwo)
-	if unpinned.GOMAXPROCS != "32" || unpinned.ServerCPUCount != nil || gomaxprocsRefusal(unpinned) != nil {
-		t.Errorf("unpinned: gomaxprocs %q, server_cpu_count %v, refusal %v; want 32, null and none", unpinned.GOMAXPROCS, unpinned.ServerCPUCount, gomaxprocsRefusal(unpinned))
-	}
-	if b, err := json.Marshal(unpinned); err != nil || !strings.Contains(string(b), `"server_cpus":"","server_cpu_count":null`) {
-		t.Errorf("unpinned meta.json %s (%v) lacks an empty server list and a null count", b, err)
-	}
-}
-
-// TestServerCPUCountComesWithTheList: loadgen run takes the server list's CPU count from
-// LOADTEST_SERVER_CPU_COUNT, which stack.sh loadgen sets beside the list; a list without a
-// positive count is refused, naming both, and no list needs none.
-func TestServerCPUCountComesWithTheList(t *testing.T) {
-	if n, err := serverCPUCountOf("", ""); n != 0 || err != nil {
-		t.Errorf("no list: %d, %v; want 0 and no error", n, err)
-	}
-	if n, err := serverCPUCountOf("0-1", "2"); n != 2 || err != nil {
-		t.Errorf("0-1 with count 2: %d, %v", n, err)
-	}
-	for _, count := range []string{"", "0", "two"} {
-		if _, err := serverCPUCountOf("0-1", count); err == nil || !strings.Contains(err.Error(), "LOADTEST_SERVER_CPUS='0-1' is set without its CPU count (LOADTEST_SERVER_CPU_COUNT='"+count+"')") {
-			t.Errorf("0-1 with count %q: %v; want it refused naming both", count, err)
-		}
-	}
-}
-
-// TestSummarizeRequestsCodesAndTolerated: a non-2xx answer is counted by status and error code,
-// and one its action expected (the CLI's own 404) is tolerated, not a failure.
-func TestSummarizeRequestsCodesAndTolerated(t *testing.T) {
-	read, edit := "GET /api/v1/projects/{project}/architecture-sources [issue-create]", "POST /api/v1/artifacts/{id}/edits [edit]"
-	s := summarizeRequests([]reqRec{
-		{route: read, status: 404, code: "NOT_FOUND", tolerated: true},
-		{route: edit, status: 200},
-		{route: edit, status: 400, code: "TARGET_SPANS_BLOCKS"},
-		{route: edit, status: 404, code: "TARGET_NOT_FOUND"},
-		{route: edit, status: 502},
-		{route: edit, transport: true},
-	}, 0, 0, 1)
-	r, e := s.Routes[read], s.Routes[edit]
-	if r.Failures != 0 || r.Tolerated != 1 || r.Codes["404 NOT_FOUND"] != 1 {
-		t.Fatalf("tolerated read: %+v", r)
-	}
-	want := map[string]int{"400 TARGET_SPANS_BLOCKS": 1, "404 TARGET_NOT_FOUND": 1, "502": 1}
-	if e.Failures != 4 || e.Tolerated != 0 || !maps.Equal(e.Codes, want) || s.OK2xx != 1 {
-		t.Fatalf("edit: %+v, ok_2xx %d", e, s.OK2xx)
-	}
-	if code := (callResult{status: 400, body: []byte(`{"error":"x","code":"INVALID_OP"}`)}).errorCode(); code != "INVALID_OP" {
-		t.Fatalf("errorCode %q", code)
-	}
-}
-
-// TestLoopStepPlansTheSameWritesAndReadsTwice: a loop step's writes and reads are a pure function
-// of its flags and -rng-seed, as a seed.json step's are (TestOpenLoopSchedule): one seed gives one
-// plan of writes and one of reads, and another seed gives another.
-func TestLoopStepPlansTheSameWritesAndReadsTwice(t *testing.T) {
-	ls := loopTestSeed(t)
-	mix, err := parseEventMix("spec-loop-2026-11-03")
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes, err := loadRouteMix(specLoopRouteMixName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := runConfig{
-		sessions: 3, events: 60, requests: 90, warmup: 10 * time.Second, duration: 30 * time.Second,
-		mix: mix, routes: routes, human: 0.1, rngSeed: 5, loop: ls, loopSeedPath: "loopseed.seed.json",
-	}
-	plan := func(c runConfig) ([]eventPlan, []string) {
-		st := newStep(c, ls.seedFile(), log.New(io.Discard, "", 0), 0)
-		// Any start gives the same plan, as plan-docs relies on (planVersionDocs).
-		st.openWindow(time.Time{})
-		var writes []eventPlan
-		st.planWrites(st.pops[0], func(p eventPlan, in bool) {
-			if in {
-				writes = append(writes, p)
-			}
-		})
-		var reads []string
-		openLoopPlan(c.rngSeed, requestStream, st.ratePlan(c.requests), st.winStart, st.winEnd, func(r *rand.Rand, _ time.Time, in bool) bool {
-			_, path := st.requestPath(st.pops[0], r)
-			if in {
-				reads = append(reads, path)
-			}
-			return true
-		})
-		return writes, reads
-	}
-	writes, reads := plan(cfg)
-	if len(writes) == 0 || len(reads) == 0 {
-		t.Fatalf("the step plans %d writes and %d reads", len(writes), len(reads))
-	}
-	again, againReads := plan(cfg)
-	if !reflect.DeepEqual(writes, again) || !slices.Equal(reads, againReads) {
-		t.Fatal("one -rng-seed gave two plans")
-	}
-	other := cfg
-	other.rngSeed = 6
-	otherWrites, otherReads := plan(other)
-	if reflect.DeepEqual(writes, otherWrites) || slices.Equal(reads, otherReads) {
-		t.Fatal("another -rng-seed gave the same plan")
-	}
-	// What it planned is the loop's: the three kinds, on proposals the kind can be sent to, and
-	// reads of the loop's own records with no placeholder left in them.
-	for _, p := range writes {
-		if p.kind != kindVerdict && p.kind != kindRequirement && p.kind != kindStatus {
-			t.Fatalf("the loop mix planned a %s write", p.kind)
-		}
-		if p.issue < 0 || p.issue >= len(ls.Proposals) {
-			t.Fatalf("a write landed on proposal %d of %d", p.issue, len(ls.Proposals))
-		}
-	}
-	for _, path := range reads {
-		if strings.ContainsAny(path, "{}") || !strings.HasPrefix(path, "/api/v1/") {
-			t.Fatalf("the step planned the read %q", path)
-		}
-	}
-}
-
-// TestLoopSummaryConfigNamesItsSeed: a loop step's summary.json says which seed it ran against and
-// which plan that seed was exported from; a step without one carries neither key.
-func TestLoopSummaryConfigNamesItsSeed(t *testing.T) {
-	ls := loopTestSeed(t)
-	cfg := runConfig{loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}
-	if cfg.loopPlanID() != ls.PlanID {
-		t.Fatalf("the step names plan %q, want %q", cfg.loopPlanID(), ls.PlanID)
-	}
-	if id := (runConfig{}).loopPlanID(); id != "" {
-		t.Fatalf("a step without a loop seed names plan %q", id)
-	}
-	b, err := json.Marshal(summaryConfig{LoopSeed: cfg.loopSeedPath, LoopPlanID: cfg.loopPlanID()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"loop_seed":"/loadtest/loopseed.seed.json"`) ||
-		!strings.Contains(string(b), `"loop_plan_id":"`+ls.PlanID+`"`) {
-		t.Fatalf("summary.json's config does not name the seed it ran against:\n%s", b)
-	}
-	plain, err := json.Marshal(summaryConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(plain), "loop_seed") || strings.Contains(string(plain), "loop_plan_id") {
-		t.Fatalf("a step without a loop seed records one:\n%s", plain)
-	}
-}
-
-// TestLoopSummaryConfigRecordsItsFactorAndItsGenerator: a step given -loop-factor and
-// -generator-role records both, so loadgen curves draws the step at the factor of its grid it
-// stood at and can tell whether its own generator was starved; a step given neither carries
-// neither key, and the curves read it by its rates as they always have.
-func TestLoopSummaryConfigRecordsItsFactorAndItsGenerator(t *testing.T) {
-	b, err := json.Marshal(summaryConfig{LoopFactor: 6, GeneratorRole: "vm-gen1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(b), `"loop_factor":6`) || !strings.Contains(string(b), `"generator_role":"vm-gen1"`) {
-		t.Fatalf("summary.json's config does not say which factor the step stood at, or which machine sent its load:\n%s", b)
-	}
-	plain, err := json.Marshal(summaryConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(plain), "loop_factor") || strings.Contains(string(plain), "generator_role") {
-		t.Fatalf("a step given neither flag records one:\n%s", plain)
-	}
-	if got := configFactor(summaryConfig{LoopFactor: 6, RequestsPerS: 60}); got != 6 {
-		t.Fatalf("the curves read the recorded step at factor %v, want 6", got)
-	}
-}
-
-// TestMetaRecordsTheLoopListenersWithoutCredentials: -loop-listeners is a list of listener URLs,
-// and meta.json records every element of it without its userinfo, as it records the endpoint
-// flags (TestAForeignRunsMetaHoldsNoTokenOrPassword).
 func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.String("loop-listeners", "", "")
@@ -759,399 +818,154 @@ func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 	}
 }
 
-// productionKinds are the five write kinds of a seed.json population, which the loop's seed
-// serves none of but the plain comment.
-var productionKinds = []string{kindComment, kindAnchored, kindReply, kindEdit, kindUpload}
-
-// twoPopulationStep is a step driven at both seeds: production's own load from seed.json with
-// the production mix and the production routes loadgen holds embedded, and the spec loop's from
-// the loop seed with the loop mix and the loop's own route mix. It is the step vm.sh runs at a
-// factor: -events and -requests are the totals, -baseline-events and -baseline-requests the
-// portion production's own population sends.
-func twoPopulationStep(t *testing.T, sf seedFile, ls *loopSeed) (*step, runConfig) {
-	t.Helper()
-	mix, err := parseEventMix(defaultEventMix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loopMix, err := parseEventMix(loopEventMix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loopRoutes, err := loadRouteMix(specLoopRouteMixName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	baselineRoutes, err := loadRouteMix("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := runConfig{
-		bothSeeds: true, seedPath: "/loadtest/seed.json", loopSeedPath: "/loadtest/loopseed.seed.json", loop: ls,
-		sessions: 4, events: 40, requests: 100, baselineEvents: 4, baselineRequests: 60,
-		warmup: 10 * time.Second, duration: 30 * time.Second,
-		mix: mix, loopMix: loopMix, routes: loopRoutes, baselineRoutes: baselineRoutes,
-		human: 0.1, rngSeed: 5,
-	}
-	st := newStep(cfg, sf, log.New(io.Discard, "", 0), 0)
-	st.openWindow(time.Time{})
-	return st, cfg
-}
-
-// stepPlan is what one population of a step plans in its window: its in-window writes and the
-// paths of its in-window reads.
-func stepPlan(st *step, p *population) ([]eventPlan, []string) {
-	var writes []eventPlan
-	st.planWrites(p, func(plan eventPlan, in bool) {
-		if in {
-			writes = append(writes, plan)
-		}
-	})
-	var reads []string
-	openLoopPlan(st.cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd,
-		func(r *rand.Rand, _ time.Time, in bool) bool {
-			_, path := st.requestPath(p, r)
-			if in {
-				reads = append(reads, path)
+func TestRunLoadChecksStepNameBeforeLoadingInputs(t *testing.T) {
+	t.Setenv("LOADTEST_ROOT", t.TempDir())
+	tokenFile := credentialFileAt(t, "token", "fixture-token\n")
+	for _, source := range []string{sourceRequests, sourceReplay} {
+		for _, explicit := range []bool{false, true} {
+			for _, tc := range []struct {
+				name, step, sequence string
+				accepted             bool
+			}{
+				{"boundary", strings.Repeat("s", 184), "", true},
+				{"one byte over", strings.Repeat("s", 185), "", false},
+				{"reference seq7 clipped at 259 bytes", strings.Repeat("s", 214), "", false},
+				{"conditional seq10000 clipped at 257 bytes", strings.Repeat("s", 200), "", false},
+				{"conditional seq10 becomes validated", strings.Repeat("s", 214), "10", false},
+				{"conditional seq1000 becomes validated", strings.Repeat("s", 212), "1000", false},
+				{"space", "two words", "", false},
+				{"non-ASCII", "café", "", false},
+			} {
+				t.Run(fmt.Sprintf("%s/explicit=%t/%s", source, explicit, tc.name), func(t *testing.T) {
+					if tc.sequence != "" {
+						agent := "loadgen/1 " + tc.step + " " + tc.sequence + " " + conditionalUnvalidatedAgent
+						clipped := accesslog.ClipShown(agent)
+						_, _, tag, ok := requestAgentParts(clipped)
+						if len(agent) != 268 || len(clipped) != 256 || !ok || tag != conditionalAgent {
+							t.Fatalf("collision fixture: %d-byte agent clipped to %q, parsed tag %q valid %t", len(agent), clipped, tag, ok)
+						}
+					}
+					dir := t.TempDir()
+					out := filepath.Join(dir, tc.step)
+					args := []string{"-allow-foreign", "-url", "http://127.0.0.1:1", "-listener", "http://127.0.0.1:1",
+						"-nats", "nats://127.0.0.1:1", "-nats-mon", "http://127.0.0.1:1", "-pprof", "http://127.0.0.1:1",
+						"-pg", "postgres://postgres@127.0.0.1:1/dispatch", "-token-file", tokenFile, "-listener-token-file", tokenFile,
+						"-events", "0", "-requests", "0", "-source", source, "-out", out}
+					if explicit {
+						out = filepath.Join(dir, "step")
+						args = append(args, "-name", tc.step, "-out", out)
+					}
+					missing := filepath.Join(dir, "absent-copy.json")
+					if source == sourceRequests {
+						args = append(args, "-sessions", "1")
+					}
+					args = append(args, "-copy-meta", missing)
+					err := runLoad(args)
+					if tc.accepted {
+						if err == nil || !strings.Contains(err.Error(), missing) {
+							t.Fatalf("boundary name did not reach input loading: %v", err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), "-name") || !strings.Contains(err.Error(), "184") {
+						t.Fatalf("invalid step name: %v, want a -name refusal with the size bound", err)
+					}
+					if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("launch created its output before refusing: %v", err)
+					}
+				})
 			}
-			return true
-		})
-	return writes, reads
-}
-
-// TestBothSeedsPlanEachPopulationFromItsOwnSeed: a step given -seed with -loop-seed drives two
-// populations. Production's own draws its writes from seed.json's issues with -event-mix and its
-// reads over the embedded production routes; the loop's draws its writes from the loop seed's
-// proposals with -loop-event-mix and its reads over -route-mix. Neither kind nor issue of one
-// population is ever drawn for the other, and -events and -requests are the totals the portion
-// splits.
-func TestBothSeedsPlanEachPopulationFromItsOwnSeed(t *testing.T) {
-	sf, ls := planFixtureSeed(8), loopTestSeed(t)
-	st, cfg := twoPopulationStep(t, sf, ls)
-	if len(st.pops) != 2 || st.pops[0].name != populationBaseline || st.pops[1].name != populationLoop {
-		t.Fatalf("the step drives %d populations, want the baseline then the loop", len(st.pops))
-	}
-	base, loop := st.pops[0], st.pops[1]
-	if base.events != 4 || base.requests != 60 || loop.events != 36 || loop.requests != 40 {
-		t.Fatalf("baseline %g events/s and %g req/s, loop %g and %g: want the portion and the remainder of %g and %g",
-			base.events, base.requests, loop.events, loop.requests, cfg.events, cfg.requests)
-	}
-	if base.mix.Name != defaultEventMix || loop.mix.Name != loopEventMix {
-		t.Fatalf("baseline mix %q, loop mix %q", base.mix.Name, loop.mix.Name)
-	}
-	if !strings.HasPrefix(base.routes.Source, defaultRouteMixName) || loop.routes.Source != specLoopRouteMixName {
-		t.Fatalf("baseline routes %q, want the embedded %s; loop routes %q", base.routes.Source, defaultRouteMixName, loop.routes.Source)
-	}
-	if base.seedPath != cfg.seedPath || loop.seedPath != cfg.loopSeedPath {
-		t.Fatalf("baseline seed %q, loop seed %q", base.seedPath, loop.seedPath)
-	}
-
-	baseWrites, baseReads := stepPlan(st, base)
-	loopWrites, loopReads := stepPlan(st, loop)
-	if len(baseWrites) == 0 || len(loopWrites) == 0 || len(baseReads) == 0 || len(loopReads) == 0 {
-		t.Fatalf("the step plans %d and %d writes, %d and %d reads", len(baseWrites), len(loopWrites), len(baseReads), len(loopReads))
-	}
-	for _, p := range baseWrites {
-		if !slices.Contains(productionKinds, p.kind) {
-			t.Fatalf("the baseline population planned a %s write, which only the loop seed serves", p.kind)
 		}
-		if key := base.sf.Issues[p.issue].Key; !strings.HasPrefix(key, "LGA-") {
-			t.Fatalf("a baseline write landed on issue %q, which is not seed.json's", key)
-		}
-	}
-	for _, p := range loopWrites {
-		if p.kind != kindVerdict && p.kind != kindRequirement && p.kind != kindStatus {
-			t.Fatalf("the loop population planned a %s write, which seed.json's mix sends", p.kind)
-		}
-		if key := loop.sf.Issues[p.issue].Key; !strings.HasPrefix(key, "LOOP-") {
-			t.Fatalf("a loop write landed on issue %q, which is not a proposal of the loop seed", key)
-		}
-	}
-	for _, path := range baseReads {
-		if strings.Contains(path, "LOOP") || strings.ContainsAny(path, "{}") {
-			t.Fatalf("the baseline population planned the read %q", path)
-		}
-	}
-	for _, path := range loopReads {
-		if strings.Contains(path, "LGA") || strings.ContainsAny(path, "{}") {
-			t.Fatalf("the loop population planned the read %q", path)
-		}
-	}
-
-	// The negative control: production's own population draws exactly what a step of seed.json
-	// alone draws at those rates, on streams 1 and 2, so adding the loop beside it changes
-	// neither its schedule nor its draws.
-	alone := runConfig{sessions: cfg.sessions, events: cfg.baselineEvents, requests: cfg.baselineRequests,
-		warmup: cfg.warmup, duration: cfg.duration, mix: cfg.mix, routes: cfg.baselineRoutes,
-		human: cfg.human, rngSeed: cfg.rngSeed, seedPath: cfg.seedPath}
-	one := newStep(alone, sf, log.New(io.Discard, "", 0), 0)
-	one.openWindow(time.Time{})
-	if len(one.pops) != 1 || one.pops[0].eventStream != eventStream || one.pops[0].requestStream != requestStream {
-		t.Fatalf("a step given one seed drives %d populations", len(one.pops))
-	}
-	aloneWrites, aloneReads := stepPlan(one, one.pops[0])
-	if !reflect.DeepEqual(baseWrites, aloneWrites) || !slices.Equal(baseReads, aloneReads) {
-		t.Fatalf("the baseline population of a two-population step planned %d writes and %d reads, and a step of seed.json alone at its rates planned %d and %d",
-			len(baseWrites), len(baseReads), len(aloneWrites), len(aloneReads))
 	}
 }
 
-// TestOneSeedDrivesOnePopulation: a step given one seed drives one population at the whole of
-// -events and -requests, on streams 1 and 2, whichever seed it is, and its summary carries no
-// populations key: the two-population split changes nothing for it.
-func TestOneSeedDrivesOnePopulation(t *testing.T) {
-	sf, ls := planFixtureSeed(8), loopTestSeed(t)
-	mix, err := parseEventMix(defaultEventMix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loopMix, err := parseEventMix(loopEventMix)
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes, err := loadRouteMix("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		name string
-		cfg  runConfig
-		sf   seedFile
-		want string
-	}{
-		{name: "seed.json alone", sf: sf, want: populationBaseline,
-			cfg: runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
-				mix: mix, routes: routes, rngSeed: 1, seedPath: "/loadtest/seed.json"}},
-		{name: "the loop seed alone", sf: ls.seedFile(), want: populationLoop,
-			cfg: runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
-				mix: loopMix, routes: routes, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}},
-	} {
-		st := newStep(c.cfg, c.sf, log.New(io.Discard, "", 0), 0)
-		if len(st.pops) != 1 {
-			t.Fatalf("%s: the step drives %d populations", c.name, len(st.pops))
-		}
-		p := st.pops[0]
-		if p.name != c.want || p.events != c.cfg.events || p.requests != c.cfg.requests {
-			t.Fatalf("%s: population %q at %g events/s and %g req/s, want %q at the step's whole rates",
-				c.name, p.name, p.events, p.requests, c.want)
-		}
-		if p.eventStream != eventStream || p.requestStream != requestStream {
-			t.Fatalf("%s: the population draws on streams %d and %d, want 1 and 2", c.name, p.eventStream, p.requestStream)
-		}
-		if p.mix.Name != c.cfg.mix.Name || p.routes.Source != c.cfg.routes.Source {
-			t.Fatalf("%s: the population draws with mix %q and routes %q", c.name, p.mix.Name, p.routes.Source)
-		}
-	}
-	b, err := json.Marshal(summary{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(b), "populations") {
-		t.Fatalf("a step that drove one population records populations:\n%s", b)
-	}
-}
+const (
+	ungroupedReads    = "1 cli agent GET /api/v2/projects"
+	equalGroupReads   = "1 loop agent GET /api/v2/projects group=1\n1 loop agent GET /api/v2/issues/{key} group=2"
+	unequalGroupReads = "2 loop agent GET /api/v2/issues/{key}/comments\n2 loop agent GET /api/v2/projects group=1\n6 loop agent GET /api/v2/issues/{key} group=2"
+	sharedGroupReads  = "2 loop agent GET /api/v2/issues/{key}/comments\n4 loop agent GET /api/v2/projects group=1\n4 loop agent GET /api/v2/issues/{key} group=2"
+)
 
-// twoSeedFiles writes production's own seed and the loop's in a temporary directory, as a step
-// reads them from the machine it runs on, and answers their paths.
-func twoSeedFiles(t *testing.T) (seedPath, loopPath string) {
+func tenMinuteReadStep(t *testing.T, baselinePerS float64, factors, loopReads string) *step {
 	t.Helper()
-	dir := t.TempDir()
-	seedPath = filepath.Join(dir, "seed.json")
-	loopPath = filepath.Join(dir, loopSeedFileName)
-	write := func(path string, v any) {
-		b, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, b, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write(seedPath, planFixtureSeed(8))
-	write(loopPath, &loopSeed{
-		Plan: "loopseed.plan.json", PlanID: strings.Repeat("ab", 32) + ".7", Project: "LOOP",
-		ThreadsPerProposal: loopThreadSample, SearchTerms: []string{"alpha", "beta", "gamma"},
-		StatusTerms: loopStatusNames[:], Proposals: loopTestSeedProposals(),
-	})
-	return seedPath, loopPath
-}
-
-// TestTwoPopulationFlagsAreRefusedByName: every input a two-population step cannot be run with
-// is refused before the first connection, naming the flag - a baseline portion above the step's
-// total, a -baseline-* without both seeds, a -loop-event-mix without the loop seed, and a mix
-// one population's seed cannot serve - and the step the driver runs is refused by none of them.
-func TestTwoPopulationFlagsAreRefusedByName(t *testing.T) {
-	isolatePG(t)
-	t.Setenv("LOADTEST_ROOT", t.TempDir())
-	seedPath, loopPath := twoSeedFiles(t)
-	out := filepath.Join(t.TempDir(), "step")
-	base := []string{
-		"-allow-foreign", "-url", "http://127.0.0.1:1", "-listener", "http://127.0.0.1:1",
-		"-nats", "nats://127.0.0.1:1", "-nats-mon", "http://127.0.0.1:1", "-pprof", "http://127.0.0.1:1",
-		"-pg", "postgres://postgres@127.0.0.1:1/dispatch",
-		"-token-file", credentialFileAt(t, "dispatch-token", "t\n"), "-listener-token-file", credentialFileAt(t, "listener-token", "l\n"),
-		"-sessions", "4", "-out", out,
-	}
-	both := []string{"-seed", seedPath, "-loop-seed", loopPath, "-route-mix", specLoopRouteMixName}
-	args := func(rest ...string) []string { return append(append(slices.Clone(base), both...), rest...) }
-	for _, c := range []struct {
-		name string
-		args []string
-		want string
-	}{
-		{name: "a baseline portion above the step's events", want: "-baseline-events 40 is more than -events 4",
-			args: args("-events", "4", "-requests", "100", "-baseline-events", "40", "-baseline-requests", "60")},
-		{name: "a baseline portion above the step's requests", want: "-baseline-requests 100 is more than -requests 60",
-			args: args("-events", "40", "-requests", "60", "-baseline-events", "4", "-baseline-requests", "100")},
-		{name: "a two-population step with no portion", want: "-baseline-events and -baseline-requests are required",
-			args: args("-events", "40", "-requests", "100")},
-		{name: "a portion without -seed", want: "-baseline-events applies only with -seed and -loop-seed together",
-			args: append(append(slices.Clone(base), "-loop-seed", loopPath, "-event-mix", loopEventMix),
-				"-events", "40", "-requests", "100", "-baseline-events", "4")},
-		{name: "both portions without a loop seed", want: "-baseline-events and -baseline-requests apply only with -seed and -loop-seed together",
-			args: append(append(slices.Clone(base), "-seed", seedPath),
-				"-events", "40", "-requests", "100", "-baseline-events", "4", "-baseline-requests", "60")},
-		{name: "a loop mix without a loop seed", want: "-loop-event-mix applies only with -loop-seed",
-			args: append(append(slices.Clone(base), "-seed", seedPath, "-loop-event-mix", loopEventMix),
-				"-events", "40", "-requests", "100")},
-		{name: "the loop's mix on production's seed", want: "seed.json holds no review page to write a verdict on",
-			args: args("-events", "40", "-requests", "100", "-baseline-events", "4", "-baseline-requests", "60",
-				"-event-mix", loopEventMix)},
-		{name: "production's mix on the loop seed", want: "a loop seed holds nothing a anchored write reads",
-			args: args("-events", "40", "-requests", "100", "-baseline-events", "4", "-baseline-requests", "60",
-				"-loop-event-mix", defaultEventMix)},
-	} {
-		err := runLoad(c.args)
-		if err == nil {
-			t.Errorf("%s was accepted", c.name)
-			continue
-		}
-		if !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s was refused with %q, which does not name %q", c.name, err, c.want)
-		}
-	}
-
-	// The negative control: the step vm.sh runs at a factor is refused by none of these. It
-	// reads both seeds, checks each mix against its own, and gets as far as the stack guard,
-	// which no endpoint of this test answers.
-	err := runLoad(args("-events", "40", "-requests", "100", "-baseline-events", "4", "-baseline-requests", "60"))
-	if err == nil {
-		t.Fatal("a two-population step reached a stack no endpoint of this test serves")
-	}
-	for _, refusal := range []string{"-baseline-events", "-baseline-requests", "-loop-event-mix", "-seed applies only", "event mix"} {
-		if strings.Contains(err.Error(), refusal) {
-			t.Fatalf("the step the driver runs was refused: %v", err)
-		}
-	}
-}
-
-func TestRunLoadRefusesScheduleWithReplay(t *testing.T) {
-	t.Setenv("LOADTEST_ROOT", t.TempDir())
-	err := runLoad([]string{"-source", "replay", "-schedule", "2x:60s,1x:60s"})
-	want := "-schedule cannot be used with -source replay: a replay does not follow schedule factors"
-	if err == nil || err.Error() != want {
-		t.Fatalf("runLoad returned %v, want %q", err, want)
-	}
-}
-
-// TestSummaryCountsEachPopulationAndBoth: a step that drove both populations counts each one's
-// writes, receipts and requests on its own, under populations, and the two together in the
-// step's own events and requests, which is what the pass rule reads (curves.go). Each
-// population's join reads its own writes alone, so neither counts the other's.
-func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
-	sf, ls := planFixtureSeed(8), loopTestSeed(t)
-	st, _ := twoPopulationStep(t, sf, ls)
-	basePop, loopPop := st.pops[0], st.pops[1]
-	const durS = 10.0
-	record := func(p *population, ws []writeRec, reqs []reqRec, dropped int64) {
-		p.writes = newCollector[writeRec](len(ws))
-		for _, w := range ws {
-			p.writes.add(w)
-		}
-		p.reqs = &requestLoad{recs: newCollector[reqRec](len(reqs))}
-		for _, r := range reqs {
-			p.reqs.recs.add(r)
-		}
-		p.reqs.dropped.Add(dropped)
-	}
-	const browse, review = "browser GET /api/v1/issues/{key}", "loop GET /api/v1/artifacts/{review_page_artifact_id}/text"
-	record(basePop, []writeRec{
-		{Marker: 1, Kind: kindAnchored, Issue: "LGA-001", InWindow: true, Sent: 990 * msNs, Arrival: 1000 * msNs, Response: 1100 * msNs, Status: 201},
-		{Marker: 2, Kind: kindEdit, Issue: "LGA-002", InWindow: true, Sent: 1990 * msNs, Arrival: 2000 * msNs, Response: 2100 * msNs, Status: 500},
-	}, []reqRec{
-		{route: browse, status: 200, latency: 5 * time.Millisecond},
-		{route: browse, status: 200, latency: 7 * time.Millisecond},
-	}, 1)
-	record(loopPop, []writeRec{
-		{Marker: 3, Kind: kindVerdict, Issue: "LOOP-1", InWindow: true, Sent: 2990 * msNs, Arrival: 3000 * msNs, Response: 3100 * msNs, Status: 200},
-	}, []reqRec{
-		{route: review, status: 200, latency: 9 * time.Millisecond},
-	}, 2)
-	commits := []commitRow{
-		{EventID: 10, Type: evCommentCreated, Marker: 1, CommitNs: 1050 * msNs},
-		{EventID: 30, Type: evArtifactVersion, Marker: 3, CommitNs: 3050 * msNs},
-	}
-	receipts := []receipt{
-		{EventID: 10, Recv: 1200 * msNs}, {EventID: 10, Recv: 1300 * msNs},
-		{EventID: 30, Recv: 3200 * msNs}, {EventID: 30, Recv: 3300 * msNs}, {EventID: 30, Recv: 3400 * msNs},
-	}
-	watchers := map[string]int{"LGA-001": 2, "LGA-002": 2, "LOOP-1": 3}
-
-	ws, reqs, dropped := st.sent()
-	if len(ws) != 3 || len(reqs) != 3 || dropped != 3 {
-		t.Fatalf("the step sent %d writes and %d requests, %d dropped: want both populations' together", len(ws), len(reqs), dropped)
-	}
-	both := joinDelivery(ws, commits, receipts, watchers, durS)
-	bothReqs := summarizeRequests(reqs, dropped, st.cfg.requests, durS)
-	pops := st.populationSummaries(commits, receipts, watchers, nil, durS)
-	if len(pops) != 2 || pops[0].Name != populationBaseline || pops[1].Name != populationLoop {
-		t.Fatalf("the step recorded %d populations", len(pops))
-	}
-	base, loop := pops[0], pops[1]
-	if base.EventsPerS != basePop.events || base.RequestsPerS != basePop.requests || base.Seed != basePop.seedPath ||
-		base.EventMix.Name != defaultEventMix || loop.EventMix.Name != loopEventMix || loop.Seed != loopPop.seedPath {
-		t.Fatalf("the populations are recorded as %+v and %+v", base, loop)
-	}
-	for _, c := range []struct {
-		what             string
-		base, loop, both int
-	}{
-		{"offered", base.Events.Offered, loop.Events.Offered, both.Offered},
-		{"committed", base.Events.Committed, loop.Events.Committed, both.Committed},
-		{"receipts", base.Events.IssueTopicReceipts, loop.Events.IssueTopicReceipts, both.IssueTopicReceipts},
-		{"expected receipts", base.Events.ExpectedIssueTopicReceipts, loop.Events.ExpectedIssueTopicReceipts, both.ExpectedIssueTopicReceipts},
-		{"write errors", base.Events.WriteErrors.Non2xx, loop.Events.WriteErrors.Non2xx, both.WriteErrors.Non2xx},
-		{"requests sent", base.Requests.Sent, loop.Requests.Sent, bothReqs.Sent},
-		{"requests 2xx", base.Requests.OK2xx, loop.Requests.OK2xx, bothReqs.OK2xx},
-		{"requests dropped", base.Requests.DroppedInflightCap, loop.Requests.DroppedInflightCap, bothReqs.DroppedInflightCap},
-	} {
-		if c.base+c.loop != c.both {
-			t.Errorf("%s: the baseline's %d and the loop's %d do not add up to the step's %d", c.what, c.base, c.loop, c.both)
-		}
-	}
-	if base.Events.Offered != 2 || loop.Events.Offered != 1 || base.Events.Committed != 1 || loop.Events.Committed != 1 {
-		t.Fatalf("the baseline offered %d and committed %d, the loop %d and %d", base.Events.Offered, base.Events.Committed, loop.Events.Offered, loop.Events.Committed)
-	}
-	if base.Events.IssueTopicReceipts != 2 || loop.Events.IssueTopicReceipts != 3 {
-		t.Fatalf("the baseline took %d receipts and the loop %d: neither takes the other's", base.Events.IssueTopicReceipts, loop.Events.IssueTopicReceipts)
-	}
-	if _, ok := base.Events.ByKind[kindVerdict]; ok {
-		t.Errorf("production's own population counted a verdict: %+v", base.Events.ByKind)
-	}
-	if _, ok := loop.Events.ByKind[kindAnchored]; ok {
-		t.Errorf("the loop population counted an anchored write: %+v", loop.Events.ByKind)
-	}
-	if _, ok := base.Requests.Routes[review]; ok {
-		t.Errorf("production's own population counted a review read: %+v", base.Requests.Routes)
-	}
-	if _, ok := loop.Requests.Routes[browse]; ok {
-		t.Errorf("the loop population counted a dashboard read: %+v", loop.Requests.Routes)
-	}
-	b, err := json.Marshal(summary{Populations: pops})
+	sched, err := parseSchedule(factors)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), `"populations":[{"name":"baseline"`) || !strings.Contains(string(b), `"name":"loop"`) {
-		t.Fatalf("summary.json does not carry each population:\n%s", b)
+	baseline, err := parseRouteMix("baseline", ungroupedReads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop, err := parseRouteMix("loop", loopReads)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := newStep(runConfig{bothSeeds: true, sessions: 1, requests: baselinePerS + 50, baselineRequests: baselinePerS,
+		warmup: 2 * time.Minute, groupWarmup: 2 * time.Minute, duration: 10 * time.Minute, schedule: sched,
+		baselineRoutes: baseline, routes: loop, loop: eventTestSeed(t)}, planFixtureSeed(1), log.New(io.Discard, "", 0), 0)
+	st.openWindow(time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC))
+	for _, p := range st.pops {
+		p.reqs = &requestLoad{}
+	}
+	return st
+}
+
+func TestRequestTargetCountsOnlyTheRateOfJudgedSpans(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                  string
+		baselinePerS          float64
+		factors, loopReads    string
+		baseline, loop, total float64
+	}{
+		{"no group, constant rate", 100, "", ungroupedReads, 100, 50, 150},
+		{"no group, changing rate", 100, "1x:4m,0.1x:2m,1x:4m", ungroupedReads, 82, 41, 123},
+		{"groups, constant rate", 100, "", sharedGroupReads, 80, 24, 104},
+		{"groups, idle baseline", 0, "", sharedGroupReads, 0, 24, 24},
+		{"groups, low rate inside the excluded warm-up", 100, "1x:4m,0.1x:2m,1x:4m", equalGroupReads, 80, 20, 100},
+		{"groups, high rate inside the excluded warm-up", 100, "1x:4m,3x:2m,1x:4m", equalGroupReads, 80, 20, 100},
+		{"groups, low rate in the judged spans", 100, "0.1x:4m,1x:2m,0.1x:4m", equalGroupReads, 8, 2, 10},
+		{"groups, rate change inside a judged span", 100, "1x:2m,2x:8m", unequalGroupReads, 140, 44, 184},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := tenMinuteReadStep(t, tc.baselinePerS, tc.factors, tc.loopReads)
+			if got := st.requestTarget(); math.Abs(got-tc.total) > 1e-9 {
+				t.Errorf("the step's target is %g requests/s, want %g", got, tc.total)
+			}
+			want := map[string]float64{populationBaseline: tc.baseline, populationLoop: tc.loop}
+			for _, p := range st.populationSummaries(nil, nil, nil, nil, 600) {
+				if got := p.Requests.TargetPerS; math.Abs(got-want[p.Name]) > 1e-9 {
+					t.Errorf("the %s population's target is %g requests/s, want %g", p.Name, got, want[p.Name])
+				}
+			}
+		})
+	}
+}
+
+func TestAStepShortOfItsJudgedTargetIsBelowTarget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		baseline, loop int
+		below          bool
+	}{
+		{"90 of 100 requests/s", 72, 18, true},
+		{"100 of 100 requests/s", 80, 20, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := tenMinuteReadStep(t, 100, "1x:4m,0.1x:2m,1x:4m", equalGroupReads)
+			for i, perS := range []int{tc.baseline, tc.loop} {
+				st.pops[i].rs = slices.Repeat([]reqRec{{route: "GET /api/v2/projects", status: 200}}, perS*600)
+			}
+			step := summarizeRequests(slices.Concat(st.pops[0].rs, st.pops[1].rs), 0, nil, st.requestTarget(), 600)
+			if step.BelowTarget != tc.below {
+				t.Errorf("the step sent %g of %g requests/s and reports below_target %t, want %t", step.SentPerS, step.TargetPerS, step.BelowTarget, tc.below)
+			}
+			for _, p := range st.populationSummaries(nil, nil, nil, nil, 600) {
+				if q := p.Requests; q.BelowTarget != tc.below {
+					t.Errorf("the %s population sent %g of %g requests/s and reports below_target %t, want %t", p.Name, q.SentPerS, q.TargetPerS, q.BelowTarget, tc.below)
+				}
+			}
+		})
 	}
 }

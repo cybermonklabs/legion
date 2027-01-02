@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
+import type { IssueSummary } from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
-import type { IssueSummary } from "../../api/types";
 import {
   buildItems,
   clearPicked,
@@ -8,17 +8,18 @@ import {
   compareGroups,
   defaultView,
   facetCounts,
-  isEpic,
   isQueued,
+  issueQueryStart,
   matchesFilters,
   matchesSearch,
-  mergeMembers,
   queuedInOrder,
   readSelection,
   readUrl,
+  SERVER_ORDER,
   selectIssues,
   startNextWrites,
   UNCLAIMED_FACET,
+  viewAnsweredByRead,
   writeUrl,
 } from "./issues-table-model";
 
@@ -35,12 +36,14 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     rank: key,
     parent: null,
     blocked_by: [],
+    needs: [],
     assignee: null,
     claim: null,
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -95,6 +98,25 @@ test("labels require every picked value case-insensitively, alongside a Title fi
   ).toEqual(["CORE-1"]);
 });
 
+test("the Closed filter keeps the issues closed in its window, and none that never closed", () => {
+  const closes = buildItems(
+    [
+      issue("CORE-1", { closed_at: "2026-11-02T23:59:59Z", status: "done" }),
+      issue("CORE-2", { closed_at: "2026-11-03T00:00:00Z", status: "done" }),
+      issue("CORE-3", { closed_at: "2026-11-10T00:00:00Z", status: "done" }),
+      issue("CORE-4"),
+    ],
+    (actor) => actor.id
+  );
+  const kept = (value: string) =>
+    closes
+      .filter((item) => matchesFilters(item, [{ id: "closed", value }]))
+      .map(({ issue }) => issue.key);
+  expect(kept("2026-11-03..2026-11-10")).toEqual(["CORE-2"]);
+  expect(kept("2026-11-03..")).toEqual(["CORE-2", "CORE-3"]);
+  expect(kept("no window")).toEqual(["CORE-1", "CORE-2", "CORE-3", "CORE-4"]);
+});
+
 test("fuzzy search requires every word, tolerates one edit only for long words", () => {
   const searchable = items[0];
   if (!searchable) throw new Error("Search fixture has no rows");
@@ -111,7 +133,6 @@ test("facet counts apply search and every other filter, not their own", () => {
     { id: "status", value: ["todo"] },
     { id: "labels", value: ["backend"] },
   ];
-  // The project's own spelling of a label is the facet, in the table as on the Board.
   expect([...facetCounts(items, "labels", filters, "search")]).toEqual([
     ["FrontEnd", 1],
     ["backend", 1],
@@ -121,8 +142,6 @@ test("facet counts apply search and every other filter, not their own", () => {
     ["todo", 1],
     ["testing", 1],
   ]);
-  // A URL keeps the casing it carries — one spelling for the table and the Board — and the
-  // matching is what is case-insensitive.
   expect(
     readUrl(new URLSearchParams("label=FrontEnd")).filters.find(({ id }) => id === "labels")?.value
   ).toEqual(["FrontEnd"]);
@@ -140,7 +159,7 @@ test("URL round trip preserves Board status and label params plus every table co
       { id: "priority", desc: true },
       { id: "key", desc: false },
     ],
-    grouping: ["epic"],
+    grouping: ["claim"],
     search: "two words",
     page: 3,
     pageSize: 25,
@@ -159,6 +178,50 @@ test("URL round trip preserves Board status and label params plus every table co
   );
 });
 
+test.each(["group=epic", "sort=epic", "sort=-epic", "f.epic=CORE-9%20%C2%B7%20Platform"])(
+  "an address with %s opens the list without that part, and with the rest",
+  (part) => {
+    const rest = "status=testing&q=parser&f.priority=0&page=2&size=25";
+    const opened = readUrl(new URLSearchParams(`${part}&${rest}`));
+    expect(opened).toEqual(readUrl(new URLSearchParams(rest)));
+    expect(opened.filters).toEqual([
+      { id: "status", value: ["testing"] },
+      { id: "priority", value: ["0"] },
+    ]);
+    expect([...writeUrl(new URLSearchParams(`${part}&${rest}`), opened).keys()].sort()).toEqual(
+      [...new URLSearchParams(rest).keys()].sort()
+    );
+  }
+);
+
+test("an address that sorts by epic among other columns keeps the other columns", () => {
+  expect(readUrl(new URLSearchParams("sort=epic,-priority")).sorting).toEqual([
+    { id: "priority", desc: true },
+  ]);
+});
+
+test("an issue labelled epic is a row as each other issue is, and is queued as they are", () => {
+  const rows = buildItems(
+    [
+      issue("CORE-1", { labels: ["epic", "legion"], title: "Platform" }),
+      issue("CORE-2", { labels: ["legion"], parent: "CORE-1", title: "Parser" }),
+      issue("CORE-3", { title: "Scanner" }),
+    ],
+    (actor) => actor.id
+  );
+  expect(rows.map(({ issue, queue }) => [issue.key, queue])).toEqual([
+    ["CORE-1", 1],
+    ["CORE-2", 2],
+    ["CORE-3", undefined],
+  ]);
+  expect(
+    rows.filter((row) => matchesSearch(row, "Platform")).map(({ issue }) => issue.key)
+  ).toEqual(["CORE-1"]);
+  expect(rows.filter((row) => matchesSearch(row, "epic")).map(({ issue }) => issue.key)).toEqual([
+    "CORE-1",
+  ]);
+});
+
 test("Start next ranks the selected rows in queue order and skips the ones already ahead", () => {
   const rows = (keys: string[]) =>
     buildItems(
@@ -172,7 +235,6 @@ test("Start next ranks the selected rows in queue order and skips the ones alrea
     { key: "B", input: { rank: { before: "C" } } },
   ]);
   expect(startNextWrites(queue, ["A", "B", "C", "D"])).toEqual([]);
-  // The same function picks up an action a reload cut short: only the ranks still behind.
   expect(startNextWrites(rows(["C", "A", "B", "D"]), ["B", "C"])).toEqual([
     { key: "B", input: { rank: { before: "C" } } },
   ]);
@@ -185,19 +247,9 @@ test("Start next ranks the selected rows in queue order and skips the ones alrea
   ]);
 });
 
-// The server matches a label on `lower(label)`, so an issue labelled `Legion` is queued and one
-// labelled `Epic` is an epic, exactly as the lower-case spellings are.
-test("the legion and epic labels are matched case-insensitively", () => {
+test("the legion label is matched case-insensitively", () => {
   expect(isQueued(issue("A", { labels: ["Legion"] }))).toBe(true);
   expect(isQueued(issue("A", { labels: ["LEGION"], status: "testing" }))).toBe(false);
-  expect(isEpic(issue("A", { labels: ["Epic"] }))).toBe(true);
-  expect(isEpic(issue("A", { labels: ["epic"], status: "done" }))).toBe(false);
-  const rows = buildItems(
-    [issue("A", { labels: ["Epic"] }), issue("B", { parent: "A", labels: ["Legion"] })],
-    (actor) => actor.id
-  );
-  expect(rows.find((row) => row.issue.key === "B")?.queue).toBe(1);
-  expect(rows.find((row) => row.issue.key === "B")?.epicKey).toBe("A");
 });
 
 test("Nobody or lapsed picks unheld and takeable claims, and ?unclaimed=1 still sets it", () => {
@@ -207,7 +259,6 @@ test("Nobody or lapsed picks unheld and takeable claims, and ?unclaimed=1 still 
   const rows = buildItems(
     [held, issue("B")],
     (actor) => actor.id,
-    [],
     (row) => row.key === "B"
   );
   const picked = [{ id: "claim", value: [UNCLAIMED_FACET] }];
@@ -221,52 +272,9 @@ test("Nobody or lapsed picks unheld and takeable claims, and ?unclaimed=1 still 
   ]);
   const fromLink = readUrl(new URLSearchParams("unclaimed=1"));
   expect(fromLink.filters.find(({ id }) => id === "claim")?.value).toEqual([UNCLAIMED_FACET]);
-  // And a view written back from it keeps the parameter the Board's own chip reads.
   expect(writeUrl(new URLSearchParams(), fromLink).get("unclaimed")).toBe("1");
 });
 
-test("an open root labelled epic is a row of its own, and equal titles never merge groups", () => {
-  const rows = buildItems(
-    [
-      issue("A", { labels: ["epic"], title: "Same" }),
-      issue("B", { labels: ["epic"], title: "Same" }),
-      issue("C", { parent: "A" }),
-      issue("D", { parent: "C" }),
-      issue("E", { parent: "B" }),
-    ],
-    (actor) => actor.id
-  );
-  expect(rows.find((row) => row.issue.key === "A")?.epicKey).toBe("A");
-  expect(rows.find((row) => row.issue.key === "B")?.epicKey).toBe("B");
-  expect(rows.find((row) => row.issue.key === "D")?.epicKey).toBe("A");
-  expect(rows.find((row) => row.issue.key === "D")?.epic).not.toBe(
-    rows.find((row) => row.issue.key === "E")?.epic
-  );
-});
-
-test("a closed intermediate parent does not hide an open root epic", () => {
-  const rows = buildItems(
-    [issue("A", { labels: ["epic"] }), issue("C", { parent: "B" })],
-    (actor) => actor.id,
-    [issue("B", { parent: "A", status: "done" })]
-  );
-  expect(rows.find((row) => row.issue.key === "C")?.epicKey).toBe("A");
-});
-
-test("a merge crosses closed intermediates but does not flatten an open subtree", () => {
-  const rows = [
-    issue("A", { labels: ["epic"] }),
-    issue("B", { parent: "A", status: "done" }),
-    issue("C", { parent: "B" }),
-    issue("D", { parent: "C" }),
-    issue("E", { parent: "A" }),
-    issue("F", { parent: "B", status: "done" }),
-    issue("G", { parent: "F" }),
-  ];
-  expect(mergeMembers(rows, "A")).toEqual(["C", "E", "G"]);
-});
-
-// B1: a `?status=` this bundle does not know is still the reader's filter, under its own text.
 test("an unknown status keeps its own text and its place in the picks", () => {
   const show = columnFilterSpec("status");
   if (show?.kind !== "picks" || show.show === undefined) throw new Error("the status filter");
@@ -278,20 +286,17 @@ test("an unknown status keeps its own text and its place in the picks", () => {
   ]);
 });
 
-// O1: the view the table opens with says nothing in a link, and comes back when read.
 test("a shared link leaves out the default status set and reads it back", () => {
   const params = writeUrl(new URLSearchParams(), { ...defaultView, search: "rank" });
   expect(params.get("status")).toBeNull();
   expect(params.get("nofilter")).toBeNull();
   expect(readUrl(params).filters).toEqual(defaultView.filters);
-  // An empty selection is still expressible, and still means every status.
   expect(writeUrl(new URLSearchParams(), { ...defaultView, filters: [] }).get("nofilter")).toBe(
     "1"
   );
   expect(readUrl(new URLSearchParams("nofilter=1")).filters).toEqual([]);
 });
 
-// O2: Key filters by what the reader types, not by a list of every issue.
 test("the Key column filters by typed text", () => {
   const key = columnFilterSpec("key");
   expect(key?.kind).toBe("text");
@@ -301,15 +306,12 @@ test("the Key column filters by typed text", () => {
   expect(matchesFilters(item, [{ id: "key", value: "CORE-9" }])).toBe(false);
 });
 
-// I3: a key reads as a number where it is one, and the empty group reads last.
 test("groups order by number inside a name, with the empty group last", () => {
-  expect(compareGroups("epic", "CORE-2 · Two", "CORE-10 · Ten")).toBeLessThan(0);
-  expect(compareGroups("epic", "No epic", "CORE-10 · Ten")).toBeGreaterThan(0);
+  expect(compareGroups("claim", "worker 2", "worker 10")).toBeLessThan(0);
   expect(compareGroups("claim", "Nobody", "zoe")).toBeGreaterThan(0);
   expect(compareGroups("assignee", "Unassigned", "alice")).toBeGreaterThan(0);
 });
 
-// F8: nothing typed matches every row, before any of the work a query needs.
 test("a blank search matches every row", () => {
   const item = buildItems([issue("CORE-1")], () => "")[0];
   if (item === undefined) throw new Error("no item");
@@ -325,8 +327,6 @@ test("a narrowing names its issues in the URL, lifts the status filter, and is r
   );
   expect(picked.get("only")).toBe("CORE-1,CORE-2");
   expect(picked.get("onlyLabel")).toBe("Finished last week");
-  // Finished work shows: the status filter goes, `nofilter=1` keeps the empty pick, and the
-  // reader lands on the first page. Every other control stays as it was.
   expect(picked.has("status")).toBe(false);
   expect(picked.get("nofilter")).toBe("1");
   expect(picked.has("page")).toBe(false);
@@ -353,7 +353,6 @@ test("the view carries the narrowing through a read and a write of the URL", () 
   const view = readUrl(new URLSearchParams("only=CORE-1,CORE-2&onlyLabel=Finished&nofilter=1"));
   expect(view.selection?.label).toBe("Finished");
   expect([...(view.selection?.keys ?? [])]).toEqual(["CORE-1", "CORE-2"]);
-  // A control the reader moves while the table is narrowed keeps the narrowing.
   const written = writeUrl(new URLSearchParams("only=CORE-1,CORE-2&onlyLabel=Finished"), {
     ...view,
     search: "rank",
@@ -361,7 +360,6 @@ test("the view carries the narrowing through a read and a write of the URL", () 
   expect(written.get("only")).toBe("CORE-1,CORE-2");
   expect(written.get("onlyLabel")).toBe("Finished");
   expect(written.get("q")).toBe("rank");
-  // A narrowing with no words of its own writes no `onlyLabel`, and reads back as the default.
   const unnamed = writeUrl(new URLSearchParams(), readUrl(new URLSearchParams("only=CORE-1")));
   expect(unnamed.get("only")).toBe("CORE-1");
   expect(unnamed.has("onlyLabel")).toBe(false);
@@ -372,7 +370,7 @@ test("a stateKey prefixes the table's own controls and leaves the bare ones to t
   const state = {
     ...defaultView,
     sorting: [{ id: "key", desc: true }],
-    grouping: ["epic"],
+    grouping: ["claim"],
     search: "rank",
     page: 2,
     pageSize: 25,
@@ -380,29 +378,23 @@ test("a stateKey prefixes the table's own controls and leaves the bare ones to t
   };
   const scoped = writeUrl(new URLSearchParams("sort=-priority&q=other"), state, "advances");
   expect(scoped.get("advances.sort")).toBe("-key");
-  expect(scoped.get("advances.group")).toBe("epic");
+  expect(scoped.get("advances.group")).toBe("claim");
   expect(scoped.get("advances.q")).toBe("rank");
   expect(scoped.get("advances.page")).toBe("3");
   expect(scoped.get("advances.size")).toBe("25");
   expect(scoped.get("advances.nofilter")).toBe("1");
   expect(scoped.get("advances.label")).toBe("frontend");
-  // The page's other table is written bare, and neither table touches the other's keys.
   expect(scoped.get("sort")).toBe("-priority");
   expect(scoped.get("q")).toBe("other");
   expect(readUrl(scoped, "advances")).toEqual(state);
   expect(readUrl(scoped).sorting).toEqual([{ id: "priority", desc: true }]);
   expect(readUrl(scoped).search).toBe("other");
   expect(readUrl(scoped).filters).toEqual(defaultView.filters);
-  // A table with no stateKey writes what this page has always published.
   const bare = writeUrl(new URLSearchParams(), state);
   expect(bare.get("sort")).toBe("-key");
   expect([...bare.keys()].some((key) => key.includes("advances."))).toBe(false);
 });
 
-// An unrelated write must leave the address's own value whole: the search box caps what the
-// reader types (`useTableAddress`'s `setSearch`), and the table rewrites every field on any
-// sort, group, filter or page change, so a cut on the way in would shorten a longer `?q=` a
-// link carried as soon as the reader pressed a header.
 test("a sort or a page step leaves a longer ?q= a link carried whole", () => {
   const long = "x".repeat(SEARCH_QUERY_MAX + 200);
   const linked = new URLSearchParams(`q=${long}`);
@@ -411,8 +403,100 @@ test("a sort or a page step leaves a longer ?q= a link carried whole", () => {
   expect(sorted.get("q")).toBe(long);
   const paged = writeUrl(sorted, { ...readUrl(sorted), page: 2 });
   expect(paged.get("q")).toBe(long);
-  // The same under a prefix, which is what the priorities page's work tables write.
   const prefixed = new URLSearchParams(`w.q=${long}`);
   expect(readUrl(prefixed, "w").search).toBe(long);
   expect(writeUrl(prefixed, { ...readUrl(prefixed, "w"), page: 1 }, "w").get("w.q")).toBe(long);
+});
+
+test("a table read in pages opens in the server's order, and its link names only another sort", () => {
+  expect(readUrl(new URLSearchParams(), "w", SERVER_ORDER).sorting).toEqual([]);
+  expect(readUrl(new URLSearchParams(), "w").sorting).toEqual(defaultView.sorting);
+  const opened = readUrl(new URLSearchParams(), "w", SERVER_ORDER);
+  expect(writeUrl(new URLSearchParams(), opened, "w", SERVER_ORDER).get("w.sort")).toBeNull();
+  const sorted = { ...opened, sorting: [{ id: "key", desc: true }] };
+  const link = writeUrl(new URLSearchParams(), sorted, "w", SERVER_ORDER);
+  expect(link.get("w.sort")).toBe("-key");
+  expect(readUrl(link, "w", SERVER_ORDER).sorting).toEqual([{ id: "key", desc: true }]);
+  const queued = { ...opened, sorting: defaultView.sorting };
+  expect(writeUrl(new URLSearchParams(), queued, "w", SERVER_ORDER).get("w.sort")).toBe("queue");
+});
+
+test("only a view its read answers in the server's order draws before the whole read is in", () => {
+  const opened = { ...defaultView, sorting: [] };
+  const rowsIn = 200;
+  expect(viewAnsweredByRead(opened, false, rowsIn)).toBe(true);
+  expect(viewAnsweredByRead({ ...opened, filters: [] }, true, rowsIn)).toBe(true);
+  expect(viewAnsweredByRead(opened, true, rowsIn)).toBe(false);
+  expect(viewAnsweredByRead({ ...opened, filters: [] }, false, rowsIn)).toBe(false);
+  expect(viewAnsweredByRead({ ...opened, page: 3 }, false, rowsIn)).toBe(true);
+  const waits = [
+    { ...opened, sorting: [{ id: "key", desc: true }] },
+    { ...opened, sorting: defaultView.sorting },
+    { ...opened, grouping: ["epic"] },
+    { ...opened, search: "rank" },
+    { ...opened, filters: [...opened.filters, { id: "assignee", value: ["ada"] }] },
+    { ...opened, filters: [{ id: "status", value: ["todo"] }] },
+    { ...opened, selection: { keys: new Set(["CORE-1"]), label: "Picked" } },
+    { ...opened, page: 4 },
+    { ...opened, page: 9 },
+  ];
+  for (const view of waits) expect(viewAnsweredByRead(view, false, rowsIn)).toBe(false);
+});
+
+test("document table addresses express only departures from each query's starting view", () => {
+  const query = { labels: ["verified"], projects: [], statuses: [], priorities: [] };
+  const unfiltered = issueQueryStart(query);
+  const start = issueQueryStart({ ...query, statuses: ["todo"], priorities: ["P2", "none"] });
+  const other = new URLSearchParams("only=CORE-1&list2.page=3&list1.group=status&list1.q=ignored");
+  expect(readUrl(other, "list1", SERVER_ORDER, unfiltered)).toMatchObject({
+    sorting: [],
+    grouping: [],
+    filters: [],
+    search: "",
+    page: 0,
+    pageSize: 50,
+    selection: null,
+  });
+  const defaulted = readUrl(other, "list1", SERVER_ORDER, start);
+  expect(defaulted.filters).toEqual([
+    { id: "status", value: ["todo"] },
+    { id: "priority", value: ["2", ""] },
+  ]);
+  expect(writeUrl(other, defaulted, "list1", SERVER_ORDER, start).toString()).toBe(
+    "only=CORE-1&list2.page=3"
+  );
+  const address = writeUrl(
+    other,
+    {
+      ...defaulted,
+      sorting: [{ id: "key", desc: true }],
+      filters: [],
+      page: 1,
+      pageSize: 25,
+    },
+    "list1",
+    SERVER_ORDER,
+    start
+  );
+  expect([...address]).toEqual([
+    ["only", "CORE-1"],
+    ["list2.page", "3"],
+    ["list1.sort", "-key"],
+    ["list1.nofilter", "1"],
+    ["list1.nofilter", "priority"],
+    ["list1.page", "2"],
+    ["list1.size", "25"],
+  ]);
+  expect(readUrl(address, "list1", SERVER_ORDER, start)).toMatchObject({
+    sorting: [{ id: "key", desc: true }],
+    filters: [],
+    page: 1,
+    pageSize: 25,
+  });
+  expect(readUrl(address, "list2", SERVER_ORDER, start)).toMatchObject({
+    sorting: [],
+    filters: defaulted.filters,
+    page: 2,
+    pageSize: 50,
+  });
 });

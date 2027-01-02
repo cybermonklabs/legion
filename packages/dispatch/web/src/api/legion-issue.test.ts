@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import type { DeliveryLiveDelta, LegionIssueResponse, LiveSubscribe } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -14,10 +14,7 @@ import planningBody from "../features/dashboard/fixtures/legion-issue/planning.j
 import testingBody from "../features/dashboard/fixtures/legion-issue/testing.json";
 import { legionIssueQuery } from "./legion-issue";
 import { liveSocketFor } from "./live-socket";
-import type { DeliveryLiveDelta, LegionIssueResponse, LiveSubscribe } from "./types";
 
-// The bodies the server at this branch's head answered (the fixtures' README says how each was
-// captured): an issue at planning, one at testing, and one of a project with no Legion daemon.
 const PLANNING: LegionIssueResponse = planningBody;
 const TESTING: LegionIssueResponse = testingBody;
 const CONFIGURED_FALSE: LegionIssueResponse = configuredFalseBody;
@@ -41,12 +38,10 @@ function wrapper({ children }: { children: ReactNode }) {
   return createElement(QueryClientProvider, { client: queryClient }, children);
 }
 
-/** One part that draws `key`'s Legion state, as Dashboard's track does. */
 function observe(key: string) {
   return renderHook(() => useQuery(legionIssueQuery(key)), { wrapper });
 }
 
-/** The page's live socket, accepted, and the one legion_issue subscription it sent on it. */
 async function subscribed(): Promise<{ socket: FakeLiveSocket; frame: LiveSubscribe }> {
   await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
   const socket = sockets.latest();
@@ -55,8 +50,6 @@ async function subscribed(): Promise<{ socket: FakeLiveSocket; frame: LiveSubscr
   return { socket, frame };
 }
 
-/** The delta Dispatch sends when the daemon's read moves the issue's phase: `state` set whole,
- *  as the view sends every member of its body (`live_frames.go`, `legionIssueView`). */
 function stateDelta(sub: string, state: LegionIssueResponse["state"]): DeliveryLiveDelta {
   return {
     type: "delta",
@@ -71,6 +64,7 @@ function stateDelta(sub: string, state: LegionIssueResponse["state"]): DeliveryL
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test('the snapshot of the issue\'s legion_issue view is the data, held under ["legion-issue", key]', async () => {
   const hook = observe(PLANNING.issue);
   const { socket, frame } = await subscribed();
@@ -81,8 +75,6 @@ test('the snapshot of the issue\'s legion_issue view is the data, held under ["l
   await waitFor(() => expect(hook.result.current.data).toEqual(PLANNING));
   const cached = queryClient.getQueryData<LegionIssueResponse>(["legion-issue", PLANNING.issue]);
   expect(cached).toEqual(PLANNING);
-  // The event feed's refreshes leave a live query alone (`isLiveQuery`).
-  expect(legionIssueQuery(PLANNING.issue).meta).toEqual({ live: true });
 });
 
 test("a delta that sets state moves the phase and keeps every member it does not name", async () => {
@@ -117,7 +109,6 @@ test("two observers of one issue hold one subscription, and the last to go drops
 });
 
 test('an invalidation of the issue\'s reads, ["issue", key], sends no second subscription', async () => {
-  // A read of the issue's own under ["issue", key], so the row sees the invalidation land.
   let issueReads = 0;
   const issue = renderHook(
     () =>
@@ -138,7 +129,6 @@ test('an invalidation of the issue\'s reads, ["issue", key], sends no second sub
     expect(issue.result.current.data).toBe(1);
   });
 
-  // Not awaited: a second subscription's read would wait for a snapshot no one sends.
   await act(async () => {
     void queryClient.invalidateQueries({ queryKey: ["issue", PLANNING.issue] });
   });

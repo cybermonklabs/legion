@@ -1,87 +1,58 @@
-/** Each stack's Postgres server, from one of the two providers a caller names.
- *
- *  A stack is a whole harness of its own (`e2e/harness-pool.ts`), and `e2e/seed.ts` truncates its
- *  database before every row, so two stacks cannot share one: the pool starts a server per stack
- *  and hands it to that stack's Dispatch servers and psql as `DATABASE_URL`.
- *
- *  - `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest the caller names: a
- *    developer's path on a machine with Docker and no Postgres binaries, and the path of every
- *    CI job that runs the suite on the runner rather than in the browser image - the `visual`,
- *    `multiprocess` and `embedder` jobs of `.github/workflows/dispatch-browser.yaml` and the
- *    browser half of `.github/workflows/ci-job-dispatch-two-builds.yaml` - since the binaries of
- *    an image a job does not run in are no route for it.
- *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`
- *    and `alone` jobs' path and an issue pod's: those two jobs of that workflow run in a
- *    container that carries PostgreSQL 18 with `vector`, where there are Postgres binaries and
- *    no Docker socket, and they name that installation's directory.
- *
- *  Both keep the stack's data under the run's own temporary directory, which the pool makes and
- *  removes (`e2e/harness-pool.ts`), and both serve on a unix socket in a directory of the stack's
- *  own there and on no TCP port: Postgres binds no socket it is handed, and a TCP port found free
- *  and given to it by number is any other process's to take before it binds it. The server's dev
- *  sign-in refuses a `DATABASE_URL` whose host is neither loopback nor a unix socket
- *  (`e2e/run-server.sh`).
- *
- *  The binaries provider runs `initdb` once per run and copies the data directory it made per
- *  stack, because `initdb` is the cost that grows with the stacks: measured in an issue pod, from
- *  nothing to every stack answering `select 1`, `initdb` per stack took 3.7-4.1 s at 2 stacks and
- *  7.1-8.3 s at 4, against 4.5-6.0 s and 5.9-6.2 s for one `initdb` and a copy per stack, which
- *  is flat in the stacks because only the copies grow. The template carries the stack's database
- *  and its pgvector extension, which migration 0072 needs, and not the migrations: the server
- *  applies those at boot, as it does today against a fresh database, and a template the same pod
- *  measured with them applied cost 5.7-6.2 s at 2 stacks and 7.7-8.7 s at 4 — more than it saves,
- *  since the 1.0 s of migrations it takes out of a stack's boot runs in every stack at once.
- *
- *  With `DISPATCH_E2E_PG_STALL_DIR` set, each provider builds e2e/fsync-stall.c into that
- *  directory and starts every server with it preloaded, at the same path, so a row can make the
- *  disk stop answering (e2e/disk-stall.ts). */
-import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statfsSync,
+} from "node:fs";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { goOutput } from "@legion/test-fixtures/go-command";
 
+import { rebaseArchiveClock } from "./archive-clock";
+import {
+  previousPgDigestVariable,
+  previousPgKeyVariable,
+  supervisedStackVariable,
+} from "./cross-build-channel";
 import { buildStallLibrary, diskStallDir, stallEnvironment } from "./disk-stall";
-import { Interrupted } from "./local-instance-support";
-import { sqlAt } from "./psql";
+import { directoryKey, reapIfAbandoned, startTimeOf, stopReaping } from "./harness-reaper";
+import {
+  announceWait,
+  Interrupted,
+  interruptedBefore,
+  Supervisor,
+  watchOutput,
+} from "./local-instance-support";
+import {
+  stackDatabaseName as databaseName,
+  databaseUrl,
+  migratedDatabaseName,
+  openPsql,
+  sql,
+  sqlAt,
+} from "./psql";
+import { joinErrors, messageOf, tearDown } from "./teardown-errors";
 
 const execFileAsync = promisify(execFile);
 
-/** A `docker run` of this image serves one stack. */
 export const pgImageVariable = "DISPATCH_E2E_PG_IMAGE";
-/** This directory's `initdb` and `pg_ctl` serve every stack. */
 export const pgBinVariable = "DISPATCH_E2E_PG_BIN";
-/** The connections a stack's server must allow beyond its superuser reserve, as
- *  `connectionsArgs` prints them, given by a caller that cannot run `go`. */
 export const pgConnectionsVariable = "DISPATCH_E2E_PG_CONNECTIONS";
 
-/** The database every stack's server holds, named the same in each: the stacks are separate
- *  clusters, and nothing outside a stack reads it. */
-const databaseName = "dispatch_e2e";
-/** packages/envoy, the Go module `connectionsArgs` runs in. */
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
-/** `go` with these prints `testlimits.ServerConnections`
- *  (packages/envoy/internal/dispatch/testlimits): the connections a Dispatch test server must
- *  allow beyond its superuser reserve. */
 const connectionsArgs = ["run", "./internal/dispatch/store/cmd/connections"];
-/** Postgres's default `superuser_reserved_connections`. The harness does not set it, so each
- *  stack's server keeps this many slots for superusers, and the suite's connections get none. */
 const superuserReserved = 3;
-/** A stack's connection limit: `testlimits.ServerConnections` plus `superuserReserved`. It comes
- *  from the Go code, so the harness holds no count of a Dispatch process's pool. A server that
- *  allows fewer does not fail where the size is wrong. It fails later, as a 53300 refusal inside
- *  a room, a lease or a socket, and nothing in that failure names the cause. The first stack
- *  that starts reads it, once per run.
- *
- *  `DISPATCH_E2E_PG_CONNECTIONS`, when set, is that number. Every CI job that starts stacks here
- *  sets it from a step that runs `connectionsArgs` before its browser step: the `shard` and
- *  `alone` jobs of `.github/workflows/dispatch-browser.yaml` run in a container with no Go, so
- *  their `binaries` job runs it, and the `visual`, `multiprocess` and `embedder` jobs of that
- *  file and the `dispatch-two-builds` job of `.github/workflows/ci-job-dispatch-two-builds.yaml`
- *  each run it in a step of their own, outside their browser steps' budgets. Unset, which is a
- *  developer's or an issue pod's run, where Go is installed, the harness runs `go` with
- *  `connectionsArgs` itself. */
 let maxConnections: Promise<number> | undefined;
 async function readMaxConnections(env: NodeJS.ProcessEnv): Promise<number> {
   const given = env[pgConnectionsVariable];
@@ -98,10 +69,10 @@ async function readMaxConnections(env: NodeJS.ProcessEnv): Promise<number> {
   const named = `\`go ${connectionsArgs.join(" ")}\` in ${envoyDirectory}`;
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync("go", connectionsArgs, { cwd: envoyDirectory }));
+    stdout = await goOutput(connectionsArgs, { cwd: envoyDirectory });
   } catch (error) {
     throw new Error(
-      `The Dispatch e2e harness cannot start: ${named} failed: ` +
+      "The Dispatch e2e harness cannot start: " +
         `${error instanceof Error ? error.message : String(error)}`
     );
   }
@@ -114,112 +85,146 @@ async function readMaxConnections(env: NodeJS.ProcessEnv): Promise<number> {
   }
   return server + superuserReserved;
 }
-/** `text` as a positive whole number, one optional trailing newline allowed; else undefined. */
 function positiveWholeNumber(text: string): number | undefined {
   const printed = /^([1-9][0-9]*)\n?$/.exec(text)?.[1];
   const value = printed === undefined ? Number.NaN : Number(printed);
   return Number.isSafeInteger(value) ? value : undefined;
 }
-/** A stack's server. Its data dies with the run and its database is 46 MB with a working set of
- *  one scenario's rows, so each setting here gives up something only a database that outlives
- *  its run can use. What each costs if the database were real is on its own line. Measured in an
- *  issue pod over two stacks and 58 rows of `inbox` and `search`, none of them moves the reset's
- *  own median (51.5 ms before, 52.0 ms after): they take work off a stack's server that this
- *  pod's two cores were not short of, and the runner's four are. */
 const settings = [
-  // Crash safety. Nothing here survives the run, so a cluster that dies loses nothing anyone
-  // reads: a real database would lose committed transactions (`synchronous_commit`) or the
-  // whole cluster (`fsync`, `full_page_writes`) to a power cut. With these off no commit waits
-  // for the disk, and that is what keeps a runner's disk that stalls for a few seconds out of
-  // the reset: a backend flushing its commit record holds its interrupts and its locks, so a
-  // read mark a closed page left in flight held `user_document_reads` past the reset's 5 s in
-  // merge-group run 44456291758, whose database kept these on
-  // (e2e/read-marker-disk-stall.multiprocess.e2e.ts reproduces it).
+  "shared_preload_libraries=pg_textsearch",
+  "pg_textsearch.compress_segments=off",
   "fsync=off",
   "full_page_writes=off",
   "synchronous_commit=off",
-  // The buffer pool, against the image's 128MB. 64MB holds the whole 46 MB stack database, so
-  // nothing this cluster reads can be evicted, and four stacks' pools are 256MB smaller. A real
-  // database would read its working set back from the operating system on every eviction.
   "shared_buffers=64MB",
-  // Expression JIT. Compiling an expression costs a tenth of a second of pure CPU and earns it
-  // back only over a long scan; no table here is long enough, so a plan whose estimate passes
-  // `jit_above_cost` is an estimate that is wrong. A real database loses that on its analytics.
+  "dynamic_shared_memory_type=mmap",
   "jit=off",
-  // Parallel query. At this size no plan is expected to take a worker, and this makes that
-  // certain: one gather on one stack is four more processes on a runner whose cores are the
-  // bound. A real database loses parallel scans, joins and aggregates.
   "max_parallel_workers_per_gather=0",
-  // WAL. `minimal` is the least this cluster can write and still recover its own crash, and it
-  // writes none at all for a bulk load into a relation the same transaction made or truncated.
-  // It rules out replication and point-in-time recovery, which every real deployment is built
-  // on, and so needs `max_wal_senders=0`.
   "wal_level=minimal",
   "max_wal_senders=0",
-  // Checkpoints. A stack writes far too little WAL to reach `max_wal_size`, so its only
-  // checkpoints are the timed ones - one every five minutes per stack, each writing every dirty
-  // buffer - and a timer longer than any run leaves none. A real database would face a recovery
-  // that replays an hour of WAL, after a checkpoint that wrote all of it at once.
   "checkpoint_timeout=60min",
   "max_wal_size=4GB",
 ];
-/** Every setting a stack's server starts with: its connection limit, then `settings`. */
+const privatePostgresRoot = "/dev/shm";
+const privatePostgresSpace = 1024 ** 3;
+const tmpfsMagic = 0x1021994;
+
+function privatePostgresRootFor(stackDir: string): string {
+  let reason: string;
+  try {
+    const { type, bsize, bavail } = statfsSync(privatePostgresRoot);
+    const free = bsize * bavail;
+    if (type === tmpfsMagic && free >= privatePostgresSpace) return privatePostgresRoot;
+    reason =
+      type === tmpfsMagic
+        ? `${privatePostgresRoot} has ${Math.floor(free / 2 ** 20)} MiB free, and the database needs ${privatePostgresSpace / 2 ** 20} MiB`
+        : `${privatePostgresRoot} is not tmpfs`;
+  } catch (error) {
+    reason = `${privatePostgresRoot} cannot be read: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  console.error(
+    `e2e/harness-postgres.ts: the private PostgreSQL database is in the test's directory: ${reason}`
+  );
+  return stackDir;
+}
+
 async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   maxConnections ??= readMaxConnections(env);
   return [`max_connections=${await maxConnections}`, ...settings];
 }
-/** How long a stack's server may take to answer `select 1`. */
-const readyMs = 120_000;
-/** The port a stack's server is told, which names its socket file (`.s.PGSQL.5432`) in the
- *  stack's own socket directory and binds nothing: each server listens on no TCP address. */
 const socketPort = 5432;
-/** The longest socket path a server can bind: `sun_path` of `struct sockaddr_un` holds 108 bytes
- *  including its terminator, so 107 bytes of path. Measured on this Linux: a 107-byte path binds
- *  and a 108-byte one is refused with EINVAL, "AF_UNIX path too long". */
 const socketPathLimit = 107;
 
-/** One stack's Postgres. */
 export interface StackDatabase {
-  /** The `DATABASE_URL` this stack's servers and psql use. */
   readonly url: string;
-  /** The directory of the unix socket it serves on, which the harness logs and no other stack
-   *  shares. */
   readonly socketDirectory: string;
-  /** Stops the server. `keepLog` asks the image provider to print the container's whole log on
-   *  stderr before the container goes, since it is the one record of what that server said: the
-   *  pool asks for it for a run whose logs it keeps, a failed one, and for a start that failed or
-   *  was interrupted, a SIGTERM during the start included; not when a SIGTERM stops stacks that
-   *  are already up, whose run's outcome it does not know (`e2e/harness-pool.ts`).
-   *  The binaries provider's log is a file under the run's directory (`postgres.log`), which the
-   *  pool keeps or loses with the rest. */
   stop(keepLog: boolean): Promise<void>;
 }
 
-/** The provider a run starts every stack's Postgres from. */
 export interface StackPostgres {
-  /** What a log line and a refusal call it. */
   readonly name: string;
-  /** One stack's server. Everything it leaves behind is under the run's own directory, which the
-   *  pool removes (`e2e/harness-pool.ts`), or a container the returned `stop` removes. `signal`
-   *  is the pool's own stop: a Ctrl-C while this waits for the server to answer ends the wait as
-   *  `Interrupted` rather than as a start that failed. */
   start(index: number, signal?: AbortSignal): Promise<StackDatabase>;
 }
 
-/** The `DATABASE_URL` of `database` on the server whose socket is in `socketDirectory`, signed in
- *  as `user` (`user:password`): no host in the URL's authority, and the directory as `host` in
- *  its query, the form libpq and pgx both read as a unix socket there. The directory is
- *  percent-encoded whole, so neither reads a space, a `+` or a `/` in it as anything else. A
- *  directory holding a comma is refused: pgx and libpq read `host` as a comma-separated list of
- *  hosts however the comma is encoded, so no URL can name that directory to them. A directory
- *  whose socket file would pass `socketPathLimit` is refused too, naming the path and its length:
- *  the binaries provider's own `pg_ctl` says so at once, but the image provider's server binds
- *  the path inside its container, where nothing this process reads says why, so the run would
- *  otherwise spend `ready`'s {@link readyMs} on a server that can never answer and then show
- *  psql's "too long" from the host side. Exported for `__tests__/harness-postgres-darwin.test.ts`,
- *  which holds both refusals: a start would reach this only after `go` has printed the connection
- *  limit and docker has pulled, which is minutes of work this says nothing about. */
-export function socketUrl(user: string, database: string, socketDirectory: string): string {
+interface PreviousArchive {
+  readonly path: string;
+  readonly key: string;
+  readonly digest: string;
+  readonly commit: string;
+}
+
+async function fileSha256(path: string, signal?: AbortSignal): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path, { signal })) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+async function restorePreviousPostgres(
+  bin: string,
+  data: string,
+  archive: PreviousArchive,
+  signal?: AbortSignal
+): Promise<void> {
+  const since = Date.now();
+  try {
+    const expected = readFileSync(archive.key, "utf8");
+    const [commit, postgresHash] = expected.split("\n", 2);
+    if (commit !== archive.commit) {
+      throw new Error(`the archive key names Dispatch B ${commit}, expected ${archive.commit}`);
+    }
+    const actualPostgresHash = await fileSha256(join(bin, "postgres"), signal);
+    if (postgresHash !== `${actualPostgresHash}  -`) {
+      throw new Error("the archive key names a different PostgreSQL binary");
+    }
+    const actualArchiveHash = await fileSha256(archive.path, signal);
+    if (readFileSync(archive.digest, "utf8") !== `${actualArchiveHash}  -\n`) {
+      throw new Error("the previous Dispatch PostgreSQL archive digest does not match");
+    }
+    mkdirSync(data);
+    await execFileAsync("tar", ["-xzf", archive.path, "-C", data], { signal });
+    if (readFileSync(join(data, "dispatch-e2e-template-key"), "utf8") !== expected) {
+      throw new Error("the previous Dispatch PostgreSQL archive key does not match");
+    }
+    const { stdout, stderr } = await execFileAsync(join(bin, "pg_controldata"), [data], {
+      env: { ...process.env, LC_ALL: "C" },
+      signal,
+    });
+    if (
+      stderr ||
+      existsSync(join(data, "postmaster.pid")) ||
+      !/^Database cluster state:\s+shut down$/m.test(stdout)
+    ) {
+      throw new Error(
+        `the database was not cleanly shut down${stderr ? `: ${stderr.trim()}` : ""}`
+      );
+    }
+  } catch (error) {
+    throw new Error(
+      `Cannot restore the previous Dispatch PostgreSQL archive ${archive.path}: ${error}`,
+      {
+        cause: error,
+      }
+    );
+  }
+  console.error(
+    `e2e/harness-postgres.ts: restored a private B database in ${Date.now() - since} ms`
+  );
+}
+
+async function untar(archive: string, data: string, signal?: AbortSignal): Promise<void> {
+  const extract = new Supervisor();
+  const abort = () => extract.interrupt();
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
+  try {
+    await extract.run(["tar", "-xf", archive, "-C", data], process.cwd());
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    await extract.stop(2_000);
+  }
+}
+
+function socketUrl(user: string, database: string, socketDirectory: string): string {
   if (socketDirectory.includes(",")) {
     throw new Error(
       `The Dispatch e2e harness cannot start: the stack's socket directory ${socketDirectory} ` +
@@ -242,9 +247,6 @@ export function socketUrl(user: string, database: string, socketDirectory: strin
   );
 }
 
-/** One stack's server, with a stop under way reported as the interruption it is: psql rejects a
- *  statement the signal killed with an abort of its own, and a run a Ctrl-C stopped reads as
- *  interrupted rather than as a Postgres that would not start. */
 async function stackOf(
   signal: AbortSignal | undefined,
   started: () => Promise<StackDatabase>
@@ -252,92 +254,308 @@ async function stackOf(
   try {
     return await started();
   } catch (error) {
-    if (signal?.aborted === true) throw new Interrupted();
+    if (signal?.aborted === true) throw error instanceof Interrupted ? error : new Interrupted();
     throw error;
   }
 }
 
-/** Waits until `url` answers `select 1`: a server that is up has read its data directory, run
- *  its own recovery and opened its socket. With `pidOne`, it waits until the server that answers
- *  is its container's process 1, read from the first line of its `postmaster.pid`: the image's
- *  entrypoint first runs a server of its own on the same socket to make the database, stops it,
- *  and only then hands the container to the server it was given. A server on a TCP port the
- *  entrypoint's own never listens on was the only one to answer there; on the socket both do. */
+// psql prints no SQLSTATE for a connection it could not open, so this matches the server's own
+// text for SQLSTATE 3D000, a database that does not exist. The bundled PostgreSQL carries no
+// message translations, so that text does not change with the locale.
+const undefinedDatabase = /\bdatabase "([^"]+)" does not exist/;
+
 async function ready(
   url: string,
   what: string,
+  gone: () => boolean,
   signal?: AbortSignal,
   pidOne = false
 ): Promise<void> {
-  const deadline = Date.now() + readyMs;
-  for (;;) {
-    let failure: unknown;
-    try {
-      const statement = pidOne
-        ? "select split_part(pg_read_file('postmaster.pid'), chr(10), 1)"
-        : "select 1";
-      const answer = (await sqlAt(url, [statement], signal)).trim();
-      if (!pidOne || answer === "1") return;
-      failure = `the server that answers is process ${answer}, the entrypoint's own, not process 1`;
-    } catch (error) {
-      // The psql above was killed by the signal, or the one before it was: a stopping run waits
-      // out none of the deadline that is left.
-      if (signal?.aborted === true) throw new Interrupted();
-      failure = error instanceof Error ? error.message : String(error);
+  const statement = pidOne
+    ? "select split_part(pg_read_file('postmaster.pid'), chr(10), 1)"
+    : "select 1";
+  const asked = pidOne ? "the pid of the server that answers" : "select 1";
+  const [answers, answered] = pidOne
+    ? ["answers as its container's process 1", "answered as its container's process 1"]
+    : ["answers select 1", "answered select 1"];
+  const since = Date.now();
+  const waited = announceWait("e2e/harness-postgres.ts", `${what} ${answers}`);
+  try {
+    for (;;) {
+      try {
+        const answer = (await sqlAt(url, [statement], signal)).trim();
+        if (!pidOne || answer === "1") return;
+      } catch (error) {
+        if (signal?.aborted === true) throw interruptedBefore(`${what} ${answered}`, since);
+        const code = (error as NodeJS.ErrnoException).code;
+        if (typeof code === "string" && code !== "ABORT_ERR") {
+          throw new Error(
+            `The Dispatch e2e harness cannot start: psql, which asks ${what} for ${asked}, could ` +
+              `not be started: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+        // An image's entrypoint answers from a temporary server before it creates POSTGRES_DB, so
+        // there a missing database only means process 1 has not started yet.
+        const stderr =
+          error instanceof Error && "stderr" in error ? String(error.stderr).trim() : "";
+        const missing = pidOne ? null : undefinedDatabase.exec(stderr);
+        if (missing !== null) {
+          throw new Error(
+            `The Dispatch e2e harness cannot start: ${what} takes connections but holds no ` +
+              `database ${missing[1]} (SQLSTATE 3D000), and no wait can make one: ${stderr}`
+          );
+        }
+        if (gone()) {
+          throw new Error(
+            `The Dispatch e2e harness cannot start: ${what} stopped before it ${answered}: ` +
+              `${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+      }
+      await sleep(200, undefined, { signal }).catch(() => {});
     }
-    if (Date.now() > deadline) {
-      throw new Error(
-        `The Dispatch e2e harness cannot start: ${what} did not answer within ` +
-          `${readyMs / 1000} s: ${String(failure)}`
-      );
-    }
-    await sleep(200);
+  } finally {
+    waited();
   }
 }
 
-/** Starts the cluster in `data`, with its log and its unix socket in `dir` and no TCP address
- *  (`listen_addresses` empty): its databases are `socketUrl(…, dir)`'s. Returns or throws with no
- *  postmaster of `data` left running. `server` is the environment pg_ctl, and so the postmaster,
- *  runs with. */
+function postmasterGone(data: string): () => boolean {
+  let pid = Number.NaN;
+  try {
+    pid = Number(readFileSync(join(data, "postmaster.pid"), "utf8").split("\n")[0]);
+  } catch {}
+  return () => {
+    if (!Number.isInteger(pid) || pid <= 0) return true;
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  };
+}
+
+const pgCtlStartWait = String(365 * 24 * 60 * 60);
+
+function killServersOf(data: string): void {
+  let pids: string[];
+  try {
+    pids = readdirSync("/proc").filter((entry) => /^\d+$/.test(entry));
+  } catch {
+    return;
+  }
+  for (const pid of pids) {
+    let argv: string[];
+    try {
+      argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    } catch {
+      continue;
+    }
+    const at = argv.indexOf("-D");
+    if (at < 0 || argv[at + 1] !== data || !(argv[0] ?? "").endsWith("postgres")) continue;
+    try {
+      process.kill(Number(pid), "SIGKILL");
+    } catch {}
+  }
+}
+
+function clusterKey(data: string): string {
+  return `Postgres ${data}`;
+}
+
+const logTailLines = 20;
+
+interface LoggedStart {
+  readonly pid: number | undefined;
+  readonly ended: Promise<void>;
+}
+
+function startLogged(
+  file: string,
+  args: readonly string[],
+  log: string,
+  options: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly signal?: AbortSignal;
+    readonly killSignal?: NodeJS.Signals;
+  } = {}
+): LoggedStart {
+  const { env, signal, killSignal = "SIGTERM" } = options;
+  const output = openSync(log, "a");
+  let child: ChildProcess;
+  try {
+    child = spawn(file, args, { env, stdio: ["ignore", output, output] });
+  } finally {
+    closeSync(output);
+  }
+  const ended = Promise.withResolvers<void>();
+  const tail = (): string => {
+    try {
+      return readFileSync(log, "utf8").trimEnd().split("\n").slice(-logTailLines).join("\n");
+    } catch {
+      return "";
+    }
+  };
+  const interrupt = (): void => {
+    child.kill(killSignal);
+  };
+  signal?.addEventListener("abort", interrupt, { once: true });
+  child.once("error", (error) => {
+    signal?.removeEventListener("abort", interrupt);
+    ended.reject(error);
+  });
+  child.once("exit", (code, exitSignal) => {
+    signal?.removeEventListener("abort", interrupt);
+    if (code === 0) ended.resolve();
+    else {
+      ended.reject(
+        new Error(
+          `\`${[basename(file), ...args].join(" ")}\` exited ${code ?? exitSignal} (${log}): ${tail()}`
+        )
+      );
+    }
+  });
+  if (signal?.aborted === true) interrupt();
+  ended.promise.catch(() => {});
+  return { ended: ended.promise, pid: child.pid };
+}
+
 async function startCluster(
   bin: string,
   data: string,
   dir: string,
   what: string,
   env: NodeJS.ProcessEnv,
-  server: NodeJS.ProcessEnv
+  server: NodeJS.ProcessEnv,
+  signal?: AbortSignal
 ): Promise<void> {
   const options = [
     `-p ${socketPort}`,
     "-c listen_addresses=",
     `-k ${dir}`,
+    "-c dynamic_shared_memory_type=mmap",
     ...(await serverSettings(env)).map((s) => `-c ${s}`),
   ];
+  const pgCtl = join(bin, "pg_ctl");
+  const stopArgs = ["-D", data, "-m", "immediate", "-w", "stop"];
+  const stop = [pgCtl, ...stopArgs];
+  const since = Date.now();
+  const waited = announceWait(
+    "e2e/harness-postgres.ts",
+    `${what} takes connections (pg_ctl -w start)`
+  );
   try {
-    await execFileAsync(
-      join(bin, "pg_ctl"),
-      ["-D", data, "-l", join(dir, "postgres.log"), "-o", options.join(" "), "-w", "start"],
-      { env: server }
+    const starting = startLogged(
+      pgCtl,
+      [
+        "-D",
+        data,
+        "-l",
+        join(dir, "postgres.log"),
+        "-o",
+        options.join(" "),
+        "-t",
+        pgCtlStartWait,
+        "-w",
+        "start",
+      ],
+      join(dir, "pg_ctl.log"),
+      { env: server, killSignal: "SIGINT", signal }
     );
+    // `pg_ctl -D` reads the data directory's postmaster.pid, so the run keeps it while this is held.
+    reapIfAbandoned(clusterKey(data), {
+      awaits: starting.pid,
+      commands: [stop],
+      keeps: data,
+      needs: join(data, "postmaster.pid"),
+      start: startTimeOf(starting.pid),
+    });
+    await starting.ended;
+    reapIfAbandoned(clusterKey(data), { commands: [stop], keeps: data });
   } catch (error) {
-    // `pg_ctl -w start` gives up its own wait after `PGCTLTIMEOUT` and exits non-zero, but the
-    // postmaster it started goes on running and holding `postmaster.pid`: a throw that left it
-    // would leave a server serving while the pool removes the data directory under it
-    // (`e2e/harness-pool.ts`). A stop that fails is a server that never started, which is why the
-    // failure the caller sees stays the start's.
-    await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]).catch(
-      () => {}
+    const stopFailure = await execFileAsync(pgCtl, stopArgs).then(
+      () => undefined,
+      (failure: unknown) =>
+        new Error(`the stop of ${what}, which did not start, failed: ${messageOf(failure)}`, {
+          cause: failure,
+        })
     );
-    throw new Error(
-      `The Dispatch e2e harness cannot start: ${what} did not start ` +
-        `(${join(dir, "postgres.log")}): ${error instanceof Error ? error.message : String(error)}`
+    if (signal?.aborted === true) killServersOf(data);
+    // A server pg_ctl could not stop stays with the reaper, which stops it once this process ends.
+    if (stopFailure === undefined) stopReaping(clusterKey(data));
+    if (signal?.aborted === true) {
+      // An interrupted start ends as Interrupted (stackOf), so the stop's failure goes to stderr.
+      if (stopFailure !== undefined)
+        console.error(`e2e/harness-postgres.ts: ${stopFailure.message}`);
+      throw interruptedBefore(`${what} took connections`, since);
+    }
+    throw joinErrors(
+      new Error(
+        `The Dispatch e2e harness cannot start: ${what} did not start ` +
+          `(${join(dir, "postgres.log")}): ${messageOf(error)}`
+      ),
+      stopFailure === undefined ? [] : [stopFailure],
+      `${what} did not start`
+    );
+  } finally {
+    waited();
+  }
+}
+
+async function startPrivateCluster(
+  bin: string,
+  data: string,
+  dir: string,
+  env: NodeJS.ProcessEnv,
+  server: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+  database = databaseName
+): Promise<StackDatabase> {
+  const url = socketUrl("postgres", database, dir);
+  const what = database === databaseName ? "the restored Postgres" : "the fresh Postgres";
+  const settings = await serverSettings(env);
+  if (signal?.aborted) throw new Interrupted(`interrupted before starting ${what}`);
+  // Own the postmaster as a direct child. Cleanup does not depend on pg_ctl or its pid file.
+  const supervisor = new Supervisor();
+  const argv = [
+    join(bin, "postgres"),
+    "-D",
+    data,
+    "-p",
+    String(socketPort),
+    "-k",
+    dir,
+    "-c",
+    "listen_addresses=",
+    ...settings.flatMap((setting) => ["-c", setting]),
+  ];
+  const running = supervisor.startPiped("the private Postgres", argv, dir, server);
+  const log = join(dir, "postgres.log");
+  const output = watchOutput(running, log, () => {});
+  const stop = async (): Promise<void> => {
+    await supervisor.stopOne(running.child, 2_000, "SIGQUIT");
+    await output.drained;
+  };
+  try {
+    await Promise.race([
+      ready(
+        url,
+        what,
+        () => running.child.exitCode !== null || running.child.signalCode !== null,
+        signal
+      ),
+      supervisor.firstExit(),
+    ]);
+    return { socketDirectory: dir, url, stop };
+  } catch (error) {
+    return await tearDown(
+      { error: new Error(`${what} did not start (${log}): ${error}`, { cause: error }) },
+      [[`the stop of ${what}, which did not start`, stop]],
+      `${what} did not start`
     );
   }
 }
 
-/** The disk stall a run asked for (`DISPATCH_E2E_PG_STALL_DIR`, e2e/disk-stall.ts): its
- *  directory, what each server is started with, and the library's build, made once, before the
- *  first server, whichever stack starts first. */
 interface Stall {
   readonly dir: string;
   readonly environment: Readonly<Record<string, string>>;
@@ -362,7 +580,9 @@ function binariesProvider(
   dir: string,
   bin: string,
   env: NodeJS.ProcessEnv,
-  stall: Stall | undefined
+  stall: Stall | undefined,
+  templateArchive: string | undefined,
+  prepare: ((url: string) => Promise<void>) | undefined
 ): StackPostgres {
   for (const tool of ["initdb", "pg_ctl"]) {
     if (!existsSync(join(bin, tool))) {
@@ -372,80 +592,221 @@ function binariesProvider(
       );
     }
   }
-  /** What pg_ctl, and so each postmaster, runs with. */
   const server: NodeJS.ProcessEnv =
     stall === undefined ? process.env : { ...process.env, ...stall.environment };
-  /** The one `initdb` of the run, with the stack database and its pgvector extension, copied per
-   *  stack. Started once however many stacks ask for it. */
+  const previousKey = env[previousPgKeyVariable];
+  const freshWebStack = env[supervisedStackVariable] === "web";
+  const previousDigest = env[previousPgDigestVariable];
+  let previousArchive: PreviousArchive | undefined;
+  if (previousKey || previousDigest) {
+    const commit = env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE;
+    if (!previousKey || !previousDigest || !templateArchive || !commit) {
+      throw new Error("the previous Dispatch PostgreSQL archive needs its key, digest and release");
+    }
+    previousArchive = { path: templateArchive, key: previousKey, digest: previousDigest, commit };
+  }
   let template: Promise<string> | undefined;
+  const initializeArgs = (data: string): string[] => [
+    "-D",
+    data,
+    "-U",
+    "postgres",
+    "--auth=trust",
+    "--no-sync",
+    "-E",
+    "UTF8",
+  ];
+  const seed = async (admin: string, url: string, signal?: AbortSignal): Promise<void> => {
+    await sqlAt(admin, [`create database ${databaseName}`], signal);
+    await sqlAt(url, ["create extension vector"], signal);
+  };
+  const extractWithStall = async (
+    archive: string,
+    data: string,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const settled = await Promise.allSettled([untar(archive, data, signal), stall?.built()]);
+    const failures = settled.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : []
+    );
+    const [first, ...rest] = failures;
+    if (failures.length > 0) throw joinErrors(first, rest, `the extraction of ${archive}`);
+  };
   const makeTemplate = async (signal?: AbortSignal): Promise<string> => {
     const templateDir = join(dir, "template");
     const data = join(templateDir, "pgdata");
     mkdirSync(templateDir, { recursive: true });
-    await execFileAsync(join(bin, "initdb"), [
-      "-D",
-      data,
-      "-U",
-      "postgres",
-      "--auth=trust",
-      "--no-sync",
-      "-E",
-      "UTF8",
-    ]);
+    await execFileAsync(join(bin, "initdb"), initializeArgs(data), {
+      env: { ...process.env, TZ: "UTC" },
+    });
     await stall?.built();
-    await startCluster(bin, data, templateDir, "the stacks' Postgres template", env, server);
+    await startCluster(
+      bin,
+      data,
+      templateDir,
+      "the stacks' Postgres template",
+      env,
+      server,
+      signal
+    );
+    const stop = async (): Promise<void> => {
+      await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
+      stopReaping(clusterKey(data));
+    };
     try {
       const admin = socketUrl("postgres", "postgres", templateDir);
-      await ready(admin, "the stacks' Postgres template", signal);
-      await sqlAt(admin, [`create database ${databaseName}`], signal);
-      await sqlAt(
-        socketUrl("postgres", databaseName, templateDir),
-        ["create extension vector"],
-        signal
+      await ready(admin, "the stacks' Postgres template", postmasterGone(data), signal);
+      const url = socketUrl("postgres", databaseName, templateDir);
+      await seed(admin, url, signal);
+      if (prepare !== undefined) {
+        await prepare(url);
+        await sqlAt(
+          admin,
+          [
+            `create database ${migratedDatabaseName} template ${databaseName} allow_connections false`,
+          ],
+          signal
+        );
+      }
+    } catch (error) {
+      return await tearDown(
+        { error },
+        [["the stop of the stacks' Postgres template, which was not made", stop]],
+        "the stacks' Postgres template was not made"
       );
-    } finally {
-      // Whatever happened above: the postmaster is up from `startCluster` on, and a throw that
-      // left it running would leave it serving while the pool removes the data directory under
-      // it.
-      await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "fast", "-w", "stop"]);
     }
+    await stop().catch((error: unknown) => {
+      throw new Error(
+        "The Dispatch e2e harness cannot start: the stacks' Postgres template's server would not " +
+          "stop, and no stack starts from a copy of a running server: " +
+          `${error instanceof Error ? error.message : String(error)}`
+      );
+    });
     return data;
   };
   return {
     name: `the Postgres binaries in ${bin}`,
     start: (index, signal) =>
       stackOf(signal, async (): Promise<StackDatabase> => {
-        template ??= makeTemplate(signal);
         const stackDir = join(dir, `worker-${index}`);
         const data = join(stackDir, "pgdata");
         mkdirSync(stackDir, { recursive: true });
-        // `cp -a` keeps the 0700 a data directory's server refuses to start without.
-        await execFileAsync("cp", ["-a", await template, data]);
+        if (previousArchive || freshWebStack) {
+          const url = socketUrl("postgres", databaseName, stackDir);
+          const scratch = mkdtempSync(
+            join(privatePostgresRootFor(stackDir), "dispatch-e2e-release-pg-")
+          );
+          const key = directoryKey(scratch);
+          reapIfAbandoned(key, { commands: [["rm", "-rf", "--", scratch]] });
+          const removeScratch = (): void => {
+            rmSync(scratch, { force: true, recursive: true });
+            stopReaping(key);
+          };
+          const privateData = join(scratch, "pgdata");
+          const databaseSource = previousArchive ? "restored earlier-B" : "fresh web";
+          console.error(
+            `e2e/harness-postgres.ts: ${databaseSource} PostgreSQL data in ${privateData}`
+          );
+          let db: StackDatabase | undefined;
+          try {
+            if (previousArchive) {
+              // Do not migrate the restored database until B is serving and A upgrades it.
+              await restorePreviousPostgres(bin, privateData, previousArchive, signal);
+              await stall?.built();
+              db = await startPrivateCluster(bin, privateData, stackDir, env, server, signal);
+            } else {
+              await stall?.built();
+              const initialize = new Supervisor();
+              const abort = () => initialize.interrupt();
+              signal?.addEventListener("abort", abort, { once: true });
+              if (signal?.aborted) abort();
+              try {
+                await initialize.run(
+                  [join(bin, "initdb"), ...initializeArgs(privateData)],
+                  stackDir,
+                  {
+                    ...server,
+                    TZ: "UTC",
+                  }
+                );
+              } finally {
+                signal?.removeEventListener("abort", abort);
+                await initialize.stop(2_000);
+              }
+              db = await startPrivateCluster(
+                bin,
+                privateData,
+                stackDir,
+                env,
+                server,
+                signal,
+                "postgres"
+              );
+              await seed(db.url, url, signal);
+            }
+          } catch (error) {
+            return await tearDown(
+              { error },
+              [
+                [
+                  `the stop of the ${databaseSource} PostgreSQL, which did not start`,
+                  async () => {
+                    await db?.stop(true);
+                    // Only after the stop: the reaper removes the data of a server left running.
+                    removeScratch();
+                  },
+                ],
+              ],
+              `stack ${index}'s ${databaseSource} PostgreSQL did not start`
+            );
+          }
+          const stopDatabase = db.stop;
+          return {
+            socketDirectory: stackDir,
+            url,
+            async stop(keepLog) {
+              await stopDatabase(keepLog);
+              removeScratch();
+            },
+          };
+        }
+        if (templateArchive !== undefined) {
+          mkdirSync(data);
+          await extractWithStall(templateArchive, data, signal);
+        } else {
+          template ??= makeTemplate(signal);
+          await execFileAsync("cp", ["-a", await template, data]);
+        }
+        console.error(`startup phase ${Date.now() / 1000} stack ${index}'s Postgres files ready`);
         const what = `stack ${index}'s Postgres`;
-        await startCluster(bin, data, stackDir, what, env, server);
+        await startCluster(bin, data, stackDir, what, env, server, signal);
         const stop = async (): Promise<void> => {
           await execFileAsync(join(bin, "pg_ctl"), ["-D", data, "-m", "immediate", "-w", "stop"]);
+          stopReaping(clusterKey(data));
         };
         const url = socketUrl("postgres", databaseName, stackDir);
         try {
-          await ready(url, what, signal);
+          await ready(url, what, postmasterGone(data), signal);
+          if (templateArchive !== undefined) {
+            await rebaseArchiveClock(
+              templateArchive,
+              data,
+              socketUrl("postgres", "postgres", stackDir),
+              signal
+            );
+          }
         } catch (error) {
-          // The postmaster is up from `startCluster` on, and a wait the run's signal or the
-          // deadline ended returns no `StackDatabase`, so no caller holds a stop for it: the
-          // pool would delete this data directory under a server still serving. A stop that fails
-          // here is a server that is already gone, which is why the failure the caller sees is the
-          // wait's.
-          await stop().catch(() => {});
-          throw error;
+          return await tearDown(
+            { error },
+            [[`the stop of ${what}, which did not start`, stop]],
+            what
+          );
         }
         return { socketDirectory: stackDir, url, stop };
       }),
   };
 }
 
-/** The container's own lines, the last 20 for a refusal that would otherwise say only that
- *  nothing answered (a server that exits at once leaves its reason there and nowhere else), or
- *  all of them for a failed run's record (`StackDatabase.stop`). */
 async function containerLog(container: string, tail: "20" | "all" = "20"): Promise<string> {
   try {
     const { stdout, stderr } = await execFileAsync("docker", ["logs", "--tail", tail, container], {
@@ -465,13 +826,6 @@ function imageProvider(
   env: NodeJS.ProcessEnv,
   stall: Stall | undefined
 ): StackPostgres {
-  // Each stack's server answers on a unix socket in a directory of this machine that docker mounts
-  // into its container. A docker engine that runs its containers in a VM carries no unix socket
-  // across that mount, so the socket would never answer: on macOS, where every engine is such a
-  // VM (Docker Desktop, colima), the run is refused here, by name, before any container starts.
-  // The same holds for a VM-backed engine on Linux, which this cannot read from the platform:
-  // such a run fails at the ready wait with psql finding no socket, and the refusal below names
-  // the variable that runs a local Postgres instead.
   if (process.platform === "darwin") {
     throw new Error(
       `The Dispatch e2e harness cannot start: ${pgImageVariable} serves each stack's Postgres on ` +
@@ -482,8 +836,6 @@ function imageProvider(
         `${pgImageVariable}.`
     );
   }
-  // The stall's directory, read-only at its own path, and the library preloaded into every
-  // process of the container, the server's among them.
   const stalled =
     stall === undefined
       ? []
@@ -503,25 +855,22 @@ function imageProvider(
         const started = await serverSettings(env);
         await stall?.built();
         const container = `dispatch-e2e-pg-${run}-${index}`;
-        // The server's socket directory: a directory of the stack's own under the run's, mounted
-        // where the image's server makes its socket. The server runs as the image's own `postgres`
-        // user, which the directory lets write there (0777, with no sticky bit, under the run's
-        // directory, which only this user may enter), so this user may remove its socket and lock
-        // file with the run however the server ended. Not this process's own user: the image's
-        // entrypoint runs a user its /etc/passwd does not name under nss_wrapper, setting
-        // LD_PRELOAD to that library and unsetting it after initdb, so a disk stall's library
-        // (`stalled` below) would never reach the server.
         const socketDirectory = join(dir, `pg-${index}`);
         const url = socketUrl("postgres:dispatch", databaseName, socketDirectory);
         mkdirSync(socketDirectory, { recursive: true });
         chmodSync(socketDirectory, 0o777);
+        const key = `Postgres container ${container}`;
+        const removal = ["rm", "--force", "--volumes", container];
         const remove = async (): Promise<void> => {
-          await execFileAsync("docker", ["rm", "--force", "--volumes", container]).catch(() => {});
+          await execFileAsync("docker", removal).catch(() => {});
+          stopReaping(key);
         };
         try {
-          await execFileAsync("docker", [
+          const running = execFileAsync("docker", [
             "run",
             "--detach",
+            "--shm-size",
+            "1g",
             "--name",
             container,
             "--user",
@@ -534,21 +883,19 @@ function imageProvider(
             `POSTGRES_DB=${databaseName}`,
             "--env",
             "POSTGRES_INITDB_ARGS=--no-sync",
-            // Nothing is mounted at the data directory, so the image places it itself and it
-            // dies with the container, which is what a stack's data is meant to do. Two mounts
-            // were tried and refused: a bind mount of a directory this process made, which the
-            // image's own user may neither write nor chown, and a tmpfs at
-            // /var/lib/postgresql/data, which this image's Postgres 18 entrypoint reports as
-            // "an unused mount/volume" and then exits, since 18 wants one mount a level up
-            // (docker-library/postgres#1259).
             ...stalled,
             image,
-            // No TCP address: the stack reaches the server through its socket alone, and no port
-            // is published, so none is one another process could take first.
             "-c",
             "listen_addresses=",
             ...started.flatMap((setting) => ["-c", setting]),
           ]);
+          reapIfAbandoned(key, {
+            awaits: running.child.pid,
+            commands: [["docker", ...removal]],
+            start: startTimeOf(running.child.pid),
+          });
+          await running;
+          reapIfAbandoned(key, { commands: [["docker", ...removal]] });
         } catch (error) {
           const said = await containerLog(container);
           await remove();
@@ -557,14 +904,22 @@ function imageProvider(
               `${error instanceof Error ? error.message : String(error)}; the container said: ${said}`
           );
         }
+        const watching = new AbortController();
+        let exited = false;
+        execFileAsync("docker", ["wait", container], { signal: watching.signal }).then(
+          () => {
+            exited = true;
+          },
+          () => {}
+        );
         try {
-          await ready(url, what, signal, true);
-          // The image carries the extension; the database the image made still has to install it,
-          // as migration 0072 needs it.
+          await ready(url, what, () => exited, signal, true);
           await sqlAt(url, ["create extension if not exists vector"], signal);
         } catch (error) {
-          // It is the server inside that never answered. Its own last lines are read before it is
-          // removed.
+          if (error instanceof Interrupted) {
+            await remove();
+            throw error;
+          }
           const said = await containerLog(container);
           await remove();
           throw new Error(
@@ -572,37 +927,33 @@ function imageProvider(
               `${socketDirectory} and then ${error instanceof Error ? error.message : String(error)}; ` +
               `the container said: ${said}`
           );
+        } finally {
+          watching.abort();
         }
         return {
           socketDirectory,
           url,
           stop: async (keepLog) => {
-            // The log of a `services:` container, which GitHub printed at the end of the job,
-            // is what merge-group run 44456291758's failure was read from; a stack's
-            // container goes with its run, so a failed run prints it here first.
             if (keepLog) {
               console.error(
                 `e2e/harness-postgres.ts: ${what} (container ${container}) logged:\n` +
                   (await containerLog(container, "all"))
               );
             }
-            await execFileAsync("docker", ["rm", "--force", "--volumes", container]);
+            await execFileAsync("docker", removal);
+            stopReaping(key);
           },
         };
       }),
   };
 }
 
-/** The provider this run starts its stacks' Postgres from, or undefined when the caller named
- *  none, which is a run against the `DATABASE_URL` it was given. A disk stall the run asked for
- *  goes to whichever provider it names; a run against a `DATABASE_URL` starts no server to give it
- *  to (e2e/disk-stall.ts). */
 export function stackPostgres(options: {
-  /** The run's own temporary directory, which it removes when it ends. */
   readonly dir: string;
-  /** What names this run's containers apart from another run's on one machine. */
   readonly run: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly templateArchive?: string;
+  readonly prepare?: (url: string) => Promise<void>;
 }): StackPostgres | undefined {
   const env = options.env ?? process.env;
   const image = (env[pgImageVariable] ?? "").trim();
@@ -614,8 +965,544 @@ export function stackPostgres(options: {
         "from its initdb and pg_ctl."
     );
   }
+  if (options.templateArchive && bin === "") {
+    throw new Error("preparing a Postgres template requires the Postgres binaries");
+  }
   const stall = stallOf(env);
   if (image !== "") return imageProvider(image, options.dir, options.run, env, stall);
-  if (bin !== "") return binariesProvider(options.dir, bin, env, stall);
+  if (bin !== "")
+    return binariesProvider(options.dir, bin, env, stall, options.templateArchive, options.prepare);
   return undefined;
+}
+
+export type KeptClass = "restored" | "fires" | "server";
+
+/**
+ * A notice the restore sends at its end, as an ordinary trigger of a table it puts back would
+ * send it for the restore's own deletes and inserts. The restore runs under
+ * session_replication_role = replica, where no ordinary trigger fires, and a server learns of
+ * some writes only by such a notice: the delivery workers, for one, read delivery_settings again
+ * only when dispatch_delivery_settings arrives (internal/dispatch/delivery/settings_cache.go), so
+ * without it they would keep the settings of the row before. Each entry is a pg_notify call of a
+ * trigger function as the catalog spells it, its whitespace folded to one space. A payload that
+ * is a string literal is sent once, and only where the snapshot holds one of `tables`, the tables
+ * whose ordinary triggers make the call; PostgreSQL delivers a channel's equal payloads of one
+ * transaction once. A payload that reads the trigger's row (`new.`) is sent for each row the
+ * restore put back into the table `from` names, read from the snapshot's copy under the alias
+ * `new`. block-state.e2e.ts's first row reads the catalog's calls (readSnapshotCatalog, below) and
+ * fails on one this list misses, on an entry no trigger sends, and on other tables than those
+ * whose triggers send it.
+ */
+export type RestoreNotice =
+  | {
+      readonly channel: string;
+      readonly payload: `'${string}'`;
+      readonly tables: readonly string[];
+    }
+  | { readonly channel: string; readonly payload: string; readonly from: string };
+
+export const restoreNotices: readonly RestoreNotice[] = [
+  {
+    channel: "delivery_changes",
+    payload: "''",
+    tables: [
+      "delivery_pull_requests",
+      "delivery_run_jobs",
+      "delivery_runs",
+      "delivery_session_group_members",
+      "delivery_session_groups",
+      "delivery_settings",
+      "issue_facts",
+      "issue_filings",
+    ],
+  },
+  {
+    channel: "delivery_freshness",
+    from: "delivery_settings",
+    payload:
+      "json_build_object( 'last_event_at', new.last_event_at, 'last_reconcile_at', " +
+      "new.last_reconcile_at, 'last_error', case when new.last_error is not null then " +
+      "'The last delivery reconcile failed.' end)::text",
+  },
+  { channel: "dispatch_block_schema", payload: "''", tables: ["graph_nodes"] },
+  { channel: "dispatch_broker_revocations", payload: "''", tables: ["machine_login_revocations"] },
+  {
+    channel: "dispatch_check_states_owed",
+    payload: "''",
+    tables: [
+      "artifact_reviews",
+      "artifact_versions",
+      "check_result_retractions",
+      "check_results",
+      "check_state_serials",
+      "check_states_owed",
+      "ci_check_map_heads",
+      "document_blocks",
+      "issue_external_links",
+      "issue_role_session_holders",
+      "merge_bot_pull_request_claims",
+      "merge_window_repositories",
+      "pull_request_former_heads",
+      "pull_request_heads",
+      "pull_request_window_facts",
+    ],
+  },
+  {
+    channel: "dispatch_check_states_owed",
+    payload: "'review_checks'",
+    tables: ["ci_head_evidence"],
+  },
+  { channel: "dispatch_delivery_intents", payload: "''", tables: ["delivery_intents"] },
+  { channel: "dispatch_delivery_settings", payload: "''", tables: ["delivery_settings"] },
+  { channel: "dispatch_edit_notices", payload: "''", tables: ["document_edit_notices"] },
+  { channel: "dispatch_excerpts_owed", payload: "''", tables: ["refs"] },
+  { channel: "dispatch_github_read_attempts", from: "github_read_attempts", payload: "new.read" },
+  {
+    channel: "dispatch_merge_window",
+    payload: "''",
+    tables: [
+      "merge_window_dispatch_changes",
+      "merge_window_events",
+      "merge_window_merge_groups",
+      "merge_window_repositories",
+      "pull_request_event_window_checks",
+      "pull_request_reviews",
+      "pull_request_window_checks",
+      "pull_request_window_facts",
+    ],
+  },
+  { channel: "dispatch_rank_orders", payload: "''", tables: ["delivery_rank_order_wakes"] },
+  {
+    channel: "dispatch_task_progress_owed",
+    payload: "''",
+    tables: ["artifact_versions", "issues"],
+  },
+  {
+    channel: "dispatch_upkeep",
+    payload: "''",
+    tables: [
+      "artifact_versions",
+      "artifacts",
+      "check_results",
+      "components",
+      "embedding_queue",
+      "embeddings",
+      "handoffs",
+      "issues",
+    ],
+  },
+];
+
+// The restore's notices for the snapshot in the schema `at`: e2e_tables names each table it put
+// back, and its copy column the snapshot's copy of that table's rows (null where it held none).
+function restoreNoticeStatements(at: string): string {
+  return restoreNotices
+    .map((notice) =>
+      "from" in notice
+        ? `        SELECT copy INTO notice_copy FROM ${at}.e2e_tables WHERE name = ${quoted(notice.from)};
+        IF notice_copy IS NOT NULL THEN
+          EXECUTE format('SELECT pg_notify(%L, %s) FROM %s AS new', ${quoted(notice.channel)},
+            ${quoted(notice.payload)}, notice_copy);
+        END IF;`
+        : `        IF EXISTS (SELECT FROM ${at}.e2e_tables
+            WHERE name IN (${notice.tables.map(quoted).join(", ")})) THEN
+          PERFORM pg_notify(${quoted(notice.channel)}, ${notice.payload});
+        END IF;`
+    )
+    .join("\n");
+}
+
+export interface CatalogNotice {
+  /** The channel, or undefined where the call names it by no string literal. */
+  readonly channel: string | undefined;
+  readonly payload: string;
+  readonly call: string;
+  readonly by: string;
+}
+
+export interface SnapshotCatalog {
+  readonly written: ReadonlyMap<string, { readonly enabled: string; readonly by: string }>;
+  readonly members: ReadonlySet<string>;
+  readonly notices: readonly CatalogNotice[];
+}
+
+// The walk from each trigger of a member through the public functions its function calls by name.
+// `callees` reads each body's calls once: an identifier a parenthesis follows, joined to the public
+// functions of that name. Testing every public function's name against every body the walk
+// reaches took 80 s on a schema of about 800 public functions and 700 triggers, past the server
+// role's 30 s statement_timeout.
+function reachedFunctions(triggerFilter: string): string {
+  return `triggers AS (
+        SELECT t.oid AS trigger, t.tgname::text AS name, c.relname::text AS on_table,
+               t.tgenabled::text AS enabled, t.tgfoid AS fn
+          FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+          WHERE NOT t.tgisinternal AND t.tgrelid IN (SELECT rel FROM members)${triggerFilter}),
+      callees AS (
+        SELECT DISTINCT body.oid AS caller, p.oid AS callee
+          FROM pg_proc body
+          CROSS JOIN LATERAL regexp_matches(body.prosrc, '\\m([[:alpha:]_][[:alnum:]_$]*)\\s*\\(', 'gi') AS m
+          JOIN pg_proc p ON p.pronamespace = 'public'::regnamespace
+            AND lower(p.proname) = lower(m[1]) AND p.oid <> body.oid
+          WHERE body.pronamespace = 'public'::regnamespace OR body.oid IN (SELECT fn FROM triggers)),
+      reached(trigger, fn) AS (
+        SELECT trigger, fn FROM triggers
+        UNION
+        SELECT r.trigger, c.callee FROM reached r JOIN callees c ON c.caller = r.fn)`;
+}
+
+// An update whose one assignment gives a column its own value (`update t x set c = x.c ...`), as
+// the row-security propagation triggers of migration 20261229080210 touch each row that takes its
+// project key from a row whose keys they changed: the touch writes no value of its own, and it
+// fires the touched table's ordinary key stamps, which give the row its keys again.
+const touchUpdate =
+  'update\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)"?\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+set\\s+"?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?\\3"?\\s+(?:from|where)\\M';
+// A propagation's touch with its join, `update t x set c = x.c from (select (new).*) p where
+// p.k = x.o`: the touched table, the column, the trigger row's column k and the table's column o.
+// The join is the whole predicate: right after it comes the statement's end (`;`), its RETURNING
+// clause, or the `)` that closes the WITH query that holds it. A touch whose predicate goes on
+// (`... or x.i = p.i`, `... and false`) is not read as that join, and reads (?).
+const touchJoin =
+  'update\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)"?\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+set\\s+"?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?\\3"?\\s+from\\s*\\(\\s*select\\s+\\((?:new|old)\\)\\.\\*\\s*\\)\\s+(?:as\\s+)?([a-z_][a-z0-9_]*)\\s+where\\s+\\4\\."?([a-z_][a-z0-9_]*)"?\\s*=\\s*\\2\\."?([a-z_][a-z0-9_]*)"?\\s*(?:;|\\)|returning\\M)';
+
+/**
+ * A table whose row-security keys an ordinary trigger of a table the restore puts back gives
+ * again: when a row of `source` changes its keys, that trigger touches (touchJoin) `column` of
+ * each row of `table` whose `on` column names the row's `sourceKey`, and the touch fires the
+ * ordinary key stamps of `table` (store/README.md), which keep its keys those its source gives.
+ * The restore puts the rows of `source` back by delete and insert, under
+ * session_replication_role = replica, where neither fires, so a row that moved a document to
+ * another project would leave the document's marks with that project's key. After its loads the
+ * restore makes the touch under the origin role for each row of `source` it put back, with
+ * dispatch.key_fill naming `table`, which the guards of these tables ask of a touch no trigger
+ * makes: each such row of `table` gets the keys its source gives, as it held them when the
+ * snapshot was taken. The restore also locks `table` with the snapshot's tables, so no other
+ * transaction holds a row the touch updates. block-state.e2e.ts's first row reads the catalog's
+ * touches (readSnapshotCatalog, below) and fails on a touch of a table outside the snapshot set
+ * this list does not name with its source, column and join, and on an entry no trigger makes.
+ */
+export const restampedKeys: readonly {
+  readonly column: string;
+  readonly on: string;
+  readonly source: string;
+  readonly sourceKey: string;
+  readonly table: string;
+}[] = [
+  {
+    column: "project_key",
+    on: "artifact_id",
+    source: "artifacts",
+    sourceKey: "id",
+    table: "comment_list_marks",
+  },
+  {
+    column: "project_key",
+    on: "artifact_id",
+    source: "artifacts",
+    sourceKey: "id",
+    table: "comment_watermarks",
+  },
+];
+
+// How the catalog's reading (readSnapshotCatalog) names the touch an entry stands for, after the
+// touching trigger's table and name.
+export function restampTouch(entry: (typeof restampedKeys)[number]): string {
+  return `:K(${entry.column}:${entry.sourceKey}=${entry.on})`;
+}
+
+// The touches restampedKeys names, for the rows of each source the snapshot in the schema `at`
+// holds, under the origin role, which the restore takes back to replica after them. A schema
+// without the table has no keys to give (the harness's own tests restore schemas of their own).
+function restampStatements(at: string): string {
+  const touches = restampedKeys.map(
+    (
+      entry
+    ) => `        SELECT copy INTO key_copy FROM ${at}.e2e_tables WHERE name = ${quoted(entry.source)};
+        IF key_copy IS NOT NULL AND to_regclass(${quoted(`public.${entry.table}`)}) IS NOT NULL THEN
+          PERFORM set_config('dispatch.key_fill', ${quoted(entry.table)}, true);
+          EXECUTE format('UPDATE public.%I t SET %I = t.%I FROM %s p WHERE p.%I = t.%I',
+            ${quoted(entry.table)}, ${quoted(entry.column)}, ${quoted(entry.column)}, key_copy,
+            ${quoted(entry.sourceKey)}, ${quoted(entry.on)});
+        END IF;`
+  );
+  return `        PERFORM set_config('session_replication_role', 'origin', true);
+${touches.join("\n")}
+        PERFORM set_config('dispatch.key_fill', '', true);
+        PERFORM set_config('session_replication_role', 'replica', true);`;
+}
+
+// The tables restampedKeys names that the schema holds, for the restore to lock with the rest.
+function restampedTables(): string {
+  return `array_remove(ARRAY[${restampedKeys
+    .map((entry) => `to_regclass(${quoted(`public.${entry.table}`)})`)
+    .join(", ")}]::regclass[], NULL)`;
+}
+
+/**
+ * What the catalog of the migrated schema says of the snapshot set `setQuery` names: each table a
+ * trigger of a member writes, with those triggers' enabled states (O fires only under the origin
+ * role, A always, R only under replica, D never), read from the trigger functions and the public
+ * functions they call by name, where an ordinary trigger's touch (touchUpdate) of a table reads K,
+ * with its column and join (column:k=o) where it has the form of touchJoin and (?) where it does
+ * not, and is no write of it; the members themselves; and each pg_notify call an ordinary row or
+ * statement trigger of a member makes on an insert or a delete, the restore's two writes.
+ */
+export async function readSnapshotCatalog(setQuery: string): Promise<SnapshotCatalog> {
+  const written = await sql(
+    `WITH RECURSIVE members AS (SELECT DISTINCT rel FROM (${setQuery}) member),
+      ${reachedFunctions("")},
+      writes AS (
+        SELECT r.trigger, lower(m[1]) AS table_name, t.enabled AS letter, '' AS how
+          FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
+          LATERAL regexp_matches(regexp_replace(p.prosrc, '${touchUpdate}', '', 'gi'),
+            '(?:insert\\s+into|update|delete\\s+from)\\s+(?:only\\s+)?(?:public\\.)?"?([a-z_][a-z0-9_]*)', 'gi') AS m
+        UNION
+        SELECT r.trigger, lower(j[1]), 'K',
+               '(' || lower(j[3]) || ':' || lower(j[5]) || '=' || lower(j[6]) || ')'
+          FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
+          LATERAL regexp_matches(p.prosrc, '${touchJoin}', 'gi') AS j
+          WHERE t.enabled = 'O'
+        UNION
+        SELECT r.trigger, k.table_name, CASE t.enabled WHEN 'O' THEN 'K' ELSE t.enabled END,
+               CASE t.enabled WHEN 'O' THEN '(?)' ELSE '' END
+          FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
+          LATERAL (SELECT lower(m[1]) AS table_name, count(*) AS touches
+                     FROM regexp_matches(p.prosrc, '${touchUpdate}', 'gi') AS m GROUP BY 1) k
+          WHERE t.enabled <> 'O' OR k.touches > (
+            SELECT count(*) FROM regexp_matches(p.prosrc, '${touchJoin}', 'gi') AS j
+              WHERE lower(j[1]) = k.table_name))
+    SELECT w.table_name || '|' || string_agg(DISTINCT w.letter, '' ORDER BY w.letter) || '|' ||
+           string_agg(DISTINCT t.on_table || '.' || t.name || ':' || w.letter || w.how, ' ')
+      FROM writes w JOIN triggers t USING (trigger)
+      GROUP BY w.table_name ORDER BY w.table_name`
+  );
+  const members = await sql(
+    `SELECT c.relname FROM (SELECT DISTINCT rel FROM (${setQuery}) member) m
+       JOIN pg_class c ON c.oid = m.rel ORDER BY c.relname`
+  );
+  const notices = await sql(
+    `WITH RECURSIVE members AS (SELECT DISTINCT rel FROM (${setQuery}) member),
+      ${reachedFunctions(" AND t.tgenabled = 'O' AND (t.tgtype & 12) <> 0")},
+      calls AS (
+        SELECT regexp_replace(btrim(m[1]), '\\s+', ' ', 'g') AS call,
+               t.on_table || '.' || t.name AS caller
+          FROM reached r JOIN triggers t USING (trigger) JOIN pg_proc p ON p.oid = r.fn,
+          LATERAL regexp_matches(p.prosrc, 'pg_notify\\s*\\(([^;]*)\\)', 'gi') AS m)
+    SELECT call || chr(31) || string_agg(DISTINCT caller, ' ' ORDER BY caller)
+      FROM calls GROUP BY call ORDER BY call`
+  );
+  return {
+    members: new Set(members.split("\n").filter((name) => name !== "")),
+    notices: notices
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => {
+        const [call = "", by = ""] = line.split("\u001f");
+        const named = /^'([^']*)', (.*)$/su.exec(call);
+        return { by, call, channel: named?.[1], payload: named?.[2] ?? call };
+      }),
+    written: new Map(
+      written
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => {
+          const [table = "", enabled = "", by = ""] = line.split("|");
+          return [table, { by, enabled }];
+        })
+    ),
+  };
+}
+
+const snapshotSchemaName = /^e2e_block_[0-9a-f]{16}$/;
+
+function snapshotSchema(schema: string): string {
+  if (!snapshotSchemaName.test(schema)) {
+    throw new Error(
+      `${JSON.stringify(schema)} is not a block's snapshot schema (e2e_block_<hash>)`
+    );
+  }
+  return schema;
+}
+
+export async function snapshotBlock(schema: string, setQuery: string): Promise<void> {
+  const at = snapshotSchema(schema);
+  await sql(
+    "BEGIN ISOLATION LEVEL REPEATABLE READ",
+    `DO $$
+      DECLARE
+        snap record;
+        position int := 0;
+        held bigint;
+        sequence_name regclass;
+        last bigint;
+        called boolean;
+      BEGIN
+        EXECUTE 'DROP SCHEMA IF EXISTS ${at} CASCADE';
+        EXECUTE 'CREATE SCHEMA ${at}';
+        CREATE TABLE ${at}.e2e_tables (
+          ord int PRIMARY KEY, rel text NOT NULL, name text NOT NULL UNIQUE, copy text,
+          row_locked boolean NOT NULL, columns text NOT NULL, identity boolean NOT NULL,
+          rows bigint NOT NULL, scenario text NOT NULL);
+        CREATE TABLE ${at}.e2e_sequences (
+          seq text PRIMARY KEY, last_value bigint NOT NULL, is_called boolean NOT NULL);
+        FOR snap IN
+          SELECT member.rel, bool_or(member.row_locked) AS row_locked, c.relname::text AS name,
+                 coalesce(max(member.scenario), 'true') AS scenario
+            FROM (${setQuery}) member JOIN pg_class c ON c.oid = member.rel
+            GROUP BY member.rel, c.relname ORDER BY c.relname
+        LOOP
+          position := position + 1;
+          EXECUTE format('SELECT count(*) FROM %s WHERE %s', snap.rel, snap.scenario) INTO held;
+          IF held > 0 THEN
+            EXECUTE format('CREATE TABLE %I.%I AS SELECT * FROM %s WHERE %s', '${at}', snap.name,
+              snap.rel, snap.scenario);
+          END IF;
+          INSERT INTO ${at}.e2e_tables
+            SELECT position, snap.rel::text, snap.name,
+                   CASE WHEN held > 0 THEN format('%I.%I', '${at}', snap.name) END,
+                   snap.row_locked,
+                   string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum),
+                   coalesce(bool_or(a.attidentity IN ('a', 'd')), false), held, snap.scenario
+              FROM pg_attribute a
+              WHERE a.attrelid = snap.rel AND a.attnum > 0 AND NOT a.attisdropped
+                AND a.attgenerated = '';
+        END LOOP;
+        FOR sequence_name IN
+          SELECT DISTINCT s.oid::regclass
+            FROM pg_class s
+            JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = s.oid
+              AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+            WHERE s.relkind = 'S'
+              AND d.refobjid IN (SELECT rel::regclass::oid FROM ${at}.e2e_tables)
+        LOOP
+          EXECUTE format('SELECT last_value, is_called FROM %s', sequence_name) INTO last, called;
+          INSERT INTO ${at}.e2e_sequences VALUES (sequence_name::text, last, called);
+        END LOOP;
+      END
+    $$`,
+    "COMMIT"
+  );
+}
+
+export function restoreStatements(
+  schema: string,
+  elapsed: string
+): { declare: string; prelude: string; body: string } {
+  const at = snapshotSchema(schema);
+  return {
+    body: `
+        SELECT 'WITH ' || string_agg(format('d%s AS (DELETE FROM %s WHERE %s)', ord, rel, scenario),
+                 ', ' ORDER BY ord) || ' SELECT 1', count(*)
+          INTO deletes, tables
+          FROM ${at}.e2e_tables;
+        EXECUTE deletes;
+        RAISE LOG 'restore: delete % ms, % tables', ${elapsed}, tables;
+        phase_start := clock_timestamp();
+        tables := 0;
+        FOR snap IN
+          SELECT rel, copy, columns, identity, rows FROM ${at}.e2e_tables WHERE rows > 0 ORDER BY ord
+        LOOP
+          table_start := clock_timestamp();
+          EXECUTE format('INSERT INTO %s (%s) %s SELECT %s FROM %s', snap.rel, snap.columns,
+            CASE WHEN snap.identity THEN 'OVERRIDING SYSTEM VALUE' ELSE '' END,
+            snap.columns, snap.copy);
+          table_ms := round(1000 * extract(epoch FROM clock_timestamp() - table_start));
+          tables := tables + 1;
+          reloaded := reloaded + snap.rows;
+          IF table_ms >= 2 THEN
+            slowest := slowest || format('%s=%sms/%s', snap.rel, table_ms, snap.rows);
+          END IF;
+        END LOOP;
+        RAISE LOG 'restore: reload % ms, % tables, % rows; slowest: %', ${elapsed}, tables,
+          reloaded, coalesce(nullif(array_to_string(slowest, ' '), ''), 'none');
+        phase_start := clock_timestamp();
+        -- The touches of the kept tables' keys the ordinary triggers of these tables make when a
+        -- row's keys change (restampedKeys says why), before the sequences, whose setval a
+        -- failure of the block would not take back.
+${restampStatements(at)}
+        RAISE LOG 'restore: keys % ms', ${elapsed};
+        phase_start := clock_timestamp();
+        FOR snap_sequence IN SELECT seq, last_value, is_called FROM ${at}.e2e_sequences LOOP
+          PERFORM setval(snap_sequence.seq::regclass, snap_sequence.last_value,
+            snap_sequence.is_called);
+        END LOOP;
+        RAISE LOG 'restore: sequences % ms', ${elapsed};
+        phase_start := clock_timestamp();
+        -- The notices the ordinary triggers of these tables would have sent for the deletes and
+        -- inserts above, for the tables of this snapshot alone (restoreNotices says why); each is
+        -- delivered at the commit.
+${restoreNoticeStatements(at)}`,
+    declare: `snap record;
+        snap_sequence record;
+        table_start timestamptz;
+        table_ms int;
+        deletes text;
+        tables int := 0;
+        reloaded bigint := 0;
+        slowest text[] := '{}';
+        notice_copy text;
+        key_copy text;`,
+    prelude: `
+        PERFORM set_config('session_replication_role', 'replica', true);
+        -- The snapshot's tables, and the tables whose keys the restore touches (restampedKeys):
+        -- locked with the rest, no other transaction holds a row the touch updates.
+        SELECT array_agg(rel::regclass ORDER BY ord) INTO locked
+          FROM ${at}.e2e_tables WHERE NOT row_locked;
+        locked := locked || ${restampedTables()};`,
+  };
+}
+
+export async function snapshotRowCount(schema: string, table: string): Promise<number> {
+  const rows = await sql(
+    `SELECT rows FROM ${snapshotSchema(schema)}.e2e_tables WHERE name = ${quoted(table)}`
+  );
+  if (rows === "") throw new Error(`The snapshot ${schema} holds no table ${table}`);
+  return Number(rows);
+}
+
+export async function snapshotDifference(schema: string, table: string): Promise<string[]> {
+  const at = snapshotSchema(schema);
+  const entry = await sql(
+    `SELECT rel || '|' || columns || '|' || coalesce(copy, '') FROM ${at}.e2e_tables
+       WHERE name = ${quoted(table)}`
+  );
+  const [rel, columns, copy] = entry.split("|");
+  if (rel === undefined || columns === undefined || copy === undefined) {
+    throw new Error(`The snapshot ${schema} holds no table ${table}`);
+  }
+  const scenario = await sql(`SELECT scenario FROM ${at}.e2e_tables WHERE name = ${quoted(table)}`);
+  const snapshot = copy === "" ? `(SELECT ${columns} FROM ${rel} WHERE false)` : copy;
+  const differing = await sql(
+    `SELECT coalesce(string_agg(side || ' ' || line, E'\\n' ORDER BY side, line), '') FROM (
+       SELECT 'live' AS side, row(d.*)::text AS line
+         FROM (SELECT ${columns} FROM ${rel} WHERE ${scenario}
+               EXCEPT ALL SELECT ${columns} FROM ${snapshot} s) d
+       UNION ALL
+       SELECT 'snapshot', row(d.*)::text
+         FROM (SELECT ${columns} FROM ${snapshot} s
+               EXCEPT ALL SELECT ${columns} FROM ${rel} WHERE ${scenario}) d) x`
+  );
+  return differing === "" ? [] : differing.split("\n");
+}
+
+function quoted(text: string): string {
+  return `'${text.replaceAll("'", "''")}'`;
+}
+
+export async function dropSnapshots(schemas: readonly string[]): Promise<void> {
+  if (schemas.length === 0) return;
+  await sql(`DROP SCHEMA IF EXISTS ${schemas.map(snapshotSchema).join(", ")} CASCADE`);
+}
+
+export async function interleavedWriter(applicationName: string): Promise<{
+  readonly pid: string;
+  readonly run: (...statements: string[]) => Promise<string>;
+  readonly close: () => void;
+}> {
+  const { query: run, close } = openPsql(databaseUrl(), applicationName);
+  try {
+    return { close, pid: await run("SELECT pg_backend_pid()"), run };
+  } catch (error) {
+    close();
+    throw error;
+  }
 }

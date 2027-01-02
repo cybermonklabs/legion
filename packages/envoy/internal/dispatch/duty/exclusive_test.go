@@ -1,53 +1,44 @@
 package duty_test
 
 import (
-	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tickDue is the fixed moment for this package's fake clocks and fixed dues. It is a whole hour,
-// so every period of a minute, five minutes or an hour starts there.
 var tickDue = time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.Main.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
 }
 
-// leasesOf is the pool Exclusive takes its lease connections from, the one the server gives it.
-func leasesOf(t *testing.T, database *store.Store) *pgxpool.Pool {
+func leasesOf(t *testing.T, database *store.Store) *store.LeasePool {
 	t.Helper()
 	return storetest.Leases(t, database.Pool)
 }
 
-// Both lines a tick writes name the tick's own due and the aligned period it fell in. The period
-// is periodBoundary of that due, so it already tells a tick of one period from a tick of the
-// next; what the due adds is where inside the period the tick fell. Two processes ticking minutes
-// apart inside one period write the same period, and neither line is written at the moment its
-// tick was due - the skip after the lease and the period read, the ran line after the whole pass
-// - so the moment a line carries does not give that stagger either. Reading dispatch's
-// multiprocess rows cost a day for want of exactly this (INFRA-1492). A pass with no period is
-// also a pass with no due, and names neither.
 func TestTheLinesAboutATickNameItsDueAndItsPeriod(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	leases := leasesOf(t, database)
-	var logs bytes.Buffer
+	var logs markedLog
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	ctx := context.Background()
 	const name, period = "search-term-stats", time.Hour
@@ -62,7 +53,6 @@ func TestTheLinesAboutATickNameItsDueAndItsPeriod(t *testing.T) {
 		t.Errorf("the line a tick that ran wrote does not read %q:\n%s", ran, logs.String())
 	}
 
-	// A later tick of the same period, which reads that period served and skips.
 	logs.Reset()
 	if duty.Exclusive(ctx, logger, leases, name, due.Add(20*time.Minute), period, func(context.Context) {
 		t.Error("a tick whose period another pass served ran a pass of its own")
@@ -75,9 +65,6 @@ func TestTheLinesAboutATickNameItsDueAndItsPeriod(t *testing.T) {
 		t.Errorf("the line a tick that found its period served wrote does not read %q:\n%s", skipped, logs.String())
 	}
 
-	// A pass with no period is called with the zero time for due, as every periodless caller
-	// calls it (duty.WokenLoop.attempt, delivery's consumer bind), and names neither attribute:
-	// a line reading due=0001-01-01T00:00:00Z would say the tick was due at the zero instant.
 	logs.Reset()
 	if !duty.Exclusive(ctx, logger, leases, "delivery-consumer-delivery-jobs", time.Time{}, 0, func(context.Context) {}) {
 		t.Fatalf("the periodless tick did not run its pass:\n%s", logs.String())
@@ -87,10 +74,6 @@ func TestTheLinesAboutATickNameItsDueAndItsPeriod(t *testing.T) {
 	}
 }
 
-// Two processes on one database are two callers here, and the second must skip rather than queue:
-// it is refused while the first is still inside its pass, which is the only moment that matters.
-// No period (0) in this row and the two below it: each is about the lease alone, and a period
-// would be a second reason to skip that would hide which one refused the caller.
 func TestExclusiveRefusesASecondCallerWhileTheFirstIsInsideItsPass(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -122,7 +105,6 @@ func TestExclusiveRefusesASecondCallerWhileTheFirstIsInsideItsPass(t *testing.T)
 	}
 }
 
-// The lease is the pass's, not the process's: the next call takes it once the pass returns.
 func TestExclusiveFreesTheLeaseWhenThePassReturns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -137,8 +119,50 @@ func TestExclusiveFreesTheLeaseWhenThePassReturns(t *testing.T) {
 	}
 }
 
-// Each loop has a lease of its own, so one loop's long pass never keeps another loop's pass from
-// running: the second key is the name's hashtext.
+func TestLeaseExitLetsThePoolCloseWhileTheCallbackStillHoldsItsLock(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	other := storetest.SecondProcess(t, database)
+	leases, otherLeases := leasesOf(t, database), leasesOf(t, other)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+
+	const name, period = "exit-held-pass", time.Hour
+	entered, release, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	letPassReturn := sync.OnceFunc(func() { close(release) })
+	var ran bool
+	go func() {
+		defer close(returned)
+		ran = duty.Exclusive(ctx, nil, leases, name, tickDue, period, func(context.Context) {
+			close(entered)
+			<-release
+		})
+	}()
+	defer func() {
+		letPassReturn()
+		testwait.Receive(t, "the leased pass to return", returned)
+	}()
+	testwait.Receive(t, "the leased callback to start", entered)
+
+	stop()
+	database.Pool.ArmLeaseExit(time.Now())
+	testwait.Returns(t, "the pool to close while the callback is still held", database.Pool.Close)
+	observer := testwait.Context(t)
+	if held, err := duty.LeaseHeld(observer, other.Pool, name); err != nil || !held {
+		t.Fatalf("lease held after the holder's pool closed = %t, %v; want true while the callback runs", held, err)
+	}
+
+	letPassReturn()
+	testwait.Receive(t, "the cancelled pass to close its detached session", returned)
+	if ran {
+		t.Fatal("the cancelled pass reported that it served the period")
+	}
+	waitForRelease(t, other, name)
+	if !duty.Exclusive(observer, nil, otherLeases, name, tickDue, period, func(context.Context) {}) {
+		t.Fatal("the surviving process could not run the same period after the callback returned")
+	}
+}
+
 func TestExclusiveLeasesOfDifferentNamesDoNotExcludeEachOther(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -157,9 +181,6 @@ func TestExclusiveLeasesOfDifferentNamesDoNotExcludeEachOther(t *testing.T) {
 	}
 }
 
-// The holder's death releases the lease, which is why a session-level lock is what the loops need:
-// a process killed mid-pass - a deploy replacing its task - leaves nothing behind for the survivor
-// to wait out. A connection closed with the lease still locked is that death.
 func TestExclusiveTakesALeaseWhoseHolderDiedWithoutUnlocking(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -172,12 +193,10 @@ func TestExclusiveTakesALeaseWhoseHolderDiedWithoutUnlocking(t *testing.T) {
 		t.Fatalf("acquire the dying holder's connection: %v", err)
 	}
 	var locked bool
-	if err := holder.QueryRow(ctx, duty.TakeLease, duty.LeaseNamespace, name).Scan(&locked); err != nil || !locked {
+	if err := holder.QueryRow(ctx, duty.TakeLease, advisorystore.LeaseNamespace, name).Scan(&locked); err != nil || !locked {
 		holder.Release()
 		t.Fatalf("hold the lease: %v (%t)", err, locked)
 	}
-	// Hijack takes the connection out of the pool, so closing it ends that session for good
-	// rather than handing it back; nothing unlocks the lease first.
 	dead := holder.Hijack()
 	if err := dead.Close(ctx); err != nil {
 		t.Fatalf("close the holder's connection: %v", err)
@@ -190,10 +209,6 @@ func TestExclusiveTakesALeaseWhoseHolderDiedWithoutUnlocking(t *testing.T) {
 	}
 }
 
-// waitForRelease waits for a dead session's lease to be gone. Closing a connection sends Terminate
-// and returns without waiting for the server, and Postgres releases a session's advisory locks when
-// its backend exits, so the next statement can arrive first. Waiting on the lease itself - a
-// blocking pg_advisory_lock, unlocked again at once - is exactly that wait, and needs no polling.
 func waitForRelease(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -202,20 +217,15 @@ func waitForRelease(t *testing.T, database *store.Store, name string) {
 		t.Fatalf("acquire a connection to wait on the lease: %v", err)
 	}
 	defer waiter.Release()
-	if _, err := waiter.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, name); err != nil {
+	if _, err := waiter.Exec(ctx, `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, name); err != nil {
 		t.Fatalf("wait for the dead holder's %q lease: %v", name, err)
 	}
 	var freed bool
-	if err := waiter.QueryRow(ctx, duty.FreeLease, duty.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
+	if err := waiter.QueryRow(ctx, duty.FreeLease, advisorystore.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
 		t.Fatalf("give the waited-for lease back: %v (%t)", err, freed)
 	}
 }
 
-// A rolling update starts the second process minutes after the first, so the two processes' ticks
-// of one loop never meet inside a pass: the first has finished and given the lease back long
-// before the second boots, and mutual exclusion alone would let the second run the whole pass
-// again. The pass the first recorded is what refuses it, for as long as the loop's own period,
-// and no longer: once that period has run out the next tick runs, whichever process makes it.
 func TestExclusiveSkipsASecondProcessInsideThePeriod(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -238,19 +248,12 @@ func TestExclusiveSkipsASecondProcessInsideThePeriod(t *testing.T) {
 		t.Error("the second process ran the whole pass again inside the period the first one served")
 	}
 
-	// The recorded pass moved back is the period having run out, which no test waits an hour
-	// for: the repository's other claim rows age their row the same way rather than sleeping.
 	movePassBack(t, database, name, 2*period)
 	if !duty.Exclusive(ctx, nil, otherLeases, name, tickDue, period, func(context.Context) { otherRan = true }) || !otherRan {
 		t.Error("no pass ran once the recorded one was older than the period")
 	}
 }
 
-// A pass shutdown cut short is a part of a pass, not one, so it serves no period: the process
-// that is up at the next tick makes the pass. Recording it would cost a maintenance loop a whole
-// period of work for a task replaced mid-pass - for the webhook sweep, a window of failed
-// deliveries nobody lists - with nothing to show for it afterwards, and a rolling update's
-// SIGTERM is the ordinary way into it.
 func TestExclusiveLeavesThePeriodUnservedWhenShutdownCutsThePassShort(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -262,7 +265,6 @@ func TestExclusiveLeavesThePeriodUnservedWhenShutdownCutsThePassShort(t *testing
 	cut := false
 	if duty.Exclusive(stopping, nil, leases, name, tickDue, period, func(context.Context) {
 		cut = true
-		// The shutdown lands while the pass is still working, as a SIGTERM does.
 		stop()
 	}) {
 		t.Error("a pass its shutdown cut short was reported as a pass that ran")
@@ -277,17 +279,12 @@ func TestExclusiveLeavesThePeriodUnservedWhenShutdownCutsThePassShort(t *testing
 	}
 }
 
-// A shutdown can arrive while the gate reads the loop's last pass on the lease's own connection.
-// That read must not end the connection, or the unlock after it runs on a closed connection. The
-// read keeps waiting after the cancel, and once it answers the stopped gate starts no pass, gives
-// the lease back with its unlock, and returns the connection to the lease pool. A first gate
-// leaves the period read prepared on that connection, as a running process's earlier ticks do.
 func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T) {
-	// Not parallel: load beside the 500 ms quiet span could delay a wrong gate's cancel until
-	// after the span and the rollback, letting the defect pass.
+	t.Parallel()
 	database := storetest.Open(t)
-	leases := leasesOf(t, database)
-	var logs bytes.Buffer
+	reads := make(periodReads, 2)
+	leases := storetest.Leases(t, storetest.Traced(t, database.Pool, reads, nil))
+	var logs logtest.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	ctx := testwait.Context(t)
 	const name = "search-term-stats"
@@ -295,6 +292,7 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 	if !duty.Exclusive(ctx, logger, leases, "edit-notices", tickDue, time.Hour, func(context.Context) {}) {
 		t.Fatal("the first gate did not run, so the lease connection has no prepared period read")
 	}
+	testwait.Receive(t, "the first gate's period read", reads)
 
 	holder := beginPassTableHolder(t, ctx, database)
 	if _, err := holder.Exec(ctx, lockPassTable); err != nil {
@@ -314,10 +312,32 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 	if ran, early := storetest.WaitForQueuedBehind(t, holder, gatePID, answered); early {
 		t.Fatalf("the gate answered (ran %t) before its period read queued behind duty_passes:\n%s", ran, logs.String())
 	}
+	readCtx := testwait.Receive(t, "the gate's period read", reads)
+	beside, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the connection of the read beside the gate's: %v", err)
+	}
+	defer beside.Release()
+	cut := make(chan error, 1)
+	go func() {
+		_, err := beside.Exec(stopping, `select from duty_passes`)
+		cut <- err
+	}()
+	if err, early := storetest.WaitForQueuedBehind(t, holder, beside.Conn().PgConn().PID(), cut); early {
+		t.Fatalf("the read beside the gate's ended with %v before it queued behind duty_passes", err)
+	}
 	stop()
-	testwait.Quiet(t, "the gate's answer while its period read waits on duty_passes", answered, 500*time.Millisecond,
-		"pgx sets the socket deadline on its own cancellation goroutine, so no state shows that the read is about to end; real Postgres I/O cannot run in synctest, and no later action is ordered after that cancellation")
-	// Inspect this backend once: another queued backend must not stand in for this one's read.
+	if err := readCtx.Err(); err != nil {
+		t.Fatalf("the stop ended the context of the gate's period read: %v", err)
+	}
+	if err := testwait.Receive(t, "the stop to end the read beside the gate's", cut); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the read on the stopped context ended with %v, want context.Canceled", err)
+	}
+	select {
+	case ran := <-answered:
+		t.Fatalf("the gate answered (ran %t) while its period read waited on duty_passes:\n%s", ran, logs.String())
+	default:
+	}
 	if waiting, err := storetest.QueuedBehind(ctx, holder, gatePID); err != nil || !waiting {
 		t.Fatalf("the gate's period read stopped waiting on duty_passes at the cancel (backend %d waiting %t, read error %v)", gatePID, waiting, err)
 	}
@@ -334,18 +354,26 @@ func TestExclusiveFreesTheLeaseWhenShutdownInterruptsThePeriodRead(t *testing.T)
 	if output := logs.String(); strings.Contains(output, `msg="dispatch duty: free the lease"`) {
 		t.Fatalf("the stopped gate could not unlock its lease:\n%s", output)
 	}
-	if stat := leases.Stat(); stat.TotalConns() != 1 || stat.IdleConns() != 1 {
+	if stat := storetest.OpenedLeases(t, leases).Stat(); stat.TotalConns() != 1 || stat.IdleConns() != 1 {
 		t.Fatalf("lease pool after the stopped gate: total %d, idle %d; want its connection returned",
 			stat.TotalConns(), stat.IdleConns())
 	}
-	// Try from another pool because the lease connection's own session can retake a lock it still holds.
 	if !tryLeaseAfterBound(t, ctx, database, name) {
 		t.Fatal("another session could not take the lease the stopped gate gave back")
 	}
 }
 
-// pidLeases reports the backend PID of each connection it hands out so a test can identify
-// the gate's own read in the lock queue.
+type periodReads chan context.Context
+
+func (r periodReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "from duty_passes") {
+		r <- ctx
+	}
+	return ctx
+}
+
+func (periodReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 type pidLeases struct {
 	duty.Leases
 	pids chan uint32
@@ -359,12 +387,6 @@ func (l pidLeases) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return conn, err
 }
 
-// A period of zero or less is no period at all - mutual exclusion and nothing more - which is what
-// a delivery intake's take-over of its durable takes: a process makes it only while it holds the
-// durable's Hold and the durable does not deliver to it yet, not on a ticker. There is one such
-// lease per delivery durable (delivery.consumerLease), and the name below is the events intake's,
-// written out because delivery imports duty and not the other way about. Every call runs while
-// the lease is free, and nothing is recorded for a later one to be judged by.
 func TestExclusiveWithoutAPeriodRunsWheneverTheLeaseIsFree(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -383,8 +405,6 @@ func TestExclusiveWithoutAPeriodRunsWheneverTheLeaseIsFree(t *testing.T) {
 	}
 }
 
-// A period is its own loop's, as the lease is: the record is kept per lease, so the compaction
-// that has just run holds back no sweep.
 func TestExclusiveAPeriodHoldsBackOnlyItsOwnLoop(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -401,14 +421,6 @@ func TestExclusiveAPeriodHoldsBackOnlyItsOwnLoop(t *testing.T) {
 	}
 }
 
-// A loop whose period changes between ticks must keep running: a release that lengthens a loop's
-// interval runs beside the release before it during a roll, so a pass recorded under the short
-// period is read back by a tick under the long one, and a record that cannot be compared across
-// the two stops the loop for good, with no line saying why. The lease and periods here are the
-// reference-excerpt reconciliation's before it became a woken loop (RunWoken): two seconds while a
-// full batch said drift remained, five minutes once none did, passed as its period each tick -
-// the case that found this, when a stopped loop left every mention a version write could not cut,
-// and everything rebuild-refs inserted, showing the document's name instead of an excerpt.
 func TestExclusiveDoesNotLockOutALoopWhosePeriodGrows(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -427,13 +439,6 @@ func TestExclusiveDoesNotLockOutALoopWhosePeriodGrows(t *testing.T) {
 	}
 }
 
-// Two builds serve one database during every release, and a loop's period can differ between
-// them: build N+1 may run every minute a loop that build N runs every five. Each process must still
-// run that loop once per its own period, never once per tick. Here both processes tick every half
-// minute, more often than either period, as the out-of-phase replicas of a build do between them,
-// and ten minutes pass with no wait: each time the simulated clock passes a period's boundary, the
-// passes recorded at that period are moved back one period by crossBoundary. All ticks use the same
-// due time, so only those moves make a new period eligible.
 func TestExclusiveRunsEachPeriodOfOneLeaseOncePerItsOwnPeriod(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -444,7 +449,6 @@ func TestExclusiveRunsEachPeriodOfOneLeaseOncePerItsOwnPeriod(t *testing.T) {
 	const short, long = time.Minute, 5 * time.Minute
 	const tick, span = 30 * time.Second, 10 * time.Minute
 
-	// Runs counted by the index of the period they fell in, on the simulated clock.
 	shortRuns, longRuns := map[int]int{}, map[int]int{}
 	for elapsed := time.Duration(0); elapsed <= span; elapsed += tick {
 		if elapsed > 0 && elapsed%short == 0 {
@@ -469,10 +473,6 @@ func TestExclusiveRunsEachPeriodOfOneLeaseOncePerItsOwnPeriod(t *testing.T) {
 	}
 }
 
-// The previous build reads and writes one row per lease, keyed by the lease's name alone. A pass it
-// recorded at the period of this build's tick serves that tick, as a pass of this build would. That
-// stays true after this build runs the same loop at another period in between, because that run
-// keeps a row of its own and leaves the previous build's row as it was.
 func TestExclusiveCountsThePreviousBuildsPassAtItsOwnPeriod(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -491,9 +491,6 @@ func TestExclusiveCountsThePreviousBuildsPassAtItsOwnPeriod(t *testing.T) {
 	}
 }
 
-// The other direction: a pass this build makes is one the previous build reads as serving its own
-// tick at the same period. So two builds that run a loop at one period make one pass per period
-// between them, as the processes of one build do.
 func TestExclusiveRecordsAPassThePreviousBuildReadsAtTheSamePeriod(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -509,9 +506,6 @@ func TestExclusiveRecordsAPassThePreviousBuildReadsAtTheSamePeriod(t *testing.T)
 	}
 }
 
-// A pass the previous build recorded at another period neither holds this build's tick back nor
-// is overwritten by it. If this build overwrote it, the previous build would find its own period
-// unserved and run its pass again on every tick that followed one of this build's passes.
 func TestExclusiveNeitherWaitsOnNorOverwritesThePreviousBuildsPassAtAnotherPeriod(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -532,10 +526,6 @@ func TestExclusiveNeitherWaitsOnNorOverwritesThePreviousBuildsPassAtAnotherPerio
 	}
 }
 
-// The previous build's two statements, as it sends them: the read of whether a pass served the
-// boundary of the period its tick was due in, and the record of a pass, both on the row keyed by
-// the lease's name. They are written out here because they are the contract with a build that is
-// already deployed.
 const (
 	previousBuildReadPeriod = `select exists (
 			select 1 from duty_passes
@@ -545,7 +535,6 @@ const (
 			period_ns = excluded.period_ns`
 )
 
-// recordAsThePreviousBuild records a pass of name at period as the previous build records one.
 func recordAsThePreviousBuild(t *testing.T, database *store.Store, name string, due time.Time, period time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), previousBuildRecordPass,
@@ -554,7 +543,6 @@ func recordAsThePreviousBuild(t *testing.T, database *store.Store, name string, 
 	}
 }
 
-// servedForThePreviousBuild is whether the previous build finds name's period served at period.
 func servedForThePreviousBuild(t *testing.T, database *store.Store, name string, due time.Time, period time.Duration) bool {
 	t.Helper()
 	var served bool
@@ -565,7 +553,6 @@ func servedForThePreviousBuild(t *testing.T, database *store.Store, name string,
 	return served
 }
 
-// previousBuildsRow reads the row the previous build keeps for name: its boundary and its period.
 func previousBuildsRow(t *testing.T, database *store.Store, name string) (boundary time.Time, periodNS int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(),
@@ -575,14 +562,8 @@ func previousBuildsRow(t *testing.T, database *store.Store, name string) (bounda
 	return boundary, periodNS
 }
 
-// ofLease selects every duty_passes row of the lease $1: the row of each period it ran at, and the
-// row the previous build keys by the name alone.
 const ofLease = `(lease = $1 or starts_with(lease, $1 || '/'))`
 
-// Two ticks due one period apart must both run when the first is read after its period ends.
-// The first tick is due just before the current database hour and the second in that hour.
-// Counting the first by the time of the read instead of its due would make the gate refuse the
-// second tick, leaving a period of the loop's work undone.
 func TestExclusiveCountsALateTickInThePeriodItWasDueIn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -604,14 +585,11 @@ func TestExclusiveCountsALateTickInThePeriodItWasDueIn(t *testing.T) {
 	}
 }
 
-// databasePeriodBoundary returns the start of the database's current period.
 func databasePeriodBoundary(t *testing.T, database *store.Store, period time.Duration) time.Time {
 	t.Helper()
 	return duty.PeriodBoundary(databaseNow(t, database), period)
 }
 
-// movePassBack moves every boundary recorded for name back by age, which is how a period that has
-// run out is reached without waiting one out.
 func movePassBack(t *testing.T, database *store.Store, name string, age time.Duration) {
 	t.Helper()
 	moved, err := database.Pool.Exec(context.Background(),
@@ -625,8 +603,6 @@ func movePassBack(t *testing.T, database *store.Store, name string, age time.Dur
 	}
 }
 
-// crossBoundary is the clock passing one of period's boundaries: every pass of name recorded at
-// period moves back one period, so the period it served is the one before the current one.
 func crossBoundary(t *testing.T, database *store.Store, name string, period time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(),
@@ -637,7 +613,6 @@ func crossBoundary(t *testing.T, database *store.Store, name string, period time
 	}
 }
 
-// recordedPasses is how many passes duty_passes holds for name.
 func recordedPasses(t *testing.T, database *store.Store, name string) int {
 	t.Helper()
 	var recorded int
@@ -648,12 +623,6 @@ func recordedPasses(t *testing.T, database *store.Store, name string) int {
 	return recorded
 }
 
-// LeaseHeld answers for the database it is asked on and no other. pg_locks holds every lock of
-// every database of the server, while an advisory lock is taken within one database, so a read
-// that did not say which database would report a lease as held because another database's
-// session holds one of that name: a CI reconcile pass that ended would read as running for as
-// long as a pass of another deployment on the same server held the lease
-// (cireconcile.RecentPasses).
 func TestALeaseHeldInAnotherDatabaseIsNotHeldHere(t *testing.T) {
 	t.Parallel()
 	const name = "ci-reconcile"
@@ -683,5 +652,37 @@ func TestALeaseHeldInAnotherDatabaseIsNotHeldHere(t *testing.T) {
 	}
 	if held {
 		t.Fatal("a lease another database's session holds reads as held here: pg_locks is the whole server's, and this read is not kept to this database")
+	}
+}
+
+// A pass and a transaction take a lease in exclusive mode, so a session that holds its lock in shared
+// mode is no holder of the lease.
+//
+// Negative control: a read that asks for no mode answers that the lease is held.
+func TestALeaseHeldInSharedModeIsNotHeld(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	const name = "search-items-worker"
+	for _, row := range []struct {
+		take string
+		held bool
+	}{
+		{`select pg_advisory_xact_lock_shared($1, hashtext($2))`, false},
+		{`select pg_advisory_xact_lock($1, hashtext($2))`, true},
+	} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, row.take, advisorystore.LeaseNamespace, name); err != nil {
+			t.Fatalf("%s: %v", row.take, err)
+		}
+		if held, err := duty.LeaseHeld(ctx, database.Pool, name); err != nil || held != row.held {
+			t.Errorf("beside a session that ran %s, LeaseHeld answers %v, %v; want %v", row.take, held, err, row.held)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

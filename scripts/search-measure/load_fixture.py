@@ -5,15 +5,15 @@ usage: load_fixture.py --corpus $TMPDIR/<dir> --database searchfix \\
          --dsn "$LEGION_TEST_PG_DSN" --server ./envoy-dispatch
 
 It creates the database, brings it to this tree's schema with the server's own migration runner -
-`envoy-dispatch census`, which calls store.Migrate before it counts anything, the same call the
-server makes at boot - and copies the corpus into `issues`, `artifacts`, `artifact_versions`,
-`comments`, `asks` and `messages`. Every `search` vector is filled by the schema's own triggers;
+`envoy-dispatch rebuild-refs`, which calls store.Migrate before it does anything else, the
+same call the server makes at boot - and copies the corpus into `issues`, `artifacts`, `artifact_versions`,
+`comments` and `asks`. Every `search` vector is filled by the schema's own triggers;
 nothing here writes a vector, an embedding, or anything an embedder would have written.
 
 Only the columns search reads, and the columns the schema requires, are written. A row's author
 is a constant actor (the API's list routes do not carry one for every kind, and no search leg
 reads it beyond the author filter this measurement does not use); thread links (`reply_to`,
-`in_reply_to`, `ask_id`), deliveries, events and block indexes are not written at all. An ask is
+`ask_id`), deliveries, events and block indexes are not written at all. An ask is
 loaded as a question whatever kind it has in production, since `asks.approval` carries a
 schema-checked shape the read API does not return whole, and neither `kind` nor `approval` is
 read by `asks_search` or by any search leg.
@@ -22,6 +22,7 @@ read by `asks_search` or by any search leg.
 import argparse
 import json
 import os
+import re
 import subprocess
 import urllib.parse
 
@@ -29,15 +30,14 @@ import pg
 from corpus import JsonlRows, read_json, read_jsonl, say
 
 ACTOR = json.dumps({"kind": "session", "id": "search-measure-fixture"})
-# Every project names a default assignee (projects.default_assignee is not null since migration
-# 20261111210103), which the read API does not answer; one constant login stands in for it, as
-# ACTOR does for authors. No search leg reads it.
+
+
+
 DEFAULT_ASSIGNEE = "search-measure-fixture@example.invalid"
-# Work the schema's AFTER triggers queue for Dispatch's background passes. None of it is a search
-# vector: emptying it keeps a measurement's server from spending the run rebuilding block indexes
-# and embedding queues for a corpus nobody will edit.
+
+
+
 QUEUE_TABLES = (
-    "embeddings_pending",
     "document_block_versions_owed",
     "item_blocks_owed",
     "block_grammar_owed",
@@ -63,14 +63,13 @@ def main():
     if not arguments.keep:
         psql(admin, f'drop database if exists "{arguments.database}"')
         psql(admin, f'create database "{arguments.database}"')
-    # `backfill-block-ids` is the shortest way into the server's own migration runner:
-    # openMigrated calls store.Migrate, the call the server makes at boot, and on a database with
-    # no document yet the backfill itself has nothing to do. `census` would not do: it answers
-    # "fresh database, nothing to check" and migrates nothing.
+
+
+
     say(f"migrating {arguments.database} with {arguments.server}")
     migrate = subprocess.run(
-        [os.path.abspath(arguments.server), "backfill-block-ids"],
-        env={**os.environ, "DATABASE_URL": target},
+        [os.path.abspath(arguments.server), "rebuild-refs"],
+        env={**os.environ, "DATABASE_URL": target, "DISPATCH_SERVER_URL": "https://dispatch.example.invalid"},
         capture_output=True,
         text=True,
     )
@@ -82,13 +81,12 @@ def main():
     corpus = arguments.corpus
     projects = read_json(corpus, "projects.json")
     issues = read_jsonl(corpus, "issues.jsonl")
-    # The other files are read a row at a time, once for each use below: documents.jsonl is every
-    # document's markdown, more than a gigabyte of a deployment's, and parsed whole it is more than
-    # the memory of the pod that loads it. Projects and issues are small.
+
+
+
     documents = JsonlRows(corpus, "documents.jsonl")
     comments = JsonlRows(corpus, "comments.jsonl")
     asks = JsonlRows(corpus, "asks.jsonl")
-    messages = JsonlRows(corpus, "messages.jsonl")
 
     copy(target, "projects", ("key", "name", "next_number", "default_assignee"),
          ([project["key"], project["name"], 1, DEFAULT_ASSIGNEE] for project in projects))
@@ -99,8 +97,8 @@ def main():
          ([issue["key"], issue["project"], issue["number"], issue["title"], issue["status"],
            pg_array(issue["labels"]), issue["rank"], issue["assignee"], ACTOR, issue["updated_at"]]
           for issue in issues))
-    # A parent is set after every issue is in, so a child never arrives before its parent; it is
-    # no part of any search vector, and the issue tree is what a project's reader sees.
+
+
     parents = [(issue["key"], issue["parent"]) for issue in issues
                if issue.get("parent") and issue["parent"] in loaded_issues]
     if parents:
@@ -142,15 +140,10 @@ def main():
            comment["resolved"], comment["created_at"]]
           for comment in comments))
 
-    messages = (message for message in messages if message["issue_key"] in loaded_issues)
-    copy(target, "messages", ("id", "issue_key", "author", "body", "target", "created_at"),
-         ([message["id"], message["issue_key"], ACTOR, message["body"], message["target"], message["created_at"]]
-          for message in messages))
-
     for table in QUEUE_TABLES:
         psql(target, f"delete from {table}", tolerate=True)
-    # A bulk COPY leaves every GIN index with a pending list a query would scan row by row, and
-    # the planner with no statistics at all.
+
+
     psql(target, "vacuum analyze")
     print(row_counts(target))
 
@@ -201,7 +194,6 @@ def pg_array(values):
 
 
 def psql(dsn, statement, tolerate=False):
-    # The statement names the failure, so a run that stops says which of these calls stopped it.
     return pg.run(dsn, "-q", "-c", statement, label=f"psql {statement!r}", limit=None,
                   tolerate=tolerate)
 
@@ -210,22 +202,30 @@ def row_counts(dsn):
     return psql(dsn, FIXTURE_COUNTS)
 
 
-# FIXTURE_COUNTS is the one statement the report's row counts come from: each searchable kind as
-# the search legs count it, beside how many of its rows have a filled `search` vector.
 FIXTURE_COUNTS = """
 select 'issue' as kind, count(*) as rows, count(search) as with_search from issues
 union all select 'document', count(*), count(search) from document_search
 union all select 'document_version', count(*), count(search) from artifact_versions
 union all select 'comment', count(*), count(search) from comments
 union all select 'ask', count(*), count(search) from asks
-union all select 'message', count(*), count(search) from messages
 order by 1
 """
 
 
 def replace_database(dsn, database):
-    parts = urllib.parse.urlsplit(dsn)
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, "/" + database, parts.query, parts.fragment))
+    """The postgres:// URL dsn with database in place of the one it names, every other byte kept.
+
+    A dbname= in the query string overrides the path, and so does a database= in pgx, which
+    envoy-dispatch reads the URL with, so neither is kept. It refuses what pg.split_dsn refuses:
+    a key=value string names its database in no path."""
+    pg.split_dsn(dsn)
+    scheme, _, rest = dsn.partition("://")
+    at = rest.partition("/")[0].find("@") + 1
+    hosts = re.split(r"[/?]", rest[at:], maxsplit=1)[0]
+    query = "&".join(param for param in rest[at + len(hosts):].partition("?")[2].split("&")
+                     if urllib.parse.unquote(param.partition("=")[0].strip(" ")) not in ("dbname", "database"))
+    location = f"{scheme}://{rest[:at]}{hosts}/{urllib.parse.quote(database, safe='')}"
+    return f"{location}?{query}" if query else location
 
 
 if __name__ == "__main__":

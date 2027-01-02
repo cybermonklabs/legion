@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_project_access_test.go
-// A profile never widens what its source allows: a profile of a private project's secret, served
-// under a name of its own, is held to that project wherever the source is — the request, the
-// release, the airlock, the hidden ids and the judge — since each reads the project off the
-// served Secret.
 package requests
 
 import (
@@ -41,7 +36,7 @@ func newPrivateProfileFixture(t *testing.T, team projectaccesstest.Row) (m *Mach
 func TestAProfileOfAPrivateProjectsSecretGoesOnlyToASessionThatNamesIt(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newPrivateProfileFixture(t, publicTeam)
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "read it", "PRIV_READ"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "PRIV_READ"), "")
 	deniedFor(t, "a request for PRIV_READ, a profile of PRIV_KEY, from a session naming no project", request, err, "PRIV_READ", policy.ReasonProjectNotNamed)
 
 	nameProjects(t, m, enr, privProject)
@@ -131,11 +126,7 @@ func TestAProfileOfTheSlackTokenCarriesItsSourcesChannelLimit(t *testing.T) {
 	answerFrom(t, m, slackRows(projectaccesstest.Row{SlackChannels: []string{"C0ALLOWED1"}}, publicTeam))
 	nameProjects(t, m, enr, privProject)
 	_, grantID := grantOf(t, m, enr, key, "post the release notes", "SLACK_POST")
-	values, _, err := m.AirlockValues(t.Context(), grantID)
-	if err != nil {
-		t.Fatalf("AirlockValues(SLACK_POST): %v", err)
-	}
-	if got := values["SLACK_POST"]; !got.Limited || !slices.Equal(got.Channels, []string{"C0ALLOWED1"}) {
-		t.Fatalf("SLACK_POST is released with Limited=%v Channels=%#v; want Limited and [C0ALLOWED1], its source's limit", got.Limited, got.Channels)
+	if got := connectionOf(t, m, enr, grantID).Names["SLACK_POST"]; !got.Limited || !slices.Equal(got.Channels, []string{"C0ALLOWED1"}) {
+		t.Fatalf("a connection carries SLACK_POST with Limited=%v Channels=%#v; want Limited and [C0ALLOWED1], its source's limit", got.Limited, got.Channels)
 	}
 }

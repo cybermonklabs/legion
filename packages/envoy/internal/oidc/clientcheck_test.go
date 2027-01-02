@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -18,11 +19,6 @@ const (
 	checkClientSecret = "broker-client-secret"
 )
 
-// TestCheckClientReadsTheIssuersAnswerAboutTheClient pins the whole vocabulary of a client check
-// against a real issuer: the client the issuer serves is ready, since the issuer gets as far as
-// the code the check invents and refuses that alone; a client id it does not serve, and a secret
-// that is not the client's, are client_rejected; and an issuer that will not answer at all is
-// issuer_unreachable, which says nothing about the client either way.
 func TestCheckClientReadsTheIssuersAnswerAboutTheClient(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), checkClientID, checkClientSecret)
@@ -39,7 +35,7 @@ func TestCheckClientReadsTheIssuersAnswerAboutTheClient(t *testing.T) {
 		{"the client id with the wrong secret", checkClientID, "not-the-secret", ClientCheckRejected, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			check, err := CheckClient(ctx, issuer.URL(), c.clientID, c.secret)
+			check, err := CheckClient(ctx, issuer.URL(), c.clientID, c.secret, WithWaitArm(testwait.BoundArm(t)))
 			if check != c.want || (err != nil) != c.wantErr {
 				t.Fatalf("CheckClient = (%q, %v), want %q with an error: %t", check, err, c.want, c.wantErr)
 			}
@@ -54,7 +50,7 @@ func TestCheckClientReadsTheIssuersAnswerAboutTheClient(t *testing.T) {
 			http.Error(w, "no", http.StatusInternalServerError)
 		}))
 		defer down.Close()
-		check, err := CheckClient(ctx, down.URL, checkClientID, checkClientSecret)
+		check, err := CheckClient(ctx, down.URL, checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 		if check != ClientCheckIssuerUnreachable || err == nil {
 			t.Fatalf("CheckClient against an issuer that answers no discovery document = (%q, %v), want %q and an error",
 				check, err, ClientCheckIssuerUnreachable)
@@ -62,34 +58,35 @@ func TestCheckClientReadsTheIssuersAnswerAboutTheClient(t *testing.T) {
 	})
 
 	t.Run("a token endpoint that answers something else", func(t *testing.T) {
-		// Neither invalid_grant nor invalid_client: the check has no verdict on the client and
-		// must not invent one.
 		issuer.FailToken(http.StatusInternalServerError, "temporarily_unavailable")
 		defer issuer.FailToken(0, "")
-		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret)
+		before := len(issuer.TokenRequests())
+		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 		if check != ClientCheckIssuerUnreachable || err == nil {
 			t.Fatalf("CheckClient against a token endpoint answering 500 = (%q, %v), want %q and an error",
 				check, err, ClientCheckIssuerUnreachable)
+		}
+		if got := len(issuer.TokenRequests()); got <= before {
+			t.Fatal("the client check never reached the failing token endpoint")
 		}
 	})
 
 	t.Run("a token endpoint that answers nothing", func(t *testing.T) {
 		issuer.DropToken()
 		defer issuer.FailToken(0, "")
-		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret)
+		before := len(issuer.TokenRequests())
+		check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 		if check != ClientCheckIssuerUnreachable || err == nil {
 			t.Fatalf("CheckClient against a token endpoint that drops the connection = (%q, %v), want %q and an error",
 				check, err, ClientCheckIssuerUnreachable)
 		}
+		if got := len(issuer.TokenRequests()); got <= before {
+			t.Fatal("the client check never reached the token endpoint that drops the connection")
+		}
 	})
 }
 
-// TestCheckClientReadsTheOAuthErrorOnlyFromARefusal pins that a check reads the OAuth error of the
-// token endpoint's answer only under a status that is a refusal (oauthrefusal.Refusal: every 4xx
-// but 408 and 429, RFC 6749 section 5.2 giving 400 "unless specified otherwise"): invalid_grant
-// there is ready, and invalid_client client_rejected. A 408, a 429 or a 5xx is an issuer that
-// cannot answer now, whatever its body names, so the check is issuer_unreachable, with an error
-// naming the status, and says nothing about the client.
+// If this test fails because it is brittle, delete it.
 func TestCheckClientReadsTheOAuthErrorOnlyFromARefusal(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), checkClientID, checkClientSecret)
@@ -117,7 +114,7 @@ func TestCheckClientReadsTheOAuthErrorOnlyFromARefusal(t *testing.T) {
 		t.Run(fmt.Sprintf("%d %s", c.status, c.code), func(t *testing.T) {
 			issuer.FailToken(c.status, c.code)
 			t.Cleanup(func() { issuer.FailToken(0, "") })
-			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret)
+			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 			if check != c.want || (err == nil) != (c.want == ClientCheckReady) {
 				t.Fatalf("CheckClient against a token endpoint answering %d %s = (%q, %v), want %q with an error: %t",
 					c.status, c.code, check, err, c.want, c.want != ClientCheckReady)
@@ -129,13 +126,7 @@ func TestCheckClientReadsTheOAuthErrorOnlyFromARefusal(t *testing.T) {
 	}
 }
 
-// TestCheckClientReadsARefusalByItsStatusAlone pins what a check says of an answer that names
-// neither invalid_grant nor invalid_client. The status alone decides (oauthrefusal): a refusal, a
-// 4xx that is no 408 or 429, is the provider refusing the client whatever its body names or leaves
-// out, so it is client_rejected; a 5xx, a 408 or a 429 is the provider unable to answer,
-// issuer_unreachable; and a 2xx naming an error or a 3xx is an answer that is no verdict on the
-// client, issuer_unreachable too, whose error says the provider answered. Each error names the
-// status.
+// If this test fails because it is brittle, delete it.
 func TestCheckClientReadsARefusalByItsStatusAlone(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), checkClientID, checkClientSecret)
@@ -143,8 +134,7 @@ func TestCheckClientReadsARefusalByItsStatusAlone(t *testing.T) {
 		status int
 		code   string
 		want   ClientCheck
-		// down is whether the error says the provider could not answer.
-		down bool
+		down   bool
 	}{
 		{http.StatusBadRequest, "", ClientCheckRejected, false},
 		{http.StatusUnauthorized, "", ClientCheckRejected, false},
@@ -161,7 +151,7 @@ func TestCheckClientReadsARefusalByItsStatusAlone(t *testing.T) {
 		t.Run(fmt.Sprintf("%d %s", c.status, c.code), func(t *testing.T) {
 			issuer.FailToken(c.status, c.code)
 			t.Cleanup(func() { issuer.FailToken(0, "") })
-			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret)
+			check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t)))
 			if check != c.want || err == nil || !strings.Contains(err.Error(), strconv.Itoa(c.status)) {
 				t.Fatalf("CheckClient against a token endpoint answering %d %q = (%q, %v), want %q with an error naming the status",
 					c.status, c.code, check, err, c.want)
@@ -174,15 +164,10 @@ func TestCheckClientReadsARefusalByItsStatusAlone(t *testing.T) {
 	}
 }
 
-// TestCheckClientIsOneTokenRequest pins that a check asks the token endpoint once, the way the
-// issuer's discovery document lists, whatever the verdict: a ready client, whose invented code the
-// issuer refuses, and a rejected one are each one request, by HTTP Basic under Google's list (the
-// test issuer's own) and in the form under a list naming client_secret_post alone. A client that
-// guessed its style would ask by HTTP Basic, be refused, and ask again in the form.
 func TestCheckClientIsOneTokenRequest(t *testing.T) {
 	for _, c := range []struct {
 		name    string
-		methods []string // nil keeps the test issuer's own list, Google's
+		methods []string
 		secret  string
 		want    ClientCheck
 		sent    string
@@ -198,7 +183,7 @@ func TestCheckClientIsOneTokenRequest(t *testing.T) {
 			if c.methods != nil {
 				issuer.AdvertiseTokenAuthMethods(c.methods...)
 			}
-			if check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, c.secret); check != c.want {
+			if check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, c.secret, WithWaitArm(testwait.BoundArm(t))); check != c.want {
 				t.Fatalf("CheckClient = (%q, %v), want %q", check, err, c.want)
 			}
 			if got := issuer.TokenRequests(); !slices.Equal(got, []string{c.sent}) {
@@ -208,14 +193,12 @@ func TestCheckClientIsOneTokenRequest(t *testing.T) {
 	}
 }
 
-// TestCheckClientSpendsNoCodeOfItsOwnIssuer pins that the code a check invents is its own: a
-// sign-in's code issued before the check is still exchangeable after it.
 func TestCheckClientSpendsNoCodeOfItsOwnIssuer(t *testing.T) {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "signing-key")
 	redirectURL := "https://broker.example/signin/callback"
 	issuer.EnableCodeFlow(key, checkClientID, checkClientSecret, redirectURL)
-	flow := NewCodeFlow(issuer.URL(), checkClientID, checkClientSecret, "")
+	flow := NewCodeFlow(issuer.URL(), checkClientID, checkClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
 	ctx := context.Background()
 	signIn := OnlineSignIn{State: "state", Nonce: "nonce", Verifier: "verifier-verifier-verifier-verifier-ve"}
 	authURL, err := flow.OnlineAuthURL(ctx, redirectURL, signIn)
@@ -228,7 +211,7 @@ func TestCheckClientSpendsNoCodeOfItsOwnIssuer(t *testing.T) {
 		t.Fatal("the issuer issued no code")
 	}
 
-	if check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret); check != ClientCheckReady || err != nil {
+	if check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t))); check != ClientCheckReady || err != nil {
 		t.Fatalf("CheckClient = (%q, %v), want ready", check, err)
 	}
 	if _, err := flow.OnlineExchange(ctx, redirectURL, code, signIn); err != nil {

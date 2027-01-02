@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package access
 
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,17 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAProjectWriteTakesTheOwnerLockBeforeTheRow: every write of a project's access takes the
-// project's owner lock itself, before it writes anything, the order store.LockOwner's contract
-// names ("the lock and then the row, never the other way round"), so a caller that took no lock
-// first, as `envoy-dispatch project-owner` does, is safe. While another transaction holds the lock,
-// each write must wait on it holding no transaction id: a write that wrote its row (or its list
-// row) first holds one, and its append then waits for the lock with the row held. The lock's
-// holder then writes what the write would have taken first, as an issue create writes the
-// project's row after its lock: row first, that is a deadlock Postgres breaks by aborting one of
-// the two. Once the holder commits, the write must commit.
 func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 	by := model.Actor{Kind: "user", ID: olga}
 	writeProjectRow := func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error {
@@ -35,8 +28,7 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 		name    string
 		project string
 		run     func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error
-		// held is what the lock's holder writes once the write waits on the lock.
-		held func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error
+		held    func(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string) error
 	}{
 		{"SetOwner", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
 			_, _, err := SetOwner(ctx, tx, ev, "PUB", carol, by)
@@ -46,12 +38,18 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			_, _, err := SetVisibility(ctx, tx, ev, "PUB", model.ProjectPrivate, by)
 			return err
 		}, writeProjectRow},
+		{"RestorePrivate", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
+			_, err := RestorePrivate(ctx, tx, ev, LostPrivacy{Project: "PUB", Revision: 1, State: "committed"}, nil)
+			return err
+		}, writeProjectRow},
+		{"SetMemberKind", "PUB", func(ctx context.Context, tx pgx.Tx, _ *events.Broker) error {
+			_, err := SetMemberKind(ctx, tx, "dave@example.com", model.MemberRestricted)
+			return err
+		}, writeProjectRow},
 		{"SetSlackChannels", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
 			_, _, err := SetSlackChannels(ctx, tx, ev, "PUB", []string{"C012345678"}, by, nil)
 			return err
 		}, writeProjectRow},
-		// The holder lists carol itself, so the write, reading the list after the lock, finds
-		// her listed and writes no second row.
 		{"AddPrincipal", "PUB", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
 			_, _, err := AddPrincipal(ctx, tx, ev, "PUB", PrincipalPerson, carol, by)
 			return err
@@ -59,8 +57,6 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			_, _, err := AddPrincipal(ctx, tx, ev, key, PrincipalPerson, carol, by)
 			return err
 		}},
-		// The holder takes carol off PRIV itself, so the write, reading the list after the lock,
-		// finds nothing to take off.
 		{"RemovePrincipal", "PRIV", func(ctx context.Context, tx pgx.Tx, ev *events.Broker) error {
 			_, _, err := RemovePrincipal(ctx, tx, ev, "PRIV", PrincipalPerson, carol, by)
 			return err
@@ -83,13 +79,14 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 				t.Fatalf("take %s's owner lock: %v", write.project, err)
 			}
 
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin %s: %v", write.name, err)
+			}
+			writePID := store.ConnForTest(tx).PgConn().PID()
 			done := make(chan error, 1)
 			go func() {
 				done <- func() error {
-					tx, err := database.Pool.Begin(context.Background())
-					if err != nil {
-						return err
-					}
 					defer tx.Rollback(context.Background())
 					if err := write.run(context.Background(), tx, broker); err != nil {
 						return err
@@ -97,11 +94,14 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 					return tx.Commit(context.Background())
 				}()
 			}()
-			early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, write.name, done)
-			if answered {
+			if early, answered := storetest.WaitForQueuedBehind(t, holder, writePID, done); answered {
 				t.Fatalf("%s finished (%v) while another transaction held %s's owner lock; want it to wait for the lock", write.name, early, write.project)
 			}
-			if holdingXid != 0 {
+			holdingXid, err := storetest.HoldsTransactionID(ctx, database, writePID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holdingXid {
 				t.Fatalf("%s waits on %s's owner lock holding a transaction id: it wrote before it took the lock", write.name, write.project)
 			}
 
@@ -111,13 +111,8 @@ func TestAProjectWriteTakesTheOwnerLockBeforeTheRow(t *testing.T) {
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("commit the lock's holder: %v", err)
 			}
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Fatalf("%s after the lock's holder committed: %v", write.name, err)
-				}
-			case <-time.After(30 * time.Second):
-				t.Fatalf("%s never finished after the lock's holder committed", write.name)
+			if err := testwait.Receive(t, write.name+" to finish after the lock's holder committed", done); err != nil {
+				t.Fatalf("%s after the lock's holder committed: %v", write.name, err)
 			}
 		})
 	}

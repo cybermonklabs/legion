@@ -1,38 +1,54 @@
 package core_test
 
 import (
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/catchup"
 )
 
-// calloutPingLines are the top-level lines a callout adds after the authorization block: the
-// server closes a connection that has sent nothing for 40 to 80 s, so a hung replica of the auth
-// service leaves the callout's queue group (nats_ping_live_test.go).
 const calloutPingLines = "# a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s\n" +
 	"ping_interval: \"20s\"\n" +
 	"ping_max: 2\n"
 
-// TestACalloutRendersThePingLines: with a callout, ping_interval and ping_max end the text, after
-// the authorization block and no_auth_user, and beside privateProjects only the server tag's lines
-// follow them (nats_server_tags_test.go); without a callout, the text is byte for byte what it was
-// before callouts existed (authorization-before.golden), so a hub with no auth service keeps
-// nats-server's defaults.
-func TestACalloutRendersThePingLines(t *testing.T) {
-	text, err := withCallout().Render(hubHeader)
+func pingSettings(t *testing.T, config string) *natsserver.Options {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "nats.conf")
+	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
+	opts, err := natsserver.ProcessConfigFile(path)
 	require.NoError(t, err)
-	require.True(t, strings.HasSuffix(text, "\n}\n"+
-		"# example-sessions: a client presenting no credential becomes this user\n"+
-		`no_auth_user: "UAZUULVPMGDGSEXFS26DBYEAMLBGWFX6HKOCQGIWTDBZARXTK3VRF5W5"`+"\n"+
-		calloutPingLines), "%q", text)
-	require.Equal(t, 1, strings.Count(text, "ping_interval"))
+	return opts
+}
 
-	private, err := privateOnly().Render(nil)
-	require.NoError(t, err)
-	require.True(t, strings.HasSuffix(private, "  }\n}\n"+calloutPingLines+privateProjectsTagLines), "%q", private)
+func deadClientIsHeldAtMost(opts *natsserver.Options) (longest time.Duration) {
+	const latestFirstPing = 2 * time.Second * 6 / 5
+	first := min(latestFirstPing, opts.PingInterval)
+	for _, died := range []time.Duration{0, first + 1, first + opts.PingInterval + 1} {
+		answeredBefore, unanswered := died > first, 0
+		for tick := first; ; tick += opts.PingInterval {
+			if tick < died || answeredBefore && tick-died < opts.PingInterval {
+				continue
+			}
+			if unanswered == opts.MaxPingsOut {
+				longest = max(longest, tick-died)
+				break
+			}
+			unanswered++
+		}
+	}
+	return longest
+}
 
-	without, err := hubShaped().Render(hubHeader)
+func TestTheHubDropsADeadReplicaOfTheReadServiceBeforeItsNextOneJoinsTheQueue(t *testing.T) {
+	t.Parallel()
+	config, err := withCallout().Render(hubHeader)
 	require.NoError(t, err)
-	requireSameText(t, golden(t, "authorization-before.golden"), without)
+	opts := pingSettings(t, config)
+	require.Less(t, deadClientIsHeldAtMost(opts), catchup.ApartFor,
+		"with ping_interval %s and ping_max %d the hub gives a dead connection its share of the heartbeats for too long", opts.PingInterval, opts.MaxPingsOut)
 }

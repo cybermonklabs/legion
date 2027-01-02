@@ -1,160 +1,177 @@
 package main
 
 import (
-	"context"
+	"encoding/json"
+	"errors"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
-	ygows "github.com/reearth/ygo/provider/websocket"
+	"github.com/reearth/ygo/encoding"
+	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// seededDocument is a document holding a seeded spec, written as Dispatch writes a document it
-// creates from markdown (internal/dispatch/docs encodeDocumentTree): the parsed tree through
-// pmdoc.Update into the prosemirror fragment, with the marks map, in one transaction.
-func seededDocument(t *testing.T) *crdt.Doc {
-	t.Helper()
-	markdown, _ := specMarkdown(rand.New(rand.NewPCG(1, 1)), "LGA-0001", 4000, false)
-	tree, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatalf("parse the seeded spec: %v", err)
+func TestAnEditorTiesEachAnswerToItsOwnMarker(t *testing.T) {
+	got := map[int64]bool{}
+	conn := &editorConn{
+		doc:   &editorDoc{answered: func(marker int64, applied bool) { got[marker] = applied }},
+		stats: newEditorStats(),
+		acks:  []ackWait{{}, {update: true, inWindow: true, marker: 7}, {update: true, inWindow: true, marker: 8}, {update: true, marker: 9}},
 	}
-	doc := crdt.New()
-	fragment := doc.GetXmlFragment(proofFragment)
-	doc.GetMap("marks")
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
-		t.Fatalf("write the seeded spec: %v", err)
-	}
-	return doc
-}
-
-// render reads doc's tree and renders it as Dispatch does, failing the test when either refuses
-// it: a tree outside the Proof schema.
-func render(t *testing.T, doc *crdt.Doc) string {
-	t.Helper()
-	tree, err := pmdoc.Read(doc.GetXmlFragment(proofFragment))
-	if err != nil {
-		t.Fatalf("read the document: %v", err)
-	}
-	markdown, err := pmdoc.Render(tree)
-	if err != nil {
-		t.Fatalf("render the document: %v", err)
-	}
-	return markdown
-}
-
-func TestEditParagraphStaysInsideTheProofSchema(t *testing.T) {
-	doc := seededDocument(t)
-	r := rand.New(rand.NewPCG(7, 7))
-	for i := range 300 {
-		text := " " + words[r.IntN(len(words))]
-		if i%editorMarkerEvery == 0 {
-			text = " " + editorMarker(int64(i))
-		}
-		if editParagraph(doc, r, text) == nil {
-			t.Fatalf("edit %d made no update", i)
+	for _, applied := range []uint64{1, 1, 0} {
+		frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
+			e.WriteVarString("doc")
+			e.WriteVarUint(hocuspocusSyncStatus)
+			e.WriteVarUint(applied)
+		})
+		if err := conn.handle(frame, testwait.Now()); err != nil {
+			t.Fatal(err)
 		}
 	}
-	markdown := render(t, doc)
-	if !strings.Contains(markdown, "\n\nRevision token r0\n\n") {
-		t.Fatalf("the edits changed the revision token line:\n%s", markdown)
+	if want := map[int64]bool{7: true, 8: false}; !maps.Equal(got, want) {
+		t.Errorf("answers %v, want %v", got, want)
 	}
-	if !strings.Contains(markdown, editorMarker(250)) {
-		t.Fatalf("the document lacks the marker %s whole:\n%s", editorMarker(250), markdown)
-	}
-	for _, block := range strings.Split(markdown, "\n\n") {
-		if block != strings.TrimSpace(block) && !strings.HasPrefix(block, "|") {
-			t.Fatalf("an edit left a paragraph that starts or ends with a space: %q", block)
-		}
-	}
-	// The same edits applied to a copy that only received the updates render the same.
-	replica := crdt.New()
-	if err := crdt.ApplyUpdateV1(replica, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
-		t.Fatalf("apply the edited document to a replica: %v", err)
-	}
-	if got := render(t, replica); got != markdown {
-		t.Fatal("a replica of the edited document renders differently")
+	if !conn.awaitsAnswer() {
+		t.Error("the update with no answer yet is not awaited")
 	}
 }
 
-func TestEditorUpdateAppliesOnARoomAndRelays(t *testing.T) {
-	room := "0b6a2c8e-7f4d-4c1a-9e7b-3d2f1a0c9b8e"
-	schema := strconv.Itoa(pmdoc.SchemaVersion())
-	seeded := crdt.EncodeStateAsUpdateV1(seededDocument(t), nil)
-	// A room as Dispatch's document server runs one: ygo's websocket server on Hocuspocus
-	// framing, which loads the document from its stored state and admits a token equal to the
-	// server's schema version read-write.
-	srv := ygows.NewServer()
-	srv.HocuspocusFraming = true
-	srv.OnTokenAuth = func(_, token string) (ygows.ConnectionConfig, error) {
-		return ygows.ConnectionConfig{ReadOnly: token != schema}, nil
-	}
-	srv.OnLoadDocument = func(_ context.Context, _ string, doc *crdt.Doc) error {
-		return crdt.ApplyUpdateV1(doc, seeded, nil)
-	}
-	mux := http.NewServeMux()
-	mux.Handle("/ws/doc/{room}", srv)
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
-
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + room + "?schema_version=" + schema
-	d := &editorDoc{key: "LGA-0001", artifactID: room, editors: 2}
+func TestAnEditorSendsAndRenewsAwareness(t *testing.T) {
+	accepted := make(chan *gws.Conn, 1)
+	upgrader := gws.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err == nil {
+			accepted <- conn
+		}
+	}))
+	defer server.Close()
 	stats := newEditorStats()
-	ctx := context.Background()
-	a, err := dialEditor(ctx, url, "person-0", schema, d, stats)
+	conn, err := dialEditor(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), "editor", "token",
+		&editorDoc{artifactID: "doc", anyParagraph: true, awarenessEvery: 100 * time.Millisecond}, stats)
 	if err != nil {
-		t.Fatalf("connect editor a: %v", err)
+		t.Fatal(err)
 	}
-	t.Cleanup(a.close)
-	b, err := dialEditor(ctx, url, "person-1", schema, d, stats)
+	defer conn.close()
+	peer := testwait.Receive(t, "the editor's websocket", accepted)
+	defer peer.Close()
+	_ = peer.SetReadDeadline(time.Now().Add(25 * time.Second))
+	next := func() (uint64, *encoding.Decoder) {
+		t.Helper()
+		_, frame, err := peer.ReadMessage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoder := encoding.NewDecoder(frame)
+		doc, err := decoder.ReadVarString()
+		if err != nil || doc != "doc" {
+			t.Fatalf("frame document %q, %v", doc, err)
+		}
+		kind, err := decoder.ReadVarUint()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return kind, decoder
+	}
+	read := func(want uint64) *encoding.Decoder {
+		t.Helper()
+		kind, decoder := next()
+		if kind != want {
+			t.Fatalf("frame kind %d, want %d", kind, want)
+		}
+		return decoder
+	}
+	read(hocuspocusAuth)
+	step1 := read(hocuspocusSync).RemainingBytes()
+	step2, err := ygsync.EncodeSyncStep2(crdt.New(), step1)
 	if err != nil {
-		t.Fatalf("connect editor b: %v", err)
+		t.Fatal(err)
 	}
-	t.Cleanup(b.close)
-	waitUntil(t, "both editors to sync", func() bool { return a.synced.Load() && b.synced.Load() })
-
-	marker := editorMarker(1)
-	var sentAt time.Time
-	if err := a.send(rand.New(rand.NewPCG(3, 3)), " "+marker, true, func(at time.Time) { sentAt = at }); err != nil {
-		t.Fatalf("send the edit: %v", err)
+	frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString("doc")
+		e.WriteVarUint(hocuspocusSync)
+		e.WriteRaw(step2)
+	})
+	if err := peer.WriteMessage(gws.BinaryMessage, frame); err != nil {
+		t.Fatal(err)
 	}
-	waitUntil(t, "the room to acknowledge the edit and b to receive it", func() bool {
+	wantClock := uint64(0)
+	awareness := func(decoder *encoding.Decoder) uint64 {
+		t.Helper()
+		wantClock++
+		payload, err := decoder.ReadVarBytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := encoding.NewDecoder(payload)
+		count, e1 := d.ReadVarUint()
+		client, e2 := d.ReadVarUint()
+		clock, e3 := d.ReadVarUint()
+		raw, e4 := d.ReadVarString()
+		var state struct {
+			User struct {
+				Name string `json:"name"`
+			} `json:"user"`
+			Cursor struct {
+				Edit uint64 `json:"edit"`
+			} `json:"cursor"`
+		}
+		e5 := json.Unmarshal([]byte(raw), &state)
+		if errors.Join(e1, e2, e3, e4, e5) != nil || count != 1 || client != uint64(conn.client) ||
+			clock != wantClock || state.User.Name == "" {
+			t.Fatalf("awareness count %d client %d clock %d state %s, errors %v; want clock %d",
+				count, client, clock, raw, errors.Join(e1, e2, e3, e4, e5), wantClock)
+		}
+		frame := encoding.EncodeBytes(func(e *encoding.Encoder) {
+			e.WriteVarString("doc")
+			e.WriteVarUint(hocuspocusAwareness)
+			e.WriteVarBytes(payload)
+		})
+		if err := peer.WriteMessage(gws.BinaryMessage, frame); err != nil {
+			t.Fatal(err)
+		}
+		return state.Cursor.Edit
+	}
+	if edit := awareness(read(hocuspocusAwareness)); edit != 0 {
+		t.Fatalf("the first cursor names edit %d, want none", edit)
+	}
+	testwait.Eventually(t, "the editor to finish sync", conn.synced.Load)
+	if err := conn.send(rand.New(rand.NewPCG(1, 2)), " edit", 0, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	synced, edits := false, uint64(0)
+	for edits == 0 {
+		kind, decoder := next()
+		switch kind {
+		case hocuspocusSync:
+			synced = true
+		case hocuspocusAwareness:
+			edits = awareness(decoder)
+		default:
+			t.Fatalf("frame kind %d after an edit", kind)
+		}
+	}
+	if edit := awareness(read(hocuspocusAwareness)); !synced || edits != 1 || edit != 1 {
+		t.Fatalf("the cursor after an edit names edit %d and its renewal %d, want 1 and 1 after the edit's own frame (seen: %t)", edits, edit, synced)
+	}
+	testwait.Eventually(t, "each cursor message to be counted as sent and received", func() bool {
 		stats.mu.Lock()
 		defer stats.mu.Unlock()
-		return stats.acked == 1 && len(stats.relayMs) == 1
+		return uint64(stats.awarenessSent) >= wantClock && uint64(stats.awarenessReceived) >= wantClock
 	})
-	stats.mu.Lock()
-	refused, readOnly, closes, relay := stats.refused, stats.readOnly, len(stats.closes), stats.relayMs[0]
-	stats.mu.Unlock()
-	if refused != 0 || readOnly != 0 || closes != 0 {
-		t.Fatalf("refused %d, read-only %d, closes %d; want none", refused, readOnly, closes)
+	bad := encoding.EncodeBytes(func(e *encoding.Encoder) {
+		e.WriteVarString("doc")
+		e.WriteVarUint(hocuspocusSyncStatus)
+	})
+	if err := conn.handle(bad, time.Now()); err == nil {
+		t.Fatal("a truncated acknowledgement was accepted")
 	}
-	if relay < 0 || relay > float64(time.Since(sentAt))/1e6 {
-		t.Fatalf("relay latency %.3f ms is outside the send-to-now interval", relay)
-	}
-	roomDoc := srv.GetDoc(room)
-	if roomDoc == nil {
-		t.Fatal("the room is not resident while its editors are connected")
-	}
-	markdown := render(t, roomDoc)
-	if !strings.Contains(markdown, marker) {
-		t.Fatalf("the room's document lacks the marker:\n%s", markdown)
-	}
-	if got := render(t, b.ydoc); got != markdown {
-		t.Fatal("editor b's copy renders differently from the room's")
-	}
-}
-
-func waitUntil(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	testwait.WithinPolling(t, 10*time.Second, 5*time.Millisecond, what, done)
 }

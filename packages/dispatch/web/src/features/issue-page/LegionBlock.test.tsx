@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import type { LegionIssueResponse, LegionIssueState } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import {
   errorFrame,
   type FakeLiveSocket,
@@ -13,14 +13,10 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import type { LegionIssueResponse, LegionIssueState } from "../../api/types";
 import { LegionBlock } from "./LegionBlock";
+import { NoTooltips } from "./NoTooltips";
 import { AUTHOR_TEXT_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
-
-// The Legion block's own read of the issue's Legion state (dispatch://INFRA-4870/spec#b-r-block):
-// the live view `legion_issue` of `/ws/live`, which `legionIssueQuery` subscribes, answered here
-// by a socket the test drives. What the block draws of each state is `legion-block.test.ts`'s.
 
 const KEY = "ACME-1";
 const LEGION = CONTROL_LABELS.legion;
@@ -38,23 +34,22 @@ afterEach(() => {
   sockets.restore();
 });
 
-/** The state of an issue in `implementing`, with a slot and two roles in a turn. */
 const IMPLEMENTING: LegionIssueState = {
   blocked_by: [],
+  needs: [],
   phase: "implementing",
   phase_since: "2026-11-20T18:35:00Z",
   phase_start_seen: true,
   roles: [
-    { role: "architect", state: "working" },
-    { role: "implementer", state: "working" },
-    { role: "tester", state: "idle" },
+    { role: "architect", state: "working", in_turn: true },
+    { role: "implementer", state: "working", in_turn: true },
+    { role: "tester", state: "idle", in_turn: false },
   ],
   slot: 0,
   waiting_line: null,
   waiting_on: null,
 };
 
-/** The issue's Legion read: `state` over `IMPLEMENTING`, of a project that names a daemon. */
 function answerOf(state: Partial<LegionIssueState> = {}): LegionIssueResponse {
   return {
     configured: true,
@@ -66,7 +61,6 @@ function answerOf(state: Partial<LegionIssueState> = {}): LegionIssueResponse {
   };
 }
 
-/** The block alone, as Details draws it while it is open. */
 function renderBlock(): void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
@@ -75,11 +69,11 @@ function renderBlock(): void {
       <QueryClientProvider client={client}>
         <LegionBlock issueKey={KEY} />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
 }
 
-/** The page's live socket, accepted, and the `legion_issue` subscription it sent last. */
 async function subscribed(): Promise<{ socket: FakeLiveSocket; sub: string }> {
   await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
   const socket = sockets.latest();
@@ -89,25 +83,20 @@ async function subscribed(): Promise<{ socket: FakeLiveSocket; sub: string }> {
   return { socket, sub: frame.sub };
 }
 
-/** The `legion_issue` subscribe frames `socket` sent. */
 function legionSubscribes(socket: FakeLiveSocket): number {
   return socket.subscribes().filter((frame) => frame.view.kind === "legion_issue").length;
 }
 
-/** The block's region, by its heading. */
 function block(): HTMLElement {
   return screen.getByRole("region", { name: LEGION.heading });
 }
 
-/** Each line of the block's list of roles, as it reads: the role, then its claim's word. */
 function roleLines(region: HTMLElement): (string | null)[] {
   return within(region)
     .getAllByRole("listitem")
     .map((item) => item.textContent);
 }
 
-/** Dispatch's refusal of the subscription `sub`: a failure of its own, never `INVALID_FRAME`,
- *  which closes the socket rather than the subscription. */
 function refusal(sub: string) {
   return errorFrame(sub, "INTERNAL", "the state could not be read: refused by the store");
 }
@@ -147,7 +136,6 @@ test("Q3: Retry subscribes again, and the block draws the answer", async () => {
   await waitFor(() => expect(within(block()).queryByRole("alert")).toBeNull());
   expect(within(block()).getByText("Implementing")).toBeDefined();
   expect(within(block()).queryByRole("button", { name: CONTROL_LABELS.retry })).toBeNull();
-  // Retry held the focus, and its read answered: the focus goes to the block's heading.
   expect(document.activeElement).toBe(
     within(block()).getByRole("heading", { name: LEGION.heading })
   );
@@ -181,7 +169,6 @@ test("the block holds no list of runs or handoffs", async () => {
     const { socket, sub } = await subscribed();
     act(() => socket.receive(snapshotFrame(sub, answerOf())));
     const region = await screen.findByRole("region", { name: LEGION.heading });
-    // Its one list is of the roles with a claim, one entry each.
     expect(within(region).getAllByRole("list")).toHaveLength(1);
     expect(roleLines(region)).toEqual([
       "architect in a turn",
@@ -247,9 +234,9 @@ test("a delta of the live view changes the words", async () => {
     ...IMPLEMENTING,
     phase: "testing",
     roles: [
-      { role: "architect", state: "working" },
-      { role: "implementer", state: "idle" },
-      { role: "tester", state: "working" },
+      { role: "architect", state: "working", in_turn: true },
+      { role: "implementer", state: "idle", in_turn: false },
+      { role: "tester", state: "working", in_turn: true },
     ],
   };
   act(() =>

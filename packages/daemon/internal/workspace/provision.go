@@ -2,53 +2,32 @@ package workspace
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
 
-// Provision updates an existing working copy, obtains the shared clone through a temporary
-// sibling, protects unreachable worker commits before every fetch, resolves a bookmark before
-// adding, and leaves pane credentials on the clone. The clone and fetch reach the repository
-// through request.Source: GitHub for tmux, and the cache-plus-GitHub issue-pod source for
-// Kubernetes. An issue with no branch starts at request.DefaultBranch, which the request must name.
-// Every command on the shared clone runs under request.StoreLock. The checkout (`jj sparse
-// reset`), which writes the issue's own working copy and nothing of the clone, runs with the lock
-// let go, holding one of request.CheckoutSlot's places instead. The delete of a workspace
-// directory renamed aside (removingPath), which touches nothing of the clone's either, runs
-// outside the lock and holds no place. It begins its steps on request.Steps where each starts —
-// workspace-delete, update-stale, checkout-check, workspace-reset, workspace-registration,
-// configuration, workspace-delete again and checkout — and hands the step clock to the issue pod's
-// fill, which begins the fill's.
-//
-// A workspace that is there and holds no sparse pattern has not finished a checkout. Where it
-// carries checkoutMarkerFile, the provision that added it stopped somewhere from its `jj workspace
-// add` to its checkout's end, and no role has started in it: a role starts only once its provision
-// returns. So it is taken away under the store lock (resetUnfinishedWorkspace, step
-// workspace-reset), its directory renamed aside, and provisioned again from nothing, as a workspace
-// that was never there: its bookmark, creation record, marker and checkout (createWorkspace). Once
-// the store lock is let go, and before the checkout writes the new tree, the directory renamed aside
-// is deleted (step workspace-delete), as Remove deletes its own, so the provisions and removals of
-// the repository's other issues do not wait for a delete whose time follows what a cut-short
-// checkout wrote. Where it carries no marker (an agent cleared its patterns, or an earlier release
-// registered it), it keeps its files and is checked out where it stands. A whole workspace that
-// still carries the marker, which a stop between the checkout's end and the marker's removal
-// leaves, has the marker removed and nothing else.
-//
-// A directory a stopped workspace-reset or Remove left renamed aside is deleted before the store
-// lock is taken (step workspace-delete, the first the provision begins), as Remove clears one, so
-// what a cut-short checkout or a removed workspace wrote does not stay on the volume until the
-// issue's removal, and no other issue's provision waits for its delete. A fresh provision finds
-// nothing there and begins no such step.
+const TaskBranchesEnv = "LEGION_WORKSPACE_TASK_BRANCHES"
+
+var ErrTaskRestoreRefused = errors.New("task working copy restore refused")
+
 func Provision(ctx context.Context, run Runner, request Request) (Workspace, error) {
 	workspace, err := Location(request.StateDir, request.Repo, request.Issue)
 	if err != nil {
@@ -73,16 +52,10 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := request.Source.check(request.Repo); err != nil {
 		return Workspace{}, err
 	}
+	steps := StepsOf(request.Steps)
 
-	// Lstat, so a link left at the aside path is found, and removed rather than followed.
-	aside := removingPath(workspace.Dir)
-	if _, err := os.Lstat(aside); err == nil {
-		request.Steps.Begin("workspace-delete")
-		if err := rolefile.RemoveTree(aside); err != nil {
-			return Workspace{}, fmt.Errorf("provision workspace %s: clear a stale removal-in-progress directory: %w", workspace.Dir, err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return Workspace{}, fmt.Errorf("provision workspace %s: read whether a removal-in-progress directory is there: %w", workspace.Dir, err)
+	if err := clearStaleAside(workspace.Dir, steps); err != nil {
+		return Workspace{}, err
 	}
 
 	store := &storeLock{locker: request.StoreLock}
@@ -92,93 +65,36 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err != nil {
 		return Workspace{}, err
 	}
-	if exists {
-		request.Steps.Begin("update-stale")
-		if _, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "workspace", "update-stale"}); err != nil {
-			return Workspace{}, err
-		}
+	if err := updateCopyAndClone(ctx, run, request, workspace, exists, steps); err != nil {
+		return Workspace{}, err
 	}
-	source, err := request.Source.open(request.Repo, workspace.Bookmark, request.DefaultBranch)
+
+	checkout, marked, err := prepareCheckoutMarker(ctx, run, workspace, exists, steps)
 	if err != nil {
 		return Workspace{}, err
 	}
-	source.steps = request.Steps
-	defer func() {
-		_ = source.remove()
-	}()
-	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, GitHubURL(request.Repo), source); err != nil {
-		return Workspace{}, err
-	}
-	if err := ensureFetchConfiguration(ctx, run, workspace.Clone, source); err != nil {
-		return Workspace{}, err
-	}
-	if err := source.remove(); err != nil {
-		return Workspace{}, err
-	}
-
-	checkout, marked := !exists, false
-	if exists {
-		request.Steps.Begin("checkout-check")
-		// A workspace whose checkout never finished — registered with no files, then the checkout
-		// failed or the daemon stopped — is checked out now, or its pane would start in an empty
-		// working copy.
-		whole, err := CheckedOut(ctx, run, workspace)
-		if err != nil {
-			return Workspace{}, err
-		}
-		checkout = !whole
-		if whole {
-			// A crash between the checkout's end and the marker's removal can leave the marker
-			// behind on a finished workspace; remove it so it never marks a later sparse clear. A
-			// tmux launch sends such a workspace here before its pane starts (the daemon's
-			// outbox.unprovisioned), as an issue pod's start does every workspace.
-			err = removeCheckoutMarker(workspace.Dir)
-		} else {
-			marked, err = HasCheckoutMarker(workspace.Dir)
-		}
-		if err != nil {
-			return Workspace{}, err
-		}
-	}
 	if marked {
-		request.Steps.Begin("workspace-reset")
-		if err := resetUnfinishedWorkspace(ctx, run, workspace); err != nil {
-			return Workspace{}, err
-		}
 		exists = false
 	}
-
-	request.Steps.Begin("workspace-registration")
+	steps.Begin("workspace-registration")
 	if exists {
 		if err := restoreGitWorktree(ctx, run, workspace, request.Log); err != nil {
 			return Workspace{}, err
 		}
 	} else {
-		// createWorkspace marks the workspace (checkoutMarkerFile) as soon as its `jj workspace
-		// add` has registered it with no file, so a provision stopped anywhere from there to the
-		// checkout's end leaves it marked.
 		if err := createWorkspace(ctx, run, workspace, request.Log); err != nil {
 			return Workspace{}, err
 		}
 	}
-	request.Steps.Begin("configuration")
-	// Every workspace provisioning touches has its git worktree entry locked, one added before
-	// provisioning locked any included, so a bare `git worktree prune` that cannot see it skips it.
+	steps.Begin("configuration")
 	if err := lockGitWorktree(workspace.Clone, workspace.Dir); err != nil {
 		return Workspace{}, err
 	}
 	if err := configureRepositoryCredential(ctx, run, workspace.Clone, request.CredentialHelper); err != nil {
 		return Workspace{}, err
 	}
-	// Every provision runs these, so a clone made before a setting existed takes it at its next
-	// provision.
 	if err := configureCloneReads(ctx, run, workspace.Clone); err != nil {
 		return Workspace{}, err
-	}
-	if source.issue != nil {
-		if err := configureIssueCloneMaintenance(ctx, run, workspace.Clone); err != nil {
-			return Workspace{}, err
-		}
 	}
 	if err := configurePackWindows(ctx, run, workspace.Clone); err != nil {
 		return Workspace{}, err
@@ -189,73 +105,119 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	if err := removeRepositoryIdentity(ctx, run, workspace.Clone); err != nil {
 		return Workspace{}, err
 	}
-	// Keeps every future `codegraph init`/`index` in this workspace — the host warm-up's, and a
-	// worker's own `codegraph` tool call inside a pod, which this function also provisions
-	// (cmd/legion workspace-init) — from ever getting its `.codegraph/` tracked. CodeGraph's own
-	// generated `.codegraph/.gitignore` is `*` then `!.gitignore`, so that one file stays visible
-	// to git; without this, jj's default auto-track snapshots it into the workspace's own change
-	// (confirmed empirically: `jj status` under an empty HOME showed `.codegraph/.gitignore`
-	// newly added after a bare `codegraph init`). `.git/info/exclude` is local to this shared
-	// clone, read by every workspace of it (git worktrees share one `info/exclude` through their
-	// common git directory) and by jj (confirmed the same way: with the line added first, the
-	// same `codegraph init` left `jj status` clean), so this needs no global git configuration
-	// anywhere a workspace of this clone is used.
 	if err := excludeCodegraphDirectory(workspace.Clone); err != nil {
 		return Workspace{}, err
 	}
-	// The checkout writes the issue's working copy, every file of the tree, into the workspace the
-	// registration made with no files: past the shared clone's own clone, whose size-following
-	// steps share one CloneTimeout of their own (ensureRepoClone, above), it is the one step whose
-	// time follows the repository's size, and it writes nothing of the shared clone's, so it runs
-	// with the store lock let go, beside other issues' checkouts, holding one of the places the
-	// daemon bounds checkouts by.
-	//
-	// It is also the one command past those steps that no change of this repository's makes fit
-	// CommandTimeout's five minutes: one write of the largest repository a project then worked
-	// in took nine minutes in an issue pod (CheckoutTimeout), and the runner killing it there
-	// failed the whole provision and spent one of the claim's three launches. So this command
-	// alone takes CheckoutTimeout (request.checkoutBound), and every provisioning command but it
-	// and those steps keeps the runner's slow-command budget.
 	store.unlock()
-	// A workspace-reset renamed the old workspace aside; delete it before the checkout, so the
-	// space it held is free before the new tree is written.
 	if marked {
-		request.Steps.Begin("workspace-delete")
-		if err := rolefile.RemoveTree(aside); err != nil {
-			return Workspace{}, fmt.Errorf("reset workspace %s: remove its directory: %w", workspace.Dir, err)
+		if err := deleteResetAside(workspace.Dir, steps); err != nil {
+			return Workspace{}, err
 		}
 	}
 	if checkout {
-		request.Steps.Begin("checkout")
-		release, err := request.checkoutPlace(ctx)
-		if err != nil {
-			return Workspace{}, fmt.Errorf("check out workspace %s: wait for a checkout's place: %w", workspace.Dir, err)
-		}
-		_, err = runCheckedInWithin(ctx, run, workspace, request.checkoutBound(), []string{"jj", "sparse", "reset"})
-		release()
-		if err != nil {
-			return Workspace{}, fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
-		}
-		// A workspace that carried no marker (an agent cleared its patterns) has none to remove,
-		// which removeCheckoutMarker takes as done.
-		if err := removeCheckoutMarker(workspace.Dir); err != nil {
-			return Workspace{}, fmt.Errorf("check out workspace %s: %w", workspace.Dir, err)
+		steps.Begin("checkout")
+		if err := finishCheckout(ctx, run, workspace, request.checkoutBound(), request.checkoutPlace); err != nil {
+			return Workspace{}, err
 		}
 	}
 	return workspace, nil
 }
 
-// CheckedOut is whether workspace's checkout finished: it holds at least one sparse pattern — the
-// whole tree (`.`) after Provision's checkout, or whatever narrower set an agent chose since,
-// which a launch must not undo. Provision registers a workspace with no pattern and no file (`jj
-// workspace add --sparse-patterns empty`) and checks it out after (`jj sparse reset`), so a
-// workspace whose checkout failed or was cut short holds no pattern until a provision checks it
-// out. A clone itself intentionally has no sparse pattern, so CheckedOut refuses it and directories
-// under its clone root rather than treating it as an unfinished workspace.
+func updateCopyAndClone(ctx context.Context, run Runner, request Request, workspace Workspace, exists bool, steps Steps) error {
+	if !exists {
+		return updateClone(ctx, run, request, workspace, steps, false)
+	}
+	stale := updateStale(ctx, run, workspace, steps)
+	if stale == nil {
+		return updateClone(ctx, run, request, workspace, steps, false)
+	}
+	if cloned, err := pathExists(filepath.Join(workspace.Clone, ".jj")); err != nil || !cloned {
+		return stale
+	}
+	request.Log("update-stale failed; bringing the clone up to date and trying it once more: " + flatLine(stale))
+	if err := updateClone(ctx, run, request, workspace, steps, lacksObject(stale.Error())); err != nil {
+		return fmt.Errorf("%w\nbringing the clone up to date for a second try failed: %w", stale, err)
+	}
+	if err := updateStale(ctx, run, workspace, steps); err != nil {
+		return fmt.Errorf("%w\nthe second try, with the clone up to date, failed: %w", stale, err)
+	}
+	return nil
+}
+
+func updateStale(ctx context.Context, run Runner, workspace Workspace, steps Steps) error {
+	steps.Begin("update-stale")
+	_, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "workspace", "update-stale"})
+	return err
+}
+
+var objectLacked = regexp.MustCompile(`Object ([0-9a-f]+) of type \w+ not found`)
+
+func lacksObject(said string) bool {
+	return slices.ContainsFunc(objectLacked.FindAllStringSubmatch(said, -1), func(match []string) bool {
+		return commitid.Valid(match[1])
+	})
+}
+
+func updateClone(ctx context.Context, run Runner, request Request, workspace Workspace, steps Steps, refetch bool) error {
+	source, err := request.Source.open(request.Repo, workspace.Bookmark, request.DefaultBranch)
+	if err != nil {
+		return err
+	}
+	source.stepClock = steps
+	source.origin = request.Origin
+	source.env = request.Origin.trust(source.env)
+	defer func() {
+		_ = source.remove()
+	}()
+	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, request.Origin.URL(request.Repo), source); err != nil {
+		return err
+	}
+	if source.issue != nil {
+		source.issue.refetch = refetch
+		if err := migrateIssueAgentMaintenance(ctx, run, workspace); err != nil {
+			return err
+		}
+	}
+	if err := configureOrigin(ctx, run, workspace.Clone, request.Repo, request.Origin); err != nil {
+		return err
+	}
+	if err := ensureFetchConfiguration(ctx, run, workspace.Clone, source); err != nil {
+		return err
+	}
+	return source.remove()
+}
+
+const (
+	TaskRepositoryVariable    = "LEGION_TASK_REPOSITORY"
+	TaskDefaultBranchVariable = "LEGION_TASK_REPOSITORY_DEFAULT_BRANCH"
+	TaskWorktreeNameVariable  = "LEGION_TASK_WORKTREE_NAME"
+	TaskWorktreeHeadVariable  = "LEGION_TASK_WORKTREE_REVISION"
+)
+
+// A pod can start several roles for the same outside repository. Hold the existing working
+// copy lock even before its repository has a git directory of its own to lock.
+func ProvisionOutsideRepository(ctx context.Context, run Runner, request Request) (Workspace, error) {
+	place, err := Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(place.Dir), 0o755); err != nil {
+		return Workspace{}, err
+	}
+	unlock, err := lockTaskCopy(ctx, place.Dir, request.Log)
+	if err != nil {
+		return Workspace{}, err
+	}
+	defer unlock()
+	unprovisioned, err := Unprovisioned(ctx, run, place)
+	if err != nil || unprovisioned == "" {
+		return place, err
+	}
+	request.StoreLock = CloneLock(place.Clone)
+	return Provision(ctx, run, request)
+}
+
 func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
-	// A clone sits at <clone root>/<owner>/<name> (Location), so the root it sits in is its
-	// grandparent, and the clone itself is under that root. The clone's own case is therefore
-	// first, for the refusal that names what the directory is. Both come before jj runs at all.
 	if workspace.Clone != "" {
 		cloneRoot := filepath.Dir(filepath.Dir(workspace.Clone))
 		switch {
@@ -272,12 +234,31 @@ func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, err
 	return strings.TrimSpace(listed.Stdout) != "", nil
 }
 
-// whyACloneHasNoAnswer is the tail of both CheckedOut refusals.
+func Unprovisioned(ctx context.Context, run Runner, workspace Workspace) (string, error) {
+	if exists, err := pathExists(workspace.Dir); err != nil {
+		return "", fmt.Errorf("read the workspace %s: %w", workspace.Dir, err)
+	} else if !exists {
+		return "missing", nil
+	}
+	whole, err := CheckedOut(ctx, run, workspace)
+	if err != nil {
+		return "", fmt.Errorf("read whether the workspace %s finished its checkout: %w", workspace.Dir, err)
+	}
+	if !whole {
+		return "not checked out", nil
+	}
+	marked, err := HasCheckoutMarker(workspace.Dir)
+	if err != nil {
+		return "", fmt.Errorf("read whether the workspace %s kept a checkout marker: %w", workspace.Dir, err)
+	}
+	if marked {
+		return "checkout marker left", nil
+	}
+	return "", nil
+}
+
 const whyACloneHasNoAnswer = " A clone holds no sparse pattern by design, because it carries no working tree. An answer of false here reads as an unfinished checkout, and the caller then writes the whole tree into the clone"
 
-// underDirectory is whether dir is root or lies below it, compared one path segment at a time
-// (filepath.Rel, then filepath.IsLocal, as cmd/legion's sessions.go and runtime/sandbox's
-// manifest.go compare a path with its root). A string prefix would call /a/bc a child of /a/b.
 func underDirectory(root, dir string) bool {
 	relative, err := filepath.Rel(root, dir)
 	if err != nil {
@@ -286,26 +267,8 @@ func underDirectory(root, dir string) bool {
 	return filepath.IsLocal(relative)
 }
 
-// excludeLimit bounds how much of the shared clone's .git/info/exclude excludeCodegraphDirectory
-// reads: an exclude file a person or a tool wrote can pass gitdirLimit's 4 KiB, and one past a
-// MiB is no list of patterns anyone keeps, so it is refused rather than read whole into memory.
 const excludeLimit = 1 << 20
 
-// excludeCodegraphDirectory appends ".codegraph/" to cloneDir's ".git/info/exclude" unless a
-// line already matches it exactly, so repeated provisioning of the same clone writes it once. A
-// missing .git or info directory is made at 0700, and a missing exclude file at 0600.
-//
-// The file is on the issue's volume, which every role of the pod writes, and the call runs under
-// whatever Provision's caller holds: the tmux daemon's outbox, with the repository's store lock
-// held, which every later provision and removal of the repository waits on. So it is opened once,
-// read and appended to through that one descriptor, and opened as rolefile.OpenRegular opens a file
-// a role can write: a symlink there is refused rather than followed, which would grow whatever file
-// the link names, and a fifo or a device is refused rather than waited on, in its open or its read.
-// A directory, or a file larger than excludeLimit, is refused too, each naming the file. The clone
-// and the two directories between it and the file are opened the same way, without following a
-// link (rolefile.OpenDirectory), each under the descriptor of the one above it, so a link a role
-// leaves at .git or at info is refused as one at the file is, and nothing below the clone is
-// reached by a path a role could swap between two opens.
 func excludeCodegraphDirectory(cloneDir string) error {
 	excludePath := filepath.Join(cloneDir, ".git", "info", "exclude")
 	dir, err := rolefile.OpenDirectory(unix.AT_FDCWD, cloneDir, cloneDir)
@@ -357,29 +320,36 @@ func excludeCodegraphDirectory(cloneDir string) error {
 	return nil
 }
 
-// Bookmark is the jj bookmark an issue's workspace is on: its branch (claim.IssueBranch).
 func Bookmark(issue string) string { return claim.IssueBranch(issue) }
 
-// layoutDepth is how many directories below the state directory a shared clone and a workspace
-// each sit (Location): repos/<host>/<owner>/<name>, and workspaces/<owner>/<name>/<issue>.
 const layoutDepth = 4
 
-// CloneRoot is the directory under stateDir that holds every repository's shared clone, each at
-// <owner>/<name> below it (Location).
 func CloneRoot(stateDir string) string {
 	return filepath.Join(stateDir, "repos", "github.com")
 }
 
-// Location is the deterministic workspace location Provision creates for one issue, and the shared
-// clone it is a jj workspace of. The repository arrives parsed (ghrepo.Parse); a `.` or `..`
-// issue is refused: joined under the repository's workspaces directory it names that directory,
-// or its owner's, and Remove deletes a workspace directory whole.
+func WorkspaceRoot(stateDir string) string { return filepath.Join(stateDir, "workspaces") }
+
+const (
+	VirtualRoot     = "/vws/workspaces"
+	VirtualStateDir = "/legion"
+)
+
+var virtualRoot, virtualStateDir = VirtualRoot, VirtualStateDir
+
 func Location(stateDir string, repository ghrepo.Repository, issue string) (Workspace, error) {
+	return LocationIn(WorkspaceRoot(stateDir), stateDir, repository, issue)
+}
+
+func LocationIn(root, stateDir string, repository ghrepo.Repository, issue string) (Workspace, error) {
 	if repository.IsZero() {
 		return Workspace{}, errors.New("workspace repository is required")
 	}
 	if stateDir == "" {
 		return Workspace{}, fmt.Errorf("workspace state directory is required")
+	}
+	if root == "" {
+		return Workspace{}, errors.New("workspace root is required")
 	}
 	if issue == "." || issue == ".." {
 		return Workspace{}, fmt.Errorf("workspace issue %q is a %q segment; want an issue key", issue, issue)
@@ -388,34 +358,42 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 		return Workspace{}, fmt.Errorf("workspace issue must be a single path component")
 	}
 	return Workspace{
-		Dir:      filepath.Join(stateDir, "workspaces", repository.Owner(), repository.Name(), strings.ToLower(issue)),
+		Dir:      filepath.Join(root, repository.Owner(), repository.Name(), strings.ToLower(issue)),
 		Bookmark: Bookmark(issue),
 		Clone:    filepath.Join(CloneRoot(stateDir), repository.Owner(), repository.Name()),
 		Repo:     repository,
 	}, nil
 }
 
-// locationOf is the workspace Location puts at dir, read out of dir's path alone: the owner and
-// the name are the two directories above dir's own, the issue is dir's own base name, and the
-// state directory is layoutDepth above it. A dir Location does not put exactly there — one too
-// shallow for the layout, one whose owner and name are no repository, one whose issue Location
-// would case differently — is in no layout this inverts, and is refused rather than guessed at.
-//
-// It reads no file and is the one inverse of Location the daemon keeps: located asks it whether
-// the pair it was handed is a workspace Location names, and layoutWorkspace asks it for the clone
-// of a directory a process stands in. A caller's own refusals — the derivation's absolute path
-// among them — stay with that caller.
-func locationOf(dir string) (Workspace, error) {
-	stateDir := dir
+func ReviewRoot(stateDir string) string { return filepath.Join(stateDir, "reviews") }
+
+func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string) (string, error) {
+	located, err := Location(stateDir, repository, issue)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(ReviewRoot(stateDir), repository.Owner(), repository.Name(), filepath.Base(located.Dir)), nil
+}
+
+func stateDirOf(dir string) string {
 	for range layoutDepth {
-		stateDir = filepath.Dir(stateDir)
+		dir = filepath.Dir(dir)
+	}
+	return dir
+}
+
+func locationOf(dir string) (Workspace, error) {
+	root, stateDir := filepath.Dir(filepath.Dir(filepath.Dir(dir))), virtualStateDir
+	if root != virtualRoot {
+		stateDir = stateDirOf(dir)
+		root = WorkspaceRoot(stateDir)
 	}
 	owner, name := filepath.Base(filepath.Dir(filepath.Dir(dir))), filepath.Base(filepath.Dir(dir))
 	repository, err := ghrepo.Parse("workspace repository", owner+"/"+name)
 	if err != nil {
 		return Workspace{}, err
 	}
-	want, err := Location(stateDir, repository, filepath.Base(dir))
+	want, err := LocationIn(root, stateDir, repository, filepath.Base(dir))
 	if err != nil {
 		return Workspace{}, err
 	}
@@ -425,11 +403,6 @@ func locationOf(dir string) (Workspace, error) {
 	return want, nil
 }
 
-// layoutWorkspace is the workspace at dir, cleaned, with the clone its place in the layout derives
-// (locationOf), from dir's path and from nothing inside dir: the derivation that WorkspaceOf
-// (gitworktree.go) and GuardJJ (config.go) both make for a directory a process other than the
-// daemon's own runner stands in. A dir that is no absolute path, or that the layout does not
-// account for, is refused, naming it.
 func layoutWorkspace(dir string) (Workspace, error) {
 	dir = filepath.Clean(dir)
 	if !filepath.IsAbs(dir) {
@@ -442,12 +415,417 @@ func layoutWorkspace(dir string) (Workspace, error) {
 	return workspace, nil
 }
 
-// located is whether workspace's directory and clone are the pair Location derives for the issue
-// its directory names: <state>/workspaces/<owner>/<repo>/<issue> beside
-// <state>/repos/github.com/<owner>/<repo>. The directory is a string like any other input, so
-// locationOf is asked what Location makes of it, and it answers only for a directory that is
-// already the one Location would name; the clone it answers is what is left to compare.
 func located(workspace Workspace) bool {
 	want, err := locationOf(workspace.Dir)
 	return err == nil && want.Clone == workspace.Clone
+}
+
+const nativeTaskSuffix = ".native"
+
+// NativeTaskWorktree names the copy for a native placement key in a namespace
+// that no legacy task branch can occupy.
+func NativeTaskWorktree(issue, placeKey string) string {
+	key := sha256.Sum256([]byte(placeKey))
+	return claim.TaskBranch(issue, fmt.Sprintf("task-%x", key[:16])) + nativeTaskSuffix
+}
+
+func workspaceName(branch string) (string, error) {
+	if _, name, ok := claim.BranchName(branch); ok {
+		return name, nil
+	}
+	if base, native := strings.CutSuffix(branch, nativeTaskSuffix); native {
+		if _, name, ok := claim.BranchName(base); ok {
+			_, part, _ := strings.Cut(name, ".")
+			if digest, ok := strings.CutPrefix(part, "task-"); ok && len(digest) == 32 {
+				if _, err := hex.DecodeString(digest); err == nil {
+					return name + nativeTaskSuffix, nil
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("%q is no branch of an issue or of a task of one", branch)
+}
+
+func TaskDir(issueWorkspace, branch string) (string, error) {
+	issue, err := locationOf(issueWorkspace)
+	if err != nil {
+		return "", err
+	}
+	if branch == "" {
+		return issue.Dir, nil
+	}
+	task, err := taskLocation(issue, branch)
+	if err != nil {
+		return "", err
+	}
+	return task.Dir, nil
+}
+
+func taskLocation(issue Workspace, branch string) (Workspace, error) {
+	name, err := workspaceName(branch)
+	if err != nil {
+		return Workspace{}, err
+	}
+	key, _, _ := strings.Cut(name, ".")
+	if strings.ToLower(key) != filepath.Base(issue.Dir) {
+		return Workspace{}, fmt.Errorf("branch %s is of issue %s, not of the issue whose working copy is %s", branch, key, issue.Dir)
+	}
+	if strings.EqualFold(name, filepath.Base(issue.Dir)) {
+		return issue, nil
+	}
+	located, err := Location(stateDirOf(issue.Clone), issue.Repo, name)
+	if err != nil {
+		return Workspace{}, err
+	}
+	located.TaskCopy = true
+	located.DefaultBranch = issue.DefaultBranch
+	return located, nil
+}
+
+func TaskLocation(issue Workspace, branch string) (Workspace, error) {
+	if !located(issue) {
+		return Workspace{}, fmt.Errorf("the workspace %#v is not a workspace Location names", issue)
+	}
+	task, err := taskLocation(issue, branch)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if !task.TaskCopy {
+		return Workspace{}, fmt.Errorf("branch %s is the issue's own, whose working copy %s is no task's", branch, issue.Dir)
+	}
+	return task, nil
+}
+
+func TaskCopies(issue Workspace) ([]Workspace, error) {
+	if !located(issue) {
+		return nil, fmt.Errorf("the workspace %#v is not a workspace Location names", issue)
+	}
+	if key, part, ok := claim.BranchTask(issue.Bookmark); !ok || part != "" || strings.ToLower(key) != filepath.Base(issue.Dir) {
+		return nil, fmt.Errorf("the workspace %s is on %q, which is not the own branch of its issue", issue.Dir, issue.Bookmark)
+	}
+	beside := filepath.Dir(issue.Dir)
+	entries, err := os.ReadDir(beside)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the working copies beside %s: %w", issue.Dir, err)
+	}
+	prefix := filepath.Base(issue.Dir) + "."
+	var copies []Workspace
+	for _, entry := range entries {
+		name := strings.TrimSuffix(entry.Name(), removingSuffix)
+		part, ok := strings.CutPrefix(name, prefix)
+		if !ok || !entry.IsDir() {
+			continue
+		}
+		task, err := taskLocation(issue, issue.Bookmark+"."+part)
+		if err != nil || task.Dir != filepath.Join(beside, name) || slices.ContainsFunc(copies, func(w Workspace) bool { return w.Dir == task.Dir }) {
+			continue
+		}
+		copies = append(copies, task)
+	}
+	return copies, nil
+}
+
+func RestoreTaskCopies(ctx context.Context, run Runner, request Request, issue Workspace, branches []string) (err error) {
+	onDisk, err := Location(request.StateDir, request.Repo, request.Issue)
+	if err != nil {
+		return OutsideVolume(err)
+	}
+	if issue.Dir != onDisk.Dir {
+		credential, openErr := request.Source.open(issue.Repo, issue.Bookmark, issue.DefaultBranch)
+		if openErr != nil {
+			return OutsideVolume(openErr)
+		}
+		defer func() { err = errors.Join(err, OutsideVolume(credential.remove())) }()
+		env := merge(request.Origin.trust(credential.env), isolatedGitConfig)
+		run = taskRestoreRunner{Runner: run, credential: credential, env: env}
+	}
+	for _, branch := range branches {
+		if _, err := provisionTask(ctx, ctx, run, onDisk, branch, request.Log, true); err != nil {
+			if !errors.Is(err, ErrOutsideVolume) {
+				err = fmt.Errorf("%w: %w", ErrTaskRestoreRefused, err)
+			}
+			return fmt.Errorf("restore the working copy of %s: %w", branch, err)
+		}
+	}
+	return nil
+}
+
+type taskRestoreRunner struct {
+	Runner
+	credential remote
+	env        []string
+}
+
+func (r taskRestoreRunner) Run(ctx context.Context, command Command) (Result, error) {
+	command.Env = merge(command.Env, r.env)
+	result, err := r.Runner.Run(ctx, command)
+	result.Stdout = r.credential.scrub(result.Stdout)
+	result.Stderr = r.credential.scrub(result.Stderr)
+	if err == nil && result.ExitCode != 0 && gitOriginFailure(result) {
+		err = OutsideVolume(errors.New(strings.TrimSpace(result.Stderr)))
+	}
+	return result, err
+}
+
+func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, branch string, log func(string)) (Workspace, error) {
+	issue, err := locationOf(issueWorkspace)
+	if err != nil {
+		return Workspace{}, err
+	}
+	return provisionTask(ctx, checkout, run, issue, branch, log, false)
+}
+
+// ProvisionTaskAt opens an existing task workspace or creates it at revision. A missing
+// revision permits reopening only. The name selects the directory and Jujutsu workspace.
+func ProvisionTaskAt(ctx context.Context, run Runner, issue Workspace, name, revision string, log func(string), locker sync.Locker, origin ReviewOrigin) (Workspace, error) {
+	if revision != "" && !commitid.Valid(revision) {
+		return Workspace{}, fmt.Errorf("task workspace %s needs a full commit ID, got %q", name, revision)
+	}
+	if !located(issue) {
+		return Workspace{}, fmt.Errorf("task workspace %s has an invalid issue checkout %s", name, issue.Dir)
+	}
+	return provisionTaskCopy(ctx, ctx, run, issue, name, log, taskCheckout{
+		revision: revision, locker: locker, origin: origin, existingOnly: revision == "",
+	})
+}
+
+// ProvisionPodTaskAt opens an assigned task copy with the issue pod's Git credential helper.
+func ProvisionPodTaskAt(ctx context.Context, run Runner, dir, defaultBranch, name, revision string, gitOrigin GitOrigin, log func(string)) (Workspace, error) {
+	issue, err := layoutWorkspace(dir)
+	if err != nil {
+		return Workspace{}, &TaskCheckoutUnavailable{Revision: revision, Err: err}
+	}
+	issue.DefaultBranch = defaultBranch
+	if gitOrigin.Base != "" && gitOrigin.CAFile == "" {
+		gitOrigin.CAFile, _ = keptOriginCA(issue.Clone)
+	}
+	origin := originWithHelper(gitOrigin.URL(issue.Repo), GitHubCredentialHelper).Trusting(gitOrigin)
+	return ProvisionTaskAt(ctx, run, issue, name, revision, log, nil, origin)
+}
+
+type taskCheckout struct {
+	revision     string
+	locker       sync.Locker
+	origin       ReviewOrigin
+	restore      bool
+	existingOnly bool
+}
+
+// TaskCheckoutUnavailable names the requested revision when its assigned workspace cannot open.
+type TaskCheckoutUnavailable struct {
+	Revision string
+	Err      error
+}
+
+func (e *TaskCheckoutUnavailable) Error() string                    { return e.Err.Error() }
+func (e *TaskCheckoutUnavailable) Unwrap() error                    { return e.Err }
+func (e *TaskCheckoutUnavailable) CheckoutMismatchRevision() string { return e.Revision }
+
+func (start taskCheckout) openError(ctx context.Context, err error) error {
+	if start.revision == "" && !start.existingOnly || ctx.Err() != nil {
+		return err
+	}
+	var exit workspaceCommandExit
+	if taskCheckoutLayoutMismatch(err) || start.revision != "" && errors.As(err, &exit) {
+		return &TaskCheckoutUnavailable{Revision: start.revision, Err: err}
+	}
+	return err
+}
+
+func taskCheckoutLayoutMismatch(err error) bool {
+	var layout workspaceLayoutError
+	if !errors.As(err, &layout) {
+		return false
+	}
+	var pathErr *fs.PathError
+	return !errors.As(layout, &pathErr) || errors.Is(pathErr, fs.ErrNotExist) ||
+		errors.Is(pathErr, unix.ENOTDIR) || errors.Is(pathErr, unix.ELOOP) ||
+		errors.Is(pathErr, unix.ENAMETOOLONG) || errors.Is(pathErr, unix.EINVAL)
+}
+
+func provisionTask(ctx, checkout context.Context, run Runner, issue Workspace, branch string, log func(string), restore bool) (Workspace, error) {
+	return provisionTaskCopy(ctx, checkout, run, issue, branch, log, taskCheckout{restore: restore})
+}
+
+func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspace, branch string, log func(string), start taskCheckout) (Workspace, error) {
+	task, err := taskLocation(issue, branch)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if task.Dir == issue.Dir {
+		return Workspace{}, fmt.Errorf("branch %s is the issue's own, whose working copy %s is provisioned with the issue", branch, issue.Dir)
+	}
+	if log == nil {
+		return Workspace{}, errors.New("the provision of a task's working copy names no log")
+	}
+	if _, err := guardWorkspace(task.Dir, task.Clone, false); err != nil {
+		return Workspace{}, start.openError(ctx, err)
+	}
+	if cloned, err := pathExists(filepath.Join(task.Clone, ".jj")); err != nil {
+		return Workspace{}, err
+	} else if !cloned {
+		return Workspace{}, fmt.Errorf("the shared clone %s is not there; the working copy of branch %s is a workspace of it, which the issue's provisioning makes", task.Clone, branch)
+	}
+	if start.restore {
+		if exists, err := pathExists(task.Dir); err != nil {
+			return Workspace{}, err
+		} else if !exists {
+			rows, err := readBookmark(ctx, run, task, task.Bookmark)
+			if err != nil {
+				return Workspace{}, err
+			}
+			if !rows.origin.present {
+				return Workspace{}, nil
+			}
+			if err := workspaceBookmarkRefusal(task, rows); err != nil {
+				return Workspace{}, err
+			}
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(task.Dir), 0o700); err != nil {
+		return Workspace{}, fmt.Errorf("create workspace parent: %w", err)
+	}
+
+	unlockCopy, err := lockTaskCopy(ctx, task.Dir, log)
+	if err != nil {
+		return Workspace{}, err
+	}
+	defer unlockCopy()
+	exists, err := pathExists(task.Dir)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if !exists && start.existingOnly {
+		return Workspace{}, start.openError(ctx, workspaceLayoutError{fmt.Errorf("task workspace %s does not exist and has no recorded revision", task.Dir)})
+	}
+	checkedOut := false
+	if exists {
+		if _, _, _, err := taskGitWorktreeTarget(task); err != nil {
+			return Workspace{}, start.openError(ctx, err)
+		}
+		checkedOut, err = CheckedOut(ctx, run, task)
+		if err != nil {
+			return Workspace{}, start.openError(ctx, err)
+		}
+		if start.restore && checkedOut {
+			return task, removeCheckoutMarker(task.Dir)
+		}
+		if !checkedOut || start.revision == "" && !start.existingOnly {
+			if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
+				return Workspace{}, start.openError(ctx, err)
+			}
+		}
+	}
+
+	store := &storeLock{locker: start.locker}
+	if start.locker == nil {
+		lock := CloneLock(task.Clone)
+		if !lock.TryLock() {
+			log(fmt.Sprintf("The shared clone %s is locked by another holder adding or removing a working copy; the working copy of %s waits for its lock", task.Clone, branch))
+			if err := lock.LockContext(ctx); err != nil {
+				return Workspace{}, err
+			}
+		}
+		store.locker, store.held = lock, true
+	}
+	store.lock()
+	defer store.unlock()
+	if start.restore && !exists {
+		rows, err := readBookmark(ctx, run, task, task.Bookmark)
+		if err != nil {
+			return Workspace{}, err
+		}
+		if !rows.origin.present {
+			return Workspace{}, nil
+		}
+	}
+	if exists {
+		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
+			return Workspace{}, start.openError(ctx, err)
+		}
+		if start.revision != "" && !start.origin.IsZero() {
+			if err := prepareTaskRevision(ctx, run, task, start.revision, start.origin); err != nil {
+				if ctx.Err() != nil {
+					return Workspace{}, err
+				}
+				log(fmt.Sprintf("Reopening %s with its existing work; the requested revision %s could not be read: %v", task.Dir, start.revision, err))
+			}
+		}
+		if !checkedOut {
+			if present, err := creationRecorded(task.Dir); err != nil {
+				return Workspace{}, err
+			} else if !present {
+				if err := RecordCreated(task.Dir, time.Now()); err != nil {
+					return Workspace{}, err
+				}
+			}
+		}
+	} else if start.revision != "" {
+		if err := registerTaskAt(ctx, run, task, start.revision, start.origin); err != nil {
+			return Workspace{}, err
+		}
+	} else {
+		if !start.restore {
+			if _, err := runCheckedOnClone(ctx, run, task.Clone, "git", "fetch", "--branch", exactName(task.Bookmark)); err != nil {
+				return Workspace{}, err
+			}
+		}
+		if err := createWorkspace(ctx, run, task, log); err != nil {
+			return Workspace{}, err
+		}
+	}
+	if err := lockGitWorktree(task.Clone, task.Dir); err != nil {
+		return Workspace{}, err
+	}
+	store.unlock()
+	if checkedOut {
+		err = removeCheckoutMarker(task.Dir)
+	} else {
+		err = finishCheckout(checkout, run, task, CheckoutTimeout, nil)
+	}
+	if err != nil {
+		return Workspace{}, err
+	}
+	return task, nil
+}
+
+func registerTaskAt(ctx context.Context, run Runner, task Workspace, revision string, origin ReviewOrigin) (err error) {
+	if err := importTaskCommits(ctx, run, task.Clone); err != nil {
+		return err
+	}
+	found, err := runCheckedOnClone(ctx, run, task.Clone, "log", "-r", "present("+byCommitID(revision)+")", "--no-graph", "-T", "commit_id")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(found.Stdout) != revision {
+		if err := prepareTaskRevision(ctx, run, task, revision, origin); err != nil {
+			return err
+		}
+		gitDir := filepath.Join(task.Clone, ".git")
+		ref := "refs/remotes/legion-workspace/" + rand.Text()
+		if _, err := CacheGit(ctx, run, gitDir, "update-ref", ref, revision, strings.Repeat("0", len(revision))); err != nil {
+			return err
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), CommandTimeout)
+			defer cancel()
+			_, removeErr := CacheGit(cleanup, run, gitDir, "update-ref", "-d", ref, revision)
+			if removeErr == nil {
+				removeErr = importTaskCommits(cleanup, run, task.Clone)
+			}
+			err = errors.Join(err, removeErr)
+		}()
+		if err := importTaskCommits(ctx, run, task.Clone); err != nil {
+			return err
+		}
+	}
+	return registerWorkspace(ctx, run, task, revision, nil)
+}
+
+func importTaskCommits(ctx context.Context, run Runner, clone string) error {
+	_, err := runCheckedOnClone(ctx, run, clone, "git", "import", "--config=git.auto-local-bookmark=false")
+	return err
 }

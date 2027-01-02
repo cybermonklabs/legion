@@ -1,3 +1,7 @@
+/** @stack real a Dismiss is a write the server relays to the broker, and the reload after it reads
+ *  the list the broker kept; an expired machine login's record is the one the broker answers for
+ *  its typed code */
+import { pressFaults } from "./design-audits";
 import type { FakePendingRequest } from "./fake-broker";
 import {
   expiredCredentialRequest,
@@ -7,32 +11,12 @@ import {
 } from "./fake-broker-helpers";
 import { expectInboxCount } from "./inbox-threads";
 import { expect, test } from "./test";
-import { withAlice } from "./users";
+import { asUser, withAlice } from "./users";
 
-/**
- * dispatch://INFRA-3921: a credential request whose deadline passed before anybody decided it
- * stays in its approver's Inbox, marked expired, until somebody dismisses it. The broker refuses
- * every decision of such a request, so its row leads to no decision page, and nothing waits on
- * the person, so "Needs you" leaves it out. Each row reads the list Dispatch relays from the fake
- * broker (e2e/fake-broker.ts), which lists the pending rows before the expired ones and drops a
- * row once Dispatch relays its dismissal; the reload after a Dismiss reads that list again, so a
- * row still gone then is gone at the broker and not only on the page.
- *
- * The rows carry no `@pr`: the pull-request lane's real-stack share is full
- * (e2e/__tests__/pull-request-lane.test.ts), so they gate `main` on the full lane, at the merge
- * queue and on the nightly.
- */
-
-/** When the expired rows' deadlines passed, as the broker wrote them: an hour before this run.
- *  Dispatch relays the broker's body unchanged, so the page's `<time>` carries this string. */
 const deadline = new Date(Date.now() - 3_600_000).toISOString();
-/** When they were asked, an hour before that. */
 const askedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
-/** The deadline of each pending row, an hour from now. */
 const pendingUntil = new Date(Date.now() + 3_600_000).toISOString();
 
-/** A secret request waiting on alice, as a current broker lists it: marked pending, with the page
- *  on the broker where she decides it. */
 const ledgerSecretPage = "https://secrets.internal.example/approve/record-ledger";
 const pendingSecret: FakePendingRequest = {
   approve_url: ledgerSecretPage,
@@ -48,8 +32,6 @@ const pendingSecret: FakePendingRequest = {
   state: "pending",
 };
 
-/** Alice's secret request nobody decided in time. The broker still names its page, which a
- *  decision there would now refuse, so the row must not lead to it. */
 const retiredSecretPage = "https://secrets.internal.example/approve/record-retired";
 const expiredSecret = expiredCredentialRequest(
   {
@@ -66,8 +48,6 @@ const expiredSecret = expiredCredentialRequest(
   deadline
 );
 
-/** A machine login waiting on alice: its row leads to the machine-code page, which also proves
- *  this deployment serves that page, so the expired row's missing link is the row's own. */
 const pendingMachine: FakePendingRequest = {
   approver: "alice",
   dispatch_scopes: null,
@@ -81,9 +61,6 @@ const pendingMachine: FakePendingRequest = {
   state: "pending",
 };
 
-/** The machine login `agent-secrets machine login` opened on worker-9 and nobody decided in
- *  time: its row in the list, and the code its machine printed with the record the broker keeps
- *  for it, still pending, which the broker reads as expired since its deadline passed. */
 const expiredMachineRecordID = "record-machine-expired";
 const expiredMachine = expiredCredentialRequest(
   {
@@ -108,19 +85,18 @@ const expiredLogin = expiredMachineLogin(
     identifiers: ["worker-9.example.com"],
     kind: "launcher_credential",
     lifetime_seconds: 900,
+    machine_account: null,
     reason: "",
     record_id: expiredMachineRecordID,
     requested_at: askedAt,
     rules_version: "v3",
     service: null,
     session: { enrollment: null, request: null },
+    thumbprint: null,
   },
   deadline
 );
 
-// The pending request beside it is the control: it is a link to its broker page and is the one
-// thing "Needs you" counts, before the dismissal and after it, so the expired row's lack of a
-// link and of a count is its own and not a list that failed to load.
 test("an expired secret request is marked with its deadline, leads to no decision page, is not counted, and Dismiss takes it off for good", async ({
   browser,
 }) => {
@@ -142,7 +118,6 @@ test("an expired secret request is marked with its deadline, leads to no decisio
     const passed = expired.getByText(/^Its deadline passed/);
     await expect(passed).toBeVisible();
     await expect(passed.locator("time")).toHaveAttribute("datetime", deadline);
-    // No link of any kind: not the broker's page it still names, nor any other decision page.
     await expect(expired.locator("a")).toHaveCount(0);
     await expect(page.locator(`a[href="${retiredSecretPage}"]`)).toHaveCount(0);
     const dismiss = expired.getByRole("button", {
@@ -164,8 +139,41 @@ test("an expired secret request is marked with its deadline, leads to no decisio
   });
 });
 
-// A pending machine login's row leads to the machine-code page, where its code decides it; an
-// expired one's leads nowhere, since the broker refuses its decision there too.
+// SLOW(>=2s): a sign-in on a touch screen and a load of the Inbox.
+test("on a touch screen the Dismiss of an expired request that names six secrets does not cover its deadline", async ({
+  browser,
+}) => {
+  const identifiers = Array.from({ length: 6 }, (_, at) => `RETIRED_API_KEY_NUMBER_${at}`);
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    await setPendingCredentialRequests([{ ...expiredSecret, identifiers }]);
+    const page = await alice.newPage();
+    await page.goto("/");
+    const expired = page
+      .getByRole("region", { name: "Credential requests" })
+      .getByRole("listitem")
+      .filter({ hasText: "RETIRED_API_KEY_NUMBER_5" });
+    const dismiss = expired.getByRole("button", { name: /^Dismiss/ });
+    await expect(dismiss).toBeVisible();
+    const face = await dismiss.boundingBox();
+    const passed = await expired
+      .getByText(/^Its deadline passed/)
+      .locator("time")
+      .boundingBox();
+    expect(
+      Math.min((face?.x ?? 0) + (face?.width ?? 0), (passed?.x ?? 0) + (passed?.width ?? 0)) -
+        Math.max(face?.x ?? 0, passed?.x ?? 0),
+      "Dismiss does not stand over the time of the deadline"
+    ).toBeGreaterThan(0);
+    expect(await pressFaults(dismiss, "li time")).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("an expired machine login is marked with its deadline, leads to no machine-code page, and Dismiss takes it off for good", async ({
   browser,
 }) => {
@@ -202,9 +210,6 @@ test("an expired machine login is marked with its deadline, leads to no machine-
   });
 });
 
-// The code still selects the login, so a person who typed it before reading the Inbox learns
-// what happened to it: its facts, and one line saying it expired, in place of the two buttons
-// whose decision the broker would refuse.
 test("the machine-login page shows an expired login's facts and that it expired, with no Approve or Deny", async ({
   browser,
 }) => {

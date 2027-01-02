@@ -1,7 +1,3 @@
-// Package render is `envoy-infra render`: it prints what the AWS components register, from the
-// same inputs, through the same functions the components build it with, so a program that needs
-// one of those renderings outside Pulumi reads it here rather than rebuilding it. Each flag sets a
-// component input, and a value the component refuses is refused here, naming the flag.
 package render
 
 import (
@@ -18,26 +14,27 @@ import (
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const usageText = `usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters} [flags]
 
-  nats-start-script     the script aws:NatsService's NATS container runs under /bin/sh -c when it
-                        has an authorization, exactly as the component registers it, with no
-                        newline after it
+  nats-start-script     the authorized NATS startup script with no trailing newline; give
+                        --member-config to render the script for an AWS ECS member
   webhook-listener-env  aws:WebhookListener's non-secret container environment, one KEY=value line
                         per variable in the container's order; the secrets ECS injects are not printed
-  metric-filters        a component's log metric filters as a JSON array: each one's logicalName,
-                        pattern, metricName and metricNamespace
+  metric-filters        a component's log metric filters (aws:NatsService's, aws:WebhookListener's or
+                        aws:Dispatch's) as a JSON array: each one's logicalName, pattern, metricName
+                        and metricNamespace
 
 Each flag's help names the component input it sets, and a value the component refuses is refused
 here, naming the flag. "envoy-infra render <subcommand> --help" lists a subcommand's flags. Exit
-codes: 0 printed; 2 refused, as "refused: --<flag>: <reason>", or a usage error.
+codes: 0 printed; 1 stdout refused the rendering, as "<command>: could not print the rendering:
+<reason>"; 2 refused, as "refused: --<flag>: <reason>", or a usage error.
 
 `
 
-// stringList is a flag given once per value, kept in the order given.
 type stringList []string
 
 func (l *stringList) String() string { return strings.Join(*l, " ") }
@@ -47,24 +44,20 @@ func (l *stringList) Set(value string) error {
 	return nil
 }
 
-// subcommand is one subcommand's flag set and the problems it reports.
 type subcommand struct {
 	fs         *flag.FlagSet
 	stderr     io.Writer
-	flags      map[string]string // the flag that sets each component input
-	printUsage func()            // writes the subcommand's synopsis and flags to stderr
+	flags      map[string]string
+	printUsage func()
 }
 
 func newSubcommand(name, synopsis string, stderr io.Writer, flags map[string]string) *subcommand {
 	fs := flag.NewFlagSet("envoy-infra render "+name, flag.ContinueOnError)
-	// The flag package's own messages quote an undefined flag word whole and a value it cannot
-	// parse, and a seed pasted there would be that word or value, so Parse writes nowhere and parse
-	// reports each problem itself, as `envoy-infra seed` does.
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 	s := &subcommand{fs: fs, stderr: stderr, flags: flags}
 	s.printUsage = func() {
-		fmt.Fprintf(stderr, "usage: envoy-infra render %s %s\n\n", name, synopsis)
+		stderrf(stderr, "usage: envoy-infra render %s %s\n\n", name, synopsis)
 		fs.SetOutput(stderr)
 		fs.PrintDefaults()
 		fs.SetOutput(io.Discard)
@@ -72,19 +65,12 @@ func newSubcommand(name, synopsis string, stderr io.Writer, flags map[string]str
 	return s
 }
 
-// usage reports a usage error, then the subcommand's usage, and returns its exit code.
 func (s *subcommand) usage(problem string) int {
-	fmt.Fprintf(s.stderr, "%s: %s\n", s.fs.Name(), problem)
+	stderrf(s.stderr, "%s: %s\n", s.fs.Name(), problem)
 	s.printUsage()
 	return 2
 }
 
-// parse parses args and checks that each of required was given. It returns the flags given, and
-// the exit code when the command must stop: 0 after --help, 2 on a usage error or a refusal.
-//
-// Every flag's value reaches the rendering this command prints, and the refusals of core and
-// rendering quote values, so a value that holds an nkey seed (bus.HoldsSeed), whole or
-// inside it, is refused before anything reads it, naming the flags and never the value.
 func (s *subcommand) parse(args []string, required ...string) (map[string]bool, int, bool) {
 	if err := s.fs.Parse(args); err != nil {
 		switch {
@@ -92,10 +78,9 @@ func (s *subcommand) parse(args []string, required ...string) (map[string]bool, 
 			s.printUsage()
 			return nil, 0, true
 		case strings.HasPrefix(err.Error(), "flag needs an argument: -"):
-			// The flag package says this only of a flag it defines, so the name is one of ours.
 			return nil, s.usage(err.Error()), true
 		}
-		if name := malformedFlag(s.fs, err); name != "" {
+		if name := flagerr.Malformed(s.fs, err); name != "" {
 			return nil, s.usage("--" + name + ": a malformed value (not echoed: a seed may have been pasted there)"), true
 		}
 		return nil, s.usage("a flag this command does not take, or a malformed one (not echoed: a seed may have been pasted there)"), true
@@ -109,7 +94,7 @@ func (s *subcommand) parse(args []string, required ...string) (map[string]bool, 
 		}
 	})
 	if len(seeded) > 0 {
-		fmt.Fprintf(s.stderr, "refused: %s: an nkey seed, which is never an argument (not echoed)\n", strings.Join(seeded, ", "))
+		stderrf(s.stderr, "refused: %s: an nkey seed, which is never an argument (not echoed)\n", strings.Join(seeded, ", "))
 		return nil, 2, true
 	}
 	if s.fs.NArg() > 0 {
@@ -123,34 +108,28 @@ func (s *subcommand) parse(args []string, required ...string) (map[string]bool, 
 	return given, 0, false
 }
 
-// malformedFlag returns the name of the flag whose value the flag package could not parse, read
-// from its message, "invalid value %q for flag -%s: %v" or, for a boolean flag, "invalid boolean
-// value %q for -%s: %v"; "" for any other error. The quoted value comes first, so the name follows
-// the message's last marker, and only a flag the set defines is returned.
-func malformedFlag(fs *flag.FlagSet, err error) string {
-	msg := err.Error()
-	if !strings.HasPrefix(msg, "invalid value ") && !strings.HasPrefix(msg, "invalid boolean value ") {
-		return ""
-	}
-	for _, marker := range []string{" for flag -", " for -"} {
-		if i := strings.LastIndex(msg, marker); i >= 0 {
-			if name, _, _ := strings.Cut(msg[i+len(marker):], ":"); fs.Lookup(name) != nil {
-				return name
-			}
-		}
-	}
-	return ""
-}
-
-// refused reports a refusal of the value the flag name sets and returns its exit code.
 func (s *subcommand) refused(name string, err error) int {
-	fmt.Fprintf(s.stderr, "refused: --%s: %v\n", name, err)
+	stderrf(s.stderr, "refused: --%s: %v\n", name, err)
 	return 2
 }
 
-// refusedInput reports the component's refusal of one of its inputs, naming the flag that set it,
-// and returns its exit code. Every refusal the component shares with this command is a
-// core.InputError naming an input one of the subcommand's flags sets.
+func (s *subcommand) print(stdout io.Writer, text string) int {
+	_, err := io.WriteString(stdout, text)
+	return s.printResult(err)
+}
+
+func (s *subcommand) printResult(err error) int {
+	if err != nil {
+		stderrf(s.stderr, "%s: could not print the rendering: %v\n", s.fs.Name(), err)
+		return 1
+	}
+	return 0
+}
+
+func stderrf(stderr io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(stderr, format, args...)
+}
+
 func (s *subcommand) refusedInput(err error) int {
 	var refused *core.InputError
 	if !errors.As(err, &refused) {
@@ -163,11 +142,10 @@ func (s *subcommand) refusedInput(err error) int {
 	return s.refused(name, err)
 }
 
-// Command runs `envoy-infra render` on args, the words after "render", and returns its exit code.
 func Command(args []string, stdout, stderr io.Writer) int {
 	usage := func(problem string) int {
-		fmt.Fprintf(stderr, "envoy-infra render: %s\n", problem)
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "envoy-infra render: %s\n", problem)
+		stderrf(stderr, "%s", usageText)
 		return 2
 	}
 	if len(args) == 0 {
@@ -175,7 +153,7 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "-h", "-help", "--help":
-		fmt.Fprint(stderr, usageText)
+		stderrf(stderr, "%s", usageText)
 		return 0
 	case "nats-start-script":
 		return natsStartScript(args[1:], stdout, stderr)
@@ -190,61 +168,82 @@ func Command(args []string, stdout, stderr io.Writer) int {
 
 func natsStartScript(args []string, stdout, stderr io.Writer) int {
 	s := newSubcommand("nats-start-script",
-		"--authorization-file <json> [--config-header <line>]... [--server-arg <arg>]... --config-path <path>", stderr,
+		"--authorization-file <json> [--config-header <line>]... [--server-arg <arg>]... --config-path <path> [--member-config <json>]", stderr,
 		map[string]string{
-			"authorization": "authorization-file",
-			"configHeader":  "config-header",
-			"serverArgs":    "server-arg",
-			"configPath":    "config-path",
+			"authorization":         "authorization-file",
+			"configHeader":          "config-header",
+			"serverArgs":            "server-arg",
+			"configPath":            "config-path",
+			"primaryServerName":     "member-config",
+			"maxFileStoreGb":        "member-config",
+			"syncAlways":            "member-config",
+			"cloudMapNamespaceName": "member-config",
+			"cluster":               "member-config",
 		})
-	var authorizationFile, configPath string
+	var authorizationFile, configPath, memberFile string
 	var header, serverArgs stringList
 	s.fs.StringVar(&authorizationFile, "authorization-file", "",
 		"authorization: a JSON file holding the component's authorization input, keyed as the schema's aws:Authorization type")
 	s.fs.Var(&header, "config-header", "configHeader: one header line of the rendered configuration; give it once per line, in order")
 	s.fs.Var(&serverArgs, "server-arg", "serverArgs: one argument nats-server runs with; give it once per argument, in order")
 	s.fs.StringVar(&configPath, "config-path", "", "configPath: where the script writes the configuration")
-	if _, code, stop := s.parse(args, "authorization-file", "config-path"); stop {
+	s.fs.StringVar(&memberFile, "member-config", "",
+		"JSON file with name, primary, and optional maxFileStoreGb, cluster, routes, websocketHost and syncAlways. A cluster member requires maxFileStoreGb.")
+	flags, code, stop := s.parse(args, "authorization-file", "config-path")
+	if stop {
 		return code
 	}
 
-	text, err := os.ReadFile(authorizationFile)
-	if err != nil {
+	var settings *rendering.NatsAuthorization
+	if err := readRenderInput(authorizationFile, &settings); err != nil {
 		return s.refused("authorization-file", err)
 	}
-	// The file's names, subjects and keys reach the script and the refusals below, which quote
-	// them, so a seed anywhere in it is refused first, naming where it is and never the value.
-	if err := fileSeed(text); err != nil {
-		return s.refused("authorization-file", err)
-	}
-	// encoding/json matches each key to the core.Authorization field whose JSON key, the schema's
-	// property name of the aws:Authorization input, it equals in any letter case, and refuses a key
-	// no field has; spelledAsSchema then refuses a key in another case.
-	var authorization core.Authorization
-	decoder := json.NewDecoder(bytes.NewReader(text))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&authorization); err != nil {
-		return s.refused("authorization-file", err)
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return s.refused("authorization-file", errors.New("holds something after its JSON value"))
-	}
-	if err := spelledAsSchema(text, authorization); err != nil {
-		return s.refused("authorization-file", err)
-	}
-
-	script, err := authorization.StartScript(header, serverArgs, configPath)
+	authorization, err := settings.Core()
 	if err != nil {
 		return s.refusedInput(err)
 	}
-	fmt.Fprint(stdout, script)
-	return 0
+	launch, err := rendering.NatsLaunch(authorization, header, serverArgs, configPath)
+	if err != nil {
+		return s.refusedInput(err)
+	}
+	if flags["member-config"] {
+		var member *rendering.NatsMemberConfig
+		if err := readRenderInput(memberFile, &member); err != nil {
+			return s.refused("member-config", err)
+		}
+		if member == nil {
+			return s.refused("member-config", errors.New("an AWS member configuration is required"))
+		}
+		launch, err = launch.Member(*member)
+		if err != nil {
+			return s.refusedInput(err)
+		}
+	}
+	return s.print(stdout, launch.Script)
+}
+
+func readRenderInput(path string, value any) error {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := fileSeed(text); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return errors.New("holds something after its JSON value")
+	}
+	return spelledAsSchema(text, value)
 }
 
 func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 	s := newSubcommand("webhook-listener-env",
-		"--machine-id <id> --nats-url <url>... [--webhook <name>]... [--reviewer-app-id <id>] [--verdict-app-id <id>] [--mention-trigger <t>] "+
-			"--listen-host <h> --nats-replicas <n> [--sender-messages-per-minute <n>] [--sender-message-burst <n>]", stderr,
+		"--machine-id <id> --nats-url <url>... --listen-host <h> --nats-replicas <n> [--webhook <name>]... [options]", stderr,
 		map[string]string{
 			"machineId":               "machine-id",
 			"natsUrls":                "nats-url",
@@ -256,16 +255,26 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 			"natsReplicas":            "nats-replicas",
 			"senderMessagesPerMinute": "sender-messages-per-minute",
 			"senderMessageBurst":      "sender-message-burst",
+			"mergeWindowAppId":        "merge-window-app-id",
+			"mergeBotAppId":           "merge-bot-app-id",
+			"webhookBodyBudget":       "webhook-body-budget",
+			"githubRepositoryRenames": "github-repository-renames",
+			"ciLane":                  "ci-lane",
+			"ciVerify":                "ci-verify",
+			"githubCICopies":          "github-ci-copies",
+			"githubBodies":            "github-bodies",
+			"githubRepositoryCache":   "github-repository-cache",
+			"githubMergeStateForm":    "github-merge-state-form",
 		})
 	var machineID, reviewerAppID, verdictAppID, mentionTrigger, listenHost string
 	var natsURLs, webhooks stringList
 	var natsReplicas, senderMessagesPerMinute, senderMessageBurst int
 	s.fs.StringVar(&machineID, "machine-id", "", "machineId: the listener's name, ENVOY_MACHINE_ID")
 	s.fs.Var(&natsURLs, "nats-url", "natsUrls: one NATS server's URL; give it once per URL, in order")
-	s.fs.Var(&webhooks, "webhook", "webhooks: one webhook the listener serves; this version takes none, or exactly github, then slack")
-	s.fs.StringVar(&reviewerAppID, "reviewer-app-id", "", "reviewerAppId: ENVOY_REVIEWER_APP_ID, required with --webhook github and refused without it")
-	s.fs.StringVar(&verdictAppID, "verdict-app-id", "", "verdictAppId: ENVOY_VERDICT_APP_ID, the App whose own check suites the listener leaves out of the CI record; optional with --webhook github and refused without it")
-	s.fs.StringVar(&mentionTrigger, "mention-trigger", "", "mentionTrigger: ENVOY_GITHUB_MENTION_TRIGGER, required with --webhook github and refused without it")
+	s.fs.Var(&webhooks, "webhook", "webhooks: github, slack, or one flag for each; leave unset for no webhooks")
+	s.fs.StringVar(&reviewerAppID, "reviewer-app-id", "", "reviewerAppId: legacy ENVOY_REVIEWER_APP_ID, used when --verdict-app-id is absent")
+	s.fs.StringVar(&verdictAppID, "verdict-app-id", "", "verdictAppId: ENVOY_VERDICT_APP_ID, required for GitHub unless --reviewer-app-id is set")
+	s.fs.StringVar(&mentionTrigger, "mention-trigger", "", "mentionTrigger: ENVOY_GITHUB_MENTION_TRIGGER, defaults to @legion for GitHub")
 	s.fs.StringVar(&listenHost, "listen-host", "", "listenHost: ENVOY_LISTEN_HOST")
 	s.fs.IntVar(&natsReplicas, "nats-replicas", 0, fmt.Sprintf("natsReplicas: ENVOY_NATS_REPLICAS, the deployment's replica count, 1 to %d", bus.MaxReplicas))
 	s.fs.IntVar(&senderMessagesPerMinute, "sender-messages-per-minute", 0, fmt.Sprintf(
@@ -274,17 +283,39 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 	s.fs.IntVar(&senderMessageBurst, "sender-message-burst", 0, fmt.Sprintf(
 		"senderMessageBurst: %s, the messages each agent session may send at once, at least 1 and only with --sender-messages-per-minute; leave it out for a burst of the rate",
 		bus.SenderMessageBurstEnvVar))
+	var webhookSettings core.ListenerWebhooks
+	mergeWindowAppID := s.fs.String("merge-window-app-id", "", "GitHub App ID that supplies merge-window checks")
+	mergeBotAppID := s.fs.String("merge-bot-app-id", "", "GitHub App ID that supplies merge-bot checks")
+	bodyBudget := s.fs.Int("webhook-body-budget", 0, "Positive number of bytes available across webhook request bodies")
+	s.fs.StringVar(&webhookSettings.GitHubRepositoryRenames, "github-repository-renames", "", "Comma-separated former=canonical GitHub repository name pairs")
+	s.fs.BoolVar(&webhookSettings.CILane, "ci-lane", false, "Store GitHub workflow events on the CI lane")
+	s.fs.BoolVar(&webhookSettings.CIVerify, "ci-verify", false, "Verify GitHub CI settlements through Dispatch")
+	s.fs.BoolVar(&webhookSettings.GitHubCICopies, "github-ci-copies", false, "Publish whole GitHub CI deliveries as copies")
+	s.fs.BoolVar(&webhookSettings.GitHubBodies, "github-bodies", false, "Include GitHub body projections")
+	s.fs.BoolVar(&webhookSettings.GitHubRepositoryCache, "github-repository-cache", false, "Publish GitHub repository cache updates")
+	s.fs.BoolVar(&webhookSettings.GitHubMergeStateForm, "github-merge-state-form", false, "Publish merge-state copies on their own subjects")
 	given, code, stop := s.parse(args, "machine-id", "listen-host", "nats-replicas")
 	if stop {
 		return code
 	}
 
+	if given["merge-window-app-id"] {
+		webhookSettings.MergeWindowAppID = mergeWindowAppID
+	}
+	if given["merge-bot-app-id"] {
+		webhookSettings.MergeBotAppID = mergeBotAppID
+	}
+	if given["webhook-body-budget"] {
+		webhookSettings.BodyBudget = bodyBudget
+	}
+
 	env := rendering.ListenerEnv{
-		MachineID:    machineID,
-		NatsUrls:     natsURLs,
-		ListenHost:   listenHost,
-		NatsReplicas: natsReplicas,
-		Webhooks:     webhooks,
+		MachineID:       machineID,
+		NatsUrls:        natsURLs,
+		ListenHost:      listenHost,
+		NatsReplicas:    natsReplicas,
+		Webhooks:        webhooks,
+		WebhookSettings: webhookSettings,
 	}
 	if given["reviewer-app-id"] {
 		env.ReviewerAppId = &reviewerAppID
@@ -308,36 +339,27 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return s.refusedInput(err)
 	}
-	// The component writes each value into its JSON, where a line break is escaped; a line of
-	// this output would end there. machineId, natsUrls and listenHost are refused any control
-	// character above, as the component refuses them (core.ListenerConfig's Check and Env),
-	// so only the values core does not check are checked here.
-	for _, value := range []struct{ flag, value string }{
-		{"mention-trigger", mentionTrigger},
-		{"reviewer-app-id", reviewerAppID},
-		{"verdict-app-id", verdictAppID},
-	} {
-		if strings.ContainsAny(value.value, "\r\n") {
-			return s.refused(value.flag, errors.New("holds a line break, which a KEY=value line cannot carry"))
-		}
-	}
 	for _, variable := range variables {
-		fmt.Fprintln(stdout, variable)
+		if _, err := fmt.Fprintln(stdout, variable); err != nil {
+			return s.printResult(err)
+		}
 	}
 	return 0
 }
 
 func metricFilters(args []string, stdout, stderr io.Writer) int {
 	s := newSubcommand("metric-filters",
-		"--component nats-service|webhook-listener --metric-namespace <ns> --logical-name-prefix <p> --json", stderr, nil)
+		"--component nats-service|webhook-listener|dispatch --metric-namespace <ns> --logical-name-prefix <p> [--broker] --json", stderr, nil)
 	var component, namespace, prefix string
-	var asJSON bool
-	s.fs.StringVar(&component, "component", "", "nats-service (aws:NatsService) or webhook-listener (aws:WebhookListener)")
+	var asJSON, broker bool
+	s.fs.StringVar(&component, "component", "", "nats-service (aws:NatsService), webhook-listener (aws:WebhookListener) or dispatch (aws:Dispatch)")
 	s.fs.StringVar(&namespace, "metric-namespace", "", "metricNamespace: the namespace the filters' metrics are in")
 	s.fs.StringVar(&prefix, "logical-name-prefix", "",
-		"what the filters' logical names start with: a NatsService's metricFilterLogicalNamePrefix, a WebhookListener's own name")
+		"what the filters' logical names start with: a NatsService's metricFilterLogicalNamePrefix, a WebhookListener's or a Dispatch's own name")
+	s.fs.BoolVar(&broker, "broker", false, "broker: set for a Dispatch whose broker input is set, which adds its broker-caller filter")
 	s.fs.BoolVar(&asJSON, "json", false, "print JSON, the one output format")
-	if _, code, stop := s.parse(args, "component", "metric-namespace", "logical-name-prefix", "json"); stop {
+	given, code, stop := s.parse(args, "component", "metric-namespace", "logical-name-prefix", "json")
+	if stop {
 		return code
 	}
 	if !asJSON {
@@ -350,23 +372,24 @@ func metricFilters(args []string, stdout, stderr io.Writer) int {
 		filters = rendering.NatsMetricFilters(prefix, namespace)
 	case "webhook-listener":
 		filters = rendering.ListenerMetricFilters(prefix, namespace)
+	case "dispatch":
+		filters = rendering.DispatchMetricFilters(prefix, namespace, broker)
 	default:
-		return s.usage("--component is nats-service or webhook-listener")
+		return s.usage("--component is nats-service, webhook-listener or dispatch")
+	}
+	if given["broker"] && component != "dispatch" {
+		return s.usage("--broker is a dispatch flag: a " + component + " has no broker input")
 	}
 	var out bytes.Buffer
 	encoder := json.NewEncoder(&out)
 	encoder.SetEscapeHTML(false)
 	encoder.SetIndent("", "  ")
 	if err := encoder.Encode(filters); err != nil {
-		panic(fmt.Sprintf("%s: encoding the filters: %v", s.fs.Name(), err)) // a []rendering.MetricFilter always encodes
+		panic(fmt.Sprintf("%s: encoding the filters: %v", s.fs.Name(), err))
 	}
-	fmt.Fprint(stdout, out.String())
-	return 0
+	return s.print(stdout, out.String())
 }
 
-// spelledAsSchema refuses a key of the JSON value text, which decoded was decoded from, that is
-// spelled otherwise than its field's JSON key. decoded encodes with every field's key, so each key
-// of text must be one of the keys at its place there.
 func spelledAsSchema(text []byte, decoded any) error {
 	canonical, err := json.Marshal(decoded)
 	if err != nil {
@@ -382,13 +405,15 @@ func spelledAsSchema(text []byte, decoded any) error {
 	return sameKeys("", given, want)
 }
 
-// sameKeys refuses the first key of given, a JSON value at path, that want has no key of that
-// spelling for at the same place.
 func sameKeys(path string, given, want any) error {
 	switch g := given.(type) {
 	case map[string]any:
-		w := want.(map[string]any)
-		for _, key := range slices.Sorted(maps.Keys(g)) {
+		w, ok := want.(map[string]any)
+		if !ok {
+			return fmt.Errorf("%s: object does not match the schema", path)
+		}
+		keys := slices.Sorted(maps.Keys(g))
+		for _, key := range keys {
 			if _, ok := w[key]; !ok {
 				at := ""
 				if path != "" {
@@ -401,6 +426,8 @@ func sameKeys(path string, given, want any) error {
 				}
 				return fmt.Errorf("%skey %q is not in the schema", at, key)
 			}
+		}
+		for _, key := range keys {
 			next := key
 			if path != "" {
 				next = path + "." + key
@@ -410,7 +437,10 @@ func sameKeys(path string, given, want any) error {
 			}
 		}
 	case []any:
-		w := want.([]any)
+		w, ok := want.([]any)
+		if !ok || len(g) != len(w) {
+			return fmt.Errorf("%s: array does not match the schema", path)
+		}
 		for i := range g {
 			if err := sameKeys(fmt.Sprintf("%s[%d]", path, i), g[i], w[i]); err != nil {
 				return err
@@ -420,9 +450,6 @@ func sameKeys(path string, given, want any) error {
 	return nil
 }
 
-// fileSeed refuses a JSON file text that holds an nkey seed (bus.HoldsSeed), naming the field
-// it is in: a key's path ends at its object, so the refusal never quotes the key. A seed the file
-// holds outside any string or key, or in a file that is no JSON value, is refused naming no field.
 func fileSeed(text []byte) error {
 	var value any
 	if json.Unmarshal(text, &value) == nil {
@@ -443,8 +470,6 @@ func fileSeed(text []byte) error {
 	return nil
 }
 
-// seedAt returns where in value, a decoded JSON value at path, a key or a string holds a seed, and
-// whether it is a key. It reads an object's keys in sorted order.
 func seedAt(path string, value any) (string, bool, bool) {
 	switch v := value.(type) {
 	case string:

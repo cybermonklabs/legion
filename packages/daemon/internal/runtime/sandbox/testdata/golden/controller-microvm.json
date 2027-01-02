@@ -15,12 +15,16 @@
       "metadata": {
         "annotations": {
           "cluster-autoscaler.kubernetes.io/safe-to-evict": "false",
+          "io.katacontainers.config.hypervisor.default_memory": "256",
           "karpenter.sh/do-not-disrupt": "true",
-          "legion.dev/daemon-api-version": "300",
+          "legion.dev/daemon-api-version": "1000",
+          "legion.dev/gateway-class-seq": "1",
           "legion.dev/leak-checker-manifest-sha256": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
-          "legion.dev/pod-shape": "{\"image\":\"ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef\",\"resources\":{\"limits\":{\"cpu\":\"1\",\"ephemeral-storage\":\"10Gi\",\"memory\":\"4Gi\"},\"requests\":{\"cpu\":\"1\",\"ephemeral-storage\":\"1Gi\",\"memory\":\"4Gi\"}},\"disk\":\"20Gi\",\"sandbox\":{\"runtime_class\":\"microvm\",\"compute_class\":\"example-microvm\",\"metadata\":{\"workload_pool\":\"example-project.svc.id.goog\",\"identity_provider\":\"https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster\"}}}"
+          "legion.dev/pod-shape": "{\"image\":\"ghcr.io/cybermonklabs/legion-worker@sha256:1d10089a0000000000000000000000000000000000000000000000000000beef\",\"resources\":{\"limits\":{\"cpu\":\"1\",\"ephemeral-storage\":\"10Gi\",\"memory\":\"4Gi\"},\"requests\":{\"cpu\":\"1\",\"ephemeral-storage\":\"1Gi\",\"memory\":\"4Gi\"}},\"disk\":\"20Gi\",\"sandbox\":{\"runtime_class\":\"microvm\",\"default_memory\":256,\"compute_class\":\"example-microvm\",\"metadata\":{\"workload_pool\":\"example-project.svc.id.goog\",\"identity_provider\":\"https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster\"}}}",
+          "legion.dev/settings-overlays": "{\"roles\":{\"controller\":{\"operator\":[],\"own\":[]}},\"arms\":[]}"
         },
         "labels": {
+          "legion.dev/gateway-class": "high",
           "legion.dev/project": "legion",
           "legion.dev/role": "controller",
           "legion.dev/sandbox": "microvm"
@@ -35,14 +39,12 @@
               "launcher",
               "--connect",
               "tcp://192.0.2.250:13371",
-              "--token-file",
-              "/var/run/legion/launcher/LAUNCHER_TOKEN",
               "--sandbox",
               "legion-legion-controller",
+              "--roles-dir",
+              "/var/run/legion/roles",
               "--role",
               "controller",
-              "--private-dir",
-              "/var/run/legion/private",
               "--microvm",
               "--metadata-workload-pool",
               "example-project.svc.id.goog",
@@ -92,29 +94,33 @@
                 "name": "issue"
               },
               {
-                "mountPath": "/var/run/legion/launcher",
+                "mountPath": "/var/run/legion/home/.config",
+                "name": "config"
+              },
+              {
+                "mountPath": "/var/run/legion/roles/controller/launcher",
                 "name": "launcher-controller",
                 "readOnly": true
               },
               {
-                "mountPath": "/var/run/legion/private",
-                "name": "private-controller"
-              },
-              {
-                "mountPath": "/var/run/legion/state",
-                "name": "state-controller"
-              },
-              {
-                "mountPath": "/home/legion/.config",
-                "name": "config"
-              },
-              {
-                "mountPath": "/var/run/legion/gh",
+                "mountPath": "/var/run/legion/roles/controller/gh",
                 "name": "gh-controller",
                 "readOnly": true
               },
               {
-                "mountPath": "/var/run/legion/workload-identity",
+                "mountPath": "/var/run/legion/roles/controller/private",
+                "name": "private-controller"
+              },
+              {
+                "mountPath": "/var/run/legion/roles/controller/state",
+                "name": "state-controller"
+              },
+              {
+                "mountPath": "/var/run/legion/roles/.homes",
+                "name": "role-homes"
+              },
+              {
+                "mountPath": "/var/run/legion/roles/workload-identity",
                 "name": "workload-identity-token",
                 "readOnly": true
               },
@@ -217,6 +223,10 @@
               ],
               "secretName": "legion-legion-controller-controller-boot"
             }
+          },
+          {
+            "emptyDir": {},
+            "name": "role-homes"
           },
           {
             "name": "workload-identity-token",

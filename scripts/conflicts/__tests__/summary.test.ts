@@ -1,13 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import {
-  applyFixStates,
-  category,
-  compare,
-  readRawRun,
-  resolveWindow,
-  summarise,
-} from "../summary.ts";
+import { applyFixStates, compare, readRawRun, resolveWindow, summarise } from "../summary.ts";
 import {
   type FixState,
   type MergeRecord,
@@ -26,8 +19,6 @@ const Y_CHANGELOG = "packages/y/CHANGELOG.md";
 describe("summarise", () => {
   test("counts only merges dated inside the window, bounds included", async () => {
     const { merged, combined } = summarise(await fixture("window.json"), { prefix: "legion/" });
-    // m2 sits at the since bound and m5 at the until bound; m3 is one second before the
-    // window and m6 one second after.
     expect(merged.forward).toBe(4);
     const paths = combined.tables.files.map((row) => row.path);
     expect(paths).toContain("AGENTS.md");
@@ -148,7 +139,6 @@ describe("summarise", () => {
   });
 
   describe("a run with a selection reads only the PRs that existed in the window", () => {
-    // The window is 2026-10-20T00:00:00Z to 2026-10-26T23:59:59Z.
     const forward = (oid: string, date: string): MergeRecord => ({
       oid,
       date,
@@ -176,7 +166,6 @@ describe("summarise", () => {
     const late = "2026-10-27T09:00:00Z";
     const early = "2026-10-10T00:00:00Z";
     const cases: Array<{ pr: PullRequestRecord; read: boolean }> = [
-      // Opened after the window with no merge in it, conflicting with main now.
       {
         pr: pr(40, {
           createdAt: late,
@@ -185,12 +174,10 @@ describe("summarise", () => {
         }),
         read: false,
       },
-      // Opened after the window from a branch that merged main inside it.
       {
         pr: pr(41, { createdAt: late, merges: [forward("p41", "2026-10-25T08:16:00Z")] }),
         read: true,
       },
-      // Opened after the window, force-pushed inside it.
       {
         pr: pr(42, {
           createdAt: late,
@@ -198,26 +185,20 @@ describe("summarise", () => {
         }),
         read: true,
       },
-      // Merged before the window.
       {
         pr: pr(43, { state: "MERGED", createdAt: early, mergedAt: "2026-10-19T23:59:59Z" }),
         read: false,
       },
-      // Closed unmerged before the window.
       {
         pr: pr(44, { state: "CLOSED", createdAt: early, closedAt: "2026-10-19T23:59:59Z" }),
         read: false,
       },
-      // Closed unmerged, no closedAt (an earlier run's record).
       { pr: pr(45, { state: "CLOSED", createdAt: early }), read: true },
-      // Closed unmerged inside the window.
       {
         pr: pr(46, { state: "CLOSED", createdAt: early, closedAt: "2026-10-22T00:00:00Z" }),
         read: true,
       },
-      // Opened at the window's last second, open now.
       { pr: pr(47, { createdAt: "2026-10-26T23:59:59Z" }), read: true },
-      // Merged inside the window.
       {
         pr: pr(48, { state: "MERGED", createdAt: early, mergedAt: "2026-10-22T00:00:00Z" }),
         read: true,
@@ -317,7 +298,6 @@ describe("summarise", () => {
   });
 
   describe("a directory glob", () => {
-    // k1 conflicts on two files under gen/ and is carried by both PRs; k2 on one of them.
     const merge = (oid: string, date: string, conflicts: string[]): MergeRecord => ({
       oid,
       date,
@@ -641,16 +621,24 @@ describe("readRawRun", () => {
   });
 });
 
-describe("category", () => {
-  test("a file under a .changes/ directory or named CHANGELOG.md is a changelog", () => {
-    expect(
-      [
-        ".changes/unreleased/x.yaml",
-        "packages/envoy/.changes/unreleased/x.yaml",
-        "packages/x/CHANGELOG.md",
-        "packages/x/changes.md",
-        "packages/x/changes/y.go",
-      ].map(category)
-    ).toEqual(["changelog", "changelog", "changelog", "doc", "code"]);
-  });
+test("groups .changes entries and CHANGELOG.md together in the reported file table", async () => {
+  const run = await fixture("window.json");
+  const pr = run.prs[0];
+  const paths = [
+    ".changes/unreleased/x.yaml",
+    "packages/envoy/.changes/unreleased/x.yaml",
+    "packages/x/CHANGELOG.md",
+    "packages/x/changes.md",
+    "packages/x/changes/y.go",
+  ];
+  run.prs = [{ ...pr, merges: [{ ...pr.merges[0], conflicts: paths }] }];
+  const files = summarise(run, { prefix: "legion/" }).combined.tables.files;
+  const categories = new Map(files.map((row) => [row.path, row.category]));
+  expect(paths.map((path) => categories.get(path))).toEqual([
+    "changelog",
+    "changelog",
+    "changelog",
+    "doc",
+    "code",
+  ]);
 });

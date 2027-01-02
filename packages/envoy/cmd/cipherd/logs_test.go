@@ -22,15 +22,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// isolateAWS points the AWS SDK at no file and no instance of AWS's own for the rest of t, and
-// empties every other AWS_ variable of the environment, each of which the SDK reads as unset when
-// it is empty, so the configuration it loads reads nothing of the machine's.
+func captureLog(t *testing.T) *logtest.Buffer {
+	t.Helper()
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	return &logged
+}
+
 func isolateAWS(t *testing.T) {
 	t.Helper()
 	for _, variable := range os.Environ() {
@@ -54,24 +59,16 @@ func isolateAWS(t *testing.T) {
 // of the write its stack; the AWS SDK's line is a WARNING of the broker's own shape, cut as a call
 // line's fields are, and its debug line is not written; grpc's error is an ERROR, cut as a call
 // line's fields are and with no newline at its end, its info and its warning are not written, and
-// its V is true at level 0 and false past it; and OpenTelemetry's error is an ERROR.
+// its V is true at level 0 and false past it; and OpenTelemetry's error is an ERROR. A credential
+// of each known form and a placeholder with nothing between them are both masked whole, in either
+// order.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.isolateAWS, t.Setenv); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Keep, slog.SetDefault).
 func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.isolateAWS, t.Setenv); it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Keep, slog.SetDefault).
 	placeholder := placeholder.Prefix + "ZzYyXxWwVvUuTtSsRrQqPpOoNnMmLlKk"
 	out := &logtest.Buffer{}
 	logtest.Keep(t)
-	// setUpLogging points grpc's and OpenTelemetry's global loggers at the broker's, and neither
-	// library hands back the logger it held, so the test cannot put back what it found. It puts
-	// back each library's own default for an environment with no GRPC_GO_LOG_* variable, built as
-	// the library builds it: grpclog's init (errors to stderr, infos and warnings dropped,
-	// verbosity 0, text lines) and OpenTelemetry's internal/global (stdr on a log.Logger of
-	// stderr). Otherwise a later test's OpenTelemetry lines would go into this test's finished
-	// buffer, and its grpc lines through grpcLog rather than grpc's own logger. Their stderr is
-	// libraryStderr, os.Stderr but for the check below.
 	libraryStderr := &redirectedStderr{}
-	// The check, which runs once the defaults are back (cleanups run last-registered first) and
-	// while the broker's handler is still the default: a grpc error and an OpenTelemetry error
-	// reach each library's own default, and not the broker's log.
 	t.Cleanup(func() {
 		var stderr logtest.Buffer
 		libraryStderr.point(&stderr)
@@ -96,8 +93,6 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 	})
 	setUpLogging(out)
 
-	// during is the lines written to the broker's log while write ran, each a JSON object of its
-	// own, none holding the placeholder in any case.
 	during := func(t *testing.T, write func()) (string, []map[string]any) {
 		t.Helper()
 		before := out.Len()
@@ -125,12 +120,20 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 		}
 	})
 
-	// The log package's route is the one net/http's transport writes what a service sent on an
-	// idle connection on, with log.Printf, and a bound service is sent the real value the swap put
-	// in. slog.SetDefault alone points the log package at a writer of its own, which writes each
-	// write as one INFO line of the same masked handler; only logmask.StandardLog hides the bytes a
-	// line quotes from a peer, cuts its first line and keeps the rest as its stack, so the rows
-	// read those three.
+	t.Run("a credential and a placeholder with nothing between them", func(t *testing.T) {
+		for _, credential := range credentialformtest.Planteds(t) {
+			for _, c := range []struct{ order, text, want string }{
+				{credential.Name + " and then a placeholder", credential.Text + placeholder, credentialform.Mark + logmask.Mark},
+				{"a placeholder and then " + credential.Name, placeholder + credential.Text, logmask.Mark + credentialform.Mark},
+			} {
+				written, lines := during(t, func() { slog.Info("broker: a planted path", "path", "/v1/"+c.text) })
+				if len(lines) != 1 || lines[0]["path"] != "/v1/"+c.want {
+					t.Errorf("%s are written as %q; want the path /v1/%s", c.order, written, c.want)
+				}
+			}
+		}
+	})
+
 	t.Run("the log package", func(t *testing.T) {
 		value := strings.Join([]string{"sk", "live", "REAL", "VALUE"}, "-") + strings.Repeat("Q", 300)
 		long := "a library's first line naming " + placeholder + " " + strings.Repeat("x", 300)
@@ -181,7 +184,6 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 		written, lines := during(t, func() {
 			grpclog.Errorf("a grpc error of %s", placeholder)
 			grpclog.Errorf("%s", longGRPC)
-			// grpc's component loggers write through the *ln calls, whose text ends in a newline.
 			grpclog.Errorln("a grpc error line", "of two words")
 		})
 		grpc := func(text string) func(map[string]any) bool {
@@ -212,7 +214,6 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 	})
 
 	t.Run("OpenTelemetry", func(t *testing.T) {
-		// Its global state logs an error when its tracer provider is set to the one it holds.
 		written, lines := during(t, func() { otel.SetTracerProvider(otel.GetTracerProvider()) })
 		if _, ok := logtest.LineWhere(lines, func(line map[string]any) bool {
 			return line["severity"] == "ERROR" && strings.Contains(stringOf(line["message"]), "tracer provider")
@@ -222,13 +223,11 @@ func TestTheBrokersLogMasksWhatALibraryWrites(t *testing.T) {
 	})
 }
 
-// stringOf is v when it is a string, and "" otherwise.
 func stringOf(v any) string {
 	text, _ := v.(string)
 	return text
 }
 
-// redirectedStderr writes to os.Stderr, or to the writer a check points it at for a moment.
 type redirectedStderr struct {
 	mu sync.Mutex
 	to io.Writer
@@ -243,25 +242,12 @@ func (r *redirectedStderr) Write(p []byte) (int, error) {
 	return os.Stderr.Write(p)
 }
 
-// point sends what r is written to w, or to os.Stderr again when w is nil.
 func (r *redirectedStderr) point(w io.Writer) {
 	r.mu.Lock()
 	r.to = w
 	r.mu.Unlock()
 }
 
-// TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger: the AWS configuration openStore loads
-// to sign in to an IAM database (databaseSignIn) is the one whose logger is the broker's own
-// (awssdk.Log), whose lines are the broker's rather than the SDK's own log.Logger on stderr. The
-// minter it answers signs a token with the instance role's credentials, which a stand-in for the
-// instance metadata service serves with IMDSv1 alone, refusing IMDSv2's token: the SDK logs that
-// it falls back, through that configuration's logger, so a line of the SDK's (awssdk.Message,
-// whatever its words) is in the broker's log. A database that signs in as its URL says gets no
-// minter. The AWS store's own configuration is the AWS store package's
-// (TestOpenStoreLogsThroughTheBrokersLogger there).
-//
-// The named revert: load the IAM database's configuration with the SDK's own LoadDefaultConfig,
-// and the SDK's line goes to stderr, not the broker's log.
 func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (main.isolateAWS, t.Setenv).
 	isolateAWS(t)
@@ -282,7 +268,7 @@ func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "false")
 	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", imds.URL)
 	logged := captureLog(t)
-	mint, err := databaseSignIn(t.Context(), config.Config{DatabaseIAM: true})
+	mint, err := databaseSignIn(t.Context(), true)
 	if err != nil || mint == nil {
 		t.Fatalf("databaseSignIn(an IAM database) = minter %t, %v; want the RDS IAM token minter", mint != nil, err)
 	}
@@ -293,7 +279,7 @@ func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {
 	if got := logged.String(); !strings.Contains(got, `msg="`+awssdk.Message+`"`) {
 		t.Fatalf("the broker's log after the IAM database's credentials were read:\n%s\nwant a line of the SDK's, %q", got, awssdk.Message)
 	}
-	if mint, err := databaseSignIn(t.Context(), config.Config{}); err != nil || mint != nil {
+	if mint, err := databaseSignIn(t.Context(), false); err != nil || mint != nil {
 		t.Fatalf("databaseSignIn(a password database) = minter %t, %v; want none", mint != nil, err)
 	}
 }

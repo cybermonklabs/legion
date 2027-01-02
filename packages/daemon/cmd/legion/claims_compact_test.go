@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// `legion claims compact --claim <token>` posts to the claim's compact route with the operator's
-// bearer and no body at all, and prints what the daemon answered: the session was compacted, and
-// whatever task the claim owed went to it again.
 func TestClaimsCompactPostsToTheClaimsCompactRoute(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -24,17 +21,14 @@ func TestClaimsCompactPostsToTheClaimsCompactRoute(t *testing.T) {
 
 	seen := d.lastOperatorRequest()
 	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/compact")
-	if len(seen.body) != 0 {
-		t.Fatalf("compact sent the body %q, want none", seen.body)
+	if len(seen.Body) != 0 {
+		t.Fatalf("compact sent the body %q, want none", seen.Body)
 	}
-	if want := "compacted; whatever task the claim owed has gone again"; !strings.Contains(out, want) {
+	if want := "compacted; whatever task the claim owes goes again"; !strings.Contains(out, want) {
 		t.Fatalf("compact stdout = %q, want it to say %q", out, want)
 	}
 }
 
-// A handoff Oh My Pi refused is printed with its reason and the command succeeds: the daemon did
-// the whole of what the command asks — it tried, and whatever task the claim owed went again — so
-// a session with nothing to hand off is news rather than a failure.
 func TestClaimsCompactPrintsWhyASessionWasNotCompacted(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -48,12 +42,11 @@ func TestClaimsCompactPrintsWhyASessionWasNotCompacted(t *testing.T) {
 
 	out := d.succeed(append(append([]string{"compact"}, d.reach()...), "--claim", string(architectClaim))...)
 
-	if want := "not compacted: Nothing to hand off (already compacted); whatever task the claim owed has gone again"; !strings.Contains(out, want) {
+	if want := "not compacted: Nothing to hand off (already compacted); whatever task the claim owes goes again"; !strings.Contains(out, want) {
 		t.Fatalf("compact stdout = %q, want it to say %q", out, want)
 	}
 }
 
-// --claim is required, and nothing is reached without it.
 func TestClaimsCompactRequiresAClaim(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)

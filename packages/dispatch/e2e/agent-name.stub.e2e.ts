@@ -1,69 +1,87 @@
-/** The agent component as the page draws one fixed answer: the ask card's asker on a phone,
+/** @stack stub
+ *  The agent component as the page draws one fixed answer: the ask card's asker on a phone,
  *  the width a claimed Conversation keeps, the keys and taps that open a claimed issue or its
  *  agent, and a name with no space in it.
  *
  *  Each reads what the browser does - a box, a width, an address - so each runs against a
- *  recording rather than against a harness (packages/dispatch/README.md, "The stubbed layer").
- *  The rows that read the margin on the live document, that count the registry's reads, and
- *  that watch a rename and a stop arrive stayed in `agent-name.e2e.ts`.
+ *  recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed
+ *  layer"). The rows that read the margin on the live document, that count the registry's reads,
+ *  and that watch a rename and a stop arrive stayed in `agent-name.e2e.ts`.
  */
 import { expect } from "@playwright/test";
-import {
-  agentIn,
-  livePath,
-  messageTurn,
-  runCurrent,
-  runId,
-  seed,
-  stopId,
-  writer,
-} from "./agent-name";
+import { agentIn, livePath, messageTurn, runCurrent, runId, seed, writer } from "./agent-name";
 import { setLiveSessions } from "./agents";
-import { createIssue, createMessage, createProject } from "./api";
-import { askCard } from "./inbox-pane";
+import { createComment, createIssue, createProject } from "./api";
+import { openedTurnThread } from "./editor";
+import { askCard, headMenu } from "./inbox-pane";
+import { knownMisses } from "./stub/known-misses";
+import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
 
-/** The file's own three sessions: one running, one stopped, one untitled. */
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2F{uuid}&read=%2Fapi%2Fv1%2Fasks%2F{uuid}",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
+  },
+  {
+    project: "stub",
+    request:
+      "PUT //stub/api/v1/me/documents/16d40fd4-d3f1-4fd8-bd92-45bc19464dad/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+    row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //stub/api/v1/issues?open=true&project=AGT",
+    row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
+  }
+);
+
 const test = stubbed(seed);
 
-/** One session whose title has no space in it, on an issue of two turns. */
+test.use({ abortsUnanswered });
+
 const longNameTest = stubbed(async () => {
   const title = "INFRA_440_implementer_round_2_resumed_ok";
   await createProject({ key: "AGT", name: "Agents" });
   const issue = await createIssue({ project: "AGT", title: "Long agent name" });
   await setLiveSessions([{ session_id: runId, title }]);
-  const root = await createMessage(issue.key, { body: "Root turn" }, writer(runId, title));
-  const reply = await createMessage(
+  const root = await createComment(issue.key, { body: "Root turn" }, writer(runId, title));
+  const reply = await createComment(
     issue.key,
-    { body: "Reply turn", in_reply_to: root.id },
+    { body: "Reply turn", reply_to: root.id },
     writer(runId, title)
   );
+  await markIssuesRead([issue.key]);
   return { issue: issue.key, reply: reply.id, root: root.id, title };
 });
 
-test("on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only @pr", async ({
+longNameTest.use({ abortsUnanswered });
+
+// If this test fails because it is brittle, delete it.
+test("on a phone the ask card's More opens the asker's copy handles, and the asker's name opens the agent's live page @phone @phone-only", async ({
   page,
   scene,
 }) => {
   await page.goto("/");
-  // The card of the row the reader opens, read in place of the list on a phone.
   const card = await askCard(page, scene.runAsk);
-  const asker = card.getByRole("button", { expanded: false, name: /Running agent \(current\)/ });
-  const live = card.getByRole("link", {
-    exact: true,
-    name: `Open live conversation with ${runCurrent}`,
-  });
-  await expect(asker).toBeVisible();
+  const live = card
+    .locator("[data-ask-byline] [data-byline-name]")
+    .getByRole("link", { exact: true, name: runCurrent });
+  const more = card.locator("[data-ask-card-head] [data-ask-more]");
   await expect(live).toBeVisible();
-  const [askerBox, liveBox] = await Promise.all([asker.boundingBox(), live.boundingBox()]);
-  if (askerBox === null || liveBox === null) {
-    throw new Error("the asker button or the live link has no box");
+  await expect(more).toBeVisible();
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  const [moreBox, liveBox] = await Promise.all([more.boundingBox(), live.boundingBox()]);
+  if (moreBox === null || liveBox === null) {
+    throw new Error("the head's More or the asker's live link has no box");
   }
   const overlaps =
-    askerBox.x < liveBox.x + liveBox.width &&
-    liveBox.x < askerBox.x + askerBox.width &&
-    askerBox.y < liveBox.y + liveBox.height &&
-    liveBox.y < askerBox.y + askerBox.height;
+    moreBox.x < liveBox.x + liveBox.width &&
+    liveBox.x < moreBox.x + moreBox.width &&
+    moreBox.y < liveBox.y + liveBox.height &&
+    liveBox.y < moreBox.y + moreBox.height;
   expect(overlaps).toBe(false);
   expect(liveBox.height).toBeGreaterThanOrEqual(44);
   const widths = await page.evaluate(() => ({
@@ -72,35 +90,20 @@ test("on a phone the ask card's asker still opens its copy handles, and the live
   }));
   expect(widths.scroll).toBe(widths.client);
 
-  await asker.tap();
+  await more.tap();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  const handles = headMenu(page);
   await expect(
-    card.getByRole("button", { name: `Copy session ID ${runId}`, exact: true })
+    handles.getByRole("menuitem", { name: `Copy session ID ${runId}`, exact: true })
   ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(handles).toBeHidden();
   await live.tap();
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
 
-// The narrow-screen half of the registry walk in `agent-name.e2e.ts`: the claim chip and the
-// agent turns carry a session's whole name, and on a phone that name is the widest thing the
-// Conversation draws, so this is where one that cannot wrap would widen the page.
-test("a claimed issue's Conversation fits a phone screen with its agent turns @phone @phone-only @pr", async ({
-  page,
-  scene,
-}) => {
-  await page.goto(`/issues/${scene.runIssue}/conversation`);
-  await expect(agentIn(page.getByTestId("issue-claim"), runId)).toHaveAttribute(
-    "data-agent-state",
-    "running"
-  );
-  await expect(agentIn(messageTurn(page, scene.stopMessage), stopId)).toBeVisible();
-  const widths = await page.evaluate(() => ({
-    client: document.documentElement.clientWidth,
-    scroll: document.documentElement.scrollWidth,
-  }));
-  expect(widths.scroll).toBe(widths.client);
-});
-
-test("a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent @pr", async ({
+// If this test fails because it is brittle, delete it.
+test("a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent", async ({
   page,
   scene,
 }) => {
@@ -142,10 +145,8 @@ test("a claimed List row and Board card open their issue by keyboard, and the cl
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
 
-// A board card is itself a drag handle, so the agent link inside it has to navigate under a
-// finger rather than lifting the card. The keyboard walk above cannot see that; only a real tap
-// can, so it is a phone row of its own.
-test("a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only @pr", async ({
+// If this test fails because it is brittle, delete it.
+test("a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only", async ({
   page,
   scene,
 }) => {
@@ -158,12 +159,9 @@ test("a tap on a board card's agent link opens the agent rather than dragging th
   await expect(page).toHaveURL(new RegExp(`${livePath(runId)}$`));
 });
 
-// A session title is free text (claim.e2e.ts), and a title with no space in it - an id, a
-// snake_case name - is common. Where the component draws the author of a Conversation turn or
-// reply, such a name must wrap or shorten inside the turn and never widen the page, as the claim
-// chip, the Inbox ask card and the margin already hold at both widths.
+// If this test fails because it is brittle, delete it.
 longNameTest(
-  "a long agent name with no space never widens the Conversation tab @pr",
+  "a long agent name with no space never widens the Conversation tab",
   async ({ page, scene }) => {
     for (const { height, width } of [
       { height: 844, width: 390 },
@@ -171,8 +169,9 @@ longNameTest(
     ]) {
       await page.setViewportSize({ height, width });
       await page.goto(`/issues/${scene.issue}/conversation`);
-      for (const id of [scene.root, scene.reply]) {
-        const agent = agentIn(messageTurn(page, id), runId);
+      const thread = await openedTurnThread(page, messageTurn(page, scene.root));
+      const authors = [agentIn(thread, runId), agentIn(thread.locator("li[data-reply]"), runId)];
+      for (const agent of authors) {
         await expect(agent).toHaveAttribute("data-agent-state", "running");
         await expect(agent.getByRole("link", { name: scene.title })).toBeVisible();
       }

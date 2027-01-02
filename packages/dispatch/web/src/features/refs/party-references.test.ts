@@ -1,20 +1,13 @@
 import { beforeAll, expect, test } from "bun:test";
 import { referenceReading } from "@legion/contracts";
 
-import { replyPrefill, seededDraft } from "../conversation/composer-draft";
+import { freshSeededDraft, replyPrefill, seededDraft } from "../conversation/composer-draft";
 
+import { draftParties, partyMentionSpan } from "./draft-party-markdown";
 import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
 import { draftReading, parsedLinkWords } from "./parsed-references";
-import {
-  draftParties,
-  inLinkWords,
-  inlineLinks,
-  isPartyRoute,
-  linkOf,
-  partyMention,
-  partyMentionSpan,
-} from "./party-references";
-import { partyOfAddress } from "./routes";
+import { partyMention, partyOfAddress } from "./party-mention";
+import { inLinkWords, inlineLinks, isPartyRoute, linkOf } from "./party-references";
 import { readTextReferences } from "./text-references";
 
 beforeAll(async () => {
@@ -24,16 +17,57 @@ beforeAll(async () => {
 const SESSION = "01a1058e-f14f-7684-87eb-3dc885955551";
 const AGENT = `dispatch://agent/${SESSION}`;
 
-// Who a draft addresses is in its own words, and a code context is where words are shown rather
-// than written to somebody: the server drops a party it holds before any delivery rule reads the
-// set (`api.commentPartiesOf`), and the composer must say the same of the draft in front of the
-// reader. The three contexts below are the three the shared reader knows (`code-ranges.ts`).
-
 test("a party written as a worded link's address is delivered to", () => {
   expect(draftParties(`Over to [Planner](${AGENT}) now.`)).toEqual({
     named: true,
     targets: [`session:${SESSION}`],
   });
+});
+
+test("quoted agent and role addresses remain references without becoming recipients", () => {
+  const body = [
+    `> [Earlier reader](${AGENT})`,
+    "continued without a marker to dispatch://role/earlier",
+    "",
+    "- > Nested citation to dispatch://role/witness",
+    "",
+    "Please reply, [current reviewer](dispatch://role/reviewer).",
+  ].join("\n");
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer"] });
+  expect(readTextReferences(body).references.flatMap((found) => found.reference ?? [])).toEqual([
+    AGENT,
+    "dispatch://role/earlier",
+    "dispatch://role/witness",
+    "dispatch://role/reviewer",
+  ]);
+  expect(draftParties(`> ${AGENT}`)).toEqual({ named: false, targets: [] });
+});
+
+test("an agent quoted in a delimited preamble remains a citation", () => {
+  const body = `---\n> Earlier witness: ${AGENT}\n---\n\nPlease reply, dispatch://role/reviewer.`;
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer"] });
+  expect(readTextReferences(body).references.some((found) => found.reference === AGENT)).toBe(true);
+});
+
+test("recipient addresses must lie inside an authored Markdown block or table cell", () => {
+  const body = [
+    `> | Earlier reader |`,
+    "> | --- |",
+    `> | Witness | ${AGENT} |`,
+    "",
+    "| Current reader |",
+    "| --- |",
+    "| dispatch://role/reviewer | dispatch://role/discarded |",
+    "",
+    "- Also ask dispatch://role/owner",
+  ].join("\n");
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer", "role:owner"] });
+  expect(readTextReferences(body).references.some((found) => found.reference === AGENT)).toBe(true);
+});
+
+test("a footnote definition does not nominate a recipient", () => {
+  const body = "Please ask dispatch://role/reviewer.[^x]\n\n[^x]: dispatch://role/footnote";
+  expect(draftParties(body)).toEqual({ named: true, targets: ["role:reviewer"] });
 });
 
 test("a party in a fenced code block is no target and names nobody", () => {
@@ -57,8 +91,6 @@ test("a party in a code span is no target and names nobody", () => {
   });
 });
 
-// A person is named but never delivered to (R5), and naming one is what makes a typed `/btw` a
-// command: in code it does neither, so the draft's first word stays the reader's own.
 test("a person in a code span leaves a draft naming nobody", () => {
   expect(draftParties("Mail `dispatch://person/alice@example.com` about it.")).toEqual({
     named: false,
@@ -73,8 +105,6 @@ test("a person named outside code names the draft without delivering to one", ()
   });
 });
 
-// Each occurrence stands on its own, as it does for the server: the one outside code names the
-// party, whatever a fence elsewhere in the draft shows.
 test("a party a draft also writes outside code is delivered to", () => {
   expect(
     draftParties("Run `dispatch://role/reviewer` and ask [the reviewer](dispatch://role/reviewer).")
@@ -87,9 +117,6 @@ test("a draft naming parties lists each once, in the order it names them", () =>
   ).toEqual({ named: true, targets: ["role:reviewer", `session:${SESSION}`] });
 });
 
-// The mention a channel takes out of its draft when the reader leaves it (`seededDraft`): the
-// link's words with its address, and nothing at all where the only occurrence is in code - that
-// text is the reader's own, not an address this channel owes.
 test("a party's mention is found with the words that name it", () => {
   const body = `Over to [Planner](${AGENT}) now.`;
 
@@ -99,14 +126,41 @@ test("a party's mention is found with the words that name it", () => {
   });
 });
 
+test("removing the current session's address leaves the same address in a quote intact", () => {
+  const quoted = `> [Planner](${AGENT}) asked earlier.`;
+  const body = `${quoted}\n\n[@Planner](${AGENT}) here is the answer.`;
+
+  expect(
+    seededDraft(
+      [],
+      body,
+      { kind: "session", sessionId: SESSION },
+      {
+        draftParties,
+        partyMentionSpan,
+      }
+    )
+  ).toBe(`${quoted}\n\nhere is the answer.`);
+});
+
+test("adding a missing seed preserves a quote at the beginning of a draft", () => {
+  const quoted = `> [Planner](${AGENT}) asked earlier.\n\nHere is the answer.`;
+  const seeded = seededDraft(
+    [{ target: "role:reviewer", title: "reviewer" }],
+    quoted,
+    { kind: "issue", issueKey: "CORE-1" },
+    { draftParties, partyMentionSpan }
+  );
+  expect(seeded).toBe(`[@reviewer](dispatch://role/reviewer)\n\n${quoted}`);
+  expect(draftParties(seeded ?? "").targets).toEqual(["role:reviewer"]);
+});
+
 test("a party written only in code is mentioned nowhere", () => {
   expect(partyMentionSpan(`Run \`dispatch send ${AGENT}\` first.`, `session:${SESSION}`)).toBe(
     undefined
   );
 });
 
-// The draft reader recognizes a session reference even when it cannot become a delivery target.
-// This says nothing about whether the server accepts a new comment carrying that reference.
 test("a non-routable agent reference names a party in the draft but gives no delivery target", () => {
   expect(draftParties("[x](dispatch://agent/a.b) please look.")).toEqual({
     named: true,
@@ -132,21 +186,12 @@ test("a delivery address is read as a party only where a route is written that w
   }
 });
 
-// The mention a channel seeds and a saved draft's old `@Name` becomes (`held-sends.ts`): the
-// mention sign and the party's name, which every reader then reads as `@` and the party's
-// current name (R4).
 test("a party's mention is written as the mention sign and its name", () => {
   expect(partyMention(`session:${SESSION}`, "Planner")).toBe(`[@Planner](${AGENT})`);
   expect(partyMention("role:reviewer", " reviewer ")).toBe("[@reviewer](dispatch://role/reviewer)");
-  // A party with no name that fits on one line is mentioned by its address.
   expect(partyMention(`session:${SESSION}`, "two\nlines")).toBe(`[@session:${SESSION}](${AGENT})`);
 });
 
-// What the composer writes in front of the reader - a channel's seed into an empty draft, and a
-// new reply's prefill - ends in one space after its last mention (`composer-draft.ts`), so a word
-// the reader types at once is a word of its own after the mention, as a renderer draws it, rather
-// than joined to the link's words; the mention still names its party alone. A seed that mentions
-// nobody writes nothing, and the reader's own words under a seed are kept as they stand.
 test("a seed and a reply's prefill end in one space, so a word typed at once names no other party", () => {
   const owner = { issueKey: "CORE-1", kind: "issue" } as const;
   const reviewer = { target: "role:reviewer", title: "reviewer" };
@@ -163,23 +208,19 @@ test("a seed and a reply's prefill end in one space, so a word typed at once nam
 
   expect(prefill([planner])).toBe(`[@Planner](${AGENT}) `);
   expect(prefill([reviewer, planner])).toBe(both);
-  expect(seededDraft([reviewer, planner], "", owner)).toBe(both);
+  expect(freshSeededDraft([reviewer, planner])).toBe(both);
   expect(prefill([])).toBe("");
-  expect(seededDraft([], "", owner)).toBe("");
-  expect(seededDraft([planner], "hello", owner)).toBe(`[@Planner](${AGENT}) hello`);
+  expect(freshSeededDraft([])).toBe("");
+  expect(seededDraft([planner], "hello", owner, undefined)).toBe(`[@Planner](${AGENT}) hello`);
   for (const [seed, carried] of [
     [prefill([planner]), [planner]],
     [prefill([reviewer, planner]), [reviewer, planner]],
-    [seededDraft([reviewer, planner], "", owner), [reviewer, planner]],
+    [freshSeededDraft([reviewer, planner]), [reviewer, planner]],
   ] as const) {
     expect(draftParties(`${seed}hello`).targets).toEqual(carried.map((party) => party.target));
   }
 });
 
-// A worded link reads as a party's current name only where its words start with the mention
-// sign and its address names a party, a hand-written one as much as a picked one; every other
-// worded link keeps its author's words (R8). Which address names a party is this reader's own
-// grammar (`isPartyRoute`), and the rest of the rule is `@legion/contracts`'s.
 test("a mention is a party's link whose words start with the mention sign", () => {
   const reads = (words: string, address: string) => {
     const route = readTextReferences(address).references[0]?.route;
@@ -198,48 +239,38 @@ test("a mention is a party's link whose words start with the mention sign", () =
   expect(reads("@Bob", "dispatch://agent/")).toBe("words");
 });
 
-/** The link the first reference `body` holds stands in (`linkOf`). */
 function linkAt(body: string) {
   const [found] = readTextReferences(body).references;
   if (found === undefined) throw new Error(`${body} holds no reference`);
   return linkOf(body, found);
 }
 
-/** What `partyMentionSpan` takes out of `body` for the session the tests name. */
 function mentionTaken(body: string): string | undefined {
   const span = partyMentionSpan(body, `session:${SESSION}`);
   return span === undefined ? undefined : body.slice(span.start, span.end);
 }
 
-/** The engine the page parses with, which the tests load once. */
 function engine() {
   const loaded = loadedEngine();
   if (loaded === undefined) throw new Error("the Markdown engine did not load");
   return loaded;
 }
 
-/** The words of the link the first reference of `body` stands in, as its parse reads them
- *  (`parsedLinkWords`), with how they are formatted. */
 function wordsAt(body: string) {
   const link = linkAt(body);
   return link === undefined ? undefined : parsedLinkWords(engine(), link.markdown);
 }
 
-/** What a draft's pill draws for the first reference of `body`, as the chips ask it
- *  (`conversation/draft-pills.tsx`, through `draftReading`). */
 function pill(body: string) {
   const [found] = readTextReferences(body).references;
   if (found?.route === undefined) throw new Error(`${body} holds no reference`);
   return draftReading(engine(), body, { ...found, route: found.route });
 }
 
-/** What a draft's pill reads the first reference of `body` as. */
 function pillReads(body: string): string {
   return pill(body).reads;
 }
 
-// What a draft's pill reads a reference by: the link around it, as a reader of the stored text
-// sees it - its words, or a picture, which is drawn as the picture and is no link.
 test("a link is read around its address, a picture is told apart, and a reference on its own has none", () => {
   expect(linkAt(`Ask [@Planner](${AGENT}) now.`)).toEqual({
     markdown: `[@Planner](${AGENT})`,
@@ -264,8 +295,6 @@ test("a link is read around its address, a picture is told apart, and a referenc
   });
 });
 
-// A hand-written link is read as the renderer reads it, whole: its words may hold brackets that
-// balance, a title may follow its address, and its address may stand in angle brackets.
 test("a link whose words hold brackets that balance is read whole", () => {
   const body = `Ask [@Alice [x]](${AGENT}) now.`;
   expect(pill(body).words).toBe("@Alice [x]");
@@ -278,9 +307,6 @@ test("a link with a title after its address is read to its closing parenthesis",
   expect(mentionTaken(body)).toBe(`[@Alice](${AGENT} "the planner")`);
 });
 
-// A link's address read as any span is, its sentence punctuation dropped, is still the address of
-// the link it stands in: the pill reads the link's words, as the stored record draws them (R8),
-// and taking the mention out takes the whole link.
 test("a link whose address ends in sentence punctuation is read around its address", () => {
   expect(linkAt("See [the plan](dispatch://CORE-1.) now.")).toEqual({
     markdown: "[the plan](dispatch://CORE-1.)",
@@ -297,18 +323,11 @@ test("a link whose address stands in angle brackets is read whole", () => {
   expect(mentionTaken(body)).toBe(`[@Alice](<${AGENT}>)`);
 });
 
-// Markdown reads `\@` as `@`, so a link whose sign is written escaped is the mention the
-// rendered record draws (`reference-naming.test.tsx`): the draft's reader takes its words
-// through the parse every reader of the record takes them through (`parsedLinkWords`).
 test("a link whose words open with an escaped mention sign reads as the mention it is drawn as", () => {
   const body = `Ask [\\@Alice \\(lead\\)](${AGENT}) now.`;
   expect(pill(body)).toEqual({ picture: false, reads: "mention", words: "@Alice (lead)" });
 });
 
-// The parse decodes an entity and pairs formatting runs as the record's parser pairs them, which
-// no reading of the characters short of that parser does: `&#64;` is the mention sign, the runs
-// of `**@a*` pair nothing, so its words open with `*`, and `*@a**b*` is one emphasis over all of
-// its words.
 test("a draft's link words are the parser's, entities and delimiter runs alike", () => {
   expect(pill(`Ask [&#64;Alice](${AGENT}) now.`)).toEqual({
     picture: false,
@@ -321,9 +340,6 @@ test("a draft's link words are the parser's, entities and delimiter runs alike",
   expect(pillReads(`Ask [*@a**b*](${AGENT}) now.`)).toBe("mention");
 });
 
-// The formatting rule every reader of a record applies (`@legion/contracts`'s
-// `dispatch-mentions.ts`), read through a draft's parse, in its three cases. First: code
-// anywhere in a link's words keeps the words.
 test("a draft's link with code anywhere in its words reads as its words", () => {
   expect(wordsAt(`Ask [\`@Alice\`](${AGENT}) now.`)).toEqual({
     formatting: "code",
@@ -333,9 +349,6 @@ test("a draft's link with code anywhere in its words reads as its words", () => 
   expect(pillReads(`Ask [@Alice \`lead\`](${AGENT}) now.`)).toBe("words");
 });
 
-// Second: formatting over all of a link's words is the same record as that formatting around
-// the link, so the link is still a mention, and its words are read without the runs that
-// write the formatting - inside the brackets, around the link, or around the sentence.
 test("a draft's link whose words are all under one formatting reads as a mention", () => {
   expect(wordsAt(`Ask [**@Alice**](${AGENT}) now.`)).toEqual({
     formatting: "plain",
@@ -346,8 +359,6 @@ test("a draft's link whose words are all under one formatting reads as a mention
   expect(pillReads(`~~Ask [@Alice](${AGENT}) now.~~`)).toBe("mention");
 });
 
-// Third: formatting over some of a link's words makes them the author's words, and so does a
-// hard break among them, which cuts the words as such formatting does.
 test("a draft's link whose words are formatted in part reads as its words", () => {
   expect(wordsAt(`Ask [@Alice **lead**](${AGENT}) now.`)).toEqual({
     formatting: "mixed",
@@ -363,8 +374,6 @@ test("a draft's link whose words are formatted in part reads as its words", () =
   expect(pillReads(`Ask [@Alice\\\nlead](${AGENT}) now.`)).toBe("words");
 });
 
-// The renderer links no reference a link's words hold (`RefLink.tsx`'s `linkPassReads`), while a
-// link's address is the reference the link is.
 test("a reference in a link's words is told from the link's address", () => {
   const inWords = (body: string) =>
     readTextReferences(body).references.map((found) => [found.text, inLinkWords(body, found)]);
@@ -377,14 +386,10 @@ test("a reference in a link's words is told from the link's address", () => {
     ["CORE-1", false],
     ["dispatch://CORE-2", false],
   ]);
-  // A bracket a code span holds closes no link's words, as CommonMark reads a code span first.
   expect(inWords("[CORE-1 `]` too](dispatch://CORE-2)")).toEqual([
     ["CORE-1", true],
     ["dispatch://CORE-2", false],
   ]);
-  // A link's address may run on far longer than any a person types - a dashboard's URL with its
-  // query - and it is a link to both CommonMark parsers however long it is, so the key in its
-  // words is in a link's words, which the renderer links none of.
   const longAddress = `https://grafana.example/d/x?${"var=1&".repeat(200)}`;
   expect(inWords(`[CORE-12 p99](${longAddress}) is slow`)).toEqual([["CORE-12", true]]);
   expect(inlineLinks(`[CORE-12 p99](${longAddress}) is slow`).map((link) => link.close)).toEqual([
@@ -392,9 +397,6 @@ test("a reference in a link's words is told from the link's address", () => {
   ]);
 });
 
-// A link holds no link: once one closes, no bracket open before it opens one, while a bracket
-// opened after it may, and a picture's caption may hold a link. A draft's pills ask about every
-// reference of one text in turn, and the text is read for its links once (`inlineLinks`).
 test("a link holds no link, a picture's caption may, and one text is read for its links once", () => {
   const body = [
     `[a [b](${AGENT}) c](dispatch://CORE-2)`,
@@ -413,37 +415,23 @@ test("a link holds no link, a picture's caption may, and one text is read for it
   expect(inlineLinks(body)).toBe(inlineLinks(body));
 });
 
-// A backslash escapes ASCII punctuation only, as CommonMark and goldmark - under the display tree
-// the page draws - read it: before a space or a line break it is a backslash, and the space or
-// the line break does what it does anywhere, while before a bracket or a parenthesis it takes it.
 test("a backslash escapes punctuation only, so a space or a line break after one still ends what it ends", () => {
   const addresses = (body: string) =>
     inlineLinks(body).map((link) => body.slice(link.addressStart, link.addressEnd));
-  // The space ends the address `a\`, and `b` is no title.
   expect(addresses("[x](a\\ b)")).toEqual([]);
-  // The line break ends an address in angle brackets.
   expect(addresses("[x](<a\\\nb>)")).toEqual([]);
-  // The blank line ends the paragraph, the bracket open in it and the title open in it.
   expect(addresses("[x\\\n\ny](dispatch://CORE-1)")).toEqual([]);
   expect(addresses('[x](a "T\\\n\nU")')).toEqual([]);
-  // A space after a backslash in the words closes no bracket, and punctuation is taken.
   expect(addresses("[x\\ y](dispatch://CORE-1)")).toEqual(["dispatch://CORE-1"]);
   expect(addresses("[x\\]y](dispatch://CORE-1)")).toEqual(["dispatch://CORE-1"]);
   expect(addresses("[x](a\\(b)")).toEqual(["a\\(b"]);
   expect(addresses("[x](a\\b)")).toEqual(["a\\b"]);
-  // An escaped `!` opens no picture; one after an escaped backslash does.
   expect(inlineLinks("\\![x](a)").map((link) => link.picture)).toEqual([false]);
   expect(inlineLinks("\\\\![x](a)").map((link) => link.picture)).toEqual([true]);
 });
 
-// A `](` that opens no link - parentheses that never balance, a title that never closes - is read
-// through stops found once for the whole text, never across the rest of its paragraph, so a draft
-// of thousands of them is read in time that grows with its length, not with its square (8,000 of
-// either took 6 to 12 seconds read to the end of the text), and still reads the link after them.
 test("a draft of thousands of `](` that open no link is read in linear time, and its real link still found", () => {
   const tail = ` [@Alice](${AGENT}) now.`;
-  // The third: every title closes at the one `)`, and a long run of spaces after it stands
-  // before something that is no `)`.
   for (const body of [
     `${"[a](((".repeat(8000)}${tail}`,
     `${"[a](x (".repeat(8000)}${tail}`,
@@ -454,7 +442,6 @@ test("a draft of thousands of `](` that open no link is read in linear time, and
     expect(performance.now() - started).toBeLessThan(3000);
     expect(links.map((link) => body.slice(link.addressStart, link.addressEnd))).toEqual([AGENT]);
   }
-  // A blank line ends the paragraph, and the link with it.
   expect(inlineLinks(`[@Alice](\n\n${AGENT})`)).toEqual([]);
   expect(inlineLinks(`[@Alice](${AGENT} "the\n\nplanner")`)).toEqual([]);
   expect(inlineLinks(`[@Alice](\n${AGENT} "the\nplanner")`)).toHaveLength(1);

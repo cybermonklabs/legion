@@ -1,3 +1,6 @@
+/** @stack real its rows seed long planner replies through the server, three of them taller than the
+ *  view, and read where the drawn page lays them out as it jumps, on the new page the reader's
+ *  stored preference turns on */
 import type { Page } from "@playwright/test";
 
 import { createComment, createIssue, createProject } from "./api";
@@ -15,24 +18,11 @@ import {
 } from "./issue-page-g";
 import { expect, test } from "./test";
 
-/**
- * Part G of the new issue page, decision 261: no cut changes a row the reader can see. A slice
- * cuts only rows wholly outside the view, and a row in view keeps its length until it lies wholly
- * outside it. The row of decision 260 that a slice holds is not enough for this: when the held
- * row is taller than the view, its top stays and its cut takes away the words the reader was
- * reading, and when it stands wholly in view, its cut moves every row under it. So this row reads
- * what the reader sees - the words under the middle of the view, and the top of the element that
- * holds them - for 60 frames after each jump, and allows no change at all.
- */
-
 const PROJECT = "VIEW";
 const asPlanner = { actor: plannerActor, as: "agent" as const };
 
-/** How many long rows of the planner's the seed writes. */
 const ROWS = 45;
 
-/** Where the three rows taller than the view stand among them, and the words each holds: the
- *  middle one is the tallest, and it stands far from the rows drawn at load and from the foot. */
 const TALL = new Map<number, number>([
   [12, 1500],
   [24, 2000],
@@ -45,12 +35,6 @@ interface TallRowsSeed {
   readonly tallest: string;
 }
 
-/**
- * One issue whose conversation is the reader's comment and, under it, `ROWS` replies of the
- * planner's: most of 160 words, which a row cuts at six lines, and three of 1,500 to 2,000 words,
- * which are taller than the view at both widths when drawn whole. Every word is told apart by its
- * row and its place, so the words under one point of the view name where the reader is.
- */
 async function seedTallRows(): Promise<TallRowsSeed> {
   await createProject({ key: PROJECT, name: "View" });
   const { key } = await createIssue({
@@ -71,8 +55,6 @@ async function seedTallRows(): Promise<TallRowsSeed> {
   return { key, rows, tallest };
 }
 
-/** Opens issue `key` at `size` on a fresh load, waits until it draws every row the seed wrote,
- *  and until the rows drawn at load are cut, so no cut of theirs lands during a reading. */
 async function openTallRows(
   page: Page,
   seeded: TallRowsSeed,
@@ -96,24 +78,13 @@ async function openTallRows(
   ).toHaveCount(1);
 }
 
-/** What the reader saw at the middle of the view after a jump, and for 60 frames after it. */
 interface ViewRead {
-  /** How many rows stood in view, uncut, in the task of the jump: rows no batch had measured. */
   readonly uncutInView: number;
-  /** The words at the point read at the middle of the view (`jumpAndWatch` says which) in the
-   *  task of the jump, and after 60 frames. */
   readonly before: string | null;
   readonly after: string | null;
-  /** The most the top of the element at that point moved in those frames. */
   readonly moved: number;
 }
 
-/** Jumps the page, as a fast drag of the scrollbar does, either so the middle of row `row`
- *  stands at the middle of the view or to `share` of the page's height, and reads in the same
- *  task, then for 60 frames, the words the reader reads at the middle of the view. Where the
- *  middle falls depends on the page's height, which the cuts of earlier batches still change, so
- *  it can fall on a row's byline or between two rows: the point read is the middle of the line
- *  of words that spans the view's middle, or of the line in view nearest it. */
 function jumpAndWatch(page: Page, to: { row: string } | { share: number }): Promise<ViewRead> {
   return page.evaluate(async (target): Promise<ViewRead> => {
     if ("row" in target) {
@@ -129,17 +100,13 @@ function jumpAndWatch(page: Page, to: { row: string } | { share: number }): Prom
       return box.bottom > 0 && box.top < window.innerHeight;
     });
     const middle = window.innerHeight / 2;
-    // How far a box stands from the middle of the view: 0 when it spans it.
     const distance = (box: DOMRect): number =>
       box.top > middle ? box.top - middle : box.bottom <= middle ? middle - box.bottom : 0;
-    // The words box that spans the view's middle, else the one in view nearest it.
     const words = inView
       .map((row) => row.querySelector("[data-node-words]"))
       .filter((found) => found != null)
       .map((element) => ({ box: element.getBoundingClientRect(), element }))
       .sort((a, b) => distance(a.box) - distance(b.box))[0];
-    // Its line that spans the middle, else its line nearest it, among the lines drawn inside both
-    // the box, which clips a cut row's words, and the view.
     let line: DOMRect | undefined;
     if (words !== undefined) {
       const walker = document.createTreeWalker(words.element, NodeFilter.SHOW_TEXT);
@@ -195,9 +162,6 @@ function jumpAndWatch(page: Page, to: { row: string } | { share: number }): Prom
   }, to);
 }
 
-/** Fails unless the jump landed on rows no batch measured, with words under the middle of the
- *  view, and records a failure, without stopping the row, when those words or the element that
- *  holds them moved, so one run reports every jump. */
 function expectViewHeld(read: ViewRead, where: string): void {
   expect(
     read.uncutInView,
@@ -215,15 +179,7 @@ function expectViewHeld(read: ViewRead, where: string): void {
     .toBeLessThanOrEqual(1);
 }
 
-// Decision 261, as the root tester measured it on a copy of a real issue: after each jump, on a
-// fresh load at each width, the words under the middle of the view and the element that holds them
-// stay where they stood for 60 frames. Three jumps at each width: a landing at the middle of the
-// tallest row, which crosses the view's top and is the row decision 260 holds; a jump from the top
-// to the page's middle; and a jump from the foot up to a third of the way down. It carries `@phone`
-// for the reason the decision-252 row gives: the phone project lays the page out at three device
-// pixels to the CSS pixel.
 // SLOW(>=2s): forty-five long rows seeded, three of them taller than the view, loaded six times at
-// two widths, each load waited out until its rows are drawn and the rows at load are cut.
 test("no cut moves the words at the middle of the view after a long jump or a landing inside the tallest row @phone", async ({
   browser,
 }) => {
@@ -245,8 +201,6 @@ test("no cut moves the words at the middle of the view after a long jump or a la
       );
 
       await openTallRows(page, seeded, size, at);
-      // At the foot the last row is in view, which decision 261 keeps whole, so the foot's batch
-      // is waited out on the row lying wholly above the view, which it cuts.
       const above = await page.evaluate((rows) => {
         window.scrollTo(0, document.documentElement.scrollHeight);
         return (

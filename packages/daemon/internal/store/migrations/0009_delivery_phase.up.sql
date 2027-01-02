@@ -6,4 +6,6 @@
 -- a prompt retry. A delivery of no phase — an operator's own, an architect's — is written as the
 -- empty string, is never dropped for the phase its issue is in, and outlives a suspension, which
 -- ends only the tasks queued for the phase it ends.
+--
+-- It carries no way back.
 alter table pending_task_deliveries add column phase text not null default '';

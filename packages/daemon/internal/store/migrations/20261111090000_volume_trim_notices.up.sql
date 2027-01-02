@@ -25,13 +25,38 @@
 --
 -- No path of the daemon deletes a row here, and none deletes a pod_holds row either: a tree's
 -- close takes neither table's rows with it. The one statement that deletes rows of this table
--- is the operator's rollback below the release that adds it (docs/kubernetes.md, "Rolling back
--- below the release that trims an issue pod's volume"), which deletes every row of each pod
--- whose queued volume-near-full notice it deletes. A row is one line of counters per pod,
--- trimmer and episode of a project that ever filled a volume, so the table grows with those and
--- not with the reports, which is the cost this shape was chosen for; what it buys is the account
--- of what an architect was told, which the issue's production check reads beside the daemon's log
--- lines.
+-- is this migration's way back, the statement that closes this header (migrations.WayBack), which
+-- deletes every row of each pod whose queued volume-near-full notice it deletes. A row is one line
+-- of counters per pod, trimmer and episode of a project that ever filled a volume, so the table
+-- grows with those and not with the reports, which is the cost this shape was chosen for; what it
+-- buys is the account of what an architect was told, which the issue's production check reads
+-- beside the daemon's log lines.
+--
+-- A daemon of a release before this one decodes an outbox payload strictly and knows neither the
+-- notice kind volume-near-full nor its member volume, so a queued row of it can never be decoded,
+-- and it fails every read of the project's state. The way back runs with the daemon stopped, before
+-- that image is pinned. psql answers DELETE with the number of count rows the statement deleted,
+-- not the number of notices.
+-- The trimmer itself needs no statement either: runtime.kubernetes.volume_trim is a key an earlier
+-- loader refuses by name, so take the block out of legion.yaml before pinning that image, and a pod
+-- of the earlier release's own worker image runs no trimmer at all.
+-- The way back runs, with
+-- every daemon stopped.
+--
+-- The second half of the way back, the delete of pod_volume_notices, is not bookkeeping. A pod the
+-- rollback leaves running keeps its trimmer and the identifier that trimmer minted, so without it
+-- that pod's next report, once the newer release is pinned again, would be counted against a
+-- notice that never reached its architect, and the three-notice bound or the hour could hold it
+-- back. With the counts gone, nothing of these notices need come back except one kind: a notice of
+-- a filling volume is reported again by its trimmer at its next sweep that ends above the low mark
+-- once the newer release is pinned again, but the notice that a trimmer switched itself off is
+-- not, since that trimmer sends nothing more until its roles container restarts.
+--
+-- with dropped as (
+--   delete from outbox where kind = 'notice' and payload->>'kind' = 'volume-near-full'
+--   returning issue, payload->'volume'->>'podUid' as pod_uid
+-- )
+-- delete from pod_volume_notices where (issue, pod_uid) in (select issue, pod_uid from dropped);
 create table pod_volume_notices (
   id bigserial primary key,
   project text not null,

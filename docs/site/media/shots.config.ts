@@ -1,26 +1,83 @@
-// The Dispatch screenshots `shots.ts` takes against the docs harness, from the seeded example
-// workspace. The set writes `docs/site/public/media/dispatch/<id>.png`, which a page embeds as
-// `![<alt>](/legion/media/dispatch/<id>.png)`. A section's own set lives in
-// `<section>/shots.config.ts` (the Legion section's: `legion/shots.config.ts`).
+import { revealStatusMark, showStatusColumns } from "@legion/dispatch-e2e/filters";
 import type { Locator, Page } from "@playwright/test";
 
-import { type DispatchWorkspace, expect, seedDispatchWorkspace } from "./harness";
-import type { ShotSet } from "./shot-runner";
+import { type DispatchWorkspace, dispatchApi, expect, seedDispatchWorkspace } from "./harness";
+import type { Shot, ShotSet } from "./shot-runner";
 
-/** The Inbox page from 1280 px: the two columns, every row short in the list, one of them
- *  selected, the bands the default grouping (Priority) draws, and the snoozed question folded
- *  under Later. */
+const NARROWER = [
+  { suffix: "1024", size: { height: 900, width: 1024 }, viewport: "desktop" },
+  { suffix: "phone", viewport: "phone" },
+] as const;
+
+async function seedPendingMachineLogin(): Promise<void> {
+  const { seedMachineLogins } = await import("@legion/dispatch-e2e/fake-broker-helpers");
+  await seedMachineLogins([
+    {
+      code: "WXYZ-4321",
+      record: {
+        approver: "alice",
+        decided: null,
+        dispatch_scopes: null,
+        enrollment: null,
+        expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+        identifiers: ["worker-7.example.com"],
+        kind: "launcher_credential",
+        lifetime_seconds: 900,
+        machine_account: null,
+        reason: "",
+        record_id: "record-machine-login",
+        requested_at: "2026-09-27T00:00:00Z",
+        rules_version: "v3",
+        session: { enrollment: null, request: null },
+        service: null,
+        state: "pending",
+        thumbprint: null,
+      },
+    },
+  ]);
+}
+
+async function machineLoginReady(page: Page): Promise<void> {
+  await expect(page.getByRole("heading", { name: "Machine logins" })).toBeVisible();
+}
+
+async function lookUp(page: Page, code: string): Promise<void> {
+  await page.getByLabel("Code shown on the machine").fill(code);
+  await page.getByRole("button", { name: "Look up" }).click();
+}
+
+async function settingsReady(page: Page): Promise<void> {
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+}
+
+const narrowerShots: readonly Shot<DispatchWorkspace>[] = NARROWER.flatMap((at) =>
+  [
+    { alt: "Settings", id: "settings", ready: settingsReady, route: "/settings" },
+    {
+      alt: "The machine login page",
+      id: "machine-login",
+      ready: machineLoginReady,
+      route: "/credentials/machine",
+    },
+  ].map((shot) => ({
+    ...shot,
+    alt: `${shot.alt}, ${at.viewport === "phone" ? "on a phone" : "in a 1024 px window"}.`,
+    id: `${shot.id}-${at.suffix}`,
+    theme: "light" as const,
+    viewport: at.viewport,
+    ...("size" in at ? { size: at.size } : {}),
+  }))
+);
+
 async function inboxPaneReady(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
   await expect(page.getByTestId("inbox-list")).toBeVisible();
   await expect(page.getByTestId("inbox-pane")).toBeVisible();
   await expect(page.locator('[data-inbox-selected="true"]')).toHaveCount(1);
   await expect(page.getByRole("button", { name: /^P1 \(1\)/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Later \(1\)/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeVisible();
 }
 
-/** The Inbox drawer, open over the project's issues: the Inbox that keeps each question's card in
- *  its own row at every width, under the same priority bands. */
 async function inboxDrawerReady(page: Page): Promise<Locator> {
   await expect(page.getByRole("button", { name: "Board" })).toBeVisible();
   await page.locator("body").focus();
@@ -31,12 +88,10 @@ async function inboxDrawerReady(page: Page): Promise<Locator> {
   return drawer;
 }
 
-/** The row of the spec's decision block, which the Inbox shots are of. */
 function signInRow(page: Page | Locator): Locator {
   return page.locator("[data-inbox-row]").filter({ hasText: "Which sign-in path?" });
 }
 
-/** The spec is live in the editor with its decision block hosted and the margin filled. */
 async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
   const editor = page.getByRole("textbox", { name: "Document editor" });
   await expect(editor).toContainText("Local testing workflow");
@@ -51,36 +106,194 @@ async function specReady(page: Page, seeded: DispatchWorkspace): Promise<void> {
 
 const spec = (seeded: DispatchWorkspace) => `/issues/${seeded.issues.workflow}/spec`;
 
+const FOUNDATION_WIDTHS = [{ suffix: "", viewport: "desktop" }, ...NARROWER] as const;
+
+const referenceComment = (seeded: DispatchWorkspace) =>
+  `Waiting on dispatch://${seeded.issues.child}, dispatch://${seeded.issues.folds} and dispatch://${seeded.issues.rotate}.`;
+
+async function seedReferenceComment(seeded: DispatchWorkspace): Promise<void> {
+  const { createComment } = await dispatchApi();
+  await createComment(seeded.issues.workflow, { body: referenceComment(seeded) });
+}
+
+async function seedBlockingRecord(seeded: DispatchWorkspace): Promise<void> {
+  const { answerAsk, createAsk } = await dispatchApi();
+  const ask = await createAsk(seeded.issues.child, {
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    question: "Ship the child's fix before the freeze?",
+    urgency: "blocking",
+  });
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+}
+
+function statusFilter(page: Page): Locator {
+  return page.getByRole("button", { name: /^Filter Status(?:: \d+ picked)?$/ });
+}
+
+async function issuesTableReady(page: Page): Promise<void> {
+  await expect(page.getByRole("table", { name: "Project issues table" })).toBeVisible();
+}
+
+const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.flatMap((at) => {
+  const desktop = at.suffix === "";
+  const where = desktop
+    ? "at 1440 px"
+    : at.viewport === "phone"
+      ? "on a phone"
+      : "in a 1024 px window";
+  const id = (name: string) => (desktop ? name : `${name}-${at.suffix}`);
+  const shots: Omit<Shot<DispatchWorkspace>, "theme" | "viewport">[] = [
+    {
+      alt:
+        at.viewport === "phone"
+          ? "The phone's project table with Key and Status selected in Columns."
+          : `A project's Issues list ${where}: each row's status pill with its rings icon, the status bar and the control bar.`,
+      id: id("issues-list"),
+      ready: issuesTableReady,
+      route: "/projects/CORE/issues",
+      steps: async (page) => {
+        const row = page
+          .getByRole("table", { name: "Project issues table" })
+          .locator('[data-list-part="status"] svg[data-status-glyph]')
+          .first();
+        await expect(row).toBeVisible();
+        if (at.viewport === "phone") {
+          await showStatusColumns(page);
+          await revealStatusMark(row);
+        }
+      },
+    },
+    {
+      alt: `The Issues list's Status filter open as the compact popover ${where}.`,
+      id: id("status-filter"),
+      ready: issuesTableReady,
+      route: "/projects/CORE/issues",
+      steps: async (page) => {
+        await statusFilter(page).click();
+        await expect(page.getByRole("option", { name: /^Todo/ })).toBeVisible();
+      },
+    },
+    {
+      alt: `An issue's page ${where}, with Details open: the status pill's rings icon and the priority line.`,
+      id: id("issue-details"),
+      ready: async (page) => {
+        await expect(page.getByRole("button", { exact: true, name: "Details" })).toBeVisible();
+      },
+      route: (seeded) => `/issues/${seeded.issues.workflow}`,
+      steps: async (page) => {
+        const opener = page.getByRole("button", { exact: true, name: "Details" });
+        if ((await opener.getAttribute("aria-expanded")) !== "true") await opener.click();
+        await expect(page.getByTestId("issue-details")).toBeVisible();
+      },
+    },
+    {
+      alt: `A comment ${where} that names three issues, each reference drawn with its status's rings icon.`,
+      id: id("references"),
+      ...(desktop ? { prepare: seedReferenceComment } : {}),
+      ready: async (page) => {
+        const reference = page
+          .getByRole("list", { name: "Conversation turns" })
+          .locator("a[data-dispatch-ref]")
+          .last();
+        await expect(reference).toBeVisible();
+        await reference.scrollIntoViewIfNeeded();
+      },
+      route: (seeded) => `/issues/${seeded.issues.workflow}/conversation`,
+    },
+    {
+      alt: `An answered Blocking question ${where}: the record's urgency notch says "Blocking" in sentence case.`,
+      allowEmpty: ["Margin review empty state"],
+      id: id("urgency-notch"),
+      ...(desktop ? { prepare: seedBlockingRecord } : {}),
+      ready: async (page) => {
+        const notch = page.locator("[data-ask-record] [data-ask-urgency-notch]").first();
+        await expect(notch).toBeVisible();
+        await notch.scrollIntoViewIfNeeded();
+      },
+      route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
+    },
+    {
+      alt: `The new issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in its add row.`,
+      id: id("add-priority"),
+      ready: async (page) => {
+        await expect(page.getByRole("list", { name: "Conversation turns" })).toBeVisible();
+      },
+      route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
+      steps: async (page, seeded) => {
+        const { withIssuePage } = await import("@legion/dispatch-e2e/issue-page-option");
+        await withIssuePage(page.context(), "alice");
+        await page.reload();
+        await expect(page.getByTestId("issue-column")).toBeVisible();
+        await page.keyboard.press("Shift+M");
+        const add = page
+          .getByTestId("desktop-margin-shell")
+          .getByRole("button", { name: `Add a priority to ${seeded.issues.child}` });
+        await expect(add).toBeVisible();
+        await add.scrollIntoViewIfNeeded();
+      },
+    },
+  ];
+  if (!desktop) {
+    shots.push(
+      {
+        alt: `A project's Board ${where}: each column heading's status pill and the folded rails.`,
+        id: id("board"),
+        ready: async (page) => {
+          await expect(page.getByRole("button", { name: "Board" })).toBeVisible();
+        },
+        route: "/projects/CORE/issues",
+        steps: async (page) => {
+          await page.getByRole("button", { name: "Board" }).click();
+          await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
+          await expect(page.getByRole("region", { name: "Done (collapsed)" })).toBeVisible();
+        },
+      },
+      {
+        alt: `The Inbox ${where}: each row's priority and urgency.`,
+        id: id("inbox"),
+        ready: async (page) => {
+          await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
+        },
+        route: "/",
+      }
+    );
+  }
+  return shots.map((shot) => ({
+    ...shot,
+    theme: "light" as const,
+    viewport: at.viewport,
+    ...("size" in at ? { size: at.size } : {}),
+  }));
+});
+
 const dispatch: ShotSet<DispatchWorkspace> = {
   set: "dispatch",
   seed: seedDispatchWorkspace,
   shots: [
     {
       id: "inbox",
-      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, a decision block, open in its own document on the right.",
+      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open on the right as a card with its document below it.",
       route: "/",
       viewport: "desktop",
       theme: "light",
       ready: inboxPaneReady,
       steps: async (page) => {
-        // The age is the one part of a short row that is neither the owner link nor a control,
-        // so the click reaches the row itself (`e2e/inbox-pane.ts`'s `selectRow`).
         await signInRow(page).locator("time").first().click();
         await expect(signInRow(page)).toHaveAttribute("data-inbox-selected", "true");
         const pane = page.getByTestId("inbox-pane");
         await expect(pane).toContainText("Local testing workflow");
-        await expect(
-          pane.locator("[data-dispatch-ask-block] article[data-testid^=ask-]")
-        ).toBeVisible();
+        await expect(pane.locator("[data-ask-card-head]")).toContainText("CORE-1");
+        await expect(pane.locator("article[data-testid^=ask-]")).toBeVisible();
+        await expect(pane.locator("[data-dispatch-ask-block]")).toContainText(
+          "Which sign-in path?"
+        );
       },
     },
     {
       id: "ask-card",
-      alt: "An ask card in the Inbox drawer: the question, its two options and Other, a note field, and Answer.",
+      alt: "An ask card in the Inbox drawer: the question, its two options and Other, a box for a question back, and Ask back.",
       route: "/projects/CORE/issues",
       viewport: "desktop",
-      // The drawer keeps each question's card in its own row at every width; the Inbox page draws
-      // a question's card in its reading column or view instead. This shot is of the drawer's.
       size: { height: 900, width: 1024 },
       theme: "light",
       ready: async (page) => {
@@ -91,7 +304,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
     },
     {
       id: "issue-spec",
-      alt: "An issue's spec in the editor, with a decision block in the document and a comment thread in the margin.",
+      alt: "An issue's spec in the editor, with an ask block in the document and a comment thread in the margin.",
       route: spec,
       viewport: "desktop",
       theme: "light",
@@ -140,11 +353,6 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       theme: "light",
       ready: async (page) => {
         const agents = page.getByRole("region", { name: "Agents" });
-        // Every group is open when the page loads, so the whole seed is listed: the three
-        // sessions with Dispatch activity under `Active`, the one it has never heard from under
-        // `Idle`, and the one unseen for twenty minutes under `Quiet`
-        // (packages/dispatch/web/src/features/agents/agent-groups.ts). The list is windowed and a
-        // closed group's rows leave the page, so what is counted here is the rows drawn.
         await expect
           .poll(async () =>
             (await agents.locator("article:not([hidden]) h2").allTextContents()).sort()
@@ -227,31 +435,48 @@ const dispatch: ShotSet<DispatchWorkspace> = {
       },
     },
     {
-      id: "delivery-measures",
-      alt: "The Delivery page's measures panel: six target cards over a strip of headline numbers.",
-      route: "/delivery?mode=list&from=2026-08-30T00%3A00%3A00Z&to=2026-09-27T20%3A00%3A00Z",
+      id: "settings",
+      alt: "Settings, at the full width beside navigation.",
+      route: "/settings",
       viewport: "desktop",
       theme: "light",
-      ready: async (page) => {
-        const kpis = page.getByLabel("KPI targets");
-        await expect(kpis).toBeVisible();
-        await expect(kpis.locator('[data-kpi="Deploys a day"]')).toContainText("5 deploys");
-      },
-      element: (page) => page.getByLabel("KPI targets").locator(".."),
+      ready: settingsReady,
     },
     {
-      id: "pipeline",
-      alt: "The Pipeline page: six timing cards over the slowest-jobs and failing-jobs tables.",
-      // The e2e seed's pinned day (e2e/delivery-seed.ts PIPELINE_AT), so the fixture's runs are
-      // the seven days shown.
-      route: "/pipeline?at=2026-10-02T12%3A00%3A00Z",
+      id: "machine-login",
+      alt: "The machine login page, where a person types the code a machine shows.",
+      route: "/credentials/machine",
       viewport: "desktop",
       theme: "light",
-      ready: async (page) => {
-        await expect(page.locator('[data-metric="staging_e2e"]')).toContainText("55m");
-        await expect(page.locator('[data-failing-job="build / unit"]')).toBeVisible();
+      ready: machineLoginReady,
+    },
+    {
+      id: "machine-login-error",
+      alt: "The machine login page after a lookup of a code no machine login has.",
+      route: "/credentials/machine",
+      viewport: "desktop",
+      prepare: seedPendingMachineLogin,
+      theme: "light",
+      ready: machineLoginReady,
+      steps: async (page) => {
+        await lookUp(page, "zzzz9999");
+        await expect(page.getByText("no pending machine login has this code")).toBeVisible();
       },
     },
+    {
+      id: "machine-login-found",
+      alt: "The machine login page with a pending machine login looked up, before Approve.",
+      route: "/credentials/machine",
+      viewport: "desktop",
+      theme: "light",
+      ready: machineLoginReady,
+      steps: async (page) => {
+        await lookUp(page, "wxyz4321");
+        await expect(page.getByText("worker-7.example.com", { exact: true })).toBeVisible();
+      },
+    },
+    ...foundationShots,
+    ...narrowerShots,
   ],
 };
 

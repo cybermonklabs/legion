@@ -11,12 +11,12 @@ import (
 )
 
 // ReasonRequesterNotListed is the Reason of a Deny the requesters tag decided: neither the
-// person the asking session is signed in as nor the service the asking pod proves is on the
-// secret's list, so it is refused whatever its owner and tier would have given them.
+// person the asking session is signed in as nor the service it proves is on the secret's list, so
+// it is refused whatever its owner and tier would have given them.
 const ReasonRequesterNotListed = "requester-not-listed"
 
 // ReasonRequesterGroupUnread is the Reason of a Deny the requesters tag decided while it cannot
-// say whether the requester is on it: no entry names the session's person or the pod's service,
+// say whether the requester is on it: no entry names the session's person or the service it proves,
 // and a group entry names a group whose members the broker has not read in the last two hours, so
 // the person may be a member. A new request is refused for it until the group is read; a live
 // grant is paused, not ended (requests' stillAllowed), and releases again once a read lists the
@@ -34,41 +34,56 @@ func (secret Secret) requesterNames() []string {
 }
 
 // lists reports whether secret's requesters name r: the person whose session it is, a group
-// groups admits that person to (record.GroupStanding, listed and fresh), or the service of the pod
-// it is. Each sort is
+// groups admits that person to (record.GroupStanding, listed and fresh), or the service it proves.
+// That is Requester.Service, and for a google-session secret Requester.GoogleSessionService, which a
+// person's sign-in on a VM proves too. Each sort is
 // matched only by an entry of its own sort: a group entry only by a member of that group, and of
 // the rest the @ tells a person from a service (ParseRequesters makes every person entry hold one
 // and every service entry hold none): a login record.CanonicalLogin answers may be a GitHub login
 // rather than an email, for a record decided before people were named by email, and such a login
 // has a service name's own alphabet, so an operator named "legion-daemon" would otherwise be
-// served every secret that lists the legion-daemon service. An empty Operator and an empty Service
-// (a session has no service) match nothing, never an entry. A pod's Operator is empty unless
+// served every secret that lists the legion-daemon service. An empty Operator and an empty service
+// match nothing, never an entry. A pod's Operator is empty unless
 // BROKER_POD_OPERATORS maps the pod's account to the person its login carried
 // (requests.Machine.requester).
 //
-// unread reports, for a requester the list does not name, whether it cannot say so: the requester
-// has a person, and a group entry names a group whose last good read is not fresh (or a set with
-// no group reader), so the person may be on it. A grant is paused for that and not ended
-// (ReasonRequesterGroupUnread). Each group entry is looked at once, so its members and its
-// freshness come from one read.
-func (secret Secret) lists(r Requester, groups record.Groups) (listed, unread bool) {
+// unread is, for a requester the list does not name, the address of each group that keeps it from
+// saying so, in the tag's order: the requester has a person, and a group entry names a group whose
+// last good read is not fresh (or a set with no group reader), so the person may be on it. A grant
+// is paused for that and not ended (ReasonRequesterGroupUnread), and the pause names these groups
+// (requests' RequesterGroupUnread), so whoever reads it knows which group's read to wait for. It is
+// nil for a requester the list names, and for one it does not name with every group read fresh.
+// Each group entry is looked at once, so its members, its freshness and the groups the pause names
+// all come from one read: a read that lands just after the look cannot leave a pause that names no
+// group.
+func (secret Secret) lists(r Requester, groups record.Groups) (listed bool, unread []string) {
 	operator := record.CanonicalLogin(r.Operator)
+	service := r.Service
+	if secret.Type() == TypeGoogleSession {
+		service = r.GoogleSessionService
+	}
 	for _, entry := range secret.requesterNames() {
-		if _, member, fresh, ok := record.GroupStanding(groups, entry, operator); ok {
+		if group, member, fresh, ok := record.GroupStanding(groups, entry, operator); ok {
 			if operator != "" && member && fresh {
-				return true, false
+				return true, nil
 			}
 			if operator != "" && !fresh {
-				unread = true
+				unread = append(unread, group)
 			}
 			continue
 		}
 		person := strings.Contains(entry, "@")
 		if person && operator != "" && entry == operator {
-			return true, false
+			return true, nil
 		}
-		if !person && r.Service != "" && entry == r.Service {
-			return true, false
+		if !person && service != "" && entry == service {
+			if secret.OneLiveToken && secret.ownership == ownerGroup {
+				group, _, fresh, _ := record.GroupStanding(groups, secret.Owner, "")
+				if !fresh {
+					return false, []string{group}
+				}
+			}
+			return true, nil
 		}
 	}
 	return false, unread
@@ -89,9 +104,9 @@ const (
 	// the group that does, so a secret owned by shared or by a service can carry no such type and
 	// no requesters list could make it servable.
 	RequesterFaultOwnerNotPerson
-	// RequesterFaultServiceBelowHumanTier is a google-service-account secret whose requesters
-	// name a service at a tier that is not human. A service's pod may ask for such a token only
-	// where a person approves each release of it, which human tier is.
+	// RequesterFaultServiceBelowHumanTier refuses a service on a non-human-tier Google
+	// service-account or Anthropic federation secret, except on a group-owned, agent-tier
+	// Google service-account secret.
 	RequesterFaultServiceBelowHumanTier
 	// RequesterFaultNotTheOwnerOnce is a google-service-account secret owned by a person whose
 	// requesters do not name that person exactly once: no list at all, a list naming no person,
@@ -106,17 +121,25 @@ const (
 	RequesterFaultServiceOnDevAccount
 	// RequesterFaultNotTheOwnerGroupOnce is a google-service-account secret owned by a group whose
 	// requesters do not name that group exactly once and no person: no list, another group, a
-	// second group, or a person. The secret is served to the group's members, so the list names
-	// the group, beside the registered services a human-tier secret may name as well.
+	// second group, or a person. The list names the owner group and may name registered services.
 	RequesterFaultNotTheOwnerGroupOnce
+	// RequesterFaultUserDataUnlisted is a userdata secret that carries no requesters tag. Its
+	// token is a person's own prefix of the secret's bucket, so who may hold a prefix is named,
+	// never left to owner and tier alone.
+	RequesterFaultUserDataUnlisted
+	// RequesterFaultUserDataService is a userdata secret whose requesters name a service. A
+	// service's pod acts for no person, so it has no prefix, and its every release would be
+	// refused.
+	RequesterFaultUserDataService
 )
 
 // RequesterRule answers which condition refuses t's requesters, and RequesterFaultNone for a set
 // no such condition refuses. It holds the conditions most fundamental first: the owner is neither
 // a person nor a group, so no list could make the secret servable; the list names a service below
 // human tier; the list does not name that owner exactly once (a group owner: that group, once,
-// and no person; a person owner: that person, once, and no group); the secret is bound to a
-// dev-<name> account and the list names a service, which holds for every type.
+// and no person; a person owner: that person, once, and no group); a userdata secret names no
+// list, or a list that names a service; the secret is bound to a dev-<name> account and the list
+// names a service, which holds for every type.
 //
 // The loader reads none of these apart: it reads TagRules' reason, and every fault here is the
 // one reason ReasonRequestersNotOwner. The fault exists for `agent-secrets`' tagRefusal, which
@@ -125,21 +148,27 @@ const (
 // however its list and tier read, and a list naming a service at agent tier is answered for the
 // tier and not for the person it leaves out.
 func RequesterRule(t TagSet) RequesterFault {
-	// Each entry's own shape is ParseRequesters' and ParseRequesterShapes' business, and they
-	// answer the entries sorted and separated by single spaces, so the conditions below read
-	// only what tells a person, a service and a group apart (SplitRequesters), and read it once
-	// for all of them.
 	people, services, groups := SplitRequesters(t.Requesters)
 	if t.Type == TypeGoogleServiceAccount || t.Type == TypeAnthropicFederation {
+		groupOwned := ValidGroupOwner(t.Owner)
+		agentTierGroupAccount := groupOwned && t.Type == TypeGoogleServiceAccount && t.Tier == TierAgent
 		switch {
-		case !ValidPersonOwner(t.Owner) && !ValidGroupOwner(t.Owner):
+		case !ValidPersonOwner(t.Owner) && !groupOwned:
 			return RequesterFaultOwnerNotPerson
-		case len(services) > 0 && t.Tier != TierHuman:
+		case len(services) > 0 && t.Tier != TierHuman && !agentTierGroupAccount:
 			return RequesterFaultServiceBelowHumanTier
-		case ValidGroupOwner(t.Owner) && (len(people) > 0 || len(groups) != 1 || groups[0] != t.Owner):
+		case groupOwned && (len(people) > 0 || len(groups) != 1 || groups[0] != t.Owner):
 			return RequesterFaultNotTheOwnerGroupOnce
 		case ValidPersonOwner(t.Owner) && (len(people) != 1 || people[0] != t.Owner || len(groups) > 0):
 			return RequesterFaultNotTheOwnerOnce
+		}
+	}
+	if t.Type == TypeUserData {
+		switch {
+		case t.Requesters == "":
+			return RequesterFaultUserDataUnlisted
+		case len(services) > 0:
+			return RequesterFaultUserDataService
 		}
 	}
 	if id, _, bound := strings.Cut(t.BoundAccount, "@"); bound && devServiceAccount.MatchString(id) && len(services) > 0 {
@@ -164,16 +193,16 @@ var ErrRequestersComma = errors.New(`requesters separates its entries with space
 var ErrRequestersEntry = errors.New("requesters names people by their lowercase sign-in email, groups as group:<lowercase email>, and services by their registered name")
 
 // ParseRequesters reads a requesters tag for a caller that holds the deployment's registered
-// service list — the loader (Loader.Services), the one reader whose answer decides whether the
-// secret is served. People are named by lowercase email, groups as group:<lowercase email>, and
-// services by name, separated by white space. It refuses a comma anywhere (ErrRequestersComma), a
-// list that names nobody (ErrRequestersMissing), and an entry that is none of them
-// (ErrRequestersEntry). An entry starting group: is a group, read before the @ it holds, and its
-// address must be a lowercase email (ValidGroupOwner); any other entry holding an @ is a person,
-// and must be the lowercase email their sign-in names them by (emailPattern), since Evaluate
-// compares it against record.CanonicalLogin of the session's operator; any other entry is a
-// service, and must be one of services, ALWAYS, so a nil or empty list refuses every service
-// entry, exactly as the owner tag already refuses a name the deployment does not register
+// service list — the loader (Configuration.RegisteredServices), the one reader whose answer
+// decides whether the secret is served. People are named by lowercase email, groups as
+// group:<lowercase email>, and services by name, separated by white space. It refuses a comma
+// anywhere (ErrRequestersComma), a list that names nobody (ErrRequestersMissing), and an entry
+// that is none of them (ErrRequestersEntry). An entry starting group: is a group, read before the
+// @ it holds, and its address must be a lowercase email (ValidGroupOwner); any other entry holding
+// an @ is a person, and must be the lowercase email their sign-in names them by (emailPattern),
+// since Evaluate compares it against record.CanonicalLogin of the session's operator; any other
+// entry is a service, and must be one of services, ALWAYS, so a nil or empty list refuses every
+// service entry, exactly as the owner tag already refuses a name the deployment does not register
 // (Loader.secret). ParseRequesterShapes checks a service entry's shape alone, for the one caller
 // that holds no registered list. It answers the entries sorted, each once and joined by single
 // spaces, so a Secret holding them stays comparable, two spellings of one list are one policy,

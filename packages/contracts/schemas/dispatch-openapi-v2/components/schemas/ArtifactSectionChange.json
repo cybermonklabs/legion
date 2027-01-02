@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "after_heading": {
+      "type": "string"
+    },
+    "after_occurrence": {
+      "type": "integer"
+    },
+    "change": {
+      "enum": [
+        "changed",
+        "added",
+        "removed",
+        "moved"
+      ],
+      "type": "string"
+    },
+    "heading": {
+      "type": "string"
+    },
+    "occurrence": {
+      "type": "integer"
+    },
+    "place": {
+      "enum": [
+        "before_first_section",
+        "after_section"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "heading",
+    "occurrence",
+    "change"
+  ],
+  "type": "object"
+}

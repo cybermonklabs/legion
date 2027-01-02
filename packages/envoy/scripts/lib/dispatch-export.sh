@@ -1,22 +1,5 @@
 # shellcheck shell=bash
-# What packages/envoy/scripts/near-copy-replay.sh and packages/envoy/scripts/related-recall.sh
-# both do to read one Dispatch project over the API. The two exports write different records,
-# from different reads, and each keeps its own; what they were doing the same way, byte for byte,
-# is here, so a fix such as a longer retry reaches both at once instead of one of them.
-#
-# Sourced, never run. A caller sets `set -euo pipefail`, sources this file, and calls
-# dispatch_export_open once before anything else; after that it has `base`, the API root, and
-# `workdir`, its own directory, which the open removes on exit.
-#
-# Only GET requests are made here, one at a time.
 
-# dispatch_export_open checks what both exports need, makes a private work directory named after
-# NAME, and writes the token into a header file curl reads, so it never sits on a command line.
-# It sets `base` and `workdir`, and takes the EXIT trap that removes the directory before it
-# writes the token into it: neither caller sets another EXIT trap.
-#
-# It exits 2 on an environment the caller cannot be run with and 1 on a missing command, which is
-# what both exports did before.
 dispatch_export_open() {
   : "${DISPATCH_URL:?DISPATCH_URL must name the Dispatch server to read}"
   : "${DISPATCH_TOKEN_FILE:?DISPATCH_TOKEN_FILE must name a file holding a Dispatch token}"
@@ -32,27 +15,34 @@ dispatch_export_open() {
     }
   done
   umask 077
-  base="${DISPATCH_URL%/}/api/v1"
+  base="${DISPATCH_URL%/}/api/v2"
   workdir="$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXX")"
   trap 'rm -rf "$workdir"' EXIT
-  printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$DISPATCH_TOKEN_FILE")" >"$workdir/auth"
+  dispatch_bearer="$(tr -d '\r\n' <"$DISPATCH_TOKEN_FILE")"
 }
 
-# get prints the JSON body of GET <path> under /api/v1, or fails naming the status. An export is
-# thousands of reads over several minutes, so a Dispatch that restarts in the middle of one must
-# not end it: curl retries a refused connection for about two minutes before the read fails.
-#
-# Every non-2xx is named on stderr. A 404 returns 4 and every other status returns 1, because a
-# caller reading an issue to find out whether it exists expects a 404 and counts it itself, while
-# a caller that expects none still stops on it: both returns are nonzero under `set -e` and
-# `pipefail`.
 get() {
   local _get_status
-  _get_status="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
+  _get_status="$(printf 'Authorization: Bearer %s\n' "$dispatch_bearer" |
+    curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
     --retry-connrefused --max-time 120 \
-    -H "@$workdir/auth" -o "$workdir/body" -w '%{http_code}' "${base}$1")"
+    -H @- -D "$workdir/headers" -o "$workdir/body" -w '%{http_code}' "${base}$1")" || {
+    printf 'GET %s failed before its answer was whole\n' "$1" >&2
+    return 1
+  }
   case "$_get_status" in
-    2??) cat "$workdir/body" ;;
+    2??)
+      if attachment "$workdir/headers"; then
+        printf "GET %s answered %s with a stored file's bytes (Content-Disposition: attachment), not JSON\n" \
+          "$1" "$_get_status" >&2
+        return 1
+      fi
+      jq -e 'true' "$workdir/body" >/dev/null || {
+        printf 'GET %s answered %s with no whole JSON\n' "$1" "$_get_status" >&2
+        return 1
+      }
+      cat "$workdir/body"
+      ;;
     404)
       printf 'GET %s answered %s\n' "$1" "$_get_status" >&2
       return 4
@@ -64,52 +54,94 @@ get() {
   esac
 }
 
-# uri escapes one value for a query string or a path segment.
+attachment() {
+  awk '
+    { sub(/\r$/, "") }
+    /^HTTP\// { found = 0; next }
+    {
+      line = tolower($0)
+      if (line !~ /^content-disposition:/) next
+      sub(/^content-disposition:[ \t]*/, "", line)
+      sub(/[ \t]*;.*$/, "", line)
+      sub(/[ \t]+$/, "", line)
+      found = (line == "attachment")
+    }
+    END { exit found ? 0 : 1 }' "$1"
+}
+
 uri() { jq -rn --arg value "$1" '$value | @uri'; }
 
-# times is the jq prelude both exports read every time with. Dispatch writes times with as many
-# fraction digits as they need; padded to six, two times compare as text, which every comparison
-# in either script relies on.
 readonly times='def t: if . == null then . else sub("Z$"; "") | split(".") | .[0] + "." + ((.[1] // "") + "000000")[0:6] + "Z" end;'
 
-# list_issue_keys writes every issue key of PROJECT, whatever its status, to FILE, one key per
-# line, reading the listing one page at a time. A project with no issues ends the run: an export
-# of nothing is a mistake in the arguments, not a result. The locals are named as they are
-# because a caller holds `project` readonly: `local project` on a readonly name fails.
-list_issue_keys() {
-  local _keys_project="$1" _keys_file="$2" _keys_offset=0 _keys_page _keys_count _keys_total
-  : >"$_keys_file"
-  while :; do
-    _keys_page="$(get "/issues?project=$(uri "$_keys_project")&limit=250&offset=${_keys_offset}")"
-    jq -r '.issues[].key' <<<"$_keys_page" >>"$_keys_file"
-    _keys_count="$(jq '.issues | length' <<<"$_keys_page")"
-    _keys_total="$(jq '.total' <<<"$_keys_page")"
-    _keys_offset=$((_keys_offset + _keys_count))
-    if ((_keys_count == 0 || _keys_offset >= _keys_total)); then
-      break
+list_rows() {
+  local _rows_list="$1" _rows_id="$2" _rows_file="$3" _rows_join='?' _rows_total='' _rows_read=0 _rows_last=''
+  local _rows_again _rows_facts _rows_now _rows_here _rows_first _rows_distinct
+  [[ "$_rows_list" != *\?* ]] || _rows_join='&'
+  : >"$_rows_file"
+  while [[ -z "$_rows_total" ]] || ((_rows_read < _rows_total)); do
+    _rows_again=$((_rows_read > 0))
+    get "${_rows_list}${_rows_join}limit=200&offset=$((_rows_read - _rows_again))" >"$workdir/page" || return
+    _rows_facts="$(jq -r --arg id "$_rows_id" '"\(.total | tonumber) \(.items | length) \(.items[0][$id])"' "$workdir/page")" || return
+    read -r _rows_now _rows_here _rows_first <<<"$_rows_facts"
+    if [[ "${_rows_total:=$_rows_now}" != "$_rows_now" ]]; then
+      printf 'GET %s changed between its pages: its total was %s, then %s\n' "$_rows_list" "$_rows_total" "$_rows_now" >&2
+      return 1
     fi
+    if ((_rows_here <= _rows_again && _rows_read < _rows_total)); then
+      printf 'GET %s ended after %s of its %s rows\n' "$_rows_list" "$_rows_read" "$_rows_total" >&2
+      return 1
+    fi
+    if ((_rows_again)) && [[ "$_rows_first" != "$_rows_last" ]]; then
+      printf 'GET %s changed between its pages: row %s was %s, then %s\n' "$_rows_list" "$_rows_read" "$_rows_last" "$_rows_first" >&2
+      return 1
+    fi
+    jq -c --argjson again "$_rows_again" '.items[$again:][]' "$workdir/page" >>"$_rows_file" || return
+    _rows_last="$(jq -r --arg id "$_rows_id" '.items[-1][$id]' "$workdir/page")" || return
+    _rows_read=$((_rows_read + _rows_here - _rows_again))
   done
-  if [[ ! -s "$_keys_file" ]]; then
-    printf 'project %s has no issues\n' "$_keys_project" >&2
+  _rows_distinct="$(jq -c --arg id "$_rows_id" '.[$id]' "$_rows_file" | sort -u | wc -l)" || return
+  if ((_rows_distinct != _rows_total)); then
+    printf 'GET %s changed between its pages: they hold %s different rows of its %s\n' "$_rows_list" "$_rows_distinct" "$_rows_total" >&2
+    return 1
+  fi
+}
+
+list_issue_keys() {
+  list_rows "/issues?project=$(uri "$1")" key "$workdir/listed" || return
+  jq -r .key "$workdir/listed" >"$2" || return
+  if [[ ! -s "$2" ]]; then
+    printf 'project %s has no issues\n' "$1" >&2
     exit 1
   fi
 }
 
-# list_events writes every event of issue KEY to FILE, one JSON object per line, oldest first.
-list_events() {
-  local _events_after=0 _events_page
-  : >"$2"
-  while :; do
-    _events_page="$(get "/issues/$(uri "$1")/events?after=${_events_after}&limit=200")"
-    jq -c '.[]' <<<"$_events_page" >>"$2"
-    (("$(jq length <<<"$_events_page")" == 200)) || break
-    _events_after="$(jq '.[-1].seq' <<<"$_events_page")"
-  done
+read_issue() {
+  local _issue_spec
+  get "/issues/$(uri "$1")" >"$workdir/issue" || return
+  _issue_spec="$(jq -r '.primary_artifact_id as $id | .artifacts[]?.id | select(. == $id)' "$workdir/issue")" || return
+  : >"$workdir/spec_versions"
+  if [[ -n "$_issue_spec" ]]; then
+    list_rows "/artifacts/$(uri "$_issue_spec")/versions" number "$workdir/spec_versions" || return
+  fi
+  # shellcheck disable=SC2016 # $versions is jq's variable, not a shell expansion
+  jq --slurpfile versions "$workdir/spec_versions" "$times($2)"' + {last_seq, spec_artifact: .primary_artifact_id,
+    versions: [$versions[] | {number, created_at: (.created_at | t)}]}' "$workdir/issue" >"$workdir/issues/$1.json"
 }
 
-# markdown writes one version of an issue's primary document to a file, byte for byte. The
-# artifact id comes from "$workdir/issues/<key>.json", the per-issue summary each export writes
-# there with a `spec_artifact` field.
+list_events() {
+  local _events_end
+  _events_end="$(jq '(.last_seq | tonumber) + 1' "$workdir/issues/$1.json")" || return
+  list_rows "/issues/$(uri "$1")/events?sort=seq&before=${_events_end}" seq "$2"
+}
+
 markdown() {
-  get "/artifacts/$(uri "$(jq -r .spec_artifact "$workdir/issues/$1.json")")/versions/$2" | jq -j .markdown >"$3"
+  local _markdown_path _markdown_body
+  rm -f "$3"
+  _markdown_path="/artifacts/$(uri "$(jq -r .spec_artifact "$workdir/issues/$1.json")")/versions/$2"
+  _markdown_body="$(get "$_markdown_path")" || return
+  jq -je '.markdown | strings' <<<"$_markdown_body" >"$3" || {
+    rm -f "$3"
+    printf 'GET %s answered no markdown\n' "$_markdown_path" >&2
+    return 1
+  }
 }

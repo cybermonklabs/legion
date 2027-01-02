@@ -1,11 +1,3 @@
-// packages/cipher-client/src/__tests__/sources.test.ts
-//
-// Two of the identities a TypeScript caller holds, the two this file tests: a pod's projected
-// service-account token, read from the file its runtime mounts, and a Compute Engine machine's
-// own Google identity token, asked of its metadata server with format=full and fetched through
-// no proxy. A pool machine's identity and a person's sign-in have tests of their own
-// (pool-identity.test.ts, person-identity.test.ts).
-
 import { afterAll, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -13,9 +5,22 @@ import type { LookupFunction } from "node:net";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import {
+  IDENTITY_KUBERNETES,
+  IDENTITY_OIDC,
+  IDENTITY_VAR,
+  MACHINE_TOKEN_FILE_VAR,
+  machineIdentity,
+} from "../environment";
+import { MACHINE_AUDIENCE_VAR } from "../machine-audience";
 import { METADATA_HOST_VAR, metadataIdentity } from "../metadata-identity";
 import { projectedToken } from "../projected-token";
-import { SUBJECT_TOKEN_TYPE_GOOGLE, SUBJECT_TOKEN_TYPE_KUBERNETES } from "../wire";
+import type { TokenSource } from "../source";
+import {
+  SUBJECT_TOKEN_TYPE_GOOGLE,
+  SUBJECT_TOKEN_TYPE_JWT,
+  SUBJECT_TOKEN_TYPE_KUBERNETES,
+} from "../wire";
 
 const makeDirectory = temporaryDirectories("broker-client");
 
@@ -24,21 +29,18 @@ afterAll(() => {
   for (const server of servers) server.stop(true);
 });
 
-/** A file in a directory of this test's own, holding `contents`. */
 async function tokenFile(contents: string): Promise<string> {
   const path = join(makeDirectory(), "token");
   await writeFile(path, contents, { mode: 0o600 });
   return path;
 }
 
-/** One request the stub metadata server was asked, as it saw it. */
 interface MetadataRequest {
   readonly path: string;
   readonly query: string;
   readonly flavor: string | null;
 }
 
-/** A stand-in metadata server answering `token`, and what it was asked. */
 function stubMetadata(token: string): { host: string; asked: MetadataRequest[] } {
   const asked: MetadataRequest[] = [];
   const server = Bun.serve({
@@ -58,8 +60,6 @@ function stubMetadata(token: string): { host: string; asked: MetadataRequest[] }
   return { host: `127.0.0.1:${server.port}`, asked };
 }
 
-/** The machine's identity token the stand-in metadata server answers: random, as a real one is,
- *  since the process holds it (`@legion/contracts/held-secrets`). */
 const MACHINE_IDENTITY_TOKEN = fixtureSecret("machine");
 
 test("a projected token is read from its file at every read, trimmed", async () => {
@@ -71,7 +71,6 @@ test("a projected token is read from its file at every read, trimmed", async () 
     token: first,
     tokenType: SUBJECT_TOKEN_TYPE_KUBERNETES,
   });
-  // The kubelet rewrites the file in place, so a renewal must see the new token.
   await writeFile(path, `${second}\n`);
   expect((await source.read()).token).toBe(second);
   expect(source.describe()).toBe(
@@ -82,17 +81,79 @@ test("a projected token is read from its file at every read, trimmed", async () 
 test("a projected token file that is missing or empty is an error naming its variable, never an empty token", async () => {
   const missing = join(makeDirectory(), "absent");
   const variable = "AGENT_SECRETS_MACHINE_TOKEN_FILE";
-  expect(projectedToken(missing, variable).read()).rejects.toThrow(
+  await expect(projectedToken(missing, variable).read()).rejects.toThrow(
     `read the projected service-account token ${variable} names: ENOENT`
   );
   const blank = await tokenFile("  \n");
-  expect(projectedToken(blank, variable).read()).rejects.toThrow(
+  await expect(projectedToken(blank, variable).read()).rejects.toThrow(
     `the projected service-account token ${variable} names is empty`
   );
 });
 
+function fileIdentity(kind: string, path: string): TokenSource {
+  const source = machineIdentity({ [IDENTITY_VAR]: kind, [MACHINE_TOKEN_FILE_VAR]: path });
+  if (source === undefined) throw new Error(`${IDENTITY_VAR}=${kind} built no source`);
+  return source;
+}
+
+// The assertion a pod's token has always met: the source answers the Kubernetes token type.
+async function kubernetesTypeRefusal(source: TokenSource): Promise<string | undefined> {
+  const { tokenType } = await source.read();
+  return tokenType === SUBJECT_TOKEN_TYPE_KUBERNETES
+    ? undefined
+    : `answered ${tokenType}, not the Kubernetes type`;
+}
+
+test("each token-file identity reads its file at every read and sends its own type", async () => {
+  const read = async (kind: string, tokenType: string, named: string): Promise<TokenSource> => {
+    const first = fixtureSecret("first");
+    const second = fixtureSecret("second");
+    const path = await tokenFile(`${first}\n`);
+    const source = fileIdentity(kind, path);
+    expect(await source.read()).toEqual({ token: first, tokenType });
+    await writeFile(path, `${second}\n`);
+    expect(await source.read()).toEqual({ token: second, tokenType });
+    expect(source.describe()).toBe(named);
+    return source;
+  };
+  const kubernetes = await read(
+    IDENTITY_KUBERNETES,
+    SUBJECT_TOKEN_TYPE_KUBERNETES,
+    `the projected service-account token ${MACHINE_TOKEN_FILE_VAR} names`
+  );
+  const oidc = await read(
+    IDENTITY_OIDC,
+    SUBJECT_TOKEN_TYPE_JWT,
+    `the OIDC token ${MACHINE_TOKEN_FILE_VAR} names`
+  );
+  expect(await kubernetesTypeRefusal(kubernetes)).toBeUndefined();
+  // The control: the same assertion refuses the oidc kind, so it tells the two types apart.
+  expect(await kubernetesTypeRefusal(oidc)).toBe(
+    `answered ${SUBJECT_TOKEN_TYPE_JWT}, not the Kubernetes type`
+  );
+});
+
+test("an oidc token file that is missing or empty is an error naming its variable, never a service-account token", async () => {
+  const missing = fileIdentity(IDENTITY_OIDC, join(makeDirectory(), "absent"));
+  const blank = fileIdentity(IDENTITY_OIDC, await tokenFile("  \n"));
+  await expect(missing.read()).rejects.toThrow(
+    `read the OIDC token ${MACHINE_TOKEN_FILE_VAR} names: ENOENT`
+  );
+  await expect(blank.read()).rejects.toThrow(
+    `the OIDC token ${MACHINE_TOKEN_FILE_VAR} names is empty`
+  );
+  for (const source of [missing, blank]) {
+    const refusal = await source.read().then(
+      () => "",
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    expect(refusal).not.toContain("service-account");
+    expect(source.describe()).not.toContain("service-account");
+  }
+});
+
+// If this test fails because it is brittle, delete it.
 test("a token pasted into the token file's variable is named in no error", async () => {
-  // The variable should name a path; a token pasted there is the path every read error would quote.
   const pasted = `eyJhbGciOiJSUzI1NiJ9.${randomBytes(12).toString("hex")}.sig`;
   const source = projectedToken(pasted, "AGENT_SECRETS_MACHINE_TOKEN_FILE");
   const refusal = await source.read().then(
@@ -133,22 +194,16 @@ test("a metadata server that refuses is an error naming the variable that names 
   const source = metadataIdentity("example-audience", {
     [METADATA_HOST_VAR]: `127.0.0.1:${server.port}`,
   } as NodeJS.ProcessEnv);
-  expect(source.read()).rejects.toThrow(
+  await expect(source.read()).rejects.toThrow(
     `the metadata server ${METADATA_HOST_VAR} names answered HTTP 403`
   );
 });
 
-// GCE_METADATA_HOST is a host, like a NATS server's setting, and a host's text cannot be told from
-// a secret pasted there, so a text names the server by the variable and the failure by its class.
-// A pasted name is looked up by a stand-in resolver that fails as the system's does for a name it
-// cannot find (measured on Bun 1.4.4: a DNSException `getaddrinfo ENOTFOUND <host>`, with that
-// code and syscall), so the row asks no DNS server and its verdict is the naming, not how fast the
-// machine's DNS answers.
-// A host with user info fails on the loopback, where no name is looked up.
+// If this test fails because it is brittle, delete it.
 test.each([
-  [`${randomBytes(9).toString("hex")}.invalid`, 1],
-  [`operator:${randomBytes(9).toString("hex")}@127.0.0.1:1`, 0],
-] as const)("a metadata host of %p is named in no error", async (pasted, lookups) => {
+  ["a host that resolves nowhere", `${randomBytes(9).toString("hex")}.invalid`, 1],
+  ["a host with a user part", `operator:${randomBytes(9).toString("hex")}@127.0.0.1:1`, 0],
+] as const)("a metadata host, %s, is named in no error", async (_case, pasted, lookups) => {
   const asked: string[] = [];
   const lookup: LookupFunction = (hostname, _options, callback) => {
     asked.push(hostname);
@@ -180,9 +235,6 @@ test.each([
 });
 
 test("no proxy variable can take the identity token", async () => {
-  // A proxy that would take the token if anything here honoured one. It answers every request
-  // with a token of its own, so a reader that went through it would succeed with the wrong
-  // token rather than fail, which is the failure this guards against.
   const taken: string[] = [];
   const proxy = Bun.serve({
     port: 0,
@@ -204,8 +256,6 @@ test("no proxy variable can take the identity token", async () => {
     NODE_USE_ENV_PROXY: "1",
   } as NodeJS.ProcessEnv);
 
-  // The reader takes its environment from the caller, so set the process's variables too: a
-  // runtime that reads them reads them from there.
   const before = { ...process.env };
   process.env.HTTP_PROXY = proxyUrl;
   process.env.http_proxy = proxyUrl;
@@ -230,17 +280,29 @@ test("no proxy variable can take the identity token", async () => {
   expect(metadata.asked.length).toBe(1);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a machine's identity names GCE_METADATA_HOST only while it is set", () => {
-  // A Compute Engine VM's metadata server is at Google's own address, which no setting names.
-  expect(metadataIdentity("example-audience", {} as NodeJS.ProcessEnv).describe()).toBe(
-    "this machine's Google identity token for example-audience"
+  expect(metadataIdentity("https://audience.example", {} as NodeJS.ProcessEnv).describe()).toBe(
+    "this machine's Google identity token for https://audience.example"
   );
-  // Control: a set variable is named.
   expect(
-    metadataIdentity("example-audience", {
+    metadataIdentity("https://audience.example", {
       [METADATA_HOST_VAR]: "127.0.0.1:9",
     } as NodeJS.ProcessEnv).describe()
   ).toBe(
-    `this machine's Google identity token for example-audience (${METADATA_HOST_VAR} names the metadata server)`
+    `this machine's Google identity token for https://audience.example (${METADATA_HOST_VAR} names the metadata server)`
   );
+});
+
+test("a machine's identity names an audience that is no clean URL by its variable, never its value", () => {
+  // The token client prints `describe()` whole while it retries a trade (`TradeRetryingError`), and
+  // a value that is no URL may be a secret pasted into the variable.
+  const pasted = fixtureSecret("audience");
+  for (const env of [{}, { [METADATA_HOST_VAR]: "127.0.0.1:9" }]) {
+    const named = metadataIdentity(pasted, env as NodeJS.ProcessEnv).describe();
+    expect(named.toLowerCase(), "describe quotes the audience").not.toContain(pasted.toLowerCase());
+    expect(named).toStartWith(
+      `this machine's Google identity token for the audience ${MACHINE_AUDIENCE_VAR} names`
+    );
+  }
 });

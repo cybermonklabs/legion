@@ -1,9 +1,5 @@
 //go:build e2e
 
-// The Stage 4a harness's identity and install checks: who the runtime is, what it may do, and
-// that the cluster has Agent Sandbox and the worker image passes its probe. The rig is
-// live_test.go.
-
 package sandbox
 
 import (
@@ -28,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 )
 
-// identity: the runtime's client is the restricted Legion daemon identity, and nothing more.
 func (r *liveRig) checkIdentity() error {
 	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Minute)
 	defer cancel()
@@ -59,9 +54,6 @@ func (r *liveRig) checkIdentity() error {
 			return fmt.Errorf("the runtime identity is not in group legion-daemon: %v", user.Groups)
 		}
 	case "kubernetes-service-account":
-		// GKE's shape: no IAM role or aws-auth mapping, so the identity is the bare ServiceAccount
-		// Kubernetes itself authenticates, in the groups every ServiceAccount of the namespace
-		// carries (no legion-daemon RBAC group is minted for it).
 		want := "system:serviceaccount:" + r.env.namespace + ":legion-daemon"
 		if user.Username != want {
 			return fmt.Errorf("the runtime identity is %s, not the daemon's ServiceAccount %s", user.Username, want)
@@ -81,9 +73,6 @@ func (r *liveRig) checkIdentity() error {
 	}
 	note("runtime", "list secrets -n %s: 403 Forbidden", r.env.namespace)
 
-	// can-i --list, which is a SelfSubjectRulesReview, in every namespace: an RBAC grant anywhere
-	// that the plan does not make fails the check, a stray RoleBinding in another namespace
-	// included.
 	out, err = r.kubectl("get", "namespaces", "-o", "jsonpath={.items[*].metadata.name}")
 	if err != nil {
 		return err
@@ -123,8 +112,6 @@ func (r *liveRig) checkIdentity() error {
 		note("runtime", "the API server marks the rules incomplete (%s); the access reviews below ask the webhook too", incomplete)
 	}
 
-	// Access reviews go through every authorizer, EKS's webhook included, which a rules review
-	// cannot enumerate. Cluster-wide, and a positive control each for the two grants that must hold.
 	type question struct {
 		allow bool
 		attrs authzv1.ResourceAttributes
@@ -132,6 +119,7 @@ func (r *liveRig) checkIdentity() error {
 	questions := []question{
 		{true, authzv1.ResourceAttributes{Namespace: r.env.namespace, Verb: "create", Group: "agents.x-k8s.io", Resource: "sandboxes"}},
 		{true, authzv1.ResourceAttributes{Namespace: r.env.namespace, Verb: "watch", Resource: "services"}},
+		{true, authzv1.ResourceAttributes{Namespace: r.env.namespace, Verb: "create", Resource: "pods", Subresource: "eviction"}},
 		{true, authzv1.ResourceAttributes{Namespace: "agent-sandbox-system", Verb: "get", Group: "apps", Resource: "deployments", Name: "agent-sandbox-controller"}},
 	}
 	for _, resource := range []string{"users", "groups", "serviceaccounts", "uids"} {
@@ -175,7 +163,6 @@ func (r *liveRig) checkIdentity() error {
 	return nil
 }
 
-// expand is a resource rule as one "verb group/resource[ name]" per combination.
 func expand(rule authzv1.ResourceRule) []string {
 	groups, names := rule.APIGroups, rule.ResourceNames
 	if len(groups) == 0 {
@@ -197,9 +184,6 @@ func expand(rule authzv1.ResourceRule) []string {
 	return out
 }
 
-// planGrants is the Stage 4 plan's Task 4.4 grant set, with the Service reads the repository
-// cache's check needs (docs/kubernetes.md "RBAC the Go daemon needs") and the self-review endpoints
-// every authenticated user has.
 func planGrants(ns, grant string) bool {
 	everywhere := []string{
 		"create authentication.k8s.io/selfsubjectreviews",
@@ -225,7 +209,7 @@ func planGrants(ns, grant string) bool {
 		for _, verb := range []string{"create", "get", "update", "delete"} {
 			legion = append(legion, verb+" /secrets")
 		}
-		legion = append(legion, "get agents.x-k8s.io/sandboxes/status", "get /pods/log", "list /events")
+		legion = append(legion, "get agents.x-k8s.io/sandboxes/status", "get /pods/log", "create /pods/eviction", "list /events")
 		return slices.Contains(legion, grant)
 	case "agent-sandbox-system":
 		return grant == "get apps/deployments agent-sandbox-controller"
@@ -251,7 +235,6 @@ func describeAttrs(a authzv1.ResourceAttributes) string {
 	return fmt.Sprintf("%s %s %s", a.Verb, resource, scope)
 }
 
-// installed: Requirement 10's accepting path, under the shipped resourceNames grants.
 func (r *liveRig) checkInstalled() error {
 	if err := CheckInstalled(r.ctx, r.rc, productionInstall); err != nil {
 		return err
@@ -261,8 +244,6 @@ func (r *liveRig) checkInstalled() error {
 	return nil
 }
 
-// boot-refusal-negative: a controller that is not there is refused by name, although the
-// resourceNames grant makes the API answer 403 rather than 404.
 func (r *liveRig) checkBootRefusal() error {
 	ref := productionInstall
 	ref.ControllerName = "legion-no-such-controller"
@@ -283,14 +264,6 @@ func (r *liveRig) checkBootRefusal() error {
 	return nil
 }
 
-// image-probe: the probe Sandbox, carrying the operator's pod, passes on the stage image, confirms
-// the daemon API contract, resolved the model of every task agent the prompts dispatch, and checked
-// the capability list, every image-site capability present; the report carries the model-fallback
-// mark the pod read. Its pod is read while the probe runs: the one container carries the probe's
-// own reservation as both request and limit (imageProbe), so the probe pod is Guaranteed whatever
-// the roles request, and it asks nothing of its placement. The negative control is the same pod
-// with its container's cpu limit raised past its request, which the reservation rule refuses
-// naming the container.
 func (r *liveRig) checkImageProbe() error {
 	if err := r.startRuntimeOnce(); err != nil {
 		return err
@@ -301,9 +274,6 @@ func (r *liveRig) checkImageProbe() error {
 		return err
 	}
 	p := r.imageProbe()
-	// The probe pod lives from the controller's create until ProbeImage deletes the Sandbox, so a
-	// poll started before the probe sees it in whatever phase it is in; its spec and qosClass are
-	// set at creation.
 	watching, stopWatching := context.WithCancel(r.ctx)
 	defer stopWatching()
 	probePod := make(chan *corev1.Pod, 1)
@@ -330,18 +300,16 @@ func (r *liveRig) checkImageProbe() error {
 	if !ok {
 		return errors.New("ProbeImage returned nil without logging a pass")
 	}
-	contract, ok := bootprobe.ConfirmedContract(passed["log"])
-	if !ok || contract != api.DaemonAPIVersion() {
-		return fmt.Errorf("the probe log confirms contract %d (found %t), want %d: %s", contract, ok, api.DaemonAPIVersion(), passed["log"])
+	if contract := passed["daemon-api-version"]; contract != fmt.Sprint(api.DaemonAPIVersion()) {
+		return fmt.Errorf("the accepted probe contract is %q, want %d", contract, api.DaemonAPIVersion())
 	}
-	note("runtime", "probe Sandbox %s passed: %s", passed["sandbox"], lastLine(passed["log"], bootprobe.OKPrefix))
-	note("runtime", "daemon-api-version=%d parsed, the daemon's contract", contract)
-	if models := bootprobe.AgentModels(passed["log"]); models != bootprobe.AgentModelsResolved {
-		return fmt.Errorf("the probe log says agent-models=%q, want %q: %s", models, bootprobe.AgentModelsResolved, passed["log"])
+	note("runtime", "probe Sandbox %s passed with daemon-api-version=%s", passed["sandbox"], passed["daemon-api-version"])
+	if models := passed["agent-models"]; models != bootprobe.AgentModelsResolved {
+		return fmt.Errorf("the accepted probe agent-models=%q, want %q", models, bootprobe.AgentModelsResolved)
 	}
 	note("runtime", "agent-models=%s parsed: every task agent the prompts dispatch resolved its model under the operator's pod", bootprobe.AgentModelsResolved)
-	if checked := bootprobe.Capabilities(passed["log"]); checked != bootprobe.CapabilitiesAll {
-		return fmt.Errorf("the probe log says capabilities=%q, want %q: %s", checked, bootprobe.CapabilitiesAll, passed["log"])
+	if checked := passed["capabilities"]; checked != bootprobe.CapabilitiesAll {
+		return fmt.Errorf("the accepted probe capabilities=%q, want %q", checked, bootprobe.CapabilitiesAll)
 	}
 	note("runtime", "capabilities=checked parsed: every image-site capability present under the operator's pod")
 	if report.ModelFallback != "on" && report.ModelFallback != "off" {
@@ -377,10 +345,6 @@ func (r *liveRig) checkImageProbe() error {
 	return nil
 }
 
-// image-probe-negative: with modelRoles.oracle gone from the run's ConfigMap, the probe on the same
-// image refuses, naming the agent and the role no one configured, since the task tool would run
-// every oracle consult on the session's model; the ConfigMap is restored before the check ends,
-// and every later check boots on it.
 func (r *liveRig) checkImageProbeRefusal() error {
 	name := r.env.operatorConfigMap
 	overlay, err := r.kubectl("get", "configmap", name, "-o", `jsonpath={.data.overlay\.yml}`)
@@ -435,13 +399,6 @@ func (r *liveRig) checkImageProbeRefusal() error {
 	return nil
 }
 
-// image-probe-capability-negative: with PUPPETEER_EXECUTABLE_PATH=/nonexistent/chromium in the
-// operator's pod env, the probe on the same image refuses naming the browser capability missing:
-// the probe honours the variable as Oh My Pi does, so a wrong value in an operator's pod env is
-// caught at boot rather than in a worker's first browser call. The probe runs on a second runtime,
-// built from the run's Options with that variable added to a copy of the pod env, so the shared
-// runtime's pod is never changed; it shares the run's listener, which no probe uses, and ends with
-// the check.
 func (r *liveRig) checkImageProbeCapabilityRefusal() error {
 	if err := r.startRuntimeOnce(); err != nil {
 		return err
@@ -481,17 +438,6 @@ func (r *liveRig) checkImageProbeCapabilityRefusal() error {
 	return nil
 }
 
-// image-probe-missing-volume-negative: with a volume operator-missing, from a ConfigMap
-// `<operator ConfigMap>-missing` that does not exist, added to the operator's pod volumes and
-// mounted at /etc/legion-operator-missing (the kubelet skips a volume no container mounts), the
-// probe on the same image refuses naming the volume, the ConfigMap runtime.kubernetes.pod.volumes
-// gives it from, and the kubelet's own `configmap "<name>" not found`: a FailedMount for an operator
-// volume whose object is missing is read on the first event read after the pod is scheduled
-// (mountRecheck), never retried to the budget. The refusal is timed from the pod's PodScheduled
-// transition, read from the second runtime's store while the probe runs. The probe runs on a
-// second runtime, built from the run's Options with the volume and its mount added to copies of
-// the pod's slices, so the shared runtime's pod is never changed; it shares the run's listener,
-// which no probe uses, and ends with the check.
 func (r *liveRig) checkImageProbeMissingVolumeRefusal() error {
 	if err := r.startRuntimeOnce(); err != nil {
 		return err
@@ -517,9 +463,6 @@ func (r *liveRig) checkImageProbeMissingVolumeRefusal() error {
 		len(r.pod.Volumes), missing, len(r.pod.VolumeMounts))
 	_, digest, _ := strings.Cut(r.env.image, "@sha256:")
 	probe := probeName(r.env.project, digest, "")
-	// The probe pod is scheduled, then read for its FailedMount, then deleted with its Sandbox,
-	// all inside ProbeImage: the last pod the second runtime's store held is kept for its
-	// PodScheduled transition.
 	watching, stopWatching := context.WithCancel(ctx)
 	defer stopWatching()
 	lastSeen := make(chan *corev1.Pod, 1)
@@ -543,9 +486,6 @@ func (r *liveRig) checkImageProbeMissingVolumeRefusal() error {
 	refusedAt := time.Now()
 	stopWatching()
 	pod := <-lastSeen
-	// A refusal read on the first event read after scheduling can land inside one tick of the
-	// watcher, so it may never have sampled the pod. The Sandbox's delete is background
-	// propagation, so the store still holds the pod just after ProbeImage returns: read it once more.
 	if pod == nil {
 		pod = rt.storedPod(probe)
 	}
@@ -575,12 +515,6 @@ func (r *liveRig) checkImageProbeMissingVolumeRefusal() error {
 		return fmt.Errorf("the probe pod %s as last read (phase %s) carries no PodScheduled=True condition, so the refusal's bound from its scheduling is unproven", probe, pod.Status.Phase)
 	}
 	sinceScheduled := refusedAt.Sub(scheduledAt)
-	// The reads after scheduling fall at the first poll, then every mountRecheck; a kubelet whose
-	// first mount attempt lands after the first recheck is found on the second, so the bound allows
-	// two rechecks, with 15 s of slack for the poll's tick, the API server's second-truncated
-	// transition time and the kubelet's first volume sync. The refusal's own claim is "within one
-	// read of the kubelet's first FailedMount", which the noted durations show; this bound only says
-	// the attempt was not waited out.
 	if limit := 2*mountRecheck + 15*time.Second; sinceScheduled > limit {
 		return fmt.Errorf("the refusal came %s after the probe pod was scheduled, past the %s two event reads every %s, the poll's tick and the kubelet's first volume sync allow", sinceScheduled.Round(time.Second), limit, mountRecheck)
 	}
@@ -595,12 +529,6 @@ func (r *liveRig) checkImageProbeMissingVolumeRefusal() error {
 	return nil
 }
 
-// imageProbe is the probe as the daemon asks for it: its contract, the references of the role
-// prompts it hands every pod (prompts.RoleReferences), and the probe's own fixed reservation
-// (internal/daemon/kubernetes.go imageProbe, probeReservation) — 500m and 1Gi, not a role's share,
-// so a probe pod fits a pool with little room — with cpu and memory the request and the limit
-// alike, so the probe pod is Guaranteed whatever the roles request. The probe command it sends, with
-// --role-references and, the run having a provider key, --provider-env-dir, is noted.
 func (r *liveRig) imageProbe() ImageProbe {
 	p := ImageProbe{
 		Contract: api.DaemonAPIVersion(), Budget: 10 * time.Minute, RoleReferences: prompts.RoleReferences(),
@@ -610,13 +538,4 @@ func (r *liveRig) imageProbe() ImageProbe {
 	command := r.rt.probeManifest("probe", p, time.Now()).Spec.PodTemplate.Spec.Containers[0].Command
 	note("runtime", "the probe command: %s", strings.Join(command, " "))
 	return p
-}
-
-func lastLine(text, prefix string) string {
-	for _, line := range slices.Backward(strings.Split(text, "\n")) {
-		if strings.HasPrefix(line, prefix) {
-			return line
-		}
-	}
-	return ""
 }

@@ -1,19 +1,3 @@
-// packages/envoy/internal/cipher/proxy/aws.go
-// The aws kind: a stored AWS key pair, whose value is no string a header carries but a key the
-// call itself is signed with. The command signs with the grant's placeholder key id and
-// placeholder secret key; this file takes that signature off, puts the real session token in
-// place of the placeholder one, and signs the request again with the real key - AWS Signature
-// Version 4, through the official AWS SDK for Go signer - so what leaves the broker is a
-// signature the service accepts and what the command holds is a key that signs nothing
-// anywhere.
-//
-// This path is outside the Lean model, which covers the header swap alone: the model's Rewrite
-// swaps a placeholder for a value in the headers a kind names, and no signature is a
-// substitution of that shape. What is inside the model is the decision that lets this path run.
-// proxyrules.Decide runs first, on the request as it came, so the bound host, the TLS name, the
-// Host header, the kind's and the profile's allow lists and the refusal of a request that
-// already carries the real value hold here exactly as they hold for a header swap; this file adds
-// the signature, and the removal of Cipher-Repository the swap would have made, and nothing else.
 package proxy
 
 import (
@@ -30,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 
+	"github.com/sjawhar/envoy/hopheader"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
@@ -72,17 +57,27 @@ const maxHashedBody = 64 << 20
 // waits a moment is one the command still makes.
 const hashedBodyBudget = 256 << 20
 
-// connectionHeaders belong to the connection the command opened to this proxy and not to the
-// service: httputil.ReverseProxy drops them from what it sends, so a signature that covered
-// them would cover headers the service never sees.
-var connectionHeaders = []string{
-	"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection",
-	"Te", "Trailer", "Upgrade",
+// awsSigning is what a signature of a request is made of but the key: the region and the service
+// of its Credential scope, the payload hash the signature covers, and whether the request carries
+// the grant's session token placeholder, so that the key it is signed with must have a session
+// token too.
+type awsSigning struct {
+	region, service, payload string
+	sessionRequired          bool
 }
 
-// signAWS answers the headers and the query the request goes upstream with, signed with the
-// grant's real key, or the reason the airlock will not sign it. A request with no payload-hash
-// header has its body read to hash it, and r.Body is replaced by what was read.
+// The refusals of a key that cannot sign: prepareAWSSigning's, of the key the request started
+// with, and signAWS's, of the key the read after the body released.
+const (
+	awsMissingKeys    = "the broker released no AWS key id and secret key for this name, so there is no key to sign this request with"
+	awsMissingSession = "the broker released no AWS session token for this name, whose placeholder this request carries"
+)
+
+// prepareAWSSigning checks a request the airlock is to sign again with the grant's real key, and
+// answers what its signature is made of, or the reason the airlock will not sign it. A request
+// with no payload-hash header has its body read to hash it, and r.Body is replaced by what was
+// read; the key itself is not used, so the caller signs (signAWS) with the key a read of the
+// grant after that body releases (serveBound's afterBody).
 //
 // On that success it answers a release of the byte budget a read body is held against, which
 // the caller defers: the bytes are held until the upstream round trip ends, not until the hash
@@ -90,103 +85,98 @@ var connectionHeaders = []string{
 // here and answers no release, so a refusal added after the acquire below cannot leave the
 // budget held for the life of the pod.
 //
-// host is the Host the request leaves with, which is the host the signature covers; its
-// placeholders are the grant's three slots and values the real key behind them.
-func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, placeholders, values map[string]string) (http.Header, string, func(), string) {
+// placeholders are the grant's three slots, and values the real key the request started with,
+// which must hold a key id and a secret key, and a session token where the request carries its
+// placeholder.
+func (s *Server) prepareAWSSigning(ctx context.Context, r *http.Request, placeholders, values map[string]string) (awsSigning, func(), string) {
 	keyID, secretKey := values[requests.SlotAWSAccessKeyID], values[requests.SlotAWSSecretAccessKey]
 	if keyID == "" || secretKey == "" {
-		return nil, "", nil, "the broker released no AWS key id and secret key for this name, so there is no key to sign this request with"
+		return awsSigning{}, nil, awsMissingKeys
 	}
 	authorization := r.Header.Get("Authorization")
 	query := r.URL.Query()
 	switch {
 	case query.Has("X-Amz-Signature") || query.Has("X-Amz-Credential") || authorization == "":
-		return nil, "", nil, "refusing a presigned URL: a presigned request carries its credential and its signature in the query, and the airlock signs a request as it leaves rather than minting a URL somebody else can replay; sign the request with an Authorization header instead"
+		return awsSigning{}, nil, "refusing a presigned URL: a presigned request carries its credential and its signature in the query, and the airlock signs a request as it leaves rather than minting a URL somebody else can replay; sign the request with an Authorization header instead"
 	case strings.HasPrefix(authorization, sigV4aScheme):
-		return nil, "", nil, "refusing Signature Version 4a (" + sigV4aScheme + "): the airlock signs again with Signature Version 4 alone"
+		return awsSigning{}, nil, "refusing Signature Version 4a (" + sigV4aScheme + "): the airlock signs again with Signature Version 4 alone"
 	}
 	rest, isV4 := strings.CutPrefix(authorization, sigV4Scheme+" ")
 	if !isV4 {
-		return nil, "", nil, "refusing an Authorization that is no " + sigV4Scheme + " credential"
+		return awsSigning{}, nil, "refusing an Authorization that is no " + sigV4Scheme + " credential"
 	}
 	_, credential, named := strings.Cut(rest, "Credential=")
 	if !named {
-		return nil, "", nil, "refusing a " + sigV4Scheme + " Authorization that names no Credential"
+		return awsSigning{}, nil, "refusing a " + sigV4Scheme + " Authorization that names no Credential"
 	}
 	credential, _, _ = strings.Cut(credential, ",")
-	// KEY/date/region/service/aws4_request: the key id the command signed with, and the scope
-	// it signed in, which the new signature is made in too - the region and the service are
-	// the command's own choice of endpoint and the broker reads them rather than guessing.
 	scope := strings.Split(credential, "/")
 	if len(scope) != 5 {
-		return nil, "", nil, "refusing a Credential that is no KEY/date/region/service/aws4_request scope"
+		return awsSigning{}, nil, "refusing a Credential that is no KEY/date/region/service/aws4_request scope"
 	}
 	if scope[0] != placeholders[requests.SlotAWSAccessKeyID] {
-		return nil, "", nil, "refusing a request signed with another key id: the Credential of this request does not name this grant's placeholder key id"
+		return awsSigning{}, nil, "refusing a request signed with another key id: the Credential of this request does not name this grant's placeholder key id"
 	}
 	region, service := scope[2], scope[3]
 	sessionPlaceholder, hasSession := placeholders[requests.SlotAWSSessionToken]
 	if hasSession {
 		if r.Header.Get("X-Amz-Security-Token") != sessionPlaceholder {
-			return nil, "", nil, "refusing a request whose X-Amz-Security-Token is not this grant's placeholder: this key pair has a session token, and the call must carry the placeholder the command was given"
+			return awsSigning{}, nil, "refusing a request whose X-Amz-Security-Token is not this grant's placeholder: this key pair has a session token, and the call must carry the placeholder the command was given"
 		}
 		if values[requests.SlotAWSSessionToken] == "" {
-			return nil, "", nil, "the broker released no AWS session token for this name, whose placeholder this request carries"
+			return awsSigning{}, nil, awsMissingSession
 		}
 	}
 
 	payload := r.Header.Get("X-Amz-Content-Sha256")
-	// release gives back whatever of the budget this request took, and is the answer of the
-	// success path alone. A request that carries its own hash, and one refused before the
-	// read, hold no body and so take none of it.
 	release := func() {}
 	switch payload {
 	case streamingPayload, streamingPayloadTrailer:
-		return nil, "", nil, "refusing a chunk-signed upload (X-Amz-Content-Sha256: " + payload + "): every chunk of such a body carries a signature chained from the one in the header, so signing again would mean rewriting the whole body"
+		return awsSigning{}, nil, "refusing a chunk-signed upload (X-Amz-Content-Sha256: " + payload + "): every chunk of such a body carries a signature chained from the one in the header, so signing again would mean rewriting the whole body"
 	case "":
-		// What a request takes from the budget is what it may hold: its own length when it
-		// says one this path would read, and the whole of maxHashedBody when it says none or
-		// says more than that. The calls that carry no hash header are the small ones - STS,
-		// the JSON and query APIs - so each takes its own few kilobytes and hundreds of them
-		// are under the budget at once, where one weight for all of them would hold four.
 		weight := int64(maxHashedBody)
 		if 0 <= r.ContentLength && r.ContentLength <= maxHashedBody {
 			weight = r.ContentLength
 		}
 		if err := s.hashBudget.Acquire(ctx, weight); err != nil {
-			return nil, "", nil, "this request waited for room in the airlock's budget for the bodies it hashes and ended before there was room: " + err.Error() + "; a call that carries its own X-Amz-Content-Sha256 needs no room in that budget at all"
+			return awsSigning{}, nil, "this request waited for room in the airlock's budget for the bodies it hashes and ended before there was room: " + err.Error() + "; a call that carries its own X-Amz-Content-Sha256 needs no room in that budget at all"
 		}
 		release = func() { s.hashBudget.Release(weight) }
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxHashedBody+1))
 		if err != nil {
 			release()
-			return nil, "", nil, "reading this request's body to hash it: " + err.Error()
+			return awsSigning{}, nil, "reading this request's body to hash it: " + err.Error()
 		}
 		if len(body) > maxHashedBody {
 			release()
-			return nil, "", nil, fmt.Sprintf("refusing a body of more than %d bytes that carries no X-Amz-Content-Sha256: the airlock reads a body only to hash it, and an upload this large has to carry its own hash header", maxHashedBody)
+			return awsSigning{}, nil, fmt.Sprintf("refusing a body of more than %d bytes that carries no X-Amz-Content-Sha256: the airlock reads a body only to hash it, and an upload this large has to carry its own hash header", maxHashedBody)
 		}
 		sum := sha256.Sum256(body)
 		payload = hex.EncodeToString(sum[:])
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
 
-	// The signature has to cover exactly the headers the service receives, so what is signed is
-	// a request built from what will be sent: the command's own headers, without the ones this
-	// connection owns and without the two the signer writes itself.
+	return awsSigning{region: region, service: service, payload: payload, sessionRequired: hasSession}, release, ""
+}
+
+// signAWS answers the headers and the query the request goes upstream with, signed as signing
+// says (prepareAWSSigning) with the real key values holds, or the reason it cannot be: a key with
+// no key id or secret key, or with no session token where the request carries its placeholder.
+// host is the Host the request leaves with, which is the host the signature covers.
+func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, signing awsSigning, values map[string]string) (http.Header, string, string) {
+	credentials := aws.Credentials{
+		AccessKeyID:     values[requests.SlotAWSAccessKeyID],
+		SecretAccessKey: values[requests.SlotAWSSecretAccessKey],
+		SessionToken:    values[requests.SlotAWSSessionToken],
+	}
+	if credentials.AccessKeyID == "" || credentials.SecretAccessKey == "" {
+		return nil, "", awsMissingKeys
+	}
+	if signing.sessionRequired && credentials.SessionToken == "" {
+		return nil, "", awsMissingSession
+	}
 	header := r.Header.Clone()
-	for _, name := range connectionHeaders {
-		header.Del(name)
-	}
-	// And every header the command's own Connection header names, which net/http drops with
-	// it for the same reason.
-	for _, value := range r.Header.Values("Connection") {
-		for _, named := range strings.Split(value, ",") {
-			if named = strings.TrimSpace(named); named != "" {
-				header.Del(named)
-			}
-		}
-	}
+	hopheader.Remove(header)
 	for _, name := range signerHeaders {
 		header.Del(name)
 	}
@@ -197,19 +187,11 @@ func (s *Server) signAWS(ctx context.Context, r *http.Request, host string, plac
 		Header:        header,
 		ContentLength: r.ContentLength,
 	}
-	credentials := aws.Credentials{AccessKeyID: keyID, SecretAccessKey: secretKey, SessionToken: values[requests.SlotAWSSessionToken]}
 	signer := v4.NewSigner(func(o *v4.SignerOptions) {
-		// S3 canonicalizes the path as the client wrote it, where every other service escapes
-		// it a second time. It is the one difference between S3's canonical request and the
-		// rest, and the signer carries it as this switch.
-		o.DisableURIPathEscaping = service == "s3"
+		o.DisableURIPathEscaping = signing.service == "s3"
 	})
-	if err := signer.SignHTTP(ctx, credentials, signed, payload, service, region, s.clock.Now().UTC()); err != nil {
-		release()
-		return nil, "", nil, "signing this request again with the real key: " + err.Error()
+	if err := signer.SignHTTP(ctx, credentials, signed, signing.payload, signing.service, signing.region, s.clock.Now().UTC()); err != nil {
+		return nil, "", "signing this request again with the real key: " + err.Error()
 	}
-	// The signer writes the canonical query - sorted, and each value encoded one way - back
-	// into the request it signed, so that is the query this request leaves with: the signature
-	// covers it and not the order the command happened to write its parameters in.
-	return header, signed.URL.RawQuery, release, ""
+	return header, signed.URL.RawQuery, ""
 }

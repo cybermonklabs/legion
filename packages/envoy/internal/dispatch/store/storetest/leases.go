@@ -6,27 +6,47 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// testLeaseCallers numbers the reservations Leases takes, so that two in one test are two
-// callers: the lease pool refuses one name twice.
 var testLeaseCallers atomic.Uint64
 
-// Leases reserves a connection of pool's lease pool and returns the pool it is taken from. The
-// server reserves one per caller that can be inside a lease or a hold statement at the same
-// moment (store.Pool.Leases), and a test that takes a lease or a hold is such a caller; the
-// count the server checks is the server's own wiring, so a test reserves whatever it needs.
-func Leases(t testing.TB, pool *store.Pool) *pgxpool.Pool {
+func Leases(t testing.TB, pool *store.Pool) *store.LeasePool {
 	t.Helper()
-	callers, err := pool.Leases()
-	if err != nil {
-		t.Fatalf("open the lease pool: %v", err)
-	}
-	leases, err := callers.For(t.Name() + " " + strconv.FormatUint(testLeaseCallers.Add(1), 10))
+	callers, name := leaseCaller(t, pool)
+	leases, err := callers.For(name)
 	if err != nil {
 		t.Fatalf("reserve a connection of the lease pool: %v", err)
 	}
 	return leases
+}
+
+func RawLeases(t testing.TB, pool *store.Pool) *store.RawLeasePool {
+	t.Helper()
+	callers, name := leaseCaller(t, pool)
+	leases, err := callers.ForAll(name)
+	if err != nil {
+		t.Fatalf("reserve a connection of the lease pool: %v", err)
+	}
+	OpenedLeases(t, Leases(t, pool))
+	return leases
+}
+
+// OpenedLeases answers the pool that leases lends from, and opens it when nothing has.
+func OpenedLeases(t testing.TB, leases *store.LeasePool) *pgxpool.Pool {
+	t.Helper()
+	pool, err := leases.Pool()
+	if err != nil {
+		t.Fatalf("open the lease pool: %v", err)
+	}
+	return pool
+}
+
+func leaseCaller(t testing.TB, pool *store.Pool) (*store.LeaseCallers, string) {
+	t.Helper()
+	callers, err := pool.Leases()
+	if err != nil {
+		t.Fatalf("read the lease pool's callers: %v", err)
+	}
+	return callers, t.Name() + " " + strconv.FormatUint(testLeaseCallers.Add(1), 10)
 }

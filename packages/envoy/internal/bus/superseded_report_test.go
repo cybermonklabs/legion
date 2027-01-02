@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// steppedClock is a client clock (WithReconnectErrClock) that stands still until the test moves it.
 type steppedClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -34,13 +33,6 @@ func (c *steppedClock) Advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// A run superseded by its connection's loss is no failure of the hooks and is logged at INFO, but
-// only while the hooks have been uncovered for less than RepairGrace: a link that drops during every
-// run supersedes every run, so the hooks would stay uncovered for good with nothing but INFO lines,
-// and the paging alarm reads the stall's ERROR alone. Past the grace a superseded run writes that
-// ERROR, as a failed one does. Both callers that report a run are held to it: the run after a
-// reconnect (afterReconnect) and the recovery's (recoverUntilHealthy). The clock is the client's
-// own (WithReconnectErrClock), which the hook moves past the grace while its run is under way.
 func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 	t.Parallel()
 	const (
@@ -50,14 +42,14 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 	)
 	for _, caller := range []struct {
 		name string
-		// run starts a run of the hooks the hook below supersedes, on the caller's path.
-		run func(t *testing.T, srv *testnats.Server, client *Client)
+		run  func(t *testing.T, srv *testnats.Server, client *Client) <-chan struct{}
 	}{
-		{name: "afterReconnect", run: func(t *testing.T, srv *testnats.Server, _ *Client) {
+		{name: "onReconnect", run: func(t *testing.T, srv *testnats.Server, _ *Client) <-chan struct{} {
 			srv.Stop(t)
 			srv.Start(t)
+			return nil
 		}},
-		{name: "recoverUntilHealthy", run: func(t *testing.T, _ *testnats.Server, client *Client) {
+		{name: "recoverUntilHealthy", run: func(t *testing.T, _ *testnats.Server, client *Client) <-chan struct{} {
 			markHooksDue(client)
 			recovered := make(chan struct{})
 			go func() {
@@ -66,8 +58,9 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 			}()
 			t.Cleanup(func() {
 				client.Close()
-				<-recovered
+				testwait.Receive(t, "the recovery to return once the client closed", recovered)
 			})
+			return recovered
 		}},
 	} {
 		for _, grace := range []struct {
@@ -82,26 +75,29 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 				srv, uri := testnats.Start(t)
 				clock := &steppedClock{now: time.Now()}
 				logs := captureLogs()
-				client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger))
+				client, err := Connect([]string{uri}, WithName(t.Name()), WithReconnectErrClock(clock.Now), WithLogger(logs.logger), WithReconnectWait(shortReconnectWait))
 				if err != nil {
 					t.Fatalf("connect: %v", err)
 				}
 				t.Cleanup(client.Close)
 				var calls atomic.Int32
-				client.AddReconnectHook(func(ctx context.Context, conn *nats.Conn) error {
+				client.AddReconnectHook(func(ctx context.Context, _ *nats.Conn) error {
 					if calls.Add(1) > 1 {
 						return nil
 					}
 					if grace.past {
 						clock.Advance(RepairGrace)
 					}
-					return supersede(ctx, t, srv, conn)
+					return supersede(ctx, t, srv)
 				})
 
-				caller.run(t, srv, client)
-				// The superseded run ends in one of its report's lines, and the wait takes whichever
-				// comes.
-				testwait.UntilPolling(t, 20*time.Millisecond, "the report of the superseded run (the last read is how many times the hook was called)", func() (int32, bool) {
+				returned := caller.run(t, srv, client)
+				testwait.Until(t, "the report of the superseded run (the last read is how many times the hook was called)", func() (int32, bool) {
+					select {
+					case <-returned:
+						t.Fatalf("the call that started the run (%s) returned before the run's report; the hook ran %d times", caller.name, calls.Load())
+					default:
+					}
 					called := calls.Load()
 					return called, called >= 1 && logs.Lines(supersededLine)+logs.Lines(warnLine)+logs.Lines(errorLine) != ""
 				})
@@ -140,11 +136,6 @@ func TestSupersededRunsPastTheRepairGraceRaiseTheStallError(t *testing.T) {
 	}
 }
 
-// runSuperseded counts a run superseded when its context ended or its connection is not
-// CONNECTED, whichever it reads first. The context is cancelled by a goroutine of its own
-// (whileConnected), and nats.go sets the connection RECONNECTING before that goroutine hears of it,
-// so a hook that failed at once on the connection's loss returns while the context still reads
-// live: the status is what makes that run superseded rather than failed.
 func TestARunWhoseConnectionLeftConnectedIsSuperseded(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)

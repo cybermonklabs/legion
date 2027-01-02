@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipherclient/pool_test.go
-//
-// The workload identity pool's whole path, which is an acceptance clause of
-// dispatch://INFRA-958: the credential this machine already holds is traded at Google's security
-// token service for a federated access token, that token is spent on one IAM Credentials
-// generateIdToken with includeEmail — the broker looks a machine up by the token's email claim,
-// so a mint without it names no account at all — and the identity token that mint answers is
-// what reaches the broker's exchange.
-
 package cipherclient
 
 import (
@@ -22,6 +13,7 @@ import (
 )
 
 func TestPoolIdentityMintsThroughTheSecurityTokenServiceAndIAMCredentials(t *testing.T) {
+	t.Parallel()
 	const (
 		externalToken  = "the.credential.this.machine.holds"
 		federatedToken = "federated-access-token"
@@ -68,8 +60,10 @@ func TestPoolIdentityMintsThroughTheSecurityTokenServiceAndIAMCredentials(t *tes
 			TokenAudience:           clientID,
 			SecurityTokenServiceURL: securityTokenService + "/v1/token",
 			IAMCredentialsURL:       iamCredentials,
+			HTTP:                    &http.Client{Transport: ownTransport(t)},
 		},
 		Session: "example-fleet-session",
+		HTTP:    &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -120,10 +114,8 @@ func TestPoolIdentityMintsThroughTheSecurityTokenServiceAndIAMCredentials(t *tes
 	}
 }
 
-// TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt: a pool that refuses this machine's
-// credential is a failure before the broker is asked at all, and the error says where it
-// happened rather than reading as a broker that is down.
 func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
+	t.Parallel()
 	securityTokenService := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":"invalid_grant","error_description":"the subject token is not this provider's"}`, http.StatusBadRequest)
 	})
@@ -140,7 +132,9 @@ func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 			Subject: NewProjectedToken(external), Audience: "//iam.googleapis.com/example",
 			ServiceAccount: "example-fleet@example-project.iam.gserviceaccount.com", TokenAudience: "example-client",
 			SecurityTokenServiceURL: securityTokenService + "/v1/token", IAMCredentialsURL: "http://127.0.0.1:1",
+			HTTP: &http.Client{Transport: ownTransport(t)},
 		},
+		HTTP: &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

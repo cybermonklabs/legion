@@ -15,21 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// An append of more tuples and nodes than one statement binds (appendCut) is several statements
-// (appendSegments), and its rows land in the order one statement gives them: the caller's
-// relations, its attributes, and the base attributes node by node, visibility before state, at
-// the place the caller's baseAt names; every node moves onto the cause. Both writers are cut
-// mid-relations and mid-nodes, the held one with the base attributes after the caller's own
-// attributes and the one in hand with them before.
-//
-// The test cuts its appends at 64 rows (cutAppendsAt) rather than at production's appendRows,
-// through the same code, and writes 94 nodes and 94 relations besides two titles, 30 more of each
-// than one statement takes. The held writer's 96 tuples stand before its base attributes, so its
-// three statements are relations 0 to 63; relations 64 to 93, both titles and nodes 0 to 31; and
-// nodes 32 to 93. The writer in hand states its base attributes after its relations, so its three
-// are relations 0 to 63; relations 64 to 93 and nodes 0 to 33; and nodes 34 to 93 and both titles.
+//nolint:paralleltest // it writes appendCut, which every append of this package reads.
 func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
-	// Not parallel: it writes appendCut, which every append of this package reads.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	at := time.Date(2026, 11, 19, 0, 0, 0, 0, time.UTC)
@@ -45,25 +32,25 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 		for index := range nodes {
 			id := fmt.Sprintf("%s#b%05d", document, index)
 			nodes[index] = Node{
-				Kind: "block", ID: id, Supertag: "block",
+				Type: TypeBlock, ID: id,
 				Visibility: VisibilityProject, State: StateLive,
 				MadeAt: at, MadeBy: who, SourceEvent: event, Restates: true,
 			}
 			relations[index] = Tuple{
-				FromKind: "block", FromID: id, Kind: "in_document", ToKind: "artifact", ToID: document,
+				FromKind: "block", FromID: id, Kind: LinkInDocument, ToKind: "artifact", ToID: document,
 				At: at, Who: who, SourceEvent: event, Asserted: true,
 			}
 		}
 		values := []Tuple{
-			{FromKind: "artifact", FromID: document, Kind: "title", ToKind: KindValue, ToID: "first", At: at, Who: who, SourceEvent: event, Asserted: true},
-			{FromKind: "artifact", FromID: document, Kind: "title", ToKind: KindValue, ToID: "second", At: at, Who: who, SourceEvent: event, Asserted: true},
+			{FromKind: "artifact", FromID: document, Attribute: "title", ToKind: KindValue, ToID: "first", At: at, Who: who, SourceEvent: event, Asserted: true},
+			{FromKind: "artifact", FromID: document, Attribute: "title", ToKind: KindValue, ToID: "second", At: at, Who: who, SourceEvent: event, Asserted: true},
 		}
 		return nodes, relations, values
 	}
 	stated := func(tuples []Tuple) []string {
 		rows := make([]string, len(tuples))
 		for index, tuple := range tuples {
-			rows[index] = tuple.FromID + " " + tuple.Kind + " " + tuple.ToID
+			rows[index] = tuple.FromID + " " + tuple.Name() + " " + tuple.ToID
 		}
 		return rows
 	}
@@ -155,10 +142,31 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 	}
 }
 
-// cutAppendsAt has every append of this package cut at rows tuples and nodes a statement
-// (appendCut) until t ends, when it puts back the cut it found. Every append of the package reads
-// that one variable, so the variable must stay out of parallel tests: a test that calls this must
-// not call t.Parallel, nor run beside any test of the package that writes the store.
+// A write may state the first state of a new block in a tuple of its own. The store keeps that row, as where one
+// statement appends the write, so a block that is placed without a join reads none from its placement.
+//
+//nolint:paralleltest // it writes appendCut, which every append of this package reads.
+func TestAnAppendPastOneStatementKeepsTheStateThatAWriteStatesItself(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	cutAppendsAt(t, 1)
+	const document, id = "CUT-1/spec", "CUT-1/spec#b1"
+	writeNode(t, ctx, database, ArtifactNode(document, "CUT", "", blockValuesWho, blockValuesAt))
+	state := Tuple{
+		FromKind: blockKind, FromID: id, Attribute: AttributeState, ToKind: KindValue, ToID: StateLive,
+		At: blockValuesAt, Who: blockValuesWho, SourceEvent: blockValuesCause, Asserted: true,
+	}
+	place := state
+	place.Attribute, place.Kind, place.ToKind, place.ToID = "", LinkPartOf, KindArtifact, document
+	runInOneTransaction(t, database, "a placed block that states its own state", func(ctx context.Context, tx pgx.Tx) error {
+		return Write(ctx, tx, []Node{blockValuesNode(id, "")}, []Tuple{state, place})
+	})
+	got := blockRows(t, database, `select seq, from_id, kind, to_id, source_event from graph_tuples`, id)
+	if want := []string{"part_of@1", "live@1"}; !slices.Equal(got, want) {
+		t.Errorf("a block that is placed and states its own state stores %v, want %v", got, want)
+	}
+}
+
 func cutAppendsAt(t *testing.T, rows int) {
 	t.Helper()
 	found := appendCut

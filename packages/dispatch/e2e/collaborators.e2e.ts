@@ -1,113 +1,44 @@
-import { type LegionRole, roleToken } from "@legion/contracts";
-
+/** @stack real the issue's role holders and a role mention delivered */
 import {
-  legionAgentEntry,
-  setLegionAgents,
-  setLegionRegistryState,
+  collaboratorRowNameSelector,
+  expectCollaboratorsWhileListenerDown,
+  issueRoleToken,
+  listedSession,
+  liveTester,
+  newReviewer,
+  oldImplementer,
+  oldReviewer,
+  pollAgentListEvery,
+  seedCollaboratorsFixture,
+  setListsState,
   setLiveSessions,
-  setSessionRecord,
 } from "./agents";
+import { createComment, createIssue, listComments } from "./api";
+import { nextFrames } from "./frames";
+import { gotoIssue } from "./issue-page";
+import { DESKTOP, PHONE } from "./issue-page-g";
+import { composerField, composerForm } from "./issue-page-l";
+import { withIssuePage } from "./issue-page-option";
+import { answerTo } from "./keyed-writes";
 import {
-  createComment,
-  createIssue,
-  createMessage,
-  createProject,
-  listComments,
-  patchIssue,
-} from "./api";
-import { openRefPicker, pickerRows } from "./ref-picker";
+  expectPickerSelection,
+  measureMentionLayout,
+  mentionFieldGeometry,
+  selectedPickerGeometry,
+} from "./mention-layout";
+import { highlightedRow, openRefPicker, pickerRows } from "./ref-picker";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
-// An issue's agents stay reachable from its page once they stop (dispatch://INFRA-470): the
-// Collaborators tab lists everyone who worked the issue, running or not, each agent one click from
-// its live conversation, and the mention picker offers the issue's Legion roles nobody live holds
-// under "Not running", addressed to the role rather than to a session that has ended.
-//
-// Fixture: a closed issue assigned to alice, which bob commented on and messaged before the close;
-// one live Legion tester, two reviewer sessions of one role token (the old one started first) and a
-// stopped implementer. Every role token is built from a Legion project token, `e2elegion`, that is
-// not the Dispatch project, so a token built from the wrong segment fails the picker's read-back.
-
-const LEGION_PROJECT = "e2elegion";
-const spec = "The quick brown fox jumps over the lazy dog.";
-
-const liveTester = "e2e-live-tester";
-const oldReviewer = "e2e-old-reviewer";
-const newReviewer = "e2e-new-reviewer";
-const oldImplementer = "e2e-old-implementer";
-
-interface Fixture {
-  readonly issueKey: string;
-  readonly tokens: Readonly<Record<"implementer" | "reviewer" | "tester", string>>;
-}
-
-async function seed(): Promise<Fixture> {
-  await createProject({ key: "E2E", name: "Collaborators" });
-  const issue = await createIssue({ project: "E2E", spec, title: "Asked after it closed" });
-  const issueKey = issue.key;
-  await patchIssue(issueKey, { assignee: "alice" });
-  await createComment(issueKey, { body: "Bob was here before the close" }, { login: "bob" });
-  await createMessage(issueKey, { body: "Bob's question" }, { login: "bob" });
-  await patchIssue(issueKey, { status: "done" }, { login: "bob" });
-
-  const token = (role: LegionRole) => roleToken(LEGION_PROJECT, issueKey, role);
-  const entry = (sessionId: string, role: LegionRole, startedAt: string) =>
-    legionAgentEntry({
-      issue: issueKey,
-      legionProject: LEGION_PROJECT,
-      role,
-      sessionId,
-      startedAt,
-    });
-  await setLiveSessions([
-    {
-      capabilities: ["aside", "btw", "steer"],
-      roles: [token("tester")],
-      session_id: liveTester,
-      title: `Legion tester · ${issueKey}`,
-    },
-    { session_id: oldReviewer, title: `Legion reviewer · ${issueKey}` },
-    { session_id: newReviewer, title: `Legion reviewer · ${issueKey}` },
-    { session_id: oldImplementer, title: `Legion implementer · ${issueKey}` },
-  ]);
-  for (const stopped of [oldReviewer, newReviewer, oldImplementer]) {
-    await setSessionRecord(stopped, "absent");
-  }
-  await setLegionAgents([
-    entry(oldImplementer, "implementer", "2026-10-26T00:00:00Z"),
-    entry(liveTester, "tester", "2026-10-26T01:00:00Z"),
-    entry(oldReviewer, "reviewer", "2026-10-26T02:00:00Z"),
-    entry(newReviewer, "reviewer", "2026-10-26T03:00:00Z"),
-  ]);
-  return {
-    issueKey,
-    tokens: {
-      implementer: token("implementer"),
-      reviewer: token("reviewer"),
-      tester: token("tester"),
-    },
-  };
-}
-
-/** The selector for an agent's own row name: the name `Row` marks `data-collaborator`
- *  (`CollaboratorsTab.tsx`), never one that names it as another row's replacement. */
-const rowNameSelector = (sessionId: string) =>
-  `[data-collaborator] [data-agent-name="${sessionId}"]`;
-
-/** An agent's own row name in the Legion agents section. */
 function agentRowName(legion: Locator, sessionId: string): Locator {
-  return legion.locator(rowNameSelector(sessionId));
+  return legion.locator(collaboratorRowNameSelector(sessionId));
 }
 
-// No `@phone` tag: this row starts at the project's own desktop width and narrows the window
-// itself, so under `iphone` it would start from the wrong layout.
-// @pr: The Collaborators tab's only row: the issue's people and its Legion agents, running or not.
-test("the Collaborators tab lists an issue's people and its Legion agents, running or not @pr", async ({
+test("the Collaborators tab lists an issue's people and its Legion agents, running or not", async ({
   browser,
 }) => {
-  const { issueKey } = await seed();
+  const { issueKey } = await seedCollaboratorsFixture();
   const alice = await asUser(browser, "alice");
 
   try {
@@ -118,14 +49,12 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
       "true"
     );
 
-    // People, with how each of them worked the issue.
     const people = page.getByRole("region", { name: "People" });
     await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
       "assignee"
     );
     await expect(people.getByRole("listitem").filter({ hasText: "bob" })).toContainText("posted");
 
-    // The Legion agents, by role in workflow order (`LEGION_ROLES`), each role's newest first.
     const legion = page.getByRole("region", { name: "Legion agents" });
     await expect(legion.getByRole("heading", { level: 3 })).toHaveText([
       "implementer",
@@ -140,19 +69,15 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
         nodes.map((node) => node.getAttribute("data-agent-name"))
       )
     ).toEqual([newReviewer, oldReviewer]);
-    // Only the old reviewer's own row names its replacement; the newest row names nobody else.
-    // The row is found by the name it carries as its own (`data-collaborator`): the old row also
-    // holds the new session's name, in the line that says what replaced it, so a row selected by
-    // any name inside it would match both.
     const rowOf = (sessionId: string) =>
-      reviewers.getByRole("listitem").filter({ has: page.locator(rowNameSelector(sessionId)) });
+      reviewers
+        .getByRole("listitem")
+        .filter({ has: page.locator(collaboratorRowNameSelector(sessionId)) });
     await expect(rowOf(oldReviewer).locator(`[data-replaced-by="${newReviewer}"]`)).toContainText(
       `replaced by Legion reviewer · ${issueKey}`
     );
     await expect(rowOf(newReviewer).locator("[data-replaced-by]")).toHaveCount(0);
 
-    // Each agent's running state, as the agents registry has it: the tester is live, and every
-    // session the listener has lost reads as stopped.
     await expect(agentRowName(legion, liveTester)).toHaveAttribute("data-agent-state", "running");
     await expect(
       agentRowName(legion, liveTester).getByRole("img", { name: "Running" })
@@ -167,14 +92,11 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
       ).toBeVisible();
     }
 
-    // A session title is a whole sentence of its own, and the tab holds four of them: the page
-    // stays as wide as the window at a desktop width and at a phone's.
     await assertPageFits(page);
     await page.setViewportSize({ height: page.viewportSize()?.height ?? 800, width: 390 });
     await expect(agentRowName(legion, oldReviewer)).toBeVisible();
     await assertPageFits(page);
 
-    // A stopped agent is one click from the conversation it had, which names it.
     await agentRowName(legion, oldReviewer).getByRole("link").click();
     await expect(page).toHaveURL(`/agents/${oldReviewer}/live`);
     await expect(
@@ -191,46 +113,25 @@ test("the Collaborators tab lists an issue's people and its Legion agents, runni
   }
 });
 
-// A registry the listener cannot read is an answer of its own, never a tab that failed: Dispatch
-// answers `legion_registry: "unavailable"` and still names the issue's people and the sessions
-// its own events hold (packages/envoy/internal/dispatch/api/issue_collaborators.go,
-// `issueLegionAgents`). So the tab says the record could not be read, and alice and bob stand
-// where they did - their place in the issue is Dispatch's own record, not Legion's.
-test("the Collaborators tab says so when Legion's record of the issue cannot be read", async ({
+test("the Collaborators tab lists the issue's Legion agents while the Envoy listener is unreachable", async ({
   browser,
 }) => {
-  const { issueKey } = await seed();
-  await setLegionRegistryState("unreadable");
+  const { issueKey } = await seedCollaboratorsFixture();
+  await setListsState("down");
   const alice = await asUser(browser, "alice");
 
   try {
     const page = await alice.newPage();
-    const collaborators = page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === `/api/v1/issues/${issueKey}/collaborators`
-    );
+    const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
     await page.goto(`/issues/${issueKey}/collaborators`);
-    // What the tab is showing is the server's answer: the read itself succeeded, and it named the
-    // registry unavailable and held no agent, the issue's events naming none of these sessions.
-    const answer = await collaborators;
-    expect(answer.status()).toBe(200);
-    expect(await answer.json()).toMatchObject({ agents: [], legion_registry: "unavailable" });
-
     const tab = page.getByRole("tabpanel", { name: "Collaborators" });
-    await expect(tab.getByRole("status")).toHaveText(
-      "Legion's record of this issue's agents could not be read."
-    );
+    await expectCollaboratorsWhileListenerDown(collaborators, issueKey, tab);
 
-    // The people are Dispatch's own, so the notice takes none of them with it.
     const people = tab.getByRole("region", { name: "People" });
     await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
       "assignee"
     );
     await expect(people.getByRole("listitem").filter({ hasText: "bob" })).toContainText("posted");
-    // And nothing stands in for the agents: an empty section would read as an issue no agent
-    // ever worked, which is the one thing the registry did not say.
-    await expect(tab.getByRole("region", { name: "Legion agents" })).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -239,10 +140,7 @@ test("the Collaborators tab says so when Legion's record of the issue cannot be 
 test("the mention picker offers the issue's stopped roles and sends one as a role mention", async ({
   browser,
 }) => {
-  const { issueKey, tokens } = await seed();
-  // On the closed issue itself, which is this issue's whole point: a finished issue's agents are
-  // asked from its own page, so the composer is the one a closed issue keeps and the comment is a
-  // closed issue's comment.
+  const { issueKey, tokens } = await seedCollaboratorsFixture();
   const alice = await asUser(browser, "alice");
 
   try {
@@ -252,9 +150,6 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
     const field = form.getByLabel("Comment");
     const list = await openRefPicker(field, "@");
 
-    // Every role is one group, the live one and the two nobody holds alike, each row its own
-    // token: the live tester first, then the issue's stopped roles in workflow order, the
-    // implementer before the reviewer. The two reviewer sessions of one token are one row.
     await expect
       .poll(async () => (await pickerRows(list)).filter((row) => row.startsWith("Roles: ")))
       .toEqual([
@@ -262,12 +157,10 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
         `Roles: ${tokens.implementer}`,
         `Roles: ${tokens.reviewer}`,
       ]);
-    // A role no live agent holds says so under its token, beside the session that held it last.
     const reviewer = list.getByRole("option", { name: tokens.reviewer });
     await expect(reviewer).toContainText("reviewer · not running");
     await expect(reviewer).toContainText(`Legion reviewer · ${issueKey}`);
 
-    // Choosing the reviewer addresses the comment to its role, not to a session that has ended.
     await reviewer.click();
     await expect(field).toHaveValue(`[@${tokens.reviewer}](dispatch://role/${tokens.reviewer})`);
     await field.press("End");
@@ -287,15 +180,246 @@ test("the mention picker offers the issue's stopped roles and sends one as a rol
   }
 });
 
-// What a stopped role's mention does once it is sent, as main does it. The
-// reader links the role, because the issue's collaborators record it (`role-holders.ts`).
-// Delivery reads the holder alone (the Go API's `resolveDeliveryTarget`, through the Envoy
-// client's `Role`), and a stopped session holds no role, so the mention fails at once and is
-// kept for no later holder. The comment's card says so and offers Retry.
-test("a stopped role's mention is stored as a link to the role and fails at once, with Retry", async ({
+// SLOW(>=2s): Refreshes real picker rows and checks native textarea layout.
+test("the no-tooltip issue page keeps picker selection visible and fits the draft @phone", async ({
   browser,
 }) => {
-  const { issueKey, tokens } = await seed();
+  const { issueKey } = await seedCollaboratorsFixture();
+  const alice = await asUser(browser, "alice");
+  try {
+    await pollAgentListEvery(alice, 250);
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize(test.info().project.name === "iphone" ? PHONE : DESKTOP);
+    await test.step("native picker and textarea layout on the no-tooltip issue page", async () => {
+      await gotoIssue(page, `/issues/${issueKey}/conversation`);
+      const layoutForm = composerForm(page);
+      const layoutField = composerField(page);
+      await expect(layoutForm).toHaveCount(1);
+      await expect(layoutField).toHaveCount(1);
+      const seen = Date.now() - 5_000;
+      const sessions = ["alpha", "beta", "gamma", "delta"].map((name, index) => ({
+        ...listedSession(`019b6400-0000-7000-8000-00000000000${index}`, `Picker ${name}`),
+        dir: "/workspaces/picker",
+        last_seen: seen - index,
+        roles: [],
+      }));
+      await setLiveSessions(sessions);
+      const layoutList = await openRefPicker(layoutField, "@p");
+      await expect
+        .poll(async () =>
+          (await pickerRows(layoutList)).filter((row) => row.startsWith("Agents: "))
+        )
+        .toEqual(sessions.map((session) => `Agents: ${session.title}`));
+      await expect(layoutForm.getByRole("textbox", { exact: true, name: "Comment" })).toHaveCount(
+        1
+      );
+      await expect(page.getByRole("listbox")).toHaveCount(1);
+      await expect(layoutList).toHaveAttribute("id", /\S/u);
+      await expect(layoutField).toHaveAttribute(
+        "aria-controls",
+        (await layoutList.getAttribute("id")) ?? ""
+      );
+      const firstId = `ref-picker-agent-${sessions[0]?.session_id}`;
+      const secondId = `ref-picker-agent-${sessions[1]?.session_id}`;
+      await expectPickerSelection(layoutField, layoutList, firstId, 0);
+      const first = layoutList.getByRole("option").nth(0);
+      await expect(first).not.toHaveAttribute("title");
+      await expect(first.locator('[aria-hidden="true"][id]')).toHaveText(
+        sessions[0]?.session_id ?? ""
+      );
+      await nextFrames(page);
+      const minimum = await mentionFieldGeometry(layoutField);
+      expect(minimum.height).toBeGreaterThan(0);
+      expect(minimum.height).toBeLessThan(50);
+      expect(minimum.maxHeight).toBe(150);
+
+      const probe = await measureMentionLayout(layoutField);
+      try {
+        await layoutField.press("ArrowDown");
+        const moved = await probe.read();
+        expect(moved.optionLayouts).toBeGreaterThan(0);
+        await expectPickerSelection(layoutField, layoutList, secondId, 1);
+        await layoutField.press("ArrowUp");
+        await expectPickerSelection(layoutField, layoutList, firstId, 0);
+        await nextFrames(page);
+        await probe.reset();
+        await layoutField.pressSequentially("icker");
+        await nextFrames(page);
+        const typing = await probe.read();
+        await expect(layoutField).toHaveValue("@picker");
+        await expect
+          .poll(() => pickerRows(layoutList))
+          .toEqual(sessions.map((session) => `Agents: ${session.title}`));
+        await expectPickerSelection(layoutField, layoutList, firstId, 0);
+        expect.soft(typing.optionLayouts, "unchanged prefix repeats no picker placement").toBe(0);
+        expect((await mentionFieldGeometry(layoutField)).height).toBe(minimum.height);
+
+        await layoutField.press("ArrowDown");
+        await expectPickerSelection(layoutField, layoutList, secondId, 1);
+        const before = await selectedPickerGeometry(layoutList);
+        expect(before.scrollTop).toBe(0);
+        expect(before.portHeight).toBeGreaterThan(0);
+        expect(before.portHeight).toBeLessThanOrEqual(208);
+        const directory = `/workspaces/${"variable-height-directory/".repeat(100)}`;
+        await probe.reset();
+        await setLiveSessions(
+          sessions.map((session, index) => (index === 0 ? { ...session, dir: directory } : session))
+        );
+        await expect(first).toContainText(directory);
+        await expectPickerSelection(layoutField, layoutList, secondId, 1);
+        const after = await selectedPickerGeometry(layoutList);
+        expect(after.prefixHeight - before.prefixHeight).toBeGreaterThan(before.portHeight);
+        expect(after.scrollTop).toBeGreaterThan(before.scrollTop);
+        expect(after.height).toBe(before.height);
+        const refreshed = await probe.read();
+        expect(refreshed.optionLayouts).toBeGreaterThan(0);
+
+        await layoutField.press("Escape");
+        await expect(layoutList).toHaveCount(0);
+        const longDraft = "A draft line that must wrap. ".repeat(250);
+        await layoutField.fill(longDraft);
+        await nextFrames(page);
+        const grown = await mentionFieldGeometry(layoutField);
+        await expect(layoutField).toHaveValue(longDraft);
+        expect(grown.height).toBe(150);
+        expect(grown.scrollHeight).toBeGreaterThan(grown.clientHeight);
+
+        await layoutField.press("ControlOrMeta+A");
+        await layoutField.press("Backspace");
+        await nextFrames(page);
+        await expect(layoutField).toHaveValue("");
+        expect((await mentionFieldGeometry(layoutField)).height).toBe(minimum.height);
+        await layoutField.pressSequentially("ok");
+        await nextFrames(page);
+        await expect(layoutField).toHaveValue("ok");
+        await layoutForm.getByRole("button", { exact: true, name: "Send" }).click();
+        await expect(layoutField).toHaveValue("");
+        await nextFrames(page);
+        expect((await mentionFieldGeometry(layoutField)).height).toBe(minimum.height);
+        await test.info().attach("mention-layout.json", {
+          body: JSON.stringify({
+            after,
+            before,
+            grown,
+            minimum,
+            moved,
+            refreshed,
+            typing,
+          }),
+          contentType: "application/json",
+        });
+      } finally {
+        await probe.restore();
+      }
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): Seeds a real conversation around an inline reply and measures native placement.
+test("an inline conversation reply keeps the active picker option visible as its field grows", async ({
+  browser,
+}) => {
+  const { issueKey } = await seedCollaboratorsFixture();
+  await createComment(issueKey, { body: "Earlier conversation line.\n\n".repeat(30) });
+  const root = await createComment(issueKey, { body: "The inline picker's thread" });
+  await createComment(issueKey, { body: "Later conversation line.\n\n".repeat(30) });
+  const session = {
+    ...listedSession("019b6400-0000-7000-8000-000000000004", "Picker inline"),
+    dir: "/workspaces/picker",
+    roles: [],
+  };
+  await setLiveSessions([session]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize(DESKTOP);
+    await page.goto(`/issues/${issueKey}/conversation`);
+    const turn = page.locator(`[data-turn="comment:${root.id}"]`);
+    await turn.getByRole("button", { name: "Expand thread" }).click();
+    const form = turn.getByRole("form", { name: "Comment composer" });
+    const field = form.getByRole("textbox", { name: "Reply" });
+    await expect(form).toHaveCount(1);
+    await expect(field).toHaveClass(/\bresize-none\b/u);
+    const list = await openRefPicker(field, "@pick");
+    const rows = [`Agents: ${session.title}`];
+    await expect.poll(() => pickerRows(list)).toEqual(rows);
+    const id = `ref-picker-agent-${session.session_id}`;
+    await expectPickerSelection(field, list, id, 0);
+    const content = await list.getByRole("option").allTextContents();
+    const minimum = await mentionFieldGeometry(field);
+    const probe = await measureMentionLayout(field);
+    try {
+      await probe.reset();
+      await field.pressSequentially("er");
+      await nextFrames(page);
+      await expect(field).toHaveValue("@picker");
+      await expect.poll(() => pickerRows(list)).toEqual(rows);
+      await expectPickerSelection(field, list, id, 0);
+      expect((await mentionFieldGeometry(field)).height).toBe(minimum.height);
+      expect((await probe.read()).optionLayouts).toBe(0);
+
+      const rowEnd = await highlightedRow(list).evaluate((row) =>
+        Math.floor(row.getBoundingClientRect().bottom + window.scrollY)
+      );
+      await page.setViewportSize({ ...DESKTOP, height: Math.min(DESKTOP.height, rowEnd) });
+      await highlightedRow(list).evaluate((row) => {
+        row.scrollIntoView({ block: "end" });
+        window.scrollBy({
+          behavior: "instant",
+          top: row.getBoundingClientRect().bottom - document.documentElement.clientHeight + 2,
+        });
+      });
+      await nextFrames(page);
+      const before = await selectedPickerGeometry(list);
+      const edge = await page.evaluate(() => document.documentElement.clientHeight);
+      expect(Math.abs(edge - before.bottom - 2)).toBeLessThanOrEqual(1);
+      await expectPickerSelection(field, list, id, 0);
+      await probe.reset();
+
+      const draft = `${"W".repeat(Math.ceil(minimum.width / 10))} @picker`;
+      await field.fill(draft);
+      await nextFrames(page);
+      await expect(field).toHaveValue(draft);
+      const grown = await mentionFieldGeometry(field);
+      const after = await selectedPickerGeometry(list);
+      const growth = await probe.read();
+      await test.info().attach("inline-mention-layout.json", {
+        body: JSON.stringify({ after, before, edge, grown, growth, minimum }),
+        contentType: "application/json",
+      });
+      expect(grown.height).toBeGreaterThan(minimum.height);
+      expect(
+        grown.height - minimum.height,
+        "field growth leaves the caret above the clipping edge"
+      ).toBeLessThan(before.height);
+      await expect.poll(() => pickerRows(list)).toEqual(rows);
+      expect(await list.getByRole("option").allTextContents()).toEqual(content);
+      expect(after.height).toBe(before.height);
+      expect(after.prefixHeight).toBe(before.prefixHeight);
+      await expectPickerSelection(field, list, id, 0);
+      expect(growth.optionLayouts).toBeGreaterThan(0);
+
+      await field.press("Escape");
+      await expect(list).toHaveCount(0);
+      await probe.reset();
+      await field.fill("@picker");
+      await expectPickerSelection(field, list, id, 0);
+      expect((await probe.read()).optionLayouts).toBeGreaterThan(0);
+    } finally {
+      await probe.restore();
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+test("a stopped role's mention is stored as a link to the role and kept for its next session", async ({
+  browser,
+}) => {
+  const { issueKey, tokens } = await seedCollaboratorsFixture();
   const alice = await asUser(browser, "alice");
 
   try {
@@ -304,9 +428,11 @@ test("a stopped role's mention is stored as a link to the role and fails at once
     const form = page.getByRole("form", { name: "Comment composer" });
     const field = form.getByLabel("Comment");
     const list = await openRefPicker(field, "@");
-    // The row says what a send to it does: nobody is told.
     const implementer = list.getByRole("option", { name: tokens.implementer });
-    await expect(implementer).toContainText("implementer · not running, not told");
+    await expect(implementer).toContainText(
+      "implementer · not running: a mention waits an hour for it"
+    );
+    await expect(implementer).not.toContainText("not told");
     await implementer.click();
     await expect(field).toHaveValue(
       `[@${tokens.implementer}](dispatch://role/${tokens.implementer})`
@@ -316,8 +442,6 @@ test("a stopped role's mention is stored as a link to the role and fails at once
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect(field).toHaveValue("");
 
-    // The stored comment draws the role as its token, linked to the role's page, and never as
-    // the words of a target that does not exist.
     const card = page
       .getByRole("list", { name: "Conversation turns" })
       .locator(":scope > li")
@@ -326,16 +450,46 @@ test("a stopped role's mention is stored as a link to the role and fails at once
     await expect(role).toHaveText(`@${tokens.implementer}`);
     await expect(card.locator("[data-dispatch-missing]")).toHaveCount(0);
 
-    // The mention reached nobody: the role has no holder, and its card says so beside Retry.
     const deliveries = card.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText(`role:${tokens.implementer} · failed`);
-    await expect(deliveries).toContainText(`no holder for role ${tokens.implementer}`);
-    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    await expect(deliveries).toContainText(
+      `role:${tokens.implementer} · Kept for role:${tokens.implementer}: the role's next session gets it if one takes the role within one hour`
+    );
+    await expect(deliveries).not.toContainText("no holder");
+    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
     const stored = (await listComments(issueKey)).find((comment) =>
       comment.body.endsWith("please take the fix")
     );
     expect(stored?.deliveries).toMatchObject([
-      { error: `no holder for role ${tokens.implementer}`, state: "failed" },
+      { state: "queued", target: `role:${tokens.implementer}` },
+    ]);
+  } finally {
+    await alice.close();
+  }
+});
+
+test("a mention of another issue's stopped role fails at once, with Retry", async ({ browser }) => {
+  const { issueKey } = await seedCollaboratorsFixture();
+  const other = (await createIssue({ project: "E2E", title: "Another issue's roles" })).key;
+  const token = issueRoleToken(other, "implementer");
+  const body = "Can the other issue's implementer take this?";
+  await createComment(issueKey, { body, delivery: "btw", mentions: [{ target: `role:${token}` }] });
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issueKey}/conversation`);
+    const card = page
+      .getByRole("list", { name: "Conversation turns" })
+      .locator(":scope > li")
+      .filter({ hasText: body });
+    const deliveries = card.getByRole("list", { name: "Mention deliveries" });
+    await expect(deliveries).toContainText(`role:${token} · failed`);
+    await expect(deliveries).toContainText(`no holder for role ${token}`);
+    await expect(deliveries).not.toContainText("Kept for");
+    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    const stored = (await listComments(issueKey)).find((comment) => comment.body === body);
+    expect(stored?.deliveries).toMatchObject([
+      { error: `no holder for role ${token}`, state: "failed" },
     ]);
   } finally {
     await alice.close();

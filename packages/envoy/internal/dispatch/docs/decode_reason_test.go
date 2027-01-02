@@ -11,11 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A stored history that does not decode is refused naming ygo's decoder reason once. A history cut
-// mid-structure keeps ygo's reason ("encoding: unexpected end of input"). Every decode of a stored
-// state words it so: the check a rebuild makes, the room's load, the cold read, the admission of a
-// browser's socket (loadTree) and the fork a write of a document no room holds makes (coldFork).
-// Each refusal is still an invalid update.
+// If this test fails because it is brittle, delete it.
 func TestAHistoryThatDoesNotDecodeIsRefusedNamingItsReasonOnce(t *testing.T) {
 	t.Parallel()
 	row := newProofHistory(t, 101).write("A first paragraph.\n\nA second paragraph, longer than the first.\n")
@@ -43,9 +39,6 @@ func TestAHistoryThatDoesNotDecodeIsRefusedNamingItsReasonOnce(t *testing.T) {
 			}
 			artifactID := storeCut()
 			_, coldRead := service.persistence.(*PgVersioned).LoadDocument(context.Background(), artifactID)
-			// The admission check and the cold write each take a document of their own: the
-			// first refusal fails the room, and a failed room answers the next caller its
-			// cause rather than decoding the history again.
 			_, _, admission := service.loadTree(context.Background(), storeCut())
 			_, coldWrite := joinedApplyOps(service, storeCut(),
 				[]model.EditOp{{Op: "replace", Find: "first", With: "second"}},

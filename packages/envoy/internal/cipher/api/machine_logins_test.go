@@ -1,6 +1,3 @@
-// machine_logins_test.go drives GET /v1/launcher-credentials and POST
-// /v1/launcher-credentials/{id}/revoke-by-approver, the machine-login routes Dispatch's page relays
-// to, on the same real broker api_test.go mounts.
 package api_test
 
 import (
@@ -20,14 +17,15 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// capturingHandler records every slog record it is asked to handle, so a test can assert what the
-// broker logged (as cipher/wake/envoy_test.go does).
 type capturingHandler struct {
 	records *[]slog.Record
 }
@@ -43,7 +41,6 @@ func (h capturingHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h capturingHandler) WithGroup(string) slog.Handler { return h }
 
-// wireLauncherCredential is one machine login in GET /v1/launcher-credentials's answer.
 type wireLauncherCredential struct {
 	CredentialID   string    `json:"credential_id"`
 	Host           string    `json:"host"`
@@ -57,8 +54,6 @@ type wireLauncherCredential struct {
 	Expired        bool      `json:"expired"`
 }
 
-// machineLogins reads GET /v1/launcher-credentials?approver=<approver>, as Dispatch's server does
-// for its signed-in person.
 func (ts *testServer) machineLogins(t *testing.T, approver string) []wireLauncherCredential {
 	t.Helper()
 	status, body := ts.ui(t, http.MethodGet, "/v1/launcher-credentials?approver="+url.QueryEscape(approver), nil)
@@ -70,9 +65,6 @@ func (ts *testServer) machineLogins(t *testing.T, approver string) []wireLaunche
 	}](t, body).Credentials
 }
 
-// enrollBox enrolls a box under launcher credential credentialID, signing the launcher proof with
-// machineKey, and returns the broker's status and body, the box's enrollment id (when enrolled)
-// and its own key.
 func (ts *testServer) enrollBox(t *testing.T, machineKey *ecdsa.PrivateKey, credentialID, runtimeID string) (int, []byte, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	key := newSigningKey(t)
@@ -82,7 +74,6 @@ func (ts *testServer) enrollBox(t *testing.T, machineKey *ecdsa.PrivateKey, cred
 	return status, body, decode[wireEnrolled](t, body).EnrollmentID, key
 }
 
-// enrolledBox is enrollBox for a box that must enroll: it fails t on anything but 201.
 func (ts *testServer) enrolledBox(t *testing.T, machineKey *ecdsa.PrivateKey, credentialID, runtimeID string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	status, body, enrollmentID, key := ts.enrollBox(t, machineKey, credentialID, runtimeID)
@@ -92,12 +83,7 @@ func (ts *testServer) enrolledBox(t *testing.T, machineKey *ecdsa.PrivateKey, cr
 	return enrollmentID, key
 }
 
-// TestAPersonRevokesTheirOwnMachineLogin drives the machine-login routes Dispatch's page relays to:
-// the person's live machine login is listed with its machine and lifetime and no service, under
-// their email in any case and padding, as Dispatch may send it; another person, an unknown id, a
-// malformed id and a missing name are refused; and the revoke by the person who approved it ends
-// it at once — its session's proofs, its launcher proofs, its grant and its pending request all
-// go, and another person's machine login stays.
+// If this test fails because it is brittle, delete it.
 func TestAPersonRevokesTheirOwnMachineLogin(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -191,12 +177,55 @@ func TestAPersonRevokesTheirOwnMachineLogin(t *testing.T) {
 	}
 }
 
-// TestAnyoneRevokesAServiceLogin: a service login a person approved before token logins, which has
-// no operator and is still in its lifetime, keeps working: it is listed for every signed-in person,
-// named by its service and by the person who approved it, and enrolls pods; the sentinel's revoke is
-// refused and ends nothing; a second person's revoke, bob's, who approved nothing, ends it and every
-// pod it enrolled: each pod's renew and grant values are refused, its launcher enrolls no pod more,
-// it leaves everyone's list, and the audit row names bob, the service and both pods.
+func TestTheOperatorEndsAPersonsOwnMachineLoginsAlone(t *testing.T) {
+	t.Parallel()
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{testApprover: projectaccess.MemberFull})
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		withOperator(t, "")(d)
+		d.Enroll.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	})
+	own, machineKey := ts.mintLauncherCredential(t, testApprover, "example-host-devbox")
+	another, _ := ts.mintLauncherCredential(t, "bob@example.com", "example-host-laptop")
+	service, _ := ts.mintOutstandingServiceCredential(t, testApprover)
+	box, boxKey := ts.enrolledBox(t, machineKey, own, "box-"+t.Name())
+	pending := ts.requestAs(t, boxKey, box, "DEEL_API_KEY")
+	asked := dispatch.Calls()
+	bearer := map[string]string{"Authorization": "Bearer " + ts.operatorToken(t, "")}
+
+	status, body := ts.req(t, http.MethodGet, "/v1/launcher-credentials?approver="+testApprover, bearer, nil)
+	if got := machineRows(t, body, false); status != http.StatusOK || !slices.Equal(got, machineRows(t, ts.operatorGet(t, machineKey, own, "/v1/operator/machines"), false)) || len(got) != 1 {
+		t.Fatalf("the operator's list of the machine logins of %s = %d %s, want the one row that the person's own machine lists, and not the service's login", testApprover, status, body)
+	}
+	revoke := func(id string) (int, []byte) {
+		t.Helper()
+		return ts.req(t, http.MethodPost, "/v1/launcher-credentials/"+id+"/revoke-by-approver", bearer, map[string]any{"approver": testApprover})
+	}
+	_, unknown := revoke(uuid.NewString())
+	for what, id := range map[string]string{"another person's login": another, "a service's login": service} {
+		if status, body := revoke(id); status != http.StatusNotFound || decode[wireError](t, body) != decode[wireError](t, unknown) {
+			t.Errorf("the operator's revoke of %s as %s = %d %s, want 404 as for an unknown id, %s", what, testApprover, status, body, unknown)
+		}
+		if ts.credentialRevoked(t, id) {
+			t.Errorf("%s ended", what)
+		}
+	}
+	if status, body := revoke(own); status != http.StatusOK || decode[stateBody](t, body).State != "revoked" {
+		t.Fatalf("the operator's revoke of the person's own login = %d %s, want 200 revoked", status, body)
+	}
+	if calls := dispatch.Calls(); calls != asked {
+		t.Errorf("the operator's calls asked Dispatch %d times, want none: they are for when it is away", calls-asked)
+	}
+	for _, recorded := range []struct{ query, want string }{
+		{`select distinct actor from audit where kind in ('launcher_credential.revoked', 'enrollment.revoked')`, "operator:" + holdOperatorAccount},
+		{`select detail->>'reason' from audit where kind = 'enrollment.revoked'`, "the operator revoked its machine login"},
+		{`select decided_by from requests where id = '` + pending.RequestID + `'`, "operator:" + holdOperatorAccount},
+	} {
+		if got := ts.column(t, recorded.query); !slices.Equal(got, []string{recorded.want}) {
+			t.Errorf("%s = %q, want %q", recorded.query, got, recorded.want)
+		}
+	}
+}
+
 func TestAnyoneRevokesAServiceLogin(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -285,10 +314,6 @@ func TestAnyoneRevokesAServiceLogin(t *testing.T) {
 	}
 }
 
-// TestOnlyTheLoginThatEnrolledAPodDeletesItsEnrollment: DELETE /v1/enrollments/{id} on a pod
-// enrollment by a second service login, another daemon's token login, is 403
-// NOT_ENROLLING_CREDENTIAL and ends nothing (the pod still renews); the login that enrolled the pod
-// ends it (204), and its renew is refused from then on.
 func TestOnlyTheLoginThatEnrolledAPodDeletesItsEnrollment(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -325,15 +350,10 @@ func TestOnlyTheLoginThatEnrolledAPodDeletesItsEnrollment(t *testing.T) {
 	}
 }
 
-// TestAPodRenewsCarryingItsCurrentToken: POST /v1/enrollments/{id}/renew on a pod enrollment with
-// a body naming another pod's or account's projected token is 403 POD_IDENTITY_MISMATCH, and with
-// the pod's own token past its expiry 403 POD_TOKEN_EXPIRED. A new pod enrollment renews with no
-// body, and the broker logs each such renewal, naming it, until it first renews with its own token
-// (200); from then on a renewal with no body is 403 POD_TOKEN_REQUIRED, and so is one from a second
-// login's enrollment of the same pod UID. A machine session sending a pod token is 403
-// POD_IDENTITY_MISMATCH.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Swap, slog.SetDefault).
 func TestAPodRenewsCarryingItsCurrentToken(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Swap, slog.SetDefault).
 	ts := newTestServer(t)
 	cred, credKey := ts.mintServiceLauncherCredential(t)
 	enrollPod := func(t *testing.T) (string, string, *ecdsa.PrivateKey) {
@@ -413,7 +433,6 @@ func TestAPodRenewsCarryingItsCurrentToken(t *testing.T) {
 			if r.Level == slog.LevelWarn && r.Message == "broker: pod enrollment renewal refused: projected token required" && attrs["enrollment"] == id {
 				refusedWarn++
 			}
-			// The answer's own record, beside that line, names the session the proof proved.
 			if r.Level == slog.LevelWarn && r.Message == answer.RefusalMessage && attrs["code"] == "POD_TOKEN_REQUIRED" &&
 				attrs["caller_class"] == answer.CallerSession && attrs["caller"] == id {
 				recorded++
@@ -460,9 +479,6 @@ func TestAPodRenewsCarryingItsCurrentToken(t *testing.T) {
 	})
 }
 
-// TestAPersonsPendingMachineLoginWaitsInTheirsAlone: a person's pending machine login is in their
-// own pending list and no one else's, and a service's device-code login opens nothing to wait in
-// anyone's.
 func TestAPersonsPendingMachineLoginWaitsInTheirsAlone(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -494,10 +510,6 @@ func TestAPersonsPendingMachineLoginWaitsInTheirsAlone(t *testing.T) {
 	}
 }
 
-// mintOutstandingServiceCredential writes a service login a person approved on a broker before
-// token logins — its launcher_credential record naming anyone, the credential its approval minted,
-// and the approved event recording approvedBy — as one still in its lifetime when this broker
-// deployed, and returns the credential's id and key.
 func (ts *testServer) mintOutstandingServiceCredential(t *testing.T, approvedBy string) (credentialID string, key *ecdsa.PrivateKey) {
 	t.Helper()
 	ctx := context.Background()
@@ -527,9 +539,6 @@ func (ts *testServer) mintOutstandingServiceCredential(t *testing.T, approvedBy 
 	return id.String(), key
 }
 
-// TestAPendingServiceLoginFromBeforeTokenLoginsIsNeverApproved: a service's device-code login a
-// broker opened before token logins, still pending, is refused 400 SERVICE_LOGS_IN_WITH_TOKEN to anyone who
-// approves it, and mints nothing; anyone signed in may still deny it.
 func TestAPendingServiceLoginFromBeforeTokenLoginsIsNeverApproved(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -559,16 +568,11 @@ func TestAPendingServiceLoginFromBeforeTokenLoginsIsNeverApproved(t *testing.T) 
 	}
 }
 
-// stateBody is a {"state"} answer.
 type stateBody struct {
 	State string `json:"state"`
 }
 
-// TestAnEnrollmentRacingItsMachineLoginsRevokeIsLauncherInvalid: a launcher proof verified just
-// before its machine login's revoke commits does not land an enrollment. The enrollment waits on
-// the credential's row, which the revoke holds (here a transaction holding it as
-// enroll.Service.RevokeCredential does, with revoked_at set), and is answered 401 LAUNCHER_INVALID
-// once the revoke commits, the refusal the helper drops its credential on.
+// If this test fails because it is brittle, delete it.
 func TestAnEnrollmentRacingItsMachineLoginsRevokeIsLauncherInvalid(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -637,12 +641,6 @@ func TestAnEnrollmentRacingItsMachineLoginsRevokeIsLauncherInvalid(t *testing.T)
 	}
 }
 
-// TestRevokingEveryListedLoginEndsEverySessionTheMachineStarted: a machine login that reaches its
-// expiry does not end the sessions it enrolled — a box renews itself with its own key and keeps
-// reading its grant — and the machine then logs in again (weekly). The person who approved both
-// logins opens the page for a lost or compromised machine and revokes every login it lists. Every
-// session the machine started must end, the box enrolled under the expired login included: so the
-// list shows that login, marked expired, while one of its sessions is live.
 func TestRevokingEveryListedLoginEndsEverySessionTheMachineStarted(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

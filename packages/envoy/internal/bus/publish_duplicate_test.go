@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,14 +9,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// LEGION-271. A Dispatch publish carries a JetStream MsgId built from the envelope's dedupe key,
-// so the stream recognises a repeat of a key it already holds: it stores nothing new, and the
-// publish still reaches the agent's subject. Publish throws that verdict away, which is why
-// Dispatch cannot tell a retry the stream already held from one it stored.
-// PublishReportingDuplicate returns it. Publish itself keeps its signature: it is an interface
-// method in cistore, outbox and webhook.
 func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
@@ -54,8 +48,6 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 		t.Fatalf("a repeat of a dedupe key the stream already holds must report a duplicate")
 	}
 
-	// The control that keeps the first assertion honest: a different key is not a duplicate,
-	// so "duplicate" is not simply what the second publish always answers.
 	other := envelope("third")
 	other.DedupeKey = "agent.ses_dup.message-1:btw"
 	duplicate, err = client.PublishReportingDuplicate(other)
@@ -66,36 +58,40 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 		t.Fatalf("a different dedupe key must not report a duplicate")
 	}
 
-	// An agent-sourced envelope under a key its caller chose carries no MsgId at all, because
-	// that key names no event (contracts.DedupeKeyNamesTheUpstreamEvent), so the stream cannot
-	// recognise a repeat and never reports one.
 	agent := envelope("fourth")
 	agent.Source = "agent"
 	agent.Topic = "notifications.agent.ses_dup"
-	for range 2 {
-		duplicate, err = client.PublishReportingDuplicate(agent)
+	another := agent
+	another.EventID = "fifth"
+	for _, publish := range []struct {
+		what      string
+		item      contracts.Envelope
+		duplicate bool
+	}{
+		{"an agent-sourced publish", agent, false},
+		{"another envelope under the same key its caller chose", another, false},
+		{"a repeat of the first envelope", agent, true},
+	} {
+		duplicate, err = client.PublishReportingDuplicate(publish.item)
 		if err != nil {
-			t.Fatalf("agent-sourced publish: %v", err)
+			t.Fatalf("%s: %v", publish.what, err)
 		}
-		if duplicate {
-			t.Fatalf("an agent-sourced publish carries no MsgId and cannot be a duplicate")
+		if duplicate != publish.duplicate {
+			t.Fatalf("%s reported duplicate %t, want %t", publish.what, duplicate, publish.duplicate)
 		}
 	}
 }
 
-// PublishRetained stores a payload that is not an envelope on a subject the stream captures, keeps
-// one copy of every publish under one MsgId, and refuses a subject the stream does not capture
-// rather than waiting out an acknowledgement JetStream never sends.
 func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
+	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const subject = "notifications.legion.infra.agents.ses_handoff"
 
-	// The duplicate's acknowledgement names the copy the stream already holds, by its sequence.
 	var first uint64
 	for i, want := range []bool{false, true} {
 		ack, err := client.PublishRetained(ctx, subject, []byte(`{"copy":`+strconv.Itoa(i)+`}`), "handoff.key-1")
@@ -132,8 +128,6 @@ func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 		t.Fatalf("stored %s, want the first copy", stored.Data)
 	}
 
-	// A role topic is live delivery the listener's role lane owns, and no stream subject captures
-	// it (streamSubjects).
 	if _, err := client.PublishRetained(ctx, "notifications.role.legion-infra-infra-204-tester", []byte(`{}`), ""); err == nil ||
 		!strings.Contains(err.Error(), "does not capture") {
 		t.Fatalf("a subject the stream does not capture = %v, want refused", err)

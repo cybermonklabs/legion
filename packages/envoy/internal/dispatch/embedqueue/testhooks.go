@@ -1,52 +1,114 @@
+//go:build testhooks
+
 package embedqueue
 
 import (
+	"context"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ShortenCoverageBoundForTest points the bound Coverage holds its statement to
-// (coverageStatementTimeout) at timeout until restore is called, rounded as a statement_timeout
-// holds it (store.StatementTimeout: whole milliseconds, never under one) so that the message
-// naming the bound names the one in force. Tests in package api shorten it to see the search
-// coverage route answer a statement Postgres ended at its bound, without waiting production's ten
-// seconds out; they cannot reach the unexported var. It is set and restored while nothing else
-// reads it: the tests that shorten it (TestSearchCoverageRefusesAtItsBound in api,
-// TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing here) are serial and restore it in
-// t.Cleanup, and Go starts no parallel test of a package until its serial tests have finished, so
-// no parallel test that reads the coverage report runs while it is shortened.
-// cmd/dispatch calls it too, only under DISPATCH_TEST_HOOKS=1 with
-// DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT set, before it serves, and never restores it.
+type depsHooks struct {
+	beforeCoverageWait func(awaitingAnswer bool)
+	beforeScanWait     func(at time.Time, ok bool)
+	beforeScanRest     func()
+}
+
+func (h depsHooks) runBeforeCoverageWait(err error, answered <-chan struct{}) {
+	if h.beforeCoverageWait == nil || err != nil {
+		return
+	}
+	select {
+	case <-answered:
+	default:
+		h.beforeCoverageWait(answered != nil)
+	}
+}
+
+func (h depsHooks) wokenHooks() duty.WokenHooks {
+	return duty.WokenHooks{Waiting: h.beforeScanWait, Idle: h.beforeScanRest}
+}
+
+type countsHooks struct {
+	afterRecountInputsLocked func()
+}
+
+func (h countsHooks) runAfterRecountInputsLocked() {
+	if h.afterRecountInputsLocked != nil {
+		h.afterRecountInputsLocked()
+	}
+}
+
+// DevDepsForTest lets a test drain the queue from a package that may not import embed.
+func DevDepsForTest(database *store.Store) Deps {
+	return Deps{Store: database, Embedder: embed.NewDev(), Holder: uuid.New()}
+}
+
+type countedEmbedder struct {
+	embed.Embedder
+	asked map[string]int
+}
+
+func (e countedEmbedder) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
+	for _, text := range texts {
+		e.asked[text]++
+	}
+	return e.Embedder.Embed(ctx, texts, inputType)
+}
+
+// CountedDepsForTest returns the Deps of DevDepsForTest and a count that grows as the queue runs:
+// how often it has asked the embedder for each text.
+func CountedDepsForTest(database *store.Store) (deps Deps, asked map[string]int) {
+	deps, asked = DevDepsForTest(database), map[string]int{}
+	deps.Embedder = countedEmbedder{deps.Embedder, asked}
+	return deps, asked
+}
+
 func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	healthy := coverageStatementTimeout
 	coverageStatementTimeout = store.StatementTimeout(timeout)
 	return func() { coverageStatementTimeout = healthy }
 }
 
-// ShortenCoverageFillTimeoutForTest points the bound of the whole fill of the coverage counts
-// (coverageFillTimeout) at timeout. cmd/dispatch calls it, and only under DISPATCH_TEST_HOOKS=1
-// with DISPATCH_TEST_COVERAGE_FILL_TIMEOUT set, so a test can start a server whose fill reaches
-// its timeout without waiting a deployment's out; the server sets it before the counts loop
-// starts.
-func ShortenCoverageFillTimeoutForTest(timeout time.Duration) {
-	coverageFillTimeout = timeout
-}
-
-// FailCoverageFillsForTest makes the next failures fills of the coverage counts fail before their
-// first statement (errFillMadeToFail), as a fill that fails does. cmd/dispatch calls it, and only
-// under DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_COVERAGE_FILL_FAILURES set, before the counts
-// loop starts; a test of this package sets the count itself.
-func FailCoverageFillsForTest(failures int) {
-	coverageFillFailures.Store(int64(failures))
-}
-
-// PaceIntervalForTest is the interval of d's pace (Deps.pace, which Paced sets), and 0 for a d with
-// no pace. Tests in package api read it to see the background drain back off from a throttled call
-// past the floor it starts at; they cannot reach the unexported field.
 func (d Deps) PaceIntervalForTest() time.Duration {
 	if d.pace == nil {
 		return 0
 	}
 	return d.pace.Interval()
+}
+
+func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocked, throttled bool, err error) {
+	if may, err := deps.mayRun(ctx); err != nil || !may {
+		return 0, 0, false, false, err
+	}
+	if deps.unrecorded == nil {
+		deps.unrecorded = newUnrecordedFailures()
+	}
+	batch, err := nextBatch(ctx, deps, nil, scanStart)
+	if err != nil {
+		return 0, 0, false, false, err
+	}
+	succeeded, failed, blocked, throttled, err = processRows(ctx, deps, batch.rows)
+	return batch.settled + succeeded, failed, blocked, throttled, err
+}
+
+func (d Deps) mayRun(ctx context.Context) (bool, error) {
+	err := d.askMayRun(ctx, d.Store.Pool)
+	if inactive(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func Cover(ctx context.Context, deps Deps) error {
+	if may, err := deps.mayRun(ctx); err != nil || !may {
+		return err
+	}
+	_, err := coverPass(ctx, deps)
+	return err
 }

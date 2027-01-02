@@ -1,0 +1,15 @@
+# nats-snapshot-judges-hand-written-as-rendered: the snapshot comparison judges a hand-written user from its permissions input, the grant the harness starts it with, not from its deployed auth.conf entry.
+# package: ./infra/core/
+# must fail: TestTheSnapshotComparisonRefusesAnAdmittingUser/hand-written-judged-as-deployed
+--- a/packages/envoy/infra/core/layout_helpers_test.go
++++ b/packages/envoy/infra/core/layout_helpers_test.go
+@@ -204,9 +204,6 @@
+ 	head := map[string]*core.Rules{}
+ 	for _, in := range stack.inputs() {
+ 		known[in.nkey] = true
+-		if in.explicit != nil {
+-			continue
+-		}
+ 		if grant, ok := in.grant(); ok {
+ 			head[in.nkey] = &grant.Publish
+ 		}

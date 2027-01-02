@@ -36,6 +36,9 @@
 -- to their defaults, so it reads and writes both tables as it did and records a release whatever
 -- its teardown found, as it always did, and its marks read 'reached', which keeps that rule for
 -- this release's teardown of them; a rollback needs nothing put back.
+--
+-- It carries no way back: an earlier release names its columns in every read and write of
+-- issue_releases and pod_releases, so a rollback needs nothing put back.
 alter table issue_releases add column teardown text not null default 'reached'
   check (teardown in ('', 'reached'));
 alter table pod_releases add column issue_release_id bigint;

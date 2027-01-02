@@ -1,91 +1,110 @@
-import { type ReactNode, useRef } from "react";
+import { PaletteScope, ToolbarButton, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import {
+  type ComponentType,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  useRef,
+} from "react";
 
-import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/classes";
-import { AnchoredPanel } from "./AnchoredPanel";
-import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
-import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
+import { inputMethodKey } from "../hooks/inputMethodKey";
+import type { BarLook } from "./bar-look";
+import { CONTROL, type ControlName, type ControlSize } from "./control-names";
+import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
+import { PanelPopover } from "./PanelPopover";
+import { useTooltips } from "./tooltips";
 
-/** The frame of a panel a trigger opens: a card over the page, at most 20rem tall and 16rem wide
- *  and never past the window's edges, that scrolls what it cannot hold. The row's `+N more` panel
- *  is drawn in it too (`ControlRow`). */
-export const PANEL_FRAME =
-  "flex max-h-[min(20rem,calc(100dvh-16px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border shadow-lg";
+export const PANEL_FRAME = "flex max-h-[min(20rem,var(--available-height))] w-64 flex-col";
 
-export interface PanelTriggerProps {
-  readonly align?: "left" | "right";
-  /** Holds the trigger while a write it leads to is out - an epic's actions while a table action
-   *  is out (`heldPress`): it keeps the focus and its Tab stop, says it cannot be pressed
-   *  (`aria-disabled`), and a press on it opens nothing. A press still closes a panel it has
-   *  open, so a hold that comes while the panel is open never leaves the reader unable to shut
-   *  it. */
-  readonly ariaDisabled?: boolean;
-  /** The panel's content, handed the one way to close it: a choice taken closes the panel and
-   *  puts the reader back on the trigger they came from. */
-  readonly children: (close: () => void) => ReactNode;
-  /** Which control of the vocabulary this trigger is, written into its `data-control`: a display
-   *  menu, a columns menu and a column filter are each a button that opens a panel, and each is
-   *  found by its own name while there is still one definition of the button and its panel. */
-  readonly control?: ControlName;
-  /** Said after the label as `Columns · 2`, the way `MultiSelect`'s trigger counts a selection. */
-  readonly count?: number;
-  /** Whether opening moves the focus into the panel, as every press that opens one does. A page
-   *  that opens its panel by itself, from a choice it stored, passes false for that open, so the
-   *  focus starts where the page starts (the Board). Read as the panel opens. */
-  readonly focusOnOpen?: boolean;
-  readonly label: ReactNode;
-  readonly onOpenChange: (open: boolean) => void;
-  /** The host owns it, so a page keeps one panel open at a time rather than a row of them. */
-  readonly open: boolean;
-  readonly size?: ControlSize;
-  /** A panel of controls - a page's filter panel: its multi-selects, flags and boxes - rather
-   *  than a list of rows. The controls stand one under another with a gap between, each at its
-   *  own width, so a chip or a flag is a chip and not a bar the panel's width; a control meant
-   *  to fill the panel, a search box, says so itself (`w-full`). */
-  readonly stacked?: boolean;
-  /** The accessible name of both the trigger and the panel: a trigger whose label is a glyph is
-   *  nameless without it. */
-  readonly title?: string;
-  /** For a trigger with a look of its own, such as the table header's funnel. */
-  readonly triggerClassName?: string;
+const FIELDS_FRAME = "flex w-min min-w-[294px] max-w-(--available-width) flex-col";
+
+export interface BarAppearance {
+  readonly kind: "bar";
+  readonly look: BarLook;
 }
 
-/**
- * The one button that opens a panel: every menu, column filter and display picker in Dispatch is
- * this component over `AnchoredPanel`, so each is dismissed, placed and named by the same rules
- * and a reader who learns one has learned them all. The panel is a `dialog` the trigger says it
- * opens, and whatever closes it — a choice inside, Escape, Tab or Shift+Tab past its last or
- * first control, a press outside — leaves the reader on the trigger rather than on the document,
- * so Tab never carries the reader out of a panel to the page behind it.
- *
- * A press that takes away the control holding the focus while the panel stays open - the search
- * bar's Project menu, whose trigger goes once a project is picked, or its Author box once an
- * author is taken - hands the focus to the control now at that control's place in the panel,
- * else to the one before it, else to the panel itself, from which Escape still closes it
- * (`useFocusPlace`). A control of a panel opened inside this one counts at the place of the
- * trigger that opened it, as does a control of a list a `MultiSelect` in it opens. A focus lost
- * inside such a panel or list while it stays open is that one's to hand on, not this panel's: the
- * Project list of the Inbox's Filter panel hands a focused option its unpick takes away to its own
- * search box. A focus lost with the panel or list, as its trigger goes, is this panel's.
- */
+interface ClassAppearance {
+  readonly className: string;
+  readonly kind: "class";
+}
+
+export interface PanelItemProps {
+  readonly "aria-describedby"?: string;
+  readonly "aria-disabled"?: true;
+  readonly "aria-expanded": boolean;
+  readonly "aria-haspopup": "dialog";
+  readonly "aria-label"?: string;
+  readonly children: ReactNode;
+  readonly "data-control": ControlName;
+  readonly "data-dd-action-name"?: string;
+  readonly onClick: (event: MouseEvent<HTMLElement>) => void;
+  readonly ref: RefObject<HTMLElement | null>;
+}
+
+export interface ItemAppearance {
+  readonly Item: ComponentType<PanelItemProps>;
+  readonly kind: "item";
+}
+
+export type PanelTriggerAppearance = BarAppearance | ClassAppearance | ItemAppearance;
+
+export type PanelTriggerFace =
+  | { readonly appearance?: BarAppearance; readonly count?: number; readonly label: string }
+  | { readonly appearance: ClassAppearance | ItemAppearance; readonly count?: undefined };
+
+export interface PanelTriggerOptions {
+  readonly actionName?: string;
+  readonly align?: "left" | "right";
+  readonly ariaDisabled?: boolean;
+  readonly children: (close: () => void) => ReactNode;
+  readonly childrenAtOnce?: boolean;
+  readonly control?: ControlName;
+  readonly describedBy?: string;
+  readonly focusOnOpen?: boolean;
+  readonly fields?: boolean;
+  readonly handOffOnPress?: boolean;
+  readonly label: ReactNode;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly open: boolean;
+  readonly openOnArrow?: boolean;
+  readonly panelClassName?: string;
+  readonly panelLabel?: string;
+  readonly size?: ControlSize;
+  readonly stacked?: boolean;
+  readonly title?: string;
+  readonly tooltip?: string;
+}
+
+export type PanelTriggerProps = PanelTriggerOptions & PanelTriggerFace;
+
 export function PanelTrigger({
+  actionName,
   align = "left",
+  appearance,
   ariaDisabled = false,
   children,
+  childrenAtOnce = false,
   control = CONTROL.panelTrigger,
   count,
+  describedBy,
+  fields = false,
   focusOnOpen,
+  handOffOnPress = true,
   label,
   onOpenChange,
   open,
+  openOnArrow = false,
+  panelClassName,
+  panelLabel,
   size = "comfortable",
   stacked = false,
   title,
-  triggerClassName,
+  tooltip,
 }: PanelTriggerProps): ReactNode {
+  const tooltips = useTooltips();
   const trigger = useRef<HTMLButtonElement>(null);
-  // The panel's content, without a box of its own (`contents`), so the panel lays it out as it
-  // always has: the container a focused control in the panel is counted in.
   const content = useRef<HTMLDivElement>(null);
   const noteFocus = useFocusPlace(
     () => content.current,
@@ -98,42 +117,102 @@ export function PanelTrigger({
     onOpenChange(false);
     trigger.current?.focus();
   };
-  // Held, the trigger refuses only an open: a press on it while its panel is open closes it.
   const press = heldPress(ariaDisabled, () => onOpenChange(true));
-  const ownTrigger = `rounded-lg border text-sm font-semibold whitespace-nowrap refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
+  const pressWhileOpen = () => {
+    onOpenChange(false);
+    trigger.current?.focus();
+  };
+  const bar =
+    (appearance === undefined || appearance.kind === "bar") && typeof label === "string"
+      ? { ...appearance?.look, label }
+      : undefined;
+  const Item = appearance?.kind === "item" ? appearance.Item : undefined;
+  const counted = count !== undefined && count > 0;
+  const shared = {
+    "aria-describedby": describedBy,
+    "aria-disabled": press["aria-disabled"],
+    "aria-expanded": open,
+    "aria-haspopup": "dialog",
+    "aria-label": title,
+    "data-control": control,
+    "data-dd-action-name": actionName,
+    onClick: open ? pressWhileOpen : press.onClick,
+    onKeyDown:
+      openOnArrow && !open
+        ? (event: KeyboardEvent<HTMLButtonElement>) => {
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+            if (inputMethodKey(event)) return;
+            event.preventDefault();
+            if (ariaDisabled) return;
+            armHeldControl(event.currentTarget);
+            onOpenChange(true);
+          }
+        : undefined,
+    ref: trigger,
+  } as const;
   return (
     <>
-      <button
-        aria-disabled={press["aria-disabled"]}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        aria-label={title}
-        className={triggerClassName ?? ownTrigger}
-        data-control={control}
-        onClick={open ? () => onOpenChange(false) : press.onClick}
-        ref={trigger}
-        title={title}
-        type="button"
-      >
-        {label}
-        {count === undefined ? null : ` · ${count}`}
-      </button>
-      {open ? (
-        <AnchoredPanel
+      {Item !== undefined ? (
+        <Item {...shared}>{label}</Item>
+      ) : bar === undefined ? (
+        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control for a trigger that passes a class of its own; the design package has no part with that look
+        <button
+          {...shared}
+          className={appearance?.kind === "class" ? appearance.className : undefined}
+          title={tooltip ?? title}
+          type="button"
+        >
+          {label}
+        </button>
+      ) : (
+        <ToolbarButton
+          {...shared}
+          count={count}
+          glyph={bar.icon ?? bar.lead}
+          glyphOnly={bar.icon !== undefined}
+          joined={bar.joined ? "left" : undefined}
+          label={bar.label}
+          size={size}
+          title={tooltip}
+          tone={
+            bar.filled
+              ? "filled"
+              : counted || bar.tinted
+                ? "tint"
+                : fields && open
+                  ? "pressed"
+                  : "quiet"
+          }
+          trailingGlyph={bar.trailing}
+        />
+      )}
+      <PaletteScope name={panelClassName === undefined || tooltips ? null : "page"}>
+        <PanelPopover
           align={align}
           anchorRef={trigger}
-          className={`${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`}
+          childrenAtOnce={childrenAtOnce}
+          className={
+            panelClassName ??
+            (fields
+              ? FIELDS_FRAME
+              : `${PANEL_FRAME} ${stacked ? `items-start gap-2 p-2 ${XL_CLEARANCE_FOR_28}` : ""}`)
+          }
           focusOnOpen={focusOnOpen}
-          label={title ?? (typeof label === "string" ? label : undefined)}
-          onDismiss={() => onOpenChange(false)}
-          role="dialog"
+          label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
+          onOpenChange={onOpenChange}
+          open={open}
         >
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the panel took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the panel (`armOnPress`), so the box needs no role of its own. */}
-          <div className="contents" {...ARM_ON_PRESS} onFocus={noteFocus} ref={content}>
-            {children(close)}
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - where a press can remove a control while the panel stays open, the focus handler records its place and the capture handlers arm its hand-off (`useFocusPlace`, `armOnPress`). A menu whose choice closes it returns focus through close instead. */}
+          <div
+            className="contents"
+            {...(handOffOnPress ? ARM_ON_PRESS : undefined)}
+            onFocus={handOffOnPress ? noteFocus : undefined}
+            ref={content}
+          >
+            {open ? children(close) : null}
           </div>
-        </AnchoredPanel>
-      ) : null}
+        </PanelPopover>
+      </PaletteScope>
     </>
   );
 }

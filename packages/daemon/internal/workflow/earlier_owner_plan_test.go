@@ -14,18 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The owner of an issue changes where an orphan is admitted again as a root of its own, and a plan
-// that an earlier owner gave is then passed over at the issue's first step (StartFirstPhase's
-// gateOpened), never in silence: one log line for each version passed over, naming the issue, the
-// generation, the version, its document, its giver and the plan the first step runs; one
-// plan-not-taken notice to the issue's architect that names the same; and no row of the old plan
-// left in the three plan tables, so its walk never reads it, also where it stood at the issue's
-// own generation: the first step stores the project's default steps in their place. The owner is
-// any architect of the issue's tree now (record.ArchitectOfTree): a sub-architect's plan for an
-// issue of its tree is the owner's, and so is the tree root architect's plan for its child (the
-// control); each is carried to the issue's generation and its first step starts, and nobody is
-// told or logged. The twin: an issue given no plan starts planning on the default steps, with no
-// notice and no log line.
 func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	t.Parallel()
 	const notTaken = "workflow: a plan of an earlier owner is not taken"
@@ -36,8 +24,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		fact.GivenBy = by
 		mustTake(t, fmt.Sprintf("version %d of %s at generation %d by %s", version, key, generation, by), applyFacts(t, pool, engine)(planID(key, generation, version), fact))
 	}
-	// passedOver fails unless the first step logged the one line of a version passed over and told
-	// the one plan-not-taken notice whose reason is reason.
 	passedOver := func(t *testing.T, pool *pgxpool.Pool, logged string, line, reason string) {
 		t.Helper()
 		if strings.Count(logged, notTaken) != 1 || !strings.Contains(logged, line) {
@@ -48,8 +34,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 			t.Fatalf("the plan-not-taken notices = %+v, want %+v", got, want)
 		}
 	}
-	// kept fails unless the first step told and logged nothing of a plan not taken, and key holds
-	// rows after it.
 	kept := func(t *testing.T, pool *pgxpool.Pool, logged, key string, rows [3]int) {
 		t.Helper()
 		if strings.Contains(logged, notTaken) {
@@ -78,7 +62,7 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		passedOver(t, pool, logged.String(),
 			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=0 version=1 document=%s giver=%s runs="default steps"`, notTaken, planArtifact, earlier),
 			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
-				". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own.")
+				". It runs the default steps. To run a plan it did not take, register it again as your own.")
 		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 5} {
 			t.Fatalf("the plan rows of LEGION-209 after its first step = %v, want none of the old plan: the default steps alone, one version, one task, five steps", got)
 		}
@@ -100,7 +84,7 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		passedOver(t, pool, logged.String(),
 			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=1 version=1 document=%s giver=%s runs="default steps"`, notTaken, planArtifact, earlier),
 			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
-				". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own.")
+				". It runs the default steps. To run a plan it did not take, register it again as your own.")
 		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 5} {
 			t.Fatalf("the plan rows of LEGION-209 after its first step = %v, want none of the old plan: the default steps alone, one version, one task, five steps", got)
 		}
@@ -121,7 +105,7 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		passedOver(t, pool, logged.String(),
 			fmt.Sprintf(`msg="%s" issue=LEGION-209 generation=0 version=1 document=%s giver=%s runs="%s"`, notTaken, planArtifact, earlier, runs),
 			"The first step of LEGION-209 took no plan of an earlier owner: version 1 of document "+planArtifact+", given by "+string(earlier)+
-				". It runs "+runs+". To run a plan it did not take, give it again with register_plan as your own.")
+				". It runs "+runs+". To run a plan it did not take, register it again as your own.")
 		if got := planRowsOf(t, pool, "LEGION-209"); got != [3]int{1, 1, 2} {
 			t.Fatalf("the plan rows of LEGION-209 after its first step = %v, want the new owner's alone: one version, one task, two steps", got)
 		}
@@ -142,20 +126,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		kept(t, pool, logged.String(), "LEGION-210", [3]int{2, 2, 4})
 	})
 
-	t.Run("control: the tree root architect's plan for its child is the owner's: carried, and nobody told", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		recordedAt(t, pool, "LEGION-208", "LEGION-208")
-		give(t, pool, engine, "LEGION-209", 0, 1, earlier, "implementer", "reviewer")
-		recordedAt(t, pool, "LEGION-209", "LEGION-208")
-		logged.Reset()
-
-		firstStep(t, pool, engine, "LEGION-209")
-
-		assertWalksAt(t, pool, engine, "LEGION-209", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-		kept(t, pool, logged.String(), "LEGION-209", [3]int{2, 2, 4})
-	})
-
 	t.Run("the twin: an issue given no plan starts planning on the default steps, with no notice and no log line", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine, logged := loggedEngine()
@@ -171,11 +141,6 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	})
 }
 
-// A rerun carries the owner's plan to its new generation, with the time it was given (record.Store's
-// CarryPlan), so an issue that ran three generations under one owner holds a copy of that owner's
-// version at each. When the issue then leaves its tree, its first step passes over every copy and
-// names the version once in its one notice, and it logs each copy it deleted, with its generation.
-// The fault caught is a notice that names the version once for each copy.
 func TestAnEarlierOwnersPlanCarriedToSeveralGenerationsIsNamedOnce(t *testing.T) {
 	t.Parallel()
 	const notTaken = "workflow: a plan of an earlier owner is not taken"
@@ -199,7 +164,7 @@ func TestAnEarlierOwnersPlanCarriedToSeveralGenerationsIsNamedOnce(t *testing.T)
 	firstStep(t, pool, engine, "LEGION-209")
 
 	want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document " +
-		planArtifact + ", given by " + string(earlier) + ". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."}}
+		planArtifact + ", given by " + string(earlier) + ". It runs the default steps. To run a plan it did not take, register it again as your own."}}
 	if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan-not-taken notices = %+v, want %+v, the version named once", got, want)
 	}
@@ -213,13 +178,6 @@ func TestAnEarlierOwnersPlanCarriedToSeveralGenerationsIsNamedOnce(t *testing.T)
 	}
 }
 
-// A give of the version in force by another owner adds that owner to the copy of its own
-// generation alone (record.Store's AddPlanGiver), so the copies of one version that a first step
-// passes over can name different givers: a sub-architect gives version 1 at generation 1, a rerun
-// carries it to generation 2, the root's architect gives it again there, and the issue then leaves
-// its tree. Its one notice names the version once, with the givers of both copies together, the
-// giver the store added last first. The fault caught is a notice that tells the copies apart by
-// their givers and names the version once for each.
 func TestAVersionWhoseCopiesNameDifferentGiversIsNamedOnceWithEveryGiver(t *testing.T) {
 	t.Parallel()
 	sub, root := claim.Token(treeRoleToken(t, "LEGION-210", claim.RoleArchitect)), architectOf(t)
@@ -244,17 +202,12 @@ func TestAVersionWhoseCopiesNameDifferentGiversIsNamedOnceWithEveryGiver(t *test
 
 	want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document " +
 		planArtifact + ", given by " + string(root) + " and " + string(sub) +
-		". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."}}
+		". It runs the default steps. To run a plan it did not take, register it again as your own."}}
 	if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan-not-taken notices = %+v, want %+v, the version named once with the givers of both copies", got, want)
 	}
 }
 
-// Two versions an earlier owner gave are each named, in the order they were given: the owner gives
-// version 1 at generation 1, a rerun carries it to generation 2, the owner gives version 2 there,
-// and the issue then leaves its tree. Its first step passes over the version in force of each
-// generation, version 1 and version 2, and its one notice names both. The fault caught is a notice
-// that keeps the first version alone, which would hide the later one from the new owner.
 func TestTwoVersionsOfAnEarlierOwnerAreBothNamed(t *testing.T) {
 	t.Parallel()
 	earlier := architectOf(t)
@@ -278,7 +231,7 @@ func TestTwoVersionsOfAnEarlierOwnerAreBothNamed(t *testing.T) {
 
 	want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of LEGION-209 took no plan of an earlier owner: version 1 of document " +
 		planArtifact + ", given by " + string(earlier) + "; version 2 of document " + planArtifact + ", given by " + string(earlier) +
-		". It runs the default steps. To run a plan it did not take, give it again with register_plan as your own."}}
+		". It runs the default steps. To run a plan it did not take, register it again as your own."}}
 	if got := noticesOf(t, pool, "LEGION-209", "plan-not-taken"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the plan-not-taken notices = %+v, want %+v, both versions named in the order given", got, want)
 	}

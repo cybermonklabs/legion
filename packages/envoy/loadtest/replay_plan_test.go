@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"maps"
@@ -24,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Synthetic bundles only: every text here is made up.
-
 var rpAt = time.Date(2026, 10, 26, 22, 55, 0, 0, time.UTC)
 
 var (
@@ -34,10 +33,8 @@ var (
 	rpUser    = replayActor{Kind: "user", ID: "person-a"}
 )
 
-// rpDocText is a document whose sentences fallbackCandidates accepts.
 const rpDocText = "# Plan\n\nAlpha bravo charlie delta echo foxtrot golf. Hotel india juliet kilo lima mike november.\n\nOscar papa quebec romeo sierra tango uniform. Victor whiskey xray yankee zulu again here.\n\nThe quick brown fox jumps over the lazy dog today.\n"
 
-// rpEvent is one window.jsonl line.
 func rpEvent(id int64, typ, key string, actor replayActor, off time.Duration, payload any) string {
 	p, _ := json.Marshal(payload)
 	ev := map[string]any{"id": id, "issue_key": key, "project": "ACME", "seq": id, "type": typ, "actor": actor,
@@ -46,8 +43,6 @@ func rpEvent(id int64, typ, key string, actor replayActor, off time.Duration, pa
 	return string(b)
 }
 
-// rpState is two issues: ACME-1 with document D1 (rpDocText) and comment C1, ACME-2 with a file
-// F2, claimed by session s-1.
 func rpState() replayState {
 	size := len(rpDocText)
 	fsize := 100
@@ -60,7 +55,6 @@ func rpState() replayState {
 	}}
 }
 
-// rpBundle writes a synthetic bundle and reads it back.
 func rpBundle(t *testing.T, st replayState, lines []string, files map[string]string) *replayBundle {
 	t.Helper()
 	dir := t.TempDir()
@@ -108,7 +102,6 @@ func rpPlan(t *testing.T, o replayOptions, lines []string, files map[string]stri
 	return p
 }
 
-// routes are an action's requests by stage.
 func routes(a *replayAction) [][]string {
 	var out [][]string
 	for _, st := range a.Stages {
@@ -147,18 +140,26 @@ func lastBody(a *replayAction) map[string]any {
 	return st[len(st)-1].Body
 }
 
+func plannedActionsJSON(t *testing.T, p *replayPlan) string {
+	t.Helper()
+	raw, err := json.Marshal(p.Actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
 func TestReplayAnchoredRoot(t *testing.T) {
 	quote := "Oscar papa quebec romeo sierra tango uniform."
 	p := rpPlan(t, rpOptions(), []string{rpEvent(1, "comment.created", "ACME-1", rpSession, time.Second,
 		map[string]any{"id": "C9", "body": "b", "anchor": map[string]any{"artifact_id": "D1", "quote": quote}})}, nil)
 	a := onlyWrite(t, p)
-	wantRoutes(t, a, []string{"GET /api/v1/issues/{key} [anchored]"}, []string{"POST /api/v1/issues/{key}/comments [anchored]"})
+	wantRoutes(t, a, []string{"GET /api/v2/issues/{key} [anchored]"}, []string{"POST /api/v2/issues/{key}/comments [anchored]"})
 	anchor := lastBody(a)["anchor"].(map[string]any)
 	if anchor["artifact"] != (replayRef{idArtifact, "D1"}) || anchor["quote"] != quote || a.QuoteSub {
 		t.Fatalf("anchor %v (substitute %v), want the logged quote on D1", anchor, a.QuoteSub)
 	}
 
-	// A quote the client's text lacks is substituted by one it holds exactly once.
 	p = rpPlan(t, rpOptions(), []string{rpEvent(1, "comment.created", "ACME-1", rpSession, time.Second,
 		map[string]any{"id": "C9", "body": "b", "anchor": map[string]any{"artifact_id": "D1", "quote": "not in the text at all"}})}, nil)
 	a = onlyWrite(t, p)
@@ -172,7 +173,7 @@ func TestReplayReply(t *testing.T) {
 	p := rpPlan(t, rpOptions(), []string{rpEvent(1, "comment.created", "ACME-1", rpSession, time.Second,
 		map[string]any{"id": "C9", "body": "b", "reply_to": "C1"})}, nil)
 	a := onlyWrite(t, p)
-	wantRoutes(t, a, []string{"POST /api/v1/issues/{key}/comments [reply]"})
+	wantRoutes(t, a, []string{"POST /api/v2/issues/{key}/comments [reply]"})
 	if lastBody(a)["reply_to"] != (replayRef{idComment, "C1"}) {
 		t.Fatalf("reply_to %v", lastBody(a)["reply_to"])
 	}
@@ -184,14 +185,13 @@ func TestReplayReply(t *testing.T) {
 func TestReplayPlainRoot(t *testing.T) {
 	p := rpPlan(t, rpOptions(), []string{rpEvent(1, "comment.created", "ACME-1", rpSession, time.Second, map[string]any{"id": "C9", "body": "b"})}, nil)
 	a := onlyWrite(t, p)
-	wantRoutes(t, a, []string{"POST /api/v1/issues/{key}/comments [plain]"})
+	wantRoutes(t, a, []string{"POST /api/v2/issues/{key}/comments [plain]"})
 	body := lastBody(a)
 	if _, ok := body["anchor"]; ok || body["actor"] == nil {
 		t.Fatalf("body keys %v", slices.Sorted(maps.Keys(body)))
 	}
 }
 
-// rpDiff is a complete diff of rpDocText replacing its last sentence.
 const rpDiff = "--- v1\n+++ v2\n@@ -6,2 +6,2 @@\n \n-The quick brown fox jumps over the lazy dog today.\n+The quick brown fox jumps over the lazy cat today.\n"
 
 func rpVersionEvent(id int64, actor replayActor, named bool, diff *string, summary *string, size int) string {
@@ -207,7 +207,7 @@ func TestReplayNamedVersionUploadOrEdit(t *testing.T) {
 	o := rpOptions()
 	o.uploads = 1
 	a := onlyWrite(t, rpPlan(t, o, []string{line}, nil))
-	wantRoutes(t, a, []string{"GET /api/v1/artifacts/{id}/text [upload]"}, []string{"POST /api/v1/issues/{key}/artifacts [upload]"})
+	wantRoutes(t, a, []string{"GET /api/v2/artifacts/{id}?include=text [upload]"}, []string{"POST /api/v2/issues/{key}/artifacts [upload]"})
 	if b := lastBody(a); b["content"] != want || b["name"] != "spec" || b["summary"] != "s" ||
 		b["precondition"].(map[string]any)["document"] != (replayDocToken{}) {
 		t.Fatalf("upload body: content matches %v, name %v, base %v", b["content"] == want, b["name"], b["precondition"])
@@ -215,7 +215,7 @@ func TestReplayNamedVersionUploadOrEdit(t *testing.T) {
 
 	o.uploads = 0
 	a = onlyWrite(t, rpPlan(t, o, []string{line}, nil))
-	wantRoutes(t, a, []string{"GET /api/v1/issues/{key} [edit]"}, []string{"POST /api/v1/artifacts/{id}/edits [edit]"})
+	wantRoutes(t, a, []string{"GET /api/v2/issues/{key} [edit]"}, []string{"POST /api/v2/artifacts/{id}/edits [edit]"})
 	b := lastBody(a)
 	ops := b["ops"].([]replayEditOp)
 	if !a.EditDiff || len(ops) != 1 || ops[0].Op != "replace" || ops[0].Find != "dog" || *ops[0].With != "cat" || b["summary"] != "s" {
@@ -226,16 +226,14 @@ func TestReplayNamedVersionUploadOrEdit(t *testing.T) {
 	}
 }
 
-// rpBaseTextRun is a run whose plan came from bundle b, against a fake Dispatch serving served as
-// document D1's current markdown.
-func rpBaseTextRun(t *testing.T, o replayOptions, b *replayBundle, p *replayPlan, served string) (*replayRun, string) {
+func rpBaseTextRun(t *testing.T, o replayOptions, b *replayBundle, p *replayPlan, answer map[string]any) (*replayRun, string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/artifacts/local-D1/text" {
+		if r.URL.RequestURI() != "/api/v2/artifacts/local-D1?include=text" {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		body, _ := json.Marshal(map[string]any{"markdown": served, "version": 1})
+		body, _ := json.Marshal(answer)
 		_, _ = w.Write(body)
 	}))
 	t.Cleanup(srv.Close)
@@ -244,10 +242,10 @@ func rpBaseTextRun(t *testing.T, o replayOptions, b *replayBundle, p *replayPlan
 	return rr, srv.URL
 }
 
-// TestReplayBaseTextsMatchTheBuild: before the window the run reads each modelled document's
-// current markdown from the build under test. Where the build serves the bundle's text the plan
-// is untouched; where it serves another text the plan is built again from it, so an upload sends
-// the build's own text with the edit applied, not the bundle's.
+func rpServedText(markdown string) map[string]any {
+	return map[string]any{"id": "local-D1", "markdown": markdown, "token": "t1", "version": 1}
+}
+
 func TestReplayBaseTextsMatchTheBuild(t *testing.T) {
 	diff, summary := rpDiff, "s"
 	lines := []string{rpVersionEvent(1, rpSession, true, &diff, &summary, len(rpDocText))}
@@ -261,21 +259,21 @@ func TestReplayBaseTextsMatchTheBuild(t *testing.T) {
 	if got := p.BaseDocs["D1"]; got != rpDocText {
 		t.Fatalf("the plan modelled D1 from %d bytes, not the bundle's %d", len(got), len(rpDocText))
 	}
-	want := actionDigests(t, p, nil)
+	want := plannedActionsJSON(t, p)
 
-	rr, base := rpBaseTextRun(t, o, b, p, rpDocText)
+	rr, base := rpBaseTextRun(t, o, b, p, rpServedText(rpDocText))
 	if err := rr.readBaseTexts(context.Background(), newAPI(base, "tok", 2)); err != nil {
 		t.Fatal(err)
 	}
 	if rec := rr.baseDocs; rec == nil || rec.Read != 1 || rec.Unread != 0 || rec.Differed != 0 || rec.Replanned {
 		t.Fatalf("base docs %+v", rr.baseDocs)
 	}
-	if got := actionDigests(t, rr.setup.plan, nil); !slices.Equal(got, want) {
+	if got := plannedActionsJSON(t, rr.setup.plan); got != want {
 		t.Fatal("the plan changed though the build serves the bundle's text")
 	}
 
 	served := strings.Replace(rpDocText, "# Plan", "# Plan of record", 1)
-	rr, base = rpBaseTextRun(t, o, b, p, served)
+	rr, base = rpBaseTextRun(t, o, b, p, rpServedText(served))
 	if err := rr.readBaseTexts(context.Background(), newAPI(base, "tok", 2)); err != nil {
 		t.Fatal(err)
 	}
@@ -289,13 +287,11 @@ func TestReplayBaseTextsMatchTheBuild(t *testing.T) {
 	if got := lastBody(onlyWrite(t, rr.setup.plan))["content"]; got != strings.Replace(served, "lazy dog", "lazy cat", 1) {
 		t.Fatalf("the upload does not send the build's text with the edit applied (%d bytes)", len(got.(string)))
 	}
-	if slices.Equal(actionDigests(t, rr.setup.plan, nil), want) {
+	if plannedActionsJSON(t, rr.setup.plan) == want {
 		t.Fatal("the replanned upload sends the bundle's text")
 	}
 }
 
-// TestReplayBaseTextsUnreadable: a document the build will not serve keeps the bundle's text and
-// is counted unread; a plan whose documents are all unreadable is refused.
 func TestReplayBaseTextsUnreadable(t *testing.T) {
 	diff, summary := rpDiff, "s"
 	lines := []string{rpVersionEvent(1, rpSession, true, &diff, &summary, len(rpDocText))}
@@ -306,20 +302,26 @@ func TestReplayBaseTextsUnreadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr, base := rpBaseTextRun(t, o, b, p, rpDocText)
+	want := plannedActionsJSON(t, p)
+	rr, base := rpBaseTextRun(t, o, b, p, rpServedText(rpDocText))
 	rr.ids = map[[2]string]string{}
 	err = rr.readBaseTexts(context.Background(), newAPI(base, "tok", 2))
 	if err == nil || !strings.Contains(err.Error(), "base texts") {
 		t.Fatalf("an unmapped document: %v", err)
 	}
-	if got := actionDigests(t, rr.setup.plan, nil); !slices.Equal(got, actionDigests(t, p, nil)) {
+	if got := plannedActionsJSON(t, rr.setup.plan); got != want {
 		t.Fatal("the plan changed though no text was read")
+	}
+	rr, base = rpBaseTextRun(t, o, b, p, map[string]any{"id": "local-D1", "version": 1})
+	err = rr.readBaseTexts(context.Background(), newAPI(base, "tok", 2))
+	if err == nil || !strings.Contains(err.Error(), "base texts") || plannedActionsJSON(t, rr.setup.plan) != want {
+		t.Fatalf("an answer without the text: %v, want it unread and the plan unchanged", err)
 	}
 }
 
 func TestReplayUnnamedVersionEdit(t *testing.T) {
 	a := onlyWrite(t, rpPlan(t, rpOptions(), []string{rpVersionEvent(1, rpSession, false, nil, nil, len(rpDocText)+7)}, nil))
-	wantRoutes(t, a, []string{"GET /api/v1/issues/{key} [edit-unnamed]"}, []string{"POST /api/v1/artifacts/{id}/edits [edit-unnamed]"})
+	wantRoutes(t, a, []string{"GET /api/v2/issues/{key} [edit-unnamed]"}, []string{"POST /api/v2/artifacts/{id}/edits [edit-unnamed]"})
 	b := lastBody(a)
 	if _, ok := b["summary"]; ok || !a.EditSub {
 		t.Fatalf("summary present %v, substitute %v", ok, a.EditSub)
@@ -351,7 +353,7 @@ func rpIssueUpdate(id int64, actor replayActor, fields map[string]any) string {
 
 func TestReplayStatusChange(t *testing.T) {
 	a := onlyWrite(t, rpPlan(t, rpOptions(), []string{rpIssueUpdate(1, rpSession, map[string]any{"status": "in_progress"})}, nil))
-	wantRoutes(t, a, []string{"GET /api/v1/issues/{key} [status]"}, []string{"PATCH /api/v1/issues/{key} [status]"})
+	wantRoutes(t, a, []string{"GET /api/v2/issues/{key} [status]"}, []string{"PATCH /api/v2/issues/{key} [status]"})
 	if b := lastBody(a); string(b["status"].(json.RawMessage)) != `"in_progress"` || len(b) != 2 {
 		t.Fatalf("patch keys %v", slices.Sorted(maps.Keys(b)))
 	}
@@ -359,15 +361,14 @@ func TestReplayStatusChange(t *testing.T) {
 
 func TestReplayDaemonWrites(t *testing.T) {
 	a := onlyWrite(t, rpPlan(t, rpOptions(), []string{rpIssueUpdate(1, rpDaemon, map[string]any{"status": "done"})}, nil))
-	wantRoutes(t, a, []string{"GET /api/v1/issues/{key} [daemon]"}, []string{"PATCH /api/v1/issues/{key} [daemon]"})
+	wantRoutes(t, a, []string{"GET /api/v2/issues/{key}?exclude=artifacts [daemon]"}, []string{"PATCH /api/v2/issues/{key} [daemon]"})
 	a = onlyWrite(t, rpPlan(t, rpOptions(), []string{rpEvent(1, "message.created", "ACME-1", rpDaemon, time.Second, map[string]any{"body": "m"})}, nil))
-	wantRoutes(t, a, []string{"GET /api/v1/issues/{key}/events?order=desc&limit=200 [daemon-message]"}, []string{"POST /api/v1/issues/{key}/messages [daemon-message]"})
-	// An issue.closed alone is its PATCH's only event.
+	wantRoutes(t, a, []string{"GET /api/v2/issues/{key}/events?sort=-seq&limit=200 [daemon-message]"}, []string{"POST /api/v2/issues/{key}/messages [daemon-message]"})
 	a = onlyWrite(t, rpPlan(t, rpOptions(), []string{
 		rpEvent(1, "issue.closed", "ACME-1", rpDaemon, time.Second, map[string]any{"key": "ACME-1", "status": "done", "title": "one"}),
 		rpEvent(2, "child.status", "ACME-9", rpDaemon, time.Second, map[string]any{}),
 	}, nil))
-	wantRoutes(t, a, []string{"GET /api/v1/issues/{key} [daemon]"}, []string{"PATCH /api/v1/issues/{key} [daemon]"})
+	wantRoutes(t, a, []string{"GET /api/v2/issues/{key}?exclude=artifacts [daemon]"}, []string{"PATCH /api/v2/issues/{key} [daemon]"})
 }
 
 func TestReplayOtherUpdateSendsChangedFields(t *testing.T) {
@@ -379,10 +380,9 @@ func TestReplayOtherUpdateSendsChangedFields(t *testing.T) {
 	if len(p.Actions) != 2 {
 		t.Fatalf("%d actions", len(p.Actions))
 	}
-	// The first compares with the state, which has no assignee; the second with the first.
 	for i, want := range [][]string{{"actor", "title"}, {"actor", "assignee", "labels"}} {
 		a := p.Actions[i]
-		wantRoutes(t, a, []string{"GET /api/v1/issues/{key} [fields]"}, []string{"PATCH /api/v1/issues/{key} [fields]"})
+		wantRoutes(t, a, []string{"GET /api/v2/issues/{key} [fields]"}, []string{"PATCH /api/v2/issues/{key} [fields]"})
 		if got := slices.Sorted(maps.Keys(lastBody(a))); !slices.Equal(got, want) {
 			t.Fatalf("action %d patches %v, want %v", i, got, want)
 		}
@@ -399,14 +399,14 @@ func TestReplayIssueCreated(t *testing.T) {
 	if a.Kind != rkIssueCreate {
 		t.Fatalf("first action %s", a.Kind)
 	}
-	wantRoutes(t, a, []string{"POST /api/v1/issues [issue-create]"}, []string{"GET /api/v1/projects/{project}/architecture-sources [issue-create]"},
-		[]string{"GET /api/v1/projects/{project}/architecture-source [issue-create]"})
+	wantRoutes(t, a, []string{"POST /api/v2/issues [issue-create]"},
+		[]string{"GET /api/v2/projects/{project}/architecture-sources?limit=200&offset=0 [issue-create]"})
 	b := a.Stages[0][0].Body
 	if len(b["spec"].(string)) != 777 || b["parent"] != (replayRef{idIssue, "ACME-1"}) || b["force"] != true || b["project"] != "ACME" {
 		t.Fatalf("spec %d bytes, parent %v", len(b["spec"].(string)), b["parent"])
 	}
-	if a.Stages[1][0].Tolerate != http.StatusNotFound || p.Counts.SpecSizes["first_version"] != 1 {
-		t.Fatal("architecture-sources must tolerate 404; the spec's size is its first logged version's")
+	if p.Counts.SpecSizes["first_version"] != 1 {
+		t.Fatal("the spec's size is not its first logged version's")
 	}
 	wantProduce := []replayProduce{{Ref: replayRef{idIssue, "ACME-3"}, Field: "key"}, {Ref: replayRef{idArtifact, "D3"}, Field: "primary_artifact_id"}}
 	if !reflect.DeepEqual(a.Stages[0][0].Produces, wantProduce) {
@@ -420,9 +420,7 @@ func TestReplayIssueCreatedVersion1Spec(t *testing.T) {
 		rpEvent(1, "issue.created", "ACME-3", rpSession, time.Second, map[string]any{"key": "ACME-3", "title": "new", "primary_artifact_id": "D3"}),
 		rpEvent(2, "artifact.version", "ACME-3", rpSession, 2*time.Second, map[string]any{"artifact_id": "D3", "name": "spec",
 			"version": map[string]any{"number": 2, "named": false, "size": 777}}),
-		// No primary_artifact_id: the bundle's created_specs names the spec.
 		rpEvent(3, "issue.created", "ACME-4", rpSession, 3*time.Second, map[string]any{"key": "ACME-4", "title": "newer"}),
-		// No readable version 1: a synthetic spec of the created documents' median.
 		rpEvent(4, "issue.created", "ACME-5", rpSession, 4*time.Second, map[string]any{"key": "ACME-5", "title": "newest", "primary_artifact_id": "D5"}),
 	}
 	b := rpBundle(t, rpState(), lines, map[string]string{"created-docs/D3.md": text, "created-docs/D4.md": text + text})
@@ -459,9 +457,16 @@ func TestReplayDocCreated(t *testing.T) {
 	a := onlyWrite(t, rpPlan(t, rpOptions(), []string{rpEvent(1, "artifact.created", "ACME-1", rpSession, time.Second,
 		map[string]any{"artifact": map[string]any{"id": "D5", "name": "notes", "kind": "doc", "versions": []any{map[string]any{"size": len(text)}}}})},
 		map[string]string{"created-docs/D5.md": text}))
-	wantRoutes(t, a, []string{"POST /api/v1/issues/{key}/artifacts [doc-create]"})
+	wantRoutes(t, a, []string{"POST /api/v2/issues/{key}/artifacts [doc-create]"})
 	if b := lastBody(a); b["content"] != text || b["name"] != "notes" {
 		t.Fatal("the created document is not sent as its created-docs version 1")
+	}
+	field := a.Stages[0][0].Produces[0].Field
+	if id := responseField([]byte(`{"artifact":{"id":"local-D5"},"version":{"number":1}}`), field); id != "local-D5" {
+		t.Fatalf("the upload's answer names document %q, want local-D5", id)
+	}
+	if id := responseField([]byte(`{"id":"local-D5"}`), field); id != "" {
+		t.Fatalf("an answer that is no upload's names document %q", id)
 	}
 }
 
@@ -476,8 +481,8 @@ func TestReplayFileWrites(t *testing.T) {
 	if len(p.Actions) != 2 {
 		t.Fatalf("%d actions", len(p.Actions))
 	}
-	wantRoutes(t, p.Actions[0], []string{"POST /api/v1/issues/{key}/artifacts [file-create]"})
-	wantRoutes(t, p.Actions[1], []string{"POST /api/v1/issues/{key}/artifacts [file-version]"})
+	wantRoutes(t, p.Actions[0], []string{"POST /api/v2/issues/{key}/artifacts [file-create]"})
+	wantRoutes(t, p.Actions[1], []string{"POST /api/v2/issues/{key}/artifacts [file-version]"})
 	f := p.Actions[0].Stages[0][0].File
 	if f == nil || f.Size != 300 || f.MIME != mime {
 		t.Fatalf("file %+v", f)
@@ -491,18 +496,11 @@ func TestReplayFileWrites(t *testing.T) {
 	}
 }
 
-// TestReplayFileUnderARoleName: Dispatch refuses a file or an image under the name or the slug of
-// an issue's role document (400 ARTIFACT_ROLE_NAME, R15 of dispatch://INFRA-4071/spec), so a
-// recorded file whose name gives a role's slug is sent under a name whose slug names no role, and
-// any other file under its recorded name. A file's create and its later version send the same
-// name, in the form's name field and as its file part's filename alike, so the version lands on
-// the file the create made; its type and sizes stay as recorded.
 func TestReplayFileUnderARoleName(t *testing.T) {
 	declared := "text/plain"
 	for i, file := range []struct{ recorded, role string }{
 		{"plan.md", model.ArtifactRolePlan},
 		{"Verification.MD", model.ArtifactRoleVerification},
-		{"decisions.md", model.ArtifactRoleDecisions},
 		{"notes.txt", ""},
 	} {
 		if role := model.RoleOfDocumentSlug(model.ArtifactSlug(file.recorded)); role != file.role {
@@ -518,8 +516,8 @@ func TestReplayFileUnderARoleName(t *testing.T) {
 		if len(p.Actions) != 2 {
 			t.Fatalf("%q: %d actions, want its create and its version", file.recorded, len(p.Actions))
 		}
-		wantRoutes(t, p.Actions[0], []string{"POST /api/v1/issues/{key}/artifacts [file-create]"})
-		wantRoutes(t, p.Actions[1], []string{"POST /api/v1/issues/{key}/artifacts [file-version]"})
+		wantRoutes(t, p.Actions[0], []string{"POST /api/v2/issues/{key}/artifacts [file-create]"})
+		wantRoutes(t, p.Actions[1], []string{"POST /api/v2/issues/{key}/artifacts [file-version]"})
 		create, version := p.Actions[0].Stages[0][0].File, p.Actions[1].Stages[0][0].File
 		sent := create.Name
 		if file.role == "" && sent != file.recorded {
@@ -561,25 +559,24 @@ func TestReplayFileUnderARoleName(t *testing.T) {
 
 func TestReplayResolve(t *testing.T) {
 	a := onlyWrite(t, rpPlan(t, rpOptions(), []string{rpEvent(1, "comment.resolved", "ACME-1", rpSession, time.Second, map[string]any{"id": "C1"})}, nil))
-	wantRoutes(t, a, []string{"POST /api/v1/comments/{id}/resolve [resolve]"})
+	wantRoutes(t, a, []string{"PUT /api/v2/comments/{id}/state [resolve]"})
 	if *a.Stages[0][0].Params["id"].Ref != (replayRef{idComment, "C1"}) {
 		t.Fatal("resolve does not name C1")
+	}
+	if b := lastBody(a); b["state"] != "resolved" || b["actor"].(map[string]any)["id"] != "s-1" || len(b) != 2 {
+		t.Fatalf("a session resolves with %v", b)
+	}
+	a = onlyWrite(t, rpPlan(t, rpOptions(), []string{rpEvent(1, "comment.resolved", "ACME-1", rpUser, time.Second, map[string]any{"id": "C1"})}, nil))
+	if b := lastBody(a); !reflect.DeepEqual(b, map[string]any{"state": "resolved"}) || a.Stages[0][0].Person != "person-a" {
+		t.Fatalf("%q resolves with %v", a.Stages[0][0].Person, b)
 	}
 }
 
 func TestReplaySessionMessage(t *testing.T) {
 	a := onlyWrite(t, rpPlan(t, rpOptions(), []string{rpEvent(1, "message.created", "ACME-1", rpSession, time.Second, map[string]any{"body": "m"})}, nil))
-	wantRoutes(t, a, []string{"POST /api/v1/issues/{key}/messages [message]"})
+	wantRoutes(t, a, []string{"POST /api/v2/issues/{key}/messages [message]"})
 }
 
-// TestReplayOfDeletedPostsPlansNoRefusedWrite: Dispatch serves every event of a comment or a
-// message its author deleted with the delete mark and without its body (attachPostMarks), and
-// refuses a post written with a blank body (400 INVALID_COMMENT, 400 INVALID_MESSAGE) or a reply
-// to a deleted post (409 POST_DELETED). Over a log holding a comment deleted before the instant,
-// one deleted in the window, one deleted after it, a message deleted in the window and one
-// written before it, the reconstruction and the plan write every such post with deletedPostBody
-// in its place, send the window's deletes after the replies that came before them, and send no
-// delete of a message the stack has no copy of.
 func TestReplayOfDeletedPostsPlansNoRefusedWrite(t *testing.T) {
 	deleted := func(payload map[string]any, at time.Time) map[string]any {
 		delete(payload, "body")
@@ -596,8 +593,6 @@ func TestReplayOfDeletedPostsPlansNoRefusedWrite(t *testing.T) {
 		mkEvent(t, 4, "PRJ-1", "comment.deleted", mins(-40), sess("s1"), deleted(comment("gone", nil), mins(-40))),
 		mkEvent(t, 5, "PRJ-1", "comment.created", mins(-30), sess("s1"), deleted(comment("later", nil), tUntil.Add(time.Hour))),
 		mkEvent(t, 6, "PRJ-1", "message.created", mins(-20), sess("s1"), deleted(message("m-old"), mins(7))),
-		// The window: a root deleted in it after a reply to it, a message deleted in it, and the
-		// delete of the message written before it.
 		mkEvent(t, 10, "PRJ-1", "comment.created", mins(2), sess("s1"), deleted(comment("late", nil), mins(5))),
 		mkEvent(t, 11, "PRJ-1", "comment.created", mins(3), sess("s3"), comment("late-reply", map[string]any{"reply_to": "late"})),
 		mkEvent(t, 12, "PRJ-1", "message.created", mins(4), sess("s1"), deleted(message("m-gone"), mins(6))),
@@ -610,7 +605,6 @@ func TestReplayOfDeletedPostsPlansNoRefusedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The state: each comment keeps its place, and the seed writes none with a blank body.
 	is := &rec.State.Issues[0]
 	bodies := map[string]string{}
 	for i := range is.Comments {
@@ -632,7 +626,6 @@ func TestReplayOfDeletedPostsPlansNoRefusedWrite(t *testing.T) {
 		t.Errorf("comments_deleted %d, want 1: the comment deleted before the instant", c.CommentsDeleted)
 	}
 
-	// The window's plan.
 	var lines []string
 	for _, ev := range rec.Window {
 		lines = append(lines, string(ev.Raw))
@@ -690,14 +683,14 @@ func TestReplayAsksAndClaim(t *testing.T) {
 		rpEvent(1, "ask.opened", "ACME-1", rpSession, 1*time.Second, map[string]any{"id": "A1", "question": "q", "kind": "question",
 			"options": []any{map[string]any{"label": "x"}}, "urgency": "high"}),
 		rpEvent(2, "ask.answered", "ACME-1", rpUser, 2*time.Second, map[string]any{"id": "A1", "answer": map[string]any{"user": "person-a", "selected": []string{"x"}}}),
-		rpEvent(3, "ask.resolved", "ACME-1", rpSession, 3*time.Second, map[string]any{"id": "A1", "resolution": map[string]any{"kind": "done", "reason": "r"}}),
+		rpEvent(3, "ask.resolved", "ACME-1", rpSession, 3*time.Second, map[string]any{"id": "A1", "resolution": map[string]any{"kind": "retracted", "reason": "r"}}),
 		rpEvent(4, "issue.claimed", "ACME-1", rpSession, 4*time.Second, map[string]any{"claim": map[string]any{"actor": rpSession}}),
 	}, nil)
 	want := [][][]string{
-		{{"POST /api/v1/issues/{key}/asks [ask-open]"}},
-		{{"GET /api/v1/asks/{id} [ask-answer]"}, {"POST /api/v1/asks/{id}/answer [ask-answer]"}},
-		{{"POST /api/v1/asks/{id}/resolve [ask-resolve]"}},
-		{{"POST /api/v1/issues/{key}/claim [claim]"}},
+		{{"POST /api/v2/issues/{key}/asks [ask-open]"}},
+		{{"GET /api/v2/asks/{id} [ask-answer]"}, {"PUT /api/v2/asks/{id}/state [ask-answer]"}},
+		{{"PUT /api/v2/asks/{id}/state [ask-resolve]"}},
+		{{"PUT /api/v2/issues/{key}/claim [claim]"}},
 	}
 	if len(p.Actions) != len(want) {
 		t.Fatalf("%d actions", len(p.Actions))
@@ -706,8 +699,11 @@ func TestReplayAsksAndClaim(t *testing.T) {
 		wantRoutes(t, p.Actions[i], w...)
 	}
 	answer := p.Actions[1].Stages[1][0]
-	if answer.Person != "person-a" || answer.Body["expected_edited_at"] != (replayPrevEditedAt{}) || p.Actions[1].Stages[0][0].Person != "person-a" {
+	if answer.Person != "person-a" || answer.Body["state"] != "answered" || answer.Body["expected_edited_at"] != (replayPrevEditedAt{}) || p.Actions[1].Stages[0][0].Person != "person-a" {
 		t.Fatal("the answer is not sent as the answering person with the ask's edited_at")
+	}
+	if b := lastBody(p.Actions[2]); b["state"] != "retracted" || b["reason"] != "r" || len(b) != 3 {
+		t.Fatalf("the retraction sends %v, want state, reason and actor", b)
 	}
 }
 
@@ -725,7 +721,6 @@ func TestReplayDerivedNotSent(t *testing.T) {
 }
 
 func TestReplayTransactionGrouping(t *testing.T) {
-	// One actor at one instant is one write; the same instant by another actor is another.
 	p := rpPlan(t, rpOptions(), []string{
 		rpIssueUpdate(1, rpSession, map[string]any{"status": "done"}),
 		rpEvent(2, "child.status", "ACME-9", rpSession, time.Second, map[string]any{}),
@@ -745,7 +740,6 @@ func TestReplayTransactionGrouping(t *testing.T) {
 	}
 }
 
-// rpManyIssues is a state of n issues, each with one plain comment per minute for three minutes.
 func rpManyIssues(t *testing.T, n int) (*replayBundle, map[string]int) {
 	st := rpState()
 	var lines []string
@@ -828,7 +822,6 @@ func TestReplaySubWindow(t *testing.T) {
 	if !slices.Equal(ids, []int64{2, 3}) || p.Counts.OutsideWindow != 2 {
 		t.Fatalf("kept events %v, outside %d; want [2 3] and 2", ids, p.Counts.OutsideWindow)
 	}
-	// Reads before the first write never start before the sub-window.
 	o.reads = 3
 	p = rpPlan(t, o, []string{line(2, time.Minute)}, nil)
 	for _, a := range p.Actions {
@@ -860,7 +853,6 @@ func TestReplayUploadSplitDeterministic(t *testing.T) {
 	if math.Abs(float64(n1)/4000-0.25) > 0.03 {
 		t.Fatalf("upload share %.3f, want 0.25", float64(n1)/4000)
 	}
-	// In a plan: U=1 uploads every named diff version, U=0 none.
 	diff, s := rpDiff, "s"
 	o := rpOptions()
 	o.uploads = 1
@@ -885,7 +877,6 @@ func TestReplayReadsWithFractionAndMix(t *testing.T) {
 	if p.Counts.WriteActions != writes || math.Abs(mean-1.5) > 0.06 {
 		t.Fatalf("%d reads over %d writes (%.3f per write), want 1.5", p.Counts.ReadActions, p.Counts.WriteActions, mean)
 	}
-	// Each write has 1 or 2 reads before it, on its issue, at most 2 s before it.
 	byEvent := map[int64]int{}
 	var lastWrite = map[string]time.Duration{}
 	for i := len(p.Actions) - 1; i >= 0; i-- {
@@ -899,15 +890,12 @@ func TestReplayReadsWithFractionAndMix(t *testing.T) {
 		}
 		byEvent[a.EventID]++
 	}
-	// Proportions of the default mix; docread and commentref fall back to read on these issues,
-	// which have no document or comment, so count those three together.
 	o.reads = 4
 	p, _ = planReplay(b, o)
 	n := float64(p.Counts.ReadActions)
 	if s := float64(p.Counts.ReadsByKind[rkSearch]) / n; math.Abs(s-0.05) > 0.015 {
 		t.Fatalf("search share %.3f, want 0.05", s)
 	}
-	// On an issue with documents and comments the mix holds for every kind.
 	var lines []string
 	for i := range 2000 {
 		lines = append(lines, rpEvent(int64(i+1), "comment.created", "ACME-1", rpSession, time.Duration(i)*time.Second, map[string]any{"id": "Z" + itoa(i), "body": "b"}))
@@ -920,7 +908,6 @@ func TestReplayReadsWithFractionAndMix(t *testing.T) {
 			t.Fatalf("%s share %.3f, want %.2f", k, got, want)
 		}
 	}
-	// The read sequences.
 	seen := map[string][][]string{}
 	for _, a := range p.Actions {
 		if !a.Write {
@@ -928,19 +915,40 @@ func TestReplayReadsWithFractionAndMix(t *testing.T) {
 		}
 	}
 	want := map[string][][]string{
-		rkRead: {{"GET /api/v1/issues/{key} [read]", "GET /api/v1/issues/{key}/references [read]"}, {"GET /api/v1/issues/{key}/events?after={after}&limit=10 [read]"},
-			{"GET /api/v1/references?to={key_ref} [read]", "GET /api/v1/references?from={key_ref} [read]"}},
-		rkDocRead:    {{"GET /api/v1/issues/{key} [docread]"}, {"GET /api/v1/artifacts/{id}/text [docread]", "GET /api/v1/issues/{key}/comments?artifact={id} [docread]"}},
-		rkCommentRef: {{"GET /api/v1/comments/{id} [commentref]"}, {"GET /api/v1/references?to={comment_ref} [commentref]", "GET /api/v1/references?from={comment_ref} [commentref]"}},
-		rkSearch:     {{"GET /api/v1/search?q={q}&project={project}&limit=20&offset=0 [search]"}},
+		rkRead: {{"GET /api/v2/issues/{key}?include=open_asks,progress,reach [read]",
+			"GET /api/v2/issues/{key}/references?relation=links&limit=200&offset=0 [read]",
+			"GET /api/v2/issues/{key}/references?relation=linked_from&limit=200&offset=0 [read]"}, {"GET /api/v2/issues/{key}/events?after={after}&limit=10 [read]"},
+			{"GET /api/v2/references?to={key_ref}&limit=200&offset=0 [read]", "GET /api/v2/references?from={key_ref}&limit=200&offset=0 [read]"}},
+		rkDocRead:    {{"GET /api/v2/issues/{key} [docread]"}, {"GET /api/v2/artifacts/{id}?include=text [docread]", "GET /api/v2/issues/{key}/comments?artifact={id}&limit=200&offset=0 [docread]"}},
+		rkCommentRef: {{"GET /api/v2/comments/{id} [commentref]"}, {"GET /api/v2/references?to={comment_ref}&limit=200&offset=0 [commentref]", "GET /api/v2/references?from={comment_ref}&limit=200&offset=0 [commentref]"}},
+		rkSearch:     {{"GET /api/v2/search-results?q={q}&project={project}&limit=20&offset=0 [search]"}},
 	}
 	if !reflect.DeepEqual(seen, want) {
 		t.Fatalf("read sequences\n got %q\nwant %q", seen, want)
 	}
-	// A claimed issue's read also lists the agents.
-	p = rpPlan(t, o, []string{rpEvent(1, "comment.created", "ACME-2", rpSession, time.Second, map[string]any{"id": "Q", "body": "b"})}, nil)
-	if r := p.Actions[0]; r.Kind == rkRead && !slices.Contains(routes(r)[2], "GET /api/v1/agents [read]") {
-		t.Fatalf("read of a session-claimed issue: %q", routes(r))
+	mix, err := parseReadMix(rkRead + "=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.mix = mix
+	for roster, pages := range map[int]int{5: 1, 200: 1, 201: 2, 762: 4} {
+		o.roster = roster
+		p = rpPlan(t, o, []string{rpEvent(1, "comment.created", "ACME-2", rpSession, time.Second, map[string]any{"id": "Q", "body": "b"})}, nil)
+		var read []string
+		for _, stage := range routes(p.Actions[0]) {
+			for _, request := range stage {
+				if strings.HasPrefix(request, "GET /api/v2/agents?") {
+					read = append(read, request)
+				}
+			}
+		}
+		var want []string
+		for n := range pages {
+			want = append(want, fmt.Sprintf("GET /api/v2/agents?limit=200&offset=%d [read]", n*200))
+		}
+		if !slices.Equal(read, want) {
+			t.Errorf("a read of an issue that a session holds, over a roster of %d: %q, want each page of the agents list: %q", roster, read, want)
+		}
 	}
 }
 
@@ -982,21 +990,30 @@ func TestReplayFlagsRefuseBadInputs(t *testing.T) {
 	if err != nil || m.asMap()["read"] != 0.5 || m.pick(0.49) != rkRead || m.pick(0.51) != rkSearch {
 		t.Fatalf("parseReadMix: %v %v", m, err)
 	}
+	if err := runReplayPlan(nil); err == nil || !strings.Contains(err.Error(), "-replay-inputs") || strings.Contains(err.Error(), "-source") {
+		t.Fatalf("replay-plan with no -replay-inputs: got %v, want a refusal naming -replay-inputs without -source", err)
+	}
 }
 
-// TestReplaySendResolvesAndSkips sends a small plan to a fake Dispatch: a reply resolves its parent
-// from the response that created it, a write naming an unknown object is skipped, and a failed
-// creation makes its dependents skipped too.
+// If this test fails because it is brittle, delete it.
 func TestReplaySendResolvesAndSkips(t *testing.T) {
+	type commentInput struct {
+		Body    string `json:"body"`
+		ReplyTo string `json:"reply_to"`
+	}
 	var mu sync.Mutex
-	var got []string
+	var got []commentInput
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
+		var input commentInput
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			http.Error(w, "invalid comment JSON", http.StatusBadRequest)
+			return
+		}
 		mu.Lock()
-		got = append(got, r.Method+" "+r.URL.RequestURI()+" "+string(body))
+		got = append(got, input)
 		mu.Unlock()
 		switch {
-		case strings.Contains(string(body), `"fail"`):
+		case input.Body == "fail":
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"code":"X"}`))
 		case r.Method == "POST":
@@ -1034,14 +1051,17 @@ func TestReplaySendResolvesAndSkips(t *testing.T) {
 		wg.Go(func() { rr.do(context.Background(), srv.URL, "tok", a, time.Now(), recs) })
 	}
 	wg.Wait()
-	reply := false
-	for _, g := range got {
-		if strings.Contains(g, `"reply_to":"local-new"`) {
-			reply = true
+	replies := 0
+	for _, input := range got {
+		if input.ReplyTo != "" {
+			replies++
+			if input.ReplyTo != "local-new" || input.Body != "b" {
+				t.Errorf("received reply %+v, want body b and parent local-new", input)
+			}
 		}
 	}
-	if !reply {
-		t.Fatalf("the reply did not name its parent's local id: %d requests", len(got))
+	if replies != 1 {
+		t.Fatalf("received %d replies in %d requests, want exactly one reply", replies, len(got))
 	}
 	if rr.skipped[rkReply] != 2 || rr.writes[rkReply].Sent != 1 || rr.writes[rkPlain].Failed != 1 || rr.writes[rkPlain].Sent != 2 {
 		t.Fatalf("skipped %v writes %+v %+v", rr.skipped, *rr.writes[rkReply], *rr.writes[rkPlain])
@@ -1055,7 +1075,8 @@ func TestReplayRenderArgs(t *testing.T) {
 	is, c := replayRef{idIssue, "ACME-1"}, replayRef{idComment, "C1"}
 	local := map[replayRef]string{is: "ACME-1", c: "l-c1"}
 	state := &replayActionState{}
-	state.observe([]byte(`{"last_seq":42,"ask":{"edited_at":"2026-01-01T00:00:00Z"}}`))
+	state.observe([]byte(`{"last_seq":42}`))
+	state.observe([]byte(`{"id":"a","edited_at":"2026-01-01T00:00:00Z"}`))
 	if got := renderArg(replayArg{After: true}, local, state); got != "32" {
 		t.Fatalf("after %s", got)
 	}

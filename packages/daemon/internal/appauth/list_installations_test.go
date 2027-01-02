@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,10 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
-// ListInstallations reads every page GitHub lists an App's installations on, a hundred to a page,
-// and keeps each installation GitHub lists, a suspended one marked so, with the permissions the
-// list names it granted: here 101 installations come on two pages, the 58th suspended, each
-// granted a permission that names it.
 func TestListInstallationsReadsEveryPageAndKeepsASuspendedInstallation(t *testing.T) {
 	_, key := testAppKey(t)
 	const suspended = 57
@@ -48,7 +46,14 @@ func TestListInstallationsReadsEveryPageAndKeepsASuspendedInstallation(t *testin
 		}
 		fmt.Fprintf(w, "[%s]", strings.Join(entries, ","))
 	}})
-	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", PrivateKey: key}}, Options{BaseURL: server.URL, HTTPClient: server.Client()})
+	counter := githubrate.NewCounter()
+	counter.SetUntaggedLog(slog.New(slog.DiscardHandler))
+	var charged []githubrate.Call
+	counter.SetRecorder(func(call githubrate.Call) { charged = append(charged, call) })
+	client := &http.Client{Transport: counter.Transport(server.URL, server.Client().Transport)}
+	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", PrivateKey: key}}, Options{
+		BaseURL: server.URL, HTTPClient: client, Counter: counter,
+	})
 	defer tokens.Close()
 
 	listed, err := tokens.ListInstallations(context.Background(), Implement)
@@ -70,10 +75,50 @@ func TestListInstallationsReadsEveryPageAndKeepsASuspendedInstallation(t *testin
 	if !slices.Equal(pages, []string{"1", "2"}) {
 		t.Errorf("ListInstallations read pages %v, want 1 and 2", pages)
 	}
+	if len(charged) != 2 {
+		t.Fatalf("recorded %d App calls for the two pages", len(charged))
+	}
+	for _, call := range charged {
+		if call.Caller != "source:legion/daemon/internal/appauth.(*Manager).listInstallations" ||
+			call.Method != http.MethodGet || call.Installation != "app-12345" {
+			t.Errorf("installation listing recorded as %+v", call)
+		}
+	}
 }
 
-// listingManager is a key-mode Manager whose GitHub lists the App's installations as listing, one
-// page of them, and answers nothing else.
+func TestInstalledOwnersKeepsTheSharedRequestsCaller(t *testing.T) {
+	_, key := testAppKey(t)
+	var requests atomic.Int64
+	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/app/installations" || r.Method != http.MethodGet {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		requests.Add(1)
+		fmt.Fprint(w, `[{"id":101,"app_slug":"example-app","account":{"login":"acme"}}]`)
+	}})
+	counter := githubrate.NewCounter()
+	counter.SetUntaggedLog(slog.New(slog.DiscardHandler))
+	var charged []githubrate.Call
+	counter.SetRecorder(func(call githubrate.Call) { charged = append(charged, call) })
+	client := &http.Client{Transport: counter.Transport(server.URL, server.Client().Transport)}
+	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", PrivateKey: key}}, Options{
+		BaseURL: server.URL, HTTPClient: client, Counter: counter,
+	})
+	defer tokens.Close()
+
+	owners, err := tokens.InstalledOwners(t.Context(), Implement)
+	if err != nil || !slices.Equal(owners, []string{"acme"}) {
+		t.Fatalf("InstalledOwners = %v, %v", owners, err)
+	}
+	if sent := requests.Load(); sent != 1 || len(charged) != 1 {
+		t.Fatalf("GitHub received %d calls and the counter recorded %d, want one each", sent, len(charged))
+	}
+	if call := charged[0]; call.Caller != "source:legion/daemon/internal/appauth.(*Manager).InstalledOwners" || call.Method != http.MethodGet {
+		t.Errorf("the shared installation read recorded as %+v", call)
+	}
+}
+
 func listingManager(t *testing.T, listing string) *Manager {
 	t.Helper()
 	_, key := testAppKey(t)
@@ -89,10 +134,6 @@ func listingManager(t *testing.T, listing string) *Manager {
 	return tokens
 }
 
-// A suspended installation never fails the listing, whatever GitHub lists of it: one with no
-// account is listed with no owner, for the rate reading to write its line, and one with no id,
-// which no line could name, is left out alone. Discovery keeps every suspended installation out,
-// as it did before, so the owners installed are acme's alone.
 func TestASuspendedInstallationWithNoAccountOrNoIdFailsNoListing(t *testing.T) {
 	tokens := listingManager(t, fmt.Sprintf(`[
 		{"id":101,"app_slug":"example-app","account":{"login":"acme"},"permissions":{"contents":"read"},"suspended_at":null},
@@ -119,9 +160,6 @@ func TestASuspendedInstallationWithNoAccountOrNoIdFailsNoListing(t *testing.T) {
 	}
 }
 
-// An installation listed with a permission whose value is not a string, one GitHub does not
-// document today, keeps the listing and its other permissions: the value no access names is left
-// out, rather than every installation of the App with it.
 func TestAPermissionThatIsNoStringFailsNoListing(t *testing.T) {
 	tokens := listingManager(t, `[{"id":101,"app_slug":"example-app","account":{"login":"acme"},"permissions":{"contents":"read","some_future_flag":true},"suspended_at":null}]`)
 
@@ -137,8 +175,6 @@ func TestAPermissionThatIsNoStringFailsNoListing(t *testing.T) {
 	}
 }
 
-// grantOf is the contents access the listing test's nth installation is granted, read or write by
-// turns, so each installation's permissions are its own.
 func grantOf(n int) string {
 	if n%2 == 0 {
 		return "read"
@@ -146,9 +182,6 @@ func grantOf(n int) string {
 	return "write"
 }
 
-// The slug ListInstallations names is the one GitHub lists each installation with (app_slug), so
-// an App renamed while the daemon runs is named by its new slug at the next list, and GET /app is
-// read only for a list that names none: one listing no installation among them.
 func TestListInstallationsNamesTheSlugTheListCarriesAndReadsGETAppOnlyWhenItCarriesNone(t *testing.T) {
 	_, key := testAppKey(t)
 	for _, tc := range []struct {
@@ -190,11 +223,6 @@ func TestListInstallationsNamesTheSlugTheListCarriesAndReadsGETAppOnlyWhenItCarr
 	}
 }
 
-// A lease a token_command's release gives names the installation the release names it of, and
-// the Manager tells its Counter of that token, so the calls made with it count on that
-// installation: here the checks a release's token is held to (tokenIdentity), the App read and the
-// bot user's on the core counter and the GraphQL viewer on the GraphQL one, each counted as
-// token_identity.
 func TestATokenModeLeaseNamesItsInstallationAndCountsItsIdentityReadsAsTokenIdentity(t *testing.T) {
 	broker := newFakeBroker(t, []string{"acme"}, time.Now().Add(time.Hour))
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
@@ -221,7 +249,7 @@ func TestATokenModeLeaseNamesItsInstallationAndCountsItsIdentityReadsAsTokenIden
 	}})
 	counter := githubrate.NewCounter()
 	tokens := New(config.GitHubApps{Implement: config.GitHubApp{AppID: "12345", TokenCommand: broker.command}},
-		Options{BaseURL: server.URL, HTTPClient: &http.Client{Transport: counter.Transport(nil)}, Counter: counter, Stderr: io.Discard})
+		Options{BaseURL: server.URL, HTTPClient: &http.Client{Transport: counter.Transport(server.URL, nil)}, Counter: counter, Stderr: io.Discard})
 	defer tokens.Close()
 
 	lease, err := tokens.Token(context.Background(), Implement, "acme")

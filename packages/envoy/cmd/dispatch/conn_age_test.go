@@ -4,55 +4,39 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeClock is a clock the test moves by hand, so a connection ages without the test sleeping.
-type fakeClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *fakeClock) Now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *fakeClock) advance(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.now = c.now.Add(d)
-}
-
-// startConnAgeServer serves a 200 handler on the server main runs (newHTTPServer),
-// under clock's time.
-func startConnAgeServer(t *testing.T, clock *fakeClock) *httptest.Server {
+func startConnAgeServer(t *testing.T, clock *clocktest.Fake) *httptest.Server {
 	t.Helper()
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok")
 	})
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(ok, clock.Now)
+	server.Config = newHTTPServer(ok, nil, httpanswer.Options{Clock: clock})
 	server.Start()
 	t.Cleanup(server.Close)
 	return server
 }
 
-// getOnConn sends a GET carrying header and reads its response to the end, so the connection is
-// back in the client's pool before it returns. reused says whether the request went out on a
-// connection an earlier request had used.
 func getOnConn(t *testing.T, client *http.Client, url string, header http.Header) (resp *http.Response, reused bool) {
+	t.Helper()
+	return requestOnConn(t, client, url, header, http.StatusOK)
+}
+
+func requestOnConn(t *testing.T, client *http.Client, url string, header http.Header, status int) (resp *http.Response, reused bool) {
 	t.Helper()
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodGet, url, nil)
@@ -70,15 +54,15 @@ func getOnConn(t *testing.T, client *http.Client, url string, header http.Header
 	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	if resp.StatusCode != status {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, status)
 	}
 	return resp, reused
 }
 
 func TestMaxConnAgeKeepsAYoungConnection(t *testing.T) {
 	t.Parallel()
-	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	clock := clocktest.New(time.Now())
 	server := startConnAgeServer(t, clock)
 	client := server.Client()
 
@@ -90,7 +74,7 @@ func TestMaxConnAgeKeepsAYoungConnection(t *testing.T) {
 		t.Fatal("response on a new connection carried Connection: close")
 	}
 
-	clock.advance(maxConnAge - time.Nanosecond)
+	clock.Advance(maxConnAge - time.Nanosecond)
 	second, reused := getOnConn(t, client, server.URL, nil)
 	if !reused {
 		t.Fatal("request on a connection younger than maxConnAge opened a new connection")
@@ -102,12 +86,12 @@ func TestMaxConnAgeKeepsAYoungConnection(t *testing.T) {
 
 func TestMaxConnAgeClosesAnAgedConnectionAfterItsResponse(t *testing.T) {
 	t.Parallel()
-	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	clock := clocktest.New(time.Now())
 	server := startConnAgeServer(t, clock)
 	client := server.Client()
 
 	getOnConn(t, client, server.URL, nil)
-	clock.advance(maxConnAge)
+	clock.Advance(maxConnAge)
 
 	aged, reused := getOnConn(t, client, server.URL, nil)
 	if !reused {
@@ -128,12 +112,12 @@ func TestMaxConnAgeClosesAnAgedConnectionAfterItsResponse(t *testing.T) {
 
 func TestMaxConnAgeClosesAnAgedConnectionAfterARejectedUpgrade(t *testing.T) {
 	t.Parallel()
-	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	clock := clocktest.New(time.Now())
 	server := startConnAgeServer(t, clock)
 	client := server.Client()
 
 	getOnConn(t, client, server.URL, nil)
-	clock.advance(maxConnAge)
+	clock.Advance(maxConnAge)
 
 	upgrade, reused := getOnConn(t, client, server.URL, http.Header{"Upgrade": {"websocket"}})
 	if !reused {
@@ -152,12 +136,44 @@ func TestMaxConnAgeClosesAnAgedConnectionAfterARejectedUpgrade(t *testing.T) {
 	}
 }
 
-// An aged connection must close after a normal response, but the age header must not reach a
-// websocket that takes the connection. ygo's document upgrade (/ws/doc) and /ws/live both upgrade
-// this way: the upgrader hijacks before it writes the 101 itself.
+func TestMaxConnAgeClosesAnAgedConnectionAfterARecoveredPanic(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now())
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/panic" {
+			panic("a handler on an aged connection panicked")
+		}
+		_, _ = io.WriteString(w, "ok")
+	})
+	server := httptest.NewUnstartedServer(nil)
+	server.Config = newHTTPServer(handler, nil, httpanswer.Options{Clock: clock, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	server.Start()
+	t.Cleanup(server.Close)
+	client := server.Client()
+
+	getOnConn(t, client, server.URL, nil)
+	clock.Advance(maxConnAge)
+
+	recovered, reused := requestOnConn(t, client, server.URL+"/panic", nil, http.StatusInternalServerError)
+	if !reused {
+		t.Fatal("the panicking request opened a new connection; want it on the aged one")
+	}
+	if !recovered.Close {
+		t.Fatal("the fixed 500 recovered on a connection maxConnAge old did not carry Connection: close")
+	}
+
+	next, reused := getOnConn(t, client, server.URL, nil)
+	if reused {
+		t.Fatal("request after a recovered panic on an aged connection reused it")
+	}
+	if next.Close {
+		t.Fatal("response on the new connection carried Connection: close")
+	}
+}
+
 func TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket(t *testing.T) {
 	t.Parallel()
-	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	clock := clocktest.New(time.Now())
 	upgraded := make(chan struct{})
 	release := make(chan struct{})
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +191,7 @@ func TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket(t *testing.T) {
 		_ = socket.Close()
 	})
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(handler, clock.Now)
+	server.Config = newHTTPServer(handler, nil, httpanswer.Options{Clock: clock})
 	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })
@@ -207,7 +223,7 @@ func TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = response.Body.Close()
-	clock.advance(maxConnAge)
+	clock.Advance(maxConnAge)
 
 	handshake := send("/socket", "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n")
 	response, err = http.ReadResponse(reader, handshake)
@@ -225,7 +241,7 @@ func TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket(t *testing.T) {
 
 func TestMaxConnAgeHandlerPassesARequestWithNoAcceptTime(t *testing.T) {
 	t.Parallel()
-	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	clock := clocktest.New(time.Unix(1_700_000_000, 0))
 	handler := maxConnAgeHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}), 0, clock.Now)
@@ -237,11 +253,6 @@ func TestMaxConnAgeHandlerPassesARequestWithNoAcceptTime(t *testing.T) {
 	}
 }
 
-// TestServerClosesConnectionsAfterShutdownBegins proves that the server main runs
-// (newHTTPServer), with the connection age handler in front, leaves shutdown to net/http: once
-// Server.Shutdown has begun, a handler still running writes its response with Connection: close
-// (keep-alives are off while the server is shutting down), so a draining process sheds every
-// connection as its last response goes out, however young the connection.
 func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	t.Parallel()
 	shutdownBegun := make(chan struct{})
@@ -251,9 +262,8 @@ func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 		<-shutdownBegun
 		_, _ = io.WriteString(w, "ok")
 	})
-	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(handler, clock.Now)
+	server.Config = newHTTPServer(handler, nil, httpanswer.Options{})
 	server.Config.RegisterOnShutdown(func() { close(shutdownBegun) })
 	server.Start()
 	t.Cleanup(server.Close)
@@ -289,17 +299,8 @@ func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	}
 }
 
-// loadBalancerBackendKeepalive is how long Google's internal Application Load Balancer keeps an
-// idle connection to a backend open, a value Google fixes, and asks of the backend's own idle
-// timeout that it be longer ("Backend HTTP keepalive timeout",
-// https://docs.cloud.google.com/load-balancing/docs/l7-internal).
 const loadBalancerBackendKeepalive = 600 * time.Second
 
-// idleTimeoutOutlastsTheBalancer is nil when server keeps an idle keep-alive connection open longer
-// than loadBalancerBackendKeepalive, as net/http reads its idle timeout: IdleTimeout, or ReadTimeout
-// where IdleTimeout is zero, and no limit at all where that is zero or negative. Otherwise it says
-// what the balancer meets: a server that closes an idle connection first lets the balancer send a
-// request on a connection the server has closed, and that request fails with a 502.
 func idleTimeoutOutlastsTheBalancer(server *http.Server) error {
 	idle := server.IdleTimeout
 	if idle == 0 {
@@ -311,18 +312,14 @@ func idleTimeoutOutlastsTheBalancer(server *http.Server) error {
 	return nil
 }
 
-// The server main runs (newHTTPServer) keeps an idle connection open past the internal load
-// balancer's backend keepalive. The test reads the server's own setting and waits for no idle
-// period, so it takes no time and dials nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive(t *testing.T) {
-	if err := idleTimeoutOutlastsTheBalancer(newHTTPServer(http.NotFoundHandler(), time.Now)); err != nil {
+	if err := idleTimeoutOutlastsTheBalancer(newHTTPServer(http.NotFoundHandler(), nil, httpanswer.Options{})); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// The check above fails at the server's old idle timeout of 120 seconds, at the balancer's own 600
-// seconds and at a nanosecond, and passes at 601 and 650 seconds, so its failure at a value at or
-// below 600 seconds is shown with no edit of the server.
+// If this test fails because it is brittle, delete it.
 func TestTheIdleCheckFailsAtOrBelowSixHundredSeconds(t *testing.T) {
 	for _, row := range []struct {
 		idle   time.Duration

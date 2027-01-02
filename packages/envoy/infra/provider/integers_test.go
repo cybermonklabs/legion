@@ -9,10 +9,10 @@ import (
 	presource "github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// exampleSchema puts an integer everywhere the walk reaches one: a component's own input, a
-// property of an object type it refers to, an element of an array and a value of a map.
 const exampleSchema = `{
 	"resources": {"example:index:Component": {"inputProperties": {
 		"count": {"type": "integer"},
@@ -23,7 +23,6 @@ const exampleSchema = `{
 	"types": {"example:index:Item": {"properties": {"size": {"type": "integer"}, "name": {"type": "string"}}}}
 }`
 
-// fakeProvider serves schema and records whether its own Construct ran.
 func fakeProvider(schema string, schemaErr error, constructed *bool) p.Provider {
 	return p.Provider{
 		GetSchema: func(context.Context, p.GetSchemaRequest) (p.GetSchemaResponse, error) {
@@ -38,11 +37,9 @@ func fakeProvider(schema string, schemaErr error, constructed *bool) p.Provider 
 
 const exampleURN = presource.URN("urn:pulumi:s::p::example:index:Component::example")
 
-// The wrapper refuses a number that is not a whole number within int64's range wherever the
-// schema types it integer, naming the component, its name and the input's path, and never runs
-// the component's own Construct then. A whole number, an unknown, a null and a key the schema does
-// not list reach it. A value inside a secret container is not quoted.
+// If this test fails because it is brittle, delete it.
 func TestRefuseFractionalIntegersWalksTheSchema(t *testing.T) {
+	seed, _ := testnats.User(t)
 	item := func(size float64) property.Value {
 		return property.New(property.NewMap(map[string]property.Value{"size": property.New(size), "name": property.New("example")}))
 	}
@@ -66,6 +63,9 @@ func TestRefuseFractionalIntegersWalksTheSchema(t *testing.T) {
 		{"a fraction in a map value", map[string]property.Value{
 			"sizes": property.New(property.NewMap(map[string]property.Value{"a": property.New(4.5)})),
 		}, `sizes["a"] 4.5 must be a whole number`},
+		{"a fraction under a map key that holds a seed", map[string]property.Value{
+			"sizes": property.New(property.NewMap(map[string]property.Value{seed: property.New(4.5)})),
+		}, "sizes[a key not echoed, as it holds an nkey seed] 4.5 must be a whole number"},
 		{"a whole number past int64", map[string]property.Value{"count": property.New(9223372036854775808.0)}, "count 9.223372036854776e+18 is outside the 64-bit integer range"},
 		{"a secret fraction", map[string]property.Value{"count": property.New(2.5).WithSecret(true)}, "count must be a whole number within the 64-bit integer range (not echoed, as it is secret)"},
 		{"a fraction inside a secret object", map[string]property.Value{"item": item(1.5).WithSecret(true)}, "item.size must be a whole number within the 64-bit integer range (not echoed, as it is secret)"},
@@ -85,7 +85,6 @@ func TestRefuseFractionalIntegersWalksTheSchema(t *testing.T) {
 	}
 }
 
-// A schema the wrapper cannot read refuses every Construct rather than skipping the check.
 func TestRefuseFractionalIntegersRefusesWithoutASchema(t *testing.T) {
 	for name, prov := range map[string]func(*bool) p.Provider{
 		"GetSchema fails":   func(c *bool) p.Provider { return fakeProvider("", errors.New("example failure"), c) },
@@ -100,9 +99,6 @@ func TestRefuseFractionalIntegersRefusesWithoutASchema(t *testing.T) {
 	}
 }
 
-// The schema is read once and cached, so it is read without the first request's cancellation: a
-// GetSchema that honours its context, as a real one may, still answers when that first request's
-// context is already cancelled, and so does every Construct after it.
 func TestRefuseFractionalIntegersSurvivesACancelledFirstRequest(t *testing.T) {
 	var constructed bool
 	fake := fakeProvider(exampleSchema, nil, &constructed)

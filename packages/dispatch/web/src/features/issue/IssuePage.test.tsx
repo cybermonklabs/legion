@@ -1,52 +1,94 @@
-import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { ID_AMBIGUOUS, IDEMPOTENCY_ANSWER_NOT_KEPT } from "@legion/contracts";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  ApprovalGateLine,
+  ArtifactReview,
+  Ask,
+  IssueAskRow,
+  IssueCheckResults,
+  IssueCoverage,
+  IssueDetails,
+  RequirementCoverage,
+  Subscriber,
+  UserIssueState,
+  Version,
+} from "@legion/contracts";
+import {
+  ID_AMBIGUOUS,
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+} from "@legion/contracts/dispatch-api-constants";
+import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
-import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
-import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { pickNamed } from "../../__tests__/list-picks";
-import { answerRequests } from "../../__tests__/network";
 import {
-  artifactRecordHandler,
-  decisionsAndReadMarkHandlers,
-} from "../../__tests__/proof-document";
-import { answerIssuePatches } from "../../__tests__/send-answers";
+  type FakeDocumentRuntime,
+  type FakeEditor,
+  fakeDocumentRuntime,
+  markedText,
+} from "../../__tests__/document-runtime";
+import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { heldNotDisabled, tabComesBackTo } from "../../__tests__/held-press";
+import { expectSaidUnderClosedDetails } from "../../__tests__/in-details";
+import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
+import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
+import { pickIn, pickRepo } from "../../__tests__/issue-picks";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
+import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
+import { answerRequests } from "../../__tests__/network";
+import { createQueryClient } from "../../__tests__/proof-document";
+import { statesOf } from "../../__tests__/registry-states";
+import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
+import { watchScrolls } from "../../__tests__/scroll-box";
+import { answerIssuePatches, answerVersionReviews } from "../../__tests__/send-answers";
+import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { AGENT_LIST_REFILLING, AnswerNotKeptError, ApiError, api } from "../../api/client";
+import {
+  AGENT_LIST_REFILLING,
+  AnswerNotKeptError,
+  ApiError,
+  api,
+  NetworkError,
+} from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
-import type {
-  Agent,
-  ArtifactText,
-  ArtifactVersionText,
-  Ask,
-  GraphReferences,
-  InboxRow,
-  IssueCoverage,
-  IssueDetails,
-  IssueReferences,
-  Project,
-  Subscriber,
-  UserIssueState,
-} from "../../api/types";
-import type { ConnectionCallbacks } from "../doc/connection";
+import { legionIssueQuery } from "../../api/legion-issue";
+import { issueCoverageQuery, issueQuery, standingResultsQuery } from "../../api/queries";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap } from "../../hooks/keymap";
+import { thePageLeftItThere } from "../../lib/readers-place";
+import * as conversationCards from "../conversation/ConversationCards";
+import * as conversationTurns from "../conversation/ConversationTurns";
+import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
+import configuredFalse from "../dashboard/fixtures/legion-issue/configured-false.json";
 import { DocumentRuntime } from "../doc/runtime";
+import {
+  artifact,
+  entryOf,
+  personDecision,
+} from "../issue-page/decisions-filter/decisions-fixtures";
+import {
+  COMMIT,
+  check,
+  result,
+  VERIFICATION_SLUG,
+} from "../issue-page/verification-filter/verification-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
+import { treeRowPath } from "../refs/page-routes";
+import { stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
 import { IssuePage } from "./IssuePage";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -81,6 +123,7 @@ const issue = {
   created_at: "2026-09-09T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
   design_gates: [],
+  due_date: null,
   external_links: [],
   key: "CORE-1",
   labels: [],
@@ -90,6 +133,7 @@ const issue = {
   progress: { tasks: null, children: null },
   parent: null,
   blocked_by: [],
+  needs: [],
   assignee: null,
   claim: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -97,7 +141,7 @@ const issue = {
   decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
   project: "CORE",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -109,13 +153,9 @@ const issue = {
   title: "Review the spec",
   updated_at: "2026-09-09T00:00:00Z",
   verification_artifact_id: "",
-  // `satisfies`, not an annotation: the tests below read `issue.artifacts[0]` and spread the
-  // list, which the route table's `Artifact[] | null` would not let them.
 } satisfies IssueDetails;
 
 const itemComment = {
-  // Anchored: the landing has to wait on the issue to learn which document the anchor names,
-  // which is the case that turned a failed issue read into a permanent "Loading issue…".
   anchor: {
     artifact_id: "artifact-1",
     block_id: null,
@@ -194,13 +234,11 @@ function issueWithExternalLink(url: string): IssueDetails {
   return { ...issue, external_links: [{ url }] };
 }
 
-/** The issue the file's stub is answering for, so the handlers below hand a panel that re-reads
- *  one of its documents the same document the test stubbed. */
 let stubbedIssue: IssueDetails = issue;
 
 function stubIssuePage(
   nextIssue: IssueDetails,
-  inbox: InboxRow[] = [],
+  asks: IssueAskRow[] = [],
   subscribers: Subscriber[] = [],
   state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   agents: Agent[] = []
@@ -210,117 +248,59 @@ function stubIssuePage(
   const originalListIssueAsks = api.listIssueAsks;
   const originalListIssueAskThreads = api.listIssueAskThreads;
   const originalListComments = api.listComments;
-  const originalListIssueMessages = api.listIssueMessages;
+  const originalListCommentThreads = api.listCommentThreads;
   const originalListHandoffs = api.listHandoffs;
-  const originalGetInbox = api.getInbox;
   const originalGetMyState = api.getMyState;
   const originalListAgents = api.listAgents;
+  const originalListAgentStates = api.listAgentStates;
   const originalGetIssueSubscribers = api.getIssueSubscribers;
   const originalListProjects = api.listProjects;
   stubbedIssue = nextIssue;
   api.getIssue = async () => nextIssue;
-  api.getInbox = async () => inbox;
   api.getMyState = async () => ({ "CORE-1": state });
   api.getIssueEvents = async () => [];
-  // The Conversation builds its list from the issue's own asks, comments, messages and handoffs;
-  // it asks the ask list for each thread, where the margin reads the same route without one.
-  api.listIssueAsks = async () => [];
+  api.listIssueAsks = async () => asks;
   api.listIssueAskThreads = async () => [];
   api.listComments = async () => [];
-  api.listIssueMessages = async () => [];
+  api.listCommentThreads = async () => commentThreadPage([]);
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
-  api.getIssueSubscribers = async () => subscribers;
-  // The header reads the shared project list to learn which design-gate steps the project
-  // gates; a list without this issue's project gates nothing, which is the one chip these
-  // tests assert.
+  api.listAgentStates = statesOf(agents);
+  api.getIssueSubscribers = async () => ({ rows: subscribers });
   api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
-    api.getInbox = originalGetInbox;
     api.getMyState = originalGetMyState;
     api.getIssueEvents = originalGetIssueEvents;
     api.listIssueAsks = originalListIssueAsks;
     api.listIssueAskThreads = originalListIssueAskThreads;
     api.listComments = originalListComments;
-    api.listIssueMessages = originalListIssueMessages;
+    api.listCommentThreads = originalListCommentThreads;
     api.listHandoffs = originalListHandoffs;
     api.listAgents = originalListAgents;
+    api.listAgentStates = originalListAgentStates;
     api.getIssueSubscribers = originalGetIssueSubscribers;
     api.listProjects = originalListProjects;
     stubbedIssue = issue;
   };
 }
 
-/**
- * The reads the issue page's own panels make: the header's component line, the Spec tab's
- * requirements, the Artifacts tab's lists, the issue's references, and each document's own
- * record, text, blocks and versions, with the decisions and read marks
- * `decisionsAndReadMarkHandlers` answers. Each is answered with the API's empty shape, so a
- * panel renders its loaded-empty state rather than its error state. A test that asserts one of
- * these spies the `api` method that fetches it (`spyOn(api, "getArtifactText")`) and never
- * reaches these handlers.
- */
-function answerIssuePageReads(): void {
-  answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([])),
-    http.get("/api/v1/issues/:key/coverage", ({ params }) =>
-      Response.json({
-        gaps: [],
-        has_plan: false,
-        issue: String(params.key),
-        requirements: [],
-        spec_artifact_id: "",
-      } satisfies IssueCoverage)
-    ),
-    http.get("/api/v1/issues/:key/artifacts", () => Response.json([])),
-    http.get("/api/v1/issues/:key/references", () =>
-      Response.json({
-        linked_from: [],
-        links: [],
-        members: [],
-        truncated: false,
-      } satisfies IssueReferences)
-    ),
-    http.get("/api/v1/references", ({ request }) =>
-      Response.json({
-        edges: [],
-        node: graphNode({
-          id: new URL(request.url).searchParams.get("to") ?? "",
-          kind: "artifact",
-        }),
-      } satisfies GraphReferences)
-    ),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
-    http.get("/api/v1/artifacts/:id/text", () =>
-      Response.json({
-        markdown: "",
-        token: "sha256:empty",
-        version: null,
-        unsettled: true,
-      } satisfies ArtifactText)
-    ),
-    http.get("/api/v1/artifacts/:id/versions/:version", ({ params }) =>
-      Response.json({
-        authors: [],
-        created_at: "2026-09-09T00:00:00Z",
-        markdown: "",
-        named: false,
-        number: Number(params.version),
-        summary: null,
-      } satisfies ArtifactVersionText)
-    ),
-    // The document the page re-reads is the one the stubbed issue carries.
-    artifactRecordHandler((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id)),
-    ...decisionsAndReadMarkHandlers()
-  );
-}
-
-beforeEach(answerIssuePageReads);
+beforeEach(() =>
+  answerIssuePageReads((id) => (stubbedIssue.artifacts ?? []).find((each) => each.id === id))
+);
 
 function CurrentRoute() {
   const location = useLocation();
   return <output data-testid="current-route">{`${location.pathname}${location.search}`}</output>;
+}
+
+function BackButton() {
+  const navigate = useNavigate();
+  return (
+    <button onClick={() => navigate(-1)} type="button">
+      Back
+    </button>
+  );
 }
 
 function renderIssuePage(
@@ -329,13 +309,10 @@ function renderIssuePage(
   seedText?: string,
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  })
+  }),
+  back = false
 ) {
   const runtime = fakeDocumentRuntime({ text: seedText });
-  // Each document connection is told once that it has synced: by the timer below if the page has
-  // opened it by then, else by a row that waits for the connection and then calls
-  // `syncOpenedDocuments` itself. The page opens a document's connection only once that document's
-  // reads have answered, which can be after the timer.
   const told = new Set<ConnectionCallbacks>();
   const syncOpenedDocuments = () => {
     for (const callbacks of runtime.callbacks) {
@@ -352,6 +329,7 @@ function renderIssuePage(
           <DocumentRuntime.Provider value={runtime.runtime}>
             <MarginProvider>
               <CurrentRoute />
+              {back ? <BackButton /> : null}
               {navigateTo === undefined ? null : (
                 <Link to={navigateTo}>Navigate to test route</Link>
               )}
@@ -365,10 +343,35 @@ function renderIssuePage(
     </MemoryRouter>
   );
   window.setTimeout(syncOpenedDocuments);
-  return { ...view, runtime, syncOpenedDocuments };
+  return { ...view, queryClient, runtime, syncOpenedDocuments };
 }
 
-// Details is the reader's to open, and stays open for them: each row starts with it closed.
+type ViewName = "Conversation" | "Spec" | "Verification" | "Decisions" | "Plan";
+
+function viewTab(name: ViewName): HTMLElement {
+  return within(screen.getByRole("tablist", { name: "Issue detail" })).getByRole("tab", { name });
+}
+
+function viewPanel(name: ViewName): HTMLElement {
+  const panel = document.getElementById(`issue-${name.toLowerCase()}-panel`);
+  if (panel === null) throw new Error(`the page draws no ${name} panel`);
+  return panel;
+}
+
+function expectView(name: ViewName): void {
+  expect(viewTab(name)).toHaveAttribute("aria-selected", "true");
+  expect(viewPanel(name).hidden, `the ${name} panel is hidden`).toBe(false);
+}
+
+async function findView(name: ViewName): Promise<void> {
+  await waitFor(() => expectView(name));
+}
+
+async function openView(user: UserEvent, name: ViewName): Promise<void> {
+  const tab = viewTab(name);
+  if (tab.getAttribute("aria-selected") !== "true") await user.click(tab);
+}
+
 afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
 
 async function openSubscribedAgents(count: number) {
@@ -383,7 +386,6 @@ async function openSubscribedAgents(count: number) {
 
 async function expectCreator(label: string): Promise<HTMLElement> {
   const details = await openIssueDetails(userEvent.setup());
-  // `AgentName` draws the name; the span around it carries the whole label as its `title`.
   const creator = await within(details).findByTitle(label);
   expect(creator.textContent).toBe(label);
   expect(within(details).getByTestId("issue-details-opened-by").textContent).toBe(
@@ -467,8 +469,6 @@ test("IssuePage omits creator metadata for historical issues", async () => {
 });
 
 test("IssuePage's header warns when nobody holds the route, and adds nothing when it is live", async () => {
-  // The warning sits in the header's Attention group, which wraps with the state row, never in
-  // Details, which a reader may keep closed.
   const stateRow = async () => screen.findByTestId("issue-state-actions");
 
   const unheld = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
@@ -477,6 +477,8 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
     const marker = within(await stateRow()).getByTestId("issue-route-unreachable");
     expect(marker).toHaveTextContent("role:sre:");
     expect(marker).toHaveTextContent("Nobody holds it right now");
+    expect(marker.querySelector('svg[data-icon="warning"]')).not.toBeNull();
+    expect(marker.textContent).not.toContain("⚠");
   } finally {
     unheldView.unmount();
     unheld();
@@ -515,8 +517,6 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
     unjudged();
   }
 
-  // A listener that is refilling its agent list says so: the route is unknown for that reason,
-  // never unheld.
   const refilling = stubIssuePage({
     ...issue,
     route: "role:sre",
@@ -537,20 +537,23 @@ test("IssuePage's header warns when nobody holds the route, and adds nothing whe
   }
 });
 
-// A refusal a Details row holds stays with the row when Details closes, and the header says it,
-// named by its row, until Details opens again: a write refused out of sight is never lost.
+const repositoryTrigger = (details: HTMLElement) => () =>
+  within(details).getByRole("button", { name: pickNamed(`Repository of ${issue.key}`) });
+
 test("IssuePage says a refused Details write under the header while Details is closed, and keeps it in its row", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const patchIssue = answerIssuePatches().mockResolvedValue(issue);
+  const patchIssue = answerIssuePatches().mockRejectedValue(
+    new ApiError(400, { code: "INVALID_ISSUE", error: "repo zed/elsewhere is not allowed" })
+  );
   const view = renderIssuePage();
   try {
     const details = await openIssueDetails(user);
-    const box = within(details).getByLabelText(`Repository of ${issue.key}`);
-    await user.clear(box);
-    await user.type(box, "not a repository{Enter}");
+    await pickRepo(user, repositoryTrigger(details), "zed/elsewhere");
     const row = within(details).getByTestId("issue-details-repository");
-    expect(within(row).getByRole("alert")).toHaveTextContent("Write the repository as owner/name.");
+    expect(await within(row).findByRole("alert")).toHaveTextContent(
+      "repo zed/elsewhere is not allowed"
+    );
     expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
 
     const toggle = within(screen.getByTestId("issue-header")).getByRole("button", {
@@ -560,11 +563,74 @@ test("IssuePage says a refused Details write under the header while Details is c
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(details).not.toBeVisible();
     expect(await screen.findByTestId("issue-details-refusals")).toHaveTextContent(
-      "Repository: Write the repository as owner/name."
+      "Repository: repo zed/elsewhere is not allowed"
     );
 
     await user.click(toggle);
-    expect(within(row).getByRole("alert")).toHaveTextContent("Write the repository as owner/name.");
+    expect(within(row).getByRole("alert")).toHaveTextContent("repo zed/elsewhere is not allowed");
+    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test.each(lateEndings)(
+  "IssuePage's closed Details says what a repository write %s may have done, unless the reader stopped it",
+  async (_ending, { end, stopped }) => {
+    const restore = stubIssuePage(issue);
+    const patchIssue = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
+    );
+    const view = renderIssuePage();
+    try {
+      const details = await openIssueDetails(userEvent.setup());
+      jest.useFakeTimers();
+      await pickRepo(userOnFakeClock(), repositoryTrigger(details), "zed/elsewhere");
+      await end(view.queryClient, patchIssue);
+      const said = within(within(details).getByTestId("issue-details-repository"));
+      const words = stoppedWriteNote("the repository of CORE-1", "saved", {
+        method: "PATCH",
+        stopped,
+      });
+      expect(said.getByRole("alert")).toHaveTextContent(words);
+      expectSaidUnderClosedDetails("Repository", words, stopped);
+    } finally {
+      realClock();
+      view.unmount();
+      patchIssue.mockRestore();
+      restore();
+    }
+  }
+);
+
+test("IssuePage's closed Details says nothing of a name the open Repository list refused, which wrote nothing", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const patchIssue = answerIssuePatches().mockResolvedValue(issue);
+  const view = renderIssuePage();
+  try {
+    const details = await openIssueDetails(user);
+    const trigger = repositoryTrigger(details);
+    await user.click(trigger());
+    const panel = within(panelOf(trigger()));
+    await user.click(panel.getByRole("combobox"));
+    await user.paste("not a repository");
+    await user.keyboard("{Enter}");
+    expect(panel.getByText("Write the repository as owner/name.")).toBeVisible();
+    expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
+
+    const toggle = within(screen.getByTestId("issue-header")).getByRole("button", {
+      name: "Details",
+    });
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(details).not.toBeVisible();
+    expect(
+      screen.queryByRole("listbox", { name: `Repository of ${issue.key} options` })
+    ).toBeNull();
     expect(screen.queryByTestId("issue-details-refusals")).not.toBeInTheDocument();
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
@@ -574,29 +640,27 @@ test("IssuePage says a refused Details write under the header while Details is c
   }
 });
 
-// A repository write Dispatch refuses shows its words and a Retry in its row. With Details closed
-// the header says the words alone, named by the row: no Retry, which nothing there can press.
 test("IssuePage says a repository write Dispatch refused under the closed Details by its words alone, with no Retry", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const patchIssue = answerIssuePatches().mockRejectedValue(
-    new ApiError(400, { code: "INVALID_ISSUE", error: "repo acme/widgets is not allowed" })
+    new ApiError(400, { code: "INVALID_ISSUE", error: "repo zed/elsewhere is not allowed" })
   );
   const view = renderIssuePage();
   try {
     const details = await openIssueDetails(user);
-    const box = within(details).getByLabelText(`Repository of ${issue.key}`);
-    await user.clear(box);
-    await user.type(box, "acme/widgets{Enter}");
+    await pickRepo(user, repositoryTrigger(details), "zed/elsewhere");
     const row = within(details).getByTestId("issue-details-repository");
-    expect(await within(row).findByText("repo acme/widgets is not allowed")).toBeDefined();
+    expect(await within(row).findByRole("alert")).toHaveTextContent(
+      "repo zed/elsewhere is not allowed"
+    );
     expect(within(row).getByRole("button", { name: "Retry" })).toBeDefined();
 
     await user.click(
       within(screen.getByTestId("issue-header")).getByRole("button", { name: "Details" })
     );
     const refusals = await screen.findByTestId("issue-details-refusals");
-    expect(refusals.textContent).toBe("Repository: repo acme/widgets is not allowed");
+    expect(refusals.textContent).toBe("Repository: repo zed/elsewhere is not allowed");
     expect(within(refusals).queryByRole("button")).toBeNull();
   } finally {
     view.unmount();
@@ -605,8 +669,6 @@ test("IssuePage says a repository write Dispatch refused under the closed Detail
   }
 });
 
-// A failed read is no refusal: the priorities that could not be read say so in their row, and
-// the closed header says nothing of it.
 test("IssuePage keeps a failed read of the priorities in its Details row, not under the closed header", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({
@@ -633,15 +695,14 @@ test("IssuePage keeps a failed read of the priorities in its Details row, not un
   }
 });
 
-// The priorities' picker saves what it staged as it closes, whichever way it closes (#4316). A
-// press on Details is a press outside it, so closing Details over an open picker closes the
-// picker first and saves its pick: the reader loses nothing they ticked, and the panel closes
-// with no picker left open in it.
 test("IssuePage's Details, closed over an open priorities picker, closes the picker and saves its pick", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const priorities = spyOn(api, "listPriorities").mockResolvedValue({
-    priorities: [{ id: "priority-1", order: 1, project: "CORE", title: "Ship the layout rule" }],
+    items: [{ id: "priority-1", order: 1, project: "CORE", title: "Ship the layout rule" }],
+    limit: 200,
+    offset: 0,
+    total: 1,
   } as never);
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...issue,
@@ -669,9 +730,6 @@ test("IssuePage's Details, closed over an open priorities picker, closes the pic
   }
 });
 
-// The route's warnings speak for the saved route: they hide only while a route save is in
-// flight, and a refused save leaves the saved route, so its warning is back at once, with Details
-// open or closed.
 test("IssuePage hides the route's warning only while a route save is in flight, and shows it again when the save is refused", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
@@ -708,10 +766,6 @@ test("IssuePage hides the route's warning only while a route save is in flight, 
     restore();
   }
 });
-// A route save that lands with no answer kept by Dispatch is read back with the issue: until
-// that read returns, the issue the page holds still names the route before the save, and the
-// warnings must not judge that old route as the saved one (dispatch://INFRA-5200). They come back
-// for the route the read brings.
 test("IssuePage hides the route's warnings after a save with no answer until the issue is read again", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
@@ -728,7 +782,6 @@ test("IssuePage hides the route's warnings after a save with no answer until the
     await user.clear(routeInput);
     await user.type(routeInput, "role:other");
 
-    // The read the save starts is held, so the page keeps the issue as it was.
     const reread = Promise.withResolvers<IssueDetails>();
     api.getIssue = () => reread.promise;
     await user.click(screen.getByRole("button", { name: "Save route" }));
@@ -751,8 +804,6 @@ test("IssuePage hides the route's warnings after a save with no answer until the
   }
 });
 
-// The route editor lives in Details. Closing Details over an edit not saved gives the edit up,
-// as Cancel does: the header shows the saved route's warning again, and nothing is written.
 test("IssuePage's Details, closed over a route edit not saved, gives the edit up and shows the route's warning again", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage({ ...issue, route: "role:sre", route_status: "no_holder" });
@@ -767,7 +818,6 @@ test("IssuePage's Details, closed over a route edit not saved, gives the edit up
     const routeInput = await screen.findByLabelText("Message route");
     await user.clear(routeInput);
     await user.type(routeInput, "role:draft");
-    // A draft changes nothing saved, so the saved route's warning stays on the header.
     expect(within(stateRow).getByTestId("issue-route-unreachable")).toBeDefined();
 
     const details = within(screen.getByTestId("issue-header")).getByRole("button", {
@@ -779,7 +829,6 @@ test("IssuePage's Details, closed over a route edit not saved, gives the edit up
       "Nobody holds it right now"
     );
 
-    // Opened again, the row shows the saved route, not the draft.
     await user.click(details);
     expect(
       await screen.findByRole("button", { name: "Messages default to role:sre" })
@@ -793,10 +842,6 @@ test("IssuePage's Details, closed over a route edit not saved, gives the edit up
   }
 });
 
-// A route whose holder has missed its heartbeats is neither unreachable nor unjudged: the
-// listener judged it and said the session is stalled, and what is sent to the issue waits for
-// it. Folding that into either of the other two markers tells a reader to re-staff a role that
-// is still held, or hides that anything is wrong at all (dispatch://INFRA-392).
 test("IssuePage's header marks an unresponsive route holder apart from an unheld and a refilling route", async () => {
   const stateRow = async () => screen.findByTestId("issue-state-actions");
 
@@ -821,7 +866,6 @@ test("IssuePage's header marks an unresponsive route holder apart from an unheld
     stalled();
   }
 
-  // The other two states leave this marker off, so the three never read as one another.
   for (const reach of [
     { route_status: "no_holder" } as const,
     { route_status: "unknown", route_status_reason: "refilling" } as const,
@@ -840,8 +884,6 @@ test("IssuePage's header marks an unresponsive route holder apart from an unheld
 });
 
 test("IssuePage omits creator metadata when an issue response omits it", async () => {
-  // IssueDetails models the supported wire contract; this fixture probes a future raw response
-  // that omits the optional value rather than serializing it as null.
   const issueWithoutCreator = { ...issue, created_by: undefined } as unknown as IssueDetails;
   const restore = stubIssuePage(issueWithoutCreator);
   const view = renderIssuePage();
@@ -862,8 +904,6 @@ test("IssuePage shows subscribed agents with their title and their running state
     [],
     [
       subscriber("0123456789abcdef", "Planner (live)", true),
-      // The subscribers endpoint's own `live` is a second snapshot of the listener; the chip
-      // shows the registry's state, as every agent on the page does.
       subscriber("fedcba9876543210", "Historical (offline)", true),
     ],
     undefined,
@@ -917,7 +957,13 @@ test("IssuePage disables Unsubscribe and explains why for a subscriber reachable
     const subscribed = await openSubscribedAgents(1);
     expect(within(subscribed).getByText("via notifications.dispatch.>")).toBeDefined();
     const unsubscribeButton = within(subscribed).getByRole("button", { name: "Unsubscribe" });
-    expect(unsubscribeButton).toHaveProperty("disabled", true);
+    expect(unsubscribeButton).toHaveAttribute("aria-disabled", "true");
+    expect(unsubscribeButton).toHaveAccessibleDescription(
+      "Subscribed only via notifications.dispatch.>, which also covers other issues and documents — cannot unsubscribe just this one"
+    );
+    await userEvent.click(unsubscribeButton);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(await tabComesBackTo(userEvent.setup(), unsubscribeButton)).toBe(false);
   } finally {
     view.unmount();
     restore();
@@ -957,20 +1003,17 @@ test("IssuePage lists project labels with issue labels selected and filters them
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-    { ...issue, key: "CORE-2", labels: ["frontend", "backend"], open_asks: 0 },
-    { ...issue, key: "CORE-3", labels: ["docs"], open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["BUG", " frontend ", "backend", "docs"],
+  });
   const view = renderIssuePage();
 
   try {
     await user.click(await screen.findByRole("button", { name: "Edit labels" }));
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
-    await waitFor(() => expect(listIssues).toHaveBeenCalledWith({ project: "CORE" }));
+    await waitFor(() => expect(getProjectLabels).toHaveBeenCalledWith("CORE"));
     expect(screen.getByRole("option", { name: "bug" })).toHaveAttribute("aria-selected", "true");
-    // "frontend" is a label of the project's list, which the picker draws once that request has
-    // answered, not when it is made; "bug" is the issue's own and is drawn at once.
+    expect(screen.queryByRole("option", { name: /^BUG$/ })).not.toBeInTheDocument();
     expect(await screen.findByRole("option", { name: "frontend" })).toHaveAttribute(
       "aria-selected",
       "false"
@@ -983,7 +1026,7 @@ test("IssuePage lists project labels with issue labels selected and filters them
     expect(screen.queryByRole("option", { name: "backend" })).not.toBeInTheDocument();
   } finally {
     view.unmount();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
@@ -992,10 +1035,9 @@ test("IssuePage creates a label from the multi-select and saves the final draft 
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-    { ...issue, key: "CORE-2", labels: ["frontend"], open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["bug", "frontend"],
+  });
   const patchIssue = answerIssuePatches().mockResolvedValue({
     ...labeledIssue,
     labels: ["bug", "urgent"],
@@ -1019,23 +1061,16 @@ test("IssuePage creates a label from the multi-select and saves the final draft 
   } finally {
     view.unmount();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
+    getProjectLabels.mockRestore();
     restore();
   }
 });
 
 test("IssuePage shows the labels the server stored after a save, so s and ſ show as one", async () => {
-  // Dispatch keeps two labels as one where Go's `strings.EqualFold` matches them, and it matches
-  // "ſ" (U+017F) with "s". The editor compares labels with `toLowerCase`, which keeps them apart,
-  // so it sends both. The page must then show the labels in Dispatch's answer, not its own draft.
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["s"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
-  // The test holds the answer until the save shows as in flight. Before the answer lands, the
-  // closed editor shows the issue's old labels. A check made then passes with any answer.
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["s"] });
   const save = Promise.withResolvers<IssueDetails>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   const view = renderIssuePage();
@@ -1060,7 +1095,6 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
       save.resolve({ ...labeledIssue, labels: ["s"] });
       await save.promise;
     });
-    // The save ends only after its answer is in the issue's cache.
     await waitFor(() => expect(trigger).not.toHaveTextContent("Saving labels…"));
 
     const row = screen.getByTestId("issue-labels");
@@ -1068,8 +1102,8 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
     expect(within(row).queryByText("\u017f")).not.toBeInTheDocument();
   } finally {
     view.unmount();
+    getProjectLabels.mockRestore();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
     restore();
   }
 });
@@ -1078,9 +1112,9 @@ test("IssuePage does not save after a label is toggled off and back on", async (
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug", "api"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["bug", "api"],
+  });
   const patchIssue = answerIssuePatches().mockResolvedValue(labeledIssue);
   const view = renderIssuePage();
 
@@ -1101,8 +1135,8 @@ test("IssuePage does not save after a label is toggled off and back on", async (
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    getProjectLabels.mockRestore();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
     restore();
   }
 });
@@ -1111,9 +1145,7 @@ test("IssuePage returns focus to the label trigger when Escape closes an unchang
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["bug"] };
   const restore = stubIssuePage(labeledIssue);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([
-    { ...labeledIssue, open_asks: 0 },
-  ]);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["bug"] });
   const patchIssue = answerIssuePatches().mockResolvedValue(labeledIssue);
   const view = renderIssuePage();
 
@@ -1128,8 +1160,114 @@ test("IssuePage returns focus to the label trigger when Escape closes an unchang
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
+    getProjectLabels.mockRestore();
     patchIssue.mockRestore();
-    listIssues.mockRestore();
+    restore();
+  }
+});
+
+test("IssuePage offers no `l` while the labels trigger is held by its save, and `l` opens nothing", async () => {
+  const user = userEvent.setup();
+  const labeledIssue = { ...issue, labels: ["bug"] };
+  const restore = stubIssuePage(labeledIssue);
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["bug"] });
+  const save = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderIssuePage();
+  const labelsKey = () =>
+    appKeymap.describe().find((entry) => entry.scope === "issue" && entry.id === "labels");
+
+  try {
+    const trigger = await screen.findByRole("button", { name: "Edit labels" });
+    expect(labelsKey()?.enabled).toBe(true);
+    await user.click(trigger);
+    await screen.findByRole("combobox", { name: "Search or create label" });
+    await user.click(screen.getByRole("option", { name: "bug" }));
+    await user.click(trigger);
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { labels: [] }, keyedAttempt)
+    );
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-disabled", "true"));
+
+    await user.keyboard("l");
+    expect(
+      screen.queryByRole("combobox", { name: "Search or create label" })
+    ).not.toBeInTheDocument();
+    expect(labelsKey()?.enabled).toBe(false);
+    expect(appKeymap.actions().some((action) => action.id === "labels")).toBe(false);
+
+    await act(async () => save.resolve({ ...labeledIssue, labels: [] }));
+    await waitFor(() => expect(trigger).not.toHaveAttribute("aria-disabled"));
+    expect(labelsKey()?.enabled).toBe(true);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    getProjectLabels.mockRestore();
+    restore();
+  }
+});
+
+test("IssuePage's `e` opens the title's editor through the Edit title button", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const view = renderIssuePage();
+
+  try {
+    const edit = await screen.findByRole("button", { name: "Edit title" });
+    let presses = 0;
+    edit.addEventListener("click", () => {
+      presses += 1;
+    });
+    await user.keyboard("e");
+    const editor = await screen.findByRole("textbox", { name: "Issue title" });
+    expect(editor).toHaveFocus();
+    expect(editor).toHaveValue(issue.title);
+    expect(presses).toBe(1);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("IssuePage takes a digit or a binding's letter typed on the closed Assignee trigger as the list's search, and the digit writes the priority from the page", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, priority: 3 });
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
+  const view = renderIssuePage();
+
+  try {
+    const assignee = await screen.findByRole("button", { name: /^Assignee of CORE-1\b/ });
+    await act(async () => assignee.focus());
+    expect(document.activeElement === assignee).toBe(true);
+    for (const [keys, typed] of [
+      ["2", "2"],
+      ["e", "e"],
+      ["l", "l"],
+      ["t", "t"],
+      ["{Shift>}P{/Shift}", "P"],
+    ] as const) {
+      await user.keyboard(keys);
+      const search = await screen.findByRole("combobox", { name: "Search people" });
+      expect((search as HTMLInputElement).value, typed).toBe(typed);
+      expect(screen.queryByRole("textbox", { name: "Issue title" }), typed).toBeNull();
+      expect(screen.queryByRole("combobox", { name: "Search or create label" }), typed).toBeNull();
+      await user.keyboard("{Escape}");
+      expect(document.activeElement === assignee, typed).toBe(true);
+    }
+    expect(screen.getByRole("button", { name: "Pin issue" })).toBeTruthy();
+    expectView("Spec");
+    await act(async () => assignee.blur());
+    await user.keyboard("3");
+
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { priority: 3 }, keyedAttempt)
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    listUsers.mockRestore();
     restore();
   }
 });
@@ -1153,8 +1291,6 @@ test("IssuePage shows a retryable error and hides the section when the subscribe
   }
 });
 
-// A refilling agent list is not an unreachable listener, and a failed read counts nobody: the
-// header's toggle drops its number rather than say the issue has no subscribers.
 test("IssuePage says the agent list is refilling and counts no subscribers from a failed read", async () => {
   const restore = stubIssuePage(issue);
   api.getIssueSubscribers = async () => {
@@ -1178,32 +1314,37 @@ test("IssuePage says the agent list is refilling and counts no subscribers from 
   }
 });
 
-test("IssuePage unsubscribes an agent after confirming the dialog", async () => {
+test("IssuePage requests an agent's unsubscribe after confirming the dialog, and keeps the agent, marked", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  let currentSubscribers = [subscriber("0123456789abcdef", "Planner (live)")];
-  api.getIssueSubscribers = async () => currentSubscribers;
-  const unsubscribeCalls: [string, string][] = [];
-  api.unsubscribeIssueSession = async (key, sessionId) => {
-    unsubscribeCalls.push([key, sessionId]);
-    currentSubscribers = [];
-  };
+  let currentSubscribers: Subscriber[] = [subscriber("0123456789abcdef", "Planner (live)")];
+  api.getIssueSubscribers = async () => ({ rows: currentSubscribers });
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
+    currentSubscribers = currentSubscribers.map((row) => ({ ...row, unsubscribe_requested: true }));
+  });
   const view = renderIssuePage();
 
   try {
     const subscribed = await openSubscribedAgents(1);
     await within(subscribed).findByText("Planner (live)");
-    await user.click(within(subscribed).getByRole("button", { name: "Unsubscribe" }));
+    const button = within(subscribed).getByRole("button", { name: "Unsubscribe" });
+    expect(await tabComesBackTo(user, button)).toBe(true);
+    await user.click(button);
 
     const dialog = await screen.findByRole("dialog", { name: "Unsubscribe" });
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
 
-    await waitFor(() => expect(unsubscribeCalls).toEqual([["CORE-1", "0123456789abcdef"]]));
     await waitFor(() =>
-      expect(screen.queryByRole("region", { name: "Subscribed agents" })).not.toBeInTheDocument()
+      expect(unsubscribe.mock.calls.map(([key, session]) => [key, session])).toEqual([
+        ["CORE-1", "0123456789abcdef"],
+      ])
     );
+    expect(await within(subscribed).findByText("Unsubscribe requested")).toBeVisible();
+    expect(within(subscribed).getByText("Planner (live)")).toBeVisible();
+    expect(within(subscribed).queryByRole("button", { name: "Unsubscribe" })).toBeNull();
   } finally {
     view.unmount();
+    unsubscribe.mockRestore();
     restore();
   }
 });
@@ -1211,10 +1352,7 @@ test("IssuePage unsubscribes an agent after confirming the dialog", async () => 
 test("IssuePage cancels an unsubscribe confirmation without calling the mutation", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue, [], [subscriber("0123456789abcdef", "Planner (live)")]);
-  let unsubscribeCalled = false;
-  api.unsubscribeIssueSession = async () => {
-    unsubscribeCalled = true;
-  };
+  const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockResolvedValue(undefined);
   const view = renderIssuePage();
 
   try {
@@ -1224,15 +1362,20 @@ test("IssuePage cancels an unsubscribe confirmation without calling the mutation
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(unsubscribeCalled).toBe(false);
+    expect(unsubscribe).not.toHaveBeenCalled();
     expect(within(subscribed).getByText("Planner (live)")).toBeDefined();
   } finally {
     view.unmount();
+    unsubscribe.mockRestore();
     restore();
   }
 });
 
-const prTitleOnPullRequest = { check_suite_id: 10, event: "pull_request", name: "PR Title" };
+const prTitleOnPullRequest = {
+  check_suite_id: 10,
+  event: "pull_request",
+  path: ".github/workflows/pr-title.yml",
+};
 
 for (const fixture of [
   {
@@ -1253,8 +1396,6 @@ for (const fixture of [
     name: "pending checks",
     workflowRuns: [prTitleOnPullRequest],
   },
-  // A run a newer run of the same check, workflow and event replaced does not count, as GitHub's
-  // merge reads it.
   {
     checkRuns: [
       { check_suite: { id: 10 }, conclusion: "cancelled", id: 1, status: "completed" },
@@ -1266,10 +1407,9 @@ for (const fixture of [
     workflowRuns: [
       prTitleOnPullRequest,
       { ...prTitleOnPullRequest, check_suite_id: 11 },
-      { check_suite_id: 12, event: "pull_request", name: "CI" },
+      { check_suite_id: 12, event: "pull_request", path: ".github/workflows/ci.yml" },
     ],
   },
-  // A failed run of one event still blocks beside a passing run of the same check on another.
   {
     checkRuns: [
       { check_suite: { id: 10 }, conclusion: "failure", id: 1, status: "completed" },
@@ -1282,8 +1422,6 @@ for (const fixture of [
       { ...prTitleOnPullRequest, check_suite_id: 11, event: "pull_request_review" },
     ],
   },
-  // GitHub leaves a run whose event it does not evaluate out of a pull request's checks (an inline
-  // review comment's run on sjawhar/legion#2234 and #2059): its failure or wait does not count.
   {
     checkRuns: [
       { check_suite: { id: 10 }, conclusion: "success", id: 1, status: "completed" },
@@ -1298,8 +1436,6 @@ for (const fixture of [
       { ...prTitleOnPullRequest, check_suite_id: 12, event: "workflow_dispatch" },
     ],
   },
-  // A check run no workflow run made (an external App's) is its name and App: the App's newer run
-  // replaces its older one.
   {
     checkRuns: [
       {
@@ -1321,7 +1457,6 @@ for (const fixture of [
     name: "an external App's failed check its newer run passed",
     workflowRuns: [prTitleOnPullRequest],
   },
-  // The same check name from two Apps is two checks: one App's failure still blocks.
   {
     checkRuns: [
       {
@@ -1342,6 +1477,101 @@ for (const fixture of [
     checks: "failure",
     name: "one check name failed for one external App and passed for another",
     workflowRuns: [prTitleOnPullRequest],
+  },
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 21 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "failure",
+    name: "one check name failed in an older Actions workflow and passed in a newer one, both unlisted",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  {
+    checkRuns: [
+      { app: null, check_suite: { id: 20 }, conclusion: "failure", id: 1, status: "completed" },
+      { app: null, check_suite: { id: 21 }, conclusion: "success", id: 2, status: "completed" },
+    ],
+    checks: "failure",
+    name: "one check name failed in an older suite of no App and passed in a newer one, both unlisted",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "success",
+    name: "an unlisted Actions suite's failed check its newer run in the suite passed",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        name: "build",
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "success",
+        id: 2,
+        name: "test",
+        status: "completed",
+      },
+    ],
+    checks: "failure",
+    name: "two checks of one unlisted Actions suite, the older one failed",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 10 },
+        conclusion: "cancelled",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 11 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "success",
+    name: "a cancelled Actions check its newer run of the same listed workflow passed",
+    workflowRuns: [prTitleOnPullRequest, { ...prTitleOnPullRequest, check_suite_id: 11 }],
   },
 ]) {
   test(`IssuePage renders a merged pull request with ${fixture.name}`, async () => {
@@ -1378,7 +1608,6 @@ for (const fixture of [
     const view = renderIssuePage();
 
     try {
-      // The issue's pull requests are a row of Details.
       await openIssueDetails(userEvent.setup());
       const pullRequests = await screen.findByTestId("issue-details-pull-requests");
       await within(pullRequests).findByText("Merge native Dispatch");
@@ -1418,8 +1647,6 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
 
   try {
     await openIssueDetails(userEvent.setup());
-    // Only once the check-runs query has failed does the assertion mean anything: while it is
-    // still pending the pre-fix code showed the title too.
     await waitFor(() =>
       expect(
         queryClient.getQueryState([
@@ -1429,8 +1656,6 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
         ])?.status
       ).toBe("error")
     );
-    // The failed check-runs read says the checks are unavailable where their result would stand
-    // (INFRA-5200, c-review F5); the loaded title and state stay.
     const link = screen.getByRole("link", { name: /#7 Keep the title when checks vanish/ });
     expect(within(link).getByText("Keep the title when checks vanish")).toBeDefined();
     expect(within(link).getByText("open")).toBeDefined();
@@ -1443,8 +1668,6 @@ test("IssuePage keeps a pull request's title and state when only its check-runs 
   }
 });
 
-// The CLI and an agent send a link as its address alone, and the server stores it as kind `url`:
-// a pull request linked that way is a pull request all the same, told by its address.
 test("IssuePage lists a pull request stored as kind url under Pull requests with its checks, and another address under Links", async () => {
   const restore = stubIssuePage({
     ...issue,
@@ -1484,7 +1707,9 @@ test("IssuePage lists a pull request stored as kind url under Pull requests with
     if (path === "repos/owner/repository/actions/runs?head_sha=abcdef&per_page=100&page=1") {
       return new Response(
         JSON.stringify({
-          workflow_runs: [{ check_suite_id: 11, event: "pull_request", id: 31, name: "CI" }],
+          workflow_runs: [
+            { check_suite_id: 11, event: "pull_request", id: 31, path: ".github/workflows/ci.yml" },
+          ],
         }),
         { headers: { "Content-Type": "application/json" } }
       );
@@ -1538,32 +1763,12 @@ test("IssuePage continues to unfurl GitHub issues through the issues endpoint", 
   }
 });
 
-test("IssuePage opens the Spec tab and leaves open asks out of the main column", async () => {
-  const restore = stubIssuePage(issue, [
-    {
-      ...openIssueAsk,
-      last_reply: null,
-      priority: issue.priority,
-      priority_from: issue.priority_from,
-      resolved_priority: issue.resolved_priority,
-      snoozed_until: null,
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-    },
-  ]);
+test("IssuePage opens the Spec tab at the bare address and leaves open asks out of the main column", async () => {
+  const restore = stubIssuePage(issue, [{ ...openIssueAsk, last_reply: null }]);
   const view = renderIssuePage("/issues/CORE-1");
 
   try {
-    await screen.findByRole("tab", { name: "Spec", selected: true });
+    await findView("Spec");
     expect(screen.getByRole("tab", { name: "Conversation", selected: false })).toBeDefined();
     expect(screen.getByRole("tab", { name: "Children", selected: false })).toBeDefined();
     expect(screen.getByRole("tab", { name: "Activity", selected: false })).toBeDefined();
@@ -1574,15 +1779,152 @@ test("IssuePage opens the Spec tab and leaves open asks out of the main column",
   }
 });
 
-// `t a` is already Artifacts, so Activity's chord is `t v`; it reaches the same tablist button a
-// click does, and the route it lands on is the tab's own.
+test.each([
+  { tab: "Dashboard", pass: "1/1", unread: "0/1" },
+  { tab: "Verification", pass: "yes", unread: "unknown" },
+] as const)(
+  "legacy $tab rereads issue results when reopened without a check event",
+  async ({ tab, pass, unread }) => {
+    const verification = {
+      ...artifact("artifact-verification", VERIFICATION_SLUG),
+      role: "verification",
+    } as const;
+    const restore = stubIssuePage({
+      ...issue,
+      artifacts: [...issue.artifacts, verification],
+      verification_artifact_id: verification.id,
+    });
+    const run = "browser-tests";
+    const block = check({ block_id: "c-ci", ci_check: run, run: "" });
+    const recorded = result({
+      actor: { kind: "github_app", id: "github-actions" },
+      check_block_id: block.block_id,
+      id: "ci-run:9001",
+      role: "ci",
+      run,
+      session: "",
+    });
+    const ci = { commit: COMMIT, repo: "acme/widgets", run };
+    let available = true;
+    let requests = 0;
+    answerRequests(
+      http.get(`/api/v1/issues/${issue.key}/results`, () => {
+        requests++;
+        return Response.json({
+          checks: [
+            available
+              ? {
+                  ...block,
+                  ci: {
+                    ...ci,
+                    case: "success",
+                    detail: `CI run ${run} passed.`,
+                    line: `- Check ${block.block_id} passed`,
+                    result: recorded.id,
+                    state: "pass",
+                  },
+                  pass_stands: { answer: "yes", roles: ["ci"] },
+                  results: [recorded],
+                }
+              : {
+                  ...block,
+                  ci: {
+                    ...ci,
+                    case: "read_failed",
+                    detail: `Dispatch could not read CI run ${run}.`,
+                    line: `- Check ${block.block_id} has no result (read_failed)`,
+                    state: "unread",
+                  },
+                  pass_stands: { answer: "unknown", reason: "read_failed" },
+                },
+          ],
+          issue: issue.key,
+          verification_artifact_id: verification.id,
+        } satisfies IssueCheckResults);
+      }),
+      http.get("/api/v1/reference-targets", () => Response.json({ targets: [] }))
+    );
+    const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+    client.setQueryData(legionIssueQuery(issue.key).queryKey, {
+      ...configuredFalse,
+      issue: issue.key,
+      project: issue.project,
+    });
+    const key = standingResultsQuery(issue.key, tab === "Verification").queryKey;
+    const user = userEvent.setup();
+    const view = renderIssuePage(`/issues/${issue.key}/spec`, undefined, undefined, client);
+
+    function statusElement(panel: HTMLElement): HTMLElement {
+      const contents = within(panel);
+      return tab === "Dashboard"
+        ? contents.getByRole("meter", { name: "Checks passed" })
+        : contents.getByTestId("verification-check");
+    }
+
+    function statusOf(panel: HTMLElement) {
+      const status = statusElement(panel);
+      return tab === "Dashboard"
+        ? `${status.getAttribute("aria-valuenow")}/${status.getAttribute("aria-valuemax")}`
+        : status.getAttribute("data-pass-stands");
+    }
+
+    async function open(): Promise<HTMLElement> {
+      if (tab === "Dashboard") {
+        await user.click(screen.getByRole("tab", { name: tab }));
+        await screen.findByRole("tab", { name: tab, selected: true });
+        return screen.getByRole("tabpanel", { name: tab });
+      }
+      await openView(user, tab);
+      await findView(tab);
+      const panel = view.container.querySelector<HTMLElement>("#issue-verification-panel");
+      if (panel === null) throw new Error("the page draws no Verification panel");
+      return panel;
+    }
+
+    async function reopen(panel: HTMLElement, canRead: boolean) {
+      const before = requests;
+      const drawn = statusElement(panel);
+      await openView(user, "Spec");
+      await findView("Spec");
+      expect(panel).not.toBeVisible();
+      expect(drawn).toBeInTheDocument();
+      available = canRead;
+      await open();
+      await act(async () => {
+        await readOut(client, key);
+      });
+      return { requests: requests - before, status: statusOf(panel) };
+    }
+
+    try {
+      await findView("Spec");
+      const panel = await open();
+      await waitFor(() => {
+        expect(statusOf(panel)).toBe(pass);
+        expect(requests).toBe(1);
+      });
+
+      const duringOutage = await reopen(panel, false);
+      const afterRecovery = await reopen(panel, true);
+      expect({ duringOutage, afterRecovery }).toEqual({
+        duringOutage: { requests: 1, status: unread },
+        afterRecovery: { requests: 1, status: pass },
+      });
+    } finally {
+      view.unmount();
+      client.clear();
+      restore();
+    }
+  }
+);
+
 test("IssuePage opens the Activity tab with the t v chord", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const view = renderIssuePage("/issues/CORE-1/spec");
 
   try {
-    await screen.findByRole("tab", { name: "Spec", selected: true });
+    await findView("Spec");
     await user.keyboard("t");
     await user.keyboard("v");
 
@@ -1594,24 +1936,366 @@ test("IssuePage opens the Activity tab with the t v chord", async () => {
   }
 });
 
-test("IssuePage opens the Decisions tab with the t d chord", async () => {
+const NO_DECISIONS = { decisions: [], document: null, entries: [], open_questions: [] };
+
+const writtenIssue = {
+  ...issue,
+  artifacts: issue.artifacts.map((spec) => ({ ...spec, versions: [documentVersion(1, null)] })),
+} satisfies IssueDetails;
+
+function answerTree(nodes: Parameters<typeof conversationPage>[0]): void {
+  answerRequests(
+    http.get("/api/v2/issues/:key/tree", () => Response.json(conversationPage(nodes)))
+  );
+}
+
+const EVERY_TAB = [
+  ["dashboard", "Dashboard"],
+  ["conversation", "Conversation"],
+  ["spec", "Spec"],
+  ["verification", "Verification"],
+  ["decisions", "Decisions"],
+  ["plan", "Plan"],
+  ["artifacts", "Artifacts 1"],
+  ["children", "Children"],
+  ["activity", "Activity"],
+  ["collaborators", "Collaborators"],
+] as const;
+
+function stubEveryPanel(): () => void {
+  answerRequests(
+    http.get("/api/v1/issues/:key/results", () =>
+      Response.json({
+        checks: [],
+        issue: "CORE-1",
+        verification_artifact_id: "",
+      } satisfies IssueCheckResults)
+    )
+  );
+  const spies = [
+    spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(NO_DECISIONS),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: "CORE-1",
+      legion_registry: "ok",
+      people: [],
+    }),
+  ];
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+  };
+}
+
+function expectOnePanel(place: string, name: string): void {
+  const shown = screen.getAllByRole("tabpanel");
+  expect(
+    shown.map((panel) => panel.id),
+    `the panels shown at /${place}`
+  ).toEqual([`issue-${place}-panel`]);
+  expect(shown[0]?.getAttribute("aria-labelledby")).toBe(`issue-${place}-tab`);
+  expect(screen.getByRole("tabpanel", { name })).toBe(shown[0] as HTMLElement);
+}
+
+test("each address of an issue selects its own tab and shows its panel alone, named by that tab", async () => {
+  const restore = stubIssuePage(issue);
+  const restorePanels = stubEveryPanel();
+  try {
+    for (const [place, name] of EVERY_TAB) {
+      const view = renderIssuePage(`/issues/CORE-1/${place}`);
+      try {
+        await screen.findByRole("tab", { name, selected: true });
+        expect(screen.getByTestId("current-route").textContent).toBe(`/issues/CORE-1/${place}`);
+        await waitFor(() => expectOnePanel(place, name));
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    restorePanels();
+    restore();
+  }
+});
+
+test("a version of the spec at its document address selects the Spec tab and shows that version in the Spec panel", async () => {
+  const [spec] = issue.artifacts;
+  if (spec === undefined) throw new Error("IssuePage test fixture needs a primary document.");
+  const restore = stubIssuePage({
+    ...issue,
+    artifacts: [{ ...spec, versions: [documentVersion(1, "First"), documentVersion(2, null)] }],
+  });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    ...documentVersion(1, "First"),
+    markdown: "# The first draft",
+  });
+  const view = renderIssuePage("/issues/CORE-1/artifacts/spec?v=1");
+  try {
+    await findView("Spec");
+    expectOnePanel("spec", "Spec");
+    expect(
+      await within(viewPanel("Spec")).findByRole("region", { name: "Document version 1" })
+    ).toHaveTextContent("The first draft");
+    expect(screen.getByTestId("current-route").textContent).toBe(
+      "/issues/CORE-1/artifacts/spec?v=1"
+    );
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+    restore();
+  }
+});
+
+test("a press on each tab opens its address and keeps ?conversation=tree, and Back opens each tab before it again", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
-    decisions: [],
-    document: null,
-    open_questions: [],
-  });
-  const view = renderIssuePage("/issues/CORE-1/spec");
-
+  answerTree([]);
+  const restorePanels = stubEveryPanel();
+  const view = renderIssuePage(
+    "/issues/CORE-1/spec?conversation=tree",
+    undefined,
+    undefined,
+    undefined,
+    true
+  );
+  const walk = [
+    ["verification", "Verification"],
+    ["decisions", "Decisions"],
+    ["plan", "Plan"],
+    ["conversation", "Conversation"],
+    ["activity", "Activity"],
+    ["spec", "Spec"],
+  ] as const;
+  const at = (place: string) =>
+    waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe(
+        `/issues/CORE-1/${place}?conversation=tree`
+      )
+    );
   try {
-    await screen.findByRole("tab", { name: "Spec", selected: true });
-    await user.keyboard("t");
-    await user.keyboard("d");
+    await findView("Spec");
+    for (const [place, name] of walk) {
+      await user.click(screen.getByRole("tab", { name }));
+      await at(place);
+      await waitFor(() => expectOnePanel(place, name));
+    }
+    const before = [["spec", "Spec"], ...walk.slice(0, -1)].reverse();
+    for (const [place, name] of before) {
+      await user.click(screen.getByRole("button", { name: "Back" }));
+      await at(place);
+      await screen.findByRole("tab", { name, selected: true });
+      expectOnePanel(place, name);
+    }
+  } finally {
+    view.unmount();
+    restorePanels();
+    restore();
+  }
+});
 
-    await screen.findByRole("tab", { name: "Decisions", selected: true });
-    expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1/decisions");
-    await waitFor(() => expect(decisions).toHaveBeenCalledWith("CORE-1"));
+test("t c, t s, t k, t d, t p and t e open their tabs from another tab, each with the Tab stop on it", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const restorePanels = stubEveryPanel();
+  const view = renderIssuePage("/issues/CORE-1/activity");
+  try {
+    await screen.findByRole("tab", { name: "Activity", selected: true });
+    for (const [keys, place, name] of [
+      ["ts", "spec", "Spec"],
+      ["tk", "verification", "Verification"],
+      ["td", "decisions", "Decisions"],
+      ["tp", "plan", "Plan"],
+      ["tc", "conversation", "Conversation"],
+      ["te", "plan", "Plan"],
+    ] as const) {
+      await user.click(screen.getByRole("tab", { name: "Children" }));
+      await screen.findByRole("tab", { name: "Children", selected: true });
+      act(() => (document.activeElement as HTMLElement | null)?.blur());
+      await user.keyboard(keys);
+      await findView(name);
+      expect(screen.getByTestId("current-route").textContent, keys).toBe(`/issues/CORE-1/${place}`);
+      expect(
+        screen
+          .getAllByRole("tab")
+          .filter((tab) => tab.tabIndex === 0)
+          .map((tab) => tab.textContent),
+        `the Tab stop after ${keys}`
+      ).toEqual([name]);
+    }
+    await waitFor(() => expect(api.getIssueDecisions).toHaveBeenCalledWith("CORE-1"));
+  } finally {
+    view.unmount();
+    restorePanels();
+    restore();
+  }
+});
+
+test("each tab keeps its own place on the page, and the focus stays on the tab that was pressed", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const restorePanels = stubEveryPanel();
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const scrollTo = window.scrollTo;
+  let scrolled = 0;
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrolled });
+  window.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
+    const top = typeof options === "number" ? y : options?.top;
+    if (top !== undefined) scrolled = top;
+  }) as typeof window.scrollTo;
+  const view = renderIssuePage("/issues/CORE-1/activity");
+  const press = async (name: ViewName | "Activity") => {
+    await user.click(screen.getByRole("tab", { name }));
+    await screen.findByRole("tab", { name, selected: true });
+    expect(screen.getByRole("tab", { name }), `the focus after a press on ${name}`).toHaveFocus();
+  };
+  try {
+    await screen.findByRole("tab", { name: "Activity", selected: true });
+    scrolled = 700;
+    await press("Spec");
+    scrolled = 300;
+    await press("Decisions");
+    scrolled = 120;
+    await press("Plan");
+    scrolled = 0;
+    await press("Activity");
+    await waitFor(() => expect(window.scrollY, "Activity's place").toBe(700));
+    await press("Spec");
+    await waitFor(() => expect(window.scrollY, "Spec's place").toBe(300));
+    await press("Decisions");
+    await waitFor(() => expect(window.scrollY, "Decisions' place").toBe(120));
+  } finally {
+    view.unmount();
+    restorePanels();
+    restore();
+    window.scrollTo = scrollTo;
+    if (scrollY === undefined) {
+      Reflect.deleteProperty(window, "scrollY");
+    } else {
+      Object.defineProperty(window, "scrollY", scrollY);
+    }
+  }
+});
+
+const ASK_READ = {
+  answers: [],
+  claimant: null,
+  edits: [],
+  followers: [],
+  replies: [],
+  route: null,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+};
+
+test("the bare address of an open issue with no parent and no written document goes to Conversation, and stays on Spec with a written spec, or a ?comment= or an ?ask= of the spec", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  answerTree([]);
+  const unwritten = stubIssuePage(issue);
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: itemComment,
+    replies: [],
+  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
+    ...ASK_READ,
+    ask: { ...openIssueAsk, anchor: itemComment.anchor },
+  });
+  try {
+    const opened = renderIssuePage("/issues/CORE-1");
+    try {
+      await waitFor(() =>
+        expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1/conversation")
+      );
+      await findView("Conversation");
+    } finally {
+      opened.unmount();
+    }
+    for (const search of ["?comment=comment-1", `?ask=${openIssueAsk.id}`]) {
+      const linked = renderIssuePage(`/issues/CORE-1${search}`);
+      try {
+        await findView("Spec");
+        await afterFrameAndTasks();
+        expect(screen.getByTestId("current-route").textContent).toBe(`/issues/CORE-1${search}`);
+      } finally {
+        linked.unmount();
+      }
+    }
+  } finally {
+    getAsk.mockRestore();
+    getComment.mockRestore();
+    unwritten();
+  }
+  const written = stubIssuePage(writtenIssue);
+  const view = renderIssuePage("/issues/CORE-1");
+  try {
+    await findView("Spec");
+    await afterFrameAndTasks();
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1");
+  } finally {
+    view.unmount();
+    written();
+  }
+});
+
+test("with a requirement in the tree and a written spec, the Spec view draws the tree's Spec view and then the document", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const words = "Each requirement stands under the answer that caused it.";
+  answerTree([treeNode({ id: IDS.r1, kind: "requirement", text: words })]);
+  const restore = stubIssuePage({ ...writtenIssue, conversation_nodes: true });
+  const view = renderIssuePage("/issues/CORE-1/spec", undefined, "The written specification");
+  try {
+    await findView("Spec");
+    const panel = specPanel(view.container);
+    const tree = await waitFor(() => {
+      const drawn = panel.querySelector<HTMLElement>('[data-tree-view="spec"]');
+      expect(drawn?.textContent).toContain(words);
+      return drawn as HTMLElement;
+    });
+    const spec = await within(panel).findByRole("article", { name: "Document" });
+    expect(
+      tree.compareDocumentPosition(spec) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the document stands below the tree's Spec view"
+    ).not.toBe(0);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("with a tree and nothing written, the Decisions view draws the open questions below the tree's answered ones", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  answerTree([]);
+  const restore = stubIssuePage(issue);
+  const question = "Which index should the table carry?";
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
+    ...NO_DECISIONS,
+    entries: [
+      {
+        ...entryOf(personDecision(openIssueAsk.id)),
+        answer: null,
+        answer_state: "open",
+        answered_at: null,
+        answered_by: null,
+        question,
+      },
+    ],
+  });
+  const view = renderIssuePage("/issues/CORE-1/decisions");
+  try {
+    await findView("Decisions");
+    const panel = document.getElementById("issue-decisions-panel") as HTMLElement;
+    const open = await within(panel).findByRole("region", { name: "Open questions" });
+    expect(within(open).getByRole("link", { name: question }).getAttribute("href")).toBe(
+      `/issues/CORE-1/asks/${openIssueAsk.id}`
+    );
+    const tree = await waitFor(() => {
+      const drawn = panel.querySelector<HTMLElement>('[data-tree-view="decisions"]');
+      expect(drawn).not.toBeNull();
+      return drawn as HTMLElement;
+    });
+    expect(
+      tree.compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING,
+      "the open questions stand below the tree's view"
+    ).not.toBe(0);
   } finally {
     view.unmount();
     decisions.mockRestore();
@@ -1619,21 +2303,40 @@ test("IssuePage opens the Decisions tab with the t d chord", async () => {
   }
 });
 
-// `s` is the Spec's and `t` starts the chord, so the Steps tab takes the next letter of its name.
-test("IssuePage opens the Steps tab with the t e chord", async () => {
-  const user = userEvent.setup();
+test("the Verification view of an issue with nothing written shows the command for its document until the tree holds a requirement", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  const command = "dispatch artifact --issue CORE-1 --name verification.md";
+  const words = "The log keeps every photo.";
+  for (const [search, nodes] of [
+    ["", []],
+    ["?conversation=tree", []],
+    ["", [treeNode({ id: IDS.r1, kind: "requirement", text: words })]],
+  ] as const) {
+    answerTree(nodes);
+    const restore = stubIssuePage({ ...issue, conversation_nodes: nodes.length > 0 });
+    const view = renderIssuePage(`/issues/CORE-1/verification${search}`);
+    try {
+      await findView("Verification");
+      const panel = within(document.getElementById("issue-verification-panel") as HTMLElement);
+      const [drawn, missing] = nodes.length > 0 ? [words, command] : [command, words];
+      expect(await panel.findByText(drawn)).toBeVisible();
+      expect(panel.queryByText(missing)).toBeNull();
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+});
+
+test("IssuePage opens legacy Steps links in Plan and reads the runs", async () => {
   const restore = stubIssuePage(issue);
   const steps = spyOn(api, "listSteps").mockResolvedValue({ issue: "CORE-1", tasks: [] });
-  const view = renderIssuePage("/issues/CORE-1/spec");
+  const view = renderIssuePage("/issues/CORE-1/steps");
 
   try {
-    await screen.findByRole("tab", { name: "Spec", selected: true });
-    await user.keyboard("t");
-    await user.keyboard("e");
-
-    await screen.findByRole("tab", { name: "Steps", selected: true });
-    expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1/steps");
-    await screen.findByText("No step of this issue has run in Legion.");
+    await findView("Plan");
+    expect(screen.queryByRole("tab", { name: "Steps" })).toBeNull();
+    await screen.findByRole("region", { name: "Other task runs empty state" });
     expect(steps).toHaveBeenCalledWith("CORE-1");
   } finally {
     view.unmount();
@@ -1642,10 +2345,7 @@ test("IssuePage opens the Steps tab with the t e chord", async () => {
   }
 });
 
-// The page keeps the Steps tab mounted once shown and hides its panel, so the page tells the tab
-// when it is shown: a Steps tab the reader left reads nothing more, however long the page stays
-// open, and catches up once it is shown again.
-test("IssuePage stops the Steps tab's reads while another tab is shown, and restarts them when Steps is", async () => {
+test("IssuePage stops reading runs while Plan is hidden and catches up when it opens again", async () => {
   await onFakeClock(async () => {
     const user = userOnFakeClock();
     const restore = stubIssuePage(issue);
@@ -1653,7 +2353,7 @@ test("IssuePage stops the Steps tab's reads while another tab is shown, and rest
     const view = renderIssuePage("/issues/CORE-1/steps");
     try {
       await tick(0);
-      expect(screen.getByRole("tab", { name: "Steps", selected: true })).toBeDefined();
+      expectView("Plan");
       expect(steps).toHaveBeenCalledTimes(1);
 
       await user.click(screen.getByRole("tab", { name: "Activity" }));
@@ -1663,7 +2363,7 @@ test("IssuePage stops the Steps tab's reads while another tab is shown, and rest
       await tick(600_000, 1_000);
       expect(steps).toHaveBeenCalledTimes(left);
 
-      await user.click(screen.getByRole("tab", { name: "Steps" }));
+      await openView(user, "Plan");
       await tick(300_000, 1_000);
       expect(steps).toHaveBeenCalledTimes(left + 7);
     } finally {
@@ -1686,7 +2386,7 @@ test("IssuePage opens the Collaborators tab with the t o chord", async () => {
   const view = renderIssuePage("/issues/CORE-1/spec");
 
   try {
-    await screen.findByRole("tab", { name: "Spec", selected: true });
+    await findView("Spec");
     await user.keyboard("t");
     await user.keyboard("o");
 
@@ -1721,9 +2421,6 @@ test("IssuePage renders a not-found view for an unrecognized tab suffix without 
   }
 });
 
-// dispatch://INFRA-5704/spec#b-r-today-unchanged (R18): Threads' addresses are the new page's
-// alone, so today's page draws for each of them what it draws on main, its not-found page, and
-// reads no issue for them.
 test("IssuePage renders a not-found view for Threads' addresses without fetching the issue", async () => {
   const getIssueSpy = spyOn(api, "getIssue").mockResolvedValue(issue);
   const getMyStateSpy = spyOn(api, "getMyState").mockResolvedValue({
@@ -1753,10 +2450,317 @@ test("IssuePage renders a not-found view for Threads' addresses without fetching
   }
 });
 
+const TREE_READ = "/api/v2/issues/{key}/tree";
+
+function answerTreeRead(answer: () => Promise<unknown>) {
+  const sendGet = api.get.bind(api);
+  return spyOn(api, "get").mockImplementation(((path: string, ...rest: unknown[]) =>
+    path === TREE_READ
+      ? answer()
+      : (sendGet as (...args: unknown[]) => unknown)(path, ...rest)) as never);
+}
+
+function watchFor(present: () => boolean): { seen: () => boolean; stop: () => void } {
+  let seen = false;
+  const look = () => {
+    if (present()) seen = true;
+  };
+  const observer = new MutationObserver(look);
+  observer.observe(document.body, { childList: true, subtree: true });
+  return {
+    seen: () => {
+      look();
+      return seen;
+    },
+    stop: () => observer.disconnect(),
+  };
+}
+
+function watchForNotFound(): { seen: () => boolean; stop: () => void } {
+  return watchFor(() => screen.queryByRole("heading", { name: "Page not found" }) !== null);
+}
+
+const childIssue: IssueDetails = { ...issue, parent: "CORE-0" };
+
+function answerThreadsTab() {
+  const none = () => Response.json({ code: "NOT_FOUND", error: "not found" }, { status: 404 });
+  const page = () => Response.json({ before: null, remaining: 0, threads: [] });
+  answerRequests(
+    http.get("/api/v1/issues/:key/messages", page),
+    http.get("/api/v1/issues/:key/asks", page),
+    http.get("/api/v1/asks/:id", none),
+    http.get("/api/v1/issues/:key/messages/:id", none),
+    http.get("/api/v1/handoffs/:id", none),
+    http.get("/api/v2/issues/:key/tree", () => Response.json(conversationPage([])))
+  );
+  return spyOn(api, "getInbox").mockResolvedValue([]);
+}
+
+test("an unanchored comment link that asks for the tree lands on its thread in Threads with the tree still asked, whatever the reader stored or the server turned off", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: shortIdComment,
+    replies: [],
+  });
+  try {
+    for (const [search, treeOff] of [
+      ["?conversation=tree", false],
+      ["?conversation=tree&threads=1", false],
+      ["?conversation=tree", true],
+    ] as const) {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+      const view = renderIssuePage(
+        `/issues/CORE-1/comments/${WHOLE_ID}${search}`,
+        undefined,
+        undefined,
+        queryClient
+      );
+      if (treeOff) {
+        act(() =>
+          queryClient.setQueryData(["whoami"], {
+            conversation_tree_off: true,
+            kind: "user",
+            login: "alice",
+          })
+        );
+      }
+      try {
+        await waitFor(() =>
+          expect(screen.getByTestId("current-route").textContent).toBe(
+            `/issues/CORE-1/threads/${WHOLE_ID}${search}`
+          )
+        );
+        expect(
+          await screen.findByRole("tab", { name: /^Threads/u, selected: true }),
+          `the link with ${search} and the tree ${treeOff ? "off" : "on"} opens Threads`
+        ).not.toBeNull();
+        expect(screen.queryByRole("heading", { name: "Page not found" })).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's Threads address that asks for the tree stays loading until the tree read answers, then opens Threads when the tree holds a post", async () => {
+  const restore = stubIssuePage(childIssue);
+  const getInbox = answerThreadsTab();
+  const tree = Promise.withResolvers<unknown>();
+  const getTree = answerTreeRead(() => tree.promise);
+  const notFound = watchForNotFound();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage(
+    "/issues/CORE-1/threads?conversation=tree",
+    undefined,
+    undefined,
+    queryClient
+  );
+  try {
+    await waitFor(() => expect(getTree).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(queryClient.getQueryState(issueQuery("CORE-1").queryKey)?.status).toBe("success")
+    );
+    await afterFrameAndTasks();
+    expect(notFound.seen(), "the page refused Threads before the tree read answered").toBe(false);
+    expect(screen.getByText("Loading issue…")).not.toBeNull();
+
+    await act(async () => {
+      tree.resolve(
+        conversationPage([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })])
+      );
+      await tree.promise;
+    });
+    expect(await screen.findByRole("tab", { name: /^Threads/u, selected: true })).not.toBeNull();
+    expect(notFound.seen(), "the page refused Threads before the tree read answered").toBe(false);
+  } finally {
+    notFound.stop();
+    view.unmount();
+    getTree.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's comment link that asks for the tree draws no page until the tree read answers, then lands on its thread in Threads", async () => {
+  const restore = stubIssuePage(childIssue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: shortIdComment,
+    replies: [],
+  });
+  const tree = Promise.withResolvers<unknown>();
+  const getTree = answerTreeRead(() => tree.promise);
+  const view = renderIssuePage(`/issues/CORE-1/comments/${WHOLE_ID}?conversation=tree`);
+  try {
+    await waitFor(() => expect(getComment).toHaveBeenCalledWith(WHOLE_ID));
+    await waitFor(() => expect(getTree).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(screen.queryByRole("tablist", { name: "Issue detail" })).not.toBeInTheDocument();
+    expect(screen.getByText("Loading issue…")).not.toBeNull();
+
+    await act(async () => {
+      tree.resolve(
+        conversationPage([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })])
+      );
+      await tree.promise;
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe(
+        `/issues/CORE-1/threads/${WHOLE_ID}?conversation=tree`
+      )
+    );
+    expect(await screen.findByRole("tab", { name: /^Threads/u, selected: true })).not.toBeNull();
+  } finally {
+    view.unmount();
+    getTree.mockRestore();
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's Threads address that asks for the tree ends on Page not found, not on loading, when the tree read fails or holds nothing", async () => {
+  const restore = stubIssuePage(childIssue);
+  try {
+    for (const [name, answer] of [
+      ["fails", () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no tree" }))],
+      ["holds nothing", () => Promise.resolve(conversationPage([]))],
+    ] as const) {
+      const getTree = answerTreeRead(answer);
+      const view = renderIssuePage("/issues/CORE-1/threads?conversation=tree");
+      try {
+        expect(
+          await screen.findByRole("heading", { name: "Page not found" }),
+          `the page when the tree read ${name}`
+        ).not.toBeNull();
+        expect(getTree).toHaveBeenCalled();
+        expect(screen.queryByText("Loading issue…")).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+        getTree.mockRestore();
+      }
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("Threads opens behind a plain link on an issue with no parent under the rule, and behind ?threads=1 on today's page", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  try {
+    for (const [path, stored] of [
+      ["/issues/CORE-1/threads", null],
+      ["/issues/CORE-1/threads?threads=1", "today"],
+    ] as const) {
+      if (stored === null) window.localStorage.removeItem("dispatch.conversation.page:alice");
+      else window.localStorage.setItem("dispatch.conversation.page:alice", stored);
+      const view = renderIssuePage(path);
+      try {
+        expect(
+          await screen.findByRole("tab", { name: /^Threads/u, selected: true }),
+          `Threads at ${path}`
+        ).not.toBeNull();
+        expect(screen.queryByRole("heading", { name: "Page not found" })).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+function todaysComposerDrawn(): boolean {
+  const panel = document.getElementById("issue-conversation-panel");
+  return panel !== null && within(panel).queryByRole("form", { name: "Comment composer" }) !== null;
+}
+
+const ROW_LINK = `/issues/CORE-1/conversation?conversation=tree&row=${IDS.post}`;
+
+test("a child's copied row link draws the issue with a loading line in its Conversation panel until the tree read answers, then the tree, and never today's composer", async () => {
+  const restore = stubIssuePage(childIssue);
+  const issueRead = Promise.withResolvers<IssueDetails>();
+  api.getIssue = () => issueRead.promise;
+  const tree = Promise.withResolvers<unknown>();
+  const getTree = answerTreeRead(() => tree.promise);
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const composer = watchFor(todaysComposerDrawn);
+  const view = renderIssuePage(ROW_LINK);
+  try {
+    expect(await screen.findByText("Loading issue…")).not.toBeNull();
+    await act(async () => {
+      issueRead.resolve(childIssue);
+      await issueRead.promise;
+    });
+    await waitFor(() => expect(getTree).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("tablist", { name: "Issue detail" })).not.toBeNull();
+    expect(screen.getByRole("tab", { name: "Conversation", selected: true })).not.toBeNull();
+    expect(within(viewPanel("Conversation")).getByText("Loading conversation…")).not.toBeNull();
+    expect(composer.seen(), "today's composer drew before the tree read answered").toBe(false);
+
+    await act(async () => {
+      tree.resolve(
+        conversationPage([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })])
+      );
+      await tree.promise;
+    });
+    expect(await within(viewPanel("Conversation")).findByTestId("tree-tab")).not.toBeNull();
+    expect(await within(viewPanel("Conversation")).findAllByText("An invented post.")).not.toEqual(
+      []
+    );
+    expect(within(viewPanel("Conversation")).queryByText("Loading conversation…")).toBeNull();
+    expect(composer.seen(), "today's composer drew before the tree").toBe(false);
+  } finally {
+    composer.stop();
+    view.unmount();
+    getTree.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("a child's row link whose tree read fails, and a child's plain Conversation address, end on today's page with no loading line", async () => {
+  const restore = stubIssuePage(childIssue);
+  try {
+    for (const path of [ROW_LINK, "/issues/CORE-1/conversation"]) {
+      const getTree = answerTreeRead(() =>
+        Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no tree" }))
+      );
+      const view = renderIssuePage(path);
+      try {
+        await screen.findByRole("tab", { name: "Conversation", selected: true });
+        expect(
+          await within(viewPanel("Conversation")).findByRole("form", { name: "Comment composer" }),
+          `today's composer at ${path}`
+        ).not.toBeNull();
+        expect(within(viewPanel("Conversation")).queryByText("Loading conversation…")).toBeNull();
+        expect(within(viewPanel("Conversation")).queryByTestId("tree-tab")).toBeNull();
+      } finally {
+        view.unmount();
+        getTree.mockRestore();
+      }
+    }
+  } finally {
+    restore();
+  }
+});
+
 test("IssuePage keeps the Spec mounted across tabs", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
     ...issue.artifacts[0],
   });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -1768,9 +2772,7 @@ test("IssuePage keeps the Spec mounted across tabs", async () => {
   const view = renderIssuePage("/issues/CORE-1/spec", undefined, "The mounted specification");
 
   try {
-    await screen.findByRole("tab", { name: "Spec", selected: true });
-    // The document draws its text once its connection has synced, and the page opens that
-    // connection only once the document's reads have answered.
+    await findView("Spec");
     await waitFor(() => expect(view.runtime.connections).toHaveLength(1));
     act(() => view.syncOpenedDocuments());
     await waitFor(() =>
@@ -1780,9 +2782,9 @@ test("IssuePage keeps the Spec mounted across tabs", async () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Conversation" }));
-    await screen.findByRole("tab", { name: "Conversation", selected: true });
-    await user.click(screen.getByRole("tab", { name: "Spec" }));
-    await screen.findByRole("tab", { name: "Spec", selected: true });
+    await findView("Conversation");
+    await openView(user, "Spec");
+    await findView("Spec");
 
     expect(within(view.container).getByRole("article")).toHaveTextContent(
       "The mounted specification"
@@ -1793,6 +2795,302 @@ test("IssuePage keeps the Spec mounted across tabs", async () => {
     getArtifactText.mockRestore();
     restore();
   }
+});
+
+const REQUIREMENT_WORDS = {
+  r1: "Every requirement of the spec is drawn once.",
+  r2: "A requirement nothing serves carries its gap mark.",
+} as const;
+
+type RequirementId = keyof typeof REQUIREMENT_WORDS;
+
+function coverageAnswer(requirements: readonly RequirementCoverage[]): IssueCoverage {
+  return {
+    gaps: [],
+    has_plan: true,
+    issue: "CORE-1",
+    requirements: [...requirements],
+    spec_artifact_id: "artifact-1",
+  };
+}
+
+const ANSWERED = coverageAnswer([
+  coverageRow("r1", REQUIREMENT_WORDS.r1, []),
+  coverageRow("r2", REQUIREMENT_WORDS.r2, ["has no check", "has no plan task"]),
+]);
+
+const COVERAGE_KEY = issueCoverageQuery("CORE-1", false).queryKey;
+
+type CoverageAnswer = IssueCoverage | 500 | Promise<IssueCoverage | 500>;
+
+function answerCoverageReads(...answers: readonly CoverageAnswer[]): () => number {
+  let sent = 0;
+  answerRequests(
+    http.get("/api/v1/issues/:key/coverage", async () => {
+      const answer = answers[Math.min(sent, answers.length - 1)];
+      sent += 1;
+      const settled = await answer;
+      return settled === 500
+        ? Response.json({ code: "INTERNAL", error: "coverage unavailable" }, { status: 500 })
+        : Response.json(settled);
+    })
+  );
+  return () => sent;
+}
+
+function specPanel(container: HTMLElement): HTMLElement {
+  const panel = container.querySelector<HTMLElement>("#issue-spec-panel");
+  if (panel === null) throw new Error("the page draws no Spec panel");
+  return panel;
+}
+
+async function liveSpecEditor(view: {
+  readonly runtime: FakeDocumentRuntime;
+  readonly syncOpenedDocuments: () => void;
+}): Promise<FakeEditor> {
+  await waitFor(() => expect(view.runtime.connections).toHaveLength(1));
+  act(() => view.syncOpenedDocuments());
+  return waitFor(() => {
+    const live = view.runtime.editors.find(
+      (editor) => editor.root.closest('article[aria-label="Document"]') !== null
+    );
+    expect(live?.revealed).toBe(true);
+    return live as FakeEditor;
+  });
+}
+
+async function drawRequirements(
+  editor: FakeEditor,
+  blockIds: readonly RequirementId[]
+): Promise<void> {
+  for (const blockId of blockIds) {
+    await drawRequirement(editor, blockId, REQUIREMENT_WORDS[blockId]);
+  }
+}
+
+function liveSpec(panel: HTMLElement): HTMLElement {
+  return within(panel).getByRole("article", { name: "Document" });
+}
+
+function gapsOf(panel: HTMLElement, blockId: RequirementId): (string | null)[] {
+  const block = panel.querySelector<HTMLElement>(
+    `[data-proof-block-type="requirement"][data-block-id="${blockId}"]`
+  );
+  if (block === null)
+    throw new Error(`the Spec panel draws no block of the requirement ${blockId}`);
+  return within(block)
+    .queryAllByTestId("requirement-gap")
+    .map((gap) => gap.textContent);
+}
+
+function timesIn(panel: HTMLElement, words: string): number {
+  return (panel.textContent ?? "").split(words).length - 1;
+}
+
+function coverageDrawn(panel: HTMLElement) {
+  return {
+    empty: timesIn(panel, "This spec marks no requirements."),
+    failed: timesIn(panel, "Could not load the requirement coverage."),
+    gaps: timesIn(panel, "has no check") + timesIn(panel, "has no plan task"),
+    loading: timesIn(panel, "Loading requirements…"),
+    toggles: within(panel).queryAllByRole("button", { hidden: true, name: "Referenced by" }).length,
+  };
+}
+
+const NOTHING_DRAWN = { empty: 0, failed: 0, gaps: 0, loading: 0, toggles: 0 };
+
+test("while the coverage read is out, the Spec panel draws the spec and no line under it", async () => {
+  const restore = stubIssuePage(issue);
+  const held = Promise.withResolvers<IssueCoverage | 500>();
+  const reads = answerCoverageReads(held.promise);
+  const view = renderIssuePage("/issues/CORE-1");
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await waitFor(() => expect(reads()).toBe(1));
+
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r1);
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r2);
+    expect(coverageDrawn(panel)).toEqual(NOTHING_DRAWN);
+  } finally {
+    view.unmount();
+    held.resolve(ANSWERED);
+    restore();
+  }
+});
+
+test("a coverage read that fails leaves the spec drawn, says so once under it, and marks nothing", async () => {
+  const restore = stubIssuePage(issue);
+  answerCoverageReads(500);
+  const view = renderIssuePage("/issues/CORE-1");
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await within(panel).findByText("Could not load the requirement coverage.");
+
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r1);
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r2);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, failed: 1 });
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("at the issue's own address with a `?v=1`, a coverage read that fails is said once under the live spec", async () => {
+  const restore = stubIssuePage(issue);
+  answerCoverageReads(500);
+  const view = renderIssuePage("/issues/CORE-1?v=1");
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await within(panel).findByText("Could not load the requirement coverage.");
+
+    expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1?v=1");
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r1);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, failed: 1 });
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a coverage read that answers after one that failed takes the failure line away and marks the blocks", async () => {
+  const restore = stubIssuePage(issue);
+  answerCoverageReads(500, ANSWERED);
+  const queryClient = createQueryClient();
+  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await within(panel).findByText("Could not load the requirement coverage.");
+
+    await act(() => queryClient.invalidateQueries({ exact: true, queryKey: COVERAGE_KEY }));
+
+    await waitFor(() => expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]));
+    expect(gapsOf(panel, "r1")).toEqual([]);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, gaps: 2, toggles: 2 });
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a refetch keeps the marks while it is out, and once it fails every mark goes and the failure is said once", async () => {
+  const restore = stubIssuePage(issue);
+  const refetch = Promise.withResolvers<IssueCoverage | 500>();
+  const reads = answerCoverageReads(ANSWERED, refetch.promise);
+  const queryClient = createQueryClient();
+  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+
+  try {
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    const panel = specPanel(view.container);
+    await waitFor(() => expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]));
+
+    act(() => {
+      void queryClient.invalidateQueries({ exact: true, queryKey: COVERAGE_KEY });
+    });
+    await waitFor(() => expect(reads()).toBe(2));
+    expect(gapsOf(panel, "r2")).toEqual(["has no check", "has no plan task"]);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, gaps: 2, toggles: 2 });
+
+    await act(async () => refetch.resolve(500));
+    await within(panel).findByText("Could not load the requirement coverage.");
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r1);
+    expect(liveSpec(panel)).toHaveTextContent(REQUIREMENT_WORDS.r2);
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, failed: 1 });
+  } finally {
+    view.unmount();
+    refetch.resolve(500);
+    restore();
+  }
+});
+
+test("a coverage read that finds no requirement says so once under the spec", async () => {
+  const restore = stubIssuePage(issue);
+  answerCoverageReads(coverageAnswer([]));
+  const view = renderIssuePage("/issues/CORE-1", undefined, "A spec with no requirement");
+
+  try {
+    await liveSpecEditor(view);
+    const panel = specPanel(view.container);
+    await within(panel).findByText("This spec marks no requirements.");
+
+    expect(liveSpec(panel)).toHaveTextContent("A spec with no requirement");
+    expect(coverageDrawn(panel)).toEqual({ ...NOTHING_DRAWN, empty: 1 });
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+const FIRST_VERSION_WORDS = "The spec as its first version held it.";
+
+async function expectNothingDrawnAtTheFirstVersion(answer: CoverageAnswer): Promise<void> {
+  const restore = stubIssuePage(issue);
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+    authors: [{ id: "alice", kind: "user" }],
+    created_at: "2026-09-09T00:00:00Z",
+    markdown: FIRST_VERSION_WORDS,
+    markdown_tree: {
+      content: [{ content: [{ text: FIRST_VERSION_WORDS, type: "text" }], type: "paragraph" }],
+      type: "doc",
+    },
+    named: false,
+    number: 1,
+    summary: null,
+  });
+  const reads = answerCoverageReads(answer);
+  const queryClient = createQueryClient();
+  const view = renderIssuePage(
+    "/issues/CORE-1/artifacts/spec?v=1",
+    undefined,
+    undefined,
+    queryClient
+  );
+
+  try {
+    const panel = await waitFor(() => specPanel(view.container));
+    const version = await within(panel).findByTestId("version-view");
+    await waitFor(() => expect(version).toHaveTextContent(FIRST_VERSION_WORDS));
+    expect(panel.hidden).toBe(false);
+    expect(version.closest("[hidden]")).toBeNull();
+    await drawRequirements(await liveSpecEditor(view), ["r1", "r2"]);
+    await waitFor(() => expect(reads()).toBe(1));
+    await waitFor(() => {
+      const state = queryClient.getQueryState(COVERAGE_KEY);
+      expect(state?.fetchStatus).toBe("idle");
+      expect(state?.status).not.toBe("pending");
+    });
+    await act(async () => {
+      const turn = Promise.withResolvers<void>();
+      setTimeout(turn.resolve, 0);
+      await turn.promise;
+    });
+
+    expect(coverageDrawn(panel)).toEqual(NOTHING_DRAWN);
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+    restore();
+  }
+}
+
+test("at a past version of the spec, a coverage read with gaps draws no gap mark and no toggle anywhere in the Spec panel", async () => {
+  await expectNothingDrawnAtTheFirstVersion(ANSWERED);
+});
+
+test("at a past version of the spec, a coverage read that fails draws no failure line, no gap mark and no toggle anywhere in the Spec panel", async () => {
+  await expectNothingDrawnAtTheFirstVersion(500);
+});
+
+test("at a past version of the spec, a coverage read that finds no requirement draws no empty state anywhere in the Spec panel", async () => {
+  await expectNothingDrawnAtTheFirstVersion(coverageAnswer([]));
 });
 
 test("IssuePage preserves an in-progress Conversation composer draft across a tab round-trip", async () => {
@@ -1807,16 +3105,113 @@ test("IssuePage preserves an in-progress Conversation composer draft across a ta
     await user.paste("Draft in progress");
     expect(composer.value).toBe("Draft in progress");
 
-    await user.click(screen.getByRole("tab", { name: "Spec" }));
-    await screen.findByRole("tab", { name: "Spec", selected: true });
+    await openView(user, "Spec");
+    await findView("Spec");
     await user.click(screen.getByRole("tab", { name: "Conversation" }));
-    await screen.findByRole("tab", { name: "Conversation", selected: true });
+    await findView("Conversation");
 
     expect((screen.getByLabelText("Comment") as HTMLTextAreaElement).value).toBe(
       "Draft in progress"
     );
   } finally {
     view.unmount();
+    restore();
+  }
+});
+
+test("a new answer of the issue read draws the header again and none of the Conversation's list", async () => {
+  const restore = stubIssuePage(issue);
+  api.listCommentThreads = async () => commentThreadPage([itemComment]);
+  const lists = spyOn(conversationTurns, "DrawnTurns");
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+
+  try {
+    await screen.findByText("Anchored note.");
+    const drawn = lists.mock.calls.length;
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...issue,
+        last_seq: issue.last_seq + 1,
+        updated_at: "2026-09-09T00:01:00Z",
+      });
+    });
+    expect(lists, "the Conversation's list is not drawn again").toHaveBeenCalledTimes(drawn);
+
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...issue,
+        title: "Review the spec again",
+        updated_at: "2026-09-09T00:02:00Z",
+      });
+    });
+    expect(await screen.findByText("Review the spec again")).toBeTruthy();
+  } finally {
+    view.unmount();
+    lists.mockRestore();
+    restore();
+  }
+});
+
+test("a document's new version draws no card of the Conversation, and its new address moves the card's link", async () => {
+  const spec = issue.artifacts[0];
+  const notes = {
+    ...spec,
+    id: "artifact-notes",
+    name: "notes.md",
+    primary: false,
+    ref_key: "CORE-1/notes",
+    slug: "notes",
+  };
+  const withNotes: IssueDetails = { ...issue, artifacts: [spec, notes] };
+  const restore = stubIssuePage(withNotes);
+  api.listCommentThreads = async () =>
+    commentThreadPage([
+      { ...itemComment, anchor: { ...itemComment.anchor, artifact_id: notes.id } },
+    ]);
+  const cards = spyOn(conversationCards, "CommentTurn");
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+  const documentLink = () => screen.getByRole("link", { name: "Open in document" });
+
+  try {
+    await screen.findByText("Anchored note.");
+    expect(documentLink().getAttribute("href")).toContain("/notes");
+    const drawn = cards.mock.calls.length;
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...withNotes,
+        artifacts: [spec, { ...notes, versions: [documentVersion(1, null)] }],
+        last_seq: issue.last_seq + 1,
+        updated_at: "2026-09-09T00:01:00Z",
+      });
+    });
+    expect(cards, "no card is drawn again").toHaveBeenCalledTimes(drawn);
+
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...withNotes,
+        artifacts: [
+          spec,
+          {
+            ...notes,
+            name: "meeting-notes.md",
+            slug: "meeting-notes",
+            versions: [documentVersion(1, null)],
+          },
+        ],
+        last_seq: issue.last_seq + 2,
+        updated_at: "2026-09-09T00:02:00Z",
+      });
+    });
+    await waitFor(() => expect(documentLink().getAttribute("href")).toContain("/meeting-notes"));
+  } finally {
+    view.unmount();
+    cards.mockRestore();
     restore();
   }
 });
@@ -1848,30 +3243,23 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
   };
   const originalGetIssue = api.getIssue;
   const originalGetIssueEvents = api.getIssueEvents;
-  const originalGetInbox = api.getInbox;
   const originalGetMyState = api.getMyState;
   const originalGetIssueSubscribers = api.getIssueSubscribers;
   const originalListIssueAsks = api.listIssueAsks;
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  // Pre-warm CORE-2 so switching to it is an instant cache hit with no
-  // pending/loading transition — the scenario where a stale-state leak would
-  // otherwise go unnoticed by a naive loading-gate remount.
   queryClient.setQueryData(["issue", "CORE-2"], secondIssue);
-  // The signed-in reader, as `renderIssuePage` caches it: Details keeps its open state per login.
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
 
   try {
     api.getIssue = async (key: string) => (key === "CORE-2" ? secondIssue : issue);
-    api.getInbox = async () => [];
     api.getMyState = async () => ({
       "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
       "CORE-2": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
     });
     api.getIssueEvents = async () => [];
-    api.getIssueSubscribers = async () => [];
-    // A signed-in reader's page reads the issue's asks, for whose turn it is.
+    api.getIssueSubscribers = async () => ({ rows: [] });
     api.listIssueAsks = async () => [];
 
     const view = render(
@@ -1903,13 +3291,7 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
       await user.click(screen.getByRole("link", { name: "Go to CORE-2" }));
 
       await screen.findByRole("heading", { level: 1, name: "Second issue" });
-      // No reader is signed in here, so nothing keeps Details open across the remount; it is
-      // opened again, as such a reader would.
       await openIssueDetails(user);
-      // The route field marks itself dirty on edit and, absent a remount,
-      // skips resyncing to the newly loaded issue's own route — leaking
-      // CORE-1's unsaved draft onto CORE-2's page instead of showing CORE-2's
-      // own route.
       expect(screen.queryByDisplayValue("role:not-saved-draft")).not.toBeInTheDocument();
       expect(
         await screen.findByRole("button", { name: "Messages default to role:second-issue-route" })
@@ -1920,7 +3302,6 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
   } finally {
     api.getIssue = originalGetIssue;
     api.getIssueEvents = originalGetIssueEvents;
-    api.getInbox = originalGetInbox;
     api.getMyState = originalGetMyState;
     api.getIssueSubscribers = originalGetIssueSubscribers;
     api.listIssueAsks = originalListIssueAsks;
@@ -1933,7 +3314,7 @@ test("IssuePage highlights a historical quote from its comment deep link", async
     throw new Error("IssuePage test fixture needs a primary document.");
   }
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
     ...primaryArtifact,
   });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -1946,7 +3327,6 @@ test("IssuePage highlights a historical quote from its comment deep link", async
     authors: [{ id: "alice", kind: "user" }],
     created_at: "2026-09-09T00:00:00Z",
     markdown: "SQLite is local",
-    // The reading the server sends of that text, which the version page draws (`VersionView`).
     markdown_tree: {
       content: [{ content: [{ text: "SQLite is local", type: "text" }], type: "paragraph" }],
       type: "doc",
@@ -1981,6 +3361,10 @@ test("IssuePage highlights a historical quote from its comment deep link", async
       ...commentDeliveryFields(),
     },
   ]);
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: itemComment,
+    replies: [],
+  });
   const view = renderIssuePage("/issues/CORE-1/artifact/spec?v=1&comment=comment-1");
 
   try {
@@ -1992,15 +3376,14 @@ test("IssuePage highlights a historical quote from its comment deep link", async
       ).toBe(true)
     );
     expect(view.runtime.editors.some((editor) => editor.focused.includes("comment-1"))).toBe(true);
-    expect(
-      within(within(view.container).getByRole("tabpanel", { name: "Spec" })).getAllByRole("article")
-    ).toHaveLength(1);
+    expect(within(specPanel(view.container)).getAllByRole("article")).toHaveLength(1);
   } finally {
     view.unmount();
     getArtifact.mockRestore();
     getArtifactText.mockRestore();
     getArtifactVersion.mockRestore();
     listComments.mockRestore();
+    getComment.mockRestore();
     restore();
   }
 });
@@ -2011,7 +3394,7 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
     throw new Error("IssuePage test fixture needs a primary document.");
   }
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
     ...primaryArtifact,
   });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -2058,6 +3441,10 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
       ...commentDeliveryFields(),
     },
   ]);
+  const getComment = spyOn(api, "getComment").mockResolvedValue({
+    comment: itemComment,
+    replies: [],
+  });
   const view = renderIssuePage("/issues/CORE-1/artifact/spec?v=1&comment=comment-1");
 
   try {
@@ -2071,7 +3458,81 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
     getArtifactText.mockRestore();
     getArtifactVersion.mockRestore();
     listComments.mockRestore();
+    getComment.mockRestore();
     restore();
+  }
+});
+
+test("an upload stopped while Dispatch refuses the reads that follow it keeps the page, the file, its summary and its key", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const restore = stubIssuePage(issue);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([]);
+  const getIssueReferences = spyOn(api, "getIssueReferences").mockResolvedValue({
+    linked_from: [],
+    links: [],
+    members: [],
+    truncated: false,
+  });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new NetworkError("/api/v1/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/artifacts", undefined, undefined, queryClient);
+  const upload = () =>
+    within(screen.getByText("data.bin").parentElement as HTMLElement).getByRole("button", {
+      name: "Upload",
+    });
+
+  try {
+    await tick(0);
+    await user.upload(screen.getByLabelText("Upload artifact"), [new File(["b"], "data.bin")]);
+    await tick(0);
+    await user.type(screen.getByLabelText("Summary (optional)"), "First draft");
+    await user.click(upload());
+    await untilAttempted(uploadArtifact, 1);
+
+    const down = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+    api.getIssue = async () => Promise.reject(down);
+    api.getMyState = async () => Promise.reject(down);
+    listArtifacts.mockRejectedValue(down);
+    getIssueReferences.mockRejectedValue(down);
+    await stopTheLateWrite(queryClient);
+
+    expect(screen.getByText("data.bin")).toBeInTheDocument();
+    expect(screen.getByLabelText("Summary (optional)")).toHaveValue("First draft");
+    expect(screen.getByText(/^Dispatch has not confirmed the upload/)).toHaveAttribute(
+      "role",
+      "alert"
+    );
+    const unread = screen
+      .getByText("Could not load artifacts.")
+      .closest<HTMLElement>("[role=alert]");
+    if (unread === null) throw new Error("the failed read of the list is no alert");
+
+    const attempts = uploadArtifact.mock.calls.length;
+    await user.click(upload());
+    await untilAttempted(uploadArtifact, attempts + 1);
+    const [first] = uploadArtifact.mock.calls;
+    const again = uploadArtifact.mock.calls.at(-1);
+    expect(again?.[2].key).toBe(first?.[2].key);
+    expect(again?.[1].summary).toBe("First draft");
+
+    listArtifacts.mockResolvedValue([]);
+    await user.click(within(unread).getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(screen.queryByText("Could not load artifacts.")).not.toBeInTheDocument();
+    expect(screen.getByText("data.bin")).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    writesOf(queryClient).clear();
+    uploadArtifact.mockRestore();
+    getIssueReferences.mockRestore();
+    listArtifacts.mockRestore();
+    restore();
+    realClock();
   }
 });
 
@@ -2151,7 +3612,7 @@ test("IssuePage does not mount an image as the hidden Spec document", async () =
   const view = renderIssuePage("/issues/CORE-1/spec", "/issues/CORE-1/artifacts/diagram-png");
 
   try {
-    await screen.findByRole("tab", { name: "Spec", selected: true });
+    await findView("Spec");
     await waitFor(() => expect(getArtifactText).toHaveBeenCalledWith("artifact-1"));
     getArtifactText.mockClear();
     await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
@@ -2192,7 +3653,7 @@ test("IssuePage opens a non-spec document at its version route", async () => {
     ],
   };
   const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, documentArtifact] });
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
     ...documentArtifact,
   });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -2213,6 +3674,90 @@ test("IssuePage opens a non-spec document at its version route", async () => {
       expect(screen.getByTestId("current-route").textContent).toBe(
         "/issues/CORE-1/artifacts/design?v=1"
       )
+    );
+  } finally {
+    view.unmount();
+    getArtifact.mockRestore();
+    getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+function documentVersion(number: number, summary: string | null) {
+  return {
+    authors: [{ id: "alice", kind: "user" as const }],
+    created_at: `2026-09-09T0${number}:00:00Z`,
+    mime: "text/markdown",
+    named: summary !== null,
+    number,
+    sha256: `version-${number}-sha`,
+    size: 10,
+    summary,
+  };
+}
+
+test("a document page's Version list holds a text box that narrows its versions", async () => {
+  const user = userEvent.setup();
+  const documentArtifact = {
+    created_at: "2026-09-09T01:00:00Z",
+    created_by: { id: "alice", kind: "user" as const },
+    id: "artifact-design",
+    issue_key: "CORE-1",
+    project: "CORE",
+    kind: "doc" as const,
+    name: "design.md",
+    primary: false,
+    ref_key: "CORE-1/design",
+    session_id: null,
+    slug: "design",
+    versions: [
+      documentVersion(1, "Initial design"),
+      documentVersion(2, null),
+      documentVersion(3, "Settled design"),
+    ],
+  };
+  const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, documentArtifact] });
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
+    ...documentArtifact,
+  });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "# Design",
+    version: 3,
+    unsettled: false,
+    token: "sha256:design",
+  });
+  const view = renderIssuePage("/issues/CORE-1/artifacts/design");
+
+  try {
+    await screen.findByRole("heading", { name: "design.md" });
+    const before = new Set(textBoxes());
+    await user.click(screen.getByLabelText("Version"));
+    await waitFor(() =>
+      expect(
+        screen.queryAllByRole("option", { name: /^Version 1 — Initial design$/ }).length
+      ).toBeGreaterThan(0)
+    );
+    const own = textBoxes().filter((box) => !before.has(box));
+    expect(own, "the Version list holds no text box of its own").toHaveLength(1);
+    const list = listOf(own[0] as HTMLElement);
+    await user.type(own[0] as HTMLElement, "settled");
+    await waitFor(() =>
+      expect(
+        within(list).queryAllByRole("option", { name: /^(Current|Version 1\b)/ }),
+        `"settled" leaves Current and Version 1 in the Version list`
+      ).toHaveLength(0)
+    );
+    await user.click(within(list).getByRole("option", { name: "Version 3 — Settled design" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe(
+        "/issues/CORE-1/artifacts/design?v=3"
+      )
+    );
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Version Version 3 — Settled design" })
+      ).toHaveFocus()
     );
   } finally {
     view.unmount();
@@ -2278,9 +3823,6 @@ test("IssuePage explains when an artifact slug does not exist", async () => {
   }
 });
 
-// A document renamed to a slug-shaped name keeps the slug its first name gave it, and a reference
-// written with its current name links to the page at that name: the page finds the document as
-// the link did (`artifactAtAddress`), rather than answering that the issue holds no such artifact.
 test("IssuePage opens a document at its current name when its slug kept an earlier one", async () => {
   const documentArtifact = {
     created_at: "2026-09-09T01:00:00Z",
@@ -2308,7 +3850,9 @@ test("IssuePage opens a document at its current name when its slug kept an earli
     ],
   };
   const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, documentArtifact] });
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({ ...documentArtifact });
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
+    ...documentArtifact,
+  });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "# Notes",
     version: 1,
@@ -2330,15 +3874,74 @@ test("IssuePage opens a document at its current name when its slug kept an earli
   }
 });
 
-test("IssuePage hides the Artifacts panel after switching to Spec", async () => {
+test("the ways back to the issue's artifacts, from a document and from one that is not there, keep ?conversation=tree", async () => {
+  const user = userEvent.setup();
+  const notes = {
+    created_at: "2026-09-09T01:00:00Z",
+    created_by: { id: "alice", kind: "user" as const },
+    id: "artifact-notes",
+    issue_key: "CORE-1",
+    project: "CORE",
+    kind: "doc" as const,
+    name: "notes.md",
+    primary: false,
+    ref_key: "CORE-1/notes-md",
+    session_id: null,
+    slug: "notes-md",
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" as const }],
+        created_at: "2026-09-09T01:00:00Z",
+        mime: "text/markdown",
+        named: false,
+        number: 1,
+        sha256: "notes-sha",
+        size: 10,
+        summary: null,
+      },
+    ],
+  };
+  const restore = stubIssuePage({ ...issue, artifacts: [...issue.artifacts, notes] });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "# Notes",
+    token: "sha256:notes",
+    unsettled: false,
+    version: 1,
+  });
+  const followed: string[] = [];
+  try {
+    for (const [slug, name] of [
+      ["notes-md", "All artifacts"],
+      ["gone-md", "View artifacts"],
+    ]) {
+      for (const search of ["?conversation=tree", ""]) {
+        const view = renderIssuePage(`/issues/CORE-1/artifacts/${slug}${search}`);
+        await user.click(await screen.findByRole("link", { name }));
+        followed.push(screen.getByTestId("current-route").textContent ?? "");
+        view.unmount();
+      }
+    }
+    expect(followed).toEqual([
+      "/issues/CORE-1/artifacts?conversation=tree",
+      "/issues/CORE-1/artifacts",
+      "/issues/CORE-1/artifacts?conversation=tree",
+      "/issues/CORE-1/artifacts",
+    ]);
+  } finally {
+    getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+test("IssuePage hides the Artifacts panel after switching to the Spec view", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const view = renderIssuePage("/issues/CORE-1/artifacts");
 
   try {
     await screen.findByRole("tab", { name: "Artifacts 1", selected: true });
-    await user.click(screen.getByRole("tab", { name: "Spec" }));
-    await screen.findByRole("tab", { name: "Spec", selected: true });
+    await openView(user, "Spec");
+    await findView("Spec");
     const artifactsPanel = view.container.querySelector<HTMLDivElement>("#issue-artifacts-panel");
     expect(artifactsPanel?.hidden).toBe(true);
     expect(artifactsPanel?.getAttribute("aria-hidden")).toBe("true");
@@ -2375,7 +3978,7 @@ test("IssuePage encodes primary-document version selection in the artifact route
     ],
   };
   const restore = stubIssuePage(versionedIssue);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
     ...versionedIssue.artifacts[0],
   });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -2387,8 +3990,8 @@ test("IssuePage encodes primary-document version selection in the artifact route
   const view = renderIssuePage("/issues/CORE-1/spec");
 
   try {
-    await screen.findByLabelText("Version");
-    await user.selectOptions(screen.getByLabelText("Version"), "1");
+    await user.click(await screen.findByRole("button", { name: pickNamed("Version") }));
+    await user.click(screen.getByRole("option", { name: "Version 1 — Initial spec" }));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe(
         "/issues/CORE-1/artifacts/spec?v=1"
@@ -2402,13 +4005,130 @@ test("IssuePage encodes primary-document version selection in the artifact route
   }
 });
 
-test("IssuePage renders exactly one Version combobox on the Spec tab", async () => {
+test.each([
+  ["its own", {}],
+  [
+    "a gated step's",
+    { approval_gate: [{ approval: null, artifact_id: "artifact-1", step: "spec" }] },
+  ],
+])(
+  "at an old version of the spec, %s buttons beside the title review nothing and say how to review the current one",
+  async (_whose, gate) => {
+    const user = userEvent.setup();
+    const [spec] = issue.artifacts;
+    if (spec === undefined) throw new Error("IssuePage test fixture needs a primary document.");
+    const reviewed = {
+      ...spec,
+      approval: { carries_version: null, latest_version: 4, state: "awaiting" as const },
+    };
+    const restore = stubIssuePage({
+      ...issue,
+      artifacts: [reviewed],
+      ...gate,
+    });
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
+      ...documentVersion(3, "Third draft"),
+      markdown: "# Third draft",
+    });
+    const review = answerVersionReviews().mockImplementation(
+      () => Promise.withResolvers<ArtifactReview>().promise
+    );
+    const view = renderIssuePage(
+      "/issues/CORE-1/artifacts/spec?v=3",
+      "/issues/CORE-1/artifacts/spec"
+    );
+    try {
+      const header = within(await screen.findByTestId("issue-header"));
+      const reason = "This page shows version 3. Open the current version to review it.";
+      for (const name of ["Approve", "Request changes"]) {
+        const button = await header.findByRole("button", { description: reason, name });
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        await user.click(button);
+        expect(button).toHaveFocus();
+      }
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(review).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
+      await waitFor(() => expect(header.queryByText(reason)).toBeNull());
+      await user.click(header.getByRole("button", { name: "Approve" }));
+      await waitFor(() => expect(review.mock.calls.map(([, version]) => version)).toEqual(["4"]));
+    } finally {
+      view.unmount();
+      getArtifactVersion.mockRestore();
+      restore();
+    }
+  }
+);
+
+test("the Spec view's Version list holds a text box that narrows its versions", async () => {
+  const user = userEvent.setup();
+  const primaryArtifact = issue.artifacts[0];
+  if (primaryArtifact === undefined) {
+    throw new Error("IssuePage test fixture needs a primary document.");
+  }
+  const versioned = {
+    ...primaryArtifact,
+    versions: [documentVersion(1, "Initial spec"), documentVersion(2, "Settled spec")],
+  };
+  const restore = stubIssuePage({ ...issue, artifacts: [versioned] });
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({ ...versioned });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown: "# Primary",
+    version: 2,
+    unsettled: false,
+    token: "sha256:primary",
+  });
+  const view = renderIssuePage("/issues/CORE-1/spec");
+
+  try {
+    await findView("Spec");
+    const before = new Set(textBoxes());
+    await user.click(await within(viewPanel("Spec")).findByLabelText("Version"));
+    await waitFor(() =>
+      expect(
+        screen.queryAllByRole("option", { name: /^Version 1 — Initial spec$/ }).length
+      ).toBeGreaterThan(0)
+    );
+    const own = textBoxes().filter((box) => !before.has(box));
+    expect(own, "the Spec's Version list holds no text box of its own").toHaveLength(1);
+    const list = listOf(own[0] as HTMLElement);
+    await user.type(own[0] as HTMLElement, "settled");
+    await waitFor(() =>
+      expect(
+        within(list).queryAllByRole("option", { name: /^(Current version|Version 1\b)/ }),
+        `"settled" leaves Current version and Version 1 in the Spec's Version list`
+      ).toHaveLength(0)
+    );
+    await user.click(within(list).getByRole("option", { name: "Version 2 — Settled spec" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe(
+        "/issues/CORE-1/artifacts/spec?v=2"
+      )
+    );
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        within(viewPanel("Spec")).getByRole("button", {
+          name: "Version Version 2 — Settled spec",
+        })
+      ).toHaveFocus()
+    );
+  } finally {
+    view.unmount();
+    getArtifact.mockRestore();
+    getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+test("IssuePage renders exactly one Version list in the Spec view", async () => {
   const primaryArtifact = issue.artifacts[0];
   if (primaryArtifact === undefined) {
     throw new Error("IssuePage test fixture needs a primary document.");
   }
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
     ...primaryArtifact,
   });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -2420,8 +4140,8 @@ test("IssuePage renders exactly one Version combobox on the Spec tab", async () 
   const view = renderIssuePage("/issues/CORE-1/spec");
 
   try {
-    await screen.findByRole("combobox", { name: "Version" });
-    expect(screen.getAllByRole("combobox", { name: "Version" })).toHaveLength(1);
+    await screen.findByRole("button", { name: pickNamed("Version") });
+    expect(screen.getAllByRole("button", { name: pickNamed("Version") })).toHaveLength(1);
     expect(screen.queryByTestId("artifact-header")).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -2430,10 +4150,11 @@ test("IssuePage renders exactly one Version combobox on the Spec tab", async () 
     restore();
   }
 });
-test("IssuePage keeps version controls in the active Spec tab row", async () => {
+
+test("IssuePage keeps version controls in the Spec panel, and no other tab draws them", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
     ...issue.artifacts[0],
   });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -2445,15 +4166,16 @@ test("IssuePage keeps version controls in the active Spec tab row", async () => 
   const view = renderIssuePage("/issues/CORE-1/spec");
 
   try {
-    const tabs = await screen.findByTestId("issue-tabs");
-    expect(within(tabs).getByRole("combobox", { name: "Version" })).not.toBeNull();
-    expect(within(tabs).getByRole("button", { name: "Name version" })).not.toBeNull();
+    await findView("Spec");
+    const spec = within(viewPanel("Spec"));
+    expect(spec.getByRole("button", { name: pickNamed("Version") })).not.toBeNull();
+    expect(spec.getByRole("button", { name: "Name version" })).not.toBeNull();
     expect(screen.queryByTestId("spec-document-toolbar")).not.toBeInTheDocument();
 
     for (const tab of ["Conversation", "Children", "Artifacts 1", "Activity"] as const) {
       await user.click(screen.getByRole("tab", { name: tab }));
       await screen.findByRole("tab", { name: tab, selected: true });
-      expect(screen.queryByRole("combobox", { name: "Version" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: pickNamed("Version") })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Name version" })).not.toBeInTheDocument();
     }
   } finally {
@@ -2464,13 +4186,80 @@ test("IssuePage keeps version controls in the active Spec tab row", async () => 
   }
 });
 
+test.each(["answered", "cancelled while it is out"] as const)(
+  "the Spec view's Name version takes the focus back from its dialog, the save %s",
+  async (how) => {
+    const user = userEvent.setup();
+    const restore = stubIssuePage(issue);
+    const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
+      ...issue.artifacts[0],
+    });
+    const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "# Primary",
+      version: 1,
+      unsettled: false,
+      token: "sha256:primary",
+    });
+    const answer = Promise.withResolvers<Version>();
+    const createArtifactVersion = spyOn(api, "createArtifactVersion").mockReturnValue(
+      answer.promise
+    );
+    const view = renderIssuePage("/issues/CORE-1/spec");
+    const opener = () =>
+      within(viewPanel("Spec")).getByRole<HTMLButtonElement>("button", {
+        hidden: true,
+        name: /^(?:Name version|Naming version…)$/,
+      });
+    try {
+      await findView("Spec");
+      await user.click(opener());
+      const dialog = await screen.findByRole("dialog", { name: "Name this version" });
+      const summary = within(dialog).getByLabelText("What changed?");
+      await waitFor(() => expect(document.activeElement === summary).toBe(true));
+      await user.paste("Settled the rollout");
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(createArtifactVersion).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(opener().getAttribute("aria-disabled")).toBe("true"));
+      expect(opener().disabled).toBe(false);
+
+      if (how === "answered") {
+        await act(async () =>
+          answer.resolve({
+            authors: [{ id: "alice", kind: "user" }],
+            created_at: "2026-09-11T00:00:00Z",
+            named: true,
+            number: 2,
+            summary: "Settled the rollout",
+          })
+        );
+      } else {
+        await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      }
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "Name this version" })).not.toBeInTheDocument()
+      );
+      await afterFrameAndTasks();
+      const active = document.activeElement;
+      expect(active === document.body ? "the body" : active?.getAttribute("aria-label")).toMatch(
+        /^(?:Name version|Naming version…)$/
+      );
+    } finally {
+      view.unmount();
+      createArtifactVersion.mockRestore();
+      getArtifact.mockRestore();
+      getArtifactText.mockRestore();
+      restore();
+    }
+  }
+);
+
 test("IssuePage copies the issue key on click, its reference on a modifier click, and the Spec's reference at the shown version", async () => {
   const user = userEvent.setup();
   const originalClipboard = navigator.clipboard;
   const writeText = spyOn({ writeText: async () => undefined }, "writeText");
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
     ...issue.artifacts[0],
   });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -2493,22 +4282,22 @@ test("IssuePage copies the issue key on click, its reference on a modifier click
     const keyButton = await screen.findByRole("button", { name: /^Copy issue key CORE-1 · / });
     await user.click(keyButton);
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("CORE-1"));
-    // A modifier click is the modifier held across the press: user-event's `click` takes no
-    // modifier of its own.
     await user.keyboard("{Control>}");
     await user.click(keyButton);
     await user.keyboard("{/Control}");
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("dispatch://CORE-1"));
 
-    const tabs = await screen.findByTestId("issue-tabs");
+    await findView("Spec");
     await user.click(
-      within(tabs).getByRole("button", { name: "Copy reference dispatch://CORE-1/spec" })
+      within(viewPanel("Spec")).getByRole("button", {
+        name: "Copy reference dispatch://CORE-1/spec",
+      })
     );
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("dispatch://CORE-1/spec"));
 
     await user.click(screen.getByRole("link", { name: "Navigate to test route" }));
     await user.click(
-      await within(tabs).findByRole("button", {
+      await within(viewPanel("Spec")).findByRole("button", {
         name: "Copy reference dispatch://CORE-1/artifact/spec@v1",
       })
     );
@@ -2537,7 +4326,14 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
-    expect(await screen.findByText("Waiting on you (1)")).not.toBeNull();
+    const waiting = await screen.findByText("Waiting on you (1)");
+    expect([...waiting.classList]).toEqual(
+      expect.arrayContaining([
+        "border-page-waiting",
+        "bg-page-waiting-tint",
+        "text-page-waiting-text",
+      ])
+    );
     act(() => {
       queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
         ...waitingIssue,
@@ -2581,7 +4377,7 @@ test("IssuePage keeps state actions available while approval awaits", async () =
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
   });
@@ -2591,17 +4387,15 @@ test("IssuePage keeps state actions available while approval awaits", async () =
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const pin = screen.getByRole("button", { name: "Pin issue" });
     expect(pin).not.toBeNull();
-    expect(pin).toHaveAttribute("aria-pressed", "false");
-    expect(pin.querySelector("path")?.getAttribute("fill")).toBe("none");
+    expect(pin.querySelector("svg")?.getAttribute("fill")).toBe("none");
 
     const stateActions = screen.getByTestId("issue-state-actions");
-    expect(within(stateActions).getByRole("combobox", { name: "Status" })).not.toBeNull();
+    expect(within(stateActions).getByRole("button", { name: pickNamed("Status") })).not.toBeNull();
     expect(
-      within(stateActions).getByRole("combobox", { name: "Priority of CORE-1" })
+      within(stateActions).getByRole("button", { name: pickNamed("Priority of CORE-1") })
     ).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
-    // Close is the header's action, at the end of its last line.
     expect(
       within(screen.getByTestId("issue-actions")).getByRole("button", { name: "Close issue" })
     ).not.toBeNull();
@@ -2611,11 +4405,6 @@ test("IssuePage keeps state actions available while approval awaits", async () =
   }
 });
 
-// The priorities an issue advances are chips with the picker's "+" after them, the value of the
-// Advances row of the header's Details at every width: Advances is one of the properties Details
-// holds, and the state row holds the issue's own status and P0-P3 tag, not the priorities it
-// advances (dispatch://INFRA-5200, which moves them from where #4316 placed them;
-// `e2e/priorities.e2e.ts` reads them at a desktop's width and a phone's).
 test("IssuePage draws the priorities' chips in the Advances row of Details, not in the state row", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
@@ -2636,48 +4425,43 @@ test("IssuePage draws the priorities' chips in the Advances row of Details, not 
   }
 });
 
+const unwrittenSteps: ApprovalGateLine[] = [
+  { approval: null, artifact_id: null, step: "criteria" },
+];
+
 test("IssuePage draws a gated root issue's steps where the header's one chip sat", async () => {
+  const spec = {
+    ...issue.artifacts[0],
+    approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+  };
   const restore = stubIssuePage({
     ...issue,
-    artifacts: [
-      {
-        ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
-      },
+    approval_gate: [
+      ...unwrittenSteps,
+      { approval: spec.approval, artifact_id: spec.id, step: "spec" },
     ],
+    artifacts: [spec],
   });
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  const listProjects = spyOn(api, "listProjects");
   const view = renderIssuePage("/issues/CORE-1/conversation");
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const stateActions = screen.getByTestId("issue-state-actions");
     const steps = await within(stateActions).findByTestId("issue-approval-steps");
-    // One line per gated step, in the order the deployment published them.
     expect(
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
-    // The primary document keeps today's chip and its review actions, inside its own step.
+    ).toEqual(["criteria", "spec"]);
     expect(within(steps).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(steps).getByRole("button", { name: "Approve" })).not.toBeNull();
-    // The two steps nobody has written say so, rather than borrowing the spec's state.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
-    // The steps take the chip's place when one of them holds the primary document: the row
-    // draws one approval area, not both, so it carries one pair of controls.
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(
       within(stateActions).queryAllByRole("button", { name: "Awaiting approval" }).length
     ).toBe(1);
     expect(within(stateActions).queryAllByRole("button", { name: "Approve" }).length).toBe(1);
+    expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -2686,18 +4470,15 @@ test("IssuePage draws a gated root issue's steps where the header's one chip sat
 });
 
 test("IssuePage draws the steps of a root whose parent is in another project", async () => {
-  // CORE-1 under OTHR-6 is a root of CORE: a parent of another project passes nothing on, so the
-  // issue stands in CORE's gate and the header reads the projects to draw it.
-  const restore = stubIssuePage({ ...issue, parent: "OTHR-6" });
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria", "spec"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  const restore = stubIssuePage({
+    ...issue,
+    approval_gate: [
+      ...unwrittenSteps,
+      { approval: null, artifact_id: issue.primary_artifact_id, step: "spec" },
+    ],
+    parent: "OTHR-6",
+  });
+  const listProjects = spyOn(api, "listProjects");
   const view = renderIssuePage("/issues/CORE-1/conversation");
 
   try {
@@ -2708,7 +4489,8 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria", "spec"]);
+    ).toEqual(["criteria", "spec"]);
+    expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -2719,24 +4501,15 @@ test("IssuePage draws the steps of a root whose parent is in another project", a
 test("IssuePage keeps the primary document's chip when no gated step reviews it", async () => {
   const restore = stubIssuePage({
     ...issue,
+    approval_gate: unwrittenSteps,
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "awaiting" },
+        approval: { carries_version: null, latest_version: 1, state: "awaiting" },
       },
     ],
   });
-  // A deployment may gate the decisions and the Verification document and not the spec; the
-  // spec still has an approval to answer, and only the header's own chip can answer it.
-  const gated: Project = {
-    created_at: "2026-09-09T00:00:00Z",
-    gated_steps: ["decisions", "criteria"],
-    open_asks: 0,
-    key: "CORE",
-    name: "Core",
-    proven_sessions: false,
-  };
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([gated]);
+  const listProjects = spyOn(api, "listProjects");
   const view = renderIssuePage("/issues/CORE-1/conversation");
 
   try {
@@ -2747,14 +4520,13 @@ test("IssuePage keeps the primary document's chip when no gated step reviews it"
       Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
         step.getAttribute("data-approval-step")
       )
-    ).toEqual(["decisions", "criteria"]);
-    // Neither step holds the primary document, so neither carries its state or its actions.
-    expect(within(steps).getAllByText("Not requested").length).toBe(2);
+    ).toEqual(["criteria"]);
+    expect(within(steps).getAllByText("Not requested").length).toBe(1);
     expect(within(steps).queryByRole("button", { name: "Awaiting approval" })).toBeNull();
-    // The primary document's own chip stays in the state row, with both of its controls.
     expect(within(stateActions).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Approve" })).not.toBeNull();
     expect(within(stateActions).getByRole("button", { name: "Request changes" })).not.toBeNull();
+    expect(listProjects).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     listProjects.mockRestore();
@@ -2774,8 +4546,7 @@ test("IssuePage fills and marks the issue pin when it is pinned", async () => {
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
     const pin = screen.getByRole("button", { name: "Unpin issue" });
-    expect(pin).toHaveAttribute("aria-pressed", "true");
-    expect(pin.querySelector("path")?.getAttribute("fill")).toBe("currentColor");
+    expect(pin.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
   } finally {
     view.unmount();
     restore();
@@ -2790,7 +4561,6 @@ test("IssuePage's pin refreshes the sidebar's pinned list once the pin is saved"
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  // The sidebar's read of the pinned issues, as it is cached beside the page.
   queryClient.setQueryData(["issues", "pinned"], []);
   const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
 
@@ -2801,7 +4571,6 @@ test("IssuePage's pin refreshes the sidebar's pinned list once the pin is saved"
     await waitFor(() =>
       expect(queryClient.getQueryState(["issues", "pinned"])?.isInvalidated).toBe(true)
     );
-    // The pin is a keyed write of the page's store, so its bounds name the key it goes under.
     expect(putIssueState).toHaveBeenCalledWith(
       "CORE-1",
       { pinned: true },
@@ -2819,7 +4588,7 @@ test("IssuePage keeps an unrequested draft approval passive", async () => {
     artifacts: [
       {
         ...issue.artifacts[0],
-        approval: { latest_version: 1, state: "draft" },
+        approval: { carries_version: null, latest_version: 1, state: "draft" },
       },
     ],
   });
@@ -2837,7 +4606,7 @@ test("IssuePage keeps an unrequested draft approval passive", async () => {
 
 test("IssuePage shows a failed historical document version", async () => {
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
     ...issue.artifacts[0],
   });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -2869,7 +4638,7 @@ test("IssuePage shows a failed historical document version", async () => {
 test("IssuePage closes an issue and reopens it into Backlog", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+  const getArtifact = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
     ...issue.artifacts[0],
   });
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
@@ -2888,34 +4657,40 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
   const view = renderIssuePage();
 
   try {
-    const openStatus = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    expect([...openStatus.options].map((option) => option.value)).not.toContain("done");
+    const openStatus = await findStatusTrigger();
+    await user.click(openStatus);
+    expect(rows(within(panelOf(openStatus)).getByRole("listbox"))).not.toContain("Done");
+    await user.keyboard("{Escape}");
+    expect(statusList()).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Close issue" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
     );
-    // While the write is in flight the control is disabled: no second close can be queued.
-    expect(
-      (screen.getByRole("button", { name: "Close issue" }) as HTMLButtonElement).disabled
-    ).toBe(true);
+    const close = screen.getByRole<HTMLButtonElement>("button", { name: "Close issue" });
+    expect(heldNotDisabled(close, "Close issue")).toBe(true);
+    const closes = patchIssue.mock.calls.length;
+    await user.click(close);
+    expect(patchIssue.mock.calls.length).toBe(closes);
     await act(async () => {
       closeSave.resolve({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
       await closeSave.promise;
     });
 
     expect(await screen.findByText("This issue is closed.")).toBeTruthy();
-    const closedStatus = screen.getByLabelText("Status") as HTMLSelectElement;
-    expect(closedStatus.disabled).toBe(true);
-    expect(closedStatus.value).toBe("done");
+    const closedStatus = statusTrigger() as HTMLButtonElement;
+    expect(heldNotDisabled(closedStatus, "Status")).toBe(true);
+    expect(closedStatus).toHaveAccessibleName("Status Done");
 
     await user.click(screen.getByRole("button", { name: "Reopen issue" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
-    expect(
-      (screen.getByRole("button", { name: "Reopen issue" }) as HTMLButtonElement).disabled
-    ).toBe(true);
+    const reopen = screen.getByRole<HTMLButtonElement>("button", { name: "Reopen issue" });
+    expect(heldNotDisabled(reopen, "Reopen issue")).toBe(true);
+    const reopens = patchIssue.mock.calls.length;
+    await user.click(reopen);
+    expect(patchIssue.mock.calls.length).toBe(reopens);
     await act(async () => {
       reopenSave.resolve({ ...issue, status: "backlog" });
       await reopenSave.promise;
@@ -2924,7 +4699,7 @@ test("IssuePage closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(screen.queryByText("This issue is closed.")).not.toBeInTheDocument()
     );
-    expect(((await screen.findByLabelText("Status")) as HTMLSelectElement).value).toBe("backlog");
+    await waitFor(() => expect(statusTrigger()).toHaveAccessibleName("Status Backlog"));
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -2944,22 +4719,22 @@ test("IssuePage lets a human move a Todo issue to In progress", async () => {
   const view = renderIssuePage("/issues/CORE-1/conversation");
 
   try {
-    const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    expect(status.value).toBe("todo");
-    expect(
-      [...status.options].map((option) => ({ text: option.text, value: option.value }))
-    ).toEqual([
-      { text: "Triage", value: "triage" },
-      { text: "Icebox", value: "icebox" },
-      { text: "Backlog", value: "backlog" },
-      { text: "Todo", value: "todo" },
-      { text: "In progress", value: "in_progress" },
-      { text: "Testing", value: "testing" },
-      { text: "Needs review", value: "needs_review" },
-      { text: "Retro", value: "retro" },
+    const status = await findStatusTrigger();
+    expect(status).toHaveAccessibleName("Status Todo");
+    await user.click(status);
+    const list = within(panelOf(status)).getByRole("listbox", { name: "Status options" });
+    expect(rows(list)).toEqual([
+      "Triage",
+      "Icebox",
+      "Backlog",
+      "✓Todo",
+      "In progress",
+      "Testing",
+      "Needs review",
+      "Retro",
     ]);
 
-    await user.selectOptions(status, "in_progress");
+    await user.click(within(list).getByRole("option", { name: "In progress" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2970,9 +4745,322 @@ test("IssuePage lets a human move a Todo issue to In progress", async () => {
   }
 });
 
+function statusTrigger(): HTMLElement {
+  return within(screen.getByTestId("issue-state-actions")).getByRole("button", {
+    name: pickNamed("Status"),
+  });
+}
+
+async function findStatusTrigger(): Promise<HTMLElement> {
+  return within(await screen.findByTestId("issue-state-actions")).findByRole("button", {
+    name: pickNamed("Status"),
+  });
+}
+
+function statusList(): HTMLElement | null {
+  return screen.queryByRole("listbox", { name: "Status options" });
+}
+
+const statusKey = () =>
+  appKeymap.describe().find((entry) => entry.scope === "issue" && entry.id === "status");
+
+test("the header's Status holds a text box that narrows the statuses to the words typed in it", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const view = renderIssuePage();
+
+  try {
+    const trigger = await findStatusTrigger();
+    expect(trigger).toHaveAccessibleName("Status Todo");
+    await user.click(trigger);
+    const box = await screen.findByRole("combobox", { name: "Search statuses" });
+    expect(box).toHaveFocus();
+    const list = listOf(box);
+    expect(list).toHaveAccessibleName("Status options");
+    expect(rows(list)).toHaveLength(8);
+
+    await user.keyboard("re");
+    expect(rows(list)).toEqual(["In progress", "Needs review", "Retro"]);
+    await user.keyboard("t");
+    expect(rows(list)).toEqual(["Retro"]);
+    await user.keyboard("x");
+    expect(within(list).queryAllByRole("option")).toEqual([]);
+    expect(within(list).getByText("No status matches that.")).toBeTruthy();
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("a pick from the header's Status sends one write of that status, and a pick of the status it shows sends none", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const patchIssue = answerIssuePatches().mockResolvedValue({ ...issue, status: "in_progress" });
+  const view = renderIssuePage();
+
+  try {
+    await findStatusTrigger();
+    await pickIn(user, statusTrigger, "Todo");
+    expect(statusList()).toBeNull();
+    expect(patchIssue).not.toHaveBeenCalled();
+
+    await pickIn(user, statusTrigger, "In progress");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
+    );
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("while its write is out the header's Status is held by aria-disabled, keeps the focus, and is never disabled", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const save = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderIssuePage();
+
+  try {
+    const trigger = await findStatusTrigger();
+    expect(trigger).not.toHaveAttribute("aria-disabled");
+    await pickIn(user, statusTrigger, "In progress");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
+    );
+
+    expect(trigger).toHaveAttribute("aria-disabled", "true");
+    expect(trigger).not.toHaveAttribute("disabled");
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAccessibleName("Status In progress");
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("while its write is out a press of the header's Status opens nothing, and a pick from the list that stood open sends no second write", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const save = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderIssuePage();
+
+  try {
+    const trigger = await findStatusTrigger();
+    await user.click(trigger);
+    const list = await screen.findByRole("listbox", { name: "Status options" });
+    const close = appKeymap.actions().find((action) => action.id === "close");
+    act(() => close?.run());
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "done" }, keyedAttempt)
+    );
+    expect(trigger).toHaveAttribute("aria-disabled", "true");
+
+    await user.click(within(list).getByRole("option", { name: "Backlog" }));
+    expect(trigger).toHaveFocus();
+    for (const press of ["{Enter}", " ", "{ArrowDown}", "b"]) {
+      await user.keyboard(press);
+      expect(statusList(), press).toBeNull();
+      expect(textBoxes(), press).toEqual([]);
+    }
+    await user.click(trigger);
+    expect(statusList()).toBeNull();
+    expect(trigger).toHaveFocus();
+    expect(patchIssue.mock.calls.map((call) => call[1])).toEqual([{ status: "done" }]);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("once its write is answered the header's Status shows the server's status and keeps the focus", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const save = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderIssuePage();
+
+  try {
+    const trigger = await findStatusTrigger();
+    const header = within(screen.getByTestId("issue-header"));
+    await pickIn(user, statusTrigger, "In progress");
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-disabled", "true"));
+    expect(header.getByText("Saving…")).toBeTruthy();
+    await act(async () => {
+      save.resolve({ ...issue, status: "in_progress" });
+      await save.promise;
+    });
+
+    await waitFor(() => expect(trigger).not.toHaveAttribute("aria-disabled"));
+    expect(trigger).toHaveAccessibleName("Status In progress");
+    expect(trigger).toHaveFocus();
+    expect(header.queryByText("Saving…")).toBeNull();
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("a refused write of the header's Status is reported in the pending changes and not in the header, and the Status shows the issue's status again", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const patchIssue = answerIssuePatches().mockRejectedValue(
+    new ApiError(400, { code: "INVALID_ISSUE", error: "the write was refused" })
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+  const indicator = render(
+    <QueryClientProvider client={queryClient}>
+      <PendingWritesIndicator />
+    </QueryClientProvider>
+  );
+
+  try {
+    const trigger = await findStatusTrigger();
+    await pickIn(user, statusTrigger, "Backlog");
+    await waitFor(() =>
+      expect(screen.getByTestId("pending-writes")).toHaveTextContent(
+        "Not saved: CORE-1 set to backlog — the write was refused"
+      )
+    );
+
+    const header = screen.getByTestId("issue-header");
+    expect(within(header).queryByRole("alert")).toBeNull();
+    expect(within(header).queryByText("Could not update this issue.")).toBeNull();
+    expect(trigger).not.toHaveAttribute("aria-disabled");
+    expect(trigger).toHaveAccessibleName("Status Todo");
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    indicator.unmount();
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("a press of a closed issue's Status opens nothing", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage({ ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" });
+  const patchIssue = answerIssuePatches();
+  const view = renderIssuePage();
+
+  try {
+    const trigger = await findStatusTrigger();
+    expect(trigger).toHaveAccessibleName("Status Done");
+    expect(trigger).toHaveAttribute("aria-disabled", "true");
+    expect(trigger).not.toHaveAttribute("disabled");
+
+    await user.click(trigger);
+    expect(statusList()).toBeNull();
+    await user.keyboard("{ArrowDown}");
+    expect(statusList()).toBeNull();
+    expect(textBoxes()).toEqual([]);
+    expect(statusKey()?.enabled).toBe(false);
+    expect(patchIssue).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("`s` puts the focus on the header's Status while it takes input, and is not offered while its write holds it", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const save = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderIssuePage();
+
+  try {
+    const trigger = await findStatusTrigger();
+    expect(statusKey()?.enabled).toBe(true);
+    await user.keyboard("s");
+    expect(trigger).toHaveFocus();
+    expect(statusList()).toBeNull();
+
+    await pickIn(user, statusTrigger, "In progress");
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-disabled", "true"));
+    act(() => trigger.blur());
+    expect(statusKey()?.enabled).toBe(false);
+    await user.keyboard("s");
+    expect(document.activeElement === document.body).toBe(true);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("Escape takes the focus off the focused header Status, whether its write holds it or not", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const save = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderIssuePage();
+
+  try {
+    const trigger = await findStatusTrigger();
+    await user.keyboard("s");
+    expect(trigger).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement === document.body).toBe(true);
+
+    await pickIn(user, statusTrigger, "In progress");
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-disabled", "true"));
+    expect(trigger).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement === document.body).toBe(true);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test.each([
+  { state: "held", closed: false },
+  { state: "closed", closed: true },
+])("Escape takes focus out of the $state Status select", async ({ closed }) => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(
+    closed ? { ...issue, closed_at: "2026-09-12T10:00:00Z", status: "done" } : issue
+  );
+  const save = Promise.withResolvers<IssueDetails>();
+  const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+  const view = renderIssuePage("/issues/CORE-1/conversation");
+
+  try {
+    const status = (await findStatusTrigger()) as HTMLButtonElement;
+    act(() => status.focus());
+    if (!closed) {
+      await pickIn(user, statusTrigger, "In progress");
+      await waitFor(() =>
+        expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
+      );
+    }
+    expect(heldNotDisabled(status, "Status")).toBe(true);
+    expect(status).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+
+    expect(document.body).toHaveFocus();
+  } finally {
+    await act(async () => save.resolve({ ...issue, status: "in_progress" }));
+    view.unmount();
+    patchIssue.mockRestore();
+    restore();
+  }
+});
+
 test("IssuePage reports a failed issue read on an item deep link instead of loading forever", async () => {
-  // The landing waits on the issue to tell it which document an anchor names, so a page that
-  // read the landing's pending state before the issue's error showed "Loading issue…" for good.
   const restore = stubIssuePage(issue);
   api.getIssue = async () => {
     throw new ApiError(500, { code: "SERVER_ERROR", error: "boom" });
@@ -2994,14 +5082,42 @@ test("IssuePage reports a failed issue read on an item deep link instead of load
   }
 });
 
-// INFRA-869. An address may write an item's id short; the page resolves it, opens the item
-// under the whole id, and rewrites the address to it.
+for (const [failure, error, stays] of [
+  ["with no answer", new TypeError("Failed to fetch"), true],
+  ["with 502", new ApiError(502, { code: "BAD_GATEWAY", error: "no server" }), true],
+  ["with 403", new ApiError(403, { code: "FORBIDDEN", error: "not yours" }), false],
+  ["with 404", new ApiError(404, { code: "NOT_FOUND", error: "no such issue" }), false],
+] as const) {
+  test(`a later read of the issue that fails ${failure} ${stays ? "leaves the page as it stands" : "takes the page away"}`, async () => {
+    const restore = stubIssuePage(issue);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
+    const { queryKey } = issueQuery("CORE-1");
+    try {
+      const tabs = await screen.findByRole("tablist", { name: "Issue detail" });
+      api.getIssue = async () => {
+        throw error;
+      };
+      await act(() => queryClient.invalidateQueries({ exact: true, queryKey }));
+      await waitFor(() => expect(queryClient.getQueryState(queryKey)?.status).toBe("error"));
+      await afterFrameAndTasks();
+      expect(tabs.isConnected).toBe(stays);
+      expect(screen.queryByText(/^(?:Couldn't load this issue|Issue not found)$/u) === null).toBe(
+        stays
+      );
+    } finally {
+      view.unmount();
+      restore();
+    }
+  });
+}
+
 const WHOLE_ID = "4c9f3e12-1111-4222-8333-444444444444";
 const OTHER_ID = "4c9f3e12-5555-4666-8777-888888888888";
 const SHORT_ID = "4c9f3e12";
 
-/** The comment the ids above name: unanchored, so the landing opens its Conversation turn
- *  rather than a document. */
 const shortIdComment = { ...itemComment, anchor: null, id: WHOLE_ID };
 
 function GoBack(): ReactNode {
@@ -3013,8 +5129,6 @@ function GoBack(): ReactNode {
   );
 }
 
-/** The issue page over a history of its own, so a test can go back from the address it opened
- *  and see what the page left behind it. */
 function renderLandingHistory(entries: string[]) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -3054,7 +5168,6 @@ test("IssuePage reads an item whose address writes its id whole without resolvin
   try {
     await waitFor(() => expect(getComment).toHaveBeenCalledWith(WHOLE_ID));
     await screen.findByRole("tab", { name: /Conversation/ });
-    // The whole id is read once, under itself, and nothing is resolved for it.
     expect(getComment.mock.calls).toEqual([[WHOLE_ID]]);
     expect(getReferences).not.toHaveBeenCalled();
     expect(screen.getByTestId("current-route").textContent).toBe(
@@ -3091,11 +5204,10 @@ test("IssuePage resolves an address that writes an id short and replaces it with
         `/issues/CORE-1/comments/${WHOLE_ID}`
       )
     );
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_ID}`);
-    // The item is read under the whole id alone: the prefix is no key anything is cached under.
+    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_ID}`, {
+      view: "node",
+    });
     await waitFor(() => expect(getComment.mock.calls).toEqual([[WHOLE_ID]]));
-    // The rewrite replaced the address, so Back leaves the page the reader came from rather
-    // than returning to the short address.
     await user.click(screen.getByRole("button", { name: "Go back" }));
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1")
@@ -3141,7 +5253,6 @@ test("IssuePage lists every item an ambiguous id names, each linking to its whol
     const other = screen.getByRole("link", { name: "The other note" });
     expect(first).toHaveAttribute("href", `/issues/CORE-1/comments/${WHOLE_ID}`);
     expect(other).toHaveAttribute("href", `/issues/CORE-1/comments/${OTHER_ID}`);
-    // The list is a view of the page at the address the reader followed, not a route of its own.
     expect(screen.getByTestId("current-route").textContent).toBe(
       `/issues/CORE-1/comments/${SHORT_ID}`
     );
@@ -3166,7 +5277,6 @@ test("IssuePage lists a match the reader cannot open by its kind alone, with no 
           kind: "comment",
           ref: `dispatch://CORE-1/comment/${WHOLE_ID}`,
         },
-        // A direct message: no address to open and no line the reader may read.
         { id: OTHER_ID, kind: "message", ref: "" },
       ],
       code: ID_AMBIGUOUS,
@@ -3189,17 +5299,12 @@ test("IssuePage lists a match the reader cannot open by its kind alone, with no 
   }
 });
 
-// A match that is a post prints the post's first line, so it carries the post's marks: a deleted
-// comment has no first line left and its link reads as the deleted line, not its bare id; an
-// edited one carries ` · edited` where it stands; one that stands unedited carries neither.
 test("IssuePage lists a deleted match as deleted and marks an edited one", async () => {
   const restore = stubIssuePage(issue);
   const thirdId = "4c9f3e12-9999-4aaa-8bbb-cccccccccccc";
   const getReferences = spyOn(api, "getReferences").mockRejectedValue(
     new ApiError(409, {
       candidates: [
-        // The deleted match was edited first, so ` · edited` can be drawn, and only the list's
-        // own reading of the delete keeps it off.
         {
           deleted_at: "2026-09-09T03:00:00Z",
           deleted_by: { id: "alice", kind: "user" },
@@ -3256,12 +5361,6 @@ test("IssuePage lists a deleted match as deleted and marks an edited one", async
   }
 });
 
-// Census row 7.13 of dispatch://INFRA-1523, and the architect's ruling of 2026-11-21 03:47Z: the
-// list of an id's matches is drawn from Dispatch's refusal, which the page holds as the read's
-// error, not its answer. A match deleted after the list was drawn, and another edited, are
-// corrected there as every other copy of a post is (`markCorrectedPost`): the deleted one draws
-// the deleted line and none of its first line, the edited one its mark, with no read of the
-// prefix since, and the list stays drawn.
 test("IssuePage marks a match deleted, and another edited, once their corrections reach the list it drew before them", async () => {
   const restore = stubIssuePage(issue);
   const getReferences = spyOn(api, "getReferences").mockRejectedValue(
@@ -3340,5 +5439,172 @@ test("IssuePage shows its not-found view for an id prefix that names nothing", a
     getComment.mockRestore();
     getReferences.mockRestore();
     restore();
+  }
+});
+
+const GONE_ID = "00000000-0000-0000-0000-000000000000";
+
+test("an item's id as ?comment= or ?ask= on a tab lands where the item's own address lands: its row of the tree, its thread, its own address, or the document that draws it", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  answerTree([treeNode({ id: IDS.post, kind: "comment", text: "An invented post." })]);
+  const placed = { ...itemComment, anchor: null, id: IDS.post };
+  const anchoredAsk: Ask = { ...openIssueAsk, anchor: itemComment.anchor, id: "ask-anchored" };
+  const getComment = spyOn(api, "getComment").mockImplementation(async (id) => ({
+    comment: id === itemComment.id ? itemComment : placed,
+    replies: [],
+  }));
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => ({
+    ...ASK_READ,
+    ask: id === anchoredAsk.id ? anchoredAsk : openIssueAsk,
+  }));
+  try {
+    for (const [from, lands, what, kept] of [
+      [
+        `/issues/CORE-1/spec?conversation=tree&comment=${IDS.post}`,
+        treeRowPath("CORE-1", `comment/${IDS.post}`),
+        "a comment the tree holds, under Spec",
+        false,
+      ],
+      [
+        `/issues/CORE-1/decisions?conversation=tree&ask=${openIssueAsk.id}`,
+        `/issues/CORE-1/threads/${openIssueAsk.id}?conversation=tree`,
+        "a question outside the tree, under Decisions",
+        false,
+      ],
+      [
+        `/issues/CORE-1/decisions?comment=${IDS.post}`,
+        `/issues/CORE-1/comments/${IDS.post}`,
+        "a comment under Decisions, on a page that draws no tree",
+        false,
+      ],
+      [
+        `/issues/CORE-1/decisions?conversation=tree&ask=${anchoredAsk.id}`,
+        `/issues/CORE-1/spec?ask=${anchoredAsk.id}`,
+        "a question of the spec, under Decisions",
+        true,
+      ],
+      [
+        `/issues/CORE-1/spec?conversation=tree&comment=${itemComment.id}`,
+        `/issues/CORE-1/spec?conversation=tree&comment=${itemComment.id}`,
+        "a comment of the spec, under Spec",
+        true,
+      ],
+    ] as const) {
+      getComment.mockClear();
+      getAsk.mockClear();
+      const view = renderIssuePage(from);
+      const route = () => screen.getByTestId("current-route").textContent;
+      try {
+        await waitFor(() => expect(route(), `${what} lands at its place`).toBe(lands));
+        await waitFor(() =>
+          expect(
+            getComment.mock.calls.length + getAsk.mock.calls.length,
+            `${what} reads the item`
+          ).toBeGreaterThan(0)
+        );
+        if (kept) {
+          const reads = [...getComment.mock.results, ...getAsk.mock.results];
+          await act(async () => void (await Promise.all(reads.map(({ value }) => value))));
+          await afterFrameAndTasks();
+          expect(route(), `${what} moves on from the document that draws it`).toBe(lands);
+        }
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getAsk.mockRestore();
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("an id the issue holds none of, as ?comment= under Spec, draws Comment not found in the Spec panel's place under the issue's header once its read answers, and moves no focus and scrolls nothing", async () => {
+  const restore = stubIssuePage(issue);
+  try {
+    for (const [what, moveFocus] of [
+      ["a control the reader focused", (control: HTMLElement) => control.focus()],
+      [
+        "the focus lost to the page's body",
+        (control: HTMLElement) => {
+          control.focus();
+          control.blur();
+        },
+      ],
+    ] as const) {
+      const read = Promise.withResolvers<never>();
+      read.promise.catch(() => undefined);
+      const getComment = spyOn(api, "getComment").mockImplementation(() => read.promise);
+      const view = renderIssuePage(`/issues/CORE-1/spec?comment=${GONE_ID}`);
+      const scrolls: string[] = [];
+      let unwatch: (() => void) | undefined;
+      try {
+        await findView("Spec");
+        const control = await screen.findByRole("button", { name: "Edit title" });
+        moveFocus(control);
+        const focused = document.activeElement;
+        unwatch = watchScrolls(({ how }) => scrolls.push(how));
+        await act(async () => read.reject(new ApiError(404, { code: "NOT_FOUND", error: "gone" })));
+        expect(
+          await within(viewPanel("Spec")).findByRole("heading", { name: "Comment not found" }),
+          `the gone comment's address under Spec, after ${what}, says nothing of it`
+        ).not.toBeNull();
+        expect(getComment).toHaveBeenCalledWith(GONE_ID);
+        expect(screen.getByRole("tab", { name: "Spec", selected: true })).not.toBeNull();
+        expect(screen.getByRole("button", { name: "Edit title" })).toBe(control);
+        expect(document.activeElement, `the absent line moved ${what}`).toBe(focused);
+        expect(scrolls, `the absent line scrolled after ${what}`).toEqual([]);
+        expect(screen.getByTestId("current-route").textContent).toBe(
+          `/issues/CORE-1/spec?comment=${GONE_ID}`
+        );
+      } finally {
+        unwatch?.();
+        view.unmount();
+        getComment.mockRestore();
+      }
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("a tab put back where the reader left it is the page's own move", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const scrollTo = window.scrollTo;
+  let scrolled = 0;
+  Object.defineProperty(window, "scrollY", { configurable: true, get: () => scrolled });
+  window.scrollTo = ((options?: ScrollToOptions | number, y?: number) => {
+    const top = typeof options === "number" ? y : options?.top;
+    if (top !== undefined) scrolled = top;
+  }) as typeof window.scrollTo;
+  const view = renderIssuePage("/issues/CORE-1/activity");
+
+  try {
+    await screen.findByRole("tab", { name: "Activity", selected: true });
+    scrolled = 700;
+    await user.click(screen.getByRole("tab", { name: "Children" }));
+    await screen.findByRole("tab", { name: "Children", selected: true });
+    scrolled = 0;
+
+    await user.click(screen.getByRole("tab", { name: "Activity" }));
+
+    await waitFor(() => expect(window.scrollY).toBe(700));
+    expect(thePageLeftItThere(null)).toBe(true);
+
+    scrolled = 240;
+    expect(thePageLeftItThere(null)).toBe(false);
+  } finally {
+    view.unmount();
+    restore();
+    window.scrollTo = scrollTo;
+    if (scrollY === undefined) {
+      Reflect.deleteProperty(window, "scrollY");
+    } else {
+      Object.defineProperty(window, "scrollY", scrollY);
+    }
   }
 });

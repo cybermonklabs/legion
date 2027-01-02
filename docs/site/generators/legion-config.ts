@@ -1,14 +1,4 @@
 #!/usr/bin/env bun
-// Writes Legion's configuration reference, <content dir>/legion/reference/config.md, in two
-// halves. The keys of `legion.yaml`: the loader's key table (packages/daemon/internal/config/
-// keytable.go), read through `legion config reference --json`, which prints it from the binary
-// scripts/build-binaries.sh built and reads no file and no daemon. The example files: every
-// example the repository tracks under deploy/kubernetes - the daemon's legion.yaml, the
-// operator-side controller.yaml, the operator's model route - rendered whole, comments included,
-// since the comments are the documentation. Only tracked files are read (`git ls-files`), so
-// nothing an operator keeps untracked in a checkout reaches the page, and a deploy/kubernetes
-// holding no example fails the build rather than writing half a page.
-// Contract: scripts/generate.ts.
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fence, inline, writePage } from "./lib/markdown.ts";
@@ -17,10 +7,6 @@ import { capitalized, REQUIRED, readTable } from "./lib/reference.ts";
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
 const EXAMPLES_DIR = "deploy/kubernetes";
 
-/** One nested key of a top-level key, as `legion config reference --json` prints it: `path` is the
- *  mapping an operator writes it under, with `<KEY>`, `<APP>`, `<POD>` and `<NAME>` for a name the
- *  operator chooses and `[]` for a sequence entry, so `path` and `name` joined with a dot are the
- *  key as it is written. */
 interface NestedKey {
   path: string;
   name: string;
@@ -37,17 +23,11 @@ interface ConfigKey {
   nested: NestedKey[];
 }
 
-/** The key as an operator writes it, for a message about a row. A row with no name is named by its
- *  own JSON, since there is nothing else to call it by. */
 function written(row: Record<string, unknown>, group: string): string {
   if (typeof row.name !== "string" || row.name === "") return JSON.stringify(row);
   return group === "" ? row.name : `${group}.${row.name}`;
 }
 
-/** Refuses a row the page cannot render honestly, naming the key: a `required` outside the
- *  vocabulary, and a missing name, line of prose or default, each of which would reach the table
- *  as a cell saying nothing. The default alone may be empty, which is a key with nothing in its
- *  place. */
 function checkRow(row: Record<string, unknown>, where: string): void {
   for (const field of ["name", "description"]) {
     if (typeof row[field] !== "string" || row[field] === "") {
@@ -62,9 +42,6 @@ function checkRow(row: Record<string, unknown>, where: string): void {
   }
 }
 
-/** Runs `legion config reference --json` and returns the key table it prints, every row checked
- *  here: the helper checks no field, because every row of this table, nested rows included, must
- *  answer checkRow. */
 function readKeys(): ConfigKey[] {
   const keys = readTable("legion", ["config", "reference", "--json"], "keys", []);
   for (const key of keys) {
@@ -84,13 +61,10 @@ function readKeys(): ConfigKey[] {
   return keys as unknown as ConfigKey[];
 }
 
-/** A code span of a key's name, safe in a table cell. */
 function code(text: string): string {
   return inline(`\`${text}\``, true);
 }
 
-/** One row of the key table: what the key is called, what the daemon does without it, whether it
- *  is required, and the one line the key table carries for it. */
 function row(name: string, key: ConfigKey | NestedKey): string {
   const required = capitalized(key.required, true);
   return `| ${name} | ${key.default === "" ? "—" : inline(key.default, true)} | ${required} | ${inline(key.description, true)} |`;
@@ -116,8 +90,6 @@ function renderKeys(keys: ConfigKey[]): string {
   return lines.join("\n");
 }
 
-/** Every example the repository tracks under deploy/kubernetes. Git's pathspec `*` matches across
- *  `/`, so each pattern reaches every directory below. */
 function exampleFiles(): string[] {
   const patterns = ["*.example", "*.yml", "*.yaml"].map((pattern) => `${EXAMPLES_DIR}/${pattern}`);
   const run = Bun.spawnSync(["git", "ls-files", "--", ...patterns], {
@@ -147,7 +119,6 @@ function renderExamples(files: string[]): string {
   for (const file of files) {
     const text = readFileSync(join(REPO_ROOT, file), "utf8");
     const ticks = fence(text);
-    // A file whose last line has no newline still closes its fence on a line of its own.
     const contents = text === "" || text.endsWith("\n") ? text : `${text}\n`;
     lines.push(`## \`${file}\``, "", `${ticks}yaml`, `${contents}${ticks}`, "");
   }

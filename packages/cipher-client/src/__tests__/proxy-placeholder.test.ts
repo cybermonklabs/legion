@@ -1,16 +1,12 @@
-// packages/cipher-client/src/__tests__/proxy-placeholder.test.ts
-//
-// The trade of a person's sign-in for a placeholder of Cipher's proxy (`proxyPlaceholder`): the
-// one exchange that asks for no access token, whose answer is a placeholder the broker's proxy
-// swaps a token of its own for, and how the session reaches that proxy. The client reads that
-// answer strictly and never takes anything else for a placeholder.
-
 import { expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { scrub } from "@legion/contracts/held-secrets";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { settled } from "@legion/test-fixtures/wait";
 import { newDpopKey } from "../dpop";
 import type { SubjectToken, TokenSource } from "../source";
-import { BrokerTokenClient } from "../token-client";
-import { BrokerTradeFailedError } from "../token-errors";
+import { BrokerTokenClient, type BrokerTokenClientOptions } from "../token-client";
+import { BrokerRefusedError, BrokerTradeFailedError, isFinalRefusal } from "../token-errors";
 import {
   ACTOR_TOKEN_TYPE_MACHINE,
   FORM_REQUESTED_TOKEN_TYPE,
@@ -19,13 +15,12 @@ import {
   SUBJECT_TOKEN_TYPE_PERSON,
   TOKEN_TYPE_PROXY_PLACEHOLDER,
 } from "../wire";
-import { refusalOf, stubBroker } from "./stub";
+import { keySetOutage, refusalOf, stubBroker } from "./stub";
 
 const PERSON = "ada@example.com";
 const PLACEHOLDER = `agent-secrets-placeholder-approve-${"A".repeat(32)}`;
 const AUTHORITY = "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n";
 
-/** A source answering `token` under `tokenType` at every read. */
 function fixed(token: string, tokenType: string, person?: string): TokenSource {
   return {
     read: async (): Promise<SubjectToken> => ({ token, tokenType }),
@@ -34,7 +29,6 @@ function fixed(token: string, tokenType: string, person?: string): TokenSource {
   };
 }
 
-/** The broker's answer to a placeholder trade, with `change` applied to it. */
 function placeholderAnswer(
   change: (answer: Record<string, unknown>) => void = () => {}
 ): Record<string, unknown> {
@@ -61,9 +55,11 @@ function placeholderAnswer(
   return answer;
 }
 
-/** A person's client of the broker at `url`: their identity token as the subject, the machine's as
- *  the actor, under `session`. */
-async function personClient(url: string, session = "ada-box-1"): Promise<BrokerTokenClient> {
+async function personClient(
+  url: string,
+  session = "ada-box-1",
+  seams: Pick<BrokerTokenClientOptions, "now" | "sleep"> = {}
+): Promise<BrokerTokenClient> {
   return new BrokerTokenClient({
     brokerUrl: url,
     key: await newDpopKey(),
@@ -71,32 +67,60 @@ async function personClient(url: string, session = "ada-box-1"): Promise<BrokerT
     actor: fixed(fixtureSecret("machine"), SUBJECT_TOKEN_TYPE_GOOGLE),
     session,
     log: () => {},
+    ...seams,
   });
 }
 
-// The trade goes through openid-client, as every trade of this client does, so this answer is also
-// the library's reading of a token endpoint answer whose token_type is N_A (RFC 8693 Section
-// 2.2.1, the type of a token that is no access token).
 test("a sign-in is traded for the proxy placeholder and how the session reaches the proxy", async () => {
-  const broker = stubBroker(() => ({ body: placeholderAnswer() }));
-  try {
-    const client = await personClient(broker.url);
-    const held = await client.proxyPlaceholder();
-    expect(held).toEqual({
-      placeholder: PLACEHOLDER,
-      proxyUrl: "http://proxy.example:3128",
-      caCertificate: AUTHORITY,
-      names: { DISPATCH_APPROVE_TOKEN: { hosts: ["dispatch.example"] } },
-    });
+  const rows: Record<string, (answer: Record<string, unknown>) => void> = {
+    "an answer whose name entry names no variables": () => {},
+    "an answer whose name entry names its variables": (answer) => {
+      const proxy = answer.proxy as { names: Record<string, Record<string, unknown>> };
+      proxy.names.DISPATCH_APPROVE_TOKEN = {
+        ...proxy.names.DISPATCH_APPROVE_TOKEN,
+        variables: ["GH_TOKEN"],
+      };
+    },
+  };
+  for (const [row, change] of Object.entries(rows)) {
+    const broker = stubBroker(() => ({ body: placeholderAnswer(change) }));
+    try {
+      const client = await personClient(broker.url);
+      const held = await client.proxyPlaceholder();
+      expect(held, row).toEqual({
+        placeholder: PLACEHOLDER,
+        proxyPassword: PLACEHOLDER,
+        proxyUrl: "http://proxy.example:3128",
+        caCertificate: AUTHORITY,
+        names: { DISPATCH_APPROVE_TOKEN: { hosts: ["dispatch.example"] } },
+      });
 
-    expect(broker.trades).toHaveLength(1);
-    const form = broker.trades[0]?.form;
-    expect(form?.get(FORM_REQUESTED_TOKEN_TYPE)).toBe(TOKEN_TYPE_PROXY_PLACEHOLDER);
-    expect(form?.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_PERSON);
-    expect(form?.get("actor_token_type")).toBe(ACTOR_TOKEN_TYPE_MACHINE);
-    expect(form?.get("session")).toBe("ada-box-1");
-    expect(form?.get("grant_type")).toBe(GRANT_TYPE_TOKEN_EXCHANGE);
-    expect(broker.trades[0]?.proofClaims["htm"]).toBe("POST");
+      expect(broker.trades, row).toHaveLength(1);
+      const form = broker.trades[0]?.form;
+      expect(form?.get(FORM_REQUESTED_TOKEN_TYPE), row).toBe(TOKEN_TYPE_PROXY_PLACEHOLDER);
+      expect(form?.get("subject_token_type"), row).toBe(SUBJECT_TOKEN_TYPE_PERSON);
+      expect(form?.get("actor_token_type"), row).toBe(ACTOR_TOKEN_TYPE_MACHINE);
+      expect(form?.get("session"), row).toBe("ada-box-1");
+      expect(form?.get("grant_type"), row).toBe(GRANT_TYPE_TOKEN_EXCHANGE);
+      expect(broker.trades[0]?.proofClaims.htm, row).toBe("POST");
+    } finally {
+      broker.stop();
+    }
+  }
+});
+
+test("the proxy password is read independently of the application placeholder and held for redaction", async () => {
+  const password = `airlock-${randomBytes(16).toString("hex")}-a-`;
+  const broker = stubBroker(() => ({
+    body: placeholderAnswer((answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = password;
+    }),
+  }));
+  try {
+    const held = await (await personClient(broker.url)).proxyPlaceholder();
+    expect(held.placeholder).toBe(PLACEHOLDER);
+    expect(held.proxyPassword).toBe(password);
+    expect(scrub(`proxy password: ${password}`)).toBe("proxy password: <withheld>");
   } finally {
     broker.stop();
   }
@@ -105,42 +129,63 @@ test("a sign-in is traded for the proxy placeholder and how the session reaches 
 test("an answer that is not a proxy placeholder is refused and never handed out", async () => {
   const rows: Record<string, (answer: Record<string, unknown>) => void> = {
     "an access token's type": (answer) => {
-      answer["issued_token_type"] = "urn:ietf:params:oauth:token-type:access_token";
+      answer.issued_token_type = "urn:ietf:params:oauth:token-type:access_token";
     },
     "a DPoP token_type": (answer) => {
-      answer["token_type"] = "DPoP";
+      answer.token_type = "DPoP";
     },
     "no expires_in": (answer) => {
-      delete answer["expires_in"];
+      delete answer.expires_in;
     },
     "a placeholder without the placeholder prefix": (answer) => {
-      answer["access_token"] = "a-real-looking-token";
+      answer.access_token = "a-real-looking-token";
     },
     "a refresh token": (answer) => {
-      answer["refresh_token"] = "never-issued";
+      answer.refresh_token = "never-issued";
     },
     "no grant id": (answer) => {
-      delete answer["grant_id"];
+      delete answer.grant_id;
     },
     "no proxy": (answer) => {
-      delete answer["proxy"];
+      delete answer.proxy;
     },
-    "a proxy password other than the placeholder": (answer) => {
-      (answer["proxy"] as Record<string, unknown>)["proxy_password"] = "another";
+    "no proxy password": (answer) => {
+      delete (answer.proxy as Record<string, unknown>).proxy_password;
+    },
+    "a non-string proxy password": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = 42;
+    },
+    "an empty proxy password": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "";
+    },
+    "a distinct proxy password shorter than 22 ASCII characters": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "p".repeat(21);
+    },
+    "a proxy password with URL punctuation": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}@`;
+    },
+    "a proxy password with a non-ASCII letter": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}é`;
+    },
+    "a proxy password with a trailing newline": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = `${"p".repeat(22)}\n`;
+    },
+    "a proxy password longer than 43 ASCII characters": (answer) => {
+      (answer.proxy as Record<string, unknown>).proxy_password = "p".repeat(44);
     },
     "a proxy URL that is no http URL": (answer) => {
-      (answer["proxy"] as Record<string, unknown>)["proxy_url"] = "ftp://proxy.example";
+      (answer.proxy as Record<string, unknown>).proxy_url = "ftp://proxy.example";
     },
     "no authority": (answer) => {
-      (answer["proxy"] as Record<string, unknown>)["ca_certificate"] = "";
+      (answer.proxy as Record<string, unknown>).ca_certificate = "";
     },
     "a name with no host": (answer) => {
-      (answer["proxy"] as Record<string, unknown>)["names"] = {
+      (answer.proxy as Record<string, unknown>).names = {
         DISPATCH_APPROVE_TOKEN: { value: PLACEHOLDER, hosts: [] },
       };
     },
     "a name whose value is not the placeholder": (answer) => {
-      (answer["proxy"] as Record<string, unknown>)["names"] = {
+      (answer.proxy as Record<string, unknown>).names = {
         DISPATCH_APPROVE_TOKEN: { value: "another", hosts: ["dispatch.example"] },
       };
     },
@@ -174,8 +219,106 @@ test("a broker's refusal of the placeholder trade is thrown as the trade's refus
     const refusal = await refusalOf(
       async () => await (await personClient(broker.url)).proxyPlaceholder()
     );
-    expect(refusal).not.toBeNull();
-    expect(String(refusal)).toContain("invalid_request");
+    expect(refusal).toBeInstanceOf(BrokerRefusedError);
+    expect(refusal).toMatchObject({ status: 400, code: "invalid_request" });
+  } finally {
+    broker.stop();
+  }
+});
+
+const KEY_SET_OUTAGE = await keySetOutage();
+
+const OUTAGE_START = 1_700_000_000_000;
+
+function passingWaits(clock: { now: number }, waits: number[]): BrokerTokenClientOptions["sleep"] {
+  return async (ms: number) => {
+    waits.push(ms);
+    clock.now += ms;
+  };
+}
+
+function expectOutage(error: Error | null): void {
+  expect(error).toBeInstanceOf(BrokerTradeFailedError);
+  expect(error).not.toBeInstanceOf(BrokerRefusedError);
+  expect(isFinalRefusal(error)).toBe(false);
+  expect((error as BrokerTradeFailedError).retryAfterMs).toBe(5_000);
+  for (const words of [
+    `could not check a scripted ${SUBJECT_TOKEN_TYPE_PERSON}, because its issuer's discovery document or key set could not be read`,
+    "HTTP 503 temporarily_unavailable",
+    "; tried for ",
+  ]) {
+    expect(error?.message).toContain(words);
+  }
+}
+
+test("Retry-After: a placeholder answered 503 asking 5 s is traded again after 5 s", async () => {
+  const clock = { now: OUTAGE_START };
+  const arrivals: number[] = [];
+  const broker = stubBroker((_trade, count) => {
+    arrivals.push(clock.now);
+    return count === 1 ? KEY_SET_OUTAGE : { body: placeholderAnswer() };
+  });
+  const waits: number[] = [];
+  try {
+    const client = await personClient(broker.url, "ada-box-1", {
+      now: () => clock.now,
+      sleep: passingWaits(clock, waits),
+    });
+    expect((await client.proxyPlaceholder()).placeholder).toBe(PLACEHOLDER);
+    expect(waits).toEqual([5_000]);
+    expect(arrivals).toEqual([OUTAGE_START, OUTAGE_START + 5_000]);
+  } finally {
+    broker.stop();
+  }
+});
+
+test("Retry-After: with no signal, a broker that answers 503 every time fails within 2 minutes naming the outage", async () => {
+  const clock = { now: OUTAGE_START };
+  const arrivals: number[] = [];
+  const broker = stubBroker(() => {
+    arrivals.push(clock.now);
+    return KEY_SET_OUTAGE;
+  });
+  const waits: number[] = [];
+  try {
+    const client = await personClient(broker.url, "ada-box-1", {
+      now: () => clock.now,
+      sleep: passingWaits(clock, waits),
+    });
+    const error = await refusalOf(() => client.proxyPlaceholder());
+    expectOutage(error);
+    expect(error?.message).toContain("a call with no signal tries for");
+    expect(clock.now - OUTAGE_START).toBeLessThanOrEqual(120_000);
+    expect(arrivals).toEqual(Array.from({ length: 24 }, (_, n) => OUTAGE_START + n * 5_000));
+    expect(waits.every((ms) => ms === 5_000)).toBe(true);
+  } finally {
+    broker.stop();
+  }
+});
+
+test("Retry-After: with a signal, the wait ends when the signal does", async () => {
+  const clock = { now: OUTAGE_START };
+  const broker = stubBroker(() => KEY_SET_OUTAGE);
+  const waiting = Promise.withResolvers<number>();
+  const held = (ms: number, signal?: AbortSignal): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    signal?.addEventListener("abort", () => resolve(), { once: true });
+    waiting.resolve(ms);
+    return promise;
+  };
+  try {
+    const client = await personClient(broker.url, "ada-box-1", {
+      now: () => clock.now,
+      sleep: held,
+    });
+    const life = new AbortController();
+    const call = refusalOf(() => client.proxyPlaceholder(life.signal));
+    expect(await settled("the Retry-After wait", waiting.promise)).toBe(5_000);
+    life.abort();
+    const error = await call;
+    expectOutage(error);
+    expect(error?.message).toContain("until the call's signal ended");
+    expect(broker.trades).toHaveLength(1);
   } finally {
     broker.stop();
   }

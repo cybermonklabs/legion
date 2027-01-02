@@ -1,33 +1,47 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type {
+  CredentialPendingRow,
+  IssueSummary,
+  MyRepliesResponse,
+  Project,
+} from "@legion/contracts";
+import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createElement } from "react";
+import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { api } from "../api/client";
-import { whoAmIQuery } from "../api/queries";
-import type { CredentialPendingRow, IssueSummary, Priorities, Project } from "../api/types";
+import { ApiError, api } from "../api/client";
+import { issueQuery, myInboxCountQuery, whoAmIQuery } from "../api/queries";
+import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
+import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
+import { refuseToStore } from "./counting-storage";
+import { frameAndTasks } from "./frames";
+import { prioritiesAnswer } from "./priorities-answer";
 
-/** The summary call the rail reads (`?summary=true`): the two fault counts, and `empty` where
- *  the deployment has written no priority at all. Neither answer carries a priority row. */
-function summary(parked: number, unplaced: number, written = true): Priorities {
-  return {
+function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
+  const workspace = useAgentWorkspace(props.user.login, false);
+  return createElement(
+    AgentWorkspaceNavigation.Provider,
+    { value: workspace.navigation },
+    createElement(Sidebar, props)
+  );
+}
+
+function summary(parked: number, unplaced: number, written = true): PrioritiesV2 {
+  return prioritiesAnswer([], {
     ...(written
       ? {}
       : {
           empty:
             "No priority is live now, so the list is empty. Write one, then say which work advances it.",
         }),
-    priorities: [],
-    priority_work_parked: { by_priority: {}, count: parked, issues: [] },
-    work_under_no_priority: { by_project: {}, count: unplaced, issues: [] },
-  };
+    priority_work_parked: { count: parked },
+    work_under_no_priority: { count: unplaced },
+  });
 }
 
-/** The spies a test of this file makes through `renderSidebar` that its own `finally` does not
- *  put back: a spy on `api` outlives its test, so the rail's own read is let go here. */
 const railSpies: { mockRestore: () => void }[] = [];
 
 afterEach(() => {
@@ -41,6 +55,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     route: null,
     repo: null,
     resolved_repo: null,
+    due_date: null,
     route_status: null,
     route_holder: null,
     route_status_reason: null,
@@ -51,6 +66,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     progress: { tasks: null, children: null },
     parent: null,
     blocked_by: [],
+    needs: [],
     primary_artifact_id: "artifact-1",
     assignee: null,
     claim: null,
@@ -81,144 +97,47 @@ function project(overrides: Partial<Project> = {}): Project {
   };
 }
 
-/** `pending` is the broker's list of credential requests waiting on the viewer; without it this
- *  Dispatch has no broker (the list answers `null`). `priorities` is what the rail's summary
- *  call answers; by default this deployment has written none. */
+const OFF_INBOX = "/settings";
+
 function renderSidebar(
-  pathname = "/",
-  pending?: CredentialPendingRow[],
-  priorities: Priorities = summary(0, 0, false)
+  pathname = OFF_INBOX,
+  pending?: CredentialPendingRow[] | "unreadable",
+  priorities: PrioritiesV2 = summary(0, 0, false),
+  unreadThreads: number | null = 0,
+  waiting: number | Error = 2
 ) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(priorities);
   railSpies.push(listPriorities);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "alice", kind: "user" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-1",
-      // Needs you counts the questions waiting on the reader, which is what the server answers
-      // in `waiting_on_person`: nobody has handed these on, so it is their issue's assignee.
-      issue: { assignee: "alice", key: "CORE-1", title: "Pinned work" },
-      issue_key: "CORE-1",
-      last_reply: null,
-      waiting_on_person: "alice",
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      question: "Ship?",
-      state: "open",
-      waiting_on: "human",
-      urgency: "med",
-    },
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "alice", kind: "user" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-2",
-      issue_key: "OPS-1",
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      kind: "question",
-      multiple: false,
-      opened_event_id: 2,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      question: "Review?",
-      state: "open",
-      waiting_on: "agent",
-      last_reply: { author: { id: "alice", kind: "user" }, created_at: "2026-09-10T01:00:00Z" },
-      urgency: "med",
-    },
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "agent-2", kind: "session" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-3",
-      issue: { assignee: "alice", key: "OPS-2", title: "Operations work" },
-      issue_key: "OPS-2",
-      waiting_on_person: "alice",
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      kind: "question",
-      multiple: false,
-      opened_event_id: 3,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      question: "Confirm?",
-      state: "open",
-      waiting_on: "human",
-      last_reply: {
-        author: { id: "agent-3", kind: "session" },
-        created_at: "2026-09-10T01:00:00Z",
-      },
-      urgency: "med",
-    },
-  ]);
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(
-    pending === undefined ? null : { pending }
-  );
+  const readMyInbox = api.getMyInbox;
+  const getMyInbox = spyOn(api, "getMyInbox");
+  railSpies.push(getMyInbox);
+  if (waiting instanceof Error) {
+    getMyInbox.mockRejectedValue(waiting);
+  } else {
+    getMyInbox.mockImplementation(async (query) => {
+      const { answer, asOf } = await readMyInbox(query);
+      const needsYou = waiting + answer.counts.threads_unread;
+      const counts = { ...answer.counts, asks_waiting: waiting, needs_you: needsYou };
+      return { answer: { ...answer, counts }, asOf };
+    });
+  }
+  const getCredentialPending = spyOn(api, "getCredentialPending");
+  if (pending === "unreadable") {
+    getCredentialPending.mockRejectedValue(new Error("the broker is unreachable"));
+  } else {
+    getCredentialPending.mockResolvedValue(pending === undefined ? null : { pending });
+  }
+  if (unreadThreads !== null) {
+    railSpies.push(
+      spyOn(api, "listMyReplies").mockResolvedValue({
+        as_of: "2026-10-12T00:00:00Z",
+        limit: 1,
+        offset: 0,
+        rows: [],
+        total: unreadThreads,
+      })
+    );
+  }
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(undefined as never);
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([issue()]);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([
@@ -228,8 +147,6 @@ function renderSidebar(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  // Needs you counts the reader's own questions, so the badge waits on `/auth/whoami`; the
-  // sidebar is handed the same person below.
   queryClient.setQueryData(whoAmIQuery().queryKey, {
     event_head: "0",
     kind: "user",
@@ -242,17 +159,18 @@ function renderSidebar(
       createElement(
         QueryClientProvider,
         { client: queryClient },
-        createElement(Sidebar, { user: { event_head: "0", kind: "user", login: "alice" } })
+        createElement(WorkspaceSidebar, { user: { kind: "user", login: "alice" } })
       )
     )
   );
   return {
     getCredentialPending,
-    getInbox,
     getIssue,
+    getMyInbox,
     listIssues,
     listPriorities,
     listProjects,
+    queryClient,
     view,
   };
 }
@@ -261,18 +179,22 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
   const sidebar = renderSidebar();
 
   try {
-    await screen.findByRole("link", { name: /CORE.*Core/ });
-    expect(screen.getByRole("link", { name: "Inbox 2" })).toBeTruthy();
+    await screen.findByRole("link", { name: "Core 3" });
+    const inbox = screen.getByRole("link", { name: "Inbox 2" });
+    expect(inbox.querySelector('[data-slot="attention-mark"]')).toHaveTextContent("2");
+    expect(sidebar.view.container.querySelectorAll('[data-slot="attention-mark"]')).toHaveLength(1);
+    const project = screen.getByRole("link", { name: "Core 3" });
+    expect(project.querySelector('[data-slot="count"]')).toHaveTextContent("3");
     expect(screen.getByRole("heading", { name: "Pinned" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: /CORE-1.*Pinned work/ })).toHaveTextContent("1");
+    const pinnedIssue = screen.getByRole("link", { name: "CORE-1 Pinned work 1" });
+    expect(pinnedIssue.querySelector('[data-status-glyph="todo"]')).not.toBeNull();
     expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
-    expect(screen.getByRole("link", { name: /CORE.*Core/ })).toHaveTextContent("3");
-    expect(screen.getByRole("link", { name: /OPS.*Operations/ })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Core 3" })).toHaveTextContent("3");
+    expect(screen.getByRole("link", { name: "Operations" }).textContent).toBe("Operations");
     expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -280,7 +202,7 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
 });
 
 test("sidebar counts a pending credential request in the Inbox count, beside the asks waiting on you", async () => {
-  const sidebar = renderSidebar("/", [
+  const sidebar = renderSidebar(OFF_INBOX, [
     {
       dispatch_scopes: null,
       identifiers: ["DEMO_API_KEY"],
@@ -297,18 +219,14 @@ test("sidebar counts a pending credential request in the Inbox count, beside the
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
   }
 });
 
-// INFRA-3921: an expired credential request stays listed until somebody dismisses it, but nobody
-// can decide it any more, so the rail's count leaves it out: only the pending request is counted
-// beside the asks.
 test("sidebar leaves an expired credential request out of the Inbox count", async () => {
-  const sidebar = renderSidebar("/", [
+  const sidebar = renderSidebar(OFF_INBOX, [
     {
       dispatch_scopes: null,
       identifiers: ["DEMO_API_KEY"],
@@ -338,7 +256,6 @@ test("sidebar leaves an expired credential request out of the Inbox count", asyn
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -349,15 +266,45 @@ test("sidebar marks the current project", async () => {
   const sidebar = renderSidebar("/projects/CORE/documents");
 
   try {
-    const core = await screen.findByRole("link", { name: /CORE.*Core/ });
+    const core = await screen.findByRole("link", { name: "Core 3" });
     expect(core).toHaveAttribute("aria-current", "page");
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
+  }
+});
+
+test("sidebar marks the current pinned issue on its Threads tab where the rule draws the tree or behind ?threads=1, reading no issue for it, and not on a child's Threads address", async () => {
+  window.localStorage.removeItem("dispatch.conversation.page:alice");
+  for (const [path, parent, current] of [
+    ["/issues/CORE-1/threads", null, true],
+    ["/issues/CORE-1/threads/4c9f3e12-1111-4222-8333-444444444444", null, true],
+    ["/issues/CORE-1/threads?threads=1", "CORE-0", true],
+    ["/issues/CORE-1/threads", "CORE-0", false],
+  ] as const) {
+    const sidebar = renderSidebar(path);
+    act(() =>
+      sidebar.queryClient.setQueryData(issueQuery("CORE-1").queryKey, {
+        closed_at: null,
+        key: "CORE-1",
+        parent,
+      } as never)
+    );
+    try {
+      const pinned = await screen.findByRole("link", { name: /CORE-1.*Pinned work/ });
+      if (current) expect(pinned, path).toHaveAttribute("aria-current", "page");
+      else expect(pinned, path).not.toHaveAttribute("aria-current");
+      expect(sidebar.getIssue).not.toHaveBeenCalled();
+    } finally {
+      sidebar.view.unmount();
+      sidebar.getCredentialPending.mockRestore();
+      sidebar.getIssue.mockRestore();
+      sidebar.listIssues.mockRestore();
+      sidebar.listProjects.mockRestore();
+    }
   }
 });
 
@@ -365,22 +312,19 @@ test("sidebar never requests the full issue list", async () => {
   const sidebar = renderSidebar();
 
   try {
-    await screen.findByRole("link", { name: /CORE.*Core/ });
+    await screen.findByRole("link", { name: "Core 3" });
     expect(sidebar.listIssues).toHaveBeenCalledTimes(1);
     expect(sidebar.listIssues).toHaveBeenCalledWith({ pinned: true });
     expect(sidebar.getIssue).not.toHaveBeenCalled();
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
   }
 });
 
-// The Inbox lists the threads beside the asks now, so the rail has one row and one number for
-// both: the work waiting on the reader plus the threads they have not read.
 for (const [unread, name] of [
   [2, "Inbox4"],
   [0, "Inbox2"],
@@ -398,7 +342,7 @@ for (const [unread, name] of [
       rows: [],
       total: unread,
     });
-    const sidebar = renderSidebar("/");
+    const sidebar = renderSidebar(OFF_INBOX, undefined, undefined, null);
 
     try {
       await waitFor(() =>
@@ -407,11 +351,9 @@ for (const [unread, name] of [
       await waitFor(() =>
         expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe(name)
       );
-      expect(screen.queryByRole("link", { name: /^Replies/ })).not.toBeInTheDocument();
     } finally {
       sidebar.view.unmount();
       sidebar.getCredentialPending.mockRestore();
-      sidebar.getInbox.mockRestore();
       sidebar.getIssue.mockRestore();
       sidebar.listIssues.mockRestore();
       sidebar.listProjects.mockRestore();
@@ -421,14 +363,66 @@ for (const [unread, name] of [
   });
 }
 
+test("the rail draws no Inbox number while a read it adds up is out, and the sum once it lands", async () => {
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const counted = Promise.withResolvers<MyRepliesResponse>();
+  const listMyReplies = spyOn(api, "listMyReplies").mockReturnValue(counted.promise);
+  const sidebar = renderSidebar(OFF_INBOX, undefined, undefined, null);
+
+  try {
+    const inbox = await screen.findByRole("link", { name: "Inbox" });
+    expect(inbox.textContent).toBe("Inbox");
+    counted.resolve({ as_of: "2026-10-12T00:00:00Z", limit: 1, offset: 0, rows: [], total: 3 });
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox5")
+    );
+  } finally {
+    sidebar.view.unmount();
+    sidebar.getCredentialPending.mockRestore();
+    sidebar.getIssue.mockRestore();
+    sidebar.listIssues.mockRestore();
+    sidebar.listProjects.mockRestore();
+    whoAmI.mockRestore();
+    listMyReplies.mockRestore();
+  }
+});
+
+test("the rail draws no Inbox number after the credential list's first read failed", async () => {
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const sidebar = renderSidebar(OFF_INBOX, "unreadable");
+
+  try {
+    const inbox = await screen.findByRole("link", { name: "Inbox" });
+    expect(inbox.textContent).toBe("Inbox");
+  } finally {
+    sidebar.view.unmount();
+    sidebar.getCredentialPending.mockRestore();
+    sidebar.getIssue.mockRestore();
+    sidebar.listIssues.mockRestore();
+    sidebar.listProjects.mockRestore();
+    whoAmI.mockRestore();
+  }
+});
+
 test("sidebar keeps its hide control available while navigation loads", async () => {
   const user = userEvent.setup();
-  const getInbox = spyOn(api, "getInbox").mockImplementation(() => new Promise<never>(() => {}));
   const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
     () => new Promise<never>(() => {})
   );
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const listIssues = spyOn(api, "listIssues").mockImplementation(
+    () => new Promise<never>(() => {})
+  );
+  const listProjects = spyOn(api, "listProjects").mockImplementation(
+    () => new Promise<never>(() => {})
+  );
   let hideCount = 0;
   const view = render(
     createElement(
@@ -437,33 +431,31 @@ test("sidebar keeps its hide control available while navigation loads", async ()
       createElement(
         QueryClientProvider,
         { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
-        createElement(Sidebar, {
+        createElement(WorkspaceSidebar, {
           onHide: () => {
             hideCount += 1;
           },
-          user: { event_head: "0", kind: "user", login: "alice" },
+          user: { kind: "user", login: "alice" },
         })
       )
     )
   );
 
   try {
-    expect(screen.getByText("Loading navigation…")).toBeTruthy();
+    expect(screen.getByText("Loading pinned…")).toBeTruthy();
+    expect(screen.getByText("Loading projects…")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Hide sidebar" }));
     expect(hideCount).toBe(1);
   } finally {
     view.unmount();
-    getInbox.mockRestore();
     getCredentialPending.mockRestore();
     listIssues.mockRestore();
     listProjects.mockRestore();
   }
 });
 
-// The rail's Priorities entry (INFRA-2947, R8): the way to the page from every other page, with
-// the number of faults now beside it, which is the two fault counts added.
 test("the rail's Priorities entry opens the page and counts both faults as one number", async () => {
-  const sidebar = renderSidebar("/", undefined, summary(5, 7));
+  const sidebar = renderSidebar(OFF_INBOX, undefined, summary(5, 7));
 
   try {
     const entry = await screen.findByRole("link", { name: /^Priorities/ });
@@ -472,28 +464,274 @@ test("the rail's Priorities entry opens the page and counts both faults as one n
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
   }
 });
 
-// Where no priority has been written there is nothing for work to be off, so the entry carries
-// no number rather than a zero the reader would read as a state of the board.
+test("Priorities shows its 0, and the Inbox, a pinned issue and a project with nothing open show no number", async () => {
+  const sidebar = renderSidebar(OFF_INBOX, undefined, summary(0, 0), 0, 0);
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    const priorities = await screen.findByRole("link", { name: /^Priorities/ });
+    await waitFor(() =>
+      expect(priorities.textContent).toBe("PrioritiesPriorities and the work under them0")
+    );
+    sidebar.listIssues.mockResolvedValue([issue({ open_asks: 0 })]);
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    expect(screen.getByRole("link", { name: /^CORE-1/ }).textContent).toBe("CORE-1Pinned work");
+    expect(screen.getByRole("link", { name: "Operations" }).textContent).toBe("Operations");
+    expect(sidebar.getMyInbox).toHaveBeenCalledWith({ shape: "counts" });
+    expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox");
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
 test("the rail's Priorities entry carries no number where no priority exists", async () => {
   const sidebar = renderSidebar();
 
   try {
     const entry = await screen.findByRole("link", { name: /^Priorities/ });
-    await waitFor(() => expect(sidebar.listPriorities).toHaveBeenCalledWith({ summary: true }));
+    await waitFor(() =>
+      expect(sidebar.listPriorities).toHaveBeenCalledWith({ limit: 0, project: [] })
+    );
     expect(entry.textContent).toBe("PrioritiesPriorities and the work under them");
   } finally {
     sidebar.view.unmount();
     sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
+  }
+});
+
+test("a count read that fails hides no navigation, and the rail draws the Inbox with no number", async () => {
+  const sidebar = renderSidebar(
+    OFF_INBOX,
+    undefined,
+    undefined,
+    0,
+    new ApiError(404, { code: "NOT_FOUND", error: "no route" })
+  );
+
+  try {
+    await screen.findByRole("link", { name: "Core 3" });
+    await waitFor(() => expect(sidebar.getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
+    await waitFor(() =>
+      expect(sidebar.queryClient.getQueryState(myInboxCountQuery().queryKey)?.status).toBe("error")
+    );
+    expect(screen.getByRole("link", { name: "Inbox" }).textContent).toBe("Inbox");
+    expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
+    expect(screen.queryByText("Could not load navigation.")).not.toBeInTheDocument();
+  } finally {
+    sidebar.view.unmount();
+    sidebar.getCredentialPending.mockRestore();
+    sidebar.getIssue.mockRestore();
+    sidebar.listIssues.mockRestore();
+    sidebar.listProjects.mockRestore();
+  }
+});
+
+test("a refresh of Projects or Pinned that fails keeps the list and puts the error and Retry above it", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    await screen.findByRole("link", { name: "Core 3" });
+    await screen.findByRole("link", { name: /CORE-1.*Pinned work/ });
+    sidebar.listProjects.mockRejectedValue(new ApiError(503, { error: "Unavailable" }));
+    sidebar.listIssues.mockRejectedValue(new ApiError(503, { error: "Unavailable" }));
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+
+    for (const { label, retry, row } of [
+      { label: "Projects", retry: "Retry projects", row: "Core 3" },
+      { label: "Pinned", retry: "Retry pinned", row: /CORE-1.*Pinned work/ },
+    ]) {
+      const region = screen.getByRole("region", { name: label });
+      expect(await within(region).findByRole("alert")).toHaveTextContent(
+        `Could not refresh ${label.toLowerCase()}.`
+      );
+      const again = within(region).getByRole("button", { name: retry });
+      const kept = within(region).getByRole("link", { name: row });
+      expect(again.compareDocumentPosition(kept) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
+test("a Pinned list that empties while the focus is in it hands the focus to the fold button of Projects", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    const pinnedIssue = await screen.findByRole("link", { name: "CORE-1 Pinned work 1" });
+    await act(async () => {
+      pinnedIssue.focus();
+      await frameAndTasks();
+    });
+    sidebar.listIssues.mockResolvedValue([]);
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Hide projects" }));
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
+test.each([
+  { fold: "Hide pinned", folded: false },
+  { fold: "Show pinned", folded: true },
+])(
+  "a Pinned list that empties while the focus is on $fold hands the focus to the fold button of Projects",
+  async ({ fold, folded }) => {
+    const sidebar = renderSidebar();
+    railSpies.push(
+      sidebar.getCredentialPending,
+      sidebar.getIssue,
+      sidebar.listIssues,
+      sidebar.listProjects
+    );
+
+    try {
+      await screen.findByRole("link", { name: "CORE-1 Pinned work 1" });
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key: "dispatch.sidebar.fold.pinned:alice",
+            newValue: String(folded),
+          })
+        );
+      });
+      const button = screen.getByRole("button", { name: fold });
+      await act(async () => {
+        button.focus();
+        await frameAndTasks();
+      });
+      sidebar.listIssues.mockResolvedValue([]);
+      await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull());
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Hide projects" }));
+    } finally {
+      sidebar.view.unmount();
+    }
+  }
+);
+
+test("a Pinned list whose fold could not be stored is open again after it was empty", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+  const refetch = () =>
+    act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+
+  try {
+    await screen.findByRole("link", { name: "CORE-1 Pinned work 1" });
+    railSpies.push(refuseToStore());
+    await userEvent.setup().click(screen.getByRole("button", { name: "Hide pinned" }));
+    expect(screen.queryByRole("link", { name: "CORE-1 Pinned work 1" })).toBeNull();
+
+    sidebar.listIssues.mockResolvedValue([]);
+    await refetch();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull());
+    sidebar.listIssues.mockResolvedValue([issue()]);
+    await refetch();
+    expect(await screen.findByRole("link", { name: "CORE-1 Pinned work 1" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hide pinned" })).toBeInTheDocument();
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
+test("a first read of Projects that fails stands in place of the list", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    await screen.findByRole("link", { name: "Core 3" });
+    sidebar.listProjects.mockRejectedValue(new ApiError(503, { error: "Unavailable" }));
+    await act(() =>
+      sidebar.queryClient.resetQueries({ queryKey: ["projects"] }).catch(() => undefined)
+    );
+    const region = screen.getByRole("region", { name: "Projects" });
+    expect(await within(region).findByRole("alert")).toHaveTextContent("Could not load projects.");
+    expect(within(region).queryAllByRole("link")).toEqual([]);
+    expect(document.getElementById("rail-projects")).toContainElement(
+      within(region).getByRole("button", { name: "Retry projects" })
+    );
+  } finally {
+    sidebar.view.unmount();
+  }
+});
+
+test("a project's row shows its name alone, with its key in the tooltip, and shows the key where two names are the same or one is empty", async () => {
+  const sidebar = renderSidebar();
+  railSpies.push(
+    sidebar.getCredentialPending,
+    sidebar.getIssue,
+    sidebar.listIssues,
+    sidebar.listProjects
+  );
+
+  try {
+    await screen.findByRole("link", { name: "Core 3" });
+    sidebar.listProjects.mockResolvedValue([
+      project({ key: "ACME", name: "Acme tools", open_asks: 0 }),
+      project({ key: "OPS", name: "Operations", open_asks: 0 }),
+      project({ key: "OLD", name: " operations ", open_asks: 0 }),
+      project({ key: "NONE", name: " ", open_asks: 0 }),
+      project({ key: "WEB", name: "web", open_asks: 0 }),
+      project({ key: "NOTE", name: "Field notes", open_asks: 0 }),
+      project({ key: "PAD", name: "Field  notes", open_asks: 0 }),
+    ]);
+    await act(() => sidebar.queryClient.refetchQueries({ type: "active" }).then(() => undefined));
+    const region = screen.getByRole("region", { name: "Projects" });
+    expect(within(region).getAllByRole("link")).toHaveLength(7);
+    for (const { key, name, tooltip } of [
+      { key: "ACME", name: "Acme tools", tooltip: "Acme tools · ACME" },
+      { key: "OPS", name: "Operations OPS", tooltip: "Operations · OPS" },
+      { key: "OLD", name: "operations OLD", tooltip: "operations · OLD" },
+      { key: "NONE", name: "NONE", tooltip: "NONE" },
+      { key: "WEB", name: "web", tooltip: "web" },
+      { key: "NOTE", name: "Field notes NOTE", tooltip: "Field notes · NOTE" },
+      { key: "PAD", name: "Field notes PAD", tooltip: "Field notes · PAD" },
+    ]) {
+      const link = within(region).getByRole("link", { name });
+      expect(link).toHaveAttribute("href", `/projects/${key}`);
+      await act(async () => {
+        link.focus();
+        await frameAndTasks();
+      });
+      expect((await screen.findByRole("tooltip")).textContent, key).toBe(`${tooltip}Enter`);
+    }
+  } finally {
+    sidebar.view.unmount();
   }
 });

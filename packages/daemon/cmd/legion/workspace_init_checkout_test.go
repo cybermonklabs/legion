@@ -15,15 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
-// fixtureTreeFile is the path and the content withFixtureTree gives the tree's i-th nested file.
 func fixtureTreeFile(i int) (rel, body string) {
 	return fmt.Sprintf("d%02d/s%02d/f%04d.txt", i/100, (i/10)%10, i), fmt.Sprintf("file %04d body line\n", i)
 }
 
-// withFixtureTree gives the volume a bare remote whose defaultBranch holds one commit containing
-// nestedCount files in nested directories, an executable file, a symlink, an empty file and a
-// 5 MiB file. It writes the commit directly through `git fast-import`, so 3,000+ files commit in
-// one process. It returns the total number of tree entries and the 5 MiB file's bytes.
 func (v *issueVolume) withFixtureTree(t *testing.T, defaultBranch string, nestedCount int) (int, []byte) {
 	t.Helper()
 	dir := t.TempDir()
@@ -75,11 +70,6 @@ type treeEntry struct {
 	path string
 }
 
-// assertWholeCheckout holds every R2-5 assertion on the checked-out workspace ws: every path of
-// `git ls-tree -r HEAD` is on disk with its blob's content (`git hash-object`) and mode, `find`
-// counts as many files and links, `jj diff --summary` and `git status --porcelain
-// --untracked-files=no` print nothing, `jj sparse list` prints `.`, and no `.jj/legion-checkout`
-// marker remains.
 func assertWholeCheckout(t *testing.T, v *issueVolume, ws string, wantCount int) {
 	t.Helper()
 	rawTree := v.git(t, "-C", ws, "ls-tree", "-r", "HEAD")
@@ -157,22 +147,25 @@ func assertWholeCheckout(t *testing.T, v *issueVolume, ws string, wantCount int)
 		}
 	}
 
-	findCmd := exec.Command("find", ws,
-		"(", "-path", filepath.Join(ws, ".git"), "-o", "-path", filepath.Join(ws, ".jj"), ")", "-prune",
-		"-o", "(", "-type", "f", "-o", "-type", "l", ")", "-print",
-	)
-	findOut, err := findCmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("find: %v\n%s", err, findOut)
-	}
 	found := 0
-	for _, line := range strings.Split(strings.TrimSpace(string(findOut)), "\n") {
-		if line != "" {
+	walkErr := filepath.WalkDir(ws, func(path string, entry fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case path == filepath.Join(ws, ".git") || path == filepath.Join(ws, ".jj"):
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+		case entry.Type().IsRegular() || entry.Type()&fs.ModeSymlink != 0:
 			found++
 		}
+		return nil
+	})
+	if walkErr != nil {
+		t.Fatalf("walk %s: %v", ws, walkErr)
 	}
 	if found != len(lines) {
-		t.Errorf("find counted %d files and links outside .git/.jj, want %d", found, len(lines))
+		t.Errorf("the walk counted %d files and links outside .git/.jj, want %d", found, len(lines))
 	}
 
 	if diff := v.jj(t, "diff", "--summary", "-R", ws); diff != "" {
@@ -189,8 +182,6 @@ func assertWholeCheckout(t *testing.T, v *issueVolume, ws string, wantCount int)
 	}
 }
 
-// R2-5: provisioning checks out every file of a 3,000-file tree with nested directories, an
-// executable file, a symlink, an empty file and a 5 MiB file, matching every blob and mode.
 func TestWorkspaceInitChecksOutEveryFileOfTheTree(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t)
@@ -204,10 +195,6 @@ func TestWorkspaceInitChecksOutEveryFileOfTheTree(t *testing.T) {
 	assertWholeCheckout(t, v, v.workspace("LEGION-42"), wantCount)
 }
 
-// R3-2: when a first provision's `jj sparse reset` is cut short (exiting 137 after writing half
-// of the tree and half of one file's bytes), `.jj/legion-checkout` is present while it runs, and
-// a second provision with the real jj removes the workspace and adds it again (workspace-reset),
-// checking out every file cleanly.
 func TestWorkspaceInitRedoesACheckoutThatWasCutShort(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t)
@@ -215,7 +202,6 @@ func TestWorkspaceInitRedoesACheckoutThatWasCutShort(t *testing.T) {
 	wantCount, large := v.withFixtureTree(t, "main", nestedCount)
 	v.provisionEnv()
 
-	// Stage half of the tree's files plus the first half of large.bin's bytes.
 	partial := t.TempDir()
 	for i := range nestedCount / 2 {
 		rel, body := fixtureTreeFile(i)
@@ -255,7 +241,6 @@ func TestWorkspaceInitRedoesACheckoutThatWasCutShort(t *testing.T) {
 		t.Errorf("the checkout stand-in recorded .jj/legion-checkout as %q, want present", got)
 	}
 
-	// Confirm the truncated file is currently on disk in the workspace.
 	ws := v.workspace("LEGION-42")
 	cutInfo, err := os.Stat(filepath.Join(ws, "large.bin"))
 	if err != nil {
@@ -265,7 +250,6 @@ func TestWorkspaceInitRedoesACheckoutThatWasCutShort(t *testing.T) {
 		t.Fatalf("cut large.bin size = %d, want %d", cutInfo.Size(), len(large)/2)
 	}
 
-	// Second provision with the real jj must remove the half-written workspace and add it again.
 	v.env["WINIT_CUT_CHECKOUT"] = ""
 	code, stdout, stderr = v.answered(t, "second provision after cut-short checkout", v.args("LEGION-42"))
 	if code != 0 {

@@ -1,25 +1,21 @@
-// packages/envoy/internal/cipherclient/projected_test.go
-//
-// A pod's whole path, which is an acceptance clause of dispatch://INFRA-958: the client is given
-// a projected Kubernetes service-account token in a file, trades it for one of the broker's
-// access tokens — the token its session writes Dispatch with — and renews that token before it
-// expires, reading the file again as it does, because the kubelet rewrites a projected token in
-// place and this grant issues no refresh token to spend instead.
-
 package cipherclient
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestProjectedServiceAccountTokenIsTradedAndRenewed drives one client from its first trade
-// through one renewal, with nothing of the caller restarted in between.
 func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
+	t.Parallel()
 	const (
 		firstProjected  = "projected.token.the.kubelet.wrote"
 		secondProjected = "projected.token.the.kubelet.rewrote"
@@ -35,17 +31,19 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 			"token_type":            "DPoP",
 			"expires_in":            lifetime,
 			"credential_id":         "cred-pod-1",
-			"credential_expires_at": "2026-12-01T00:00:00Z",
+			"credential_expires_at": "2099-01-01T00:00:00Z",
 		}
 	})
 
+	landed := time.Date(2026, 11, 22, 4, 0, 0, 0, time.UTC)
 	waits := make(chan time.Duration, 4)
 	client, err := New(Config{
-		BrokerURL:   broker.Address(),
-		Key:         testKey(t),
-		Subject:     NewProjectedToken(path),
-		Session:     "example-worker-session",
-		RenewBefore: 5 * time.Minute,
+		BrokerURL: broker.Address(),
+		Key:       testKey(t),
+		Subject:   NewProjectedToken(path),
+		Session:   "example-worker-session",
+		HTTP:      &http.Client{Transport: ownTransport(t)},
+		Now:       func() time.Time { return landed },
 		After: func(d time.Duration) <-chan time.Time {
 			waits <- d
 			released := make(chan time.Time, 1)
@@ -64,7 +62,6 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 		held = append(held, mustToken(t, client, ctx))
 		switch len(held) {
 		case 1:
-			// The kubelet rewrites the projected token in place; the renewal must read it.
 			writeProjected(t, path, secondProjected)
 		case 2:
 			stop()
@@ -107,13 +104,16 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 			t.Error("a trade carried a refresh token: this grant issues none, so a renewal is a fresh subject token traded again")
 		}
 	}
-	if wait := (<-waits).Round(time.Second); wait != (lifetime-300)*time.Second {
-		t.Errorf("the client waited %s before renewing, want %s: RenewBefore ahead of the token's expiry", wait, (lifetime-300)*time.Second)
+	select {
+	case wait := <-waits:
+		if want := lifetime * time.Second / 2; wait != want {
+			t.Errorf("the client waited %s before renewing, want %s: half the token's life", wait, want)
+		}
+	default:
+		t.Fatal("the client renewed with no wait: Run never called After")
 	}
 }
 
-// mustToken is what the caller of a live client asks for: the token in hand, which inside
-// onToken is the one that trade just landed.
 func mustToken(t *testing.T, client *Client, ctx context.Context) *Token {
 	t.Helper()
 	token, err := client.Token(ctx)
@@ -130,10 +130,8 @@ func writeProjected(t *testing.T, path, token string) {
 	}
 }
 
-// TestProjectedTokenThatCannotBeReadReachesTheBrokerNever: a pod whose token file is missing is
-// a deployment's own fault, and the client says so rather than posting an empty subject token
-// for the broker to refuse.
 func TestProjectedTokenThatCannotBeReadReachesTheBrokerNever(t *testing.T) {
+	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 200, map[string]any{"access_token": "never", "token_type": "DPoP", "expires_in": 60}
 	})
@@ -141,6 +139,7 @@ func TestProjectedTokenThatCannotBeReadReachesTheBrokerNever(t *testing.T) {
 		BrokerURL: broker.Address(),
 		Key:       testKey(t),
 		Subject:   NewProjectedToken(filepath.Join(t.TempDir(), "absent")),
+		HTTP:      &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -150,5 +149,97 @@ func TestProjectedTokenThatCannotBeReadReachesTheBrokerNever(t *testing.T) {
 	}
 	if len(broker.Requests()) != 0 {
 		t.Error("the client posted a trade with no subject token at all")
+	}
+}
+
+// kubernetesTypeSent is the assertion a pod's trade has always met: the trade names the Kubernetes
+// service-account type as its subject_token_type.
+func kubernetesTypeSent(sent string) error {
+	if sent != oauthwire.SubjectTokenTypeKubernetes {
+		return fmt.Errorf("the trade's subject_token_type is %q, not the Kubernetes type %q", sent, oauthwire.SubjectTokenTypeKubernetes)
+	}
+	return nil
+}
+
+func TestEachTokenFileMachineIdentitySendsItsOwnTokenType(t *testing.T) {
+	t.Parallel()
+	sent := map[string]string{}
+	for _, row := range []struct{ kind, tokenType, describe string }{
+		{IdentityKubernetes, oauthwire.SubjectTokenTypeKubernetes, "the projected service-account token " + MachineTokenFileVar + " names"},
+		{IdentityOIDC, oauthwire.SubjectTokenTypeJWT, "the OIDC token " + MachineTokenFileVar + " names"},
+	} {
+		path := filepath.Join(t.TempDir(), "token")
+		writeProjected(t, path, "first."+row.kind+".token")
+		source, err := MachineIdentity(getenvOf(map[string]string{IdentityVar: row.kind, MachineTokenFileVar: path}))
+		if err != nil {
+			t.Fatalf("MachineIdentity for %s: %v", row.kind, err)
+		}
+		if got := source.Describe(); got != row.describe {
+			t.Errorf("%s: Describe = %q, want %q", row.kind, got, row.describe)
+		}
+		broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
+			return 200, map[string]any{"access_token": "broker-token-not-a-secret", "token_type": "DPoP", "expires_in": 600}
+		})
+		now := time.Date(2026, 12, 31, 4, 0, 0, 0, time.UTC)
+		client, err := New(Config{
+			BrokerURL: broker.Address(), Key: testKey(t), Subject: source,
+			HTTP: &http.Client{Transport: ownTransport(t)}, Now: func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("New for %s: %v", row.kind, err)
+		}
+		mustToken(t, client, context.Background())
+		writeProjected(t, path, "second."+row.kind+".token")
+		now = now.Add(time.Hour) // past the first token's 600 seconds, so the client trades again
+		mustToken(t, client, context.Background())
+		requests := broker.Requests()
+		if len(requests) != 2 {
+			t.Fatalf("%s: the broker saw %d trades, want two", row.kind, len(requests))
+		}
+		for i, want := range []string{"first." + row.kind + ".token", "second." + row.kind + ".token"} {
+			if got := requests[i].Form.Get("subject_token"); got != want {
+				t.Errorf("%s: trade %d sent the subject token %q, want %q, the file's token at that trade", row.kind, i, got, want)
+			}
+			if got := requests[i].Form.Get("subject_token_type"); got != row.tokenType {
+				t.Errorf("%s: trade %d sent the subject_token_type %q, want %q", row.kind, i, got, row.tokenType)
+			}
+		}
+		sent[row.kind] = requests[0].Form.Get("subject_token_type")
+	}
+	if err := kubernetesTypeSent(sent[IdentityKubernetes]); err != nil {
+		t.Errorf("the kubernetes kind: %v", err)
+	}
+	// The control: the same assertion fails for the oidc kind, so it can tell the two types apart.
+	if err := kubernetesTypeSent(sent[IdentityOIDC]); err == nil {
+		t.Errorf("the oidc kind sent %q, which the Kubernetes-type assertion took", sent[IdentityOIDC])
+	}
+}
+
+func TestAnOIDCMachineIdentityFileThatIsMissingOrEmptyIsRefusedByItsSetting(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty-"+printedSecret)
+	if err := os.WriteFile(empty, []byte("  \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ name, path, want string }{
+		{"a missing file", filepath.Join(dir, printedSecret), "read the OIDC token " + MachineTokenFileVar + " names: "},
+		{"an empty file", empty, "the OIDC token " + MachineTokenFileVar + " names is empty"},
+	} {
+		source, err := MachineIdentity(getenvOf(map[string]string{IdentityVar: IdentityOIDC, MachineTokenFileVar: row.path}))
+		if err != nil {
+			t.Fatalf("%s: MachineIdentity: %v", row.name, err)
+		}
+		token, tokenType, err := source.Token(context.Background())
+		if err == nil || token != "" || tokenType != "" {
+			t.Fatalf("%s: Token = %q, %q, %v; want a refusal and no token", row.name, token, tokenType, err)
+		}
+		if !strings.HasPrefix(err.Error(), row.want) {
+			t.Errorf("%s: Token's error = %q, want it to start %q", row.name, err, row.want)
+		}
+		if strings.Contains(err.Error(), "service-account") {
+			t.Errorf("%s: Token's error = %q, which calls an OIDC token a service-account token", row.name, err)
+		}
+		holdsNoSecret(t, row.name+": Token's error", err.Error())
 	}
 }

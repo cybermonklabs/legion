@@ -1,25 +1,31 @@
-import { createAsk, createIssue, createProject, getIssue } from "./api";
-import { barAction, selectEditorText } from "./editor";
+/** @stack real writes a priority and a pin, then reloads; the server's refusal; asserts what was
+ *  written */
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  getIssue,
+} from "./api";
+import { barAction, documentEditor, selectEditorText } from "./editor";
+import { listTrigger, pickFromList } from "./filters";
+import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
+import { expectView, openView, viewPanel, viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { onBody, openIssue } from "./keyboard-issue";
-import { expect, type Request, test } from "./test";
+import { expect, type Page, type Request, test } from "./test";
+import { commentBox } from "./undo-reading";
 import { asUser } from "./users";
-
-/**
- * The issue and project keyboard, in the rows whose claim reaches the server: a priority or a
- * pin written and read back, a refusal, and the digits that must write nothing. The roving,
- * the bands and what `?` greys where - everything the page draws over one fixed answer - is in
- * `keyboard-issue.stub.e2e.ts`.
- */
 
 const session = {
   actor: { kind: "session" as const, id: "e2e-keyboard-inbox" },
   as: "agent" as const,
 };
 
-/** Whether a request is a pin or unpin write. The Conversation tab marks the issue read through
- *  the same `PUT /me/issues/<key>/state` (`{ last_read_seq }`), and that write can land at any
- *  moment after the page opens, so a row counting pins counts only the bodies that set `pinned`. */
 function isPinWrite(request: Request): boolean {
   return request.method() === "PUT" && "pinned" in (request.postDataJSON() ?? {});
 }
@@ -35,10 +41,9 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await page.setViewportSize({ width: 1280, height: 900 });
     await openIssue(page, issue.key, "Keyboard issue");
     const header = page.getByTestId("issue-header");
-    const priority = page.getByRole("combobox", { name: `Priority of ${issue.key}` });
-    const status = page.getByRole("combobox", { name: "Status" });
+    const priority = listTrigger(page, `Priority of ${issue.key}`);
+    const status = listTrigger(header, "Status");
 
-    // p and s reach their own control: two assertions, so a p that focused Status fails.
     await page.keyboard.press("p");
     await expect(priority).toBeFocused();
     await focusThePage(page);
@@ -46,9 +51,6 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await expect(status).toBeFocused();
     await focusThePage(page);
 
-    // A digit sets P0–P3 through the same write the picker uses, and Shift+P pins through the
-    // header's own control. Both are optimistic, so each write is waited for rather than raced,
-    // and one reload below carries both: a second one would prove nothing the first does not.
     const patch = page.waitForRequest(
       (request) =>
         request.method() === "PATCH" &&
@@ -56,7 +58,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     );
     await page.keyboard.press("2");
     expect((await patch).postDataJSON()).toEqual({ priority: 2 });
-    await expect(header.locator("span", { hasText: /^P2$/ })).toBeVisible();
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} P2`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 2 });
     await focusThePage(page);
 
@@ -71,11 +73,10 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await focusThePage(page);
 
     await page.reload();
-    await expect(header.locator("span", { hasText: /^P2$/ })).toBeVisible();
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} P2`);
     await expect(header.getByRole("button", { name: "Unpin issue" })).toBeVisible();
     await focusThePage(page);
 
-    // l opens the labels popover - the listbox itself, not just its trigger.
     await page.keyboard.press("l");
     await expect(page.getByRole("listbox", { name: "Labels options" })).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Search or create label" })).toBeFocused();
@@ -83,8 +84,6 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await expect(page.getByRole("listbox", { name: "Labels options" })).toHaveCount(0);
     await focusThePage(page);
 
-    // e edits the title, where every single key is text again: typing "sp0" neither focused
-    // Status or the priority nor set P0, and Escape discards the edit.
     await page.keyboard.press("e");
     const titleInput = page.getByLabel("Issue title");
     await expect(titleInput).toBeFocused();
@@ -103,10 +102,6 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       });
     await focusThePage(page);
 
-    // t is a chord: the indicator shows it waiting, then the second key picks that tab. c is a
-    // global shortcut on its own (the create dialog), and completing the chord is not it. The
-    // chord's second key must follow within the keymap's 1000 ms window, so nothing slow sits
-    // between the two keys: the screenshot is taken once the tab is reached.
     await page.keyboard.press("t");
     const indicator = page.getByTestId("chord-indicator");
     await expect(indicator).toHaveText(/t/);
@@ -122,22 +117,15 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       path: testInfo.outputPath(`issue-tab-conversation-${testInfo.project.name}.png`),
     });
 
-    for (const [key, tab] of [
-      ["k", "Verification"],
-      ["p", "Plan"],
-      ["e", "Steps"],
-      ["h", "Children"],
-      ["a", "Artifacts"],
-      ["v", "Activity"],
-      ["o", "Collaborators"],
-      ["s", "Spec"],
-    ] as const) {
-      await page.keyboard.press("t");
-      await page.keyboard.press(key);
-      await expect(page.getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
-    }
+    const tablist = page.getByRole("tablist", { name: "Issue detail" });
+    const labels = await tablist.getByRole("tab").allTextContents();
+    await pressChord(page, "t", "e");
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
+    await expectView(page, "Plan");
+    await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+    await expect(viewPanel(page, "Plan")).toBeVisible();
+    await expect(page.getByRole("group", { exact: true, name: "View" })).toHaveCount(0);
 
-    // ? lists the scope as "Issue"; the digits collapse to one 0 – 3 row.
     await page.keyboard.press("?");
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
     await expect(dialog).toBeVisible();
@@ -147,35 +135,331 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await expect(
       issueSection.getByRole("listitem").filter({ hasText: "Set priority P0–P3" }).locator("kbd")
     ).toHaveText(["0", "3"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Conversation tab" }).locator("kbd")
-    ).toHaveText(["t", "c"]);
-    // `t v` is Activity and `t c` the Conversation, so Verification takes its checks' `k`.
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Verification tab" }).locator("kbd")
-    ).toHaveText(["t", "k"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Plan tab" }).locator("kbd")
-    ).toHaveText(["t", "p"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Steps tab" }).locator("kbd")
-    ).toHaveText(["t", "e"]);
-    // Collaborators is the last tab and takes `t o`; Activity takes `t v`, since `t a` is
-    // Artifacts and `l` the labels.
-    await expect(issueSection).toContainText("Activity tab");
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Activity tab" }).locator("kbd")
-    ).toHaveText(["t", "v"]);
-    await expect(
-      issueSection.getByRole("listitem").filter({ hasText: "Collaborators tab" }).locator("kbd")
-    ).toHaveText(["t", "o"]);
+    const advertised = new Map<string, string[]>();
+    for (const text of labels) {
+      const name = text.replace(/\s+\d+$/, "");
+      if (name === "Dashboard") continue;
+      const entry = issueSection.getByRole("listitem").filter({ hasText: `${name} tab` });
+      await expect(entry).toBeVisible();
+      advertised.set(name, await entry.locator("kbd").allTextContents());
+    }
+    for (const name of ["Spec", "Verification", "Decisions", "Plan"]) {
+      expect(advertised.has(name), `the ${name} tab's chord in the list`).toBe(true);
+      await expect(
+        issueSection.getByRole("listitem").filter({ hasText: `${name} view` })
+      ).toHaveCount(0);
+    }
+    await expect(issueSection.getByRole("listitem").filter({ hasText: "Steps tab" })).toHaveCount(
+      0
+    );
     await page.screenshot({
       path: testInfo.outputPath(`issue-shortcut-help-${testInfo.project.name}.png`),
     });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await focusThePage(page);
+    for (const [name, keys] of advertised) {
+      const [prefix, key] = keys;
+      if (prefix !== "t" || !key) throw new Error(`Missing tab chord for ${name}`);
+      await pressChord(page, prefix, key);
+      await expect(tablist.getByRole("tab", { name, selected: true })).toBeVisible();
+      await expect(page.getByRole("tabpanel", { name })).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));
+    }
+    await pressChord(page, "t", "p");
+    await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/plan$`));
+    await expect(viewPanel(page, "Plan")).toBeVisible();
   } finally {
     await context.close();
   }
 });
+
+// SLOW(>=2s): an issue, the Priorities page and a project are each loaded and walked tab by tab.
+test("on an issue, Priorities and a project, an arrow key, Home and End move the focus between the tabs and open none, Enter opens one, and the Tab key comes back to the open one", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "Keyboard tabs" });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    for (const [name, address] of [
+      ["Issue detail", `/issues/${key}/conversation`],
+      ["Priorities page", "/priorities"],
+      ["Project", "/projects/CORE/issues"],
+    ] as const) {
+      await page.goto(address);
+      const tabs = page.getByRole("tablist", { exact: true, name }).getByRole("tab");
+      const open = tabs.and(page.locator("[aria-selected=true]"));
+      await expect(open).toHaveCount(1);
+      const first = await open.evaluate((tab) =>
+        [...(tab.parentElement?.children ?? [])].indexOf(tab)
+      );
+      const last = (await tabs.count()) - 1;
+      const before = page.url();
+      await open.focus();
+      for (const [press, to] of [
+        ["ArrowRight", first + 1],
+        ["ArrowLeft", first],
+        ["End", last],
+        ["ArrowRight", 0],
+        ["ArrowLeft", last],
+        ["Home", 0],
+      ] as const) {
+        await page.keyboard.press(press);
+        await expect(tabs.nth(to), `${press} on ${name}`).toBeFocused();
+        await expect(tabs.nth(first), `${press} on ${name}`).toHaveAttribute(
+          "aria-selected",
+          "true"
+        );
+        expect(page.url(), `the address after ${press} on ${name}`).toBe(before);
+      }
+      await page.keyboard.press("End");
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Shift+Tab");
+      await expect(tabs.nth(first), `Tab back to ${name}`).toBeFocused();
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("Enter");
+      await expect(tabs.nth(first + 1), `Enter on ${name}`).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      await expect(tabs.nth(first + 1), `Enter on ${name}`).toBeFocused();
+      expect(page.url(), `the address after Enter on ${name}`).not.toBe(before);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): thirty messages are written, and the conversation is read, left and read again.
+test("a tab left by Enter is at the same scroll place when Enter opens it again, also after a press that ended outside a tab", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const { key } = await createIssue({ project: "CORE", title: "Keyboard tabs keep the place" });
+  for (let index = 0; index < 30; index += 1) {
+    await createMessage(key, { body: `Existing message ${index}` }, session);
+  }
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(page.getByText("Existing message 29")).toBeVisible();
+    const tabs = page.getByRole("tablist", { exact: true, name: "Issue detail" });
+    const conversation = tabs.getByRole("tab", { name: "Conversation" });
+    const next = tabs.getByRole("tab", { exact: true, name: "Spec" });
+    const scrolled = () => page.evaluate(() => window.scrollY);
+    for (const [place, pressed] of [
+      [90, false],
+      [60, true],
+    ] as const) {
+      if (pressed) {
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await next.hover();
+        await page.mouse.down();
+        await page.mouse.move(4, 4);
+        await page.mouse.up();
+      }
+      await conversation.focus();
+      await page.evaluate((to) => window.scrollTo(0, to), place);
+      await expect.poll(scrolled).toBe(place);
+      await page.keyboard.press("ArrowRight");
+      await expect(next).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(next).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("Enter");
+      await expect(conversation).toHaveAttribute("aria-selected", "true");
+      await expect.poll(scrolled, `the place, pressed outside first: ${pressed}`).toBe(place);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+/** An issue whose spec is 60 lines long with the requirement r1 after them. */
+async function longSpecIssue(): Promise<string> {
+  await createProject({ key: "CORE", name: "Core" });
+  const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the spec.`);
+  const { key } = await createIssue({
+    project: "CORE",
+    spec: `${lines.join("\n\n")}\n\n:::requirement{#r1}\nThe log keeps each write.\n:::\n`,
+    title: "Press the open tab",
+  });
+  return key;
+}
+
+/** Writes an unsent comment in Conversation, then loads the spec's first version at r1. */
+async function specVersionAtBlock(page: Page, key: string): Promise<string> {
+  await page.goto(`/issues/${key}/conversation`);
+  await commentBox(page).fill("An unsent thought.");
+  const address = `/issues/${key}/artifacts/spec?v=1#b-r1`;
+  await page.goto(address);
+  await expectView(page, "Spec");
+  await expect(viewPanel(page, "Spec").getByTestId("version-view")).toContainText(
+    "Line 60 of the spec."
+  );
+  return address;
+}
+
+/** The address, the steps of the history and the place read, once two frames read the same. */
+async function settledPlace(page: Page): Promise<{ address: string; steps: number; y: number }> {
+  const read = () =>
+    page.evaluate(() => ({
+      address: location.pathname + location.search + location.hash,
+      steps: history.length,
+      y: Math.round(window.scrollY),
+    }));
+  let now = await read();
+  await expect(async () => {
+    now = await read();
+    await nextFrames(page);
+    expect(await read()).toEqual(now);
+  }).toPass();
+  return now;
+}
+
+async function backToTheDraft(page: Page, key: string): Promise<void> {
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
+  await expectView(page, "Conversation");
+  await expect(commentBox(page)).toHaveValue("An unsent thought.");
+}
+
+// SLOW(>=2s): a long spec, an unsent comment, a load of the spec's first version at a block, a
+// press, a chord and Back.
+test("a press or the chord on the open Spec tab changes nothing: its address with the version and the block, the place read, the page Back goes to and the unsent comment stay", async ({
+  browser,
+}) => {
+  const key = await longSpecIssue();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const address = await specVersionAtBlock(page, key);
+    await page.evaluate(() => window.scrollTo(0, 400));
+    const before = await settledPlace(page);
+    expect(before.address).toBe(address);
+    expect(before.y, "the page is scrolled").toBeGreaterThan(0);
+
+    await viewTab(page, "Spec").dispatchEvent("click");
+    expect(await settledPlace(page), "after a press on the open Spec tab").toEqual(before);
+    await focusThePage(page);
+    await pressChord(page, "t", "s");
+    expect(await settledPlace(page), "after t s on the open Spec tab").toEqual(before);
+    await backToTheDraft(page, key);
+  } finally {
+    await context.close();
+  }
+});
+
+for (const { hasTouch, width } of [
+  { hasTouch: true, width: 390 },
+  { hasTouch: false, width: 1280 },
+] as const) {
+  const press = hasTouch ? "tap" : "mouse click";
+  // SLOW(>=2s): a long spec, an unsent comment, a load of the spec's first version at a block, a
+  // real press and Back.
+  test(`at ${width} px a ${press} on the open Spec tab, with its pointer down and up, changes nothing: the address keeps the version and the block, the history its steps, and Back goes to Conversation with the unsent comment`, async ({
+    browser,
+  }) => {
+    const key = await longSpecIssue();
+    const context = await asUser(browser, "alice", { hasTouch, viewport: { height: 800, width } });
+    try {
+      const page = await context.newPage();
+      const address = await specVersionAtBlock(page, key);
+      const tab = viewTab(page, "Spec");
+      await tab.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+      await expect(tab).toBeInViewport();
+      const before = await settledPlace(page);
+      expect(before.address).toBe(address);
+
+      if (hasTouch) await tab.tap();
+      else await tab.click();
+      expect(await settledPlace(page), `after a ${press} on the open Spec tab`).toEqual(before);
+      await expectView(page, "Spec");
+      await backToTheDraft(page, key);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+for (const { hasTouch, width } of [
+  { hasTouch: true, width: 390 },
+  { hasTouch: false, width: 1280 },
+] as const) {
+  const press = hasTouch ? "tap" : "mouse click";
+  // SLOW(>=2s): a long document opened at a version and a block, a thread, an unsent comment,
+  // four presses on each open tab, and Back.
+  test(`at ${width} px a ${press}, Enter, Space and the chord on the open Artifacts or Threads tab change nothing: the opened document at its version and block or the opened thread, the history and the place read stay${hasTouch ? ", the thread's own back button leads to its list" : ""}, and Back goes to Conversation with the unsent comment`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", title: "Stay on the opened item" });
+    const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the notes.`);
+    const { artifact } = await createIssueArtifact(key, {
+      content: `${lines.join("\n\n")}\n\n:::ask{#which urgency="med" multiple="false"}\nWhich log?\n\n- The old log\n- The new log\n:::\n`,
+      name: "notes.md",
+    });
+    const thread = await createComment(key, { body: "A thread to keep open." });
+    const list = `${buildIssuePath({ key, kind: "threads" })}?threads=1`;
+    const context = await asUser(browser, "alice", { hasTouch, viewport: { height: 844, width } });
+    try {
+      const page = await context.newPage();
+      const threadBack = page.getByRole("button", { name: "Back to the issue's threads" });
+      for (const { drawn, letter, opened, tab } of [
+        {
+          drawn: documentEditor(page).getByText("Which log?"),
+          letter: "a",
+          opened: `/issues/${key}/artifacts/${artifact.slug}?v=1#b-which`,
+          tab: /^Artifacts/u,
+        },
+        {
+          // On a phone the thread stands alone under its back button; on a wide page it stands
+          // beside the list, after its row.
+          drawn: hasTouch ? threadBack : page.getByText("A thread to keep open.").last(),
+          letter: "t",
+          opened: `${buildIssuePath({ key, kind: "threads", record: thread.id })}?threads=1`,
+          tab: /^Threads/u,
+        },
+      ]) {
+        await page.goto(`/issues/${key}/conversation`);
+        await commentBox(page).fill("An unsent thought.");
+        await page.goto(opened);
+        const open = page.getByRole("tab", { name: tab });
+        await expect(open).toHaveAttribute("aria-selected", "true");
+        // The opened item, once drawn, puts itself in sight; the reading starts after that.
+        await expect(drawn).toBeVisible();
+        await open.evaluate((element) => element.scrollIntoView({ block: "nearest" }));
+        const before = await settledPlace(page);
+        expect(before.address).toBe(opened);
+
+        if (hasTouch) await open.tap();
+        else await open.click();
+        expect(await settledPlace(page), `a ${press} at ${opened}`).toEqual(before);
+        for (const pressed of ["Enter", "Space"]) {
+          await open.focus();
+          await page.keyboard.press(pressed);
+          expect(await settledPlace(page), `${pressed} at ${opened}`).toEqual(before);
+        }
+        await focusThePage(page);
+        await pressChord(page, "t", letter);
+        expect(await settledPlace(page), `t ${letter} at ${opened}`).toEqual(before);
+        if (hasTouch && letter === "t") {
+          // On a phone its own back button leads to the list, in the thread's place in the
+          // history.
+          await threadBack.tap();
+          await expect(page).toHaveURL(list);
+        }
+        await backToTheDraft(page, key);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 test("a priority the server refuses shows the header's own failure, whether the digit key or the picker sent it", async ({
   browser,
@@ -186,46 +470,40 @@ test("a priority the server refuses shows the header's own failure, whether the 
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 900 });
-    await openIssue(page, issue.key, "Refused priority");
-    const header = page.getByTestId("issue-header");
     await page.route(`**/api/v1/issues/${issue.key}`, async (route) => {
       if (route.request().method() !== "PATCH") {
         await route.continue();
         return;
       }
-      // Dispatch's verdict: a 5xx would be tried again under the write's key, not refused.
       await route.fulfill({
         body: JSON.stringify({ code: "ISSUE_INPUT", error: "Dispatch refused the priority" }),
         contentType: "application/json",
         status: 400,
       });
     });
+    await openIssue(page, issue.key, "Refused priority");
+    const header = page.getByTestId("issue-header");
 
-    // The digit key and the picker are one write, so a refusal of either is reported once, by
-    // the control the reader is looking at, and the badge rolls back.
     await page.keyboard.press("2");
-    const failure = header
-      .getByRole("alert")
-      .filter({ hasText: `Could not update the priority of ${issue.key}.` });
+    const failure = header.getByRole("alert").filter({ hasText: "Dispatch refused the priority" });
     await expect(failure).toBeVisible();
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(header.locator("span", { hasText: /^Priority$/ })).toBeVisible();
+    const priority = listTrigger(header, `Priority of ${issue.key}`);
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
 
-    // The picker goes through that same write, so its refusal lands in the one failure the
-    // digit key already showed instead of raising a second beside it.
-    await header.getByRole("combobox", { name: `Priority of ${issue.key}` }).selectOption("3");
+    await pickFromList(priority, "P3");
     await expect(failure).toHaveCount(1);
     await expect(failure.getByRole("button", { name: "Retry" })).toBeVisible();
-    await expect(header.locator("span", { hasText: /^Priority$/ })).toBeVisible();
+    await expect(priority).toHaveAccessibleName(`Priority of ${issue.key} No priority`);
     await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
   } finally {
     await context.close();
   }
 });
 
-test("Escape leaves a focused header select, so the next chord is a chord and not type-ahead", async ({
+test("Escape leaves a focused header list's trigger, so the next chord is a chord and opens no list", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -235,8 +513,6 @@ test("Escape leaves a focused header select, so the next chord is a chord and no
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 900 });
     await openIssue(page, issue.key, "Type-ahead");
-    // Every PATCH this page sends, so a status the select's own type-ahead picked is caught
-    // even though the pill would show it for only as long as the reader stayed.
     const patched: string[] = [];
     page.on("request", (request) => {
       if (request.method() === "PATCH") {
@@ -244,11 +520,9 @@ test("Escape leaves a focused header select, so the next chord is a chord and no
       }
     });
 
-    // Three of the status labels begin with `t` (Triage, Todo, Testing), so a `t` that reached
-    // the Status select would write one of them instead of starting the tab chord.
     for (const [key, control] of [
-      ["s", page.getByRole("combobox", { name: "Status" })],
-      ["p", page.getByRole("combobox", { name: `Priority of ${issue.key}` })],
+      ["s", listTrigger(page.getByTestId("issue-header"), "Status")],
+      ["p", listTrigger(page, `Priority of ${issue.key}`)],
     ] as const) {
       await page.keyboard.press(key);
       await expect(control).toBeFocused();
@@ -257,11 +531,8 @@ test("Escape leaves a focused header select, so the next chord is a chord and no
       await page.keyboard.press("t");
       await expect(page.getByTestId("chord-indicator")).toHaveText(/t/);
       await page.keyboard.press("c");
-      await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-        "aria-selected",
-        "true"
-      );
-      await page.getByRole("tab", { name: "Spec" }).click();
+      await expectView(page, "Conversation");
+      await openView(page, "Spec");
       await focusThePage(page);
     }
 
@@ -276,10 +547,6 @@ test("Escape leaves a focused header select, so the next chord is a chord and no
     await context.close();
   }
 });
-// The issue page's `0`-`3` write the issue's priority, and an ask card on that page carries option
-// radios. A radio takes no typed text, so this slice's editable policy lets a digit through to the
-// page - which must not turn "pick option 2" into "this issue is P2". The second half of this row
-// is what makes the first mean anything: the same key, off the card, still writes.
 test.describe("issue page", () => {
   test("a digit on an ask's option writes no priority, while the same digit on the page does", async ({
     browser,
@@ -308,19 +575,14 @@ test.describe("issue page", () => {
         return route.fallback();
       });
 
-      // Focus an option radio, as a reader answering the ask would, and press a digit.
       const hold = page.getByRole("radio", { name: "Hold" });
       await hold.click();
       await expect(hold).toBeFocused();
       await page.keyboard.press("2");
-      // The handler is synchronous, so a write it let through had left before a request the page
-      // issues next could be answered: that answer is the barrier, not a wall-clock wait.
       await page.evaluate(() => fetch("/api/v1/auth/whoami").then(({ status }) => status));
       expect(patched).toBe(0);
       await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
 
-      // Off the card, the same key is the header's own: this is what proves the guard is a guard
-      // and not a key that stopped working.
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       const patch = page.waitForRequest(
         (request) =>
@@ -331,8 +593,6 @@ test.describe("issue page", () => {
       expect((await patch).postDataJSON()).toEqual({ priority: 2 });
       await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 2 });
 
-      // `Shift+P` writes without focusing anything either, so it needs the same guard, and the
-      // same two halves prove it: nothing from the card, the pin itself from the page.
       let pinned = 0;
       await page.route(`**/api/v1/me/issues/${issue.key}/state`, (route) => {
         if (isPinWrite(route.request())) pinned += 1;
@@ -348,18 +608,12 @@ test.describe("issue page", () => {
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.keyboard.press("Shift+P");
       await expect(page.getByRole("button", { name: "Unpin issue" })).toBeVisible();
-      // The header shows the pin optimistically, before its `PUT` leaves the page, so the write
-      // is waited for rather than read the moment the button flips.
       await expect.poll(() => pinned).toBe(1);
     } finally {
       await context.close();
     }
   });
 
-  // The ask card is not the only control a reader's hand rests on. The margin ask composer's
-  // `Allow multiple` is an ordinary page checkbox, outside every ask card, and a digit or
-  // `Shift+P` straight after ticking it must not write the issue's priority or its pin either -
-  // the rule is that these two keys write only from the page itself, not from a control.
   test("a digit on a page checkbox writes no priority, and neither does Shift+P", async ({
     browser,
   }) => {
@@ -396,20 +650,55 @@ test.describe("issue page", () => {
       await expect(multiple).toBeFocused();
       await page.keyboard.press("1");
       await page.keyboard.press("Shift+P");
-      // The server's own answers are the wait: the issue carries no priority and the page still
-      // offers Pin, each read over a round trip of its own. A write either key had made would
-      // have left the page before those answers came back - it goes out in the task of the
-      // keypress that made it - so the counters are read after them rather than after a window.
       await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
       await expect(page.getByRole("button", { name: "Pin issue" })).toBeVisible();
       expect({ patched, pinned }).toEqual({ patched: 0, pinned: 0 });
 
-      // From the page itself both keys still write, which is what makes the first half a guard.
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       await page.keyboard.press("1");
       await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 1 });
       await page.keyboard.press("Shift+P");
       await expect(page.getByRole("button", { name: "Unpin issue" })).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a create dialog closed after the reader scrolled leaves the page where they scrolled it", async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ project: "CORE", title: "Scrolled under the dialog" });
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize({ width: 1280, height: 400 });
+      await openIssue(page, issue.key, "Scrolled under the dialog");
+      const opener = page
+        .getByTestId("issue-header")
+        .getByRole("button", { includeHidden: true, name: "Pin issue" });
+      await opener.focus();
+
+      await page.keyboard.press("c");
+      const dialog = page.getByRole("dialog", { name: "Create issue" });
+      await expect(dialog.getByRole("textbox", { name: "Title" })).toBeFocused();
+      await expect
+        .poll(
+          () =>
+            opener.evaluate((element) => {
+              window.scrollTo(0, document.documentElement.scrollHeight);
+              return element.getBoundingClientRect().bottom;
+            }),
+          { message: "the page did not scroll the opener out of view" }
+        )
+        .toBeLessThan(0);
+      const from = await page.evaluate(() => window.scrollY);
+
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(opener).toBeFocused();
+      await nextFrames(page);
+      expect(await page.evaluate(() => window.scrollY), "the close scrolled the page").toBe(from);
     } finally {
       await context.close();
     }

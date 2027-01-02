@@ -1,74 +1,130 @@
 package bus
 
-import "time"
+import (
+	"reflect"
+	"runtime"
+	"testing"
+	"time"
 
-// ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
-// (ensureConnWithContext) goes without reading the connection's status again, for a test outside
-// the package that holds a span past the moment such a send is woken at the latest.
-const ReconnectRecheck = reconnectRecheck
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+)
 
-// WithReconnectWaitTick runs tick at each pass of the client's wait for a reconnect
-// (ensureConnWithContext), before the pass blocks, and reads a connection event tick causes before
-// the wait looks at its context, so a test outside the package can tell a publish is inside that
-// wait, or act at the moment the wait ends. It is compiled into the package's tests only; no
-// production connect can set it.
-func WithReconnectWaitTick(tick func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.reconnectWaitTick = tick })
+const (
+	ReconnectRecheck       = reconnectRecheck
+	StreamConfigGeneration = streamConfigGeneration
+)
+
+var LeaderReadTry = leaderReadTry.again
+
+func AsPublished(items []contracts.Envelope) []BatchItem {
+	batch := make([]BatchItem, len(items))
+	for i, item := range items {
+		batch[i] = BatchItem{Subject: item.Topic, Item: item, MsgID: StoredMsgID(item)}
+	}
+	return batch
 }
 
-// WithBeforeRequestFlush runs before on the goroutine that flushes a Request's publish, right
-// before that flush begins, so a test outside the package can have the connection lost by the time
-// the flush starts - the interleaving in which nats.go answers the flush with nothing, having
-// cleared its pending flushes as the connection turned reconnecting. The wait for the request's
-// answer runs beside that goroutine and is not held by the hook. It is compiled into the package's
-// tests only; no production connect can set it.
-func WithBeforeRequestFlush(before func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.beforeRequestFlush = before })
+func WithTestMessageIDKey(t *testing.T) ConnectOption {
+	return WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex)))
 }
 
-// WithBeforeCoreSendFlush runs before on the goroutine of a send of the core subscription
-// (sendCore), after the bind and right before the flush that waits for the server's answer, so a
-// test can replace the connection's session while the send is open. It is compiled into the
-// package's tests only; no production connect can set it.
-func WithBeforeCoreSendFlush(before func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.beforeCoreSendFlush = before })
+const PublishAcknowledgementTimeout = publishAcknowledgementTimeout
+
+const (
+	ConnectRetryWait     = connectRetryWait
+	RecoveryFirstBackoff = recoveryFirstBackoff
+	RecoveryMaxBackoff   = recoveryMaxBackoff
+)
+
+// InfoOf is a server's answer about stream, with fields besides its type and the stream's name.
+func InfoOf(stream, fields string) string {
+	return `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"` + stream + `"},` + fields + `}`
 }
 
-// WithAfterCoreSendFlush runs after on the goroutine of a send of the core subscription
-// (sendCore), right after the flush returns and before the server's answer is read, so a test can
-// drop the connection between the answer's arrival and its read. It is compiled into the package's
-// tests only; no production connect can set it.
-func WithAfterCoreSendFlush(after func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.afterCoreSendFlush = after })
+var RunEventWorkName = runtime.FuncForPC(reflect.ValueOf((*Client).runEventWork).Pointer()).Name()
+
+var CallbackLinesWriterName = runtime.FuncForPC(reflect.ValueOf((*callbackLines).writeHeld).Pointer()).Name()
+
+func StandJustBefore(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
+	t.Helper()
+	standJustBefore(t, fake, end, what)
 }
 
-// WithRequestExpiry has each Request's timeout fire when the channel expiry returns for it does,
-// in place of a timer at the request's deadline; a nil channel keeps that timer. The func expiry
-// returns beside it, when not nil, runs once the Request has settled a flush that returned before
-// its timeout fired, on the Request's own goroutine: a test that fires the timeout from it has the
-// Request settle the flush first, every time. A Request whose timeout fires while its flush has
-// not returned waits for the flush. Its deadline bounds what follows the flush's take of nats.go's
-// connection lock, from the moment nats.go lets the flush take it (confirmFlushed): a flush that
-// waited X for the lock waits for the server's answer until X after the deadline. So a test that
-// fires the timeout at once and gives the Request a long deadline has the flush's verdict in the
-// answer however late the scheduler runs the flush. It is compiled into the package's tests only;
-// no production connect can set it.
-func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.requestExpiry = expiry })
+func RequireArmed(t *testing.T, fake *clocktest.Fake, end time.Time, what string) {
+	t.Helper()
+	requireArmed(t, fake, end, what)
 }
 
-// WithClosedHook runs hook at the start of the client's handling of each close of a connection it
-// dialled (onClosed), before the recovery the close starts, so a test can hold that work and catch
-// a caller that returned before it ran. It is compiled into the package's tests only; no
-// production connect can set it.
-func WithClosedHook(hook func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.closedHook = hook })
+func RequireNothingYet[T any](t *testing.T, ch <-chan T, what string) {
+	t.Helper()
+	requireNothingYet(t, ch, what)
 }
 
-// WithCloseSettleBound has the close of a failed start wait for its callbacks and its recovery for
-// up to bound (closeSettled), in place of failedStartCloseBound, so a test that holds that close
-// (WithClosedHook) decides when it ends, not the production bound. It is compiled into the
-// package's tests only; no production connect can set it.
+func EndsOnlyAt[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what string, ended <-chan T) T {
+	t.Helper()
+	return endsOnlyAt(t, fake, end, what, ended)
+}
+
+func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string, call func() (T, error)) (T, error) {
+	t.Helper()
+	return callOnDialClock(t, dialClock, what, call)
+}
+
+func Answered(t *testing.T, options ...ConnectOption) []ConnectOption {
+	return answered(t, options...)
+}
+
+func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
+	return movedAtTheGiveUp(t, fake)
+}
+
+func (c *Client) ReconnectWorkDone() bool {
+	c.reconnectQueueMu.Lock()
+	defer c.reconnectQueueMu.Unlock()
+	return !c.reconnectRunning && len(c.reconnectQueue) == 0
+}
+
+var RequestOutcomeForTest = requestOutcome
+
+var ExpectedStreamMismatch = expectedStreamMismatch
+
+var UnreadableCount = unreadableCount
+
+const UnreadableSubjectLine = unreadableSubjectLine
+
+const ListedDeletedMax = listedDeletedMax
+
+var (
+	SkipAsRoot         = skipAsRoot
+	GuardBucket        = guardBucket
+	RollPastFirstBlock = rollPastFirstBlock
+	FirstBlock         = firstBlock
+	MakeUnopenable     = makeUnopenable
+	RestorePermissions = restorePermissions
+)
+
 func WithCloseSettleBound(bound time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closeSettleBound = bound })
+}
+
+func HookCoverage(c *Client) (events, covered uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.connEvents, c.hookedEvents
+}
+
+// AwaitClientTimers waits until the client's connection-life timer is part of the fake clock's idle snapshot.
+func AwaitClientTimers(t testing.TB, client *Client, fake *clocktest.Fake) {
+	t.Helper()
+	lifeOf(client.Connection())
+	fake.AwaitArmedAt(t, "the connection's life check", fake.Now().Add(lifeCheckEvery))
+}
+func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
+	return rooms.seal.Seal(subject, data, time.Now())
+}
+
+func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
+	opened, _, ok := rooms.seal.Open(subject, data, time.Now())
+	return opened, ok
 }

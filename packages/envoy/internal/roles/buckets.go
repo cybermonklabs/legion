@@ -4,173 +4,156 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// readTimeout bounds one read of Buckets, the bucket's open included, within the caller's own
-// context: nats.go's KV calls take no context and wait out the JetStream MaxWait (10 s), so a read
-// that has not answered by then is left to finish on its own.
 const readTimeout = 2 * time.Second
 
-// JetStream is the client Buckets reads through: its JetStream context on the current connection
-// (bus.Client.JS) and that connection itself (bus.Client.Connection), which a bucket handle's
-// watch side is opened on (bus.OpenKeyValue).
-type JetStream interface {
-	JS() nats.JetStreamContext
-	Connection() *nats.Conn
+// KeyReads is the connection Buckets reads its buckets on: a *bus.Client's, or a *bus.ReplyPath's
+// own.
+type KeyReads interface {
+	OpenKeyReader(ctx context.Context, bucket string) (*bus.KeyReader, error)
+	BoundKeyRead(ctx context.Context, read func() (nats.KeyValueEntry, error)) (nats.KeyValueEntry, bool, error)
 }
 
-// Buckets is a ClaimStore and a SessionLookup that read the role bucket and the session bucket
-// themselves, one direct read per call, with no watcher and no cache: what Dispatch's outbox
-// resolves a role-routed event's holder through. Each bucket is opened on the client's connection
-// at its first read, and again once the client has replaced that connection. A missing role
-// bucket holds no claim; a missing session bucket is a read that fails, since it says nothing of
-// whether a holder is there.
-//
-// It writes nothing: a role's claim is the listener's to release, and only once its holder is
-// gone (the package comment states the rule). The Windows it carries are what a holder's record
-// is judged by, and they are the only measure of a holder here: how long the session bucket keeps
-// a record is a storage window and no verdict on the session, so a record the bucket still holds
-// past its maximum age is judged by its own last registration, as every other reader judges one.
 type Buckets struct {
 	Windows
 
-	client JetStream
+	reads KeyReads
+	clock clock.Clock
 
 	mu       sync.Mutex
-	js       nats.JetStreamContext
-	roles    *bus.KeyValue
-	sessions *bus.KeyValue
+	roles    *bus.KeyReader
+	sessions *bus.KeyReader
 }
 
-// NewBuckets returns Buckets reading through client and judging a holder's record by windows. It
-// takes the windows rather than defaulting them, so no caller reaches the package's compiled
-// windows by forgetting to say which it means: a process judging a holder on windows its
-// deployment did not set calls a holder the listener still calls unresponsive gone, and marks
-// its event published with nothing sent. A caller that does mean the compiled windows passes a
-// zero Windows, whose own zero fields are session.LiveWindow and session.GoneHorizon.
-func NewBuckets(client JetStream, windows Windows) *Buckets {
-	return &Buckets{Windows: windows, client: client}
+func NewBuckets(reads KeyReads, windows Windows) *Buckets {
+	return &Buckets{Windows: windows, reads: reads}
 }
 
-// openBucketHook, when set, runs before each bucket open (bucket). It is nil outside tests.
-var openBucketHook atomic.Pointer[func()]
-
-// bucket returns the handle of bucket on the client's current connection, opening it within ctx
-// when it is not open on that connection yet.
-//
-// b.mu guards the handles alone, and the open is made with it released: the open sends a
-// STREAM.INFO, which waits for nats.go's connection lock, and nats.go holds that lock through a
-// reconnect's dial and handshake. Held across the open, b.mu kept every other read of Buckets
-// waiting behind that handshake. The read that makes the open answers its caller at its own bound
-// (within); an open still waiting then goes on to ctx's end or the JetStream MaxWait, holding
-// nothing. Two reads that both find a handle missing each open one, and the first to finish keeps
-// its handle; an open reads the bucket's stream (two STREAM.INFO requests, the legacy handle's and
-// the jetstream handle's) and leaves nothing behind.
-func (b *Buckets) bucket(ctx context.Context, name string) (bus.KeyValue, error) {
-	js := b.client.JS()
-	b.mu.Lock()
-	if js != b.js {
-		b.js, b.roles, b.sessions = js, nil, nil
-	}
-	handle := &b.roles
+func (b *Buckets) bucket(ctx context.Context, name string) (*bus.KeyReader, error) {
+	cached := &b.roles
 	if name == bus.SessionBucket {
-		handle = &b.sessions
+		cached = &b.sessions
 	}
-	if *handle != nil {
-		kv := **handle
-		b.mu.Unlock()
-		return kv, nil
-	}
+	b.mu.Lock()
+	reader := *cached
 	b.mu.Unlock()
-	conn := b.client.Connection()
-	if hook := openBucketHook.Load(); hook != nil {
-		(*hook)()
+	if reader.Current() {
+		return reader, nil
 	}
-	kv, err := bus.OpenKeyValue(ctx, conn, js, name)
+	beforeOpenBucket()
+	opened, err := b.reads.OpenKeyReader(ctx, name)
 	if err != nil {
-		return bus.KeyValue{}, err
+		return nil, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if js == b.js && *handle == nil {
-		*handle = &kv
+	if *cached == reader {
+		*cached = opened
 	}
-	return kv, nil
+	return opened, nil
 }
 
-// within runs read, waiting for it no longer than ctx and at most readTimeout (bus.Bounded). A
-// read that did not answer in time is named by what.
-//
-// read starts at once: within passes bus.Bounded no connection to wait for. With the connection
-// passed, a read made while nats.go reconnects would wait for the connection first, during a
-// handshake too, and a read whose bound ends in that wait would never begin its bucket's open.
-// Started at once, a read while nats.go reconnects begins its bucket's open with b.mu released
-// (bucket) and answers at its bound, and a request nats.go refuses meanwhile fails as
-// bus.ErrReconnecting.
-func within[T any](ctx context.Context, what string, read func() (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+func (b *Buckets) read(ctx context.Context, what, bucket, key string) (nats.KeyValueEntry, error) {
+	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
 	defer cancel()
-	value, answered, err := bus.Bounded(ctx, nil, read)
-	if !answered {
-		return value, fmt.Errorf("%s: %w", what, err)
+	for {
+		entry, answered, err := b.reads.BoundKeyRead(ctx, func() (nats.KeyValueEntry, error) {
+			reader, err := b.bucket(ctx, bucket)
+			if err != nil {
+				return nil, err
+			}
+			entry, err := reader.Get(key)
+			eventline.APIError("Buckets.read", "DIRECT.GET", err)
+			return entry, err
+		})
+		if answered {
+			return entry, err
+		}
+		if bus.Reconnected(ctx, err) {
+			continue
+		}
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	return value, err
 }
 
-// RoleClaim reads role's claim from the role bucket within ctx, decoded as store.Registry decodes
-// one and stamped with the entry's revision as store.Registry stamps the claims it reads: a zero
-// claim without an error when there is no role bucket and when the bucket holds no claim for the
-// role.
+func (b *Buckets) timeouts() clock.Clock {
+	if b.clock == nil {
+		return clock.Real()
+	}
+	return b.clock
+}
+
+// WatchControllerClaims calls wake with a project for each claim of that project's controller role
+// that client's role bucket holds or takes and that names a holder, until ctx ends or the watch
+// does.
+func WatchControllerClaims(ctx context.Context, client *bus.Client, wake func(project string)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	js, conn := client.JS(), client.Connection()
+	kv, err := bus.OpenKeyValue(ctx, conn, js, bus.RoleClaimBucket)
+	if err != nil {
+		return err
+	}
+	watcher, err := kv.WatchKeys(ctx, ">")
+	if err != nil {
+		return err
+	}
+	defer func() { eventline.APIError("WatchControllerClaims", "CONSUMER.DELETE", watcher.Stop()) }()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case entry, open := <-watcher.Updates():
+			if !open {
+				return nil
+			}
+			if entry == nil || entry.Operation() != jetstream.KeyValuePut {
+				continue
+			}
+			role := entry.Key()
+			project := contracts.RoleProject(role)
+			if project == contracts.NoProject || role != contracts.ControllerRoleToken(strings.ToLower(project)) {
+				continue
+			}
+			if claim, err := store.DecodeRoleClaim(entry.Value()); err == nil && claim.HolderSessionID != "" {
+				wake(project)
+			}
+		}
+	}
+}
+
 func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
-	return within(ctx, "read role "+role+"'s claim", func() (store.RoleClaim, error) {
-		kv, err := b.bucket(ctx, bus.RoleClaimBucket)
-		if errors.Is(err, nats.ErrBucketNotFound) {
-			return store.RoleClaim{}, nil
-		}
-		if err != nil {
-			return store.RoleClaim{}, err
-		}
-		entry, err := kv.Get(role)
-		if errors.Is(err, nats.ErrKeyNotFound) {
-			return store.RoleClaim{}, nil
-		}
-		if err != nil {
-			return store.RoleClaim{}, err
-		}
-		claim, err := store.DecodeRoleClaim(entry.Value())
-		if err != nil {
-			return store.RoleClaim{}, err
-		}
-		claim.Revision = entry.Revision()
-		return claim, nil
-	})
+	entry, err := b.read(ctx, "read role "+role+"'s claim", bus.RoleClaimBucket, role)
+	if errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, nats.ErrKeyNotFound) {
+		return store.RoleClaim{}, nil
+	}
+	if err != nil {
+		return store.RoleClaim{}, err
+	}
+	claim, err := store.DecodeRoleClaim(entry.Value())
+	if err != nil {
+		return store.RoleClaim{}, err
+	}
+	claim.Revision = entry.Revision()
+	return claim, nil
 }
 
-// Holder reads sessionID's record from the session bucket, whatever state that record is in:
-// judging it is Windows.EntryState's, so a record the bucket still holds past its maximum age is
-// answered here and judged by its own last registration. A key the bucket does not hold, one no
-// read may name (bus.ErrRefused), a value that does not decode and one that is not sessionID's
-// registration (session.DecodeEntry: another session's record copied under the key, a JetStream
-// answer) are nats.ErrKeyNotFound: no record stands for the session. A record an earlier build
-// wrote, naming no key, is read as sessionID's, as every listener but the edge reads it. Any
-// other error is a read that did not answer.
 func (b *Buckets) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
-	entry, err := within(ctx, "read session "+sessionID, func() (nats.KeyValueEntry, error) {
-		kv, err := b.bucket(ctx, bus.SessionBucket)
-		if err != nil {
-			return nil, err
-		}
-		return kv.Get(sessionID)
-	})
+	entry, err := b.read(ctx, "read session "+sessionID, bus.SessionBucket, sessionID)
 	if errors.Is(err, bus.ErrRefused) {
 		return session.SessionEntry{}, fmt.Errorf("%w: %w", nats.ErrKeyNotFound, err)
 	}
@@ -184,7 +167,6 @@ func (b *Buckets) Holder(ctx context.Context, sessionID string) (session.Session
 	return holder, nil
 }
 
-// LastSeen is 0 for every session: Dispatch reads the session bucket and keeps no memory of a
-// record that has gone, so a holder whose record the bucket no longer holds is one nothing here
-// can date (Resolution.LastSeen says what a caller makes of that).
-func (b *Buckets) LastSeen(string) int64 { return 0 }
+func (b *Buckets) LastSeenEntry(context.Context, string) session.SessionEntry {
+	return session.SessionEntry{}
+}

@@ -1,40 +1,20 @@
 package pmdoc
 
 import (
+	"cmp"
 	"sort"
+	"strings"
 
 	"github.com/reearth/ygo/crdt"
 )
 
-// ClockRun is a half-open run of one client's clocks, [From, To), covering the characters one of
-// its text items holds. An item split by a concurrent insert becomes two items whose runs are
-// contiguous, so a set of runs describes the same characters however the item list is cut up.
 type ClockRun struct {
 	From uint64
 	To   uint64
 }
 
-// AuthoredText is where one client's live text sits in a document: per block id, the runs of that
-// client's clocks its live text items cover inside the element carrying the id. Text a fragment
-// holds outside any block is keyed by the empty string, and a block id two elements carry (a
-// browser move can leave one until EnsureBlockIDs repairs it) collects both elements' runs, since
-// the text is still in a block with that id.
 type AuthoredText map[string][]ClockRun
 
-// AuthoredTextRuns reports where client's live text from clock since onward sits in frag. An
-// item's clock run lies wholly on one side of a clock the client had already reached, splits
-// included, so since is the exact line between the text one update inserted and everything the
-// client wrote before it - and it costs nothing, where reading the whole document a second time
-// to subtract what was there costs a walk. With only non-nil it reads just those block ids, which
-// is what a check that already knows which blocks it wrote needs: reading one block's items
-// instead of a thousand document's is the difference between microseconds and a millisecond,
-// since every text node costs a reflective read of the item list.
-//
-// The walk is lock-free - Children, GetAttributeValue and the text item list each are - so it runs
-// inside the caller's Yjs transaction, which holds the document mutex and would deadlock on a
-// locking read. since, which the caller takes from the document's state vector, does not: it is
-// read before the transaction opens. It refuses a node past MaxTreeDepth as Read does - an element,
-// or a text holding anything - since frag can hold a tree a peer wrote that no read has bounded.
 func AuthoredTextRuns(frag *crdt.YXmlFragment, client crdt.ClientID, since uint64, only map[string]struct{}) (AuthoredText, error) {
 	authored := AuthoredText{}
 	if err := authored.collect(frag, client, "", since, only, 1); err != nil {
@@ -46,7 +26,6 @@ func AuthoredTextRuns(frag *crdt.YXmlFragment, client crdt.ClientID, since uint6
 	return authored, nil
 }
 
-// collect gathers the runs under frag, whose children stand depth levels below the document.
 func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, block string, since uint64, only map[string]struct{}, depth int) error {
 	for _, child := range frag.Children() {
 		switch node := child.(type) {
@@ -54,13 +33,7 @@ func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, blo
 			if err := treeDepthError(depth); err != nil {
 				return err
 			}
-			inner := block
-			if value, ok := node.GetAttributeValue(BlockIDAttr); ok {
-				if id, ok := value.(string); ok && id != "" {
-					inner = id
-				}
-			}
-			if err := a.collect(&node.YXmlFragment, client, inner, since, only, depth+1); err != nil {
+			if err := a.collect(&node.YXmlFragment, client, cmp.Or(blockIDOf(node), block), since, only, depth+1); err != nil {
 				return err
 			}
 		case *crdt.YXmlText:
@@ -74,24 +47,144 @@ func (a AuthoredText) collect(frag *crdt.YXmlFragment, client crdt.ClientID, blo
 					continue
 				}
 			}
-			for item := yTextStart(node); item != nil; item = item.Right {
-				if item.Deleted || item.ID.Client != client || item.ID.Clock < since {
-					continue
-				}
-				content, isString := item.Content.(*crdt.ContentString)
-				if !isString {
-					continue
-				}
-				a[block] = append(a[block], ClockRun{From: item.ID.Clock, To: item.ID.Clock + uint64(content.Len())})
+			if runs := authoredRuns(node, client, since); len(runs) > 0 {
+				a[block] = append(a[block], runs...)
 			}
 		}
 	}
 	return nil
 }
 
-// Missing names the blocks of want whose text is no longer all live inside an element carrying
-// that block id in have: a concurrent change deleted it, left it under a deleted ancestor, or
-// moved it into another block.
+func blockIDOf(node *crdt.YXmlElement) string {
+	value, _ := node.GetAttributeValue(BlockIDAttr)
+	id, _ := value.(string)
+	return id
+}
+
+func authoredRuns(text *crdt.YXmlText, client crdt.ClientID, since uint64) []ClockRun {
+	var runs []ClockRun
+	for item := yTextStart(text); item != nil; item = item.Right {
+		if item.Deleted || item.ID.Client != client || item.ID.Clock < since {
+			continue
+		}
+		if content, isString := item.Content.(*crdt.ContentString); isString {
+			runs = append(runs, ClockRun{From: item.ID.Clock, To: item.ID.Clock + uint64(content.Len())})
+		}
+	}
+	return runs
+}
+
+// TextHolders are the elements and texts around one client's text in a document, outermost first.
+type TextHolders []textHolder
+
+type textHolder struct {
+	item  crdt.ID
+	block string
+	inner TextHolders
+}
+
+// Holders answers the elements and texts around the runs of want in frag, where client wrote them at clock since
+// or later. It reads the top-level blocks that hold a run, and answers false where frag no longer holds each run
+// in its block. The caller keeps the document from changing.
+func (want AuthoredText) Holders(frag *crdt.YXmlFragment, client crdt.ClientID, since uint64) (TextHolders, bool) {
+	runs := crdt.NewIDSet()
+	for _, written := range want {
+		for _, run := range written {
+			runs.Add(client, run.From, run.To-run.From)
+		}
+	}
+	blocks, untraced := frag.ChildrenHolding(runs)
+	if !untraced.IsEmpty() {
+		return nil, false
+	}
+	walk := holderWalk{client: client, since: since, want: want, have: AuthoredText{}}
+	holders, whole := walk.holders(frag, "", 1, blocks.HasID)
+	return holders, whole && len(want.Missing(walk.have)) == 0
+}
+
+type holderWalk struct {
+	client     crdt.ClientID
+	since      uint64
+	want, have AuthoredText
+}
+
+func (w *holderWalk) holders(frag *crdt.YXmlFragment, block string, depth int, reads func(crdt.ID) bool) (TextHolders, bool) {
+	children := frag.Children()
+	items, paired := childItems(frag, len(children))
+	if !paired || len(children) > 0 && treeDepthError(depth) != nil {
+		return nil, false
+	}
+	var holders TextHolders
+	for index, child := range children {
+		if reads != nil && !reads(items[index]) {
+			continue
+		}
+		switch node := child.(type) {
+		case *crdt.YXmlElement:
+			id := blockIDOf(node)
+			inner, whole := w.holders(&node.YXmlFragment, cmp.Or(id, block), depth+1, nil)
+			if !whole {
+				return nil, false
+			}
+			if len(inner) > 0 {
+				holders = append(holders, textHolder{item: items[index], block: id, inner: inner})
+			}
+		case *crdt.YXmlText:
+			if _, wanted := w.want[block]; !wanted {
+				continue
+			}
+			if runs := authoredRuns(node, w.client, w.since); len(runs) > 0 {
+				w.have[block] = append(w.have[block], runs...)
+				holders = append(holders, textHolder{item: items[index]})
+			}
+		}
+	}
+	return holders, true
+}
+
+func childItems(frag *crdt.YXmlFragment, children int) ([]crdt.ID, bool) {
+	items := make([]crdt.ID, 0, children)
+	frag.EachChildItem(func(item crdt.ID, _ uint64, deleted bool) bool {
+		if !deleted {
+			items = append(items, item)
+		}
+		return true
+	})
+	return items, len(items) == children
+}
+
+// StandIn answers whether frag still holds each holder where it was, each element under the same block id. seen is
+// the state vector of frag's document: a holder that this document has not seen stands, since nothing in it can
+// have removed it. The caller keeps the document from changing.
+func (holders TextHolders) StandIn(frag *crdt.YXmlFragment, seen crdt.StateVector) bool {
+	known := make(map[crdt.ID]textHolder, len(holders))
+	for _, holder := range holders {
+		if holder.item.Clock < seen[holder.item.Client] {
+			known[holder.item] = holder
+		}
+	}
+	if len(known) == 0 {
+		return true
+	}
+	children := frag.Children()
+	items, paired := childItems(frag, len(children))
+	if !paired {
+		return false
+	}
+	standing := 0
+	for index, child := range children {
+		holder, held := known[items[index]]
+		if !held {
+			continue
+		}
+		if node, element := child.(*crdt.YXmlElement); element && (blockIDOf(node) != holder.block || !holder.inner.StandIn(&node.YXmlFragment, seen)) {
+			return false
+		}
+		standing++
+	}
+	return standing == len(known)
+}
+
 func (want AuthoredText) Missing(have AuthoredText) map[string]struct{} {
 	missing := map[string]struct{}{}
 	for block, runs := range want {
@@ -102,8 +195,6 @@ func (want AuthoredText) Missing(have AuthoredText) map[string]struct{} {
 	return missing
 }
 
-// normalizeRuns sorts runs by clock and merges the ones that touch or overlap, so two run sets
-// describing the same characters compare the same however their items were split.
 func normalizeRuns(runs []ClockRun) []ClockRun {
 	if len(runs) < 2 {
 		return runs
@@ -123,7 +214,6 @@ func normalizeRuns(runs []ClockRun) []ClockRun {
 	return merged
 }
 
-// subtractRuns is the part of runs that from does not cover. Both sides are normalized.
 func subtractRuns(runs, from []ClockRun) []ClockRun {
 	if len(runs) == 0 {
 		return nil
@@ -151,15 +241,6 @@ func subtractRuns(runs, from []ClockRun) []ClockRun {
 	return rest
 }
 
-// BlocksGainingText names the blocks of after whose own inline content gained characters
-// relative to prior, the same text map this function returned for the tree before it. That is
-// the write pmdoc.Update makes: updateYText diffs a textblock's own text and inserts what the
-// diff adds, so a block whose text only shrank, or that changed only its attributes, writes
-// nothing a concurrent change could then remove. A block after holds under an id prior did not
-// is a block the write created, and counts whatever its text says. A block with no id is named
-// by nothing and so is named here by nothing either; a caller that must answer for such text
-// answers for it as the batch's (docs.editBatch.writes). text is after's own map, for the next
-// comparison.
 func BlocksGainingText(prior map[string]string, after *Node) (ids []string, text map[string]string) {
 	text = map[string]string{}
 	forEachBlockText(after, func(id, own string) {
@@ -174,6 +255,9 @@ func BlocksGainingText(prior map[string]string, after *Node) (ids []string, text
 			}
 			return
 		}
+		if was == own {
+			return
+		}
 		if _, _, insert := simpleDiff(was, own); insert != "" {
 			ids = append(ids, id)
 		}
@@ -181,7 +265,6 @@ func BlocksGainingText(prior map[string]string, after *Node) (ids []string, text
 	return ids, text
 }
 
-// BlockText is every block's own inline content by block id.
 func BlockText(tree *Node) map[string]string {
 	text := map[string]string{}
 	forEachBlockText(tree, func(id, own string) {
@@ -192,19 +275,13 @@ func BlockText(tree *Node) map[string]string {
 	return text
 }
 
-// forEachBlockText visits every block of tree with the text of its own inline content: the
-// concatenation of its direct text children, which is the string pmdoc.Update diffs.
-//
-// It walks the tree itself rather than through Walk, which computes each node's ProseMirror
-// position and so recomputes nodeSize over every subtree: on a thousand-block document that costs
-// milliseconds, and this runs once per operation on the uncontended path.
 func forEachBlockText(tree *Node, visit func(id, text string)) {
 	if tree == nil {
 		return
 	}
+	countTreeWork(1)
 	if tree.Type != "doc" && !isInlineNodeType(tree.Type) {
-		id, _ := tree.Attrs[BlockIDAttr].(string)
-		visit(id, ownInlineText(tree))
+		visit(tree.ID(), ownInlineText(tree))
 	}
 	if tree.Type == "text" || isInlineNodeType(tree.Type) {
 		return
@@ -214,19 +291,12 @@ func forEachBlockText(tree *Node, visit func(id, text string)) {
 	}
 }
 
-// ownInlineText is a block's own inline content as one string, without allocating for the usual
-// single-run block.
 func ownInlineText(node *Node) string {
-	own := ""
+	texts := make([]string, 0, len(node.Children))
 	for _, child := range node.Children {
-		if child.Type != "text" {
-			continue
+		if child.Type == "text" {
+			texts = append(texts, child.Text)
 		}
-		if own == "" {
-			own = child.Text
-			continue
-		}
-		own += child.Text
 	}
-	return own
+	return strings.Join(texts, "")
 }

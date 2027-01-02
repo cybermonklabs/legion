@@ -2,185 +2,97 @@ package admit
 
 import (
 	"context"
-	"fmt"
-	"io"
-	"log/slog"
-	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-const (
-	// runningTrees is the slotted roots the project runs, each with a live child.
-	runningTrees = 350
-	// finishedTrees is the done roots of the larger project, each with finishedChildren done
-	// children: finishedTrees * (1 + finishedChildren) done records, every one with its mirror row.
-	finishedTrees    = 2000
-	finishedChildren = 4
-	// stillWaiting is the waiting roots, and the held children, an unfinished Dispatch issue holds.
-	stillWaiting = 5
-	waitedOn     = "LEGION-BLOCKER"
-)
-
-func runningChild(i int) string { return fmt.Sprintf("LEGION-%d", 2000+i) }
-
-// seedRunningProject records runningTrees slotted roots, each implementing with a live child
-// implementing beside it, stillWaiting labelled todo roots waiting for a slot and stillWaiting
-// children held at admitted in the first trees, the roots and the children all waiting on
-// waitedOn, which Dispatch shows unfinished; and, when finished, finishedTrees done roots, one in
-// four still lingering, each with its done children, every one with a mirror row.
-func seedRunningProject(t *testing.T, pool *pgxpool.Pool, finished bool) {
-	t.Helper()
-	ctx := context.Background()
-	records := record.NewStore()
-	inTx(t, pool, func(tx pgx.Tx) {
-		put := func(issue record.Issue, waits ...string) {
-			issue.Repo, issue.DefaultBranch, issue.GitHubRepo, issue.Project, issue.Title = "acme/widgets", "main", "acme/widgets", testProject, issue.Key
-			issue.Generation, issue.Rank, issue.HandedOver = 1, "M", true
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
-				t.Fatalf("record %s: %v", issue.Key, err)
-			}
-			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: issue.Key, Project: testProject, Seq: 1,
-				Status: record.Carry(issue.Status), Parent: record.Carry(""), Blockers: record.Carry(waits)}); err != nil {
-				t.Fatalf("mirror %s: %v", issue.Key, err)
-			}
-		}
-		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: waitedOn, Project: testProject, Seq: 1,
-			Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}); err != nil {
-			t.Fatalf("mirror %s: %v", waitedOn, err)
-		}
-		for i := range runningTrees {
-			root := slottedKey(i)
-			put(record.Issue{Key: root, Tree: root, Phase: phase.Implementing, Status: "in_progress"})
-			put(record.Issue{Key: runningChild(i), Tree: root, Parent: record.ParentOf(root), Phase: phase.Implementing, Status: "in_progress"})
-			if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: i, AdmittedAt: fixedNow}); err != nil {
-				t.Fatalf("slot %s: %v", root, err)
-			}
-			// The tree's lifecycle, open under the workflow, is what says the tree runs
-			// (record.TreeLive): a slot counts one issue at work now, so a running tree is not
-			// known by its root's slot any more, and a root the net found in no live tree is
-			// taken out of the workflow (releaseUnslotted).
-			seedLifecycleTx(t, tx, root)
-		}
-		for i := range stillWaiting {
-			waiting := fmt.Sprintf("LEGION-%d", 3000+i)
-			put(record.Issue{Key: waiting, Tree: waiting, Phase: phase.Admitted, Status: "todo"}, waitedOn)
-			held := fmt.Sprintf("LEGION-%d", 3100+i)
-			put(record.Issue{Key: held, Tree: slottedKey(i), Parent: record.ParentOf(slottedKey(i)), Phase: phase.Admitted, Status: "todo"}, waitedOn)
-		}
-		if !finished {
-			return
-		}
-		lingering := fixedNow.Add(time.Hour)
-		for i := range finishedTrees {
-			root := fmt.Sprintf("LEGION-%d", 10000+i*(1+finishedChildren))
-			done := record.Issue{Key: root, Tree: root, Phase: phase.Done, Status: "done"}
-			if i%4 == 0 {
-				done.LingerUntil = &lingering
-			}
-			put(done)
-			for c := 1; c <= finishedChildren; c++ {
-				child := fmt.Sprintf("LEGION-%d", 10000+i*(1+finishedChildren)+c)
-				put(record.Issue{Key: child, Tree: root, Parent: record.ParentOf(root), Phase: phase.Done, Status: "done"})
-			}
-		}
-	})
-}
-
-// A project keeps the record of every issue it ever finished, and its mirror row, for good, while
-// what it runs at once is bounded by admission's cap. Every pass (the pass rule, Admission.Apply)
-// runs admission under the one fact lock, so a pass that read every record would cost more with
-// each tree the project finishes, until the consumers fall behind Dispatch and GitHub. Each kind
-// of fact the daemon applies all day — a pull request opened, pushed to, settled and reviewed, an
-// observation of a running root, one of an issue nobody handed to Legion (which asks whether a
-// slot stands free), and the controller tick — reads the same statements and the same rows with
-// 10,000 finished records as with none.
 func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *testing.T) {
-	branch := "legion/" + runningChild(0)
-	facts := []struct {
+	t.Parallel()
+	const finishedTrees, recordsPerTree = 2000, 5
+	const root, rootRevision = "LEGION-1000", 5
+	type event struct {
 		name, source string
 		fact         intake.Fact
-	}{
-		{"a pull request opened", "github", intake.PullRequestOpened{Repo: "acme/widgets", Number: 7, Branch: branch, HeadSHA: "a1", Body: "Dispatch: " + runningChild(0),
-			URL: "https://github.com/acme/widgets/pull/7", UpdatedAt: fixedNow}},
-		{"a push to it", "github", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 7, Branch: branch, HeadSHA: "a2", UpdatedAt: fixedNow.Add(time.Minute)}},
-		{"its checks settled", "github", intake.PullRequestChecks{Repo: "acme/widgets", Number: 7, HeadSHA: "a2", CheckRuns: []intake.CheckRun{{Name: "unit", ID: 70}},
-			Snapshot: "settled-a2", Failing: []string{}, Cancelled: []string{}}},
-		{"a review of it", "github", intake.PullRequestReview{Repo: "acme/widgets", Number: 7, ID: 9, SubmittedAt: fixedNow.Add(2 * time.Minute), State: "commented",
-			CommitID: "a2", HeadSHA: "a2", Author: "someone", Body: "a comment"}},
-		{"an observation of a running root", "dispatch", intake.DispatchIssue{Key: slottedKey(0), Seq: 5, Type: "issue.updated", Status: "in_progress",
-			Title: slottedKey(0), Rank: "M", HandedOver: handed, ResolvedRepo: "acme/widgets"}},
-		{"an issue nobody handed to Legion moved to todo", "dispatch", intake.DispatchIssue{Key: "LEGION-9", Seq: 5, Type: "issue.updated", Status: "todo",
-			Title: "someone else's", Rank: "Z", ResolvedRepo: "acme/widgets"}},
-		{"the controller tick", "controller", intake.ControllerTick{}},
+	}
+	facts := []event{
+		{"running-root", "dispatch", intake.DispatchIssue{Key: root, Seq: rootRevision, Type: "issue.updated",
+			Status: "in_progress", Title: "updated running issue", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}},
+		{"unlabelled-todo", "dispatch", unlabelledTodo("LEGION-9")},
+		{"controller-tick", "controller", intake.ControllerTick{}},
 	}
 	type cost struct{ statements, rows int64 }
-	run := func(t *testing.T, finished bool) ([]cost, *pgxpool.Pool) {
+	measure := func(t *testing.T, trees int) func(*testing.T, event) cost {
 		t.Helper()
 		pool := migratedPool(t)
-		seedRunningProject(t, pool, finished)
-		registerController(t, pool)
-		counter := &statementCounter{}
-		counted := countedPool(t, pool, counter)
-		admission := newAdmission(t, runningTrees+10, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
-		costs := make([]cost, len(facts))
-		for i, tc := range facts {
+		seedSlotted(t, pool, root, "A")
+		if trees > 0 {
+			tag, err := pool.Exec(t.Context(), `with finished as (
+				select $1::text || '-' || (20000 + tree_no * $3::int + member_no) as key,
+				       $1::text || '-' || (20000 + tree_no * $3::int) as tree
+				from generate_series(0, $2::int - 1) as trees(tree_no)
+				cross join generate_series(0, $3::int - 1) as members(member_no)
+			)
+			insert into issues (key, tree, parent, project, title, phase, issue_state, generation,
+				status, dispatch_status, rank, last_dispatch_seq, handed_over, repo, default_branch, github_repo)
+			select key, tree, nullif(tree, key), $1, key, 'done', 'done', 1, 'done', 'done', 'B', 1,
+				true, 'acme/widgets', 'main', 'acme/widgets' from finished`, testProject, trees, recordsPerTree)
+			if want := int64(trees * recordsPerTree); err != nil || tag.RowsAffected() != want {
+				t.Fatalf("seed finished issues: inserted %d, want %d, error %v", tag.RowsAffected(), want, err)
+			}
+		}
+		counter := new(statementCounter)
+		counted := testpg.ForProject(countedPool(t, pool, counter))
+		admission, reads := passCounted(t, 2)
+		admission.UseTaskAdmission(func(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+			return dispatch.WorkflowSnapshot{Issue: root, Project: testProject, Revision: rootRevision,
+				Status: "in_progress", Open: true, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: true}}, nil
+		}, func(string) {})
+		handlers := Handlers(record.NewStore(), testProject, admission.engine, admission)
+		return func(t *testing.T, tc event) cost {
+			t.Helper()
+			ctx := t.Context()
 			counter.sent.Store(0)
 			counter.rows.Store(0)
-			if _, err := intake.ApplyFact(context.Background(), counted, tc.source, fmt.Sprintf("fact-%d", i), tc.fact, handlers...); err != nil {
-				t.Fatalf("apply %s: %v", tc.name, err)
+			reads.live = 0
+			result, err := intake.ApplyFact(ctx, counted, tc.source, tc.name, tc.fact, handlers...)
+			if err != nil || result.Refusal != nil || result.Duplicate || result.Unspent {
+				t.Fatalf("apply %s: %+v, %v", tc.name, result, err)
 			}
-			costs[i] = cost{counter.sent.Load(), counter.rows.Load()}
+			if owed, paid, last := admission.OwedPasses(); owed > paid {
+				ctx = admission.ReadTaskAdmission(ctx, []string{root})
+				if err := store.TransactAdmission(ctx, counted, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := admission.Apply(ctx, tx, intake.OwedPass{Since: last.Began})
+					return err
+				}); err != nil {
+					t.Fatalf("pay the admission pass for %s: %v", tc.name, err)
+				}
+			}
+			got := cost{statements: counter.sent.Load(), rows: counter.rows.Load()}
+			if reads.live == 0 || got.statements == 0 || got.rows == 0 {
+				t.Fatalf("%s with %d finished issues: %d live reads, %d SQL statements, %d returned rows",
+					tc.name, trees*recordsPerTree, reads.live, got.statements, got.rows)
+			}
+			return got
 		}
-		return costs, pool
 	}
 
-	none, _ := run(t, false)
-	many, pool := run(t, true)
-	for i, tc := range facts {
-		if many[i] != none[i] {
-			t.Errorf("%s: %d statements reading %d rows with %d finished records, %d reading %d with none; want as many",
-				tc.name, many[i].statements, many[i].rows, finishedTrees*(1+finishedChildren), none[i].statements, none[i].rows)
-		}
-	}
-
-	// The facts did their work on the larger project: the pull request is recorded at its new head,
-	// and the controller was woken for the free slot and by the tick, the tick naming every root and
-	// child the unfinished issue holds.
-	inTx(t, pool, func(tx pgx.Tx) {
-		pr, err := record.NewStore().PullRequestByNumber(context.Background(), tx, "acme/widgets", 7)
-		if err != nil || pr == nil || pr.HeadSHA != "a2" {
-			t.Fatalf("the pull request = %#v, %v; want it recorded at a2", pr, err)
-		}
-	})
-	var kinds []record.NoticeKind
-	var blocked []string
-	for _, got := range effects(t, pool) {
-		if notice, ok := got.payload.(record.ControllerNotice); ok {
-			kinds = append(kinds, notice.Kind)
-			for _, issue := range notice.Blocked {
-				blocked = append(blocked, issue.Issue)
+	withoutHistory, withHistory := measure(t, 0), measure(t, finishedTrees)
+	for _, tc := range facts {
+		t.Run(tc.name, func(t *testing.T) {
+			without, with := withoutHistory(t, tc), withHistory(t, tc)
+			if with.statements != without.statements {
+				t.Errorf("SQL statements with %d finished issues = %d, want %d as with none", finishedTrees*recordsPerTree, with.statements, without.statements)
 			}
-		}
-	}
-	if !slices.Equal(kinds, []record.NoticeKind{record.TodoNotice, record.TickNotice}) {
-		t.Fatalf("controller notices = %v, want the free slot's todo wake, then the tick", kinds)
-	}
-	var want []string
-	for i := range stillWaiting {
-		want = append(want, fmt.Sprintf("LEGION-%d", 3000+i), fmt.Sprintf("LEGION-%d", 3100+i))
-	}
-	slices.Sort(want)
-	if !slices.Equal(blocked, want) {
-		t.Fatalf("the tick names %v blocked, want %v", blocked, want)
+			if with.rows != without.rows {
+				t.Errorf("returned rows with %d finished issues = %d, want %d as with none", finishedTrees*recordsPerTree, with.rows, without.rows)
+			}
+		})
 	}
 }

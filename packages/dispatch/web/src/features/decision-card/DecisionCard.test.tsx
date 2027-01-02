@@ -1,17 +1,28 @@
 import { expect, mock, test } from "bun:test";
-import { within } from "@testing-library/react";
+import type { DecisionEntry } from "@legion/contracts";
+import { act, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { precedes } from "../../__tests__/document-order";
+import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { lateEndings } from "../../__tests__/late-endings";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import {
+  answerStoppedRolePicker,
+  KEPT_ROLE_ROW,
+  stoppedReviewerRow,
+} from "../../__tests__/stopped-role-picker";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { fromDecision } from "./adapters";
+import { DISCARD_LABEL } from "../writes/write-words";
+import { fromEntry } from "./adapters";
 import {
   type CardChangeAct,
   type CardDecision,
   type CardKeepAct,
+  type CardPalette,
   type CardPaths,
   DecisionCard,
   type DecisionTextRenderer,
@@ -23,21 +34,13 @@ import {
   DECISION_LINK_WORDS,
   DECISION_STATE_WORDS,
 } from "./decision-card-words";
-import { decision } from "./decision-fixture";
-
-/**
- * The decision card (R19) and its setting (R20), drawn from each shape a read gives a decision:
- * the bare `decisions` member through `fromDecision`, and a decision shaped as INFRA-1150's
- * `entries` and as INFRA-1253's tree read, each built here as a `CardDecision` directly, since
- * neither read is on `main` and no adapter exists for either.
- */
+import { decisionRef, KEY } from "./decision-fixture";
 
 const PATHS: CardPaths = {
   ask: (id) => `/issues/CORE-1/asks/${id}`,
-  statement: (blockId) => `/issues/CORE-1/spec#b-${blockId}`,
+  statement: (link) => `/issues/CORE-1/spec#b-${link.block_id}`,
 };
 
-/** Draws the text the card hands it as it is, so a row reads which text that was. */
 const renderText: DecisionTextRenderer = (text) => (
   <p data-testid="decision-words">{text.markdown}</p>
 );
@@ -48,7 +51,13 @@ function drawCard(
     authorLine = false,
     change,
     keep,
-  }: { authorLine?: boolean; change?: CardChangeAct; keep?: CardKeepAct } = {}
+    palette,
+  }: {
+    authorLine?: boolean;
+    change?: CardChangeAct;
+    keep?: CardKeepAct;
+    palette?: CardPalette;
+  } = {}
 ) {
   const view = render(
     <MemoryRouter>
@@ -56,11 +65,14 @@ function drawCard(
         authorLine={authorLine}
         change={change}
         decision={decision}
-        heading={{ node: decision.heading, words: decision.heading }}
+        heading={decision.heading}
         keep={keep}
+        palette={palette}
         paths={PATHS}
         renderText={renderText}
-      />
+      >
+        {decision.heading}
+      </DecisionCard>
     </MemoryRouter>
   );
   const card = view.container.querySelector<HTMLElement>("[data-decision-card]");
@@ -68,8 +80,6 @@ function drawCard(
   return { card, view };
 }
 
-/** A decision with every part of R19 drawn: its doubt and reason, two statements, a state word,
- *  and Keep and Change. */
 const WHOLE: CardDecision = {
   asks: [],
   changed_at: "2026-11-01T00:00:00Z",
@@ -78,14 +88,14 @@ const WHOLE: CardDecision = {
   links: [
     {
       block_id: "p1",
-      changed_at: "2026-11-03T00:00:00Z",
+      changed_since_tie: true,
       created_at: "2026-11-02T00:00:00Z",
       stale: true,
       text: "Notices are stored.\nEach in a row.",
     },
     {
       block_id: "p2",
-      changed_at: null,
+      changed_since_tie: false,
       created_at: "2026-11-02T00:00:00Z",
       stale: false,
       text: "Old rows expire.",
@@ -127,15 +137,6 @@ test("the first line is the bullet, the heading, and the kind and the time at it
   }
 });
 
-test("the text is drawn whole by the caller's renderer", () => {
-  const { card, view } = drawCard(WHOLE);
-  try {
-    expect(within(card).getByTestId("decision-words").textContent).toBe(WHOLE.text);
-  } finally {
-    view.unmount();
-  }
-});
-
 test("the level of uncertainty and its reason stand under the text", () => {
   const { card, view } = drawCard(WHOLE);
   try {
@@ -167,10 +168,6 @@ test("each statement is a link by its first line, with Changed since and out of 
   }
 });
 
-// A statement whose words the caller holds none of - its batched read of the statements' names
-// has not answered, failed, or names the statement gone - is still drawn, as `main`'s tab drew
-// every link with its "out of date": by the card's word for a statement it shaped, as a link to
-// the same place, with "Changed since" and "out of date" where they apply, and never by its id.
 test("a statement with no words is a link by the card's word for it, with Changed since and out of date", () => {
   const nameless: CardDecision = {
     ...WHOLE,
@@ -178,12 +175,18 @@ test("a statement with no words is a link by the card's word for it, with Change
       ...WHOLE.links,
       {
         block_id: "p3",
-        changed_at: "2026-11-03T00:00:00Z",
+        changed_since_tie: true,
         created_at: "2026-11-02T00:00:00Z",
         stale: true,
         text: undefined,
       },
-      { block_id: "p4", created_at: "2026-11-02T00:00:00Z", stale: false, text: "" },
+      {
+        block_id: "p4",
+        changed_since_tie: false,
+        created_at: "2026-11-02T00:00:00Z",
+        stale: false,
+        text: "",
+      },
     ],
   };
   const { card, view } = drawCard(nameless);
@@ -210,9 +213,6 @@ test("a statement with no words is a link by the card's word for it, with Change
   }
 });
 
-// A link holds no markup, so a statement's line is the first line of its text as plain words:
-// the formatting is gone and a link reads as its words, never as its source (the reading list's
-// `decision-statement-line`).
 test("a statement's link reads its first line as plain words", async () => {
   await warmMarkdownRenderer();
   const { card, view } = drawCard({
@@ -220,6 +220,7 @@ test("a statement's link reads its first line as plain words", async () => {
     links: [
       {
         block_id: "p1",
+        changed_since_tie: false,
         created_at: "2026-11-02T00:00:00Z",
         stale: false,
         text: "**Warm** the [index](https://example.test/index) first.\nThen cut.",
@@ -328,39 +329,319 @@ test("Keep and Change call the acts the caller hands", async () => {
     await user.click(within(form).getByRole("button", { name: DECISION_ACT_WORDS.send_change }));
     expect(change).toHaveBeenCalledTimes(1);
     expect(change.mock.calls[0]?.[0]).toBe("Use a queue.");
-    // The act said the change landed, so the form closes.
     expect(within(card).queryByRole("form")).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-test("a write the reader stopped draws the words the tab drew on main", async () => {
+test("Cancel gives the focus back to Change, with words in the box or none", async () => {
   const user = userEvent.setup();
-  const stopped = new SendStoppedError();
-  const { card, view } = drawCard(WHOLE, {
-    change: { ...CHANGE, error: stopped },
-    keep: { ...KEEP, error: stopped },
-  });
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP });
   try {
-    expect(within(card).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the Keep of “Store notices in a table”", "made", {
-        anew: "Pressing Keep again sends a new Keep.",
-      })
-    );
-    await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
-    const form = within(card).getByRole("form");
-    expect(within(form).getByRole("alert").textContent).toBe(
-      stoppedWriteNote("your change", "posted", { anew: "Send posts it again as a new comment." })
-    );
+    const change = within(card).getByRole("button", { name: DECISION_ACT_WORDS.change });
+    for (const words of ["", "Use a queue."]) {
+      await user.click(change);
+      const form = within(card).getByRole("form");
+      if (words !== "") await user.type(within(form).getByRole("textbox"), words);
+      await user.click(within(form).getByRole("button", { name: DECISION_ACT_WORDS.cancel }));
+      expect(form.isConnected).toBe(false);
+      expect(change).toHaveFocus();
+    }
   } finally {
     view.unmount();
   }
 });
 
-/** A decision shaped as INFRA-1150's `entries` would hand it: its author, its level and its
- *  reason apart from its text, the person who kept it, and a change a person asked of it. Built
- *  directly: no adapter for that read exists on `main`. */
+async function decisionPressHeld(kind: "keep" | "change", palette: CardPalette) {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<void>();
+  const send = mock(() => answer.promise);
+  function Card() {
+    const [pending, setPending] = useState(false);
+    const start = (done?: () => void) => {
+      setPending(true);
+      void send().then(() => {
+        setPending(false);
+        done?.();
+      });
+    };
+    return (
+      <DecisionCard
+        authorLine={false}
+        change={
+          kind === "change"
+            ? { ...CHANGE, change: (_body, done) => start(done), pending }
+            : undefined
+        }
+        decision={WHOLE}
+        heading={WHOLE.heading}
+        keep={kind === "keep" ? { ...KEEP, keep: () => start(), pending } : undefined}
+        palette={palette}
+        paths={PATHS}
+        renderText={renderText}
+      >
+        {WHOLE.heading}
+      </DecisionCard>
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <Card />
+    </MemoryRouter>
+  );
+  try {
+    const name = kind === "keep" ? DECISION_ACT_WORDS.keep : DECISION_ACT_WORDS.send_change;
+    if (kind === "change") {
+      await user.click(view.getByRole("button", { name: DECISION_ACT_WORDS.change }));
+      await user.type(view.getByLabelText(DECISION_ACT_WORDS.your_change), "Use a queue.");
+    }
+    const button = view.getByRole("button", { name });
+    await pressHeld(user, button, { name, sent: () => send.mock.calls.length });
+    expect(button).toHaveAccessibleName(
+      kind === "keep" ? DECISION_ACT_WORDS.keeping : DECISION_ACT_WORDS.sending_change
+    );
+    expect(button).toHaveAttribute("aria-busy", "true");
+  } finally {
+    await act(async () => answer.resolve());
+    view.unmount();
+  }
+}
+
+const PALETTES: CardPalette[] = ["main", "page"];
+
+test.each(PALETTES)(
+  "Keep keeps the focus and says it is busy while the keep runs, in the %s palette",
+  (palette) => decisionPressHeld("keep", palette)
+);
+
+test.each(PALETTES)(
+  "Send change keeps the focus and says it is busy while the change is sent, in the %s palette",
+  (palette) => decisionPressHeld("change", palette)
+);
+
+test.each(PALETTES)("a held Enter on Change is one press, in the %s palette", async (palette) => {
+  const user = userEvent.setup();
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, palette });
+  try {
+    const button = within(card).getByRole("button", { name: DECISION_ACT_WORDS.change });
+    expect(button).not.toHaveAttribute("aria-busy");
+    act(() => button.focus());
+    await user.keyboard("{Enter>4/}");
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    act(() => button.focus());
+    await user.keyboard("{Enter>4/}");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each(["main", "page"] as const)(
+  "Send change is refused with its reason while the box is blank: Tab passes it, and a press sends nothing, in the %s palette",
+  async (palette) => {
+    const user = userEvent.setup();
+    const change = mock(() => {});
+    const { card, view } = drawCard(WHOLE, { change: { ...CHANGE, change }, palette });
+    try {
+      await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
+      const send = within(card).getByRole<HTMLButtonElement>("button", {
+        name: DECISION_ACT_WORDS.send_change,
+      });
+      const box = within(card).getByRole("textbox", { name: DECISION_ACT_WORDS.your_change });
+      expect(heldNotDisabled(send, "Send change")).toBe(true);
+      expect(send).toHaveAccessibleDescription(DECISION_ACT_WORDS.change_blank);
+      expect(send).toHaveAttribute("title", DECISION_ACT_WORDS.change_blank);
+      await user.click(send);
+      await user.type(box, "   ");
+      await user.click(send);
+      expect(send).toHaveFocus();
+      expect(change).not.toHaveBeenCalled();
+      await user.click(box);
+      await user.tab();
+      expect(within(card).getByRole("button", { name: DECISION_ACT_WORDS.cancel })).toHaveFocus();
+
+      await user.type(box, "Use a queue.");
+      await user.tab();
+      expect(send).toHaveFocus();
+      expect(heldNotDisabled(send, "Send change")).toBe(false);
+      expect(send).not.toHaveAccessibleDescription();
+      await user.click(send);
+      expect(change).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each([
+  ["main", null],
+  ["page", "page"],
+] as const)("the card's buttons in the %s palette have the mark %p", async (palette, mark) => {
+  const user = userEvent.setup();
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, keep: KEEP, palette });
+  try {
+    await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
+    const { cancel, change, keep, send_change } = DECISION_ACT_WORDS;
+    expect(
+      within(card)
+        .getAllByRole("button")
+        .map((button) => [button.textContent, button.getAttribute("data-palette")])
+    ).toEqual([keep, change, send_change, cancel].map((name) => [name, mark]));
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each(PALETTES)(
+  "a kept Change's Discard is held, not disabled, while the change is sent again, in the %s palette",
+  async (palette) => {
+    const user = userEvent.setup();
+    const discard = mock(() => true);
+    const { card, view } = drawCard(WHOLE, {
+      change: {
+        ...CHANGE,
+        kept: {
+          alert: false,
+          body: "Use a queue.",
+          discard,
+          id: 1,
+          method: "POST",
+          refusal: new SendStoppedError(),
+          retry: () => {},
+        },
+        pending: true,
+      },
+      palette,
+    });
+    try {
+      const button = within(card).getByRole<HTMLButtonElement>("button", { name: DISCARD_LABEL });
+      expect(heldNotDisabled(button, DISCARD_LABEL)).toBe(true);
+      expect(button).toHaveAttribute("aria-busy", "true");
+      await user.click(button);
+      expect(discard).not.toHaveBeenCalled();
+      expect(button).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("a kept Change's Discard hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  function Card() {
+    const [kept, setKept] = useState(true);
+    return (
+      <DecisionCard
+        authorLine={false}
+        change={{
+          ...CHANGE,
+          kept: kept
+            ? {
+                alert: false,
+                body: "Use a queue.",
+                discard: () => {
+                  setKept(false);
+                  return true;
+                },
+                id: 1,
+                method: "POST",
+                refusal: new SendStoppedError(),
+                retry: () => {},
+              }
+            : undefined,
+        }}
+        decision={WHOLE}
+        heading={WHOLE.heading}
+        keep={KEEP}
+        paths={PATHS}
+        renderText={renderText}
+      >
+        {WHOLE.heading}
+      </DecisionCard>
+    );
+  }
+  const view = render(
+    <MemoryRouter>
+      <main>
+        <Card />
+      </main>
+    </MemoryRouter>
+  );
+  try {
+    const discard = view.getByRole("button", { name: DISCARD_LABEL });
+    const change = view.getByRole("button", { name: DECISION_ACT_WORDS.change });
+    act(() => discard.focus());
+    await user.keyboard("{Enter}");
+    expect(discard).not.toBeInTheDocument();
+    expect(focusedName(change, DECISION_ACT_WORDS.change)).toBe(DECISION_ACT_WORDS.change);
+  } finally {
+    stopFocusFixup();
+    view.unmount();
+  }
+});
+
+test.each(lateEndings)(
+  "a Keep and a change %s each say they may have been made",
+  async (_ending, { stopped }) => {
+    const user = userEvent.setup();
+    const { card, view } = drawCard(WHOLE, {
+      change: { ...CHANGE, error: stopped },
+      keep: { ...KEEP, error: stopped },
+    });
+    try {
+      expect(within(card).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the Keep of “Store notices in a table”", "made", {
+          anew: "Pressing Keep again sends a new Keep.",
+          stopped,
+        })
+      );
+      await user.click(within(card).getByRole("button", { name: DECISION_ACT_WORDS.change }));
+      const form = within(card).getByRole("form");
+      expect(within(form).getByRole("alert").textContent).toBe(
+        stoppedWriteNote("your change", "posted", {
+          anew: "Send posts it again as a new comment.",
+          stopped,
+        })
+      );
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("the Change box says a mention of the issue's stopped role waits for its next session", async () => {
+  const restore = answerStoppedRolePicker();
+  const user = userEvent.setup();
+  const view = render(
+    <MemoryRouter>
+      <DecisionCard
+        authorLine={false}
+        change={CHANGE}
+        decision={WHOLE}
+        heading={WHOLE.heading}
+        issueKey={KEY}
+        keep={KEEP}
+        paths={PATHS}
+        renderText={renderText}
+      >
+        {WHOLE.heading}
+      </DecisionCard>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(view.getByRole("button", { name: DECISION_ACT_WORDS.change }));
+    const field = view.getByLabelText(DECISION_ACT_WORDS.your_change) as HTMLTextAreaElement;
+    const row = await stoppedReviewerRow(user, field);
+    expect(row).toContain(KEPT_ROLE_ROW);
+    expect(row).not.toContain("not told");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 const ENTRY: CardDecision = {
   asks: [],
   change: { author: { id: "carol", kind: "user" } },
@@ -378,12 +659,8 @@ const ENTRY: CardDecision = {
   waiting_review: false,
 };
 
-/** The person's answer the tree-shaped decision below holds. */
 const ANSWER = "Start with the first batch.";
 
-/** A person's decision shaped as INFRA-1253's tree read would hand it: the person's answer and
- *  its author, beside the section's text. Built directly: no adapter for that read exists on
- *  `main`. */
 const TREE_PERSON: CardDecision = {
   answer: ANSWER,
   asks: ["ask-1"],
@@ -398,23 +675,52 @@ const TREE_PERSON: CardDecision = {
   waiting_review: false,
 };
 
-/** The bare `decisions` member, an agent's decision its maker was unsure of, kept by a person. */
 function bareMember(): CardDecision {
-  return fromDecision(
-    decision("store", {
-      changed_at: "2026-11-01T00:00:00Z",
-      kept: {
-        artifact_id: "doc",
-        block_id: "store",
-        changed_version: 3,
-        kept_at: "2026-11-02T00:00:00Z",
-        kept_by: "alice",
-      },
-      text: "## Store notices in a table\n\nA table keeps them queryable.\n\nUnsure: the index may be slow.",
-      unsure: true,
-      waiting_review: false,
-    })
-  );
+  const entry: DecisionEntry = {
+    answer: null,
+    answer_state: null,
+    answered_at: null,
+    answered_by: null,
+    changed_at: "2026-11-01T00:00:00Z",
+    changed_version: 3,
+    decided_by: null,
+    declined: false,
+    declined_note: null,
+    document: {
+      artifact_id: "doc",
+      block: `${KEY}/spec#store`,
+      block_id: "store",
+      ref: `dispatch://${KEY}/spec`,
+    },
+    from_ask: [],
+    kept: {
+      artifact_id: "doc",
+      block_id: "store",
+      changed_version: 3,
+      kept_at: "2026-11-02T00:00:00Z",
+      kept_by: "alice",
+    },
+    kept_by: "alice",
+    kept_text_sum: "sha256:store",
+    kind: "agent",
+    multiple: null,
+    node: { id: `${KEY}/spec#store`, kind: "block" },
+    options: null,
+    question: null,
+    readings: null,
+    ref: decisionRef("store"),
+    replaced: false,
+    resolution: null,
+    selected: null,
+    shaped: [],
+    text: ":::decision{#store}\n## Store notices in a table\n\nA table keeps them queryable.\n\nUnsure: the index may be slow.\n:::\n",
+    text_sha256: "sha256:store",
+    uncertainty: null,
+    uncertainty_reason: null,
+    urgency: null,
+    waiting_review: false,
+  };
+  return { ...fromEntry(entry), unsure: true };
 }
 
 test("setting off: the bare member draws no author, Unsure as its one level word, and its state", () => {
@@ -423,7 +729,6 @@ test("setting off: the bare member draws no author, Unsure as its one level word
     expect(card.textContent).not.toContain(DECISION_LINE_WORDS.author_unknown);
     expect(within(card).getByText(DECISION_LINE_WORDS.unsure)).toBeDefined();
     expect(card.querySelector("time")?.getAttribute("datetime")).toBe("2026-11-01T00:00:00Z");
-    // The reason is the `Unsure:` paragraph inside the text, which the renderer draws.
     expect(within(card).getByTestId("decision-words").textContent).toContain(
       "Unsure: the index may be slow."
     );

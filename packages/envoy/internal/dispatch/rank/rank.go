@@ -1,14 +1,33 @@
-// Package rank creates sortable fractional keys for Dispatch issue ordering.
+// Package rank makes keys that sort between two others, byte by byte. Keys and bounds are made of
+// the 62 characters of alphabet, in their byte order; a bound with another character is outside
+// what the package answers for. Between bounds that do not end in '0' it makes a key that does not
+// end in '0' either, so there is always room for another key below it. A bound made elsewhere may
+// end in '0', as the zero-padded row numbers migration 0015 wrote into issues.rank do. Where next
+// is prev followed by k '0's, only the k-1 keys of prev followed by fewer '0's sort between them;
+// between any other ordered bounds, any number of keys do (Fits).
 package rank
+
+import "strings"
 
 const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
-// Between returns a base-62 key that sorts strictly after prev and strictly
-// before next. An empty bound is unbounded. When a byte-order midpoint digit
-// exists between prev and next, Between picks it directly; otherwise Between
-// defers to after (an append, or adjacent digits: increment the first
-// non-maximal digit) or before (a prepend, or prev a prefix of next); see
-// each for its growth rate.
+// Fits reports whether a key sorts strictly between prev and next ("" for either is unbounded).
+func Fits(prev, next string) bool {
+	if next == "" {
+		return true
+	}
+	if prev >= next {
+		return false
+	}
+	zeros, prefixed := strings.CutPrefix(next, prev)
+	return !prefixed || strings.Trim(zeros, "0") != "" || len(zeros) > 1
+}
+
+// Between makes a key that sorts after prev and before next, "" for either being unbounded. It
+// panics where prev does not sort before next. Where next is prev followed by one '0', no key fits
+// (Fits), and Between answers prev followed by "0U", which sorts after next: the answer it gave
+// before Fits existed, kept for a caller that does not ask Fits first, so a place it cannot make
+// stays the place it made before rather than a panic.
 func Between(prev, next string) string {
 	if prev != "" && next != "" && prev >= next {
 		panic("rank bounds must be ordered")
@@ -36,10 +55,6 @@ func Between(prev, next string) string {
 	return prev[:common+1] + after(prev[common+1:])
 }
 
-// after returns a key that sorts strictly after prev: it increments the first
-// digit below the alphabet's largest, so a key grows by a digit only once
-// every 32 appends — the span a fresh digit ("U", index 30) takes to reach
-// the alphabet's largest ("z", index 61) and roll over into a new digit.
 func after(prev string) string {
 	for i := range len(prev) {
 		if d := digit(prev[i]); d < len(alphabet)-1 {
@@ -54,8 +69,16 @@ func before(next string) string {
 		return "U"
 	}
 	upper := digit(next[0])
-	if upper > 1 {
+	switch {
+	case upper > 1:
 		return string(alphabet[upper/2])
+	case upper == 1 && strings.Trim(next[1:], "0") == "":
+		return "0U"
+	case upper == 0 && strings.Trim(next, "0") == "":
+		if len(next) == 1 {
+			return "0U"
+		}
+		return next[:len(next)-1]
 	}
 	return string(alphabet[0]) + before(next[1:])
 }

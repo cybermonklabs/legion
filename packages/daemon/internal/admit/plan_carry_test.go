@@ -15,10 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// planRecordsOf is every plan record the outbox holds for issue, in the order queued.
 func planRecordsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.PlanRecord {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where kind = $1 and issue = $2 order by id`,
@@ -41,34 +39,59 @@ func planRecordsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Plan
 	return plans
 }
 
-// A hand-over carries a root into a tree of its own at a new generation in the phase it ran in
-// elsewhere (readmit's carry), so that run never leaves admitted, where the run's plan is written
-// otherwise (the move TriggerGateOpened makes). The carry writes the run's plan itself, the plan
-// the carried run walks, under that run's own id, so the project's read shows this run's plan and
-// not the run before's: the default plan where the run walked the project's default steps, and
-// its owner's plan, with the document and the version Legion took, where its owner gave one; each
-// task with the tasks it needs, [] for the one task of either.
-// root here is carried at accepting, as the hand-over runs in production: the old root's linger
-// ends, its fence names the child, and the daemon's labelled todo re-admits it carrying its run.
+// retainedPlanRecord projects the stored fields that replace the positional plan record.
+func retainedPlanRecord(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.PlanRecord {
+	t.Helper()
+	stored := storedPlanAt(t, pool, key, generation)
+	if stored == nil {
+		t.Fatalf("%s holds no plan at generation %d", key, generation)
+	}
+	held := record.PlanRecord{Generation: stored.Version.Generation, Source: stored.Version.Source}
+	if stored.Version.Source == record.PlanSourceOwner {
+		held.PlanDocument = &record.PlanDocument{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
+	}
+	for _, task := range stored.Tasks {
+		needs := append([]string{}, task.Needs...)
+		held.Tasks = append(held.Tasks, record.PlanRecordTask{ID: task.Task, BlockID: task.BlockID,
+			Steps: plan.Words(record.NamedSteps(stored.Steps[task.Task])), Needs: &needs})
+	}
+	if stored.TaskAttestations {
+		attesters := stored.PlanAttesters()
+		for i := range held.Tasks {
+			list := attesters[held.Tasks[i].ID]
+			if list == nil {
+				list = []record.PlanAttester{}
+			}
+			held.Tasks[i].Attesters = &list
+		}
+	}
+	return held
+}
+
+// A root whose linger ended hands its unfinished child over, and the child's new run as a tree of its
+// own carries its plan: the default steps, or its owner's plan. The hand-over arrives as Dispatch's
+// event of the daemon's own write of todo (workflow.Engine.handOver), which changes the child's status,
+// so the event proves the move back to todo that admission's hand-over re-admits on. The new run's plan
+// is the one its rows hold at generation 2; no positional plan record is queued over the Dispatch task
+// plan.
 func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
+	t.Parallel()
 	const oldRoot, root = "LEGION-700", "LEGION-301"
 	for _, tc := range []struct {
-		name string
-		// owners says whether the run before walked its owner's plan, `implementer reviewer
-		// acceptance:owner`, standing at its acceptance, rather than the default steps.
+		name   string
 		owners bool
 		want   record.PlanRecord
 	}{
-		{name: "the default steps", want: record.PlanRecord{ID: workflow.PlanID(root, 2), Generation: 2, Source: "default",
+		{name: "the default steps", want: record.PlanRecord{Generation: 2, Source: "default",
 			Tasks: []record.PlanRecordTask{{ID: "default", Steps: []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}},
-		{name: "the owner's plan", owners: true, want: record.PlanRecord{ID: workflow.PlanID(root, 2), Generation: 2, Source: "owner",
+		{name: "the owner's plan", owners: true, want: record.PlanRecord{Generation: 2, Source: "owner",
 			PlanDocument: &record.PlanDocument{ArtifactID: "plan-artifact", Version: 2},
-			Tasks:        []record.PlanRecordTask{{ID: "a", Steps: []string{"implementer", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}},
+			Tasks:        []record.PlanRecordTask{{ID: "a", BlockID: "widget-task", Steps: []string{"implementer", "reviewer", "acceptance:owner"}, Needs: &[]string{}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
-			until := fixedNow.Add(time.Hour)
+			until := fixedNow.Add(-time.Minute)
 			parent := oldRoot
 			putIssue(t, pool, record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: testProject, Title: "the root whose linger ends", Phase: phase.Done,
@@ -86,38 +109,32 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 			})
 
 			apply(t, pool, admission, "handover", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "todo", Title: root, Parent: oldRoot, Rank: "A", HandedOver: true, DaemonActor: true}, admission.engine)
+				Status: "todo", StatusChanged: true, Title: root, Parent: oldRoot, Rank: "A", HandedOver: true, DaemonActor: true}, admission.engine)
 
 			if stands := issue(t, pool, root); stands.Tree != root || stands.Generation != 2 || stands.Phase != phase.Accepting {
 				t.Fatalf("the carried root after the hand-over = %#v, want a tree of its own at generation 2 in accepting: the case's premise", stands)
 			}
-			if plans := planRecordsOf(t, pool, root); len(plans) != 1 || !reflect.DeepEqual(plans[0], tc.want) {
-				t.Fatalf("the carry queued the plans %+v, want the one plan of its new run %+v", plans, tc.want)
+			if held := retainedPlanRecord(t, pool, root, 2); !reflect.DeepEqual(held, tc.want) {
+				t.Fatalf("the plan of the carried root's new run = %+v, want %+v", held, tc.want)
 			}
 		})
 	}
 }
 
-// seedOwnersPlanAtAcceptance writes the plan key's owner, givenBy, gave for its run at generation
-// 1: version 2 of plan-artifact, one task a whose steps are `implementer reviewer
-// acceptance:owner`, running at its acceptance, step 3, where an issue in accepting stands.
 func seedOwnersPlanAtAcceptance(t *testing.T, tx pgx.Tx, key string, givenBy claim.Token) {
 	t.Helper()
 	ctx := context.Background()
 	v := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: givenBy, GivenAt: fixedNow}
-	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
+	task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 2, BlockID: "widget-task",
+		BlockText: "Build the widget.", State: record.TaskWaiting}
 	roles := plan.BuiltinRoles()
 	var steps []record.PlanStep
 	for i, step := range []plan.Step{{Role: "implementer"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}} {
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: i + 1, Role: step.Role, AgentKey: step.Key,
 			Type: roles[step.Role].Type})
 	}
-	store := record.NewStore()
-	if err := store.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
-		t.Fatalf("put the owner's plan of %s: %v", key, err)
-	}
-	if err := store.MoveTask(ctx, tx, key, 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 3}, record.TaskRunning); err != nil {
-		t.Fatalf("stand task a of %s at its acceptance: %v", key, err)
+	if err := replaceSeededPlan(ctx, tx, record.NewStore(), key, v, []record.PlanTask{task}, steps, phase.Accepting); err != nil {
+		t.Fatalf("stand task a of %s at its acceptance on its owner's plan: %v", key, err)
 	}
 }

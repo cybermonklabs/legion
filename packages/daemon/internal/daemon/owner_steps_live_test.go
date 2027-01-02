@@ -1,25 +1,5 @@
 //go:build e2e
 
-// The live proof's driver of an owner's plan: the owner of an issue writes its plan.md through the
-// real `dispatch` CLI and gives it to Legion with register_plan, and the whole daemon runs the steps
-// that plan names, in the order it names them and no other, then the retro and the merge, while an
-// issue whose owner gives no plan runs the project's default steps. scripts/e2e/owner-steps.sh
-// builds this driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
-//
-// Nothing of the plan's path is stood in for. Dispatch is the real server this checkout builds
-// (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server. The daemon is the
-// whole daemon (run, through startDaemonLogging) with dispatch_url at that server, so register_plan
-// reads the plan's version from Dispatch with the daemon's own client, and each step record goes
-// through the daemon's outbox to the real route. The issues walk as the package's whole-daemon tests
-// of an owner's plan walk them (ownerStepsRig, owner_steps_rig_test.go): each fact of GitHub reaches
-// the daemon through its own reads of a fake GitHub API and its own intake, never through a write to
-// its store. The owner writes with the real CLI under bun in its own session, and the reader of the
-// steps is the same CLI as a person of the project, with the personal token Dispatch minted for that
-// person (stepRecordsLive).
-//
-// What is stood in for lies outside the plan: GitHub's REST API (stepRecordsGitHub), the Apps'
-// tokens, Envoy's listener, and the panes, which the package's fake runtime launches and the driver
-// plays.
 package daemon
 
 import (
@@ -34,116 +14,34 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// ownerStepsPlan is the plan the owner of the driver's first issue gives: one task a, whose steps
-// are the implementer and then the reviewer.
 var ownerStepsPlan = []string{"implementer", "reviewer"}
 
-// ownerStepsAnyOrder is the plan the owner of the driver's fifth issue gives: one task a whose
-// tester runs after its reviewer, in another order than the default steps'.
 var ownerStepsAnyOrder = []string{"implementer", "reviewer", "tester"}
 
-// ownerStepsLive is one run of the proof: the rig over five issues of one project, and the
-// person's CLI over the same rig (reads).
+var ownerStepsCompletionPlan = []string{"implementer", "tester"}
+
+const (
+	ownerStepsWaitingOn = "the checks of the pull request"
+	ownerStepsWakeAhead = 2 * time.Hour
+)
+
 type ownerStepsLive struct {
 	*ownerStepsRig
 	reads *stepRecordsLive
 }
 
-// TestOwnerStepsLive drives the proof's checks against one booted daemon and one Dispatch, over
-// five issues of one project: the first walks its owner's plan `implementer reviewer`, the second
-// the default steps, the third the default steps with its plan rows deleted while its planner works,
-// the fourth is given a plan Legion refuses and then a plan whose rows are deleted before its
-// gate opens, and the fifth is refused the plan `tester implementer` and then walks its owner's
-// plan `implementer reviewer tester`.
-func TestOwnerStepsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
-	l := newOwnerStepsLive(t, "scripts/e2e/owner-steps.sh", 5)
-	planned, byDefault, rowsDeleted, unplanned, anyOrder := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key, l.issues[4].key
-	l.note("Dispatch %s (database of its own), project %s whose default repository is %s, issues %s, %s, %s, %s and %s; daemon at dispatch_url %s",
-		l.dispatch.base, l.cfg.Project, liveRepo, planned, byDefault, rowsDeleted, unplanned, anyOrder, l.cfg.DispatchURL)
-	var plan string
-	l.check("plan-written", func() {
-		l.on(planned)
-		plan = l.planWritten(ownerStepsPlan)
-	})
-	l.check("plan-registered", func() { l.planRegistered(plan, ownerStepsPlan) })
-	l.check("walk-implementer-reviewer", func() {
-		if err := l.ownersPlanWalked(ownerStepsPlan); err != nil {
-			l.t.Fatal(err)
-		}
-	})
-	l.check("steps-read", func() { l.stepsRead(planned, "a", ownerStepsPlan) })
-	l.check("walk-default-steps", func() {
-		l.on(byDefault)
-		l.walkDefault()
-		if err := l.defaultRowsHold(); err != nil {
-			l.t.Fatal(err)
-		}
-		l.stepsRead(byDefault, "default", ownerStepsDefault)
-	})
-	l.check("control-default-rows-deleted", func() {
-		l.on(rowsDeleted)
-		l.walkDefaultWithRowsDeleted()
-		err := l.defaultRowsHold()
-		if want := rowsDeleted + "'s issue_plans rows are []"; err == nil || !strings.Contains(err.Error(), want) {
-			l.t.Fatalf("control: the check of the default steps' rows on %s, whose rows were deleted, says %v, want it to say %q", rowsDeleted, err, want)
-		}
-		l.note("control: the check of the default steps' rows fails on %s: %v", rowsDeleted, err)
-	})
-	l.check("control-refused", func() {
-		l.on(unplanned)
-		l.refused()
-	})
-	l.check("control-no-plan-rows", func() {
-		l.on(unplanned)
-		l.noPlanRows()
-	})
-	l.check("control-tester-first", func() {
-		l.on(anyOrder)
-		l.note("register_plan of `tester implementer` on %s: 409 %s; %s holds no plan rows", anyOrder, strings.TrimSpace(l.testerFirstRefused()), anyOrder)
-	})
-	l.check("walk-any-order", func() {
-		l.on(anyOrder)
-		l.givePlan(ownerStepsAnyOrder...)
-		l.openGate(phase.Implementing)
-		l.walkSteps(ownerStepsAnyOrder)
-		if err := l.launchedInOrder([]claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester}); err != nil {
-			l.t.Fatal(err)
-		}
-		l.note("%s walked implementing, reviewing, testing, retro and merging to done, launching its implementer, its reviewer and its tester in that order", anyOrder)
-		l.stepsRead(anyOrder, "a", ownerStepsAnyOrder)
-	})
-}
-
-// newOwnerStepsLive is the run a live driver of an owner's plan makes around its checks: the broker
-// the script names (or a skip naming script), the checkout its script runs from and bun on PATH
-// (liveCLICheckout), the rig over issues issues on a Dispatch this checkout builds, and the person's
-// CLI with a personal token Dispatch minted for that person.
-func newOwnerStepsLive(t *testing.T, script string, issues int) *ownerStepsLive {
-	t.Helper()
-	fixtureenv.Live(t)
-	proof := newLiveProof(t, script)
-	root := liveCLICheckout(t)
-	rig := newOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues, config.Project{})
-	l := &ownerStepsLive{ownerStepsRig: rig, reads: &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}}
-	l.reads.mintReader("owner-steps-reader")
-	return l
-}
-
-// check runs one of the proof's checks between its `== <name>` line and its one line of outcome,
-// `ok <name> (<s>s)`, or `FAIL <name> (<s>s)` when the check failed the test, which ends the run.
-func (l *ownerStepsLive) check(name string, body func()) {
-	l.t.Helper()
+func (p *liveProof) check(name string, body func()) {
+	p.t.Helper()
 	started := time.Now()
 	fmt.Printf("== %s\n", name)
 	defer func() {
-		if l.t.Failed() {
+		if p.t.Failed() {
 			fmt.Printf("FAIL %s (%ds)\n", name, int(time.Since(started).Seconds()))
 		}
 	}()
@@ -151,12 +49,6 @@ func (l *ownerStepsLive) check(name string, body func()) {
 	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
 }
 
-// planWritten is the owner's session, the architect's claim of the walk's issue, writing plan.md on
-// the issue with one block `:::plan_task{#a steps="<steps>"}` through the real `dispatch artifact`
-// command, which prints the document's reference `dispatch://<KEY>/artifact/plan-md`, and the
-// daemon's own client reading it back at version 1 with its blocks. The document's id, which
-// register_plan takes, is the one the issue's own read of its documents names for that slug
-// (GET /api/v1/issues/{key}/summary). It answers that id.
 func (l *ownerStepsLive) planWritten(steps []string) string {
 	t := l.t
 	t.Helper()
@@ -188,7 +80,7 @@ func (l *ownerStepsLive) planWritten(steps []string) string {
 	if id == "" {
 		t.Fatalf("the documents of %s are %+v, want one of the slug plan-md", l.key, summary.Documents)
 	}
-	read, err := dispatch.New(l.dispatch.base, dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
+	read, err := dispatch.New(l.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
 	if err != nil {
 		t.Fatalf("read %s at version 1 as the daemon: %v", id, err)
 	}
@@ -200,9 +92,6 @@ func (l *ownerStepsLive) planWritten(steps []string) string {
 	return id
 }
 
-// planRegistered is the owner giving version 1 of plan, before the gate opens, with
-// POST /legion/v1/plans/register under the architect's claim grant: 200, the plan at version 1 with
-// one task a naming steps.
 func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 	t := l.t
 	t.Helper()
@@ -221,29 +110,6 @@ func (l *ownerStepsLive) planRegistered(plan string, steps []string) {
 	l.note("POST /legion/v1/plans/register with the architect's grant, version 1: 200 %s", strings.TrimSpace(body))
 }
 
-// ownersPlanWalked is walk-implementer-reviewer: the issue's gate opens, and it walks the steps of
-// its owner's plan (steps), then its retro and its merge, to done, with no planner and no tester
-// launched at any point. The error names what does not hold.
-func (l *ownerStepsLive) ownersPlanWalked(steps []string) error {
-	l.t.Helper()
-	first := l.firstStep()
-	if want := stepPhase(l.t, steps[0]); first != want {
-		return fmt.Errorf("%s's gate opened and its first step is %s, want %s, the first step of its owner's plan (planner launched %v)",
-			l.key, first, want, l.launchesOfRole(claim.RolePlanner))
-	}
-	l.walkSteps(steps)
-	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleTester} {
-		if launches := l.launchesOfRole(role); len(launches) != 0 {
-			return fmt.Errorf("%s's %s was launched %v on the plan %v, want never", l.key, role, launches, steps)
-		}
-	}
-	l.note("%s walked %s, then retro and merging, to done; no planner and no tester was launched", l.key, strings.Join(steps, ", "))
-	return nil
-}
-
-// stepsRead runs `dispatch steps --issue <issue>` as the person and holds that it prints task's
-// steps, each step of steps at its place, then the retro and the merge, each ended passed, and no
-// other run.
 func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 	t := l.t
 	t.Helper()
@@ -254,11 +120,10 @@ func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 		role, _, _ := strings.Cut(step, ":")
 		want = append(want, stepWant{kind: "step", step: place + 1, attempt: 1, role: role, typ: types[step], result: "passed"})
 	}
-	want = append(want, stepWant{kind: "retro", attempt: 1, role: "implementer", result: "passed"},
-		stepWant{kind: "merge", attempt: 1, role: "merger", result: "passed"})
+	want = append(want, stepWant{kind: "merge", attempt: 1, role: "merger", result: "passed"},
+		stepWant{kind: "retro", attempt: 1, role: "implementer", result: "passed"})
 	var out string
 	var err error
-	// The records ride the outbox, so `dispatch steps` holds them a moment after the walk ends.
 	for deadline := time.Now().Add(stepRecordsWait); ; time.Sleep(time.Second) {
 		var code int
 		out, code = l.reads.steps()
@@ -278,10 +143,6 @@ func (l *ownerStepsLive) stepsRead(issue, task string, steps []string) {
 	}
 }
 
-// taskLinesHold says whether out, what `dispatch steps --issue <issue>` printed, holds a header of
-// one task and exactly the runs of want, each of task, ended with its result and with an agent. The
-// line of the task's needs and planned steps before its runs is no run, and parseSteps passes it
-// over.
 func taskLinesHold(issue, out, task string, want []stepWant) error {
 	printed, err := parseSteps(issue, out)
 	if err != nil {
@@ -304,42 +165,6 @@ func taskLinesHold(issue, out, task string, want []stepWant) error {
 	return nil
 }
 
-// walkDefault is the walk of an issue whose owner gives no plan: its gate opens, and it walks the
-// default steps, then its retro and its merge, to done.
-func (l *ownerStepsLive) walkDefault() {
-	l.t.Helper()
-	l.openGate(phase.Planning)
-	l.walkSteps(ownerStepsDefault)
-	l.note("%s, given no plan, walked planning, implementing, testing, reviewing, accepting (the architect's sign-off), retro and merging to done", l.key)
-}
-
-// walkDefaultWithRowsDeleted is walkDefault with the issue's plan rows deleted from the daemon's
-// store once its planner has taken its task and before it completes: the rest of the walk is
-// today's line of an issue with no plan rows.
-func (l *ownerStepsLive) walkDefaultWithRowsDeleted() {
-	l.t.Helper()
-	l.openGate(phase.Planning)
-	planner := l.worker(claim.RolePlanner)
-	planner.take()
-	l.deletePlanRows()
-	l.note("deleted %s's rows from plan_steps, plan_tasks and issue_plans while its planner works", l.key)
-	l.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	for place, step := range ownerStepsDefault[1:] {
-		next := phase.Retro
-		if place+2 < len(ownerStepsDefault) {
-			next = stepPhase(l.t, ownerStepsDefault[place+2])
-		}
-		l.runStep(step, answerPass, next)
-	}
-	l.retro()
-	l.merge()
-	l.note("%s walked today's line to done", l.key)
-}
-
-// defaultRowsHold says whether the walk's issue, done, holds the rows of the default steps: one
-// plan version 0 of the source default, its task default done, a plan_steps row at each place 1 to
-// 5 naming the role of that default step, and one start of each in step_starts. The error names the
-// first that does not hold.
 func (l *ownerStepsLive) defaultRowsHold() error {
 	t := l.t
 	t.Helper()
@@ -369,7 +194,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 		return fmt.Errorf("%s's task default is %s, want done", l.key, state)
 	}
 	var places []string
-	rows, err = pool.Query(ctx, "select position || ' ' || role from plan_steps where issue = $1 and task = 'default' order by position", l.key)
+	rows, err = pool.Query(ctx, "select position || ' ' || role from retained_roles where issue = $1 and task = 'default' order by position", l.key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +207,7 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 	}
 	rows.Close()
 	if want := []string{"1 planner", "2 implementer", "3 tester", "4 reviewer", "5 acceptance"}; !slices.Equal(places, want) {
-		return fmt.Errorf("%s's plan_steps of task default are %v, want %v", l.key, places, want)
+		return fmt.Errorf("%s's retained_roles of task default are %v, want %v", l.key, places, want)
 	}
 	starts := l.stepStarts()
 	for place := 1; place <= len(ownerStepsDefault); place++ {
@@ -391,12 +216,10 @@ func (l *ownerStepsLive) defaultRowsHold() error {
 			return fmt.Errorf("%s's step starts are %v, want task default's step %d started once", l.key, starts, place)
 		}
 	}
-	l.note("%s holds issue_plans %v, task default done, plan_steps %v, and one start of each step", l.key, versions, places)
+	l.note("%s holds issue_plans %v, task default done, retained_roles %v, and one start of each step", l.key, versions, places)
 	return nil
 }
 
-// refused is control-refused: a plan whose task a names `implementer checker` is refused 409
-// PLAN_REFUSED with the refusal of a role nobody defines, naming task a, and records nothing.
 func (l *ownerStepsLive) refused() {
 	t := l.t
 	t.Helper()
@@ -406,7 +229,7 @@ func (l *ownerStepsLive) refused() {
 	if status == http.StatusConflict {
 		decodeInto(t, "the refusal of register_plan", body, &refusal)
 	}
-	want := api.PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
+	want := api.PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
 	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !slices.Contains(refusal.Reasons, want) {
 		t.Fatalf("register_plan of the plan `implementer checker` = %d %s, want 409 PLAN_REFUSED with the reason %+v", status, body, want)
 	}
@@ -416,28 +239,152 @@ func (l *ownerStepsLive) refused() {
 	l.note("register_plan of `implementer checker`: %d %s; %s holds no plan rows", status, strings.TrimSpace(body), l.key)
 }
 
-// noPlanRows is control-no-plan-rows: the issue's owner gives the plan ownerStepsPlan, and its rows
-// in plan_steps, plan_tasks and issue_plans, at every generation, are deleted from the daemon's
-// store before its gate opens. It starts a planner, and the check of walk-implementer-reviewer must
-// say so.
-func (l *ownerStepsLive) noPlanRows() {
-	t := l.t
-	t.Helper()
-	l.givePlan(ownerStepsPlan...)
-	l.deletePlanRows()
-	l.note("gave %s the plan %v and deleted its rows from plan_steps, plan_tasks and issue_plans before its gate opened", l.key, ownerStepsPlan)
-	err := l.ownersPlanWalked(ownerStepsPlan)
-	if err == nil || !strings.Contains(err.Error(), "first step is planning") {
-		t.Fatalf("control: the check of the walk of %s, whose plan rows were deleted, says %v, want it to name planning as its first step", l.key, err)
-	}
-	l.awaitLaunch(l.token(claim.RolePlanner))
-	l.note("control: %s started a planner, and the walk's check fails: %v", l.key, err)
-}
-
-// decodeInto decodes body into into, failing the test with what it decoded.
 func decodeInto(t *testing.T, what, body string, into any) {
 	t.Helper()
 	if err := json.Unmarshal([]byte(body), into); err != nil {
 		t.Fatalf("decode %s %q: %v", what, body, err)
 	}
+}
+
+func ownerStepsReport(issue, head, note string) string {
+	return fmt.Sprintf("{ \"schemaVersion\": 1,\n  \"phase\": \"implement\", \"issue\": %q,\n  \"head\": %q, \"note\": %q }", issue, head, note)
+}
+
+func (l *ownerStepsLive) oneCallImplementer(steps []string) *stepClaimant {
+	l.t.Helper()
+	l.givePlan(steps...)
+	l.openGate(phase.Implementing)
+	if !l.github.opened(l.number) {
+		l.github.open(claim.IssueBranch(l.key), l.number)
+	}
+	c := l.worker(claim.RoleImplementer)
+	c.take()
+	return c
+}
+
+func refusedCompletion(t *testing.T, what string, status int, body string, want int, code string) {
+	t.Helper()
+	var refusal api.Failure
+	if status == want {
+		decodeInto(t, "the refusal of "+what, body, &refusal)
+	}
+	if status != want || refusal.Code != code {
+		t.Fatalf("%s = %d %s, want %d %s", what, status, body, want, code)
+	}
+}
+
+type ownerStepsHandoff struct {
+	ID          string `json:"id"`
+	Phase       string `json:"phase"`
+	Version     int    `json:"version"`
+	Body        string `json:"body"`
+	StepSession string `json:"step_session"`
+	Author      struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"author"`
+}
+
+func (l *ownerStepsRig) handoffRecorded(issue, word, session, report string) (ownerStepsHandoff, error) {
+	t := l.t
+	t.Helper()
+	var listed []ownerStepsHandoff
+	if err := l.personRead("/api/v1/issues/"+issue+"/handoffs", &listed); err != nil {
+		t.Fatalf("read the handoffs of %s: %v", issue, err)
+	}
+	ofWord := slices.DeleteFunc(listed, func(record ownerStepsHandoff) bool { return record.Phase != word })
+	if len(ofWord) != 1 {
+		return ownerStepsHandoff{}, fmt.Errorf("%s holds %d %s records, want the one the completion wrote: %+v", issue, len(ofWord), word, ofWord)
+	}
+	var read ownerStepsHandoff
+	if err := l.personRead("/api/v1/handoffs/"+ofWord[0].ID, &read); err != nil {
+		t.Fatalf("read the %s record %s of %s: %v", word, ofWord[0].ID, issue, err)
+	}
+	if !writtenForStep(read.Author.Kind, read.Author.ID, read.StepSession, issue, session) {
+		return ownerStepsHandoff{}, fmt.Errorf("%s's %s record %s was written by %+v for session %q, want %s for the session %s the claim registered",
+			issue, word, read.ID, read.Author, read.StepSession, dispatch.DaemonSession(issue), session)
+	}
+	if read.Body != report {
+		return ownerStepsHandoff{}, fmt.Errorf("%s's %s record %s holds the body %q, want the completion's report %q", issue, word, read.ID, read.Body, report)
+	}
+	return read, nil
+}
+
+func (l *ownerStepsLive) declareWait(c *stepClaimant, waitingOn string, ahead time.Duration) api.WaitView {
+	t := l.t
+	t.Helper()
+	status, body := l.d.request(http.MethodPost, "/legion/v1/claims/wait", api.WaitRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret, WaitingOn: waitingOn,
+		WakeAt: time.Now().UTC().Add(ahead).Format(time.RFC3339)}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the %s of %s declaring a wait on %q = %d %s, want 200", c.role, c.issue, waitingOn, status, body)
+	}
+	var answer api.WaitResponse
+	decodeInto(t, "the answer of the wait declaration", string(body), &answer)
+	if answer.Wait == nil || answer.Wait.ID == "" || answer.Wait.WaitingOn != waitingOn {
+		t.Fatalf("the wait declaration of %s answered %s, want the declaration it recorded on %q", c.issue, body, waitingOn)
+	}
+	return *answer.Wait
+}
+
+func (l *ownerStepsLive) waitNews(c *stepClaimant, id string) api.WaitNewsResponse {
+	t := l.t
+	t.Helper()
+	status, body := l.d.request(http.MethodPost, "/legion/v1/claims/wait-news", api.WaitNewsRequest{
+		ClaimToken: c.token, SessionID: c.session, Secret: c.secret, WaitID: id}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the news report of %s's wait %s = %d %s, want 200", c.issue, id, status, body)
+	}
+	var answer api.WaitNewsResponse
+	decodeInto(t, "the answer of the news report", string(body), &answer)
+	return answer
+}
+
+func standingWait(s api.State, key string) *api.WaitView {
+	for _, wait := range s.Issues[key].Waits {
+		if wait != nil {
+			return wait
+		}
+	}
+	return nil
+}
+
+func (l *ownerStepsRig) awaitNoSlot(key string, declared api.WaitView) {
+	t := l.t
+	t.Helper()
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to give its admission slot back for its worker's declared wait "+declared.ID, l.d.stateMeets(func(s api.State) bool {
+		stands := standingWait(s, key)
+		return !slices.Contains(s.Admission.Active, key) && stands != nil && stands.ID == declared.ID
+	}))
+}
+
+func (l *ownerStepsRig) awaitSlot(key string) {
+	t := l.t
+	t.Helper()
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, key+" to take its admission slot back once its worker's wait ended", l.d.stateMeets(func(s api.State) bool {
+		return slices.Contains(s.Admission.Active, key) && standingWait(s, key) == nil
+	}))
+}
+
+func (l *ownerStepsRig) settlementTold(c *stepClaimant, number int) []listenerPublish {
+	l.t.Helper()
+	named := fmt.Sprintf("%s#%d", liveRepo, number)
+	var told []listenerPublish
+	for _, published := range l.notices.acceptedOn(notify.RoleTopicPrefix + string(c.token)) {
+		if strings.Contains(published.Payload, named) {
+			told = append(told, published)
+		}
+	}
+	return told
+}
+
+func (l *ownerStepsRig) awaitSettlementTold(c *stepClaimant, number int) listenerPublish {
+	t := l.t
+	t.Helper()
+	var told []listenerPublish
+	testwait.WithinPolling(t, stepRecordsWait, 200*time.Millisecond, fmt.Sprintf("the settlement of %s#%d told to %s", liveRepo, number, c.token), func() bool {
+		told = l.settlementTold(c, number)
+		return len(told) > 0
+	})
+	return told[0]
 }

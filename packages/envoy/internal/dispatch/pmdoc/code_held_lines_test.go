@@ -4,16 +4,6 @@ import (
 	"testing"
 )
 
-// Three readings sjawhar/legion#2481 gave the lines a code block holds, which nothing locked: the
-// reader's own suite stayed green with any of them taken out (#2481's review, "Not proven /
-// risk"). Each test below fails when its reading is taken out, so the next change to these lines
-// is told.
-
-// A fenced code block whose last line is the document's own, with no line feed and nothing past
-// the fence's indentation, holds none of that line: the browser editor's parser takes as many
-// columns off each line of the code as the opening fence stands past its container, so the line is
-// nothing of the code (fenceEndsEmptyAttr, lines.go). Keeping it would store a trailing line feed
-// a person never wrote and render a blank line into the block.
 func TestAFencedBlockEndingAtTheDocumentsOwnWhitespaceLineHoldsNoneOfIt(t *testing.T) {
 	t.Parallel()
 	doc, err := ParseForWrite("  ~~~\nx\n ", nil)
@@ -36,14 +26,6 @@ func TestAFencedBlockEndingAtTheDocumentsOwnWhitespaceLineHoldsNoneOfIt(t *testi
 	}
 }
 
-// The blank lines a typed block's indentation takes out of the fenced code it holds are the blank
-// lines they were before the code held them, and the whitespace lines indented code holds are
-// none of the item's either (sourceLines.held, which the line machine reads as a flow
-// construct's lines, prepare_list.go). A
-// blank line inside a typed block in a list item spaces the item to the browser editor's parser,
-// so a line read as blank rather than as the code's would store a list a person did not write.
-// Each document below holds its line in the code, and the item the typed block stands in is
-// tight, as that parser reads it; the fenced form is first, then the indented one.
 func TestCodesHeldLinesInATypedBlockSpaceNoItem(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
@@ -58,7 +40,7 @@ func TestCodesHeldLinesInATypedBlockSpaceNoItem(t *testing.T) {
 				}
 				list := doc.Children[0]
 				item := list.Children[1]
-				if spread, _ := item.Attrs["spread"].(bool); spread {
+				if listSpread(item).Value() {
 					t.Errorf("%s: the item holding the typed block reads spread, want it tight", reader.name)
 				}
 			}

@@ -5,44 +5,40 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 )
 
-// seedRun is one run: the database it writes, the plan it writes, and the text source it draws
-// from. The text source is separate from the plan's, so a change to how the rows are laid out
-// does not move every word of every document.
 type seedRun struct {
 	database *store.Store
 	sizes    sizes
 	out      io.Writer
 	started  time.Time
 
-	plan   *seedPlan
-	random *rand.Rand
+	form versionstest.Form
 
-	// progressAt is when the last progress line was written, so a phase reports often enough to
-	// be watched and seldom enough to be read.
+	plan                  *seedPlan
+	random                *rand.Rand
+	expertPressDeliveries []delivery
+
+	legion *legionPlan
+
 	progressAt time.Time
 
-	// bands counts the versions written in each markdown size band, for the report.
 	bands map[string]int
 
-	// tableRow is the block id of the first table's first body row, which every latest version
-	// shares and which a table-row anchor names (renderVersion).
 	tableRow string
 
-	// subjects are the named rows the measurements take: filled as the run writes them.
+	upkeepTriggers upkeepTriggerSwitch
+
 	subject subjects
 }
 
-// subjects are the named rows a measurement binds that the run alone knows, which the command
-// prints: they come out of this run's own draw, so no measurement elsewhere can name them by
-// reading the code. Every other subject reportSubjects prints it reads from the plan or from
-// the database as it prints it, so it is not held here.
 type subjects struct {
 	Model          string
 	QueryVectorRow string
@@ -50,38 +46,63 @@ type subjects struct {
 	RareHits       int
 }
 
-// batchRows is how many rows of a plain table one transaction writes, and batchDocuments how many
-// documents, whose versions carry the markdown. A failure rolls back one batch, not the whole
-// run, and a run can be watched as its batches land.
 const (
 	batchRows      = 2_000
 	batchDocuments = 50
 	batchItems     = 250
 )
 
-// do writes the whole data set and reports it. The order is the order the foreign keys demand:
-// projects, then their architecture and issues, then the priorities the issues of every project
-// advance, then the documents the issues own, then the asks, comments and messages over both,
-// then the events, then the deliveries of a person's words to agent sessions, whose ids follow
-// every event's and whose seqs follow their owners', and last the state a server would otherwise
-// have to settle for itself. The priorities answer to no foreign key — a priority belongs to no
-// project — and are written after the issues because the relations they take are stated on
-// issue keys.
-func (r *seedRun) do(ctx context.Context) error {
+func (r *seedRun) startDraw() error {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+	r.legion = newLegionPlan(r.sizes)
+	r.plan = newPlan(r.sizes, r.legion)
+	if r.sizes.reader.Login != "" {
+		if err := r.plan.planInboxReader(r.sizes.reader); err != nil {
+			return err
+		}
+	}
+	if r.sizes.expertPress {
+		r.expertPressDeliveries = r.planDeliveries()
+		required := len(r.plan.asks) + len(r.expertPressDeliveries)
+		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
+		r.sizes.Events = r.sizes.TotalEvents - required
+	}
+	if r.sizes.answered.Total > 0 {
+		return r.planAnsweredQuestions(r.sizes.answered)
+	}
+	return nil
+}
+
+func (r *seedRun) do(ctx context.Context) error {
+	form, err := versionstest.ReadForm(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	r.form = form
+	if r.upkeepTriggers, err = readUpkeepTriggers(ctx, r.database); err != nil {
+		return err
+	}
 
 	planned := time.Now()
-	r.plan = newPlan(r.sizes)
-	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
+	if err := r.startDraw(); err != nil {
+		return err
+	}
+	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d posts of issue threads in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
+	if big := r.plan.projects[legionProject]; big.FirstIssue != 0 || big.Issues != r.sizes.BigProjectIssues {
+		return fmt.Errorf("the big project holds issues %d to %d of the plan, not the first %d the Legion history works the tail of",
+			big.FirstIssue, big.FirstIssue+big.Issues, r.sizes.BigProjectIssues)
+	}
 
 	steps := []struct {
 		name string
 		run  func(context.Context) error
 	}{
+		{"search upkeep state", r.resetUpkeepState},
 		{"projects", r.writeProjects},
+		{"meaning vector partitions", r.database.EnsureMeaningVectorPartitions},
 		{"architecture", r.writeArchitecture},
 		{"issues", r.writeIssues},
 		{"issue links", r.writeIssueLinks},
@@ -90,11 +111,14 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"documents", r.writeDocuments},
 		{"asks", r.writeAsks},
 		{"comments", r.writeComments},
-		{"messages", r.writeMessages},
+		{"issue threads", r.writeMessages},
 		{"events", r.writeEvents},
 		{"deliveries", r.writeDeliveries},
+		{"legion", r.writeLegion},
 		{"event counters", r.settleEventCounters},
+		{"keyword fill", r.settleKeywordFill},
 		{"owed work", r.settleOwedWork},
+		{"inbox reader", r.writeInboxReader},
 		{"embeddings", r.writeEmbeddings},
 		{"term statistics", r.buildTermStatistics},
 		{"vacuum", r.vacuum},
@@ -109,9 +133,14 @@ func (r *seedRun) do(ctx context.Context) error {
 	return r.report(ctx)
 }
 
-// inBatches runs write over [0, total) in transactions of at most size rows, reporting progress
-// while it goes. A batch commits on its own, so a failure costs one batch and a long run can be
-// watched.
+func (r *seedRun) resetUpkeepState(ctx context.Context) error {
+	_, err := r.database.Pool.Exec(ctx, `
+		update search_upkeep_state
+		   set marking = true, holder = null, activated_at = null, ages_filled_at = null, ages_cursor = null
+		 where id`)
+	return err
+}
+
 func (r *seedRun) inBatches(ctx context.Context, label string, total, size int, write func(context.Context, pgx.Tx, int, int) error) error {
 	if total == 0 {
 		return nil
@@ -130,7 +159,66 @@ func (r *seedRun) inBatches(ctx context.Context, label string, total, size int, 
 	return nil
 }
 
-// inTransaction runs write in one transaction and commits it.
+func (r *seedRun) inItemBatches(ctx context.Context, label string, total, size int, write func(context.Context, pgx.Tx, int, int) error) error {
+	if r.upkeepTriggers.off == nil {
+		return r.inBatches(ctx, label, total, size, write)
+	}
+	return r.inBatches(ctx, label, total, size, func(ctx context.Context, tx pgx.Tx, from, to int) error {
+		for _, statement := range r.upkeepTriggers.off {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("turn off the search upkeep triggers for the batch: %w", err)
+			}
+		}
+		if err := write(ctx, tx, from, to); err != nil {
+			return err
+		}
+		for _, statement := range r.upkeepTriggers.on {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("turn the search upkeep triggers on again: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+type upkeepTriggerSwitch struct{ off, on []string }
+
+func readUpkeepTriggers(ctx context.Context, database *store.Store) (upkeepTriggerSwitch, error) {
+	rows, err := database.Pool.Query(ctx, `
+		select c.relname::text, array_agg(t.tgname::text order by t.tgname)
+		  from pg_trigger t join pg_class c on c.oid = t.tgrelid
+		 where c.relnamespace = 'public'::regnamespace and c.relname in ('embeddings', 'embedding_queue')
+		   and not t.tgisinternal and t.tgname ~ '^search_upkeep_(embeddings|embedding_queue)_'
+		 group by c.relname order by c.relname`)
+	if err != nil {
+		return upkeepTriggerSwitch{}, fmt.Errorf("read the search upkeep triggers: %w", err)
+	}
+	type table struct {
+		name     string
+		triggers []string
+	}
+	tables, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (table, error) {
+		var t table
+		return t, row.Scan(&t.name, &t.triggers)
+	})
+	if err != nil {
+		return upkeepTriggerSwitch{}, fmt.Errorf("read the search upkeep triggers: %w", err)
+	}
+	var triggers upkeepTriggerSwitch
+	for _, t := range tables {
+		off := make([]string, len(t.triggers))
+		on := make([]string, len(t.triggers))
+		for i, trigger := range t.triggers {
+			name := pgx.Identifier{trigger}.Sanitize()
+			off[i], on[i] = "disable trigger "+name, "enable trigger "+name
+		}
+		alter := "alter table " + pgx.Identifier{"public", t.name}.Sanitize() + " "
+		triggers.off = append(triggers.off, alter+strings.Join(off, ", "))
+		triggers.on = append(triggers.on, alter+strings.Join(on, ", "))
+	}
+	return triggers, nil
+}
+
 func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 	tx, err := r.database.Pool.Begin(ctx)
 	if err != nil {
@@ -143,7 +231,6 @@ func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context,
 	return tx.Commit(ctx)
 }
 
-// progressInterval is how often a phase writes a progress line.
 const progressInterval = 5 * time.Second
 
 func (r *seedRun) progress(label string, done, total int, started time.Time) {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +20,8 @@ func TestVerifyBundleCountsAndRefusesAMissingFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Project != "PRJ" || v.Files != 5 || v.Issues != 1 || v.WindowEvents != 1 || v.Roster != 1 || v.MetaSHA256 != sha256Hex(meta) {
+	if v.Project != "PRJ" || v.Files != 5 || v.Issues != 1 || v.WindowEvents != 1 || v.Roster != 1 ||
+		v.MetaSHA256 != fmt.Sprintf("%x", sha256.Sum256(meta)) {
 		t.Fatalf("verification %+v", v)
 	}
 	if err := os.Remove(filepath.Join(dir, "created-docs", "d2.md")); err != nil {

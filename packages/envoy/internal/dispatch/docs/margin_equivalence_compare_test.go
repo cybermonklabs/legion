@@ -1,13 +1,18 @@
+//go:build testhooks
+
 package docs
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// compareFlow runs flow on both sides from the same stored history and compares what each left.
 func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceDocument, flow equivalenceFlow, ids flowIDs) {
 	defer func() {
 		for _, side := range sides {
@@ -34,8 +38,6 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 		t.FailNow()
 	}
 	if flow.corrupt != nil {
-		// The builders write with clients of their own, so the corruption is made on one side
-		// and its rows copied to the other.
 		if err := flow.corrupt(context.Background(), sides[0].database, ids.artifact); err != nil {
 			t.Fatal(err)
 		}
@@ -52,12 +54,10 @@ func compareFlow(t *testing.T, sides [2]*equivalenceSide, document *equivalenceD
 	compareObservations(t, document, observed[0], observed[1])
 	for index, side := range sides {
 		observed[index].checkFlow(t, document, side.name, flow)
+		observed[index].checkRowsAgainstTheProduct(t, document, side.name)
 	}
 }
 
-// inParallel runs run on both sides at once, in subtests named for them, and reports whether both
-// passed. The two sides share their parent's test slot: t.Parallel would queue each side, and then
-// their parent again, behind the package's other tests at every setup and run boundary.
 func inParallel(t *testing.T, name string, sides [2]*equivalenceSide, run func(*testing.T, int, *equivalenceSide)) bool {
 	t.Helper()
 	return t.Run(name, func(t *testing.T) {
@@ -73,10 +73,7 @@ func inParallel(t *testing.T, name string, sides [2]*equivalenceSide, run func(*
 	})
 }
 
-// flowObservation is everything one side's flow left that the two sides compare.
 type flowObservation struct {
-	// Err is the error the flow returned, nil for one that committed. The sides compare it as
-	// observeError describes it; checkFlow holds it to the flow's refusal with errors.Is.
 	Err        error
 	Operations []observedOperation
 	Sequences  []int
@@ -86,11 +83,9 @@ type flowObservation struct {
 	Text       string
 	Blocks     string
 	Classes    []string
-	Replica    string
+	Rendering  string
 }
 
-// observedError is a flow's error as the two sides compare it: its message, and each sentinel it
-// is, so a side that wrapped a different sentinel under the same message still differs.
 type observedError struct {
 	Is      []string
 	Message string
@@ -119,22 +114,13 @@ func observeError(err error) *observedError {
 }
 
 type observedOperation struct {
-	Name   string
-	Result string
-	Events []string
-	// Refreshed is the number of anchored rows the operation's anchor refreshes refreshed, which
-	// the side counts whether or not the transaction goes on to append their events
-	// (equivalenceSide.refreshes).
+	Name      string
+	Result    string
+	Events    []string
 	Refreshed int
-	// from and to are how many events the transaction had appended when the operation began and
-	// when it ended (flowRun.eventBoundary), -1 for a flow refused before its write phase ran.
-	from, to *int
+	from, to  *int
 }
 
-// readEvents takes each operation's events off the ledger's appended events, once the write phase
-// has run them: a transaction appends its events then (INFRA-636), in the order their appends were
-// queued, which is the order the operations made them. An operation whose boundaries the write
-// phase never reached appended nothing.
 func (observed *flowObservation) readEvents(t *testing.T, appended []model.Event) {
 	t.Helper()
 	for index := range observed.Operations {
@@ -152,15 +138,10 @@ func (observed *flowObservation) readEvents(t *testing.T, appended []model.Event
 			event.ID, event.Seq, event.CreatedAt = 0, 0, time.Time{}
 			operation.Events = append(operation.Events, encodeObserved(event))
 		}
-		// refreshAnchors reads the open anchors in no order, so one operation's events are
-		// compared as a set; the operations keep their order.
 		slices.Sort(operation.Events)
 	}
 }
 
-// observedWrite is the transaction's write to the document as its last operation left it, before
-// commit: the rendering it keeps for a version and the anchors it refreshed against, the credits
-// and the ask bookkeeping its commit hands the room.
 type observedWrite struct {
 	Cold              bool
 	Appended          int
@@ -174,7 +155,7 @@ type observedWrite struct {
 	Credits           map[string]model.Actor
 	CreditedBy        map[string]persistence.Version
 	Actor             *model.Actor
-	CreditSeq         uint64
+	Edited            bool
 	Added             map[string]struct{}
 	Renamed           map[string]struct{}
 	Carried           map[string]model.Actor
@@ -184,33 +165,34 @@ func observeWrite(write *liveWrite) *observedWrite {
 	if write == nil {
 		return nil
 	}
+	var stored renderedTree
+	if write.renderingStored {
+		stored = write.storedRendering()
+	}
 	observed := &observedWrite{
 		Cold:              write.cold,
 		Appended:          len(write.versions),
-		Markdown:          write.markdown,
-		Offsets:           write.offsets,
+		Markdown:          stored.markdown,
+		Offsets:           stored.offsets,
 		AnchorsTree:       write.anchorsTree != nil,
-		AnchorsTreeIsTree: write.anchorsTree != nil && write.anchorsTree == write.tree,
+		AnchorsTreeIsTree: write.anchorsTree != nil && write.anchorsTree == stored.tree,
 		Credits:           write.credits,
 		CreditedBy:        write.creditedBy,
 		Actor:             write.actor,
-		CreditSeq:         write.creditSeq,
+		Edited:            write.edited,
 		Added:             write.addedAskBlockIDs,
 		Renamed:           write.renamedAskBlockIDs,
 		Carried:           write.carriedAskAuthors,
 	}
-	if write.tree != nil {
+	if stored.tree != nil {
 		var err error
-		if observed.TreeMarkdown, observed.TreeOffsets, err = documentMarkdownWithOffsets(write.tree); err != nil {
+		if observed.TreeMarkdown, observed.TreeOffsets, err = documentMarkdownWithOffsets(stored.tree); err != nil {
 			observed.TreeErr = err.Error()
 		}
 	}
 	return observed
 }
 
-// rowEffect is one doc_updates row the flow's transaction appended: the class it is stored with,
-// and the document it leaves when applied, with the rows before it, to the stored document the
-// flow started from.
 type rowEffect struct {
 	ContentChanged bool
 	Marks          string
@@ -222,14 +204,12 @@ type rowEffect struct {
 	Deleted        []string
 }
 
-// run is flow on the side, from history, the stored document both sides start from: in a joined
-// transaction, committed when the flow succeeds, and what it left before and after the commit.
 func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, flow equivalenceFlow, ids flowIDs, history []historyRow) flowObservation {
 	t.Helper()
 	ctx := context.Background()
 	var observed flowObservation
 	if side.classes == nil {
-		t.Fatal("no room of the side was loaded with the class recorder (recordClasses), which a flow that starts from the browser edit installs")
+		t.Fatal("the side has no class recorder")
 	}
 	side.classes.mu.Lock()
 	classesFrom := len(side.classes.classes)
@@ -247,8 +227,6 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	observed.Err = flowErr
 	write := joinedLiveWrite(joined, ids.artifact)
 	observed.Write = observeWrite(write)
-	// A refused flow rolls back, so the rows its transaction appended are not stored; how many it
-	// appended before the refusal is the write's own (observedWrite.Appended).
 	var versions []int64
 	var client crdt.ClientID
 	if write != nil && flowErr == nil {
@@ -289,34 +267,21 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	side.classes.mu.Lock()
 	recorded := slices.Clone(side.classes.classes[classesFrom:])
 	side.classes.mu.Unlock()
-	tagged := 0
 	for _, class := range recorded {
-		if class.marginOnly {
-			tagged++
-		}
 		observed.Classes = append(observed.Classes, fmt.Sprintf("%s: recorded=%t contentChanged=%t durable=%t credited=%t",
 			class.origin, class.found, class.contentChanged, class.durable, class.credited))
-	}
-	switch {
-	case side.margin && flowErr == nil && tagged != r.marginWrites:
-		t.Errorf("the room was published %d margin writes tagged margin-only, want the %d this transaction made on a fork warm-built from it", tagged, r.marginWrites)
-	case !side.margin && tagged != 0:
-		t.Errorf("the room was published %d updates tagged margin-only by the whole-document write, which tags none", tagged)
 	}
 
 	if resident {
 		kept, fresh := keptAndFreshRendering(t, side.service, ids.artifact)
 		if kept != fresh {
-			t.Errorf("the room's replica keeps a rendering of %s, not the room's own %s", document.shown(kept), document.shown(fresh))
+			t.Errorf("the room keeps a rendering of %s, not the room's own %s", document.shown(kept), document.shown(fresh))
 		}
-		observed.Replica = kept
+		observed.Rendering = kept
 	}
 	return observed
 }
 
-// rowEffects applies the rows at versions, in order, to the stored document history leaves, and
-// records what each leaves. client is the flow's transaction's own client id, named "txn" so the
-// two sides' compare.
 func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocument, artifactID string, versions []int64, client crdt.ClientID, history []historyRow) []rowEffect {
 	t.Helper()
 	if len(versions) == 0 {
@@ -371,8 +336,13 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 			if effect.Markdown, err = documentMarkdown(tree); err != nil {
 				return err
 			}
-			effect.DocumentToken, effect.BlockTokens, err = encodedTokens(tree)
-			return err
+			valid, err := pmdoc.ValidateDocument(tree, "the document's tokens")
+			if err != nil {
+				return err
+			}
+			tokens := documentTokens(valid)
+			effect.DocumentToken, effect.BlockTokens = tokens.document, tokens.blocks
+			return cmp.Or(tokens.documentErr, tokens.blocksErr)
 		}(); err != nil {
 			effect.TreeErr = err.Error()
 		}
@@ -381,7 +351,6 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 	return effects
 }
 
-// idRanges is set's id ranges, client's named "txn".
 func idRanges(set *crdt.IDSet, client crdt.ClientID) []string {
 	var ranges []string
 	for _, owner := range set.Clients() {
@@ -397,7 +366,6 @@ func idRanges(set *crdt.IDSet, client crdt.ClientID) []string {
 	return ranges
 }
 
-// anchors is each of the flow's comment rows with its anchor and whether it is resolved.
 func (side *equivalenceSide) anchors(t *testing.T, ids flowIDs) []string {
 	t.Helper()
 	rows, err := side.database.Pool.Query(context.Background(), `
@@ -414,7 +382,6 @@ func (side *equivalenceSide) anchors(t *testing.T, ids flowIDs) []string {
 	return anchors
 }
 
-// encodeObserved is value as the sides compare it: itself for a string, its JSON otherwise.
 func encodeObserved(value any) string {
 	if text, ok := value.(string); ok {
 		return text
@@ -426,8 +393,6 @@ func encodeObserved(value any) string {
 	return string(encoded)
 }
 
-// compareObservations reports every difference between what the margin write and the
-// whole-document write left.
 func compareObservations(t *testing.T, document *equivalenceDocument, margin, whole flowObservation) {
 	t.Helper()
 	differ := func(what string, left, right any) {
@@ -487,7 +452,7 @@ func compareObservations(t *testing.T, document *equivalenceDocument, margin, wh
 		differ("the write's credits", left.Credits, right.Credits)
 		differ("the appends that credited them", left.CreditedBy, right.CreditedBy)
 		differ("the write's latest content author", left.Actor, right.Actor)
-		differ("the write's credit sequence", left.CreditSeq, right.CreditSeq)
+		differ("whether the write made a content change", left.Edited, right.Edited)
 		differ("the ask blocks the write added", left.Added, right.Added)
 		differ("the ask blocks the write renamed", left.Renamed, right.Renamed)
 		differ("the ask authors the write carried", left.Carried, right.Carried)
@@ -509,12 +474,94 @@ func compareObservations(t *testing.T, document *equivalenceDocument, margin, wh
 	differ("the text and document token after the flow", margin.Text, whole.Text)
 	differ("the blocks after the flow", margin.Blocks, whole.Blocks)
 	differ("the classes the room recorded", margin.Classes, whole.Classes)
-	differ("the rendering the room's replica keeps", margin.Replica, whole.Replica)
+	differ("the rendering the room keeps", margin.Rendering, whole.Rendering)
 }
 
-// checkFlow fails a flow that did not test what it is for: a refusal that did not refuse, a write
-// that did not commit, or an anchor refresh that wrote nothing where the browser edit had moved
-// anchors for it.
+// checkRowsAgainstTheProduct checks the document rowEffects rebuilds from the stored rows against
+// what the product holds after the flow. compareObservations compares one side with the other, so
+// it cannot see a fault that rowEffects makes on both sides alike; this check can, because neither
+// value it reads comes from the stored rows that rowEffects decodes. The write's markdown is the
+// product's own rendering of the fork it wrote, and the comments are the rows the product recorded
+// for the flow's marks. Only the last row is checked: the product keeps no value for the document at
+// an earlier row's point, and its reads load the document's head.
+func (observed flowObservation) checkRowsAgainstTheProduct(t *testing.T, document *equivalenceDocument, side string) {
+	if len(observed.Rows) == 0 {
+		return
+	}
+	last := observed.Rows[len(observed.Rows)-1]
+	if observed.Write == nil {
+		t.Errorf("the %s's transaction appended %d rows and kept no write, so its rows have no rendering to check", side, len(observed.Rows))
+	} else if last.Markdown != observed.Write.Markdown {
+		t.Errorf("the %s's stored rows rebuild a document apart from the write's own rendering: %s", side,
+			document.difference("the rows", last.Markdown, "the write", observed.Write.Markdown))
+	}
+	recorded, err := anchoredComments(observed.Anchors)
+	if err != nil {
+		t.Errorf("read the %s's comments: %v", side, err)
+		return
+	}
+	if len(recorded) == 0 {
+		t.Errorf("the %s's flow recorded no anchored comment, so its rows' marks have nothing to check", side)
+		return
+	}
+	var marks map[string]struct {
+		Resolved bool `json:"resolved"`
+	}
+	if err := json.Unmarshal([]byte(last.Marks), &marks); err != nil {
+		t.Errorf("decode the %s's marks map: %v", side, err)
+		return
+	}
+	held := make(map[string]bool, len(marks))
+	for id, mark := range marks {
+		held[id] = mark.Resolved
+	}
+	if !maps.Equal(held, recorded) {
+		t.Errorf("the %s's stored rows rebuild marks apart from the comments the product recorded: %s", side,
+			document.difference("the rows", encodeObserved(held), "the comments", encodeObserved(recorded)))
+	}
+}
+
+// anchoredComments reads the anchors observed from the comments table into each anchored comment's
+// mark id and whether the comment is resolved. A comment without an anchor holds no mark of its own.
+func anchoredComments(anchors []string) (map[string]bool, error) {
+	recorded := make(map[string]bool, len(anchors))
+	for _, row := range anchors {
+		_, rest, found := strings.Cut(row, " resolved=")
+		resolved, anchor, spaced := strings.Cut(rest, " ")
+		if !found || !spaced || (resolved != "true" && resolved != "false") {
+			return nil, fmt.Errorf("the comment row %q is not <id> resolved=<bool> <anchor>", row)
+		}
+		if anchor == "unanchored" {
+			continue
+		}
+		var mark struct {
+			MarkID string `json:"mark_id"`
+		}
+		if err := json.Unmarshal([]byte(anchor), &mark); err != nil || mark.MarkID == "" {
+			return nil, fmt.Errorf("the comment row %q holds no mark id: %v", row, err)
+		}
+		recorded[mark.MarkID] = resolved == "true"
+	}
+	return recorded, nil
+}
+
+// difference shows where two texts first differ. A private document's texts show as their length and
+// digest alone.
+func (d *equivalenceDocument) difference(gotName, got, wantName, want string) string {
+	if d.private {
+		return fmt.Sprintf("%s hold %d bytes (sha256 %x), %s %d bytes (sha256 %x)",
+			gotName, len(got), sha256.Sum256([]byte(got)), wantName, len(want), sha256.Sum256([]byte(want)))
+	}
+	at := 0
+	for at < min(len(got), len(want)) && got[at] == want[at] {
+		at++
+	}
+	excerpt := func(text string) string {
+		return strconv.Quote(text[max(0, at-160):min(len(text), at+160)])
+	}
+	return fmt.Sprintf("they differ at byte %d:\n  %s: %s\n  %s: %s", at, gotName, excerpt(got), wantName, excerpt(want))
+}
+
 func (observed flowObservation) checkFlow(t *testing.T, document *equivalenceDocument, side string, flow equivalenceFlow) {
 	t.Helper()
 	switch {
@@ -532,9 +579,6 @@ func (observed flowObservation) checkFlow(t *testing.T, document *equivalenceDoc
 				refreshed += operation.Refreshed
 			}
 		}
-		// The rows the refresh refreshed, not the events it appended: a flow the record bound
-		// refuses never runs its write phase, so it appends none of them, and its refresh is
-		// tested all the same.
 		if refreshed == 0 {
 			t.Errorf("the %s's %s refreshed no anchor, so the flow does not test the refresh", side, name)
 		}

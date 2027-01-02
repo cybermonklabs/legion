@@ -25,17 +25,35 @@ import {
   optionalNumber,
   optionalString,
   type ReadingContext,
+  type ResolvedArtifact,
   stringArg,
 } from "./context";
 import { resolveMessageArgument } from "./conversation";
-import { approvalLine, documentListLines, liveBlocks, readRefOwner } from "./document-targets";
+import { conversationViewRead } from "./conversation-view";
+import {
+  approvalLine,
+  documentListLines,
+  liveBlocks,
+  readRefOwner,
+  retiredLine,
+} from "./document-targets";
 import {
   DocumentNotFoundError,
   dispatchAnswered,
   refuseMissingOfRef,
+  refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
-import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
+import { mentionsViewRead } from "./mentions-view";
+import { planViewRead } from "./plan-view";
+import {
+  messageIdOf,
+  normalizeUUID,
+  refOwnerName,
+  refTarget,
+  refuseItemOffRef,
+  resolveIdPrefix,
+} from "./refs";
 import {
   askPartNoun,
   blockLines,
@@ -44,16 +62,21 @@ import {
   graphSections,
   issueCoverageOrReason,
   issueReferencesOrUnavailable,
+  legionStateOrReason,
+  linksEndingInside,
   typedBlockOf,
 } from "./render-graph";
 import {
   childrenSummary,
-  holdsSession,
+  edgesSetOnPurposeIn,
   issueSummary,
   liveAgents,
   logSummary,
   olderServerWarnings,
-  routeHeldBySession,
+  readIssueCheckIn,
+  routeOf,
+  sessionsNamedBy,
+  sessionsOf,
 } from "./render-issue";
 import {
   askSummary,
@@ -63,13 +86,12 @@ import {
   optionText,
   postHistorySummary,
 } from "./render-item";
+import { ownerOfComment } from "./results";
 
-/**
- * `dispatch read`: whatever the call names — a message's conversation, an ask, a comment, a
- * message, one block, a project's documents, a document's summary, an issue's log, its children,
- * its comments, or the issue itself. Reads report their owner and follow nothing; no result
- * subscribes the session.
- */
+const WHOLE_ISSUE = ["artifacts", "open_asks", "progress"] as const;
+const ROUTE_REACH = ["/route_status", "/route_holder", "/route_status_reason"];
+const HOLDER_REACH = ["/holder_state", "/last_seen", "/takeable_at"];
+
 export async function readCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {
@@ -89,16 +111,12 @@ export async function readCommand(
     reading: { cut },
   } = context;
   const message = optionalString(args, "message");
-  // --history reads one post's replaced bodies in place of the post. The contract holds it
-  // to a call that names a ref, and `argumentProblems` to a ref naming a comment or an
-  // issue message, so only those two branches below read it.
   const history = optionalBoolean(args, "history") === true;
-  // The pictures the shown texts embed, read beside the graph: a `Pictures:` section that
-  // goes before `Referenced by:`, and the images it numbers.
+  const view = optionalString(args, "view");
+  if (view === "plan") return planViewRead(client, issue());
+  if (view === "conversation") return conversationViewRead(client, issue());
   const picturesOf = (texts: readonly DatedText[]) =>
     readPictures(client, picturesNewestFirst(texts), shown, cut);
-  // The result's images. A tool result is the model's once it is returned, so they join
-  // `shown` here, the last part of the result built, after every read that could fail it.
   const showImages = (pictures: PicturesRead) => {
     for (const address of pictures.shown) shown?.add(address);
     return pictures.images.length === 0 ? {} : { images: pictures.images };
@@ -126,29 +144,45 @@ export async function readCommand(
       ...showImages(pictures),
     };
   }
-  // A project document's id, read once for an ask or comment its ref names: the prefix match,
-  // the check that the item read is on that document, and the owner read of a failing item read
-  // (refuseMissingOfRef) share it.
-  let refDocumentId: Promise<string> | undefined;
-  const documentIdOf = (ref: ParsedDispatchRef) => {
-    refDocumentId ??= resolveDocument(ref.owner, ref.artifact).then(
-      (resolved) => resolved.artifact.id
-    );
-    return refDocumentId;
+  const comment = optionalString(args, "comment");
+  if (comment !== undefined) {
+    const id = normalizeUUID(comment) as string;
+    const thread = await client
+      .getComment(id, cut, undefined, sessionId || undefined)
+      .catch((error: unknown) => {
+        throw refuseMissingPost(error, { kind: "comment", id });
+      });
+    const owner = await ownerOfComment(client, thread.comment, cut);
+    const ownerRef =
+      owner.kind === "issue"
+        ? dispatchIssueRef(owner.issue)
+        : owner.kind === "document"
+          ? dispatchDocumentRef(owner.artifact.project, owner.artifact.slug)
+          : undefined;
+    const [pictures, graph] = await Promise.all([
+      picturesOf(datedBodies([thread.comment, ...(thread.replies ?? [])])),
+      ownerRef === undefined
+        ? []
+        : graphSections(client, dispatchChildRef(ownerRef, "comment", id), cut),
+    ]);
+    return {
+      text: commentSummary(thread, [...pictures.lines, ...graph], cut?.asOf),
+      details: {
+        comment: id,
+        ...(owner.kind === "issue" ? { issue: owner.issue } : {}),
+        ...(owner.kind === "document" ? { project: owner.artifact.project } : {}),
+      },
+      ...showImages(pictures),
+    };
+  }
+  let refDocument: Promise<ResolvedArtifact> | undefined;
+  const documentOf = (ref: ParsedDispatchRef) => {
+    refDocument ??= resolveDocument(ref.owner, ref.artifact);
+    return refDocument;
   };
-  /** The sentence a missing block's message ends with when the post that held the block is
-   *  deleted: a delete clears every block the post held, and every read of the post says that it
-   *  is deleted. The fact is the post's own `deleted_at`, read from the post
-   *  itself; the words of the server's refusal are never read, because a reader of prose breaks
-   *  on the day the prose changes (`skill://dispatch`: branch on an error's code, never on its
-   *  text). The message read is the issue's, as the message read below makes it, because
-   *  `GET /api/v1/messages/{id}` answers the root of that message's conversation rather than
-   *  the message named (`readableMessageThread`, `api/messages.go`): a deleted reply's block
-   *  would then say nothing, and a standing reply under a deleted root would say it falsely. A
-   *  message block's owner is always an issue. Nothing for a block of a document or of an ask,
-   *  neither of which a delete marks, for a post that stands, and where the post's own read
-   *  fails, which leaves the message as it is.
-   */
+  const documentIdOf = async (ref: ParsedDispatchRef) => (await documentOf(ref)).artifact.id;
+  const refBySlug = async (ref: ParsedDispatchRef): Promise<ParsedDispatchRef> =>
+    ref.owner.kind === "issue" ? ref : { ...ref, artifact: (await documentOf(ref)).artifact.slug };
   const deletedPostClause = async (ref: ParsedDispatchRef): Promise<string> => {
     const item = ref.item;
     if (item === undefined || (item.kind !== "comment" && item.kind !== "message")) {
@@ -164,9 +198,6 @@ export async function readCommand(
   };
   if (ownerArguments.ref?.kind === "ask") {
     const ref = ownerArguments.ref;
-    // The same undecidable `not found` the corrections and the two post reads met, one arm
-    // over: a reference whose issue Dispatch does not hold reads the same as one whose ask it
-    // does not. A reference naming a project document is read the same way, by the document.
     const askRead = await readAskRef(
       input.tool,
       ref.id,
@@ -190,9 +221,7 @@ export async function readCommand(
     await refuseItemOffRef(input.tool, "ask", ref, stringArg(args, "ref"), askRead.ask, () =>
       documentIdOf(ref)
     );
-    const askRef = refTarget(ref, "ask", askRead.ask.id);
-    // The ask's graph is read in both directions here rather than through `graphSections`:
-    // the summary lists the edges at each of its parts under that part.
+    const askRef = refTarget(await refBySlug(ref), "ask", askRead.ask.id);
     const [pictures, incoming, outgoing] = await Promise.all([
       picturesOf(askTexts(askRead)),
       graphReferences(client, { to: askRef }, cut),
@@ -212,8 +241,6 @@ export async function readCommand(
         ? client.getComments(ref.owner.issue, cut)
         : client.getArtifactComments(await documentIdOf(ref), cut)
     );
-    // The same undecidable `not found` the corrections met: a reader of this read must be able
-    // to tell a post that is gone from an issue that was never there (dispatch://INFRA-1523).
     const comment = await client.getComment(id, cut).catch(async (error: unknown) => {
       throw await refuseMissingOfRef(
         error,
@@ -232,11 +259,12 @@ export async function readCommand(
       comment.comment,
       () => documentIdOf(ref)
     );
+    const commentRef = refTarget(await refBySlug(ref), "comment", id);
     if (history) {
       return {
         text: postHistorySummary(
           "Comment",
-          refTarget(ref, "comment", id),
+          commentRef,
           id,
           await throughPostCorrections(input.tool, configUrl, client.commentHistory(id, cut))
         ),
@@ -246,7 +274,6 @@ export async function readCommand(
             : { issue: comment.comment.issue_key, comment: id },
       };
     }
-    const commentRef = refTarget(ref, "comment", id);
     const [pictures, graph] = await Promise.all([
       picturesOf(datedBodies([comment.comment, ...(comment.replies ?? [])])),
       graphSections(client, commentRef, cut),
@@ -266,9 +293,6 @@ export async function readCommand(
     }
     const messageIssue = ownerArguments.ref.owner.issue;
     if (history) {
-      // The history is read of the message the reference names, resolved as the edit and
-      // the delete resolve their own `message` argument: a prefix resolves against the
-      // issue's messages, and a message on another issue is refused rather than read.
       const id = await resolveMessageArgument(
         input.tool,
         "ref",
@@ -301,7 +325,7 @@ export async function readCommand(
           named.id,
           { kind: "issue", issue: messageIssue },
           messageIssue,
-          () => client.getIssue(messageIssue, cut)
+          () => client.getIssue(messageIssue, [], cut)
         );
       });
     const messageRef = dispatchChildRef(
@@ -322,37 +346,21 @@ export async function readCommand(
   if (ownerArguments.ref?.kind === "block") {
     const ref = ownerArguments.ref;
     const blockRef = stringArg(args, "ref");
-    // The document, ask, comment or message the block is in: the reference before its `#b-`.
-    const holder = blockRef.slice(0, blockRef.indexOf("#"));
-    if (cut !== undefined) return blockAtCut(context, ref, holder, cut);
-    // A part of an ask is named by what it is — the question, an option or the answer — and
-    // no node carries a part's type, so the ask's own read is read beside the graph. That
-    // read only chooses the heading's word, so it is advisory: a failure of it leaves the
-    // part under the general `Part` heading and the rest of the read unchanged.
+    if (cut !== undefined) return blockAtCut(context, ref, cut);
     const askOfPart =
       ref.item?.kind === "ask" ? client.getAsk(ref.item.id).catch(() => undefined) : undefined;
-    // The read names the block's node, so a 404 is the block's own answer: an unpinned ref
-    // names a block no current version holds, and a pinned one's answer says which of its
-    // version, that version's record or the block the server could not find. The unpinned
-    // answer is rewritten in the reference's own words, and a delete, which clears every block
-    // the post held, is the one cause of it that a reader needs told, since every read of the
-    // post says that it is deleted. The post's own mark is what says so.
     const [incoming, outgoing, partOf, typed] = await Promise.all([
       client.getReferences({ to: blockRef }).catch(async (error: unknown) => {
         if (ref.pin === undefined && dispatchAnswered(error, 404)) {
-          throw new Error(`No block ${ref.block} in ${holder}.${await deletedPostClause(ref)}`);
+          throw new Error(`No block ${ref.block} in ${ref.holder}.${await deletedPostClause(ref)}`);
         }
         throw error;
       }),
       graphReferences(client, { from: blockRef }),
       askOfPart,
-      // The live block of its document, for its type and the attributes it carries: a block
-      // of a comment or a message has neither, and so has one no live version holds.
       typedBlockOf(client, ref),
     ]);
     const blockID = incoming.node.block_id ?? ref.block ?? "";
-    // A part whose ask the read could not name reads as a `Part`, as a part the ask does not
-    // place does.
     const noun =
       ref.item?.kind !== "ask"
         ? undefined
@@ -372,12 +380,12 @@ export async function readCommand(
       },
     };
   }
-  // A project named with no document reads as the list of its documents (those on no issue,
-  // the ones a project document reference names), which a project document reference's
-  // not-found hint points to.
   const projectOwner = documentOwner();
   if (projectOwner.kind === "project" && optionalString(args, "artifact") === undefined) {
-    const documents = await client.listProjectArtifacts(projectOwner.project, true, cut);
+    const documents =
+      cut === undefined
+        ? await client.listProjectDocuments(projectOwner.project)
+        : await client.listProjectArtifacts(projectOwner.project, true, cut);
     return {
       text: [
         `Project: ${projectOwner.project}`,
@@ -387,16 +395,17 @@ export async function readCommand(
       details: { project: projectOwner.project },
     };
   }
-  // A document's summary. An issue's document reads as a project's does, with the issue it
-  // belongs to, so a document named by artifact, by ref, or by a search hit's link is the
-  // thing read rather than its issue.
   const documentReference = optionalString(args, "artifact");
   if (documentOwner().kind === "project" || documentReference !== undefined) {
     const resolved = await resolveDocument(documentOwner(), documentReference);
     const { artifact } = resolved;
     const ownerKey = resolved.issue?.key ?? artifact.project;
     const documentRef = dispatchDocumentRef(ownerKey, artifact.slug);
-    const approval = approvalLine(artifact, typeof resolved.issue?.closed_at === "string");
+    const approval = approvalLine(
+      artifact,
+      typeof resolved.issue?.closed_at === "string",
+      resolved.retired === true
+    );
     return {
       text: [
         `Document: ${ownerKey} / ${artifact.name}`,
@@ -404,7 +413,8 @@ export async function readCommand(
           ? []
           : [`Issue: ${resolved.issue.key} [${resolved.issue.status}] ${resolved.issue.title}`]),
         `Reference: ${documentRef}`,
-        `Versions: ${(artifact.versions ?? []).length}`,
+        `Versions: ${"version_count" in artifact ? artifact.version_count : (artifact.versions ?? []).length}`,
+        ...(resolved.retired === true ? [retiredLine(resolved)] : []),
         ...(approval === undefined ? [] : [approval]),
         ...(await graphSections(client, documentRef, cut)),
       ].join("\n"),
@@ -417,13 +427,20 @@ export async function readCommand(
     };
   }
   const issueKey = issue();
-  // Which of the issue's events the issue read and its log list; `argumentProblems` refused a
-  // count beside any other read.
+  const referencesDirection = optionalString(args, "references");
+  if (referencesDirection === "in" || referencesDirection === "out") {
+    return mentionsViewRead(
+      client,
+      issueKey,
+      referencesDirection,
+      optionalNumber(args, "offset") ?? 0
+    );
+  }
   const readEvents: IssueReadOptions = {
     events: optionalBoolean(args, "all_events") === true ? "all" : optionalNumber(args, "events"),
   };
   if (ownerArguments.ref?.kind === "log") {
-    const read = await client.read(issueKey, readEvents, cut);
+    const read = await client.read(issueKey, [], readEvents, cut);
     const pictures = await picturesOf(await eventTextsWhole(client, read.events, cut));
     return {
       text: [logSummary(read.issue, read.events), ...pictures.lines].join("\n"),
@@ -432,19 +449,15 @@ export async function readCommand(
     };
   }
   if (ownerArguments.ref?.kind === "children") {
-    // The children list prints no events, so only the issue is read.
-    const parent = await client.getIssue(issueKey, cut);
+    const parent = await client.getIssue(issueKey, ["children"], cut);
     return {
       text: childrenSummary(parent),
       details: { issue: parent.key },
     };
   }
   if (ownerArguments.ref?.kind === "comments") {
-    // The comment list of a key no issue carries is empty, not 404, so the issue is read beside
-    // it: a missing key is refused as the log and the children refuse it, never listed as an
-    // issue with no comments.
     const [owner, comments] = await Promise.all([
-      client.getIssue(issueKey, cut),
+      client.getIssue(issueKey, [], cut),
       client.getComments(issueKey, cut),
     ]);
     const pictures = await picturesOf(datedBodies(comments));
@@ -454,42 +467,48 @@ export async function readCommand(
       ...showImages(pictures),
     };
   }
-  const readPromise = client.read(issueKey, readEvents, cut);
-  // Start the independent, non-fatal references lookup with the issue read. `read` retains
-  // its internal issue-then-events order because event pagination starts at issue.last_seq.
+  const readPromise =
+    cut === undefined
+      ? client.read(issueKey, [...WHOLE_ISSUE, "reach"], readEvents)
+      : client.read(issueKey, WHOLE_ISSUE, readEvents, cut);
   const referencesPromise = issueReferencesOrUnavailable(client, issueKey, cut);
+  const checkInPromise = readIssueCheckIn(client, issueKey, cut);
   const read = await readPromise;
+  if (read.issue.route !== null) cut?.absent(ROUTE_REACH);
+  if (sessionsOf([read.issue.claim?.actor]).length > 0) cut?.absent(HOLDER_REACH);
   const issueRef = dispatchIssueRef(read.issue.key);
-  // The claim's holder must read the same here as on the issue page, so the label comes
-  // from the live registry — asked for only when a session holds this issue. The issue node's
-  // graph is read in both directions here rather than through `graphSections`: the summary
-  // prints `Referenced by:` from the references read's `linked_from` and the structural edges
-  // in, and leaves a node under `Links:` or at a structural edge's source out of `References:`.
-  const [references, incoming, outgoing, agents, pictures, coverage] = await Promise.all([
-    referencesPromise,
-    graphReferences(client, { to: issueRef }, cut),
-    graphReferences(client, { from: issueRef }, cut),
-    liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
-    picturesOf([
-      ...(read.issue.open_asks ?? []).flatMap((ask) => {
-        const question: string | undefined = ask.question;
-        return question === undefined ? [] : [{ text: question, at: ask.created_at }];
-      }),
-      ...(await eventTextsWhole(client, read.events, cut)),
-    ]),
-    issueCoverageOrReason(client, read.issue.key, cut),
-  ]);
+  const [references, setOnPurposeIn, inside, outgoing, agents, pictures, coverage, legion] =
+    await Promise.all([
+      referencesPromise,
+      edgesSetOnPurposeIn(client, issueRef, cut),
+      linksEndingInside(client, issueRef, cut),
+      graphReferences(client, { from: issueRef }, cut),
+      liveAgents(client, sessionsNamedBy({ ...routeOf(read.issue), claim: read.issue.claim }), cut),
+      picturesOf([
+        ...(read.issue.open_asks ?? []).flatMap((ask) => {
+          const question: string | undefined = ask.question;
+          return question === undefined ? [] : [{ text: question, at: ask.created_at }];
+        }),
+        ...(await eventTextsWhole(client, read.events, cut)),
+      ]),
+      issueCoverageOrReason(client, read.issue.key, cut),
+      legionStateOrReason(client, read.issue.key, cut),
+    ]);
   return {
     text: issueSummary(
       read.issue,
       read.events,
       references,
+      setOnPurposeIn,
+      inside,
       pictures.lines,
-      { incoming, outgoing },
+      outgoing,
       linkBase,
       coverage,
+      legion,
       agents,
-      cut?.asOf
+      cut?.asOf,
+      await checkInPromise
     ),
     details: { issue: read.issue.key },
     ...showImages(pictures),
@@ -497,25 +516,15 @@ export async function readCommand(
   };
 }
 
-/**
- * A block read at a cut (decision 16 of dispatch://INFRA-4620). The reference graph, which a block
- * read reads at the present, holds no history, so the block comes from its document, its ask or
- * its post read at the cut, and the graph sections are left out. What only the graph records is
- * left out too: when the block last changed, how a pinned block stands against its pin, and where
- * a block of a comment or a message starts and ends in its post. A block the read at the cut does
- * not hold is refused as a block no current version holds is refused.
- */
 async function blockAtCut(
   context: ReadingContext<CommandContext>,
   ref: ParsedDispatchRef,
-  holder: string,
   cut: ReadCut
 ): Promise<DispatchToolResult> {
   const { client, resolveDocument } = context;
   const blockID = ref.block ?? "";
   const missing = (clause = "") =>
-    new Error(`No block ${blockID} in ${holder} at ${cut.asOf}.${clause}`);
-  // An item or a document the read at the cut does not hold has no block there either.
+    new Error(`No block ${blockID} in ${ref.holder} at ${cut.asOf}.${clause}`);
   const orMissing = (error: unknown): never => {
     throw dispatchAnswered(error, 404) || error instanceof DocumentNotFoundError
       ? missing()
@@ -532,8 +541,6 @@ async function blockAtCut(
   const item = ref.item;
   let lines: string[];
   if (item === undefined) {
-    // The blocks and the markdown come from one answer at the cut (`liveBlocks`): the text route
-    // gives the version that stood then with its blocks, beside the rendering their ranges index.
     const document = await resolveDocument(ref.owner, ref.id).catch(orMissing);
     const { bytes, blocks } = await liveBlocks(client, document.artifact, cut).catch(orMissing);
     const block = blocks.find((candidate) => candidate.id === blockID);
@@ -542,8 +549,6 @@ async function blockAtCut(
     lines = blockLines({ block_id: blockID, text }, ref, block);
   } else if (item.kind === "ask") {
     const { ask } = await client.getAsk(item.id, cut).catch(orMissing);
-    // A part's id and the ask's revision are given only for an ask that has not changed since
-    // the cut, so a part of an ask that changed reads as a `Part`, with no text.
     const noun = askPartNoun(ask, {}, blockID);
     const text = askPartText(ask, blockID, noun);
     lines = blockLines(
@@ -553,7 +558,6 @@ async function blockAtCut(
       noun
     );
   } else {
-    // A message block's owner is always an issue (`parseBlockRef`).
     const post =
       item.kind === "comment"
         ? (await client.getComment(item.id, cut).catch(orMissing)).comment
@@ -562,11 +566,8 @@ async function blockAtCut(
               .getMessage(ref.owner.kind === "issue" ? ref.owner.issue : "", item.id, cut)
               .catch(orMissing)
           ).message;
-    // A delete clears every block the post held, and the post reads as deleted at the cut when
-    // its author deleted it since (decision 14).
     if (post.deleted_at != null) throw missing(` This ${item.kind} is deleted.`);
     cut.leave(LEFT_OUT.postBlock);
-    // The post's body is absent where the records at the cut cannot give it (`Dispatch-As-Of-Absent`).
     const body: string | undefined = post.body;
     lines = [
       ...blockLines(
@@ -579,9 +580,6 @@ async function blockAtCut(
   return { text: [...lines, ...graph].join("\n"), details };
 }
 
-/** The text of the part of `ask` that `blockID` names, as a block read at a cut prints it, by the
- *  part's `noun` (`askPartNoun`): an option's words, the answer, or the question. A part the ask
- *  does not place has no text. */
 function askPartText(ask: AskWithTrees, blockID: string, noun: string): string | undefined {
   const option = (ask.options ?? []).find((candidate) => candidate.id === blockID);
   if (option !== undefined) return optionText(option);

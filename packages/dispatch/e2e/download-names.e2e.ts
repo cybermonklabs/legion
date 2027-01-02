@@ -1,10 +1,14 @@
+/** @stack real the server computes each download's Content-Disposition, the name the browser saves,
+ *  and its Cache-Control; the rows write a version and then download again, since an older
+ *  version's name changes only once a newer one is written */
 import { readFile } from "node:fs/promises";
 
-import type { ArtifactUploadResponse } from "../web/src/api/types";
+import type { ArtifactUploadResponse } from "@legion/contracts";
 import { setLiveSessions } from "./agents";
 import {
   createIssue,
   createIssueArtifact,
+  createMessage,
   createProject,
   dashboardOrigin,
   editArtifact,
@@ -12,34 +16,21 @@ import {
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { expandedComment } from "./reference-surfaces";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
-// Every "Download version N" link goes to the download address,
-// `/api/v1/artifacts/<id>/versions/<n>?download=true`, where the server names the file in
-// `Content-Disposition` (its own name, `-v<n>` before the extension of an older version, and
-// `.md` added to a document's name that ends in neither `.md` nor `.markdown`, whatever their
-// case) and answers `Cache-Control: private, no-cache`. These rows read the name the browser
-// saves each download under (`suggestedFilename`), which is the engine's reading of `filename*`
-// and `filename`, and a name that changes at an address the browser already followed once, which
-// only an engine that asks the server again can save. A picture keeps the version address, which
-// a browser may cache for a year.
-
-/** A file to upload, in the shape Playwright's multipart writes and file inputs take. */
 interface UploadFile {
   buffer: Buffer;
   mimeType: string;
   name: string;
 }
 
-/** A file the server stores as a file and not a picture: `%PDF-` is no picture's signature. */
 function pdf(name: string, text: string): UploadFile {
   return { buffer: Buffer.from(`%PDF-1.4\n% ${text}\n`), mimeType: "application/pdf", name };
 }
 
-/** Uploads `file` as the signed-in page through `path`, an owner's artifacts route, as a multipart
- *  write. `page.request` sends the page's session cookie and no `Origin`, and the server refuses a
- *  cookie-authenticated write whose `Origin` is not the dashboard's (enforceCookieOrigin). */
 async function upload(
   page: Page,
   path: string,
@@ -53,25 +44,19 @@ async function upload(
   return ((await answer.json()) as ArtifactUploadResponse).artifact;
 }
 
-/** Picks `file` in the Artifacts tab's own upload control and confirms it, as a person does:
- *  choosing a file only stages it until the row's "Upload" is pressed. */
 async function uploadOnTab(page: Page, file: UploadFile): Promise<void> {
   await page.getByLabel("Upload artifact").setInputFiles(file);
   await page.getByRole("button", { exact: true, name: "Upload" }).click();
 }
 
-/** The download `link` starts when it is clicked: the name the browser saves it under, the
- *  address it came from and, once it has finished, the file it wrote. */
 async function saveFrom(page: Page, link: Locator) {
   const saved = page.waitForEvent("download");
   await link.click();
   return saved;
 }
 
-/** The path a link or a picture names for version `number`: the download address with
- *  `download`, the version address a picture is drawn from without it. */
 function versionAddress(id: string, number: number, download = false): string {
-  return `/api/v1/artifacts/${id}/versions/${number}${download ? "?download=true" : ""}`;
+  return `/api/v2/artifacts/${id}/versions/${number}${download ? "?download=true" : ""}`;
 }
 
 async function openArtifactsTab(page: Page, issueKey: string): Promise<void> {
@@ -80,9 +65,6 @@ async function openArtifactsTab(page: Page, issueKey: string): Promise<void> {
 }
 
 // SLOW(>=2s): a cold load of the issue and its Artifacts tab, then the artifact's page and its
-// whole version list, each link and picture read where it is drawn.
-// @webkit @firefox: the address the engine follows for a download and the one it draws a picture
-// from, which the rows below read the saved names of.
 test("each Download version link names the download address and each picture the version address @webkit @firefox", async ({
   page,
 }) => {
@@ -129,10 +111,6 @@ test("each Download version link names the download address and each picture the
 });
 
 // SLOW(>=2s): two uploads through the tab, each written and listed, and four downloads the
-// browser saves from the tab, the artifact's page and its version list.
-// @webkit @firefox: the name the engine saves from `filename*` and `filename`, and whether it asks
-// the server again for a download address it already followed: version 1's address saves a new
-// name once version 2 exists.
 test("a file saves under its own name, and its older version under its number once a newer one exists @webkit @firefox", async ({
   page,
 }) => {
@@ -164,10 +142,6 @@ test("a file saves under its own name, and its older version under its number on
 });
 
 // SLOW(>=2s): a cold load of the issue and its Artifacts tab, an upload through it, and the
-// download the browser saves.
-// @webkit @firefox: the name the engine saves from `filename*` where the name holds spaces and a
-// character outside ASCII, which the ASCII `filename` beside it cannot carry, and WebKit's own
-// rule of writing each space of the name it read as `_`.
 test("a file whose name holds spaces and a character outside ASCII saves under that name @webkit @firefox", async ({
   page,
   browserName,
@@ -182,15 +156,11 @@ test("a file whose name holds spaces and a character outside ASCII saves under t
     .getByRole("listitem")
     .filter({ has: page.getByRole("link", { exact: true, name }) });
   const saved = await saveFrom(page, row.getByRole("link", { name: "Download version 1" }));
-  // WebKit reads `filename*`, since the `é` stays where the ASCII `filename` has `_`, and then
-  // writes each space as `_` (CI run 43750246861). Chromium and Firefox save the name exactly.
   const expected = browserName === "webkit" ? "Q3_final_résumé.pdf" : name;
   expect(saved.suggestedFilename()).toBe(expected);
 });
 
 // SLOW(>=2s): a cold load of the issue and its Artifacts tab, and a download the browser saves
-// and the row reads back from disk.
-// @webkit @firefox: the name the engine saves a document's Markdown under, and the bytes it writes.
 test("the spec saves as spec.md holding its Markdown @webkit @firefox", async ({ page }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
@@ -208,17 +178,71 @@ test("the spec saves as spec.md holding its Markdown @webkit @firefox", async ({
   expect(await readFile(await saved.path(), "utf8")).toBe(spec.markdown);
 });
 
+// SLOW(>=2s): the signed-in reader opens the stored message and downloads the same Markdown from Artifacts
+test("saved date links keep their day and written instant when copied or exported", async ({
+  browser,
+}) => {
+  const day = "2026-03-08";
+  const instant = "2026-03-08T03:30:00-04:00";
+  const markdown = `Calendar day: [${day}](dispatch-time:${day})\n\nTimed handoff: [${instant}](dispatch-time:${instant})\n`;
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: markdown, title: "Handoff dates" });
+  const message = await createMessage(issue.key, { body: markdown });
+  const readers = [
+    { timezoneId: "America/Los_Angeles", time: "3/7/2026, 11:30:00 PM PST" },
+    { timezoneId: "Asia/Tokyo", time: "3/8/2026, 4:30:00 PM GMT+9" },
+  ];
+  for (const { timezoneId, time } of readers) {
+    const reader = await asUser(browser, "alice", { locale: "en-US", timezoneId });
+    try {
+      await reader.grantPermissions(["clipboard-read", "clipboard-write"]);
+      const page = await reader.newPage();
+      await page.goto(`/issues/${issue.key}/conversation`);
+      const body = (await expandedComment(page, message.id)).locator(".dispatch-markdown");
+      await expect(body.getByText(`Calendar day: ${day}`, { exact: true })).toBeVisible();
+      await expect(body.locator("time")).toHaveAttribute("datetime", instant);
+      await expect(body.locator("time")).toHaveText(time);
+      await expect(body.locator("time")).toHaveAttribute("title", time);
+      await expect(body.getByRole("link")).toHaveCount(0);
+
+      await body.evaluate((element) => {
+        const selection = document.getSelection();
+        if (selection === null) throw new Error("Could not select the saved dates.");
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+      await page.keyboard.press("ControlOrMeta+C");
+      const copy = await page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        const html = item === undefined ? "" : await (await item.getType("text/html")).text();
+        const rich = new DOMParser().parseFromString(html, "text/html").querySelector("time");
+        return { plain: await navigator.clipboard.readText(), rich: rich?.textContent };
+      });
+      expect(copy.plain).toContain(`Calendar day: ${day}`);
+      expect(copy.plain).toContain(`Timed handoff: ${instant}`);
+      expect(copy.plain).not.toContain("dispatch-time:");
+      expect(copy.rich).toBe(instant);
+
+      await openArtifactsTab(page, issue.key);
+      const saved = await saveFrom(
+        page,
+        page.getByTestId("artifact-spec").getByRole("link", { name: "Download version 1" })
+      );
+      expect(await readFile(await saved.path(), "utf8")).toBe(markdown);
+    } finally {
+      await reader.close();
+    }
+  }
+});
+
 // SLOW(>=2s): a cold load of a document's page, whose live editor connects before the version
-// list opens, and a download the browser saves and the row reads back from disk.
-// @webkit @firefox: the name the engine saves an older document version under, `-v1` before its
-// `.md`, and the bytes of that version rather than the latest.
 test("an older version of a document saves with its number and its own Markdown @webkit @firefox", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Notes download" });
-  // A document that is not the issue's spec: the issue page draws no Versions list on its spec's
-  // route, only on another document's (`ArtifactRoutePanel`).
   const notes = await createIssueArtifact(issue.key, {
     content: "# Review notes\n\nThe ledger keeps three leases.\n",
     name: "notes.md",
@@ -239,14 +263,9 @@ test("an older version of a document saves with its number and its own Markdown 
   );
 
   await page.goto(`/issues/${issue.key}/artifacts/notes-md`);
-  // The live editor draws the document's text above the list as it connects, which moves the
-  // list down. A press that landed while it did left the list closed in Firefox, so the row
-  // presses once the text is drawn and the editor connected.
   await expect(documentEditor(page)).toContainText("The ledger keeps seven leases.");
   await expect(connectedDot(page)).toHaveText("connected");
   const versions = page.getByRole("region", { exact: true, name: "Versions for notes.md" });
-  // The edit's version 2 is named and the upload's version 1 is not, so the list shows version 1
-  // only once it shows every version.
   await versions.getByRole("button", { name: "Show all versions" }).click();
   await expect(versions.getByRole("button", { name: "Show named versions" })).toBeVisible();
   const saved = await saveFrom(page, versions.getByRole("link", { name: "Download version 1" }));
@@ -256,17 +275,15 @@ test("an older version of a document saves with its number and its own Markdown 
   expect(await readFile(await saved.path(), "utf8")).toBe(first.markdown);
 });
 
-// SLOW(>=2s): two cold page loads, a project's file and a conversation's, and the three
-// downloads the browser saves from them.
-// @webkit @firefox: the name the engine saves a project's file and a conversation's file under,
-// the conversation's older version with its number.
+// SLOW(>=2s): three cold page loads, a project's file and a conversation's two versions, and the three
 test("a project's file and a conversation's file save under their own names, an older version with its number @webkit @firefox", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const brief = await upload(page, "/api/v1/projects/CORE/artifacts", pdf("brief.pdf", "brief"));
   await page.goto(`/projects/CORE/documents/${brief.slug}`);
-  const projectFile = await saveFrom(page, page.getByRole("link", { name: "Download version 1" }));
+  const downloadLink = page.getByTestId("artifact-header").getByRole("link", { name: "Download" });
+  const projectFile = await saveFrom(page, downloadLink);
   expect(projectFile.suggestedFilename()).toBe("brief.pdf");
 
   const planner = { session_id: sessionIds.planner, title: "Planner" };
@@ -275,11 +292,11 @@ test("a project's file and a conversation's file save under their own names, an 
   const trace = await upload(page, conversation, pdf("trace.pdf", "first run"));
   await upload(page, conversation, pdf("trace.pdf", "second run"));
   await page.goto(`/agents/${planner.session_id}/artifacts/${trace.slug}`);
-  const shown = page.getByRole("region", { exact: true, name: "trace.pdf version 2" });
-  const current = await saveFrom(page, shown.getByRole("link", { name: "Download version 2" }));
+  await expect(page.getByRole("region", { name: "trace.pdf version 2" })).toBeVisible();
+  const current = await saveFrom(page, downloadLink);
   expect(current.suggestedFilename()).toBe("trace.pdf");
-  const versions = page.getByRole("region", { exact: true, name: "Versions for trace.pdf" });
-  await versions.getByRole("button", { name: "Show all versions" }).click();
-  const older = await saveFrom(page, versions.getByRole("link", { name: "Download version 1" }));
+  await page.goto(`/agents/${planner.session_id}/artifacts/${trace.slug}?v=1`);
+  await expect(page.getByRole("region", { name: "trace.pdf version 1" })).toBeVisible();
+  const older = await saveFrom(page, downloadLink);
   expect(older.suggestedFilename()).toBe("trace-v1.pdf");
 });

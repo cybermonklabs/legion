@@ -1,118 +1,267 @@
 # Measuring Dispatch search
 
-This directory builds a fixture the size of a deployment's own Dispatch and measures what search finds in it.
+This directory builds a fixture the size of a Dispatch deployment and measures what search finds in the fixture or in the deployment itself.
 
-It measures the keyword path alone: every search it sends carries `keywords_only=true`, the request the command bar sends behind a keystroke, so the route answers from `issues.search`, `document_search`, `comments.search`, `asks.search` and `messages.search` and makes no embedding call whatever embedder the server was configured with.
-A server configured with none runs the same statement either way and stamps its answers `degraded`; one with an embedder answers the same rows without that stamp, because nothing is unavailable.
-Nothing here writes an embedding, and nothing here needs a model service.
+## Scoring the labelled query set
 
-Every script reads the server it harvests from through its read API, with `GET` and no other method.
+`score_set.py` measures the relevance of Dispatch search results against a frozen labelled set.
 
-## The scripts
+To grade missing pairs, set the gateway URL with `--gateway-url` or `ANTHROPIC_BASE_URL`.
 
-`dispatch_read.py` is the read-only client the others share: `DISPATCH_URL` and the token in the file `DISPATCH_TOKEN_FILE` names, a retry for a transport error or a 5xx, and a pool that runs several reads at once.
+```bash
+python3 scripts/search-measure/score_set.py score --run trial=trial.jsonl.gz --model-under-test none
+python3 scripts/search-measure/score_set.py outcome --later-full full.jsonl.gz \
+  --later-keywords keywords.jsonl.gz --model-under-test none
+python3 scripts/search-measure/score_set.py production --model-under-test none
+python3 scripts/search-measure/score_set.py gate --issue ACME-2 --commit "$BUILD_COMMIT" --aim short \
+  --main-full main-full.jsonl.gz --main-keywords main-keywords.jsonl.gz \
+  --change-full change-full.jsonl.gz --change-keywords change-keywords.jsonl.gz \
+  --no-mark "the change leaves no sign in the search records" --model-under-test none
+```
 
-`pg.py` is the psql the others read the fixture with: a statement's rows as JSON, one object per line.
+A gate run compares a change with today's search on the recorded searches before people get the change: by a request header in production, or by two Dispatch servers over one copy of production's database.
+`run --commit` takes the commit that the server's `/healthz` names.
+It saves the server's address and reads `/healthz` directly before its first search and directly after its last.
+Before that first `/healthz` read it reads the search coverage, which Dispatch answers only to a credential that sees every project and is no restricted member's, and it refuses the run if Dispatch refuses that read.
+Once any project is private, Dispatch lists the record of a search that names no project only to such a credential or to the session that made the search, so with another credential the run would be refused only after its last search.
+So a restricted member's credential is refused before the first search too, also where it sees every project.
+Dispatch stores each search's record after its answer and gives up after 30 s, so the run reads the records once, 30 s after its last search.
+Then it reads the search coverage again, and saves the two `/healthz` reads and this last coverage read with each answer's `search_id`.
+It refuses a run when either `/healthz` read names another commit, when an answered search has no search record (it names the query's row), when its searches carry more than one `pipeline_version`, when the coverage names no `total`, or when an item may have lacked a current vector since before its first search.
+Dispatch gives that age in whole seconds rounded down, so the run counts it from the moment it asked for the coverage, one second longer.
 
-`corpus.py` is the corpus files the others write and read back — `projects.json`, `issues.jsonl` and the rest — and the progress line they say on stderr.
+`--mark MODE:KIND=VALUE` names what a search record of one mode shows when the change is at work: a shape that ends in a value (`full:shape-ends=+vectors`) or a step of that name (`full:step=rerank`).
+`--mark` is repeatable.
+The gate refuses when no query of the change's side shows a mark at work, or when a query of the main side does.
+A mode without a mark needs `--no-mark REASON`, which the gate prints and its record keeps.
+Where no header turns the change on, build two servers, one without and one with the change, each stamped with its own commit (`-ldflags "-X main.buildCommit=<commit>"`; without it `/healthz` names no commit).
+Run them one at a time over one fresh copy of production's database, the one without the change first: a server migrates the database when it starts, and the change may hold a migration that the other side must not read.
+Start each with production's embedder settings, with `DISPATCH_NATS_DISABLED=1`, and without production's GitHub App key (`DISPATCH_APP_PEM_B64`) and push key (`DISPATCH_PUSH_VAPID_KEY`), so that it writes nothing to GitHub and pushes nothing to people's devices.
+Make one run of each mode on each server with `--commit` and a `--bearer-file` that holds a token of the copy that sees every project and is no restricted member's; without it the searches go through `dispatch proxy` to `DISPATCH_URL`, and the session's credential must see every project and must not be a restricted member's.
+`DISPATCH_URL` stays production, because the gate reads the set, the grades and the item texts there, so the copy keeps production's item ids.
+Give the gate `--commit` with the commit of the change's build, and a `--mark` for what the change shows in the records, or `--no-mark`; a mode without a mark needs two sides with different `pipeline_version` values, which builds of different commits give.
 
-`harvest.py` writes a corpus into a directory under `$TMPDIR`.
+The gate prints the records found on each side in each mode, and the time between the runs.
+The gate removes from both sides each item created after the first run began and each deleted item (`deleted_at`, or a read that answers 410 `ARTIFACT_DELETED`); a read that answers 410 with any other code stops the gate.
+A dry run prints each finding and is not refused for them.
 
-- It reads every project, every issue of every project, every document of every project and every issue's primary document, each document's latest markdown, and every issue's comments, asks and messages.
+### Run sheet for a gate run
 
-- An issue's primary document is read from the issue's own artifact list, because `GET /api/v1/projects/{key}/artifacts` answers `and not is_primary` and leaves every spec out.
+Run each step from the checkout root in one shell of an agent session.
+Each command that reads Dispatch runs under `dispatch proxy`, which uses the session's broker token, so set `DISPATCH_TOKEN_BROKER=1` and define the function below.
+The broker token must see every project and must not be a restricted member's; otherwise step 4 refuses each mode.
 
-- `coverage.json` keeps the server's own item counts per kind, so a fixture can be compared with what it was harvested from; nothing else of that answer is kept, since its identity names a model service host.
+```bash
+export DISPATCH_TOKEN_BROKER=1
+proxied() { dispatch proxy --socket "$(mktemp -d)/socket" -- "$@"; }
+```
 
-`load_fixture.py` creates a database, migrates it and loads the corpus.
+For the reranker, set:
 
-- The migration is this tree's own: `envoy-dispatch census` calls `store.Migrate` before it counts anything, the same call the server makes at boot, so the fixture's schema is the schema the server being measured expects.
+```bash
+HEADER=Dispatch-Reranker=on MARK=full:step=rerank REASON="keyword-only searches do not rerank"
+MODELS=(--model-under-test embed-v-4-0 --model-under-test cohere/rerank-v4.0-pro)
+```
 
-- The rows go in with `COPY`, which fires every row-level trigger, and the triggers fill every `search` vector.
+For the vector arms of cybermonklabs/legion#10524, set:
 
-- Only what search reads and what the schema requires is written: a constant actor stands in for each row's author, and thread links, deliveries, events and block indexes are not written at all.
+```bash
+HEADER=Dispatch-Meaning-Vector-Arms=on MARK=full:shape-ends=+vectors REASON="keyword-only searches run no vector arm"
+MODELS=(--model-under-test embed-v-4-0)
+```
 
-- An ask is loaded as a question, whatever kind it has in production, because `asks.approval` carries a schema-checked shape the read API does not answer whole, and neither `kind` nor `approval` is read by `asks_search` or by any leg of the search query.
+`on` runs the vector arms of issues and asks.
+To measure those of comments and documents too, set the value `all` in `HEADER`.
 
-`build_cases.py` turns a set of measured cases into descriptors.
+`MODELS` names each model that the searches under test use, one `--model-under-test` for each, and the gate refuses a judge or a second judge of the same family as one of them.
+Production's full search uses its embedder, which step 4 prints as `Embedder: azure:…/embed-v-4-0`; if step 4 prints another model after the last `/`, set `MODELS` again with that model before step 5.
+The reranker's model is `cohere/rerank-v4.0-pro`, or `cohere/rerank-v4.0-fast` if production reranks with Fast.
 
-- A case's query is Dispatch's own text and this repository is public, so a committed case names the item its text comes from, the version, the character range, and the SHA-256 of what that range yields.
+Then set `CHANGE_ISSUE` to the change's issue, `RECORD_ISSUE` to the issue that keeps the dry run's record, `AIMS` to one `--aim` for each class of queries that the change aims at (`key`, `exact`, `question`, `long` or `short`), and `GATEWAY_URL` to the model gateway: in an agent pod, the `baseUrl` of the `anthropic` provider in the `models.yml` of the session's omp profile.
+For example:
 
-- `case_text.py` holds the one rule for reading a range back, so the hash a descriptor carries is the hash of what the runner will send.
+```bash
+CHANGE_ISSUE=ACME-2 RECORD_ISSUE=ACME-3 AIMS=(--aim short --aim question)
+```
 
-- A case whose query is nobody's text — a title someone reworded to ask search the same question in other words — cannot be described at all, and `build_cases.py` counts it and leaves it out.
-That is kind 2 of the three kinds the baseline measured, and it is not measured here: a paraphrase is written text no document holds, so it names no item, has no character range and leaves nothing to re-extract and hash, while the paraphrase itself names an issue's subject, which this public repository may not carry.
-The 121 kind-2 cases were committed as descriptors once and refused on every run, each with `no side file holds this query`; they are gone from `cases.json`, and what this measurement reports is kind 1 and kind 3.
+1. Read the aimed classes that the gate keeps for the change, and its number of gate runs. The command writes nothing.
 
-`run_search.py` runs the cases against a search route and writes one JSONL row per case.
+   ```bash
+   proxied python3 scripts/search-measure/score_set.py gate-check --issue "$CHANGE_ISSUE" "${AIMS[@]}"
+   ```
 
-- Each query is read back out of the fixture the server is serving and checked against its descriptor's hash; a case whose text has moved is refused, never guessed at.
+   Before the change's first gate run, it prints the classes of `AIMS` and no gate run:
 
-- A row carries ranks, counts and times, never a query and never a result's title, so the output of a run holds no Dispatch text.
+   ```text
+   First aimed classes: short, question
+   Gate runs: 0
+   ```
 
-- `--workers 1`, one request at a time, is the latency measurement; more workers measure recall faster and say nothing about latency.
+   After a gate run, it prints the classes of the change's first gate run and the number of gate runs so far.
+   The gate scores the classes of the first gate run, whatever `--aim` names, so if they differ from `AIMS`, set `AIMS` to the classes printed; else the dry run of step 5 scores other classes than the gate.
+   A dry run counts no gate run.
 
-`analyze.py` is both the table a person reads and the check a later run has to pass.
+2. Read production's commit. `/healthz` needs no credential. The second command prints 40 hex digits.
 
-- It prints recall at 1, 3, 10 and 20, MRR and "absent from the page", per case kind and over the kinds together, each beside the baseline the hybrid route measured on the same cases, and the run's latency.
+   ```bash
+   PRODUCTION_COMMIT=$(curl -fsS "$DISPATCH_URL/healthz" | python3 -c 'import json, sys; print(json.load(sys.stdin)["commit"])')
+   echo "$PRODUCTION_COMMIT"
+   ```
 
-- It also counts, for a sentence from an issue's own spec, how often the issue's document comes back while the issue does not, which is the defect this measurement was made for.
+3. Save the frozen set, version 3. The command prints nothing.
+   The gate scores the newest frozen version, so if a newer version is frozen, write its number in place of the `3`.
 
-- Then it asserts the floors, printing every rate with the n it was computed over, and exits non-zero naming each floor the run missed and by how much.
-The floors are: kind 1 — R@1 at least 84%, R@3 at least 90%, R@20 at least 93%, absent from the top 50 at most 6%, and the document-without-the-issue defect exactly 0% at every depth; kind 3 — R@1 at least 79% and R@3 at least 83%.
+   ```bash
+   proxied python3 -c 'import sys; sys.path.insert(0, "scripts/search-measure"); from quality_dispatch import SetArtifacts; sys.stdout.buffer.write(SetArtifacts("INFRA-4896").read_input(3, blind_gate=True)[0])' > set.jsonl.gz
+   ```
 
-- Each of those is set where the next harvest cannot cross it for a reason that is not the code, which is a lesson this tree paid for.
-They were first read to a tenth of a point off one harvest of 4,369 issues; a harvest a day later, of 4,793, read kind 3's R@1 at 79.8% against a floor of 80.0%.
-The same cases on that same fixture, served by the build of the day before, read 79.8% too, so what moved was the corpus rather than the search.
-A floor a growing corpus steps over says nothing about a change, so each sits a whole point under the lower of the two harvests' readings, except where that reading is already a whole point clear.
+4. Make the paired run of each mode, one directly after the other.
+   A mode asks each of the 472 queries twice at one search a second, about 25 minutes, then reads the search records 30 s after its last search.
 
-- It then asserts the keyword path's latency on the `--serial` run: the server's own `took_ms`, median at most 100 ms, printed with the n it was read over, and a miss exits non-zero naming it and by how much.
-The 95th and 99th percentiles are printed beside it and asserted against nothing.
-That median is not the command bar's own latency, and reading it as the bar's median reads the wrong measurement.
-A case here is a whole sentence of 8 to 183 words, median 77 — a line someone wrote in a spec, an ask or a comment — where the bar type-aheads on the three or four words a person has typed so far, and a search costs more the more lexemes it carries.
-What the bar's keystroke costs is below this, and this measurement does not say by how much.
+   ```bash
+   for mode in full keywords_only; do
+     proxied python3 scripts/search-measure/score_set.py run --set set.jsonl.gz --url "$DISPATCH_URL" --mode "$mode" \
+       --pace 1 --commit "$PRODUCTION_COMMIT" --label main --out "main-$mode.jsonl.gz" \
+       --paired-header "$HEADER" --paired-label change --paired-out "change-$mode.jsonl.gz" --mark "$MARK" || break
+   done
+   ```
 
-- 100 ms is a bound two pods and two harvests agree on.
-On one pod, against the 4,369-issue harvest, ten serial runs read 29, 30, 30, 31, 31, 31, 43, 44, 45 and 45 ms; on a second pod, against the 4,793-issue one, the same cases read 55, 63 and 69 ms, and the build of the day before read 65 ms on that same fixture.
-It is nobody's target, so every run it was read off passes it by construction, and what it catches is the run after a change — an embedding call back in the keystroke path, which costs about a second, or a leg that stopped using its index.
-The same cases read 77, 79, 82, 98 and 449 ms at the median while the page cache was cold and `issues_search` carried a pending list, which 100 ms refuses.
+   When all is well, each mode prints `Search without the header: 25 of 472 queries, 0 with no 200 answer` and the same line with the header every 25 queries, then:
 
-- The tail is reported rather than asserted because it is not this path's to hold.
-Two of the 104 cases of the serial sample match 16,454 and 20,578 rows and cost seconds on every run whatever the search does, and those same ten runs read a 95th percentile anywhere between 428 and 613 ms, against 416 and 480 ms for two runs of the build before this change on the same database and the same cases.
-A ceiling over that spread would fail at random, which is worse than no ceiling.
+   ```text
+   Embedder: azure:…
+   Failed items: 0
+   Searches with a search record, without the header: 472 of 472
+   Mark full:step=rerank, without the header: worked 0, fell back 0, no sign 472
+   Searches with a search record, with the header: 472 of 472
+   Mark full:step=rerank, with the header: worked …, fell back 0, no sign …
+   Queries answered on both sides: 472 of 472; with the same ranked items: …
+   ```
 
-- It was read against `issues.search` holding each issue's key, its title and its whole primary document, which migration `20261105145242_issues_search_spec` put there: 8.5 kB a row against 190 bytes before, and 36 MB of out-of-line values across the table.
-A number read against a vector of a key and a title alone is not comparable with this one.
+   The mark lines name `$MARK`, and the keyword-only mode prints none.
+   A search that answered 5xx and was asked again has no search record, so `472 of 473` is also well.
+   On the change's side the mark must work in most full searches; if it works in none, production ignores the header and the gate will refuse the runs.
+   If a mode is refused because a record is missing, or because a read of the records or of the coverage failed, run that mode again; if it is refused because the credential does not see every project or is a restricted member's, run it again with one that sees every project and is no restricted member's; if `/healthz` names another commit than step 2, start again at step 2.
 
-- It also assumes `issues_search` is carrying no backlog of pending entries.
-A GIN index created with the default `fastupdate` batches new entries into a pending list that every scan of the index must read whole before it reads anything else; 1.8 MB of that list priced the index above a sequential scan of `issues`, and the issue arm then detoasted the whole table on every search (INFRA-1042).
-Migration `20261108015800_issues_search_fastupdate` turns `fastupdate` off and empties the list, and `load_fixture.py` migrates a fixture before it copies a row into it, so the index a fixture writes into batches nothing.
+5. Dry-run the gate, then run it.
+   The gate grades with the judge, through the model gateway that `--gateway-url` names, each item in a run's first ten that the set has no grade for.
+   `ANTHROPIC_BASE_URL` is not set in agent pods, so name the gateway.
+   To keep the text of some items from every model, give `--left-out-items FILE` to every step that may grade: the gate, `outcome` and `score`.
+   FILE holds one item key per line, such as `issue:INFRA-1` or `doc:<uuid>`: the items whose text may not go out, or whose issue's title or primary document may not, from a read-only check of the database that takes the ids of every hit of the runs and every item of the set.
+   Give also `--asked-items ASKED`, the keys of every item that the check was asked about: an item that is not in ASKED counts as listed, since nothing says that its text may go out.
+   The document of a listed ask is found from the ask's record, so the list also names the document of a listed ask that Dispatch no longer answers.
+   Since the list names the hits of the runs, make it after the runs: `production` reads it before its searches, so save its runs with `run` and grade them with `outcome` or `score` instead.
+   The judge then reads and sends no text of a listed item, nor of an item whose text would carry a listed one: a document, comment, ask or message on a listed issue, a comment, ask or message on a listed document, a document that holds a listed ask, and an issue whose primary document is listed or holds a listed ask.
+   With a list, the judge reads each text again instead of taking the text that an earlier run kept in `--cache`, and an item that Dispatch no longer answers gets no text.
+   An item that is not listed goes out whole, with the title of its issue, so the list names every item whose text may not go out; it does not cover a query's own text and saved context, which every prompt carries.
+   Each pair of a withheld item that has no grade yet stays ungraded, `left out by rule`, and scores as a miss at its rank, as an item that Dispatch no longer holds does; a pair that the set or an earlier run already graded keeps its grade, since that sends no text.
+   The judge's report then has a line `left out by rule: N pairs, M items listed`, where N counts as its unjudged pairs do, once for each judge.
+   Such an item is not one of the deleted items or the items that answer 404.
+   A later step without the list grades these pairs, so give the list to each step.
+   The dry run and the gate each write to Dispatch with `dispatch artifact`: the new grades and the four runs go to the set's issue, INFRA-4896, and the record goes to `$RECORD_ISSUE` for the dry run and to `$CHANGE_ISSUE` for the gate.
+   To keep the reads of production low, give the gate and `outcome` `--read-pace SECONDS`: they then read Dispatch one request at a time, and start each request (and each try again after a 5xx, or after an error answer whose body was cut short) at least SECONDS after they started the one before, the reads of the items the judge grades included.
+   In one gate or `outcome` process, each item path is read once for both sides and both modes, also when Dispatch answers it with 403, 404 or 410 `ARTIFACT_DELETED`: the item's record, the issue or document it belongs to, and the text of a document or of an issue's primary document, with `include=text`, or `include=text,blocks` for a hit that names a block.
+   After any other failure nothing is kept, so a later step that needs the item reads it again.
+   The gate also reads the change issue and the record issue to check that they exist, so one that is also read as an item, or as the issue an item belongs to, is read once more.
+   Every read of an issue asks `exclude=artifacts`, since no step uses the `artifacts` member of an issue answer: an item's issue read and the existence check then cost Dispatch the issue's row and its links, and the walk of the reference set's issues also reads their children.
+   Each new gate process reads the items' records again to see whether an item is gone; `outcome` takes the metadata from `--cache` where an earlier process left it, and `--cache` also keeps the judge text.
 
-- A run given no `--serial` pass measured no latency and says so, asserting nothing.
+   ```bash
+   GATE=(--commit "$PRODUCTION_COMMIT" "${AIMS[@]}" --main-full main-full.jsonl.gz --main-keywords main-keywords_only.jsonl.gz
+     --change-full change-full.jsonl.gz --change-keywords change-keywords_only.jsonl.gz
+     --mark "$MARK" --no-mark "$REASON" "${MODELS[@]}" --gateway-url "$GATEWAY_URL" --left-out-items left-out-items.txt)
+   proxied python3 scripts/search-measure/score_set.py gate --dry-run --record-issue "$RECORD_ISSUE" --issue "$CHANGE_ISSUE" "${GATE[@]}"
+   ```
 
-- The one thing to know about those floors: they are the numbers this tree measured, rounded to the whole point towards the bound, and nobody's target.
-The run they were read off passes them by construction.
-What makes them a check is the run after a change: a floor missed there is a regression, where without them the same regression prints as one more row of a table nobody diffed.
+   When all is well, the dry run prints these lines among others:
 
-- The floors are aggregate, so a change that broadened every query could still clear them; `TestSearchBroadensOnlyTheQueryNoItemAnswers`, in `packages/envoy/internal/dispatch/api/`, pins that behaviour directly.
+   ```text
+   Judge claude-opus-5-5@…: … judge calls; 0 unjudged pairs; 0 refused pairs
+   Answered searches with a search record, full: main 472 of 472, change 472 of 472
+   Mark full:step=rerank, main: worked 0, fell back 0, no sign 472
+   Mark full:step=rerank, change: worked …, fell back 0, no sign …
+   Time between the runs, full: 0 s
+   Answered searches with a search record, keywords_only: main 472 of 472, change 472 of 472
+   Time between the runs, keywords_only: 0 s
+   No mark: keyword-only searches do not rerank
+   Pipeline versions: main 1, change 1, shared …
+   Items removed: 0 created after the first run began, 0 deleted
+   ```
 
-- A run that measured too few cases of a kind is void: `analyze.py` says so and exits non-zero instead of reading as a pass.
-The minimum is nine tenths of the committed descriptors of that kind — 250 of the 278 kind-1 cases, 391 of the 435 kind-3 ones.
-A run refuses a case whose text has moved since the descriptors were built, and a few such refusals are normal (the run of 2026-11-05 refused one); a run that measured a handful measured a broken fixture, a half-loaded corpus or a server that stopped answering, and a handful of cases may never read as a pass.
+   then the comparison of each mode, with no line that starts with `Dry run finding:`, and last `Dry run verdict: pass` or `Dry run verdict: fail`.
+   Then run the gate: `proxied python3 scripts/search-measure/score_set.py gate --issue "$CHANGE_ISSUE" "${GATE[@]}"`.
+   It reuses the dry run's grades and prints last `Gate verdict: pass` or `Gate verdict: fail`.
 
-`serial120.json` is the 120 case ids of the latency sample, so a latency run is the same sample every time.
+### Timing a request header
+
+`score_set.py paired-times` measures the time that a request header adds to a search, such as `Dispatch-Reranker: on`.
+It asks each query of the set in two rounds, and in each round twice, one request directly after the other: once without the header (the off arm) and once with it (the on arm).
+In round 1 the on arm goes first when the first byte of the SHA-256 of the query's id is odd; round 2 asks the other arm first, so that a cache the first request warms favours neither arm.
+Round 2 starts after round 1 has asked every query.
+The client sends one request at a time, each `--gap` seconds (6 unless set) or more after the answer before it, or after it gave up on that answer.
+A request whose client time ran out may still run on the server while the next one starts.
+The run never asks a search again, but it may try a `/healthz` read up to 5 times.
+`--client-timeout` (60 s unless set) is longer than the bounds of the server (15 s for the search statement, 1 s for its fallback and less than 15 s for the reranker), so a client timeout means that Dispatch did not answer within them.
+`--stop-on-failures` stops the run at the first request after which 3 or more of the last 20 requests failed.
+A request fails when it gets no search answer with status 200: another status such as 401 or 503, a client timeout, a connection error, a fault of `dispatch proxy` or an invalid answer.
+The run writes the request it stops at, prints its summary and exits 1.
+It also exits 1 after its summary when an arm has no answer with status 200, with or without `--stop-on-failures`.
+`--query-ids FILE` asks only the queries that FILE names, one id on each line, in the set's order.
+`--commit` refuses the run before its first search when `/healthz` names another commit or cannot be read, and the run exits 1 after its summary when that is so after the last search.
+
+With `proxied` and the set file of the run sheet above:
+
+```bash
+proxied python3 scripts/search-measure/score_set.py paired-times --set set.jsonl.gz --url "$DISPATCH_URL" \
+  --half tuning --query-ids query-ids.txt --mode full --limit 20 --commit "$PRODUCTION_COMMIT" \
+  --paired-header Dispatch-Reranker=on --stop-on-failures --out times.jsonl
+```
+
+`--out` must name a new file in a directory that exists.
+Its first line holds the run's settings, each next line one request, and its last line the end of the run and, if the run stopped early, why.
+The run writes each line when its answer arrives, so a run cut short keeps the requests it made, and the summary of its file says that it was cut short.
+A request line holds:
+
+- `search`, the query's id in the set, `arm` (`on` or `off`), `round` (1 or 2) and `order` (1 or 2 within its pair);
+
+- `at`, when the request started, `wall_ms`, the client's time from the request to the whole answer, and `took_ms`, the time that Dispatch reports;
+
+- `status`, the HTTP status, or null for a request with no search answer, whose `error` is `timeout` for a client timeout, `invalid answer` for an answer with status 200 that is not a search answer, and the proxy's code, such as `PROXY_TRADE_REFUSED`, for a fault of `dispatch proxy`;
+
+- `rerank_fallback`, `timed_out` or `failed` when the reranker did not order the page;
+
+- `degraded`, the reason that Dispatch gives for an answer that leaves out a part of the search, such as `meaning_timeout`, or null;
+
+- `search_record`, the `search_id` of the answer, the id of the search's record;
+
+- `chars`, the length of the query's text in characters, and `keys_alone`, whether the text is written as issue keys alone, such as `ACME-1 ACME-2`;
+
+- `results`, the kind and the id of the answer's first 20 results, in order.
+
+The file holds no text of a query or of an item.
+
+At the end the run prints a summary, and `paired-times-summary --times FILE` prints it again from the file.
+Lines before it say when the run was cut short, when it stopped early, and when the server's commit changed or could not be read after the last request.
+Times count answers with status 200 alone.
+For each arm the summary gives the median and the p95 of the wall time, and the counts of 5xx, of 503, of client timeouts and of other failures.
+It also gives, for each arm, how many of its answers with status 200 were degraded, and how many for each reason: a degraded answer is no failure, and the run may exit 0 with every answer degraded.
+A query's difference is the mean, over the rounds whose two requests both answered 200, of on minus off.
+The summary gives the median and the p95 of these differences, each with a 95% bootstrap interval over queries (2,000 resamples with the seed `--seed`, 7 unless set), and the share of answered on-requests whose reranker fell back.
+It gives all of this for all queries, for the queries written as issue keys alone apart, as a control, and for the other queries by the length of their text: 1 to 12, 13 to 24, 25 to 48, and 49 or more characters.
+Dispatch leaves a search of issue keys alone in its own order, so that on and off should not differ, only when each key names a project that exists and that the caller can read.
+The reranker sends the text with each document it scores, and the keyword half of search reads each word, so the time may grow with the length.
+The edges double, so that each bucket holds a share of the set's agent queries, most of which are 13 to 48 characters long.
 
 ## A run, end to end
 
 ```bash
-cd packages/envoy && go build -o "$TMPDIR/envoy-dispatch" ./cmd/dispatch
+(cd packages/envoy && go build -o "$TMPDIR/envoy-dispatch" ./cmd/dispatch)
 python3 scripts/search-measure/harvest.py --out "$TMPDIR/corpus" --workers 24
 python3 scripts/search-measure/load_fixture.py --corpus "$TMPDIR/corpus" \
   --database searchfix --dsn "$LEGION_TEST_PG_DSN" --server "$TMPDIR/envoy-dispatch"
 ```
 
 Then serve the fixture with no embedder.
-With no AWS region reaching the process, `embed.NewBedrock` fails, the server logs `meaning search unavailable`, and `s.deps.Embedder` is nil, which is the branch `runKeywordOnlyDegraded` serves:
 
 ```bash
 env -u AWS_REGION -u AWS_DEFAULT_REGION -u AWS_CONFIG_FILE -u AWS_PROFILE \
@@ -122,7 +271,7 @@ env -u AWS_REGION -u AWS_DEFAULT_REGION -u AWS_CONFIG_FILE -u AWS_PROFILE \
   "$TMPDIR/envoy-dispatch"
 ```
 
-Build the cases once against the corpus, then run them. `run_search.py` reads the fixture's database URL from `FIXTURE_DATABASE_URL`, never from its command line, which every process on the machine can read:
+Build the cases once against the corpus, then run them.
 
 ```bash
 python3 scripts/search-measure/build_cases.py --corpus "$TMPDIR/corpus" \
@@ -138,5 +287,22 @@ python3 scripts/search-measure/run_search.py --cases scripts/search-measure/case
 python3 scripts/search-measure/analyze.py "$TMPDIR/out-all.jsonl" --serial "$TMPDIR/out-serial.jsonl"
 ```
 
-`cases.json` is the descriptor set as it was built against a harvest of 2026-11-05: 278 kind-1 descriptors and 435 kind-3 ones.
-A case whose sentence its document no longer holds is refused by the runner and counted, which is how a later harvest says what has moved under it.
+## A run against a deployment
+
+Set `DISPATCH_URL` to the deployment's URL and `DISPATCH_TOKEN_FILE` to the path of a file that contains its bearer token.
+Where the session's Dispatch credential is the broker's (`DISPATCH_TOKEN_BROKER=1`), there is no token file: run each command whose client names no token under `dispatch proxy --socket "$(mktemp -d)/socket" -- <command>`, and its reads of `DISPATCH_URL` go through the proxy with the session's broker token.
+Those commands are `run_search.py --url "$DISPATCH_URL"` with no `--token`, as here, `harvest.py` and `quality_candidates.py`, and `score_set.py`'s `read-set`, `score`, `outcome`, `gate` and `gate-check`, `run` and `paired-times` with `--url "$DISPATCH_URL"` and no `--bearer-file`, and `production` with no `DISPATCH_TOKEN_FILE`.
+The proxy sends no `/healthz`, which Dispatch answers without a credential, so `run` and `paired-times` read it straight from `DISPATCH_URL`.
+`analyze.py` and `score_set.py paired-times-summary` read no Dispatch and need none.
+Once any project is private, `quality_candidates.py` gets from `GET /api/v2/search-records` only the records of searches that name projects its credential sees, and the credential's own searches, unless that credential sees every project: a session's own are those that session made, and a personal token has none.
+
+```bash
+export DISPATCH_TOKEN_FILE=/path/to/dispatch-token
+unset FIXTURE_DATABASE_URL
+python3 scripts/search-measure/run_search.py --cases scripts/search-measure/cases.json \
+  --url "$DISPATCH_URL" --workers 1 --pace 1 --mode full --out "$TMPDIR/full.jsonl"
+python3 scripts/search-measure/run_search.py --cases scripts/search-measure/cases.json \
+  --url "$DISPATCH_URL" --workers 1 --pace 1 --out "$TMPDIR/keywords.jsonl"
+python3 scripts/search-measure/analyze.py "$TMPDIR/full.jsonl" --serial "$TMPDIR/full.jsonl"
+python3 scripts/search-measure/analyze.py "$TMPDIR/keywords.jsonl" --serial "$TMPDIR/keywords.jsonl"
+```

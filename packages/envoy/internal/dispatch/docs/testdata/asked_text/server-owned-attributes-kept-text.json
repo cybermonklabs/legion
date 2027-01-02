@@ -1,0 +1,22 @@
+{
+	"Markdown": "# Decisions\n\nIntro paragraph holds edited words.\n\n:::ask{#ask-transport urgency=\"high\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-01-02T03:04:05Z\"}\nWhich transport should we expose for the first release?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n\n:::ask{#ask-region urgency=\"med\" multiple=\"true\" state=\"open\"}\nWhich regions should host the service?\n\n- East: Close to most users\n- West: Close to the team\n:::\n\nClosing paragraph holds words.\n",
+	"Kept": "# Decisions\n\nIntro paragraph holds edited words.\n\n:::ask{#ask-transport urgency=\"high\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"2026-01-02T03:04:05Z\"}\nWhich transport should we expose for the first release?\n\n- REST: Matches the existing platform\n- gRPC: Adds streaming\n:::\n\n:::ask{#ask-region urgency=\"med\" multiple=\"true\" state=\"open\"}\nWhich regions should host the service?\n\n- East: Close to most users\n- West: Close to the team\n:::\n\nClosing paragraph holds words.\n",
+	"Token": "sha256:40af50824d0802f6af84ef31365cb489f412da37b42a2a0dafda753af05f4ce1",
+	"Blocks": null,
+	"Asks": [
+		{
+			"block_id": "ask-transport",
+			"state": "answered",
+			"answered_by": "alice",
+			"answered_at": "2026-01-02T03:04:05Z",
+			"selected": [
+				"REST"
+			],
+			"answer": "Ship REST first; streaming can wait."
+		},
+		{
+			"block_id": "ask-region",
+			"state": "open"
+		}
+	]
+}

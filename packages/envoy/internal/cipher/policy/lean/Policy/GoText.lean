@@ -1,17 +1,7 @@
-/-!
-# Go's strings, as `Evaluate`'s call tree reads them
+import CipherBytes
 
-Exact copies, for every Lean `String`, of the standard library functions `Evaluate`, `ProjectRule`
-and the `record` functions they call read a string with: `unicode.IsSpace`, `strings.TrimSpace`,
-`strings.Fields`, `strings.CutPrefix` and `strings.Contains` of one character, and
-`fold.ASCII`. A Lean `String` is valid UTF-8, so the branches of the Go functions that read a byte
-that is no rune are never taken here: the comparison sends valid UTF-8 alone.
--/
 namespace Policy
 
-/-- Go's `unicode.IsSpace`: in Latin-1, `\t`, `\n`, `\v`, `\f`, `\r`, space, U+0085 and U+00A0;
-above it, the rest of Unicode's White_Space: U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F,
-U+205F and U+3000. -/
 def goIsSpace (c : Char) : Bool :=
   let r := c.toNat
   if r ≤ 0xFF then
@@ -20,26 +10,27 @@ def goIsSpace (c : Char) : Bool :=
     r == 0x1680 || (0x2000 ≤ r && r ≤ 0x200A) || r == 0x2028 || r == 0x2029 || r == 0x202F ||
       r == 0x205F || r == 0x3000
 
-/-- Go's `strings.TrimSpace`: every leading and trailing rune `unicode.IsSpace` takes cut off. -/
+def segmentIsSpace (segment : Option Char × String) : Bool :=
+  (segment.1.map goIsSpace).getD false
+
 def trimSpace (s : String) : String :=
-  String.ofList ((s.toList.dropWhile goIsSpace).reverse.dropWhile goIsSpace).reverse
+  let leadingTrimmed := (CipherBytes.utf8Segments s).dropWhile segmentIsSpace
+  let trimmed := (leadingTrimmed.reverse.dropWhile segmentIsSpace).reverse
+  String.join (trimmed.map Prod.snd)
 
-/-- Go's `strings.Fields`: the runs of runes between runs of `unicode.IsSpace`, none empty. -/
 def fields (s : String) : List String :=
-  go s.toList []
+  go (CipherBytes.utf8Segments s) []
 where
-  /-- `cur` is the run being read, last rune first. -/
-  go : List Char → List Char → List String
-    | [], cur => if cur.isEmpty then [] else [String.ofList cur.reverse]
-    | c :: cs, cur =>
-      if goIsSpace c then
-        if cur.isEmpty then go cs [] else String.ofList cur.reverse :: go cs []
-      else go cs (c :: cur)
+  go : List (Option Char × String) → List String → List String
+    | [], cur => if cur.isEmpty then [] else [String.join cur.reverse]
+    | segment :: rest, cur =>
+      if segmentIsSpace segment then
+        if cur.isEmpty then go rest [] else String.join cur.reverse :: go rest []
+      else go rest (segment.2 :: cur)
 
-/-- `fold.ASCII`: `A`-`Z` lowered and every other character kept. -/
-def foldASCII (s : String) : String := s.map Char.toLower
+def foldASCII (s : String) : String :=
+  s.map fun c => if 65 ≤ c.toNat && c.toNat ≤ 90 then Char.ofNat (c.toNat + 32) else c
 
-/-- Go's `strings.CutPrefix`: what follows `pre`, where `s` opens with it. -/
 def cutPrefix (s pre : String) : Option String :=
   if pre.toList.isPrefixOf s.toList then some (String.ofList (s.toList.drop pre.length)) else none
 

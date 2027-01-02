@@ -1,126 +1,168 @@
-import { type ReactNode, useId, useState } from "react";
+import { Button } from "@legion/design/ui";
+import { hashKey } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useId, useRef, useState } from "react";
 
-import type { ArtifactOwner } from "../../api/client";
-import type { Ask } from "../../api/types";
-import { linkHoverText, linkText } from "../../theme/classes";
-import type { DwellRef } from "../shell/useDwell";
+import { useTooltips } from "../../components/tooltips";
+import { dangerText } from "../../theme/shell-classes";
+import { quoteWaiting } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
-import type { ThreadOrder } from "../threads/thread-order";
 import {
   AskReplyComposer,
   AskThread,
-  type AskThreadQuery,
-  type CreateReply,
+  type AskThreadProps,
   takesReply,
   UnsentReply,
   useUnsentReply,
 } from "./AskThread";
+import { QuoteRecoveryPlace, useQuoteRecovery } from "./quote-recovery-place";
 
-interface AskThreadDisclosureProps {
-  ask: Ask;
-  thread: AskThreadQuery;
-  createReply?: CreateReply;
-  embedded?: boolean;
-  /** Where a file pasted or dropped into the reply goes (`AskReplyComposer`). */
-  uploadOwner?: ArtifactOwner;
-  /** The shared thread read mark for the ask (`useMarkThreadRead`), placed on its newest reply
-   *  (`AskThread`). */
-  markNewest?: DwellRef;
-  /** The reply a deep link named (`AskThread`); only the Conversation passes one. */
-  currentReplyId?: string;
-  /** The order the thread reads in (`AskThread`), which also places this control and the
-   *  composer it reveals: under the question in Newest first, at the foot in Oldest first. */
-  order: ThreadOrder;
-  /** The ids of the replies the reader has not read (`AskThread`). */
-  unread?: ReadonlySet<string>;
-}
+const LINE = "mt-3 flex items-center any-pointer-coarse:min-h-11";
+
+type AskThreadDisclosureProps = Pick<
+  AskThreadProps,
+  | "ask"
+  | "thread"
+  | "embedded"
+  | "uploadOwner"
+  | "markNewest"
+  | "currentReplyId"
+  | "owner"
+  | "order"
+  | "quote"
+  | "unread"
+>;
 
 export function AskThreadDisclosure({
   ask,
   thread,
-  createReply,
   embedded = false,
   uploadOwner,
   markNewest,
   currentReplyId,
+  owner,
   order,
+  quote,
   unread,
 }: AskThreadDisclosureProps): ReactNode {
   const [composerOpen, setComposerOpen] = useState(false);
   const composerId = useId();
+  const retry = useRef<HTMLButtonElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const quoteName = quote === undefined ? undefined : hashKey(quote.key);
+  const openComposer = useCallback(() => setComposerOpen(true), []);
+  const {
+    quiet: quietQuote,
+    recoveryPlace,
+    region,
+    retried,
+    takeQuoteFocus,
+  } = useQuoteRecovery({
+    openComposer,
+    quoteName,
+    retry,
+    toggle,
+  });
   const unsentReply = useUnsentReply(ask);
+  const tooltips = useTooltips();
+  const messageId = useId();
   if (thread.isError) {
     const message =
       thread.error instanceof Error ? thread.error.message : "Unable to load replies.";
     return (
-      <button
-        aria-expanded="false"
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
-        onClick={() => {
-          void thread.refetch();
-        }}
-        title={message}
-        type="button"
-      >
-        Replies unavailable — retry
-      </button>
+      <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
+        <div className={LINE}>
+          <Button
+            aria-describedby={tooltips ? undefined : messageId}
+            aria-expanded="false"
+            onClick={() => {
+              retried();
+              void thread.refetch();
+            }}
+            ref={retry}
+            title={message}
+            variant="link"
+            wrap
+          >
+            Replies unavailable — retry
+          </Button>
+        </div>
+        {tooltips ? null : (
+          <p className={`mt-1 text-sm break-words ${dangerText}`} id={messageId}>
+            {message}
+          </p>
+        )}
+      </QuoteRecoveryPlace>
     );
   }
 
   const replyCount = (thread.data?.replies ?? []).length;
   if (replyCount === 0 && !takesReply(ask) && unsentReply === "") return null;
 
-  // The composer follows the control that reveals it, so the next Tab from the control lands in
-  // the field and a screen reader meets the expanded panel right after its button. The control is
-  // "Write a reply" so a screen reader can tell it from the form's own "Reply" submit button.
-  // The pair sits where the order puts a reply box: next to the newest message.
   const threadNode =
     replyCount === 0 ? null : (
       <AskThread
         ask={ask}
         currentReplyId={currentReplyId}
         embedded={embedded}
+        key="thread"
         markNewest={markNewest}
         order={order}
+        owner={owner}
+        quote={quote}
         showComposer={false}
         thread={thread}
         unread={unread}
       />
     );
-  // An open ask takes no reply composer: a reply the reader typed before it opened again stands
-  // in the composer's place, read-only (`useUnsentReply`).
   const composer = !takesReply(ask) ? (
     unsentReply === "" ? null : (
       <UnsentReply className="mt-3" text={unsentReply} />
     )
   ) : (
     <>
-      <button
-        aria-controls={composerId}
-        aria-expanded={composerOpen}
-        className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
-        onClick={() => setComposerOpen((open) => !open)}
-        type="button"
-      >
-        Write a reply
-      </button>
+      <div className={LINE}>
+        <Button
+          aria-controls={composerId}
+          aria-expanded={composerOpen}
+          onClick={() => setComposerOpen((open) => !open)}
+          ref={toggle}
+          variant="link"
+          wrap
+        >
+          Write a reply
+        </Button>
+      </div>
       {composerOpen ? (
         <div className="mt-2" id={composerId}>
-          <AskReplyComposer ask={ask} createReply={createReply} uploadOwner={uploadOwner} />
+          <AskReplyComposer
+            ask={ask}
+            quoteKey={quote?.key}
+            takeQuoteFocus={takeQuoteFocus}
+            uploadOwner={uploadOwner}
+          />
         </div>
       ) : null}
     </>
   );
 
-  return composerFirst(order) ? (
-    <>
-      {composer}
-      {threadNode}
-    </>
-  ) : (
-    <>
-      {threadNode}
-      {composer}
-    </>
+  return (
+    <QuoteRecoveryPlace
+      pending={composerOpen && takesReply(ask) && quoteWaiting(quoteName)}
+      quiet={quietQuote}
+      ref={recoveryPlace}
+      region={region}
+    >
+      {composerFirst(order) ? (
+        <>
+          {composer}
+          {threadNode}
+        </>
+      ) : (
+        <>
+          {threadNode}
+          {composer}
+        </>
+      )}
+    </QuoteRecoveryPlace>
   );
 }

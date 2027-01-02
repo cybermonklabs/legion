@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  In Claude Code, no message of another agent is lost when more than eight arrive during one tool call
+  and the session is then killed or cleared. The text of each older one is kept with the session's
+  records. The next start shows it before newer messages, and a `/clear` shows it in the new session.
+  A Claude Code session that starts while it cannot read its follows from the listener now waits: it
+  registers and receives messages after the first good read, and each message of that time shows once.
+time: 2026-12-29T01:50:00Z
+custom:
+  Issue: INFRA-8612

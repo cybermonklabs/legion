@@ -24,7 +24,7 @@ func TestRunPublishesPersistedAskOpenedEventID(t *testing.T) {
 			IssueKey: new("T-1"),
 			Question: "Which option?",
 			State:    "open",
-		}, model.ReferenceChanges{}),
+		}, model.ReferenceChanges{}, ""),
 	})
 	publisher := &recordingPublisher{}
 	stop := run(t, database, publisher, broker)

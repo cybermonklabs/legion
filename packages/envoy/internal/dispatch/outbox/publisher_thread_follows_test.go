@@ -2,31 +2,22 @@ package outbox
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// chooseThread records session's own choice on the thread rooted at root, as the PUT (follows) and
-// DELETE (leaves) of /api/v1/comments/{id}/followers/{session_id} record it, at the database's
-// clock_timestamp(), the clock a comment's created_at is written on.
 func chooseThread(t *testing.T, database *store.Store, root, session string, follows bool) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into comment_thread_follows (comment_id, session_id, follows, since)
-		values ($1, $2, $3, clock_timestamp())
-		on conflict (comment_id, session_id) do update set follows = excluded.follows, since = excluded.since
-	`, root, session, follows); err != nil {
-		t.Fatalf("record %s's choice on thread %s: %v", session, root, err)
-	}
+	storetest.FollowThreads(t, database, storetest.ThreadFollow{Root: root, Session: session, Follows: follows})
 }
 
-// TestASessionThatLeftAThreadIsLeftOutOfItsReplies appends comment events as the API writes them,
-// runs one batch of the outbox over them, and reads which sessions' own topics each event reached,
-// for a thread a session left. Each case's control is a session beside it that did not leave.
 func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -40,7 +31,6 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 		arrange func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck
 	}{
 		{
-			// The reported case.
 			name: "a person's reply, its edit and its delete reach the session that stayed and not the one that left",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
@@ -94,9 +84,6 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 			},
 		},
 		{
-			// A mention is a delivery of its own: one that reached the session delivered the
-			// comment, and one that failed leaves the copy to the outbox, under its key, for a
-			// session that left the thread as for any other.
 			name: "a reply that mentions a session that left the thread is left to the mention once it delivered, and published to when it failed",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
@@ -109,16 +96,16 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 				failed := seedThreadComment(t, database, "T-1", "", alice, &root)
 				seedMentionDelivery(t, database, failed, rooter.ID, "failed")
 				delivered := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: sent, ReplyTo: &root}, leaver.ID)
-				fallback := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: failed, ReplyTo: &root}, rooter.ID)
+				missed := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: failed, ReplyTo: &root}, rooter.ID)
+				seedIntents(t, database, delivered, sent)
+				seedIntents(t, database, missed, failed)
 				return []recipientCheck{
 					{event: delivered, want: nil},
-					{event: fallback, want: []string{rooter.ID}},
+					{event: missed, want: []string{rooter.ID}},
 				}
 			},
 		},
 		{
-			// A reply reopens a resolved thread, and the reopening reaches the thread root's
-			// author alone: not one that left the thread.
 			name: "a resolution and a reopening skip a root author that left the thread",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				root := seedThreadComment(t, database, "T-1", "", rooter, nil)
@@ -135,9 +122,6 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 			},
 		},
 		{
-			// On an issue nobody routes or claims, a person's comment reaches every session that
-			// wrote the issue's spec, whatever thread it is in; a spec writer that left this
-			// thread is left out of its replies there too. The control is the spec's other writer.
 			name: "a writer of the issue's spec that left the thread is left out of its replies on an unclaimed, unrouted issue",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				spec := seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer, stayer})
@@ -157,8 +141,6 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 			},
 		},
 		{
-			// An edit or a delete of the comment that heads a thread is that thread's: a writer of
-			// the document it is anchored on that left the thread hears neither.
 			name: "an edit and a delete of a thread's first comment skip a credit of its document that left the thread",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				notes := seedDocument(t, database, new("T-1"), "notes", writer, []model.Actor{writer, stayer})
@@ -174,20 +156,16 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 			},
 		},
 		{
-			// A leave and the session's newest comment in the thread at one instant: the leave
-			// stands, as the API and the read of the thread root's author take it.
 			name: "a leave made at the very instant of the session's newest comment in the thread stands",
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
 				own := seedThreadComment(t, database, "T-1", "", leaver, &root)
 				seedThreadComment(t, database, "T-1", "", stayer, &root)
-				chooseThread(t, database, root, leaver.ID, false)
-				if _, err := database.Pool.Exec(context.Background(), `
-					update comment_thread_follows set since = (select created_at from comments where id = $2)
-					where comment_id = $1 and session_id = $3
-				`, root, own, leaver.ID); err != nil {
-					t.Fatalf("set the leave to the instant of the session's comment: %v", err)
+				var written time.Time
+				if err := database.Pool.QueryRow(context.Background(), `select created_at from comments where id = $1`, own).Scan(&written); err != nil {
+					t.Fatalf("read the instant of the session's comment: %v", err)
 				}
+				storetest.FollowThreads(t, database, storetest.ThreadFollow{Root: root, Session: leaver.ID, Since: written})
 				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
 				created := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root})
 				return []recipientCheck{{event: created, want: []string{stayer.ID}}}
@@ -200,6 +178,105 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", nil)
 			checkSessionRecipients(t, database, tc.arrange(t, database, broker))
+		})
+	}
+}
+
+func checkFollowersSay(t *testing.T, arrange func(t *testing.T, database *store.Store, broker *events.Broker), want map[string]bool) {
+	t.Helper()
+	for name, marked := range map[string]bool{"marked": true, "with no mark": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			if !marked {
+				broker.LeaveRecipients()
+			}
+			arrange(t, database, broker)
+			publisher := &recordingPublisher{}
+			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+			if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+				t.Fatalf("scan batch: %v", err)
+			}
+			says := map[string]bool{}
+			for _, item := range publisher.all() {
+				says[item.Topic] = strings.Contains(item.Payload, `"follows_thread":true`)
+			}
+			for session, follows := range want {
+				if got, sent := says[contracts.LegacyAgentSubject(session)]; !sent || got != follows {
+					t.Errorf("the copy to %s: sent=%t follows_thread=%t, want sent with %t", session, sent, got, follows)
+				}
+			}
+		})
+	}
+}
+
+// The copy a failed mention keeps for a session that left the thread is not sent because the
+// session follows it, so it does not say so; a follower's copy of the same reply does.
+func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThread(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	leaver := model.Actor{Kind: "session", ID: "session-leaver"}
+	stayer := model.Actor{Kind: "session", ID: "session-stayer"}
+	for _, eventType := range []string{"comment.created", "comment.edited"} {
+		t.Run(eventType, func(t *testing.T) {
+			t.Parallel()
+			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) {
+				seedIssue(t, database, "T-1", nil)
+				root := seedThreadComment(t, database, "T-1", "", alice, nil)
+				seedThreadComment(t, database, "T-1", "", leaver, &root)
+				seedThreadComment(t, database, "T-1", "", stayer, &root)
+				chooseThread(t, database, root, leaver.ID, false)
+				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
+				seedMentionDelivery(t, database, reply, leaver.ID, "failed")
+				event := appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root}, leaver.ID)
+				if eventType == "comment.created" {
+					seedIntents(t, database, event, reply)
+				}
+			}, map[string]bool{leaver.ID: false, stayer.ID: true})
+		})
+	}
+}
+
+func TestAFollowersCopySaysSoUnlessTheRouteOrTheClaimSendsIt(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	routed := model.Actor{Kind: "session", ID: "session-routed"}
+	claimant := model.Actor{Kind: "session", ID: "session-claimant"}
+	follower := model.Actor{Kind: "session", ID: "session-follower"}
+	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
+		t.Run(eventType, func(t *testing.T) {
+			t.Parallel()
+			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) {
+				seedIssue(t, database, "T-1", new("session:"+routed.ID))
+				claimIssue(t, database, "T-1", claimant)
+				root := seedThreadComment(t, database, "T-1", "", alice, nil)
+				for _, writer := range []model.Actor{routed, claimant, follower} {
+					seedThreadComment(t, database, "T-1", "", writer, &root)
+				}
+				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
+				appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root})
+			}, map[string]bool{routed.ID: false, claimant.ID: false, follower.ID: true})
+		})
+	}
+}
+
+func TestAFollowersCopySaysSoWhereTheSpecCreditsTheSessionToo(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	creditedFollower := model.Actor{Kind: "session", ID: "session-credited-follower"}
+	credited := model.Actor{Kind: "session", ID: "session-credited"}
+	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
+		t.Run(eventType, func(t *testing.T) {
+			t.Parallel()
+			checkFollowersSay(t, func(t *testing.T, database *store.Store, broker *events.Broker) {
+				seedIssue(t, database, "T-1", nil)
+				seedSpec(t, database, "T-1", credited, []model.Actor{creditedFollower})
+				root := seedThreadComment(t, database, "T-1", "", alice, nil)
+				seedThreadComment(t, database, "T-1", "", creditedFollower, &root)
+				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
+				appendCommentEvent(t, database, broker, eventType, alice, model.Comment{ID: reply, ReplyTo: &root})
+			}, map[string]bool{creditedFollower.ID: true, credited.ID: false})
 		})
 	}
 }

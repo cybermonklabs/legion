@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// listenerEnv runs Check, as a component does before it registers anything, then Env, and returns
-// the environment one variable per line.
 func listenerEnv(c core.ListenerConfig, urls ...string) (string, error) {
 	if err := c.Check(); err != nil {
 		return "", err
@@ -21,15 +19,8 @@ func listenerEnv(c core.ListenerConfig, urls ...string) (string, error) {
 	return strings.Join(env, "\n"), err
 }
 
-// Where a value enters core, a value holding an nkey seed (bus.HoldsSeed) is refused naming
-// the field by its path, never quoting it, and nothing is rendered: the authorization's names,
-// rule entries and noAuthUser, Render's and StartScript's header lines, StartScript's server
-// arguments and config path, and the listener's machineId, allowed hosts, consumer-name setting
-// and NATS URLs.
-// Otherwise each would reach a refusal's %q, the rendered authorization, the start script
-// or the environment a watchdog writes as root. Each row's clean value, in the same place, is
-// accepted and reaches that output.
 func TestASeedInAnInputIsRefusedUnechoed(t *testing.T) {
+	t.Parallel()
 	const path = "/tmp/nats-server.conf"
 	const url = "nats://127.0.0.1:4222"
 	render := func(edit func(*core.Authorization)) (string, error) {
@@ -41,11 +32,7 @@ func TestASeedInAnInputIsRefusedUnechoed(t *testing.T) {
 		return placeholder().StartScript(header, args, configPath)
 	}
 	listener := core.ListenerConfig{MachineID: "example-host-a", Port: core.DefaultListenerPort}
-	// A field no output carries reaches only a refusal, so its clean value is accepted but not
-	// rendered: a pending user is never rendered.
 	unrendered := map[string]bool{"a pending user's name": true}
-	// split cuts v in two DNS labels; joined is text in either case with '.', '-', '_' and
-	// whitespace removed, as a reader joins a seed split over them.
 	split := func(v string) string { return v[:len(v)/2] + "." + v[len(v)/2:] }
 	joined := func(text string) string {
 		return strings.Map(func(r rune) rune {
@@ -59,8 +46,8 @@ func TestASeedInAnInputIsRefusedUnechoed(t *testing.T) {
 	rows := []struct {
 		name  string
 		call  func(v string) (string, error)
-		want  string // the refusal
-		input string // the core.InputError's input, when the refusal is one
+		want  string
+		input string
 		clean string
 	}{
 		{"a user's name", func(v string) (string, error) {
@@ -92,6 +79,11 @@ func TestASeedInAnInputIsRefusedUnechoed(t *testing.T) {
 				}
 			})
 		}, "noAuthUser holds an nkey seed (not echoed)", "", "example-fallback"},
+		{"privateProjectsDaemon", func(v string) (string, error) {
+			a := privateWithDaemon()
+			a.PrivateProjectsDaemon = v
+			return a.Render(header)
+		}, "privateProjectsDaemon holds an nkey seed (not echoed)", "", "example-daemon"},
 		{"Render's header line, lowercase", func(v string) (string, error) {
 			return placeholder().Render([]string{"fine", "a " + strings.ToLower(v)})
 		}, "header[1] holds an nkey seed (not echoed)", "", "clean"},
@@ -120,7 +112,7 @@ func TestASeedInAnInputIsRefusedUnechoed(t *testing.T) {
 		{"noAuthUser", func(v string) (string, error) {
 			return render(func(a *core.Authorization) {
 				if v == "example-fallback" {
-					return // the clean row: the fallback the placeholder already names
+					return
 				}
 				a.NoAuthUser = v
 			})
@@ -163,6 +155,7 @@ func TestASeedInAnInputIsRefusedUnechoed(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			out, err := row.call(readmeSeed)
 			require.False(t, shown(out), "the seed was rendered")
 			if err != nil {

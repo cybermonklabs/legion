@@ -8,22 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The backfill gives every role the store census holds to a node its node, its page and the
-// page's part_of the role, so that a database written before the publisher wrote them reads
-// zero differences once it has run. The census holds a role to a node wherever a row addresses
-// it now or an event of the log ever addressed it (addressedRoles), and the publisher writes one
-// only for the events it publishes from its own release on (outbox.deliveredGraph), so every role
-// an older database names is owed one.
-//
-// The rows and events are written as the API's handlers write them (addressingWrites) and no
-// outbox runs, which is what an older database holds: an issue routed to one role and then to
-// another, a message targeted at a role and a comment mentioning one, each with the event its
-// write appended, and an issue row routed to a role no event names. The census before the run
-// names each of those roles as a row with no node. After the run it reads zero differences, and
-// each role's node and page are the run's, caused by the first event that named the role, or by
-// the sentinel for the role only a row names. A second run writes nothing.
 func TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage(t *testing.T) {
 	const (
 		routedFirst = "backfill-route-first"
@@ -93,7 +80,6 @@ func TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage(t *testing.T) 
 	}
 }
 
-// backfilledRoles is the role kind's line of a backfill report.
 func backfilledRoles(t *testing.T, report BackfillReport) KindBackfill {
 	t.Helper()
 	for _, done := range report.Kinds {
@@ -105,14 +91,12 @@ func backfilledRoles(t *testing.T, report BackfillReport) KindBackfill {
 	return KindBackfill{}
 }
 
-// requireBackfilledRole fails unless role's node, its page and the page's one part_of the role
-// were written by the backfill and caused by cause.
 func requireBackfilledRole(t *testing.T, database *store.Store, role string, cause int64) {
 	t.Helper()
 	ctx := context.Background()
 	page := graphstore.RolePageID(role)
 	for _, node := range []struct{ kind, id string }{{graphstore.KindRole, role}, {graphstore.KindPage, page}} {
-		held, found, err := graphstore.ReadNode(ctx, database.Pool, node.kind, node.id)
+		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.kind, node.id)
 		if err != nil || !found {
 			t.Fatalf("read node %s %s: found %t, %v", node.kind, node.id, found, err)
 		}
@@ -131,7 +115,6 @@ func requireBackfilledRole(t *testing.T, database *store.Store, role string, cau
 	}
 }
 
-// storeSize counts every node and every tuple the store holds.
 func storeSize(t *testing.T, database *store.Store) (nodes, tuples int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -140,4 +123,59 @@ func storeSize(t *testing.T, database *store.Store) (nodes, tuples int64) {
 		t.Fatalf("count the store's rows: %v", err)
 	}
 	return nodes, tuples
+}
+
+func hideTheMessageTables(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, table := range []string{"messages", "message_deliveries", "message_blocks", "message_block_state",
+		"message_block_refs", "message_send_request_keys", "user_agent_thread_dismissed"} {
+		if _, err := database.Pool.Exec(context.Background(), `alter table `+table+` rename to hidden_`+table); err != nil {
+			t.Fatalf("hide %s: %v", table, err)
+		}
+	}
+}
+
+// Every stored message is a comment with the same id, so the backfill's session and role passes
+// read a moved post through its comment alone: with every message table gone, a message to a role
+// whose attempt reached a session still gives that session its node, and the role its node and its
+// page. No event names either, so only the rows the bridge carried to the comment side name them.
+func TestTheBackfillGivesAMovedPostsSessionAndRoleTheirNodesWithTheMessageTablesGone(t *testing.T) {
+	const (
+		role    = "backfill-moved-role"
+		session = "ses_backfill_moved_reader"
+	)
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		with project as (insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice') returning key)
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'MOVED-1', key, 1, 'Moved posts', '{"kind":"user","id":"alice"}', 'U0001' from project
+	`); err != nil {
+		t.Fatalf("write the issue: %v", err)
+	}
+	var message string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into messages (issue_key, author, body, target)
+		values ('MOVED-1', '{"kind":"user","id":"alice"}', 'For the role alone.', $1)
+		returning id::text
+	`, "role:"+role).Scan(&message); err != nil {
+		t.Fatalf("write the message to the role: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1::uuid, 1, 'steer', $2, 'sent')
+	`, message, session); err != nil {
+		t.Fatalf("write the attempt that reached %s: %v", session, err)
+	}
+	hideTheMessageTables(t, database)
+
+	if _, err := backfillSessions(ctx, database); err != nil {
+		t.Fatalf("backfill the sessions: %v", err)
+	}
+	if _, err := backfillRoles(ctx, database); err != nil {
+		t.Fatalf("backfill the roles: %v", err)
+	}
+	if _, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindSession, session); err != nil || !found {
+		t.Fatalf("read the node of %s, whom the moved post's attempt reached: found %t, %v", session, found, err)
+	}
+	requireBackfilledRole(t, database, role, graphstore.NoEvent)
 }

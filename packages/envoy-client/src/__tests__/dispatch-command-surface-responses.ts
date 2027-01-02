@@ -1,7 +1,4 @@
-/**
- * The answers of the fake Dispatch that dispatch-command-surface.test.ts runs every command
- * against: the ids, times and digests the record holds, and the body of each route's answer.
- */
+import type { ArchitectureSource } from "@legion/contracts";
 
 export const SESSION = "session-1";
 export const ISSUE = "DSP-1";
@@ -10,8 +7,6 @@ export const OTHER_UUID = "01234567-0000-4000-8000-000000000002";
 export const ARTIFACT_ID = "01234567-0000-4000-8000-00000000000a";
 const PLAN_ARTIFACT_ID = "01234567-0000-4000-8000-00000000000b";
 export const AT = "2026-01-02T03:04:05Z";
-// The commit a recorded check result stands at, and the digest of the check's words: a result
-// prints the first twelve characters of the one, and the other reaches no printed line.
 const COMMIT = "1111111111111111111111111111111111111111";
 const CHECK_SHA256 = "2222222222222222222222222222222222222222222222222222222222222222";
 
@@ -41,6 +36,7 @@ export function issueBody(key = ISSUE) {
     route: null,
     repo: "owner/repo",
     resolved_repo: "owner/repo",
+    due_date: null,
     created_by: actor,
     created_at: AT,
     updated_at: AT,
@@ -55,6 +51,53 @@ export function issueBody(key = ISSUE) {
     open_asks: [],
     children: [],
     referenced_by_count: 0,
+  };
+}
+
+export function issueReadBody(key = ISSUE, parts: readonly string[] = []) {
+  const {
+    artifacts,
+    route_status,
+    route_holder,
+    progress,
+    open_asks,
+    children,
+    referenced_by_count: _count,
+    ...issue
+  } = issueBody(key);
+  return {
+    ...issue,
+    ...(parts.includes("artifacts") ? { artifacts } : {}),
+    ...(parts.includes("progress") ? { progress } : {}),
+    ...(parts.includes("open_asks") ? { open_asks } : {}),
+    ...(parts.includes("children") ? { children } : {}),
+    ...(parts.includes("check_in") ? { check_in: null } : {}),
+    ...(parts.includes("reach")
+      ? {
+          reach: {
+            route_status,
+            route_holder,
+            route_status_reason: null,
+            holder_state: null,
+            last_seen: null,
+            takeable_at: null,
+          },
+        }
+      : {}),
+  };
+}
+
+export function needsChangeBody(
+  key: string,
+  sent: { readonly needs_add?: readonly string[]; readonly needs_remove?: readonly string[] }
+) {
+  const held = sent.needs_remove === undefined ? ["DSP-7"] : ["DSP-2", "DSP-7"];
+  const added = (sent.needs_add ?? []).filter((blocker) => !held.includes(blocker));
+  const removed = (sent.needs_remove ?? []).filter((blocker) => held.includes(blocker));
+  return {
+    ...issueBody(key),
+    blocked_by: [...held.filter((blocker) => !removed.includes(blocker)), ...added].sort(),
+    needs_change: { added, removed },
   };
 }
 
@@ -90,7 +133,6 @@ export function askBody() {
   };
 }
 
-/** `GET /api/v1/asks/{id}`: the ask with its thread, as `AskRead` carries it. */
 export function askReadBody() {
   return {
     ask: askBody(),
@@ -117,6 +159,15 @@ export function commentBody() {
     reply_to: null,
     created_at: AT,
     updated_at: AT,
+  };
+}
+
+export function commentFollowersBody() {
+  return {
+    followers: [
+      { session_id: SESSION, title: "Record the command surface", how: "writer" },
+      { session_id: "session-2", title: "", how: "explicit" },
+    ],
   };
 }
 
@@ -148,8 +199,6 @@ export function artifactBody(name = "design.md", kind = "doc") {
   };
 }
 
-/** The issue's plan document: the one `dispatch plan-approve` resolves, by the `plan_artifact_id`
- *  the issue detail names it under. It carries the version that command's example approves. */
 function planArtifactBody() {
   return {
     ...artifactBody("plan.md"),
@@ -158,8 +207,6 @@ function planArtifactBody() {
   };
 }
 
-/** `POST /api/v1/artifacts/{id}/plan-reviews`: the plan review's approval, which carries no ask,
- *  since no plan approval ever reaches a human's Inbox. */
 export function planReviewBody() {
   return {
     id: UUID,
@@ -170,14 +217,11 @@ export function planReviewBody() {
     reason: null,
     ask_id: null,
     kind: "plan_review",
+    carries_version: null,
     created_at: AT,
   };
 }
 
-/** `POST /api/v1/artifacts/{id}/versions/{number}/reviews`: the person's approval of the issue's
- *  spec at the version `dispatch review`'s example names. The person is the one the token names,
- *  and the act names the session the token proved; no request was open, so the review answers no
- *  ask. */
 export function reviewBody() {
   return {
     id: UUID,
@@ -188,14 +232,13 @@ export function reviewBody() {
     reason: null,
     ask_id: null,
     kind: "person",
+    carries_version: null,
     created_at: AT,
     content_sha256: null,
     content_sha256_source: null,
   };
 }
 
-/** What a check compares its results with: the head of the issue's pull request, at the commit
- *  the one recorded result stands at, as Dispatch read it. */
 function checkBasisBody() {
   return {
     kind: "pull_request",
@@ -205,9 +248,6 @@ function checkBasisBody() {
   };
 }
 
-/** One result of one check, as `CheckResult` carries it. Where the result's commit stands and
- *  whether the check's words moved since are computed when results are read, so the record
- *  route's own answer leaves them out and `read` fills them in for the read route. */
 function checkResultBody(read?: Record<string, unknown>) {
   return {
     id: UUID,
@@ -236,8 +276,6 @@ function checkResultBody(read?: Record<string, unknown>) {
   };
 }
 
-/** `GET /api/v1/issues/{key}/results`: the issue's one check with the result recorded against it.
- *  The line each check prints carries no age, so the row is a filled one. */
 export function issueResultsBody() {
   return {
     issue: ISSUE,
@@ -257,6 +295,7 @@ export function issueResultsBody() {
         sha256: CHECK_SHA256,
         compared_with: [checkBasisBody()],
         pass_stands: { answer: "yes", roles: ["implementer"] },
+        repo: "acme/widgets",
         results: [
           checkResultBody({
             commit_stands: { answer: "at_basis", basis: checkBasisBody() },
@@ -268,8 +307,6 @@ export function issueResultsBody() {
   };
 }
 
-/** `POST /api/v1/issues/{key}/results`: the stored result and the pull-request body line Dispatch
- *  writes for it (`checkResultLine`), so every writer writes one grammar. */
 export function checkResultRecordedBody() {
   return {
     result: checkResultBody(),
@@ -277,8 +314,6 @@ export function checkResultRecordedBody() {
   };
 }
 
-/** `GET /api/v1/issues/{key}/coverage`: a spec that marks no requirements, which Dispatch answers
- *  with no requirement rows and the one gap line that says so. */
 export function coverageBody() {
   return {
     issue: ISSUE,
@@ -301,9 +336,6 @@ export function handoffBody() {
   };
 }
 
-/** `GET /api/v1/issues/{key}/steps`: one ended run and one still running, so the record holds a
- *  line of each and the `-` of a field with no value. The ended run names its set model and two
- *  models that answered it, so the record holds a share of each. */
 export function stepsBody() {
   const run = {
     issue: ISSUE,
@@ -337,6 +369,9 @@ export function stepsBody() {
             started_at: AT,
             ended_at: AT,
             result: "passed",
+            start_commit: COMMIT,
+            end_commit: COMMIT,
+            fix_check: "k-ci",
           },
           {
             ...run,
@@ -352,6 +387,9 @@ export function stepsBody() {
             started_at: AT,
             ended_at: null,
             result: "",
+            start_commit: COMMIT,
+            end_commit: null,
+            fix_check: null,
           },
         ],
       },
@@ -359,52 +397,43 @@ export function stepsBody() {
   };
 }
 
-/** `GET /api/v1/projects/{key}/plans`: one finished issue Legion ran and rated, so the record
- *  holds the issue's whole line. Its start, its retro's end, its last end and its close are four
- *  times, and the last end is an hour and a half after the start, as `duration_seconds` counts
- *  it, so a line that printed one of the four in place of another reads differently. Its three
- *  counts of step records differ too, so a line that swapped two of them reads differently. */
-export function plansBody() {
+export function finishedIssueBody() {
   return {
-    project: "INFRA",
-    issues: [
-      {
-        issue: "INFRA-1",
-        title: "Retry failed webhook deliveries",
-        closed_at: AT,
-        plan: {
-          id: UUID,
-          issue: "INFRA-1",
-          generation: 1,
-          source: "default",
-          artifact_id: null,
-          version: null,
-          tasks: [
-            {
-              id: "default",
-              steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
-            },
-          ],
+    issue: "INFRA-1",
+    title: "Retry failed webhook deliveries",
+    closed_at: AT,
+    plan: {
+      id: UUID,
+      issue: "INFRA-1",
+      generation: 1,
+      source: "default",
+      artifact_id: null,
+      version: null,
+      tasks: [
+        {
+          id: "default",
+          steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
         },
-        ratings: [
-          {
-            rating: 4,
-            reason: "The plan fit the work.",
-            step_id: OTHER_UUID,
-            ended_at: "2026-01-02T02:40:05Z",
-          },
-        ],
-        started_at: "2026-01-02T01:31:05Z",
-        ended_at: "2026-01-02T03:01:05Z",
-        duration_seconds: 5400,
-        failed_steps: 1,
-        set_model_steps: { on: 3, off: 1, unknown: 2 },
+      ],
+    },
+    ratings: [
+      {
+        rating: 4,
+        reason: "The plan fit the work.",
+        step_id: OTHER_UUID,
+        ended_at: "2026-01-02T02:40:05Z",
       },
     ],
+    started_at: "2026-01-02T01:31:05Z",
+    ended_at: "2026-01-02T03:01:05Z",
+    duration_seconds: 5400,
+    failed_steps: 1,
+    set_model_steps: { on: 3, off: 1, unknown: 2 },
+    fixes: 1,
   };
 }
 
-export function architectureSource() {
+export function architectureSource(fields: Partial<ArchitectureSource> = {}) {
   return {
     project: "CORE",
     repo: "acme/infra",
@@ -416,11 +445,10 @@ export function architectureSource() {
     last_commit: "abc1234",
     last_error: null,
     components: 3,
+    ...fields,
   };
 }
 
-/** `PUT` and `DELETE /api/v1/projects/{key}/proven-sessions`: the project as the project list
- *  shows it, its setting as the write left it. */
 export function projectBody(provenSessions: boolean) {
   return {
     key: "CORE",
@@ -432,9 +460,6 @@ export function projectBody(provenSessions: boolean) {
   };
 }
 
-/** `POST` and `GET /api/v1/deploys`: the program's deploy at the example's commit, as a caller's
- *  own write records it, so the record holds the line `dispatch deploy` and `dispatch deploys`
- *  print of it. */
 export function deployBody() {
   return {
     id: 1,
@@ -450,12 +475,24 @@ export function deployBody() {
   };
 }
 
-/** `GET /api/v1/priorities`: one live priority with work under it, and one issue in each of the
- *  two faults, so the record holds every line `dispatch priorities` can print. Neither faulted
- *  issue is claimed, so the run reads no agent list and no printed line carries a liveness. */
+export function specSourceBody(project: string, repo: string, branch: string) {
+  return {
+    project,
+    repo,
+    branch,
+    enabled: true,
+    created_by: actor,
+    created_at: AT,
+    updated_at: AT,
+  };
+}
+
 export function prioritiesBody() {
   return {
-    priorities: [
+    limit: 200,
+    offset: 0,
+    total: 1,
+    items: [
       {
         id: "ship-the-daemon",
         title: "Ship the daemon",

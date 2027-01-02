@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A document that Dispatch rebuilt holds its text once. The server now closes a page that still holds the replaced history at its first message, before its text arrives, so an open tab no longer adds the old text beside the new.
+  A rebuild with no new Markdown keeps every edit that Dispatch could add to the document's text, its comments among them, where the stored updates still give a document that Dispatch can read and store. Before, it always restored the latest saved version. The answer's new `source` says which one it took: `stored_updates`, `saved_version` or `markdown`.
+  While a process of another build may hold the document during a deploy, a rebuild answers `409 DOCUMENT_LIVE`, and where only a newer build knows an element of the document, the `409 DOC_NEWER_CONTENT` says when the document can be rebuilt.
+  Window focus reconnects a page whose socket stopped answering, and keeps its unsent edits available beside the rebuilt document. It also opens the rebuilt document where a page, an Inbox pane or the list of unsent edits could not read it before.
+  Rebuild logs count waiting edits while their stored boundaries remain; where compaction merged those boundaries, they report the count as unknown beside the waiting items, clients and delete ranges.
+time: 2026-12-29T00:30:00Z
+custom:
+  Issue: INFRA-7364

@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// pauseLine is one owner of the daemon's half of a pause whose line says what its transaction
-// wrote: seed builds the fixture on a pause rig of its own and answers it with act, the owner's
-// run on the store it is given, and wrote, which reads the run's durable write on the rig's own
-// pool. match is SQL that only the transaction of the owner's line sends, which the cut meets, and
-// line is the line's message.
 type pauseLine struct {
 	name, line, match string
 	seed              func(t *testing.T) (r *pauseRig, act func(st *store.Store) error, wrote func() bool)
@@ -23,14 +18,12 @@ type pauseLine struct {
 
 func pauseLines() []pauseLine {
 	return []pauseLine{
-		{name: "the catch-up after a pause", match: "insert into project_pause_stops",
+		{name: "fresh pause creates no catch-up stop",
 			line: "pause: the catch-up asked the stop of live roles the pause's transaction did not name",
 			seed: func(t *testing.T) (*pauseRig, func(*store.Store) error, func() bool) {
 				r := newPauseRig(t)
 				sup, _ := r.supervisor()
 				r.pauses.supervisor = sup
-				// A launch that passed the gate before the flag was set: live on its machine, and named
-				// by no stop of the pause's transaction.
 				launchedClaim(t, sup, pauseIssue, pauseIssue, claim.RoleImplementer)
 				held := r.pauseLegion()
 				return r, func(st *store.Store) error {
@@ -40,18 +33,17 @@ func pauseLines() []pauseLine {
 					},
 					func() bool { return len(r.stops(held.ID, claim.RoleImplementer)) == 1 }
 			}},
-		{name: "the boot's ask of a live role's stop", match: "insert into project_pause_stops",
+		{name: "boot creates no stop of a live role",
 			line: "pause: the boot asked the stop of the live roles the project's pause has not stopped",
 			seed: func(t *testing.T) (*pauseRig, func(*store.Store) error, func() bool) {
 				r := newPauseRig(t)
 				held := r.pauseLegion()
-				// A role an earlier daemon launched before the pause reached it.
-				if err := r.st.PutClaim(r.ctx, r.claim(claim.RoleImplementer, supervise.StateIdle)); err != nil {
+				if _, err := r.st.PutClaim(r.ctx, r.claim(claim.RoleImplementer, supervise.StateIdle)); err != nil {
 					t.Fatalf("seed the implementer's claim: %v", err)
 				}
 				return r, func(st *store.Store) error {
 						r.pauses.store = st
-						return r.pauses.askBootStops(r.ctx, held)
+						return r.pauses.askBootStops(r.ctx, held, plan{}.claimCall)
 					},
 					func() bool { return len(r.stops(held.ID, claim.RoleImplementer)) == 1 }
 			}},
@@ -60,28 +52,26 @@ func pauseLines() []pauseLine {
 			seed: func(t *testing.T) (*pauseRig, func(*store.Store) error, func() bool) {
 				r := newPauseRig(t, claim.RoleImplementer)
 				held := r.pauseLegion()
-				// The implementer's stop, held for its turn: its row waits on its bounded retry.
 				if _, err := r.pool.Exec(r.ctx, `update outbox set next_at = now() + interval '10 minutes'
 					where payload->>'op' = 'pause_stop'`); err != nil {
 					t.Fatal(err)
 				}
 				return r, func(st *store.Store) error {
 						r.pauses.store = st
-						return r.pauses.askBootStops(r.ctx, held)
+						return r.pauses.askBootStops(r.ctx, held, plan{}.claimCall)
 					},
 					func() bool {
 						return r.count(`select count(*) from outbox where payload->>'op' = 'pause_stop' and next_at > now()`) == 0
 					}
 			}},
-		{name: "a stop row the executor ends", match: "update project_pause_stops",
+		{name: "the executor cancels a legacy stop", match: "update project_pause_stops",
 			line: "outbox pause stop ended its stop row",
 			seed: func(t *testing.T) (*pauseRig, func(*store.Store) error, func() bool) {
 				r := newPauseRig(t, claim.RoleTester)
 				held := r.pauseLegion()
-				// No machine of the tester: its stop row ends failed.
 				sup, _ := r.supervisor()
 				runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, project: "legion",
-					dispatchProject: "LEGION", log: r.pauses.log, now: time.Now}
+					dispatchProject: "LEGION", log: r.pauses.log, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 				row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue, Role: claim.RoleTester,
 					Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())
 				return r, func(st *store.Store) error {
@@ -90,16 +80,12 @@ func pauseLines() []pauseLine {
 					},
 					func() bool {
 						stops := r.stops(held.ID, claim.RoleTester)
-						return len(stops) == 1 && stops[0] == (pauseStopRecord{end: store.PauseStopFailed})
+						return len(stops) == 1 && stops[0] == (pauseStopRecord{end: store.PauseStopCancelled})
 					}
 			}},
 	}
 }
 
-// Each owner of the daemon's half of a pause whose line says what its transaction wrote writes the
-// line as the hook of that commit. The owner runs once on a store whose COMMIT is cut before it
-// reaches PostgreSQL: the transaction rolls back, its write is not there, and no line is. The
-// owner runs again on the direct store and commits: the write is there, and the line once.
 func TestAPauseLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	for _, tc := range pauseLines() {
@@ -113,6 +99,15 @@ func TestAPauseLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(t *te
 				t.Fatalf("lines before the owner ran = %d, want 0: the case proves nothing", got)
 			}
 			direct := r.st
+			if tc.match == "" {
+				if err := act(direct); err != nil {
+					t.Fatal(err)
+				}
+				if wrote() || lines() != 0 {
+					t.Fatalf("fresh Pause created a stop or a stop log:\n%s", r.logs.String())
+				}
+				return
+			}
 			faulted, fault := faultedStoreOf(t, direct)
 
 			fired := fault.Cut(tc.match, testdb.CutBeforeCommit)

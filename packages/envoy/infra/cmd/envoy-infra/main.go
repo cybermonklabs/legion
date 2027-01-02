@@ -1,9 +1,3 @@
-// Command envoy-infra is envoy-infra's command line. seed writes a NATS nkey user seed into a
-// secret store and checks and verifies the one stored there (package seed); render prints what the
-// AWS components register, for a program that needs it outside Pulumi (package render); routes
-// records a clustered hub's pods at its route authorization's env stage and checks its routes once
-// authorization is on (package routes); and `envoy-infra --version` prints the release it was built
-// as.
 package main
 
 import (
@@ -14,56 +8,103 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/sjawhar/envoy/infra/accountgate"
+	"github.com/sjawhar/envoy/infra/barrierread"
+	"github.com/sjawhar/envoy/infra/buckets"
+	"github.com/sjawhar/envoy/infra/census"
+	"github.com/sjawhar/envoy/infra/fanoutcmd"
+	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
+	"github.com/sjawhar/envoy/infra/topology"
+	"github.com/sjawhar/envoy/internal/intake/queue"
 )
 
-var version = "0.0.0-dev" // -ldflags "-X main.version=<X.Y.Z>" in the release job
+var version = "0.0.0-dev"
 
-// stores are the secret stores `envoy-infra seed --store` names.
 var stores = seed.Stores{seed.AWSSecretsManager: seed.AWS, seed.GCPSecretManager: seed.GCP}
 
-// main cancels the command's context on an interrupt or SIGTERM rather than dying at once, so a
-// write in flight ends as the command reports any write whose answer never came: with the public
-// key it printed before the write and an error telling the operator to check the secret.
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "census" {
+		signal.Ignore(syscall.SIGPIPE)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, stores, routes.OpenKubectl)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, openers{stores: stores, routes: routes.OpenKubectl, stack: barrierread.Open, cluster: kubeclient.InCluster})
 	stop()
 	os.Exit(code)
 }
 
-// run runs the command line args, the words after the program's name, and returns its exit code.
-// stores are the seed command's stores, and open the Source the routes command reads a hub through.
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener) int {
+type openers struct {
+	stores  seed.Stores
+	routes  routes.Opener
+	stack   barrierread.Opener
+	cluster accountgate.Opener
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, open openers) int {
+	if len(args) > 0 && args[0] == "census" {
+		return census.Command(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "seed" {
-		return seed.Command(ctx, args[1:], stdout, stderr, stores)
+		return seed.Command(ctx, args[1:], stdout, stderr, open.stores)
 	}
 	if len(args) > 0 && args[0] == "render" {
 		return render.Command(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "buckets" {
+		return buckets.Command(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "intake" {
+		return runIntake(ctx, args[1:], stdout, stderr, queue.Open)
+	}
 	if len(args) > 0 && args[0] == "routes" {
-		return routes.Command(ctx, args[1:], stdout, stderr, open)
+		return routes.Command(ctx, args[1:], stdout, stderr, open.routes)
+	}
+	if len(args) > 0 && args[0] == "topology" {
+		return topology.Command(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && (args[0] == "barrier-read" || args[0] == "step-read") {
+		return barrierread.Command(ctx, args[0], args[1:], stdout, stderr, open.stack)
+	}
+	if len(args) > 0 && args[0] == "accounts-compare" {
+		return accountgate.Command(ctx, args[1:], stdout, stderr, open.cluster)
+	}
+	if len(args) > 0 && args[0] == "fanout" {
+		return fanoutcmd.Command(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "aws-role-token" {
+		return runAWSRoleToken(ctx, args[1:], stderr)
 	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
-			fmt.Fprintf(stderr, "envoy-infra: could not print the version: %v\n", err)
+			stderrf(stderr, "envoy-infra: could not print the version: %v\n", err)
 			return 1
 		}
 		return 0
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		// The words given are not echoed: a seed pasted there must not reach the terminal.
-		fmt.Fprintln(stderr, "envoy-infra: the command is seed, render or routes, or --version alone")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, barrier-read, step-read, accounts-compare, fanout, aws-role-token, or --version alone\n")
 	}
-	fmt.Fprintln(stderr, "usage: envoy-infra --version")
-	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
+	stderrf(stderr, "usage: envoy-infra --version\n")
+	seed.Command(ctx, []string{"--help"}, stdout, stderr, open.stores)
 	render.Command([]string{"--help"}, stdout, stderr)
-	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
+	buckets.Command(ctx, []string{"--help"}, stdout, stderr)
+	stderrf(stderr, "%s", resendUsage)
+	routes.Command(ctx, []string{"--help"}, stdout, stderr, open.routes)
+	topology.Command(ctx, []string{"--help"}, stdout, stderr)
+	census.Usage(stderr)
+	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, open.stack)
+	accountgate.Command(ctx, []string{"--help"}, stdout, stderr, open.cluster)
+	fanoutcmd.Command(ctx, []string{"--help"}, stdout, stderr)
+	awsRoleTokenUsage(stderr)
 	if help {
 		return 0
 	}
 	return 2
+}
+
+func stderrf(stderr io.Writer, format string, args ...any) {
+	_, _ = fmt.Fprintf(stderr, format, args...)
 }

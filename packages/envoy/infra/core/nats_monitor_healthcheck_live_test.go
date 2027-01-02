@@ -3,33 +3,36 @@
 package core_test
 
 import (
-	"context"
 	"encoding/json"
-	"io"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
-// healthCheckArgs are the server arguments the README gives aws:NatsService, the store left out: the
-// task's health check reads monitoring on 8222, which --http_port opens.
-var healthCheckArgs = []string{"-js", "--http_port", "8222"}
+type memberHealthFixture struct {
+	command, config, root  string
+	tools, loader, busybox string
+}
 
-// taskHealthCheck is the NATS container's health check command as aws:NatsService registers it in
-// the task definition for a, and the configuration its start script writes. ECS runs a CMD-SHELL
-// health check with /bin/sh -c in the container.
-func taskHealthCheck(t *testing.T, a core.Authorization) (command, config string) {
+func taskHealthCheck(t *testing.T, auth core.Authorization, member rendering.NatsMemberConfig) memberHealthFixture {
 	t.Helper()
-	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
-	launch, err := rendering.NatsLaunch(&a, nil, healthCheckArgs, configPath)
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "data"), 0o700))
+	const configPath = "nats-server.conf"
+	launch, err := rendering.NatsLaunch(&auth, nil, nil, configPath)
+	require.NoError(t, err)
+	launch, err = launch.Member(member)
 	require.NoError(t, err)
 	var defs []map[string]any
 	require.NoError(t, json.Unmarshal([]byte(rendering.NatsContainerDefinitions(rendering.NatsContainers{
@@ -42,63 +45,96 @@ func taskHealthCheck(t *testing.T, a core.Authorization) (command, config string
 	require.Equal(t, "CMD-SHELL", check[0])
 	script := nats["command"].([]any)[0].(string)
 
-	// Run the start script with a stub nats-server first on PATH: it writes the configuration the
-	// task's server reads and its exec ends at once.
-	runStartScript(t, script)
-	written, err := os.ReadFile(configPath)
-	require.NoError(t, err)
-	return check[1].(string), string(written)
-}
-
-// runTaskHealthCheck runs the hub's image on config with healthCheckArgs, as the task's start
-// script execs nats-server, waits until monitoring answers on 127.0.0.1, and then runs the task's
-// health check command in the container, as ECS does. The container starts on config itself,
-// with no restart (testnats.StartImageReady says why): in envoy-infra-go a restart of it once
-// failed, "address already in use". It fails as UNKNOWN when the container's loopback has no IPv6
-// address: there `localhost` names 127.0.0.1 alone, and no run can tell a health check that reads
-// only 127.0.0.1 from one that reads either loopback.
-func runTaskHealthCheck(t *testing.T, config, command string) (int, string) {
-	t.Helper()
-	ctx := context.Background()
-	ctr, _ := testnats.StartImageReady(t, testnats.HubImage, config, healthCheckArgs)
-
-	run := func(cmd string) (int, string) {
-		code, r, err := ctr.Exec(ctx, []string{"/bin/sh", "-c", cmd})
-		require.NoError(t, err)
-		out, err := io.ReadAll(r)
-		require.NoError(t, err)
-		return code, strings.TrimSpace(string(out))
+	tools, loader, busybox := imageWget(t)
+	shell := core.ShellJoin([]string{loader, "--library-path", tools, busybox})
+	for _, applet := range []string{"touch", "wget"} {
+		launcher := "#!/bin/sh\nexec " + shell + " " + applet + " \"$@\"\n"
+		require.NoError(t, testexec.WriteFile(filepath.Join(tools, applet), []byte(launcher), 0o700))
 	}
-	code, v6 := run("cat /proc/sys/net/ipv6/conf/lo/disable_ipv6")
-	require.Equal(t, 0, code, "read the container's loopback IPv6 setting: %s", v6)
-	require.True(t, strings.HasSuffix(v6, "0"), "UNKNOWN: this container's loopback has no IPv6 (disable_ipv6 %q), so localhost names 127.0.0.1 alone and the run cannot see the defect", v6)
-	require.Eventually(t, func() bool {
-		code, _ := run("wget -qO- http://127.0.0.1:8222/healthz")
-		return code == 0
-	}, 30*time.Second, 200*time.Millisecond, "monitoring never answered on 127.0.0.1:8222")
-	return run(command)
+	require.NoError(t, testexec.WriteFile(filepath.Join(tools, "nats-server"), []byte("#!/bin/sh\nexit 0\n"), 0o700))
+	script = strings.ReplaceAll(script, "/data", "./data")
+	script = strings.ReplaceAll(script, "/bin/busybox", shell)
+	cmd := exec.CommandContext(testwait.Context(t), loader, "--library-path", tools, busybox, "sh", "-ec", script)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"ENVOY_NATS_ROUTE_PASSWORD="+strings.Repeat("p", 32))
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "the member's startup script: %s", out)
+	config, err := os.ReadFile(filepath.Join(root, configPath))
+	require.NoError(t, err)
+	return memberHealthFixture{check[1].(string), string(config), root, tools, loader, busybox}
 }
 
-// TestThePrivateTasksHealthCheckPasses (found by the tester of #4118 at ca09cdf594): beside
-// privateProjects the start script binds monitoring to 127.0.0.1, and aws:NatsService's container
-// health check, `wget -qO- http://localhost:8222/healthz`, must still pass in the task. On the hub's
-// image (nats:2.15.1-alpine) busybox wget takes ::1 for localhost when the loopback has IPv6, the
-// Linux default, and finds nothing listening there, so ECS would take the container for unhealthy.
+func (f memberHealthFixture) start(t *testing.T, config string) *releaseServer {
+	t.Helper()
+	// The startup script and startRelease both set the store directory. Pass the relocated
+	// member path through the helper's flag so NATS takes one declaration.
+	const store = "  store_dir: \"./data\"\n"
+	require.Contains(t, config, store)
+	return startRelease(t, strings.Replace(config, store, "", 1), filepath.Join(f.root, "data"))
+}
+
+func (f memberHealthFixture) run(t *testing.T, server *releaseServer) (int, string) {
+	t.Helper()
+	monitor, err := url.Parse(server.MonitorURL)
+	require.NoError(t, err)
+	command := strings.ReplaceAll(f.command, ":8222/", ":"+monitor.Port()+"/")
+	command = strings.ReplaceAll(command, "/data", "./data")
+	cmd := exec.CommandContext(testwait.Context(t), f.loader, "--library-path", f.tools, f.busybox, "sh", "-c", command)
+	cmd.Dir = f.root
+	cmd.Env = []string{"PATH=" + f.tools}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		var exit *exec.ExitError
+		require.ErrorAs(t, err, &exit)
+		return exit.ExitCode(), string(out)
+	}
+	return 0, string(out)
+}
+
 func TestThePrivateTasksHealthCheckPasses(t *testing.T) {
-	a := privateOnly()
-	command, config := taskHealthCheck(t, a)
-	require.Contains(t, config, "\nhttp: \"127.0.0.1:0\"\n", "the private start script binds monitoring to loopback")
-	code, out := runTaskHealthCheck(t, config, command)
-	require.Equal(t, 0, code, "the task's health check %q failed in the private task: %s", command, out)
+	t.Parallel()
+	member := taskHealthCheck(t, privateOnly(), rendering.NatsMemberConfig{Name: "private", Primary: true})
+	require.Contains(t, member.config, "\nhttp: \"127.0.0.1:0\"\n", "the private member binds monitoring to loopback")
+	require.Contains(t, member.command, "http://127.0.0.1:", "the private health probe must not resolve localhost to IPv6")
+	code, out := member.run(t, member.start(t, member.config))
+	require.Equal(t, 0, code, "the private member's health check: %s", out)
 }
 
-// TestThePublicTasksHealthCheckPasses is the control, which shows the run above can pass: the same
-// task without privateProjects, whose monitoring is on every address, passes the same health check.
 func TestThePublicTasksHealthCheckPasses(t *testing.T) {
+	t.Parallel()
 	a := privateOnly()
 	a.PrivateProjects = false
-	command, config := taskHealthCheck(t, a)
-	require.NotContains(t, config, "http:")
-	code, out := runTaskHealthCheck(t, config, command)
-	require.Equal(t, 0, code, "the task's health check %q failed in the public task: %s", command, out)
+	member := taskHealthCheck(t, a, rendering.NatsMemberConfig{Name: "public", Primary: true})
+	require.Contains(t, member.config, "\nhttp: \"127.0.0.1:8222\"\n", "the public member binds monitoring to loopback")
+	code, out := member.run(t, member.start(t, member.config))
+	require.Equal(t, 0, code, "the public member's health check: %s", out)
+}
+
+func TestOnlyTheFirstMemberCanBootstrapWithoutJetStreamQuorum(t *testing.T) {
+	t.Parallel()
+	auth := privateOnly()
+	auth.PrivateProjects = false
+	settings := rendering.NatsMemberConfig{
+		Cluster: "test-cluster", Routes: []string{"127.0.0.2", "127.0.0.3"},
+		Name: "first", Primary: true, MaxFileStoreGb: 1,
+	}
+	first := taskHealthCheck(t, auth, settings)
+	settings.Name, settings.Primary = "follower", false
+	follower := taskHealthCheck(t, auth, settings)
+
+	// Give the route listener its own port and direct both outgoing routes to closed ports.
+	config := strings.Replace(first.config, "listen: 0.0.0.0:6222", "listen: \"127.0.0.1:-1\"", 1)
+	config = strings.ReplaceAll(config, ":6222\"", ":1\"")
+	server := first.start(t, config)
+	code, out := first.run(t, server)
+	require.Equal(t, 0, code, "first member without quorum: %s", out)
+	code, out = follower.run(t, server)
+	require.Equal(t, 1, code, "follower without quorum: %s", out)
+
+	marker := filepath.Join(first.root, "data", ".envoy-cluster-healthy")
+	require.NoFileExists(t, marker, "the first member needed its bootstrap path")
+	require.NoError(t, os.WriteFile(marker, nil, 0o600))
+	code, out = first.run(t, server)
+	require.Equal(t, 1, code, "first member without quorum after reaching full health: %s", out)
 }

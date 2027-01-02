@@ -1,30 +1,11 @@
-// indented-code-corpus.ts - a corpus of indented code blocks ending in whitespace-only lines for the
-// pmdoc differential (differential.sh), the committed evidence for sjawhar/legion#2481.
-//
-//   bun indented-code-corpus.ts <out.jsonl> [count]
-//
-// Writes count (default 4000) distinct documents as {"id", "md"} lines, each an indented code
-// block in a container: at top level after a paragraph or heading, in a quote, a bullet item with
-// or without text on its marker line, an ordered item, a nested item, a quote in an item, an item
-// in a quote, a footnote definition, a quote in a footnote definition, a footnote definition in a
-// quote, a typed block at top level, in an item and in a quote, a typed block in a quote in a
-// typed block and a quote in a typed block in a quote, on the marker line of an item, after a
-// typed block holding a blank line in an item, a typed block (a callout or an ask) indented in a
-// quote or an item, right after a list it is outside of (`100. a`, `-\ta`, `10) a`) or right
-// after a quote ending in a heading, a rule or a fence. The code is a
-// first line four to eight columns past its container, up to three more lines of code or of
-// whitespace, and one to four lines of whitespace - spaces and tabs, up to ten columns, after the
-// container's markers or none of them. After it come zero to two empty lines and then the end of
-// the document, a paragraph, an indented or lazy line, the next item, a quoted line or item or a
-// fence, or a line inside the container; a typed block's closing `:::` follows last. A document
-// ending in the code's whitespace-only lines has no final line feed one time in three. Pieces are
-// picked with the high bits of a linear congruential generator, since its low bits cycle with
-// period 16. The same arguments write the same file.
 import { writeFileSync } from "node:fs";
+import { parseScriptArgs } from "./args.ts";
 
-const [output, countArgument] = process.argv.slice(2);
+const usage = "usage: bun indented-code-corpus.ts <out.jsonl> [count]";
+const { positionals } = parseScriptArgs(usage, { allowPositionals: true });
+const [output, countArgument] = positionals;
 if (!output) {
-  console.error("usage: bun indented-code-corpus.ts <out.jsonl> [count]");
+  console.error(usage);
   process.exit(2);
 }
 const count = Number(countArgument ?? 4000);
@@ -35,21 +16,13 @@ const pick = <T>(values: readonly T[]): T => {
   return values[(state >>> 16) % values.length] as T;
 };
 
-// A container the code sits in.
 type Container = {
   kind: string;
-  // The lines before the code, one list picked per document.
   leads: readonly (readonly string[])[];
-  // What starts the code's first line, before its four to eight columns of indent.
   first: string;
-  // What every container on the code's later lines eats.
   prefix: string;
-  // What starts a whitespace-only line: the containers' markers alone, or with their padding.
   holds: readonly string[];
-  // The lines after the code that close the container; when set, what follows the code stays
-  // inside the container and is one of nexts alone.
   close?: readonly string[];
-  // The lines after the code that belong to this container, such as its next item.
   nexts: readonly string[];
 };
 
@@ -273,7 +246,6 @@ const containers: readonly Container[] = [
   },
 ];
 
-// What may follow the code of a container that needs no closing line.
 const nexts = [
   "",
   "after",
@@ -292,12 +264,10 @@ const innerIndents = [4, 5, 6, 8];
 const innerCounts = [0, 1, 2, 3];
 const trailingCounts = [1, 2, 3, 4];
 
-// Whitespace-only line bodies: zero to ten spaces, or a tab mixed with spaces.
 const spaces = Array.from({ length: 11 }, (_, width) => " ".repeat(width));
 const tabbed = ["\t", " \t", "  \t", "   \t", "\t ", "\t  ", "\t\t", "\t \t"].flatMap((lead) =>
   ["", " ", "  ", "   "].map((pad) => lead + pad)
 );
-// Two of three whitespace lines are spaces alone.
 const whitespaceSets = [spaces, spaces, tabbed];
 const whitespaceLine = (container: Container): string =>
   pick(container.holds) + pick(pick(whitespaceSets));
@@ -319,7 +289,6 @@ const markdownIn = (container: Container): string => {
   const next = pick(container.close ? container.nexts : [...nexts, ...container.nexts]);
   if (next) lines.push(next);
   if (container.close) lines.push(...container.close);
-  // A document ending in its whitespace-only lines ends, one time in three, with no line feed.
   const ending = container.close || next ? "\n" : pick(["\n", "\n", ""]);
   return `${lines.join("\n")}${ending}`;
 };

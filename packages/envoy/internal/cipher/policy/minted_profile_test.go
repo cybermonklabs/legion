@@ -19,6 +19,7 @@ const mintedBlock = `"proxy": {"hosts": ["dispatch.example.com"], "headers": ["A
 // secret's grant - source, tier, requesters, maxGrant, a github or a google block, an allow of its
 // own - is refused, naming that field, since it would read as a limit that holds nothing; a name
 // and the dpop block alone parse, and so does a profile behind a kind beside such fields.
+// If this test fails because it is brittle, delete it.
 func TestADPoPProfileIsANameAndAProxyBlockAlone(t *testing.T) {
 	for field, profile := range map[string]string{
 		"source":     `{"name": "TEST_MINTED_TOKEN", "source": "LEGION_IMPLEMENT_APP", ` + mintedBlock + `}`,

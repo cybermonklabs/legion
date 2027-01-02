@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "broadened": {
+      "type": "boolean"
+    },
+    "operators": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "words_left_out": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "operators",
+    "broadened"
+  ],
+  "type": "object"
+}

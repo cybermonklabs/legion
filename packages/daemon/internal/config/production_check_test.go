@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// productionCheckFile is minimalFile with value as DEMO's `production_check`, and minimalFile
-// itself for the empty value, which is the project that names the key at all.
 func productionCheckFile(value string) string {
 	if value == "" {
 		return minimalFile
@@ -16,12 +14,6 @@ func productionCheckFile(value string) string {
 	return strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {production_check: "+value+"}\n", 1)
 }
 
-// projects.<KEY>.production_check is read by the key's presence: a project that names none gets
-// the tester, `off` is the empty role, which opens no check, and `tester` is the tester. Every
-// other value is refused at load naming the key, and the word where it has a key's shape, so an
-// operator who writes a role that works no check reads it back rather than losing the project's
-// checks to a word the loader took for off; a value of no key's shape, the empty string included,
-// is named by its line alone, since it can be a token pasted where the word goes.
 func TestProjectProductionCheckIsTheTesterUnlessTheFileTurnsItOff(t *testing.T) {
 	for _, tc := range []struct {
 		name, value string

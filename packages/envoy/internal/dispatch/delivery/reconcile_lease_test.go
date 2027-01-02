@@ -2,45 +2,42 @@ package delivery
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Every reconcile pass searches and lists GitHub against one installation's rate limit, so one
-// process reconciles however many tick: with the delivery-reconcile lease held by another caller
-// - the other envoy-dispatch process, inside a pass of its own - this process's pass asks GitHub
-// for nothing and leaves the settings' freshness untouched.
 func TestAReconcilePassWhoseLeaseIsHeldElsewhereAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	leases := deliveryTestLeases(t, pool)
 	seedDeliverySettings(t, ctx, pool)
 	fake := newFakeGitHub(t)
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 
-	// 0: this caller stands for the other process's pass while it is inside it, which is all
-	// this row is about, and records no pass of its own -- so what the passes below do is the
-	// lease's doing alone and not the reconcile interval's.
 	taken, release := make(chan struct{}), make(chan struct{})
 	held := make(chan bool, 1)
+	releaseHolder := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseHolder)
 	go func() {
 		held <- duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, time.Time{}, 0, func(context.Context) {
 			close(taken)
 			<-release
 		})
 	}()
-	select {
-	case <-taken:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the other caller never took the delivery-reconcile lease")
-	}
+	testwait.Receive(t, "the other caller to take the delivery-reconcile lease", taken)
 
-	reconcile.leasedPass(ctx, leases, time.Now())
+	due := time.Now()
+	reconcile.leasedPass(ctx, leases, due)
 	if mints := fake.tokenMints.Load(); mints != 0 {
 		t.Fatalf("the pass minted %d installation tokens under a lease held elsewhere; want none", mints)
 	}
@@ -52,13 +49,12 @@ func TestAReconcilePassWhoseLeaseIsHeldElsewhereAsksGitHubNothing(t *testing.T) 
 		t.Fatalf("the skipped pass recorded last_reconcile_at=%v last_error=%v; want neither",
 			settings.LastReconcileAt, settings.LastError)
 	}
-	close(release)
-	if !<-held {
+	releaseHolder()
+	if !testwait.Receive(t, "the other caller's pass to return", held) {
 		t.Fatal("the other caller never held the lease, so the pass was free to reconcile")
 	}
 
-	// The lease is the pass's, not the process's: the next pass takes it and reconciles.
-	reconcile.leasedPass(ctx, leases, time.Now())
+	reconcile.leasedPass(ctx, leases, due)
 	settings, err = GetSettings(ctx, pool)
 	if err != nil {
 		t.Fatalf("read the settings after the pass that ran: %v", err)
@@ -68,19 +64,6 @@ func TestAReconcilePassWhoseLeaseIsHeldElsewhereAsksGitHubNothing(t *testing.T) 
 	}
 }
 
-// The reconcile's shortest wait between two ticks is ReconcileInterval less a tenth of it, and a
-// nanosecond more (duty.RunJittered draws each wait in (ReconcileInterval - ReconcileInterval/10,
-// ReconcileInterval]). Two ticks of a lone process that far apart must both run: a tick refused as
-// a period the process's own last pass served is a pass lost, and the next comes almost two
-// intervals after the last. The first tick here is due at the start of a ReconcileInterval-aligned
-// bucket, so the second is due inside that same five-minute bucket, which a lease whose period
-// were ReconcileInterval would find served. The gap is worked out from ReconcileInterval alone,
-// not from the period the loop hands the lease, so this test reads the same against a build that
-// handed it ReconcileInterval and shows the refusal there.
-//
-// The delivery settings are saved first, since a pass with none and no head rows asks GitHub
-// nothing. With them, the pass's first request is its permission check, the lookup of the deploy
-// repository's installation, which the fake counts here.
 func TestTwoReconcileTicksTheShortestWaitApartBothRun(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -92,7 +75,7 @@ func TestTwoReconcileTicksTheShortestWaitApartBothRun(t *testing.T) {
 		checks.Add(1)
 		mustEncode(t, w, map[string]any{"id": fake.installID, "app_slug": "delivery-test", "permissions": fake.permissions})
 	})
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 
 	interval := ReconcileInterval.Nanoseconds()
 	first := time.Unix(0, time.Now().UnixNano()/interval*interval)
@@ -106,5 +89,117 @@ func TestTwoReconcileTicksTheShortestWaitApartBothRun(t *testing.T) {
 	reconcile.leasedPass(ctx, leases, second)
 	if afterSecond := checks.Load(); afterSecond == afterFirst {
 		t.Fatalf("the second tick, %v after the first, asked GitHub for no permission check: it did not run, when it is due more than a lease period after the first, in a period no pass has served", second.Sub(first))
+	}
+}
+
+func TestAReconcilePassThatLostItsLeaseWritesNothingItRead(t *testing.T) {
+	t.Parallel()
+	const readAt = "2024-01-01T02:00:00Z"
+	unreadHead := func(t *testing.T, ctx context.Context, pool *store.Pool) { seedUnreadHead(t, ctx, pool, 42) }
+	leaveUnread := func(ctx context.Context, pool *store.Pool) error {
+		_, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null, event_at = $1 where number = 42`, readAt)
+		return err
+	}
+	gone := func(t *testing.T, w http.ResponseWriter) { w.WriteHeader(http.StatusNotFound) }
+	for _, row := range []struct {
+		name       string
+		attributor *Attributor
+		seed       func(t *testing.T, ctx context.Context, pool *store.Pool)
+		answer     func(t *testing.T, w http.ResponseWriter)
+		newer      func(ctx context.Context, pool *store.Pool) error
+	}{
+		{"the stamp of a refused read", NewAttributor(), unreadHead, gone, leaveUnread},
+		{"the stamp of a refused read in the merge window", NewAttributor().WithMergeWindow([]string{deliveryRepo}), unreadHead, gone, leaveUnread},
+		{"the head row", NewAttributor(), unreadHead, func(t *testing.T, w http.ResponseWriter) {
+			mustEncode(t, w, map[string]any{
+				"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+				"user": map[string]any{"login": "octocat"}, "state": "open", "updated_at": readAt,
+				"head": map[string]any{"ref": "topic", "sha": fmt.Sprintf("%040x", 42), "repo": map[string]any{"full_name": deliveryRepo}},
+				"base": map[string]any{"ref": "main"},
+			})
+		}, leaveUnread},
+		{"the delete of a merged row", NewAttributor(), func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			oweEnvelope(t, ctx, pool, testID(t), "notifications.github.acme.widgets.pr.42", `{"kind":"pr","action":"closed","repo":"acme/widgets",`+
+				`"number":"42","author":"octocat","state":"closed","merged":"true","merged_at":"`+readAt+`","updated_at":"`+readAt+`",`+
+				`"head_repo":"acme/fork","head_sha":"cafef00d","base_ref":"main"}`, "")
+		}, func(t *testing.T, w http.ResponseWriter) {
+			mustEncode(t, w, map[string]any{
+				"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+				"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "task"}},
+				"state": "closed", "merged": true, "created_at": readAt, "updated_at": readAt, "merged_at": readAt,
+			})
+		}, func(ctx context.Context, pool *store.Pool) error {
+			merged := time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC)
+			return UpsertPullRequest(ctx, pool, DeliveryPullRequest{Repo: deliveryRepo, Number: 42, Title: "feat: a widget",
+				URL: "https://github.com/acme/widgets/pull/42", Author: "octocat", CreatedAt: &merged, MergedAt: &merged})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			row.seed(t, ctx, pool)
+			entered, release := make(chan struct{}), make(chan struct{})
+			var stalled atomic.Bool
+			fake := newFakeGitHub(t)
+			commits := []any{map[string]any{"sha": fmt.Sprintf("%040x", 42),
+				"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": readAt}}}}
+			answerGitHub(t, fake, map[string]http.HandlerFunc{
+				"GET /repos/acme/widgets/pulls/42": func(w http.ResponseWriter, _ *http.Request) {
+					if stalled.CompareAndSwap(false, true) {
+						close(entered)
+						<-release
+					}
+					row.answer(t, w)
+				},
+				"GET /repos/acme/widgets/pulls/42/commits": func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, commits) },
+				"GET /repos/acme/widgets/compare/{basehead}": func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, map[string]any{"total_commits": 1, "commits": commits})
+				},
+			})
+			reads := &readRecorder{}
+			former := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), row.attributor).RecordGitHubReads(reads.record)
+			formerLeases, successorLeases := deliveryTestLeases(t, pool), deliveryTestLeases(t, pool)
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				former.leasedPass(ctx, formerLeases, time.Now())
+			}()
+			releaseFormer := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(func() {
+				releaseFormer()
+				<-ended
+			})
+			testwait.Receive(t, "the former holder's read of the pull request", entered)
+
+			dutytest.LoseLease(t, pool, deliveryReconcileLease)
+			var newerErr error
+			if ran := duty.ExclusiveFenced(ctx, nil, successorLeases, deliveryReconcileLease, time.Time{}, 0, func(ctx context.Context) {
+				newerErr = row.newer(ctx, pool)
+			}); !ran || newerErr != nil {
+				t.Fatalf("the successor's pass ran %t, %v", ran, newerErr)
+			}
+			stored := func() string {
+				t.Helper()
+				var rows string
+				if err := pool.QueryRow(ctx, `select format('heads [%s], merged rows [%s], last pass %s, last error %s',
+						(select string_agg(format('#%s %s %s read at %s', number, head_sha, state, coalesce(checked_at::text, 'never')), ', ') from pull_request_heads),
+						(select string_agg(format('#%s', number), ', ') from delivery_pull_requests),
+						coalesce(last_reconcile_at::text, 'none'), coalesce(last_error, 'none'))
+					from delivery_settings`).Scan(&rows); err != nil {
+					t.Fatalf("read the stored rows: %v", err)
+				}
+				return rows
+			}
+			want := stored()
+			releaseFormer()
+			testwait.Receive(t, "the former holder's pass to end", ended)
+			if got := stored(); got != want {
+				t.Errorf("after the former holder's late read: %s\nwant what its successor left: %s", got, want)
+			}
+			if recorded := reads.take(); len(recorded) != 0 {
+				t.Errorf("the former holder recorded its ended pass as %+v, want no read attempt", recorded)
+			}
+		})
 	}
 }

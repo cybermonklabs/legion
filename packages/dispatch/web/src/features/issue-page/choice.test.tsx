@@ -6,12 +6,12 @@ import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
-import { userPreferenceStorageKey } from "../shell/userPreference";
-import { useIssuePageChoice } from "./choice";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { treeRowPath } from "../refs/page-routes";
+import { drawnIssuePage, useIssuePageChoice } from "./choice";
 
 const ALICE_KEY = userPreferenceStorageKey("alice", "issue.page");
 
-/** One reader of the choice: a button that shows it and turns it to the other page. */
 function ChoiceProbe({ name }: { name: string }): ReactNode {
   const [choice, choose] = useIssuePageChoice();
   return (
@@ -25,15 +25,12 @@ function ChoiceProbe({ name }: { name: string }): ReactNode {
   );
 }
 
-/** A client that never asks a read again once it holds an answer, and never retries one. */
 function newClient(): QueryClient {
   return new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }
 
-/** A client whose sign-in read holds alice, as `features/threads/replies-fixture.ts` seeds it,
- *  and never asks again. */
 function aliceSignedIn(): QueryClient {
   const client = newClient();
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -44,13 +41,10 @@ function shown(name: string): string | null {
   return screen.getByRole("button", { name }).textContent;
 }
 
-/** Draws `ui` under a router at `path`, as every reader of the choice is drawn: the choice reads
- *  the address. */
 function drawAt(ui: ReactElement, path = "/"): RenderResult {
   return render(<MemoryRouter initialEntries={[path]}>{ui}</MemoryRouter>);
 }
 
-/** Every key this browser holds with its value, so a test can tell that a write stored nothing. */
 function storedEntries(): Record<string, string | null> {
   const entries: Record<string, string | null> = {};
   for (let index = 0; index < window.localStorage.length; index += 1) {
@@ -60,7 +54,6 @@ function storedEntries(): Record<string, string | null> {
   return entries;
 }
 
-/** What a browser may hold under alice's key, and the page each gives her. */
 const STORED = [
   ["a reader who stored nothing has today's page", null, "tabs"],
   ["a reader whose stored word is neither page's has today's page", "Outline", "tabs"],
@@ -88,7 +81,6 @@ for (const [title, stored, choice] of STORED) {
 test("with nobody signed in the choice is today's page, and turning it stores nothing", async () => {
   const user = userEvent.setup();
   const client = newClient();
-  // The unit network answers the sign-in read with Dispatch's own "no identity" (`network.ts`).
   await client.prefetchQuery(whoAmIQuery());
   const before = storedEntries();
   const view = drawAt(
@@ -139,8 +131,6 @@ test("a choice another tab stores reaches this tab's readers by the window's sto
   );
   try {
     expect(shown("Issue page")).toBe("tabs");
-    // What another tab's write is to this one: the value changes under it, then the browser
-    // fires `storage` on this window.
     window.localStorage.setItem(ALICE_KEY, "outline");
     act(() => {
       window.dispatchEvent(
@@ -159,15 +149,11 @@ test("a choice another tab stores reaches this tab's readers by the window's sto
   }
 });
 
-/** What a reader whose setting is off may hold under alice's key: nothing, or `tabs`, which
- *  Settings stores when the reader turns the new page off. */
 const SETTING_OFF = [
   ["nothing stored", null],
   ["`tabs` stored", "tabs"],
 ] as const;
 
-/** An address alice reads the choice at, and the page it gives her with the setting off: the
- *  parameter opens the new page with its one value, and at an issue's address alone. */
 const ADDRESSED = [
   [
     "an issue's address with ?issue_page=new has the new page",
@@ -238,7 +224,6 @@ test("with the setting on, an issue's address with ?issue_page=old still has the
 
 test("with nobody signed in, an issue's address with ?issue_page=new has today's page", async () => {
   const client = newClient();
-  // The unit network answers the sign-in read with Dispatch's own "no identity" (`network.ts`).
   await client.prefetchQuery(whoAmIQuery());
   const view = drawAt(
     <QueryClientProvider client={client}>
@@ -290,3 +275,66 @@ test("a choice made in Settings stores and reaches every reader as before, and t
     window.localStorage.removeItem(ALICE_KEY);
   }
 });
+
+test("?conversation=tree draws today's page whatever the reader chose, and with no such parameter the choice stands", () => {
+  expect([
+    drawnIssuePage("outline", ""),
+    drawnIssuePage("outline", "?conversation=tree"),
+    drawnIssuePage("outline", "?row=r1&conversation=tree"),
+    drawnIssuePage("outline", "?conversation="),
+    drawnIssuePage("outline", "?conversation=Tree"),
+    drawnIssuePage("tabs", ""),
+    drawnIssuePage("tabs", "?conversation=tree"),
+  ]).toEqual(["outline", "tabs", "tabs", "outline", "outline", "tabs", "tabs"]);
+});
+
+const TREE_ADDRESSED = [
+  ["`outline` stored, an issue's address", "outline", "/issues/CORE-1/conversation", "outline"],
+  [
+    "`outline` stored, the tree's address",
+    "outline",
+    "/issues/CORE-1/conversation?conversation=tree",
+    "tabs",
+  ],
+  ["`outline` stored, a link to a row", "outline", treeRowPath("CORE-1", "r1"), "tabs"],
+  [
+    "`outline` stored, another tab with the tree's parameter",
+    "outline",
+    "/issues/CORE-1/children?conversation=tree",
+    "tabs",
+  ],
+  [
+    "?issue_page=new beside the tree's parameter",
+    "tabs",
+    "/issues/CORE-1/conversation?issue_page=new&conversation=tree",
+    "tabs",
+  ],
+  ["nothing stored, an issue's address", null, "/issues/CORE-1/conversation", "tabs"],
+  [
+    "nothing stored, the tree's address",
+    null,
+    "/issues/CORE-1/conversation?conversation=tree",
+    "tabs",
+  ],
+] as const;
+
+for (const [title, stored, path, page] of TREE_ADDRESSED) {
+  test(`with ${title}, the reader's issue page is ${page === "outline" ? "the new page" : "today's page"}, and reading it stores nothing`, () => {
+    if (stored === null) window.localStorage.removeItem(ALICE_KEY);
+    else window.localStorage.setItem(ALICE_KEY, stored);
+    const before = storedEntries();
+    const view = drawAt(
+      <QueryClientProvider client={aliceSignedIn()}>
+        <ChoiceProbe name="Issue page" />
+      </QueryClientProvider>,
+      path
+    );
+    try {
+      expect(shown("Issue page")).toBe(page);
+      expect(storedEntries()).toEqual(before);
+    } finally {
+      view.unmount();
+      window.localStorage.removeItem(ALICE_KEY);
+    }
+  });
+}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -54,10 +55,6 @@ func (s *testSessionStore) generation(login string) int64 {
 	return s.generations[login]
 }
 
-// testPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
-// holds for the address ends the address's sessions in sessions, as store.PgPeopleStore does. now
-// stands in for the database's clock: it dates each sign-in and confirmation, and Membership
-// answers a confirmation's age by it; nil is time.Now.
 type testPeopleStore struct {
 	mu       sync.Mutex
 	people   map[string]testPerson
@@ -65,8 +62,6 @@ type testPeopleStore struct {
 	now      func() time.Time
 }
 
-// testPerson is one person's row in testPeopleStore: ConfirmedAt is the store clock's time of
-// the last confirmation, zero for none.
 type testPerson struct {
 	RefreshToken string
 	Subject      string
@@ -93,7 +88,7 @@ func (s *testPeopleStore) Record(_ context.Context, email string) error {
 	return nil
 }
 
-func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken string) error {
+func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
@@ -102,7 +97,7 @@ func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken string) 
 	return nil
 }
 
-func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken string) error {
+func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, _ string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, existed := s.people[email]
@@ -128,25 +123,16 @@ func (s *testPeopleStore) Membership(_ context.Context, email string) (auth.Pers
 	return membership, found, nil
 }
 
-func (s *testPeopleStore) Confirm(_ context.Context, email, refreshToken string) error {
+func (s *testPeopleStore) ConfirmJudged(_ context.Context, email string, judged auth.PersonMembership, refreshToken string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
-	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
-	s.people[email] = person
-	return nil
-}
-
-func (s *testPeopleStore) ConfirmSubject(_ context.Context, email, subject, refreshToken string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	person := s.people[email]
-	if person.Subject != subject {
-		return nil
+	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken || person.Subject != judged.Subject {
+		return false, nil
 	}
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
 	s.people[email] = person
-	return nil
+	return true, nil
 }
 
 func (s *testPeopleStore) End(_ context.Context, email string) error {
@@ -165,7 +151,6 @@ func (s *testPeopleStore) get(email string) (testPerson, bool) {
 	return person, found
 }
 
-// testSigningKey is the one-key set the package's session cookies are signed with.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
 func cookieRequest(t *testing.T, email string, generation int64) *http.Request {
@@ -180,8 +165,6 @@ func cookieRequest(t *testing.T, email string, generation int64) *http.Request {
 	return request
 }
 
-// A test or local harness header names a person by email; Dispatch's form of it is lowercased,
-// and the person is recorded as having signed in, which is what makes them assignable.
 func TestHeaderIdentityNamesThePersonLowercasedAndRecordsThem(t *testing.T) {
 	people := newTestPeopleStore(nil)
 	identity := HeaderIdentity{People: people}
@@ -264,35 +247,68 @@ func TestCookieIdentityRejectsCookieWithoutSessionRow(t *testing.T) {
 }
 
 func TestWriteErrorMapsNoIdentityToUnauthorized(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 	w := httptest.NewRecorder()
-	WriteError(w, ErrNoIdentity)
+	WriteError(w, req, refusalform.V1, ErrNoIdentity)
 	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `"code":"NO_IDENTITY"`) {
 		t.Errorf("no identity: status %d body %s, want 401 NO_IDENTITY", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
-	WriteError(w, fmt.Errorf("%w: %w", ErrSignInUnavailable, fmt.Errorf("oidc: refresh: %w: oauth2: 503", oidc.ErrIssuerUnavailable)))
+	WriteError(w, req, refusalform.V1, fmt.Errorf("%w: %w", ErrSignInUnavailable, fmt.Errorf("oidc: refresh: %w: oauth2: 503", oidc.ErrIssuerUnavailable)))
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"SIGNIN_UNAVAILABLE"`) || !strings.Contains(w.Body.String(), "try again in a minute") {
 		t.Errorf("sign-in issuer unreachable: status %d body %s, want 503 SIGNIN_UNAVAILABLE", w.Code, w.Body.String())
 	}
-	// An issuer outage that is not the sign-in's (a service-account token's issuer) is not
-	// SIGNIN_UNAVAILABLE: only ErrSignInUnavailable answers that, whatever else the error carries.
 	w = httptest.NewRecorder()
-	WriteError(w, fmt.Errorf("verify: %w", oidc.ErrIssuerUnavailable))
+	WriteError(w, req, refusalform.V1, fmt.Errorf("verify: %w", oidc.ErrIssuerUnavailable))
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "SIGNIN_UNAVAILABLE") {
 		t.Errorf("another issuer unreachable: status %d body %s, want 500 and not SIGNIN_UNAVAILABLE", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
-	WriteError(w, errors.New("database down"))
+	WriteError(w, req, refusalform.V1, errors.New("database down"))
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("other error: status %d, want 500", w.Code)
 	}
+	w = httptest.NewRecorder()
+	WriteError(w, httptest.NewRequest(http.MethodPost, "/api/v2/rum/forward", nil), refusalform.V2Problem, ErrNoIdentity)
+	if contentType := w.Header().Get("Content-Type"); w.Code != http.StatusUnauthorized || contentType != refusalform.ProblemContentType ||
+		!strings.Contains(w.Body.String(), `"code":"NO_IDENTITY"`) || !strings.Contains(w.Body.String(), `"title":"Unauthorized"`) {
+		t.Errorf("no identity on /api/v2: status %d, %s, body %s, want a 401 NO_IDENTITY problem", w.Code, contentType, w.Body.String())
+	}
 }
 
-func (s *testPeopleStore) EndSubject(ctx context.Context, email, subject string) (bool, error) {
+func TestIdentityErrorsKeepTheirWireForm(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		err    error
+		fields *ErrorFields
+		status int
+		want   string
+	}{
+		{"no identity", ErrNoIdentity, nil, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"},
+		{"issuer unavailable", ErrSignInUnavailable, nil, http.StatusServiceUnavailable, "{\"code\":\"SIGNIN_UNAVAILABLE\",\"error\":\"the sign-in issuer cannot be reached; try again in a minute\"}\n"},
+		{"other error", errors.New("private detail"), nil, http.StatusInternalServerError, "{\"code\":\"IDENTITY_ERROR\",\"error\":\"identity resolution failed\"}\n"},
+		{"former host", ErrNoIdentity, &ErrorFields{Former: true, Origins: []string{"https://dispatch.example"}}, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\",\"former\":true,\"origins\":[\"https://dispatch.example\"]}\n"},
+		{"null origins", ErrNoIdentity, &ErrorFields{Former: true, Origins: nil}, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\",\"former\":true,\"origins\":null}\n"},
+		{"empty origins", ErrNoIdentity, &ErrorFields{Former: false, Origins: []string{}}, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\",\"former\":false,\"origins\":[]}\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			WriteErrorWithFields(response, httptest.NewRequest(http.MethodGet, "/auth/me", nil), refusalform.V1, row.err, row.fields)
+			if response.Code != row.status || response.Body.String() != row.want {
+				t.Fatalf("identity refusal = %d %q, want %d %q", response.Code, response.Body.String(), row.status, row.want)
+			}
+			if got := response.Header().Get("Content-Type"); got != "application/json" {
+				t.Fatalf("identity refusal Content-Type = %q", got)
+			}
+		})
+	}
+}
+
+func (s *testPeopleStore) EndJudged(ctx context.Context, email string, judged auth.PersonMembership) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	person, found := s.people[email]
-	if !found || person.Subject != subject {
+	person := s.people[email]
+	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken {
 		return false, nil
 	}
 	if err := s.sessions.RevokeSessions(ctx, email); err != nil {

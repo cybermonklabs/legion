@@ -2,33 +2,26 @@ package admit
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// passRead is one read of what an admission pass judges (reread): the project's live records,
-// every project's slots and the line facts over those records, beside the transaction it was taken
-// in and how many rows that transaction had written to the tables a judgement reads when the read
-// was taken (record.Store.JudgedWrites), with counted false where Postgres kept no such count. The
-// count is taken before the read, so a write anywhere in the transaction after it, by any code,
-// makes a later count differ; and a count is the transaction's own, so a read of another
-// transaction never stands in this one.
 type passRead struct {
-	tx      pgx.Tx
-	writes  int64
-	counted bool
-	issues  []record.Issue
-	slots   []record.Slot
-	facts   record.LineFacts
+	tx           pgx.Tx
+	writes       int64
+	counted      bool
+	issues       []record.Issue
+	slots        []record.Slot
+	reservations slotReservations
+	facts        record.LineFacts
 }
 
-// passJudgement is a pass's read (passRead) and, when judged is set, the judgement of the line the
-// pass made over it (blockers.JudgeLine): its mirror rows, its facts as the judgement filled them,
-// its line and the rows the line left behind. The read's slots are every project's; the line was
-// judged over the project's own among them (record.OwnSlots).
 type passJudgement struct {
 	passRead
 	judged      bool
@@ -38,9 +31,6 @@ type passJudgement struct {
 	dropped     []record.HeldIssue
 }
 
-// readPass is reread with the transaction's count of the rows a judgement reads taken first
-// (record.Store.JudgedWrites), and it is what every pass reads its records through, so the pass's
-// end can tell whether that read still stands (finalJudgement).
 func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)
 	if err != nil {
@@ -50,57 +40,84 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	if err != nil {
 		return passRead{}, err
 	}
-	return passRead{tx: tx, writes: writes, counted: counted, issues: issues, slots: slots, facts: facts}, nil
+	pending, err := a.readSlotReservations(ctx, tx)
+	if err != nil {
+		return passRead{}, err
+	}
+	return passRead{tx: tx, writes: writes, counted: counted, issues: issues, slots: slots, reservations: pending, facts: facts}, nil
 }
 
-// judged records, as this pass's last judgement, the judgement of the line JudgeLine answered over
-// read (rows, facts, line and dropped), and answers it.
-func (a *Admission) judged(read passRead, rows map[string]blockers.Row, facts record.LineFacts, line []record.LineEntry, dropped []record.HeldIssue) *passJudgement {
+func (a *operation) judged(read passRead, rows map[string]blockers.Row, facts record.LineFacts, line []record.LineEntry, dropped []record.HeldIssue) *passJudgement {
 	a.last = &passJudgement{passRead: read, judged: true, rows: rows, judgedFacts: facts, line: line, dropped: dropped}
 	return a.last
 }
 
-// judge judges the line over read (blockers.JudgeLine, under this pass's clock) and records the
-// judgement as this pass's last (judged).
-func (a *Admission) judge(ctx context.Context, tx pgx.Tx, read passRead) (*passJudgement, error) {
-	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, read.issues, record.OwnSlots(read.issues, read.slots), read.facts, nil, a.now())
+func (a *operation) judge(ctx context.Context, tx pgx.Tx, read passRead) (*passJudgement, error) {
+	rows, facts, line, dropped, err := a.judgeAdmissionLine(ctx, tx, read.issues, read.slots, read.reservations, read.facts, nil)
 	if err != nil {
 		return nil, err
 	}
 	return a.judged(read, rows, facts, line, dropped), nil
 }
 
-// finalJudgement is the judgement of the project's admission over the transaction's records as
-// they stand now, after every write the transaction has made so far, the workflow handler's ahead
-// of this pass and the pass's own promotions and releases among them. It is the pass's last
-// judgement (last) where the transaction has written no row a judgement reads since the read that
-// judgement was made over: both counts are ok and equal (record.Store.JudgedWrites answers the
-// count that read was taken at). Then a fresh read would read the same rows and a fresh judgement
-// judge them alike, so the pass judges nothing again. Where the pass's last read stands and it
-// made no judgement over it (the entry sweep's), it judges that read and reads the project's
-// records no second time, though the judgement still reads the Dispatch mirror's facts
-// (blockers.JudgeLine). Otherwise, and wherever Postgres keeps no counts, it reads the project
-// again and judges that read. Either way the answer is recorded as the pass's last judgement, so a
-// second caller at the pass's end gets the same judgement.
-//
-// The rows a pass writes after this — the block's own row and its state event, a controller
-// notice — are no input of any judgement: the block's table is not among the tables a judgement
-// reads, and the only outbox rows a judgement reads are the starts the project owes
-// (record.Store.OwedStarts), which no such write is. That is why the pass's end judges once and
-// hands the one judgement to each of its readers (endPass) rather than asking this again after
-// each write.
-func (a *Admission) finalJudgement(ctx context.Context, tx pgx.Tx) (*passJudgement, error) {
-	if last := a.last; last != nil && last.tx == tx && last.counted {
-		writes, counted, err := a.store.JudgedWrites(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		if counted && writes == last.writes {
-			if last.judged {
-				return last, nil
+func (a *operation) judgeAdmissionLine(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
+	pending slotReservations, facts record.LineFacts, rows map[string]blockers.Row,
+) (map[string]blockers.Row, record.LineFacts, []record.LineEntry, []record.HeldIssue, error) {
+	if a.taskAdmission != nil {
+		facts.TaskIssueWaits = make(map[string][]string, len(issues))
+		facts.ReadyTaskWork = make(map[string]bool)
+		for _, issue := range issues {
+			read, known := knownTaskAdmission(ctx, issue)
+			if known && dispatch.NoRouteAtV2(read.err) {
+				continue
 			}
-			return a.judge(ctx, tx, last.passRead)
+			var waiting []string
+			if known && read.err == nil {
+				waiting = read.facts.BlockedBy
+				if read.readyTaskWork && read.facts.Eligible && record.MatchesTaskReturn(issue, read.boundParent) {
+					facts.ReadyTaskWork[issue.Key] = true
+				}
+			}
+			facts.TaskIssueWaits[issue.Key] = waiting
 		}
+	}
+	projected, moved := a.projectCheckedPromotions(ctx, issues, pending)
+	rows, facts, line, held, err := blockers.JudgeLineForAdmission(ctx, tx, a.store, a.project, projected,
+		record.OwnSlots(issues, slots), facts, rows, a.now(), a.taskAdmissionLine(ctx))
+	for i := range line {
+		if issue, found := moved[line[i].Issue.Key]; found {
+			line[i].Issue = issue
+		}
+	}
+	return rows, facts, line, held, err
+}
+
+func (a *operation) taskAdmissionLine(ctx context.Context) func(record.Issue) bool {
+	if a.taskAdmission == nil {
+		return nil
+	}
+	return func(issue record.Issue) bool {
+		if issue.Phase != phase.Admitted {
+			return false
+		}
+		if read, known := knownTaskAdmission(ctx, issue); known {
+			return read.err == nil && read.facts.Eligible
+		}
+		// A rank answer orders the issue. Promotion still owes a current eligibility read.
+		return slices.Contains(a.rankedStarting, issue.Key)
+	}
+}
+
+func (a *operation) finalJudgement(ctx context.Context, tx pgx.Tx) (*passJudgement, error) {
+	stands, err := a.lastStands(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if stands {
+		if a.last.judged {
+			return a.last, nil
+		}
+		return a.judge(ctx, tx, a.last.passRead)
 	}
 	read, err := a.readPass(ctx, tx)
 	if err != nil {
@@ -109,8 +126,30 @@ func (a *Admission) finalJudgement(ctx context.Context, tx pgx.Tx) (*passJudgeme
 	return a.judge(ctx, tx, read)
 }
 
-// admission is the admission judgement of j under cap (blockers.AdmissionOf): the block and its
-// parts, read from j alone.
+func (a *operation) lastStands(ctx context.Context, tx pgx.Tx) (bool, error) {
+	last := a.last
+	if last == nil || last.tx != tx || !last.counted {
+		return false, nil
+	}
+	writes, counted, err := a.store.JudgedWrites(ctx, tx)
+	return err == nil && counted && writes == last.writes, err
+}
+
+func (a *operation) standingRead(ctx context.Context, tx pgx.Tx) (passRead, error) {
+	stands, err := a.lastStands(ctx, tx)
+	if err != nil {
+		return passRead{}, err
+	}
+	if stands {
+		return a.last.passRead, nil
+	}
+	return a.readPass(ctx, tx)
+}
+
 func (j *passJudgement) admission(cap int) blockers.AdmissionJudgement {
 	return blockers.AdmissionOf(j.issues, record.OwnSlots(j.issues, j.slots), j.rows, j.judgedFacts, j.line, j.dropped, cap)
+}
+
+func (j *passJudgement) slotWaiters() []string {
+	return blockers.SlotWaiters(j.line, blockers.Blocked(j.rows, j.issues, j.line, j.judgedFacts))
 }

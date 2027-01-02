@@ -3,32 +3,29 @@ import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown
 import { ReplaceStep } from "@milkdown/kit/prose/transform";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import {
+  ACTIVE_BLOCK_CLASS,
+  ACTIVE_MARK_CLASS,
+  type BlockMark,
+  blockMarkDrawings,
+} from "./display-decorations";
 import { blockIdOf } from "./editor/schema/block-ids";
+import { canReadTheCaret, readThePage } from "./progressive-build";
 
 type HighlightTarget = "mark" | "block";
 
 const ACTIVE_CLASS: Readonly<Record<HighlightTarget, string>> = {
-  mark: "dispatch-mark-active",
-  block: "dispatch-block-active",
+  mark: ACTIVE_MARK_CLASS,
+  block: ACTIVE_BLOCK_CLASS,
 };
 const PULSE_CLASS = "dispatch-mark-pulse";
 const PULSE_DURATION_MS = 1200;
 
-/** One target's highlighted ids: the selected ones, and the pulsing ones by the token of the pulse
- *  that started each, so the timer of a pulse a later pulse of the same id replaced ends nothing. */
 interface TargetHighlights {
   active: ReadonlySet<string>;
   pulsed: ReadonlyMap<string, number>;
 }
-/** A class, and optionally a title, a host draws on one block by its stable `blockId` for as long
- *  as it keeps the mark in the set it last handed `setBlockMarks`. */
-export interface BlockMark {
-  readonly blockId: string;
-  readonly className: string;
-  readonly title?: string;
-}
 
-/** One block's marks, merged: every class, and every title, in the order the host named them. */
 interface BlockMarkDrawing {
   readonly classes: readonly string[];
   readonly titles: readonly string[];
@@ -37,9 +34,7 @@ interface BlockMarkDrawing {
 interface EditorHighlights {
   mark: TargetHighlights;
   block: TargetHighlights;
-  /** The host's block marks by block id (`setBlockMarks`). */
   blockMarks: ReadonlyMap<string, BlockMarkDrawing>;
-  /** The token of this editor's latest pulse; each pulse takes the next one. */
   lastPulse: number;
   decorations: DecorationSet;
 }
@@ -109,8 +104,6 @@ function hasHighlights(value: EditorHighlights): boolean {
   );
 }
 
-/** The classes a node carrying `ids` of `target` draws: active when one of them is selected, and
- *  pulsing when one of them is pulsing. */
 function targetClasses(
   value: EditorHighlights,
   target: HighlightTarget,
@@ -131,8 +124,6 @@ function markClasses(node: ProseMirrorNode, value: EditorHighlights): string[] {
   return targetClasses(value, "mark", ids);
 }
 
-/** The classes a block draws - active, pulsing, and the host's marks - and the titles of its
- *  marks. */
 function blockDrawing(node: ProseMirrorNode, value: EditorHighlights): BlockMarkDrawing {
   const id = blockIdOf(node);
   if (id === null) return { classes: [], titles: [] };
@@ -163,7 +154,6 @@ function highlightDecorations(doc: ProseMirrorNode, value: EditorHighlights): De
   return DecorationSet.create(doc, decorations);
 }
 
-/** Whether any node in `content` carries a highlighted block or mark id. */
 function holdsHighlightedTarget(content: Fragment, value: EditorHighlights): boolean {
   let found = false;
   content.descendants((node) => {
@@ -175,12 +165,6 @@ function holdsHighlightedTarget(content: Fragment, value: EditorHighlights): boo
   return found;
 }
 
-/** Edits inside one node move decorations, and mapping carries them along. An edit that can change
- *  which nodes carry a highlighted id, or where a highlighted block ends, rebuilds: a mark or
- *  attribute step, inserted content that holds a highlighted target, and, while a block is
- *  highlighted, a replace whose range starts and ends in different nodes. That replace deletes the
- *  boundary between them (a join, or a deletion across a block's end), and mapping drops a node
- *  decoration whose closing token it deleted, though the block and its id remain. */
 function mapsHighlights(transaction: Transaction, value: EditorHighlights): boolean {
   if (!hasHighlights(value)) return true;
   const blockHighlighted =
@@ -195,18 +179,11 @@ function mapsHighlights(transaction: Transaction, value: EditorHighlights): bool
 }
 
 function dispatchHighlightChange(view: EditorView, change: HighlightChange): void {
-  // A host writes its highlights from an effect, which can run after the effect that tore this
-  // editor down (INFRA-2409); the pulse's own timer reads the same flag.
   if (view.isDestroyed) return;
+  if (canReadTheCaret(view)) readThePage(view);
   view.dispatch(view.state.tr.setMeta(highlightsKey, change).setMeta("addToHistory", false));
 }
 
-/**
- * Presentation-only highlights owned by ProseMirror: the selected margin item, the brief pulse
- * after focusing one, and the marks a host draws on blocks (`setBlockMarks`). A host that writes
- * classes into mark or block DOM makes ProseMirror read that DOM back as a document edit, so these
- * classes are decorations computed from editor state.
- */
 export const editorHighlightsPlugin = $prose(
   () =>
     new Plugin<EditorHighlights>({
@@ -248,20 +225,8 @@ export function setActiveHighlights(
   dispatchHighlightChange(view, { kind: "active", target, ids: next });
 }
 
-/** Draws `marks` on their blocks and drops every mark the last call drew: one call carries the
- *  host's whole set. Two marks of one block draw both classes and both titles, a line apart. */
 export function setBlockMarks(view: EditorView, marks: readonly BlockMark[]): void {
-  const drawings = new Map<string, { classes: string[]; titles: string[] }>();
-  for (const { blockId, className, title } of marks) {
-    let drawing = drawings.get(blockId);
-    if (drawing === undefined) {
-      drawing = { classes: [], titles: [] };
-      drawings.set(blockId, drawing);
-    }
-    if (!drawing.classes.includes(className)) drawing.classes.push(className);
-    if (title !== undefined && !drawing.titles.includes(title)) drawing.titles.push(title);
-  }
-  dispatchHighlightChange(view, { kind: "block-marks", marks: drawings });
+  dispatchHighlightChange(view, { kind: "block-marks", marks: blockMarkDrawings(marks) });
 }
 
 export function pulseHighlight(view: EditorView, target: HighlightTarget, id: string): void {

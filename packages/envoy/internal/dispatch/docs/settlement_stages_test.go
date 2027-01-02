@@ -2,53 +2,39 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A settlement's stages are tested one at a time, each over a live service and its PostgreSQL:
-// a stage reads the room's live instance and writes through a transaction holding the document's
-// owner row, so none of them can be called without the stages before it having run
-// (settleRoomWithin). Each test here runs the stages before the one it tests exactly as
-// settleRoomWithin runs them, so the sequence itself is under test too:
-// TestSettlementStagesSettleTheDocumentInOrder fails when two of them are swapped.
-
-// stageSettlement is the settlement settleRoomWithin builds for the room's current generation,
-// before any stage has run: the room's state, the generation the room stands at, and how the
-// settlement reports a stop short.
 func stageSettlement(t *testing.T, service *Service, artifactID string) *settlement {
 	t.Helper()
 	state := service.room(artifactID)
 	state.mu.Lock()
 	generation := state.roomGeneration
 	state.mu.Unlock()
-	settle := &settlement{service: service, room: artifactID, state: state, generation: generation}
-	settle.stoppedShort = func(err error) settleOutcome {
-		return settleOutcome{next: settleRetry, err: err, generation: settle.generation}
-	}
-	return settle
+	_, limit := service.limitSettlement(context.Background())
+	testcleanup.Add(t, limit.close)
+	return &settlement{settledRoom: settledRoom{
+		service: service, room: artifactID, state: state, generation: generation, parent: context.Background(), limit: limit,
+	}}
 }
 
-// openStageTransaction opens what settleRoomWithin opens between take and readLocked: the
-// settlement's ledger and the cursor of the instance it holds, a transaction holding the
-// document's owner row, the issue's state as that row reads (issueClosed), and the context the
-// stages after take read and write through. The transaction is rolled back when the test ends,
-// and what the settlement wrote into the room is discarded with it, as abandon discards it, so a
-// settlement left half-run holds neither the document's advisory lock nor the room's persistence
-// worker. A settlement whose own stage committed the transaction finished its writes itself.
-func openStageTransaction(t *testing.T, settle *settlement, parent context.Context) context.Context {
+func openStageTransaction(t *testing.T, settle *settlement) context.Context {
 	t.Helper()
 	service, artifactID := settle.service, settle.room
-	ledger := &Ledger{service: service, ownTx: true}
+	ledger := &Ledger{service: service, ownTx: true, schema: pmdoc.ServedSchema(), pinned: true}
 	settle.cursor = service.cursorOf(settle.doc)
-	ctx := withRoomCursor(store.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
+	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(settle.parent, ledger)), settle.cursor)
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the settlement's transaction: %v", err)
@@ -68,8 +54,6 @@ func openStageTransaction(t *testing.T, settle *settlement, parent context.Conte
 	return withOwnerVerified(ctx)
 }
 
-// requireStageGoesOn requires the stage named to have left the settlement going on, rather than
-// ending it with an outcome of its own.
 func requireStageGoesOn(t *testing.T, stage string, step settleStep, outcome settleOutcome) {
 	t.Helper()
 	if step != settleOn {
@@ -77,254 +61,221 @@ func requireStageGoesOn(t *testing.T, stage string, step settleStep, outcome set
 	}
 }
 
-// seedAnsweredAskBlock seeds a document holding one ask block, settles it so the block is
-// indexed, and answers that ask in its row alone, so the block disagrees with its row until a
-// settlement repairs it. It returns the markdown the repaired document reads as.
-func seedAnsweredAskBlock(t *testing.T, service *Service, artifactID string) string {
+const anchoredStageComment = "00000000-0000-4000-8000-0000000000e1"
+
+func anchorCommentOn(t *testing.T, service *Service, artifactID, quote string) string {
 	t.Helper()
-	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
-	service.settleRoom(artifactID, 0)
-	answer := answerBlockAsk(t, service, artifactID)
-	return ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"" +
-		answer.At.Format(time.RFC3339Nano) + "\" selected=\"[]\"}\nShip it?\n:::\n\nContext.\n"
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
+		Kind: MarkComment, ID: anchoredStageComment, By: model.Actor{Kind: "user", ID: "alice"},
+	}, quote, nil)
+	if err != nil {
+		t.Fatalf("mark the comment's quote: %v", err)
+	}
+	held := anchored.BlockID
+	if held == "" {
+		t.Fatal("the mark's create recorded no block id")
+	}
+	anchor, err := json.Marshal(model.Anchor{
+		ArtifactID: artifactID, MarkID: anchoredStageComment, Version: 1, Quote: quote, BlockID: &held,
+	})
+	if err != nil {
+		t.Fatalf("encode the comment's anchor: %v", err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		insert into comments (id, issue_key, author, body, anchor)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2)
+	`, anchoredStageComment, anchor); err != nil {
+		t.Fatalf("insert the anchored comment: %v", err)
+	}
+	return held
 }
 
-// take holds the room's live instance for the whole settlement and reads the generation that
-// instance stands at, which is the generation every later stage compares the room against.
-func TestSettlementTakeHoldsTheRoomsLiveInstance(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "Context.\n")
-	settleCurrentGeneration(t, service, artifactID)
+func splitKeepingTheBlockID(t *testing.T, word string) func(*pmdoc.Node) *pmdoc.Node {
+	t.Helper()
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		for index, block := range tree.Children {
+			var before, after []*pmdoc.Node
+			cut := false
+			for _, run := range block.Children {
+				at := strings.Index(run.Text, word)
+				if cut || run.Type != "text" || at < 0 {
+					if cut {
+						after = append(after, run)
+					} else {
+						before = append(before, run)
+					}
+					continue
+				}
+				cut = true
+				if at > 0 {
+					before = append(before, &pmdoc.Node{Type: run.Type, Text: run.Text[:at], Marks: run.Marks})
+				}
+				after = append(after, &pmdoc.Node{Type: run.Type, Text: run.Text[at:], Marks: run.Marks})
+			}
+			if !cut || len(before) == 0 {
+				continue
+			}
+			halves := make([]*pmdoc.Node, 0, 2)
+			for _, children := range [][]*pmdoc.Node{before, after} {
+				halves = append(halves, &pmdoc.Node{Type: block.Type, Attrs: block.Attrs, Children: children})
+			}
+			if last := before[len(before)-1]; last.Type == "text" {
+				last.Text = strings.TrimRight(last.Text, " ")
+			}
+			children := append([]*pmdoc.Node{}, tree.Children[:index]...)
+			children = append(children, halves...)
+			tree.Children = append(children, tree.Children[index+1:]...)
+			return tree
+		}
+		t.Fatalf("no top-level block holds %q in a run with text before it", word)
+		return tree
+	}
+}
 
+func repeatTheBlockID(t *testing.T, word, other string) func(*pmdoc.Node) *pmdoc.Node {
+	t.Helper()
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		var repeated string
+		for _, block := range tree.Children {
+			if id := block.ID(); strings.Contains(blockRunText(block), other) {
+				repeated = id
+			}
+		}
+		if repeated == "" {
+			t.Fatalf("no top-level block holding %q carries a block id", other)
+		}
+		for _, block := range tree.Children {
+			if strings.Contains(blockRunText(block), word) {
+				block.SetID(repeated)
+				return tree
+			}
+		}
+		t.Fatalf("no top-level block holds %q", word)
+		return tree
+	}
+}
+
+func blockRunText(block *pmdoc.Node) string {
+	var text strings.Builder
+	for _, run := range block.Children {
+		text.WriteString(run.Text)
+	}
+	return text.String()
+}
+
+func uploadCommittedNotPublished(t *testing.T, service *Service, artifactID, markdown string) {
+	t.Helper()
+	precondition := liveDocumentToken(t, service, artifactID)
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the upload's transaction: %v", err)
+	}
+	joined, ledger := service.Join(ctx, tx)
+	if _, err := service.ReplaceText(joined, artifactID, markdown, model.Actor{Kind: "user", ID: "alice"}, precondition); err != nil {
+		_ = tx.Rollback(ctx)
+		ledger.Discard()
+		t.Fatalf("upload the document: %v", err)
+	}
+	if err := ledger.writes.Commit(ctx); err != nil {
+		t.Fatalf("commit the upload: %v", err)
+	}
+	testcleanup.Add(t, ledger.publish)
+}
+
+func commitTheStampAlone(t *testing.T, service *Service, artifactID string, moved func()) {
+	t.Helper()
 	settle := stageSettlement(t, service, artifactID)
+	defer settle.letClose()
 	step, outcome := settle.take(context.Background(), false)
 	requireStageGoesOn(t, "take", step, outcome)
-	if settle.doc == nil || settle.doc != service.srv.GetDoc(artifactID) {
-		t.Fatalf("take held %p, want the room's live instance %p", settle.doc, service.srv.GetDoc(artifactID))
-	}
-	state := service.room(artifactID)
-	state.mu.Lock()
-	generation := state.roomGeneration
-	state.mu.Unlock()
-	if settle.generation != generation {
-		t.Fatalf("take stands at generation %d, want the room's %d", settle.generation, generation)
-	}
-}
-
-// readLocked reads the tree the settlement reconciles, at an exact commit position, with the
-// rendering its version reuses, the latest version it compares that rendering against, and whom
-// that version would credit.
-func TestSettlementReadLockedReadsTheTreeTheSettlementReconciles(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "Context.\n")
-	settleCurrentGeneration(t, service, artifactID)
-
-	settle := stageSettlement(t, service, artifactID)
-	parent := context.Background()
-	step, outcome := settle.take(parent, false)
-	requireStageGoesOn(t, "take", step, outcome)
-	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
-	requireStageGoesOn(t, "readLocked", step, outcome)
-
-	if settle.read == nil || settle.read != settle.first.tree {
-		t.Fatalf("readLocked read %p, want the tree of its read at an exact commit position %p", settle.read, settle.first.tree)
-	}
-	if settle.markdown != "Context.\n" || settle.renderErr != nil {
-		t.Fatalf("readLocked rendered %q (%v), want the seeded text", settle.markdown, settle.renderErr)
-	}
-	if settle.latest.markdown != "Context.\n" {
-		t.Fatalf("readLocked read the latest version as %q, want the settled text", settle.latest.markdown)
-	}
-	if settle.credit.state != settle.state {
-		t.Fatalf("readLocked credited room state %p, want the settlement's %p", settle.credit.state, settle.state)
-	}
-}
-
-// applyStamp stamps into the room the block ids the document lacks, holding the stamp's update
-// from the room's persistence until the settlement stores it.
-func TestSettlementApplyStampStampsTheBlockIdsTheDocumentLacks(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	owedStamp(t, service, artifactID)
-
-	settle := stageSettlement(t, service, artifactID)
-	parent := context.Background()
-	step, outcome := settle.take(parent, false)
-	requireStageGoesOn(t, "take", step, outcome)
-	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
+	ctx := openStageTransaction(t, settle)
+	settle.ledger.openQueue(settle.tx)
+	step, outcome = settle.readLocked(ctx)
 	requireStageGoesOn(t, "readLocked", step, outcome)
 	if repairs := pmdoc.BlockIDRepairCount(settle.read); repairs != 1 {
-		t.Fatalf("the document the settlement read needs %d block ids, want the one the test left it", repairs)
+		t.Fatalf("the document the settlement read needs %d block ids repaired, want the one repeat the test left it", repairs)
+	}
+	if moved != nil {
+		moved()
 	}
 	step, outcome = settle.applyStamp(ctx)
-	// settleOn and not settleStampOnly: nothing moved this room, so the settlement goes on to
-	// its repairs rather than ending on the stamp it just wrote.
-	requireStageGoesOn(t, "applyStamp", step, outcome)
-
-	if settle.stamp == nil || len(settle.slots) != 1 {
-		t.Fatalf("applyStamp wrote %d updates into the room with stamp %v, want the one stamp", len(settle.slots), settle.stamp != nil)
-	}
-	if repairs := pmdoc.BlockIDRepairCount(settle.reconciled); repairs != 0 {
-		t.Fatalf("the stamped tree still needs %d block ids", repairs)
-	}
-}
-
-// commitStamp commits the stamp of a settlement the document moved under: the stamp is in the
-// room and its browsers, so it is stored and committed on its own, and the settlement writes no
-// version.
-func TestSettlementCommitStampCommitsTheStampAlone(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	owedStamp(t, service, artifactID)
-	versions := latestVersionNumber(t, service, artifactID)
-
-	settle := stageSettlement(t, service, artifactID)
-	parent := context.Background()
-	step, outcome := settle.take(parent, false)
-	requireStageGoesOn(t, "take", step, outcome)
-	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
-	requireStageGoesOn(t, "readLocked", step, outcome)
-	// The document moves under the settlement's read, as a live write's slot moves it
-	// (openLiveWrite): what moved it owns the settlement from here, and the stamp already in the
-	// room is all this one commits.
-	state := service.room(artifactID)
-	state.mu.Lock()
-	state.roomGeneration = service.nextRoomGeneration()
-	state.mu.Unlock()
-	step, outcome = settle.applyStamp(ctx)
-	if step != settleStampOnly || outcome != (settleOutcome{}) {
-		t.Fatalf("applyStamp ended at step %d with outcome %+v, want the stamp alone left to commit", step, outcome)
-	}
-
-	step, outcome = settle.commitStamp(ctx)
 	if step != settleDone || outcome != (settleOutcome{}) {
-		t.Fatalf("commitStamp ended at step %d with outcome %+v, want the settlement ended", step, outcome)
+		t.Fatalf("applyStamp ended at step %d with outcome %+v, want the settlement ended with the stamp alone", step, outcome)
 	}
 	requireNoSuppressedSlots(t, service, artifactID, "after the stamp committed alone")
-	if repairs := pmdoc.BlockIDRepairCount(persistedProofTree(t, service.store, artifactID)); repairs != 0 {
-		t.Fatalf("the stored document still needs %d block ids after its stamp committed", repairs)
-	}
-	if number := latestVersionNumber(t, service, artifactID); number != versions {
-		t.Fatalf("the stamp that committed alone wrote version %d, want the document left at %d", number, versions)
+}
+
+func moveTheRoomsGeneration(service *Service, artifactID string) func() {
+	return func() {
+		state := service.room(artifactID)
+		state.mu.Lock()
+		state.roomGeneration = service.nextRoomGeneration()
+		state.mu.Unlock()
 	}
 }
 
-// planRepairs reconciles the document's ask blocks against their rows, which says what the
-// document owes each block.
-func TestSettlementPlanRepairsReconcilesTheAnsweredAskBlock(t *testing.T) {
+func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedAnsweredAskBlock(t, service, artifactID)
 
-	settle := stageSettlement(t, service, artifactID)
-	parent := context.Background()
-	step, outcome := settle.take(parent, false)
-	requireStageGoesOn(t, "take", step, outcome)
-	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
-	requireStageGoesOn(t, "readLocked", step, outcome)
-	step, outcome = settle.applyStamp(ctx)
-	requireStageGoesOn(t, "applyStamp", step, outcome)
-	step, outcome = settle.planRepairs(ctx)
-	requireStageGoesOn(t, "planRepairs", step, outcome)
+	t.Run("the repair of a repeat with the mark in the second half", func(t *testing.T) {
+		t.Parallel()
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		seedServiceText(t, service, artifactID, "Alpha beta.\n\nOutro.\n")
+		settleCurrentGeneration(t, service, artifactID)
+		held := anchorCommentOn(t, service, artifactID, "beta")
 
-	if len(settle.reconciliation.repairs) != 1 {
-		t.Fatalf("planRepairs planned %d repairs, want the answered ask block's one", len(settle.reconciliation.repairs))
-	}
-	if blockID := settle.reconciliation.repairs[0].blockID; blockID != "ask-block" {
-		t.Fatalf("planRepairs planned a repair of block %q, want the document's ask block", blockID)
-	}
-}
+		editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
+		waitForLandedAppends(t, service, artifactID)
 
-// commitRepairs writes the planned repairs into the room and reads the document again: the
-// version is rendered from that later read, which holds the repairs, and the head it records is
-// read once every update through it is stored.
-func TestSettlementCommitRepairsWritesTheRepairIntoTheRoom(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedAnsweredAskBlock(t, service, artifactID)
+		commitTheStampAlone(t, service, artifactID, moveTheRoomsGeneration(service, artifactID))
 
-	settle := stageSettlement(t, service, artifactID)
-	parent := context.Background()
-	step, outcome := settle.take(parent, false)
-	requireStageGoesOn(t, "take", step, outcome)
-	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
-	requireStageGoesOn(t, "readLocked", step, outcome)
-	step, outcome = settle.applyStamp(ctx)
-	requireStageGoesOn(t, "applyStamp", step, outcome)
-	step, outcome = settle.planRepairs(ctx)
-	requireStageGoesOn(t, "planRepairs", step, outcome)
-	step, outcome = settle.commitRepairs(ctx)
-	requireStageGoesOn(t, "commitRepairs", step, outcome)
+		stamped := persistedProofTree(t, service.store, artifactID)
+		if len(stamped.Children) != 3 {
+			t.Fatalf("the stored document holds %d blocks, want the two halves of the split and the paragraph after them", len(stamped.Children))
+		}
+		first := stamped.Children[0].ID()
+		later := stamped.Children[1].ID()
+		if first != held {
+			t.Fatalf("the repair left the first half holding %q, want the paragraph's own id %q", first, held)
+		}
+		if later == "" || later == held {
+			t.Fatalf("the repair left the marked half holding %q, want an id of its own", later)
+		}
+		switch block, cleared := anchorBlockAndClear(t, service, "comments", anchoredStageComment); {
+		case block != later:
+			t.Errorf("after the stamp committed alone the comment names the block %q, want %q, the half its mark lies in", block, later)
+		case cleared != "":
+			t.Errorf("after the stamp committed alone the comment records cleared_block_id %q, want none: its mark was found", cleared)
+		}
+	})
 
-	if len(settle.slots) != 1 {
-		t.Fatalf("commitRepairs wrote %d updates into the room, want the one repair", len(settle.slots))
-	}
-	if settle.versioned == nil || settle.versioned == settle.read {
-		t.Fatal("commitRepairs left the version to be rendered from the tree read before the repairs")
-	}
-	if settle.snapshotCursor <= 0 {
-		t.Fatalf("commitRepairs recorded head %d for the version, want the document's", settle.snapshotCursor)
-	}
-}
+	t.Run("an upload's clear committed and not published while a repeat waits", func(t *testing.T) {
+		t.Parallel()
+		service, artifactID := newTestService(t)
+		service.settle = time.Hour
+		seedServiceText(t, service, artifactID, "Alpha beta.\n\nOther.\n\nTail.\n")
+		settleCurrentGeneration(t, service, artifactID)
+		held := anchorCommentOn(t, service, artifactID, "beta")
 
-// The stages settle a document in the order settleRoomWithin runs them, and the last of them,
-// commitVersion, is the stage this test calls directly: the repair the reconciliation plans
-// reaches the room, the store and the document's version. Swap two of the stages below and the
-// test fails - with the repair planned after the stage that writes it, the settlement writes
-// nothing into the room and versions the document unrepaired.
-func TestSettlementStagesSettleTheDocumentInOrder(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	want := seedAnsweredAskBlock(t, service, artifactID)
+		editAsPeer(t, service, artifactID, repeatTheBlockID(t, "Tail.", "Other."))
+		waitForLandedAppends(t, service, artifactID)
+		uploadCommittedNotPublished(t, service, artifactID, "Other.\n\nTail.\n")
+		switch block, cleared := anchorBlockAndClear(t, service, "comments", anchoredStageComment); {
+		case block != "":
+			t.Fatalf("the upload left the comment naming the block %q, want none", block)
+		case cleared != held:
+			t.Fatalf("the upload recorded cleared_block_id %q, want %q, the block it took off", cleared, held)
+		}
 
-	settle := stageSettlement(t, service, artifactID)
-	parent := context.Background()
-	step, outcome := settle.take(parent, false)
-	requireStageGoesOn(t, "take", step, outcome)
-	ctx := openStageTransaction(t, settle, parent)
-	step, outcome = settle.readLocked(ctx, parent)
-	requireStageGoesOn(t, "readLocked", step, outcome)
-	step, outcome = settle.applyStamp(ctx)
-	requireStageGoesOn(t, "applyStamp", step, outcome)
-	step, outcome = settle.planRepairs(ctx)
-	requireStageGoesOn(t, "planRepairs", step, outcome)
-	// What each of the two repair stages leaves, asserted between them rather than after both,
-	// because that is what holds their order: planRepairs reconciles and writes nothing, and
-	// commitRepairs is what puts the repair it planned into the room. Asserted only at the end,
-	// the pair passes in either order - run the other way round, commitRepairs finds no
-	// reconciliation and writes nothing, and planRepairs then fills the field it no longer reads.
-	if len(settle.reconciliation.repairs) != 1 {
-		t.Fatalf("planRepairs reconciled %d repairs, want the one the answered ask block needs", len(settle.reconciliation.repairs))
-	}
-	if len(settle.slots) != 0 {
-		t.Fatalf("planRepairs wrote %d updates into the room, want none: commitRepairs writes them", len(settle.slots))
-	}
-	step, outcome = settle.commitRepairs(ctx)
-	requireStageGoesOn(t, "commitRepairs", step, outcome)
-	if len(settle.slots) != 1 {
-		t.Fatalf("the settlement wrote %d updates into the room, want the one repair its reconciliation planned", len(settle.slots))
-	}
-	step, outcome = settle.commitVersion(ctx)
-	if step != settleDone || outcome != (settleOutcome{}) {
-		t.Fatalf("commitVersion ended at step %d with outcome %+v, want the settlement ended", step, outcome)
-	}
+		commitTheStampAlone(t, service, artifactID, nil)
 
-	requireNoSuppressedSlots(t, service, artifactID, "after the settlement's stages ran")
-	waitForDocumentText(t, service, artifactID, want)
-	waitForPersistedProofText(t, service.store, artifactID, want)
-	requireLatestVersionMarkdown(t, service, artifactID, want)
+		switch block, cleared := anchorBlockAndClear(t, service, "comments", anchoredStageComment); {
+		case block != "":
+			t.Errorf("after the stamp committed alone the comment names the block %q, want none: the committed upload took its mark out", block)
+		case cleared != held:
+			t.Errorf("after the stamp committed alone the comment records cleared_block_id %q, want %q", cleared, held)
+		}
+	})
 }

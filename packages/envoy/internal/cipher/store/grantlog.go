@@ -57,7 +57,7 @@ type GrantLogEvent struct {
 	// Kind is the audit row's kind, request.created and grant.revoked among them.
 	Kind string `json:"kind"`
 	// Actor is who the broker recorded as having done it: session:<enrollment id>,
-	// human:<login>, launcher:<credential id>, or the broker itself.
+	// human:<login>, operator:<account>, launcher:<credential id>, or the broker itself.
 	Actor string `json:"actor"`
 	// EnrollmentID is the enrollment the row names, empty for a row that names none (every
 	// launcher_credential.* kind).
@@ -78,8 +78,16 @@ type GrantLogEvent struct {
 	Person string `json:"person,omitzero"`
 	// Service is the service the broker VERIFIED for the request, read from the request's own
 	// request.created audit row: the service account the enrollment proved still named this
-	// service when the request was decided. It is what the policy decided under.
+	// service when the request was decided. It is what the policy decided under, except for a
+	// google-session secret's list (GoogleSessionService).
 	Service string `json:"service,omitzero"`
+	// GoogleSessionService is the service the session's verified runtime proved, read from the
+	// same row, for a request that names a google-session secret, whatever was decided; empty for
+	// every other request. A session on a VM listed for a service proves it although its person
+	// acts for no service, so this can be set beside Person while Service is empty. Where the
+	// request was granted and the secret has a list that names neither that person nor a group of
+	// theirs, it is what admitted them.
+	GoogleSessionService string `json:"google_session_service,omitzero"`
 	// ClaimedService is the service the enrollment's launcher credential claims
 	// (launcher_credentials.service), which the policy does NOT trust: a credential may name a
 	// service whose account no longer proves it, and then Service is empty while this is not.
@@ -106,63 +114,32 @@ type GrantLogEvent struct {
 	// Detail is the request's decision_detail: why it was denied, or why an approval granted
 	// nothing.
 	Detail string `json:"detail,omitzero"`
+	// PolicyRevision is this audit event's complete policy revision, an exact decimal string.
+	// It comes from the event, not the request's original decision: a release may use a newer one.
+	PolicyRevision string `json:"policy_revision,omitzero"`
 	// Raw is the audit row's own detail object, verbatim, so a kind this type says nothing about
 	// is still readable.
 	Raw json.RawMessage `json:"raw,omitzero"`
 }
 
-// GrantLogQuery is one page of the grant log: the closed period to read, where to resume and how
-// many rows to answer.
 type GrantLogQuery struct {
-	// Since and Until bound the period, half-open: at >= Since and at < Until. A review reads a
-	// closed quarter, so the period's end is never now.
 	Since, Until time.Time
-	// After resumes after the audit row of that id; zero starts at the period's first row.
-	After int64
-	// Limit bounds the page and is required: it must be positive, and ReadGrantLog refuses
-	// anything else (ErrGrantLogLimit) rather than reading a whole quarter into memory for a
-	// caller that forgot to say how much of it it wanted.
-	Limit int
+	After        int64
+	Limit        int
 }
 
-// ErrGrantLogLimit is ReadGrantLog's refusal of a GrantLogQuery whose Limit is zero or less: the
-// page's size is required, so that no caller reads a whole period's audit rows by leaving it
-// out.
 var ErrGrantLogLimit = errors.New("store: the grant log is read a page at a time: Limit must be positive")
 
-// MaxGrantLogPage is the largest page the grant log is read in: the route holds every larger
-// limit at it (api's grantLogLimit is this constant), and ReadGrantLog sizes its slice for it
-// before it has read a row. The limit itself stays the caller's — it is what the SQL's `limit $4`
-// holds the read to, so what a query answers is what it always answered — and only the
-// allocation is capped, because Limit arrives unchecked and a caller asking for a billion rows
-// of a period holding five would otherwise have the store reserve a billion GrantLogEvents. So
-// every page a caller can really ask for is allocated once and grows no further; a limit above
-// this one reads its rows through append, which is the cheaper of the two mistakes.
 const MaxGrantLogPage = 1000
 
-// readGrantLog is the one SQL read behind the grant log. It is ordered by id and filtered on at
-// because the audit table's only index besides its primary key is audit_request (request_id):
-// there is no index on at, and this change may not add one. Ordered by id with `id > after`
-// paging, Postgres reads the primary-key index forward from the cursor and stops at the page's
-// limit, so reading a closed period costs one forward pass over the table in total rather than
-// one per page: only the first page walks the rows older than Since, and only the last page
-// walks past Until to the end. Ordering by at instead would sort the whole period for every
-// page, and paging on at would still have to find the period's start each time. Audit ids are
-// handed out by a bigserial, so id order is write order and the review reads the events in the
-// order they happened.
-//
-// Every join is a left join of the row's own keys: the row's enrollment for the person and the
-// session, that enrollment's launcher credential for the claimed service, the row's request for
-// its state and decision, that request's secrets, and that request's own request.created audit
-// row for the service the broker verified when it decided. A row that names no enrollment (every
-// launcher_credential.* kind) keeps its own detail in raw and nothing else.
 const readGrantLog = `select a.id, a.at, a.kind, a.actor,
 		coalesce(a.enrollment_id::text, ''), coalesce(a.request_id::text, ''), coalesce(a.grant_id::text, ''),
 		coalesce(e.kind, ''), coalesce(e.session_id, ''), coalesce(e.runtime_id, ''),
 		coalesce(e.operator, ''), coalesce(c.service, ''), coalesce(created.detail->>'service', ''),
+		coalesce(created.detail->>'google_session_service', ''),
 		coalesce(r.state, ''), coalesce(r.allowed_approver, ''), coalesce(r.decided_by, ''),
 		coalesce(r.lifetime_seconds, 0), coalesce(r.reason, ''), coalesce(r.decision_detail, ''),
-		s.secrets, a.detail
+		s.secrets, a.detail, coalesce(a.detail->>'policy_revision','')
 	from audit a
 	left join enrollments e on e.id = a.enrollment_id
 	left join launcher_credentials c on c.id = e.launcher_credential_id
@@ -178,16 +155,6 @@ const readGrantLog = `select a.id, a.at, a.kind, a.actor,
 	order by a.id
 	limit $4`
 
-// ReadGrantLog answers the audit rows of q's period, oldest first, as the access review reads
-// them: every grant and every refusal the broker recorded, each naming its session, that
-// session's person, the service the broker verified for it, the secrets it asked for, the
-// decision and who decided. It is the one read behind the grant-log route; readGrantLog says why
-// it is ordered by id and filtered on at.
-//
-// A page holds at most q.Limit rows; the caller reads the next page with After set to the last
-// row's ID, and has read the period whole when a page comes back short. A limit of zero or less
-// is refused (ErrGrantLogLimit): a quarter's audit rows are more than one answer should hold, so
-// the size of the page is the caller's to state and not this read's to guess.
 func ReadGrantLog(ctx context.Context, pool *pgxpool.Pool, q GrantLogQuery) ([]GrantLogEvent, error) {
 	if q.Limit <= 0 {
 		return nil, fmt.Errorf("%w: %d", ErrGrantLogLimit, q.Limit)
@@ -197,7 +164,6 @@ func ReadGrantLog(ctx context.Context, pool *pgxpool.Pool, q GrantLogQuery) ([]G
 		return nil, err
 	}
 	defer rows.Close()
-	// A page the SQL's limit allows is read into one allocation, up to the cap above.
 	events := make([]GrantLogEvent, 0, min(q.Limit, MaxGrantLogPage))
 	for rows.Next() {
 		var ev GrantLogEvent
@@ -205,9 +171,9 @@ func ReadGrantLog(ctx context.Context, pool *pgxpool.Pool, q GrantLogQuery) ([]G
 		if err := rows.Scan(&ev.ID, &ev.At, &ev.Kind, &ev.Actor,
 			&ev.EnrollmentID, &ev.RequestID, &ev.GrantID,
 			&ev.Session.Kind, &ev.Session.SessionID, &ev.Session.RuntimeID,
-			&ev.Person, &ev.ClaimedService, &ev.Service,
+			&ev.Person, &ev.ClaimedService, &ev.Service, &ev.GoogleSessionService,
 			&ev.State, &ev.Approver, &ev.DecidedBy, &ev.LifetimeSeconds, &ev.Reason, &ev.Detail,
-			&secrets, &raw); err != nil {
+			&secrets, &raw, &ev.PolicyRevision); err != nil {
 			return nil, err
 		}
 		if len(secrets) > 0 {
@@ -221,30 +187,10 @@ func ReadGrantLog(ctx context.Context, pool *pgxpool.Pool, q GrantLogQuery) ([]G
 	return events, rows.Err()
 }
 
-// GrantLogMessage opens the one line the broker logs, at INFO, for each request decision and each
-// grant end (LogGrantEvent). A deployment's log pipeline can collect it and keep it, so that the
-// decisions of a period can be read without the database, and so its text changes only with the
-// operate guide that documents it, as policy.RefusedMessage's and requests.MintFailedMessage's
-// do: a reader of the broker's log filters on each.
 const GrantLogMessage = "broker: grant log"
 
-// LogGrantEvent writes ev as the broker's one grant-log line: the event's own fields, each as its
-// own attribute of its own, and a field the event does not hold left out, so the line names what
-// the writer had in hand and claims nothing else. It is the only writer of that line, as
-// ReadGrantLog is the only reader of the rows behind it, which is what lets one test pin the two
-// constructions against each other.
-//
-// The line holds no secret value and no token: a GrantLogEvent holds none, because every field it
-// carries is a name, a login, an id, a state or a decision, and Raw is the detail of a decision,
-// a judge's verdict or a grant's end, which the broker writes with no value in it. A grant.used
-// row, which writes no such line, is the one row whose detail holds a session's own words, its
-// command and its call's reason, which ReadGrantLog answers as stored.
-//
-// A line is lost if the process dies between the transaction's commit and this call. That is the
-// right way round: the audit row is the record the review reads, and the line is the copy the log
-// pipeline keeps.
-func LogGrantEvent(ev GrantLogEvent) {
-	attrs := make([]any, 0, 19)
+func LogGrantEvent(log *slog.Logger, ev GrantLogEvent) {
+	attrs := make([]any, 0, 20)
 	add := func(key string, value any) { attrs = append(attrs, slog.Any(key, value)) }
 	text := func(key, value string) {
 		if value != "" {
@@ -267,6 +213,7 @@ func LogGrantEvent(ev GrantLogEvent) {
 	}
 	text("person", ev.Person)
 	text("service", ev.Service)
+	text("google_session_service", ev.GoogleSessionService)
 	text("claimed_service", ev.ClaimedService)
 	if len(ev.Secrets) > 0 {
 		add("secrets", ev.Secrets)
@@ -279,6 +226,7 @@ func LogGrantEvent(ev GrantLogEvent) {
 	}
 	text("reason", ev.Reason)
 	text("detail", ev.Detail)
+	text("policy_revision", ev.PolicyRevision)
 	text("raw", string(ev.Raw))
-	slog.Info(GrantLogMessage, attrs...)
+	log.Info(GrantLogMessage, attrs...)
 }

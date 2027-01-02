@@ -1,6 +1,9 @@
-import type { Node as ProseMirrorNode } from "prosemirror-model";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
+import { FIRST_PAGE_ATTR, shownTableAnchor } from "@legion/proof-editor/table-rows";
 
 import type { MarkPlacement } from "../margin/useMarginItems";
+import { BLOCK_ID_SELECTOR } from "./block-id";
 
 const recordMarkTypes = ["proofComment", "proofSuggestion", "dispatchAsk"] as const;
 
@@ -11,6 +14,7 @@ export function markPlacements(
   offsets: ReadonlyMap<string, number>
 ): Map<string, MarkPlacement> {
   const placements = new Map<string, MarkPlacement>();
+  if (offsets.size === 0) return placements;
   doc.descendants((node, pos) => {
     if (!node.isText) {
       return true;
@@ -34,12 +38,28 @@ export function markPlacements(
 
 export function blockOffsets(root: HTMLElement): Map<string, number> {
   const offsets = new Map<string, number>();
+  const foldTops = new Map<Element, number>();
   const rootTop = root.getBoundingClientRect().top;
-  for (const block of root.querySelectorAll<HTMLElement>("[data-block-id]")) {
+  const hasHiddenRows =
+    root.querySelector(`[data-markdown-table-active], [${FIRST_PAGE_ATTR}]`) !== null;
+  for (const block of root.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)) {
     const blockId = block.dataset.blockId;
-    if (blockId !== undefined && !offsets.has(blockId)) {
-      offsets.set(blockId, block.getBoundingClientRect().top - rootTop);
+    if (blockId === undefined || offsets.has(blockId)) {
+      continue;
     }
+    const shown = hasHiddenRows ? shownTableAnchor(block) : block;
+    const frame = shown === block ? undefined : shown;
+    const anchor = foldAnchor(shown);
+    if (frame === undefined && !anchor.hasAttribute(OUTLINE_HIDDEN_ATTR)) {
+      offsets.set(blockId, anchor.getBoundingClientRect().top - rootTop);
+      continue;
+    }
+    let top = foldTops.get(anchor);
+    if (top === undefined) {
+      top = anchor.getBoundingClientRect().top - rootTop;
+      foldTops.set(anchor, top);
+    }
+    offsets.set(blockId, top);
   }
   return offsets;
 }

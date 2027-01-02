@@ -23,7 +23,7 @@ rm -f "$TMPDIR/threads-exports.sh"
 . "$TMPDIR/threads-exports.sh"
 ```
 
-A script under `$TMPDIR` then ran `resetDatabase()` (`e2e/seed.ts`) and `seedThreads({ second:
+A script under `$TMPDIR` then ran `resetDatabase()` (`e2e/reset.ts`) and `seedThreads({ second:
 true })`, and took these variables from the seed's answer (`ThreadsSeed`):
 
 | Variable | The seed's field |
@@ -34,8 +34,6 @@ true })`, and took these variables from the seed's answer (`ThreadsSeed`):
 | `HEAD_ID` | `comments.remark` |
 | `QUOTE_REPLY_ID` | `comments.postQuote` |
 | `REPLY_TO_ID` | `comments.post` (the `reply_to` of `comments.postQuote`) |
-| `ROOT_ID` | `messages.first` |
-| `MESSAGE_REPLY_ID` | `messages.firstAgentReply` |
 | `NOBODY` | `00000000-0000-4000-8000-000000000000`, an id that names nothing |
 
 The reader signed in as `e2e/users.ts` signs in, at the dev sign-in route, with the cookie kept
@@ -74,13 +72,10 @@ its process id once the last answer was read, and the scratch directory deleted.
 | `me-state-fresh.json` | `/api/v1/me/state`, as a fresh person | `UserState` holding no issue: `{}`. |
 | `ask.json` | `/api/v1/asks/$ASK_ID` | `AskRead` of the open ask, with its replies. |
 | `comment-head.json` | `/api/v1/comments/$HEAD_ID` | `CommentRead` of a thread's head: the reader's remark with its replies. |
-| `comment-quote-reply.json` | `/api/v1/comments/$QUOTE_REPLY_ID` | `CommentRead` of the reply with a quote: the reply alone, `replies` empty, since a reply stores its thread's head in `reply_to`. |
+| `comment-quote-reply.json` | `/api/v1/comments/$QUOTE_REPLY_ID` | `CommentRead` of the reply with a quote. This reply has no replies below it. |
 | `comment-reply-to.json` | `/api/v1/comments/$REPLY_TO_ID` | `CommentRead` of that reply's `reply_to`: the post with every reply of its thread. |
-| `message-root.json` | `/api/v1/messages/$ROOT_ID` | `MessageRead` of the first message thread, read by its root. |
-| `message-reply.json` | `/api/v1/messages/$MESSAGE_REPLY_ID` | `MessageRead` of the same thread, read by a reply: the whole conversation. |
 | `ask-404.json` | `/api/v1/asks/$NOBODY` | `404`: `ErrorBody` (`code`, `error`). |
 | `comment-404.json` | `/api/v1/comments/$NOBODY` | `404`: `ErrorBody`. |
-| `message-404.json` | `/api/v1/messages/$NOBODY` | `404`: `ErrorBody`. |
 | `message-created.json` | `POST /api/v1/issues/$KEY/messages` | The `201`: the stored root message with `target` `role:planner` and its first delivery attempt `aside`, and `advice`. |
 
 The write of `message-created.json` was sent last, after every read above:

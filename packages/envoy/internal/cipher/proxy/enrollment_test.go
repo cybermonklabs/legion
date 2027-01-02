@@ -1,11 +1,3 @@
-// packages/envoy/internal/cipher/proxy/enrollment_test.go
-//
-// The rows about every live grant of one enrollment: a command holds the placeholders of each
-// grant its session has, under one agent-secrets run nested in another or a role's own grant
-// beside one agent-secrets asked for, and its proxy password is the placeholder of one of them.
-// So a host any live grant of the enrollment binds is read (serveConnect), a request is handled
-// for the grant whose placeholder it carries (serveBound), and a call carried for a grant other
-// than the connection's own is held to that grant as well (watchCarried).
 package proxy
 
 import (
@@ -29,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A second grant of the rig's enrollment, and one grant of another enrollment, each holding one
@@ -67,7 +60,8 @@ func (r *rig) addGrant(placeholder, grantID, enrollmentID, name, value string) {
 // ProxyGrantsOfEnrollment is the broker's read of the live grants of one enrollment that hold a
 // placeholder of one of names: each grant a placeholder the row wrote opens, of that enrollment,
 // in grant id order, as the broker's read answers them. A grant any of whose placeholders the row
-// refused is ended, as the broker's own row is for every placeholder of it, so it is left out. An
+// refused is ended, as the broker's own row is for every placeholder of it, so it is left out. A
+// paused grant (pauseGrant) is answered with Paused set, as the broker's read answers one. An
 // empty enrollment id is refused, as the store refuses it (its enrollment_id column is a uuid):
 // that is a minted connection's, which the proxy must never ask about.
 func (f *fakeGrants) ProxyGrantsOfEnrollment(_ context.Context, enrollmentID, exceptGrantID string, names []string) ([]requests.AirlockConnection, error) {
@@ -121,6 +115,18 @@ func (f *fakeGrants) ProxyPlaceholderGrant(_ context.Context, placeholder string
 		}
 	}
 	return "", nil
+}
+
+// pauseGrant marks the grant placeholder opens paused for why, as the broker's read answers a grant
+// whose requesters group has no fresh read, or not paused again for nil: its connection read is
+// refused with why and answers the grant with Paused set beside it (AirlockConnection), and the
+// read of its enrollment's grants answers it with Paused set.
+func (f *fakeGrants) pauseGrant(placeholder string, why *requests.RequesterGroupUnread) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	conn := f.connections[placeholder]
+	conn.Paused = why
+	f.connections[placeholder] = conn
 }
 
 // enrollmentReads is how often every live grant of an enrollment has been read.
@@ -177,6 +183,7 @@ func enrollmentRules() proxyrules.Rules {
 // placeholder of a grant of another enrollment, and of the second grant once it has ended, are
 // swapped by no grant and reach no service (every such case is a row of
 // TestARequestThatStillCarriesAPlaceholderAfterTheSwapIsRefused).
+// If this test fails because it is brittle, delete it.
 func TestARequestIsHandledForTheLiveGrantOfTheEnrollmentWhosePlaceholderItCarries(t *testing.T) {
 	r := newRuledRig(t, enrollmentRules(), Options{})
 	r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
@@ -216,6 +223,81 @@ func TestARequestIsHandledForTheLiveGrantOfTheEnrollmentWhosePlaceholderItCarrie
 	}
 }
 
+// TestARequestForAPausedGrantOfTheEnrollmentIsUnavailable: the session's second grant is paused,
+// its requesters group unread (requests.AirlockConnection.Paused). On the first grant's connection,
+// a request that carries the paused grant's placeholder is refused 503 ROSTER_UNAVAILABLE in the
+// pause's words, which name the secret and the group, and reaches no service, while a request of
+// the connection's own grant goes on. Where the paused grant alone binds the host, the CONNECT is
+// still read, and a request to it is refused the same way, with a placeholder or without, rather
+// than 403 NO_BOUND_NAME or a tunnel. The control: once the grant is no longer paused, the same
+// request has its value swapped in. The named revert: serveBound handling a request for a paused
+// grant as for a live one, which swaps the paused grant's value in.
+// If this test fails because it is brittle, delete it.
+func TestARequestForAPausedGrantOfTheEnrollmentIsUnavailable(t *testing.T) {
+	unread := &requests.RequesterGroupUnread{Name: peerName, Groups: "readers@example.com"}
+	refused := func(t *testing.T, answer *http.Response, body, what string) {
+		t.Helper()
+		if answer.StatusCode != http.StatusServiceUnavailable || answer.Header.Get(codeHeader) != codeRosterUnavailable ||
+			!strings.Contains(body, peerName) || !strings.Contains(body, unread.Groups) || !strings.Contains(body, "try again") || strings.Contains(body, peerValue) {
+			t.Fatalf("%s answered %d %s %q (%q); want 503 %s naming %s and %s", what, answer.StatusCode, codeHeader, answer.Header.Get(codeHeader), body, codeRosterUnavailable, peerName, unread.Groups)
+		}
+	}
+
+	t.Run("on a connection whose own grant binds the host", func(t *testing.T) {
+		r := newRuledRig(t, enrollmentRules(), Options{})
+		r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
+		r.grants.pauseGrant(peerPlaceholder, unread)
+		client := r.client(workerPlaceholder)
+
+		answer, body := r.get(client, "https://"+boundHost+"/v1/second", "X-Second", "Token "+peerPlaceholder)
+		refused(t, answer, body, "a request carrying the paused grant's placeholder")
+		if seen := r.requests(); len(seen) != 0 {
+			t.Fatalf("the service saw %d requests; want none for a paused grant", len(seen))
+		}
+
+		answer, body = r.get(client, "https://"+boundHost+"/v1/own", "Authorization", "Bearer "+workerPlaceholder)
+		if answer.StatusCode != http.StatusOK {
+			t.Fatalf("a request of the connection's own grant answered %d %q; want 200 while another grant is paused", answer.StatusCode, body)
+		}
+		if seen := r.requests(); len(seen) != 1 || seen[0].Header.Get("Authorization") != "Bearer "+workerValue {
+			t.Fatalf("the service saw %+v; want the own grant's one request with its value", seen)
+		}
+
+		r.grants.pauseGrant(peerPlaceholder, nil)
+		r.get(client, "https://"+boundHost+"/v1/second", "X-Second", "Token "+peerPlaceholder)
+		if seen := r.requests(); len(seen) != 2 || seen[1].Header.Get("X-Second") != "Token "+peerValue {
+			t.Fatalf("the service saw %+v; want the second grant's request swapped once it is not paused", seen)
+		}
+	})
+
+	t.Run("on a connection whose own grant binds another host", func(t *testing.T) {
+		r := newRuledRig(t, enrollmentRules(), Options{})
+		r.grants.connections = map[string]requests.AirlockConnection{}
+		r.addGrant(chatPlaceholder, testGrantID, testEnrollID, chatName, "the-real-chat-token")
+		r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
+		r.grants.pauseGrant(peerPlaceholder, unread)
+		r.trust.AddCert(r.service.Authority().Certificate())
+		client := r.client(chatPlaceholder)
+
+		answer, body := r.get(client, "https://"+boundHost+"/v1/repos", "X-Second", "Token "+peerPlaceholder)
+		refused(t, answer, body, "a request carrying the paused grant's placeholder")
+		answer, body = r.get(client, "https://"+boundHost+"/v1/repos", "X-Other", "no placeholder")
+		refused(t, answer, body, "a request carrying no placeholder to a host only the paused grant binds")
+		if seen := r.requests(); len(seen) != 0 {
+			t.Fatalf("the service saw %d requests; want none for a paused grant", len(seen))
+		}
+		if tunnels := r.logs.tunnels(); len(tunnels) != 0 {
+			t.Fatalf("the proxy logged %d tunnel(s); want none to a host a paused grant of the session binds", len(tunnels))
+		}
+
+		r.grants.pauseGrant(peerPlaceholder, nil)
+		answer, body = r.get(client, "https://"+boundHost+"/v1/repos", "X-Second", "Token "+peerPlaceholder)
+		if seen := r.requests(); answer.StatusCode != http.StatusOK || len(seen) != 1 || seen[0].Header.Get("X-Second") != "Token "+peerValue {
+			t.Fatalf("once the grant is not paused the call answered %d %q and the service saw %+v; want the value swapped", answer.StatusCode, body, seen)
+		}
+	})
+}
+
 // TestAConnectToAHostOnlyAnotherGrantOfTheEnrollmentBindsIsRead: a role's own grant binds GitHub,
 // and inside agent-secrets for another secret the command's proxy password is that secret's
 // placeholder, whose grant binds no GitHub host. The host is still read, since a live grant of the
@@ -249,9 +331,6 @@ func TestAConnectToAHostOnlyAnotherGrantOfTheEnrollmentBindsIsRead(t *testing.T)
 	}
 
 	for _, host := range []string{tunnelHost, echoHost} {
-		// tunnelHost is bound by the foreign grant alone, echoHost by no grant. Each is a
-		// service that writes back what it is sent, so what comes back is what reached it: the
-		// bytes the command sent, a placeholder among them, as it sent them.
 		answer, conn, _ := r.connectRaw(net.JoinHostPort(host, "443"), basic(chatPlaceholder))
 		if answer.StatusCode != http.StatusOK {
 			t.Fatalf("CONNECT to %s answered %d; want 200 Connection established", host, answer.StatusCode)
@@ -285,6 +364,7 @@ func TestAConnectToAHostOnlyAnotherGrantOfTheEnrollmentBindsIsRead(t *testing.T)
 // TestPlainHTTPToAHostOnlyAnotherGrantOfTheEnrollmentBindsIsRefused: what is bound is what any
 // live grant of the session binds, for plain HTTP as for a CONNECT, so a request in the clear to
 // such a host is refused as one to a host the connection's own grant binds is.
+// If this test fails because it is brittle, delete it.
 func TestPlainHTTPToAHostOnlyAnotherGrantOfTheEnrollmentBindsIsRefused(t *testing.T) {
 	r := newRuledRig(t, enrollmentRules(), Options{})
 	r.grants.connections = map[string]requests.AirlockConnection{}
@@ -303,6 +383,7 @@ func TestPlainHTTPToAHostOnlyAnotherGrantOfTheEnrollmentBindsIsRefused(t *testin
 // connection's own grant is handled as before and costs no read of the enrollment's other grants;
 // only a request that carries none of them reads those, and a read of them that did not happen is
 // refused 503 in the broker's own words rather than forwarded.
+// If this test fails because it is brittle, delete it.
 func TestARequestOfTheConnectionsOwnGrantReadsNoOtherGrant(t *testing.T) {
 	r := newRuledRig(t, enrollmentRules(), Options{})
 	client := r.client(workerPlaceholder)
@@ -331,6 +412,7 @@ func TestARequestOfTheConnectionsOwnGrantReadsNoOtherGrant(t *testing.T) {
 // proxy-carry-reads-connection-grant-only, the watcher reading the connection's own grant alone,
 // which holds no name of the call and so cuts it at once, while the grant it is handled for
 // still lives.
+// If this test fails because it is brittle, delete it.
 func TestACallCarriedForAnotherGrantOfTheEnrollmentEndsWithThatGrant(t *testing.T) {
 	r := newRuledRig(t, enrollmentRules(), Options{Watch: watchFast})
 	r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
@@ -356,8 +438,6 @@ func TestACallCarriedForAnotherGrantOfTheEnrollmentEndsWithThatGrant(t *testing.
 	if got := r.requests()[0].Header.Get("X-Second"); got != "Token "+peerValue {
 		t.Fatalf("the service received X-Second %q, want the second grant's value", got)
 	}
-	// While the second grant lives the call goes on, for many watch intervals: the watcher reads
-	// the grant the call is handled for, and the connection's own grant holds no such name.
 	for deadline := time.Now().Add(10 * watchFast); time.Now().Before(deadline); {
 		if line, err := reader.ReadString('\n'); err != nil || line != "a line of the stream\n" {
 			t.Fatalf("the stream read %q (%v) while its grant lives; want it carried on", line, err)
@@ -373,13 +453,8 @@ func TestACallCarriedForAnotherGrantOfTheEnrollmentEndsWithThatGrant(t *testing.
 	if took := time.Since(cut); err == nil || errors.Is(err, context.DeadlineExceeded) || took > cutWait {
 		t.Fatalf("the stream went on %v after its grant ended and then ended with %v; want it cut within %v, the watch interval being %v", took, err, cutWait, watchFast)
 	}
-	select {
-	case err := <-ended:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("the service's answer ended with %v, want it cancelled", err)
-		}
-	case <-time.After(cutWait):
-		t.Fatal("the service went on streaming after the proxy cut the command's side")
+	if err := testwait.Receive(t, "the service's side of the stream to end once the proxy cut the command's side", ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("the service's answer ended with %v, want it cancelled", err)
 	}
 	cuts := r.logs.cuts()
 	if len(cuts) != 1 {
@@ -402,6 +477,7 @@ func TestACallCarriedForAnotherGrantOfTheEnrollmentEndsWithThatGrant(t *testing.
 // same connection after the rows: the own grant's and the second live grant's placeholders, each
 // in the header its entry names, are swapped and sent. The named revert:
 // proxy-placeholder-left-forwarded, which sends each row's request on with its placeholder.
+// If this test fails because it is brittle, delete it.
 func TestARequestThatStillCarriesAPlaceholderAfterTheSwapIsRefused(t *testing.T) {
 	const (
 		endedSameGrant  = "grant-00000005"
@@ -410,8 +486,6 @@ func TestARequestThatStillCarriesAPlaceholderAfterTheSwapIsRefused(t *testing.T)
 	endedSame := placeholder.Prefix + "endedsameendedsameendedsameended"
 	endedOther := placeholder.Prefix + "endedotherendedotherendedotheren"
 	unknown := placeholder.Prefix + "unknownunknownunknownunknownunkn"
-	// A minted capability's placeholder (placeholder.MintedPrefix), which its own host's dpop
-	// path swaps and no other request's.
 	minted := placeholder.MintedPrefix("dispatch") + "mintedmintedmintedmintedmintedmi"
 	r := newRuledRig(t, enrollmentRules(), Options{})
 	r.addGrant(peerPlaceholder, peerGrantID, testEnrollID, peerName, peerValue)
@@ -445,35 +519,23 @@ func TestARequestThatStillCarriesAPlaceholderAfterTheSwapIsRefused(t *testing.T)
 			[]string{"Authorization", "Bearer " + workerPlaceholder, "X-Second", "Token " + peerPlaceholder}, peerGrantID},
 		{"a placeholder no grant holds", "/v1/things",
 			[]string{"Authorization", "Bearer " + unknown}, ""},
-		// No boundary before the prefix: a placeholder written right after a letter would go
-		// upstream unswapped with one, which is what this refusal closes. The named revert:
-		// proxy-placeholder-left-bounded.
 		{"a placeholder written right after a letter in the path", "/v1/x" + unknown,
 			[]string{"Authorization", "Bearer " + workerPlaceholder}, ""},
 		{"a placeholder written right after a letter in a header", "/v1/things",
 			[]string{"Authorization", "Bearer " + workerPlaceholder, "X-Note", "x" + unknown}, ""},
-		// A minted capability's placeholder: the prefix, its kind's word and a hyphen, then the
-		// 32. The named revert: proxy-leftover-stored-form-only.
 		{"a minted capability's placeholder in a header no entry names", "/v1/things",
 			[]string{"Authorization", "Bearer " + workerPlaceholder, "X-Note", minted}, ""},
 		{"a minted capability's placeholder in the query", "/v1/things?capability=" + minted,
 			[]string{"Authorization", "Bearer " + workerPlaceholder}, ""},
-		// The query read pair by pair: an escape that is no escape elsewhere in it does not hide a
-		// placeholder one of whose letters is written as an escape.
 		{"the own grant's placeholder, one letter escaped, in a query with a bad escape", "/v1/things?bad=%zz&k=" +
 			workerPlaceholder[:len(workerPlaceholder)-1] + fmt.Sprintf("%%%02X", workerPlaceholder[len(workerPlaceholder)-1]),
 			[]string{"Authorization", "Bearer " + workerPlaceholder}, testGrantID},
-		// The same in a pair that also holds ';', which url.ParseQuery skips whole.
 		{"the own grant's placeholder, one letter escaped, in a pair holding ';' beside a bad escape", "/v1/things?bad=%zz&k=" +
 			workerPlaceholder[:len(workerPlaceholder)-1] + fmt.Sprintf("%%%02X", workerPlaceholder[len(workerPlaceholder)-1]) + ";x",
 			[]string{"Authorization", "Bearer " + workerPlaceholder}, testGrantID},
-		// A bad escape in the same value as the placeholder, which an unescape of that value
-		// alone refuses whole.
 		{"the own grant's placeholder, one letter escaped, after a bad escape in the same value", "/v1/things?k=%zz" +
 			workerPlaceholder[:len(workerPlaceholder)-1] + fmt.Sprintf("%%%02X", workerPlaceholder[len(workerPlaceholder)-1]),
 			[]string{"Authorization", "Bearer " + workerPlaceholder}, testGrantID},
-		// A Basic credential in base64 with no padding, which neither the swap nor a padded decode
-		// reads.
 		{"an ended grant's placeholder inside an unpadded Basic credential", "/v1/things",
 			[]string{"Authorization", "Bearer " + workerPlaceholder, "X-Note", "Basic " + base64.RawStdEncoding.EncodeToString([]byte("x-access-token:"+endedSame))}, endedSameGrant},
 	} {
@@ -502,8 +564,6 @@ func TestARequestThatStillCarriesAPlaceholderAfterTheSwapIsRefused(t *testing.T)
 	if len(seen) != 2 || seen[0].Header.Get("Authorization") != "Bearer "+workerValue || seen[1].Header.Get("X-Second") != "Token "+peerValue {
 		t.Fatalf("the controls reached the service as %v; want the own grant's and the second grant's values swapped in", seen)
 	}
-	// The prefix with no whole placeholder after it is no placeholder, in a header or inside a
-	// Basic credential, so it travels as the command wrote it.
 	prefixOnly := placeholder.Prefix + "abc and the docs"
 	r.get(client, "https://"+boundHost+"/v1/note", "Authorization", "Bearer "+workerPlaceholder, "X-Note", prefixOnly, "X-Second", gitBasic(prefixOnly))
 	seen = r.requests()

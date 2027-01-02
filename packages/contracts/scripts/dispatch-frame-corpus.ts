@@ -1,15 +1,23 @@
-// The payloads fixtures/dispatch-frame-verdicts.json records a verdict for (readDispatchPayload):
-// four payloads a host reads as events - a targeted message, a targeted comment mention, an
-// outbox event and a person's message on no issue - and every one-step change of them: each
-// field at depth one and two removed, set to null, to a number, to a fraction, to a string, to
-// true, to an object and to an array, a field added beside them, the event's type swapped and
-// the two delivery lines swapped, and a few payloads that are no object. The edge listener's Go
-// reader of the same shapes (envoy internal/contracts, DispatchPayloadIsEvent) must agree with
-// each verdict, so a shape the TypeScript changes without the Go, or the other way round, fails a
-// test on one side.
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+const directPostKinds: readonly string[] = [
+  "direct post",
+  "reply in a direct conversation",
+  "broadcast copy",
+  "Ask Rewrite side question",
+  "Define side question",
+  "carried direct post",
+];
 
 const uuid = "11111111-1111-4111-8111-111111111111";
 const person = { kind: "user", id: "alice" };
+const delegatedActor = {
+  kind: "session",
+  id: "ses_delegated",
+  proven: true,
+  act: { session: "legion-daemon:CORE", session_proven: true },
+};
 const messageDelivery = { attempt: 1, mode: "btw" };
 const commentDelivery = {
   attempt: 1,
@@ -133,7 +141,6 @@ function isRecord(value: Json | undefined): value is { [key: string]: Json } {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Every path to an object field at depth one and two below `value`'s top. */
 function paths(value: Json, depth: number, prefix: string[] = []): string[][] {
   if (!isRecord(value) || depth === 0) return [];
   return Object.keys(value).flatMap((key) => [
@@ -159,12 +166,32 @@ function changed(base: Json, path: readonly string[], replacement: Json | undefi
 
 export type DispatchFrameCase = { readonly name: string; readonly payload: string };
 
+const directPostFramesFile = resolve(
+  import.meta.dir,
+  "../../envoy/cmd/listener/testdata/release_one_direct_post_frames.json"
+);
+
+function directPostBases(): [string, Json, number][] {
+  if (!existsSync(directPostFramesFile)) return [];
+  const entries = JSON.parse(readFileSync(directPostFramesFile, "utf8")) as {
+    kind: string;
+    frame: Json;
+  }[];
+  return entries.map((entry): [string, Json, number] => {
+    if (!directPostKinds.includes(entry.kind)) {
+      throw new Error(`the frames fixture holds a frame of kind "${entry.kind}", none of the six`);
+    }
+    return [entry.kind, entry.frame, 3];
+  });
+}
+
 export function dispatchFrameCorpus(): DispatchFrameCase[] {
   const bases: readonly [string, Json, number][] = [
     ["targeted message", targetedMessage, 3],
     ["conversation message", conversationMessage, 3],
     ["targeted comment", targetedComment, 3],
     ["outbox event", outboxEvent, 2],
+    ...directPostBases(),
   ];
   const cases: DispatchFrameCase[] = [];
   for (const [name, base, depth] of bases) {
@@ -184,6 +211,31 @@ export function dispatchFrameCorpus(): DispatchFrameCase[] {
         name: `${name}: a field added beside ${path.join(".") || "the top"}`,
         payload: changed(base, [...path, "zz_added"], "PUB"),
       });
+    }
+  }
+  const proofValues: readonly [string, Json][] = [
+    ["false", false],
+    ["null", null],
+    ["number", 1],
+    ["string", "true"],
+    ["object", {}],
+    ["array", []],
+  ];
+  for (const [name, base] of [
+    ["targeted message", targetedMessage],
+    ["targeted comment", targetedComment],
+  ] as const) {
+    const delegated = clone(base);
+    at(delegated, ["event"]).actor = delegatedActor;
+    at(delegated, ["event", "payload"]).author = delegatedActor;
+    cases.push({ name: `delegated ${name}`, payload: JSON.stringify(delegated) });
+    for (const path of [["proven"], ["act", "session_proven"]]) {
+      for (const [label, replacement] of proofValues) {
+        cases.push({
+          name: `delegated ${name}: author.${path.join(".")} ${label}`,
+          payload: changed(delegated, ["event", "payload", "author", ...path], replacement),
+        });
+      }
     }
   }
   for (const type of ["message.created", "comment.created", "message.delivery", "issue.updated"]) {

@@ -1,13 +1,11 @@
+/** @stack real a claim is taken, refused and released by the server, and the page reads back what
+ *  it decided */
 import { setLiveSessions } from "./agents";
 import { claimIssue, createIssue, createProject, getIssue, mintAgentToken } from "./api";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// A session title is free text of any length, and the claim chip renders it on the issue
-// header, so a long holder name must not widen the page. The long-payload shape is
-// labels.e2e.ts's; the width assertion is the one above.
-// @pr: The claim chip's only width row: a session title is free text of any length and must not widen the issue page.
-test("a long holder name never widens the issue page @pr", async ({ browser }, testInfo) => {
+test("a long holder name never widens the issue page", async ({ browser }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Claimed by a long name" });
   const token = await mintAgentToken("claim-e2e", "alice");
@@ -31,7 +29,6 @@ test("a long holder name never widens the issue page @pr", async ({ browser }, t
       const chip = page.getByTestId("issue-claim");
       await expect(chip).toBeVisible();
       await expect(chip).toHaveAttribute("title", /Claimed by Implementer whose session/);
-      // The holder ellipsizes inside the chip; the page itself never grows a scrollbar.
       const pageWidths = await page.evaluate(() => ({
         clientWidth: document.documentElement.clientWidth,
         scrollWidth: document.documentElement.scrollWidth,
@@ -51,8 +48,6 @@ test("a long holder name never widens the issue page @pr", async ({ browser }, t
   }
 });
 
-// Release sits beside the claim chip in the header's Attention group, at every width, and a
-// press of it frees the issue on the server and takes the chip and the control off the page.
 test("Release beside the claim on today's issue header frees the issue", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Claimed, then released" });
@@ -74,7 +69,6 @@ test("Release beside the claim on today's issue header frees the issue", async (
     const release = attention.getByRole("button", { name: `Release the claim on ${issue.key}` });
     await expect(chip).toBeVisible();
     await expect(release).toBeVisible();
-    // The chip and its Release share a line.
     const [chipBox, releaseBox] = await Promise.all([chip.boundingBox(), release.boundingBox()]);
     expect(
       Math.abs(
@@ -89,6 +83,44 @@ test("Release beside the claim on today's issue header frees the issue", async (
     await expect.poll(async () => (await getIssue(issue.key)).claim).toBeNull();
     await expect(chip).toHaveCount(0);
     await expect(release).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a cold issue load, and a release the page and the server both show
+test("on a touch screen 1440 px wide, a tap just under Release releases the claim and leaves the issue open", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Claimed" });
+  const token = await mintAgentToken("claim-e2e", "alice");
+  await setLiveSessions([{ session_id: "claim-e2e-session", title: "Implementer" }]);
+  await claimIssue(issue.key, {
+    actor: { id: "claim-e2e-session", kind: "session", origin: { session_title: "Implementer" } },
+    as: "agent",
+    token,
+  });
+
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1440 },
+  });
+  const page = await context.newPage();
+  try {
+    await page.goto(`/issues/${issue.key}`);
+    const release = page.getByRole("button", { name: `Release the claim on ${issue.key}` });
+    await expect(release).toBeVisible();
+    const above = await release.boundingBox();
+    const below = await page.getByRole("button", { name: "Close issue" }).boundingBox();
+    if (above === null || below === null) throw new Error("a button of the header is not drawn");
+    const left = Math.max(above.x, below.x);
+    const right = Math.min(above.x + above.width, below.x + below.width);
+    expect(right, "Release stands over Close issue").toBeGreaterThan(left);
+
+    await page.touchscreen.tap((left + right) / 2, above.y + above.height + 6);
+    await expect(release).toHaveCount(0);
+    expect(await getIssue(issue.key)).toMatchObject({ claim: null, status: issue.status });
   } finally {
     await context.close();
   }

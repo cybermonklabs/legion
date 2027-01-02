@@ -4,14 +4,6 @@ import { EDIT_REDRAW_DELAY_MS } from "../src/mermaid-code-block-view";
 import { type MermaidDrawer, type MermaidDrawing, mermaidSvgElement } from "../src/mermaid-svg";
 import { withMarksEditor } from "./marks-editor";
 
-// The view's redraw timer is the happy-dom window's own `setTimeout`, which Bun's fake timers do
-// not drive, so the cases that edit hold the redraw themselves (`withHeldRedraws`): a case finds
-// the redraw an edit armed with `EDIT_REDRAW_DELAY_MS`, reads that an earlier one was cleared, and
-// fires it when it chooses, rather than waiting real time to see a request come or not come.
-
-// `withHeldRedraws` spies on the `setTimeout` and `clearTimeout` of the row's own happy-dom window
-// (`withMarksEditor` makes a new one for each row, tests/dom-window.ts), so no spy reaches another
-// row. `mock.restore()` restores those spies after every row, as `withHeldRedraws`' `finally` does.
 afterEach(() => {
   mock.restore();
 });
@@ -24,14 +16,9 @@ const ONE_DIAGRAM = `\`\`\`mermaid\n${FIRST}\n\`\`\`\n`;
 interface DrawRequest {
   readonly source: string;
   cancels: number;
-  /** Delivers an answer, unless the request was cancelled: a drawer never calls `draw` after its
-   *  cancel, which is what the view relies on to drop an answer to an earlier source. */
   readonly answer: (drawing: MermaidDrawing) => void;
 }
 
-/** A drawer that records each request and answers only when the case calls `answer`, or at once
- *  with `answerAtOnce`'s drawing when it returns one; like the host's, it never draws a request
- *  after its cancel. */
 function fakeDrawer(answerAtOnce?: (source: string) => MermaidDrawing | undefined): {
   drawMermaid: MermaidDrawer;
   requests: DrawRequest[];
@@ -55,7 +42,6 @@ function fakeDrawer(answerAtOnce?: (source: string) => MermaidDrawing | undefine
   return { drawMermaid, requests };
 }
 
-/** A sanitized diagram of `document` whose one `<rect>` carries `id`; no renderer runs. */
 function diagram(document: Document, id: string): MermaidDrawing {
   return {
     svg: mermaidSvgElement(
@@ -88,12 +74,10 @@ function blocks(view: EditorView): BlockParts[] {
   });
 }
 
-/** The id of the `<rect>` the preview's shadow root draws, or null when it draws nothing. */
 function shownDiagram(block: BlockParts): string | null {
   return block.preview?.shadowRoot?.querySelector("svg rect")?.id ?? null;
 }
 
-/** Appends `text` to the `index`th code block's source, as typing at its end does. */
 function typeInto(view: EditorView, index: number, text: string): void {
   const ends: number[] = [];
   view.state.doc.descendants((node, pos) => {
@@ -104,9 +88,6 @@ function typeInto(view: EditorView, index: number, text: string): void {
   view.dispatch(view.state.tr.insertText(text, end));
 }
 
-/** Switches the language of the document's last `mermaid` code block. The position is read once,
- *  at this call: a block that has left mermaid is not found again, and switching it back needs
- *  the position it had. */
 function languageSetter(view: EditorView): (language: string) => void {
   let pos = -1;
   view.state.doc.descendants((node, at) => {
@@ -115,24 +96,12 @@ function languageSetter(view: EditorView): (language: string) => void {
   return (language) => view.dispatch(view.state.tr.setNodeAttribute(pos, "language", language));
 }
 
-/** A redraw the view armed on the held `window.setTimeout`. */
 interface HeldRedraw {
-  /** Runs the redraw, as the window would once its delay had passed. */
   readonly fire: () => void;
-  /** Whether the view cleared it. */
   cleared: boolean;
-  /** Whether the case fired it. */
   fired: boolean;
 }
 
-/**
- * Runs `run` with the view's redraws held: a timer armed with `EDIT_REDRAW_DELAY_MS` on the
- * window is recorded and fires only when the case fires it, and the view's clearing of one marks
- * it cleared, so a case reads from the timers themselves that nothing more can come. Every other
- * timer, such as ProseMirror's own 20 ms flush of the DOM changes it observed, is the window's
- * own and runs as it would. A redraw armed with any other delay is not held, so the case finds no
- * redraw to fire and says so.
- */
 async function withHeldRedraws(
   run: (redraws: HeldRedraw[]) => void | Promise<void>
 ): Promise<void> {
@@ -154,8 +123,6 @@ async function withHeldRedraws(
       fired: false,
     };
     redraws.push(redraw);
-    // A held redraw's id is minus its place in `redraws`, from -1, which no id of the window's
-    // own is.
     return -redraws.length;
   }) as typeof window.setTimeout);
   const clearTimeout = spyOn(window, "clearTimeout").mockImplementation(((id?: number) => {
@@ -171,12 +138,10 @@ async function withHeldRedraws(
   }
 }
 
-/** The redraws armed and neither cleared nor fired. */
 function pending(redraws: readonly HeldRedraw[]): HeldRedraw[] {
   return redraws.filter((redraw) => !redraw.cleared && !redraw.fired);
 }
 
-/** The one pending redraw, which an edit armed with `EDIT_REDRAW_DELAY_MS`. */
 function pendingRedraw(redraws: readonly HeldRedraw[]): HeldRedraw {
   const [redraw, ...others] = pending(redraws);
   if (redraw === undefined || others.length > 0) {
@@ -268,10 +233,6 @@ test("edits ask nothing until the pause after the last one, then ask once for th
         typeInto(view, 0, "\n  B --> C");
         const afterFirstEdit = pendingRedraw(redraws);
         typeInto(view, 0, "\n  C --> D");
-        // The last edit puts the redraw off again: the first edit's redraw is cleared and the one
-        // left counts the whole delay from the last edit, and neither has asked. A redraw counted
-        // from the first edit would leave the first one armed, one with no delay would have asked
-        // at once, and one with another delay is not held, so `pendingRedraw` finds none.
         expect(afterFirstEdit.cleared).toBe(true);
         const afterLastEdit = pendingRedraw(redraws);
         expect(requests).toHaveLength(1);
@@ -282,7 +243,6 @@ test("edits ask nothing until the pause after the last one, then ask once for th
         expect(requests[0]?.cancels).toBe(1);
         expect(shownDiagram(block)).toBe("before");
 
-        // No redraw is left to ask again.
         expect(pending(redraws)).toEqual([]);
         requests[1]?.answer(diagram(document, "after"));
         expect(shownDiagram(block)).toBe("after");
@@ -303,14 +263,11 @@ test("destroying the editor cancels the request and the redraw timer", async () 
         typeInto(view, 0, "\n  B --> C");
         const redraw = pendingRedraw(redraws);
 
-        // `destroy` is idempotent and answers with the editor's own teardown, so the harness may
-        // call it again when this case ends.
         await handle.destroy();
         expect(view.isDestroyed).toBe(true);
         expect(requests).toHaveLength(1);
         expect(requests[0]?.cancels).toBe(1);
 
-        // The redraw is cleared and none is left, so nothing can ask or draw later.
         expect(redraw.cleared).toBe(true);
         expect(pending(redraws)).toEqual([]);
         expect(block.preview?.shadowRoot ?? null).toBeNull();
@@ -327,7 +284,6 @@ test("with no drawer a mermaid block asks nothing and shows its source", async (
       if (!block) throw new Error("the document draws a code block");
       expectSourceShown(block);
       typeInto(view, 0, "\n  B --> C");
-      // The pause after the edit ends, and with no drawer there is nothing to ask.
       pendingRedraw(redraws).fire();
       const [after] = blocks(view);
       expect(after?.pre).toBe(block.pre);
@@ -351,8 +307,6 @@ test("a code block in another language keeps upstream's plain layout and asks no
       expect(plain.pre.firstElementChild).toBe(plain.code);
       expect(plain.frame.classList.contains("proof-mermaid-block")).toBe(false);
 
-      // Switching the mermaid block to another language cancels its request and puts the pre
-      // back alone in the frame; switching back asks again.
       const setLanguage = languageSetter(view);
       setLanguage("ts");
       expect(requests[0]?.cancels).toBe(1);
@@ -366,11 +320,6 @@ test("a code block in another language keeps upstream's plain layout and asks no
   );
 });
 
-// The case above switches a block that never drew, so what `showPlainLayout` clears is never
-// observed there. It shows on the way back: `showMermaidLayout` puts the preview and the status
-// into the frame again and the block asks for the current source, and until that answer arrives
-// whatever the block held before its trip through another language is on the reader's page.
-// These two cases take that window, one for each half of what the clearing empties.
 test("a mermaid block that drew, changed language and changed back shows no drawing until its new answer", async () => {
   const { drawMermaid, requests } = fakeDrawer();
   await withMarksEditor(
@@ -385,8 +334,6 @@ test("a mermaid block that drew, changed language and changed back shows no draw
       setLanguage("js");
       setLanguage("mermaid");
 
-      // The block asked again and nothing has answered, so only its source shows: the preview and
-      // the status are back in the frame, empty and hidden.
       expect(requests.map((request) => request.source)).toEqual([FIRST, FIRST]);
       expect(shownDiagram(block)).toBeNull();
       expectSourceShown(block);

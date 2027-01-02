@@ -12,28 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A person's edit notice is a row, not a timer: a process killed while the notice is still inside
-// its quiet window leaves it to the next process on the same database, which sends it once the
-// window ends. Both processes take one DISPATCH_SIGNING_KEY, as every process of a deployment
-// does: the killed process's registry row is still live when the second starts, and a key the
-// second minted in its own data dir would hold its start up to a live window, until that row
-// lapsed (processes.Register).
 func TestEditNoticeRestart(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the notice's 15 s deadline
-	// after the restart).
+	t.Parallel()
 	database := storetest.Open(t)
-	options := dispatchOptions{SigningKey: "edit-notice-restart-key", Env: map[string]string{"DISPATCH_TEST_EDIT_NOTICE_QUIET": "3s"}}
+	options := dispatchOptions{SigningKey: "edit-notice-restart-key", Env: map[string]string{"DISPATCH_TEST_EDIT_NOTICE_QUIET": "1h"}}
 	first := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	first.waitHealthy(t)
 	key, artifactID := first.createIssue(t)
 	editor := first.openEditor(t, artifactID, "before\n")
 	replaceText(t, editor, "before", "after")
-	// A close drops whatever the socket has not delivered - the read loop that would have taken
-	// the update breaks on the closed connection instead - so the room has to hold the edit before
-	// the browser leaves, and the process's own read of the document is where it shows.
 	waitForDocumentText(t, first, artifactID, "after\n")
-	// The last browser leaving settles the room at once (settleLastPeer), so the edit's version and
-	// its notice are written without waiting out the settle delay.
 	editor.Close()
 	waitForNotice(t, database, artifactID)
 	if err := first.Cmd.Process.Kill(); err != nil {
@@ -49,6 +37,12 @@ func TestEditNoticeRestart(t *testing.T) {
 		t.Fatalf("the first process sent %d notices before it was killed, want none: the quiet window had not ended", sentBeforeKill)
 	}
 
+	tag, err := database.Pool.Exec(context.Background(),
+		`update document_edit_notices set due_at = now() - interval '1 second' where artifact_id = $1`, artifactID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make the document's notice due: %v (rows %d, want 1)", err, tag.RowsAffected())
+	}
+
 	second := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	second.waitHealthy(t)
 	testwait.Until(t, "an artifact.human_edited event after the second process's start", func() (withOutput[int], bool) {
@@ -60,8 +54,6 @@ func TestEditNoticeRestart(t *testing.T) {
 	}
 }
 
-// waitForDocumentText waits for the process to render artifactID's document as want: the room
-// has taken the editor's update, which is what the settlement the editor's close runs settles.
 func waitForDocumentText(t *testing.T, process *dispatchProcess, artifactID, want string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the room to hold %q", want), func() (withOutput[string], bool) {
@@ -76,7 +68,6 @@ func waitForDocumentText(t *testing.T, process *dispatchProcess, artifactID, wan
 	})
 }
 
-// waitForNotice waits for artifactID's pending edit notice to be written.
 func waitForNotice(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	testwait.Until(t, "the person's settled edit to write an edit notice", func() (int, bool) {
@@ -89,8 +80,6 @@ func waitForNotice(t *testing.T, database *store.Store, artifactID string) {
 	})
 }
 
-// humanEditedEvents counts the artifact.human_edited events in the issue's event log, read through
-// the process's API as any reader reads them.
 func humanEditedEvents(t *testing.T, process *dispatchProcess, key string) int {
 	t.Helper()
 	body := process.call(t, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=200", "", http.StatusOK)

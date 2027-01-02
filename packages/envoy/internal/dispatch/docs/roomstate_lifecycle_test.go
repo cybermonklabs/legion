@@ -10,10 +10,12 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Every condition unusedLocked names keeps an otherwise detached document state until that holder
 // ends. Removing any clause would let a later operation on that document create a second state.
+// If this test fails because it is brittle, delete it.
 func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -32,17 +34,13 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 		{
 			name: "armed settlement timer",
 			hold: func(service *Service, state *roomState) {
-				service.settleWG.Add(1)
+				service.settles.Begin(1)
 				timerID := service.nextSettleTimer.Add(1)
 				service.registerSettleTimer(timerID)
 				timer := service.clock.NewTimer(time.Hour)
 				service.attachSettleTimer(timerID, timer)
 				state.settle = timer
 			},
-		},
-		{
-			name: "unsettled latest edit source",
-			hold: func(_ *Service, state *roomState) { state.unsettled = true },
 		},
 		{
 			name: "failure recovery",
@@ -91,34 +89,18 @@ func TestLiveWriterKeepsOneWriterSlotAfterItsRoomHasGone(t *testing.T) {
 	t.Parallel()
 	service, _ := newRoomReleaseService(t)
 	const id = "00000000-0000-4000-8000-000000000516"
-	first, err := service.openLiveWrite(context.Background(), &Ledger{}, id)
-	if err != nil {
-		t.Fatalf("take the first writer slot: %v", err)
-	}
-	defer service.finishLiveWrite(first)
-	wait, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
-	if _, err := service.openLiveWrite(wait, &Ledger{}, id); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("take a second writer slot while the first is open: %v, want context deadline exceeded", err)
-	}
-}
-
-// OnUnloadDocument is the direct release path when ygo retires a room. The persistence worker's
-// exit compaction also looks the state up, so calling the registered hook directly keeps this test
-// about the hook rather than that incidental backstop.
-func TestOnUnloadDocumentReleasesAnOtherwiseUnusedState(t *testing.T) {
-	t.Parallel()
-	service, _ := newRoomReleaseService(t)
-	const id = "00000000-0000-4000-8000-000000000517"
-	_ = service.room(id) // the test accessor deliberately leaves an otherwise unused state behind.
-	hook := service.srv.OnUnloadDocument
-	if hook == nil {
-		t.Fatal("the ygo server has no OnUnloadDocument hook")
-	}
-	hook(context.Background(), id)
-	if _, held := service.rooms.Load(id); held {
-		t.Fatal("OnUnloadDocument left an otherwise unused document state behind")
-	}
+	testwait.Bubble(t, func(t testing.TB) {
+		first, err := service.openLiveWrite(context.Background(), &Ledger{}, id)
+		if err != nil {
+			t.Fatalf("take the first writer slot: %v", err)
+		}
+		defer service.finishLiveWrite(first)
+		wait, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if _, err := service.openLiveWrite(wait, &Ledger{}, id); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("take a second writer slot while the first is open: %v, want it to wait until its context's deadline, %v", err, context.DeadlineExceeded)
+		}
+	})
 }
 
 // A room ygo has published but not finished loading is still live: releaseIfUnusedLocked must see

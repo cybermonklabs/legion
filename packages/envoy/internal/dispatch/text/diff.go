@@ -9,32 +9,28 @@ import (
 
 const (
 	maxUnifiedDiffBytes = 4 << 10
+	maxMatchedLines     = 1_000
 	truncatedDiffLine   = "\n… (truncated)\n"
 )
 
-// UnifiedDiff returns a context diff from previous markdown to current markdown.
 func UnifiedDiff(previous, current string) string {
-	diff := wholeUnifiedDiff(previous, current)
-	if len(diff) <= maxUnifiedDiffBytes {
-		return diff
+	whole := wholeUnifiedDiff(previous, current)
+	if len(whole) <= maxUnifiedDiffBytes {
+		return whole
 	}
-	prefix := diff[:maxUnifiedDiffBytes-len(truncatedDiffLine)]
+	prefix := whole[:maxUnifiedDiffBytes-len(truncatedDiffLine)]
 	for !utf8.ValidString(prefix) {
 		prefix = prefix[:len(prefix)-1]
 	}
 	return prefix + truncatedDiffLine
 }
 
-// UnifiedDiffCut returns the same context diff as UnifiedDiff, cut at the last line end at or
-// under limit bytes rather than marked inside it, and whether it was cut. A cut diff is whole
-// lines of the full diff, so a reader can still apply it as far as it goes; a diff whose first line
-// is already longer than limit cuts to nothing.
 func UnifiedDiffCut(previous, current string, limit int) (string, bool) {
-	diff := wholeUnifiedDiff(previous, current)
-	if len(diff) <= limit {
-		return diff, false
+	whole := wholeUnifiedDiff(previous, current)
+	if len(whole) <= limit {
+		return whole, false
 	}
-	return diff[:strings.LastIndexByte(diff[:limit], '\n')+1], true
+	return whole[:strings.LastIndexByte(whole[:limit], '\n')+1], true
 }
 
 func wholeUnifiedDiff(previous, current string) string {
@@ -46,7 +42,12 @@ func wholeUnifiedDiff(previous, current string) string {
 	if current != "" {
 		currentLines = difflib.SplitLines(strings.TrimSuffix(current, "\n"))
 	}
-	diff, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
+	if max(len(previousLines), len(currentLines)) > maxMatchedLines {
+		anchored := anchoredDiff("previous", []byte(strings.Join(previousLines, "")), "current", []byte(strings.Join(currentLines, "")))
+		_, unified, _ := strings.Cut(string(anchored), "\n")
+		return unified
+	}
+	matched, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
 		A:        previousLines,
 		B:        currentLines,
 		Context:  3,
@@ -56,5 +57,5 @@ func wholeUnifiedDiff(previous, current string) string {
 	if err != nil {
 		panic(err)
 	}
-	return diff
+	return matched
 }

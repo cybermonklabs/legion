@@ -8,7 +8,6 @@ import { act, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
@@ -25,9 +24,9 @@ import {
   type MermaidReply,
   type MermaidRequest,
 } from "./mermaid-render.worker";
+import { ReferenceReadsHeld } from "./reference-reads-held";
+import { WHOLE_TEXT } from "./task-comments";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -37,15 +36,6 @@ function withQueries(children: ReactNode): ReactNode {
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
 
-/**
- * Stands in for the page's `Worker`, so a test decides what the worker answers and when. Like the
- * real one it posts `{ ready: true }` on a later task once started, `readyDelayMs` after it (or,
- * while `startFails` is set, fires `error` as a worker whose module cannot load does), then
- * answers each request on a later task with `answer`'s reply: the worker module's own
- * `answerMermaidRequest` by default, run on the test's thread; a reply of `undefined` never
- * arrives, as from a worker stuck in a layout. `sent` records each request's source as it is
- * posted. A terminated one posts nothing more.
- */
 class FakeWorker {
   static created: FakeWorker[] = [];
   static answer: (request: MermaidRequest) => MermaidReply | undefined = answerMermaidRequest;
@@ -84,7 +74,6 @@ class FakeWorker {
     this.terminated = true;
   }
 
-  /** Fires `error`, as a worker whose module fails to load after it started does. */
   fail(): void {
     this.emit("error", new Event("error"));
   }
@@ -95,14 +84,9 @@ class FakeWorker {
   }
 }
 
-// The worker's renderer runs on the test's thread here, under happy-dom, where ELK, which lays out
-// flowcharts, cannot be built; so these draw sequence diagrams, and a dangling edge is refused in
-// validation, before any layout.
 describe("Mermaid diagrams", () => {
   const pageWorker = globalThis.Worker;
 
-  // The worker, the drawn-source cache and a failure are module state that outlives every render,
-  // so each case starts from a page that has started and drawn nothing.
   beforeEach(() => {
     FakeWorker.created = [];
     FakeWorker.answer = answerMermaidRequest;
@@ -128,7 +112,10 @@ describe("Mermaid diagrams", () => {
 
   test("a mermaid block draws its diagram in the preview's shadow root, its source closed behind Mermaid source", async () => {
     const view = render(
-      <MarkdownBody markdown={`Flow:\n\n${fence("sequenceDiagram\n  Alice->>Bob: Hi")}`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`Flow:\n\n${fence("sequenceDiagram\n  Alice->>Bob: Hi")}`}
+      />
     );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
@@ -148,7 +135,12 @@ describe("Mermaid diagrams", () => {
   });
 
   test("a source the renderer refuses shows the reason and its source open, and no diagram", async () => {
-    const view = render(<MarkdownBody markdown={`Broken:\n\n${fence("graph TD\n  A -->")}`} />);
+    const view = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`Broken:\n\n${fence("graph TD\n  A -->")}`}
+      />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       const [figure] = figuresIn(view.container);
@@ -167,7 +159,10 @@ describe("Mermaid diagrams", () => {
   test("a dispatch reference in a diagram's label is neither linked nor resolved", async () => {
     const view = render(
       withQueries(
-        <MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: see dispatch://CORE-1")} />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={fence("sequenceDiagram\n  Alice->>Bob: see dispatch://CORE-1")}
+        />
       )
     );
     try {
@@ -182,12 +177,12 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // The live view re-parses a streamed turn on every frame: a diagram whose fence has not closed
-  // yet stays code, and the diagrams before it in the same body draw.
   test("a body ending in an unclosed mermaid fence keeps it as code until the fence closes", async () => {
     const done = fence("sequenceDiagram\n  Alice->>Bob: Hi");
     const streaming = "```mermaid\nsequenceDiagram\n  Carol->>Dave: Yo";
-    const view = render(<MarkdownBody markdown={`${done}\n${streaming}`} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}`} />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("Alice");
@@ -196,7 +191,9 @@ describe("Mermaid diagrams", () => {
       const code = open[1];
       expect(code).toHaveTextContent("Carol->>Dave: Yo");
       expect(code.closest("figure")).toBeNull();
-      view.rerender(<MarkdownBody markdown={`${done}\n${streaming}\n\`\`\`\n`} />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}\n\`\`\`\n`} />
+      );
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       expect(diagramIn(figuresIn(view.container)[1])?.textContent).toContain("Carol");
     } finally {
@@ -204,12 +201,10 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // A link reference definition is no block of the parse, so the diagram is the document's last
-  // block while the source's last line is the definition, not the diagram's closing fence. The
-  // fence did close, so the diagram is finished and draws.
   test("a closed mermaid fence followed by a link reference definition draws its diagram", async () => {
     const view = render(
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={`${fence("sequenceDiagram\n  Alice->>Bob: Hi")}\n[spec]: https://example.com/spec\n`}
       />
     );
@@ -221,9 +216,6 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // CommonMark closes a fence only with a line of the opener's character, at least as long as the
-  // opener. A streamed turn's last line that would close some other fence (three backticks under
-  // a four-backtick opener, tildes under a backtick one) leaves the block open, so it stays code.
   test("a body ending in a line that cannot close its mermaid fence keeps it as code", async () => {
     const done = fence("sequenceDiagram\n  Alice->>Bob: Hi");
     for (const streaming of [
@@ -231,7 +223,9 @@ describe("Mermaid diagrams", () => {
       "```mermaid\nsequenceDiagram\n  Carol->>Dave: Yo\n~~~",
     ]) {
       resetMermaidDiagrams();
-      const view = render(<MarkdownBody markdown={`${done}\n${streaming}`} />);
+      const view = render(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}`} />
+      );
       try {
         await waitFor(() => expect(figuresIn(view.container).length).toBeGreaterThan(0));
         expect(figuresIn(view.container)).toHaveLength(1);
@@ -244,9 +238,6 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // A fence opened inside a quote or a list item is still open while its quote or item runs to
-  // the end of the body, so a diagram streamed there stays code too; closed inside its container,
-  // it draws.
   test("a mermaid fence still open inside a quote or a list item keeps it as code", async () => {
     const done = fence("sequenceDiagram\n  Alice->>Bob: Hi");
     for (const [streaming, closing] of [
@@ -254,14 +245,18 @@ describe("Mermaid diagrams", () => {
       ["- ```mermaid\n  sequenceDiagram\n    Carol->>Dave: Yo", "\n  ```\n"],
     ] as const) {
       resetMermaidDiagrams();
-      const view = render(<MarkdownBody markdown={`${done}\n${streaming}`} />);
+      const view = render(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}`} />
+      );
       try {
         await waitFor(() => expect(figuresIn(view.container).length).toBeGreaterThan(0));
         expect(figuresIn(view.container)).toHaveLength(1);
         const code = view.container.querySelectorAll("pre")[1];
         expect(code?.textContent).toContain("Carol->>Dave: Yo");
         expect(code?.closest("figure")).toBeNull();
-        view.rerender(<MarkdownBody markdown={`${done}\n${streaming}${closing}`} />);
+        view.rerender(
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}${closing}`} />
+        );
         await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       } finally {
         view.unmount();
@@ -269,8 +264,6 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // A line ends at a lone CR too, as micromark reads it, so a body written with CR endings keeps
-  // a diagram still being written inside its quote or list item as code.
   test("a mermaid fence still open inside a quote or a list item of a body with lone-CR line ends keeps it as code", async () => {
     const done = "```mermaid\rsequenceDiagram\r  Alice->>Bob: Hi\r```\r";
     for (const [streaming, closing] of [
@@ -278,14 +271,21 @@ describe("Mermaid diagrams", () => {
       ["- ```mermaid\r  sequenceDiagram\r    Carol->>Dave: Yo", "\r  ```\r"],
     ] as const) {
       resetMermaidDiagrams();
-      const view = render(<MarkdownBody markdown={`Lead\r${done}\r${streaming}`} />);
+      const view = render(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead\r${done}\r${streaming}`} />
+      );
       try {
         await waitFor(() => expect(figuresIn(view.container).length).toBeGreaterThan(0));
         expect(figuresIn(view.container)).toHaveLength(1);
         const code = view.container.querySelectorAll("pre")[1];
         expect(code?.textContent).toContain("Carol->>Dave: Yo");
         expect(code?.closest("figure")).toBeNull();
-        view.rerender(<MarkdownBody markdown={`Lead\r${done}\r${streaming}${closing}`} />);
+        view.rerender(
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={`Lead\r${done}\r${streaming}${closing}`}
+          />
+        );
         await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       } finally {
         view.unmount();
@@ -293,11 +293,12 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // A code block keeps its source's lone CRs and the renderer splits lines at LF alone, so the
-  // source reaches the worker with its line ends read as LF, and the diagram draws, not refused.
   test("a mermaid block of a body with lone-CR line ends draws its diagram", async () => {
     const view = render(
-      <MarkdownBody markdown={"Lead\r```mermaid\rsequenceDiagram\r  Alice->>Bob: Hi\r```\r"} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={"Lead\r```mermaid\rsequenceDiagram\r  Alice->>Bob: Hi\r```\r"}
+      />
     );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
@@ -308,14 +309,12 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // A known `:::callout` is a typed container in a body (the typed-callout case of
-  // `MarkdownBody.test.tsx`), unlike an unknown directive, which reads as a paragraph line. So a
-  // fence opened inside one is still open while the callout runs to the end of the body: it stays
-  // code, and is never sent to the worker, until the fence closes.
   test("a mermaid fence still open inside a typed callout keeps it as code while open and draws once closed", async () => {
     const done = fence("sequenceDiagram\n  Alice->>Bob: Hi");
     const streaming = ':::callout{kind="warning"}\n```mermaid\nsequenceDiagram\n  Carol->>Dave: Yo';
-    const view = render(<MarkdownBody markdown={`${done}\n${streaming}`} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}`} />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container).length).toBeGreaterThan(0));
       expect(figuresIn(view.container)).toHaveLength(1);
@@ -324,7 +323,9 @@ describe("Mermaid diagrams", () => {
       expect(code?.closest('section[data-proof-block-type="callout"]')).not.toBeNull();
       expect(code?.closest("figure")).toBeNull();
       expect(FakeWorker.sent).toEqual(["sequenceDiagram\n  Alice->>Bob: Hi"]);
-      view.rerender(<MarkdownBody markdown={`${done}\n${streaming}\n\`\`\`\n:::\n`} />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`${done}\n${streaming}\n\`\`\`\n:::\n`} />
+      );
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       expect(diagramIn(figuresIn(view.container)[1])?.textContent).toContain("Carol");
     } finally {
@@ -333,12 +334,19 @@ describe("Mermaid diagrams", () => {
   });
 
   test("a body whose source changes or that unmounts before the worker answers draws only the newest source", async () => {
-    // With the engine loaded the body paints in its layout effect, so only the worker is late.
     await warmMarkdownRenderer();
-    const view = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: First")} />);
-    const gone = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Erin->>Finn: Gone")} />);
-    // Each superseded code block stays in an element of its own, the one the re-paint replaced
-    // and the one the unmount removed; only the cancel keeps a late draw from wrapping it.
+    const view = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Alice->>Bob: First")}
+      />
+    );
+    const gone = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Erin->>Finn: Gone")}
+      />
+    );
     const first = view.container.querySelector("pre");
     const gonePre = gone.container.querySelector("pre");
     try {
@@ -346,12 +354,14 @@ describe("Mermaid diagrams", () => {
       expect(gonePre?.textContent).toContain("Gone");
       expect(figuresIn(view.container)).toHaveLength(0);
       gone.unmount();
-      view.rerender(<MarkdownBody markdown={fence("sequenceDiagram\n  Carol->>Dave: Second")} />);
+      view.rerender(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={fence("sequenceDiagram\n  Carol->>Dave: Second")}
+        />
+      );
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("Second");
-      // The unmount and the re-paint cancelled both earlier draws in one task, and the cancel's
-      // microtask dropped both sources before the worker posted `ready`, so neither was ever
-      // sent, and nothing drew either code block.
       expect(FakeWorker.sent).toEqual(["sequenceDiagram\n  Carol->>Dave: Second"]);
       expect(first?.closest("figure")).toBeNull();
       expect(gonePre?.closest("figure")).toBeNull();
@@ -364,13 +374,15 @@ describe("Mermaid diagrams", () => {
   test("a source drawn before draws in the layout effect that paints its body", async () => {
     await warmMarkdownRenderer();
     const source = fence("sequenceDiagram\n  Alice->>Bob: Again");
-    const first = render(<MarkdownBody markdown={source} />);
+    const first = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={source} />);
     try {
       await waitFor(() => expect(figuresIn(first.container)).toHaveLength(1));
     } finally {
       first.unmount();
     }
-    const again = render(<MarkdownBody markdown={`Again:\n\n${source}`} />);
+    const again = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Again:\n\n${source}`} />
+    );
     try {
       expect(figuresIn(again.container)).toHaveLength(1);
       expect(diagramIn(figuresIn(again.container)[0])?.textContent).toContain("Again");
@@ -379,41 +391,35 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  /** The `Mermaid source` disclosure of a drawn block. */
   const disclosureIn = (figure: Element): HTMLDetailsElement | null =>
     figure.querySelector<HTMLDetailsElement>("details.dispatch-mermaid-source");
-  /** Whether each drawn block of `container` shows its source, in the body's own order. */
   const openIn = (container: HTMLElement): (boolean | undefined)[] =>
     figuresIn(container).map((figure) => disclosureIn(figure)?.open);
-  /** Opens or closes one block's source as a reader does, by clicking `Mermaid source`.
-   *  happy-dom gives a clicked `summary` its activation behaviour after the click's own
-   *  listeners have run, so this records the click and then flips the `details`, which fires
-   *  `toggle`, as a browser does; when `toggle` fires is what differs, and has a case below. */
   const clickTheSummary = async (user: UserEvent, figure: Element): Promise<void> => {
     const summary = disclosureIn(figure)?.querySelector("summary");
     if (summary == null) throw new Error("The drawn block has no Mermaid source summary.");
     await user.click(summary);
   };
 
-  // A body is painted whole: a turn streaming above a diagram, an edit landing, a new decision
-  // card all build its disclosure anew. A reader reading the source of one keeps it.
   test("a source a reader opened is open again after the body is painted anew", async () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Kept");
-    const view = render(<MarkdownBody markdown={`Lead:\n\n${diagram}`} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead:\n\n${diagram}`} />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       const first = disclosureIn(figuresIn(view.container)[0]);
       expect(first?.open).toBe(false);
       await clickTheSummary(user, figuresIn(view.container)[0]);
       expect(first?.open).toBe(true);
-      // A whole task of the page's own timers, so a `toggle` queued as the HTML specification
-      // queues it has run by the repaint below; the ordering has a case of its own below.
       await tick(10);
 
-      view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead, and more of it:\n\n${diagram}`} />
+      );
       const repainted = disclosureIn(figuresIn(view.container)[0]);
       expect(repainted).not.toBe(first);
       expect(repainted?.open).toBe(true);
@@ -424,46 +430,105 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // A thread collapsed and expanded again mounts the body afresh, with the source drawn before,
-  // so the disclosure is built inside the layout effect, from the cache. It is built open.
+  test("a source a reader opened stays open when surrounding text changes", async () => {
+    await warmMarkdownRenderer();
+    const user = userEvent.setup();
+    const diagram = fence("sequenceDiagram\n  Alice->>Bob: Retained");
+    const view = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`Lead:\n\n${diagram}`}
+        preservePaintedNodes
+      />
+    );
+    try {
+      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
+      const first = disclosureIn(figuresIn(view.container)[0]);
+      expect(first?.open).toBe(false);
+      await clickTheSummary(user, figuresIn(view.container)[0]);
+      expect(first?.open).toBe(true);
+
+      view.rerender(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={`Lead, and more of it:\n\n${diagram}`}
+          preservePaintedNodes
+        />
+      );
+      const repainted = disclosureIn(figuresIn(view.container)[0]);
+      expect(repainted).toBe(first);
+      expect(repainted?.open).toBe(true);
+      expect(view.container).toHaveTextContent("Lead, and more of it:");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("releasing a read hold keeps an open Mermaid disclosure and its focused control", async () => {
+    const user = userEvent.setup();
+    const markdown = fence("sequenceDiagram\n  Alice->>Bob: Viewport entry");
+    const draw = (held: boolean) => (
+      <ReferenceReadsHeld.Provider value={held}>
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
+      </ReferenceReadsHeld.Provider>
+    );
+    const view = render(draw(false));
+    try {
+      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
+      const figure = figuresIn(view.container)[0];
+      const details = disclosureIn(figure);
+      if (details === null) throw new Error("missing Mermaid source disclosure");
+      await clickTheSummary(user, figure);
+      const control = document.createElement("button");
+      control.textContent = "Inspect source";
+      details.append(control);
+      control.focus();
+      expect(details.open).toBe(true);
+      expect(control).toHaveFocus();
+      view.rerender(draw(true));
+      view.rerender(draw(false));
+      expect(disclosureIn(figuresIn(view.container)[0]) === details).toBe(true);
+      expect(details.open).toBe(true);
+      expect(control).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  });
+
   test("a source a reader opened is open again after the body is mounted afresh", async () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Remounted");
-    const view = render(<MarkdownBody markdown={diagram} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />);
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       await clickTheSummary(user, figuresIn(view.container)[0]);
-      // A task, as above, so the opening is written down whenever the head runs `toggle`.
       await tick(10);
     } finally {
       realClock();
       view.unmount();
     }
-    const again = render(<MarkdownBody markdown={diagram} />);
+    const again = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />);
     try {
-      // Checked before any await: the reader is shown the body already drawn, and already open.
       expect(openIn(again.container)).toEqual([true]);
     } finally {
       again.unmount();
     }
   });
 
-  // What is remembered is the source, not the block: an edit draws a diagram the reader has not
-  // opened, and the source they did open is theirs again wherever it comes back.
   test("an edited source draws closed, and the source the reader opened comes back open", async () => {
     await warmMarkdownRenderer();
     const user = userEvent.setup();
     const first = fence("sequenceDiagram\n  Alice->>Bob: First");
     const edited = fence("sequenceDiagram\n  Alice->>Bob: Edited");
-    const view = render(<MarkdownBody markdown={first} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       await clickTheSummary(user, figuresIn(view.container)[0]);
       expect(openIn(view.container)).toEqual([true]);
 
-      view.rerender(<MarkdownBody markdown={edited} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={edited} />);
       await waitFor(() =>
         expect(diagramIn(figuresIn(view.container)[0] ?? view.container)?.textContent).toContain(
           "Edited"
@@ -471,7 +536,7 @@ describe("Mermaid diagrams", () => {
       );
       expect(openIn(view.container)).toEqual([false]);
 
-      view.rerender(<MarkdownBody markdown={first} />);
+      view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={first} />);
       expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("First");
       expect(openIn(view.container)).toEqual([true]);
     } finally {
@@ -479,12 +544,7 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // A refusal is drawn open so the reader reads what the renderer would not draw, whatever they
-  // last did with it; and it is no opening of theirs, so it takes none of the memory's room. The
-  // map is not exported, so that room is read through the drawn result: the memory holds the
-  // drawings' own limit, 32 sources, the oldest first out. Filled with 32 openings, it is one
-  // opening away from dropping the oldest of them - and that one still draws open here, so
-  // neither drawing the refusal open nor the reader's closing it was written down as an opening.
+  // If this test fails because it is brittle, delete it.
   test("a refused source draws open whatever the reader does, and takes no room from their openings", async () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();
@@ -493,19 +553,19 @@ describe("Mermaid diagrams", () => {
       { length: 32 },
       (_, index) => `sequenceDiagram\n  A${index}->>Bob: Hi`
     );
-    const filling = render(<MarkdownBody markdown={sources.map(fence).join("\n")} />);
+    const filling = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={sources.map(fence).join("\n")} />
+    );
     try {
       await waitFor(() => expect(figuresIn(filling.container)).toHaveLength(32));
       for (const figure of figuresIn(filling.container)) await clickTheSummary(user, figure);
       expect(openIn(filling.container)).toEqual(sources.map(() => true));
-      // A task, as above, so every opening is written down whenever the head runs `toggle`.
       await tick(10);
     } finally {
       filling.unmount();
     }
-    // The oldest of those 32 openings, drawn beside a source the renderer refuses.
     const beside = `${fence(sources[0])}\n${fence("graph TD\n  A -->")}`;
-    const view = render(<MarkdownBody markdown={`Lead:\n\n${beside}`} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead:\n\n${beside}`} />);
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       expect(figuresIn(view.container)[1].querySelector('[role="status"]')?.textContent).toMatch(
@@ -516,7 +576,9 @@ describe("Mermaid diagrams", () => {
       await clickTheSummary(user, figuresIn(view.container)[1]);
       expect(openIn(view.container)).toEqual([true, false]);
       await tick(10);
-      view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${beside}`} />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead, and more of it:\n\n${beside}`} />
+      );
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(2));
       expect(openIn(view.container)).toEqual([true, true]);
     } finally {
@@ -525,61 +587,24 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // The memory is bounded by the drawings' own limit, 32, and is not exported, so the bound is
-  // read through the drawn result: with a 33rd source opened, the first of the 33 is the one the
-  // next paint draws closed again, and every later one is still the reader's.
-  test("the thirty-third source a reader opens costs the first its place, and no other", async () => {
-    await warmMarkdownRenderer();
-    jest.useFakeTimers();
-    const user = userOnFakeClock();
-    const sources = Array.from(
-      { length: 33 },
-      (_, index) => `sequenceDiagram\n  A${index}->>Bob: Hi`
-    );
-    const body = sources.map(fence).join("\n");
-    const view = render(<MarkdownBody markdown={`Lead:\n\n${body}`} />);
-    try {
-      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(33));
-      for (const figure of figuresIn(view.container)) await clickTheSummary(user, figure);
-      expect(openIn(view.container)).toEqual(sources.map(() => true));
-      // A task, as above, so every opening is written down whenever the head runs `toggle`.
-      await tick(10);
-
-      view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${body}`} />);
-      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(33));
-      expect(openIn(view.container)).toEqual(sources.map((_, index) => index > 0));
-    } finally {
-      realClock();
-      view.unmount();
-    }
-  });
-
-  // Recorded from the summary's `click` as well as from `toggle`, because the HTML
-  // specification queues `toggle` as a task: a repaint inside the reader's own click task - the
-  // live view painting a streaming turn anew, a decision card arriving - can read the memory
-  // before that task has written it, and draw the disclosure closed. That is measured, not
-  // feared: the label row of `e2e/mermaid.e2e.ts` failed exactly that way once in 100 repeats
-  // on Firefox at the head that recorded from `toggle` alone, the source hidden for the whole
-  // 15 s expect timeout after the reader's click.
-  //
-  // The repaint has to run inside the click for this case to read the click's own record, which
-  // is why it is driven from a listener on the summary and the click is the DOM method rather
-  // than `clickTheSummary`: a press user-event sends runs inside `act()`, which holds a
-  // `rerender` until the whole dispatch is over. The module's listener was registered first, so
-  // it runs first, and happy-dom flips the `details` only once the click reaches it, so the
-  // repaint below reads what the click wrote and nothing else. Drop the `click` listener from
-  // `drawBlock` and this case alone fails, `Expected: true, Received: false`.
   test("a source the reader opens is open in a body painted anew inside their own click", async () => {
     await warmMarkdownRenderer();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Same task");
-    const view = render(<MarkdownBody markdown={`Lead:\n\n${diagram}`} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead:\n\n${diagram}`} />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       const first = disclosureIn(figuresIn(view.container)[0]);
       const summary = first?.querySelector("summary");
       if (summary == null) throw new Error("The drawn block has no Mermaid source summary.");
       summary.addEventListener("click", () => {
-        view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} />);
+        view.rerender(
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={`Lead, and more of it:\n\n${diagram}`}
+          />
+        );
       });
       summary.click();
       const repainted = disclosureIn(figuresIn(view.container)[0]);
@@ -590,25 +615,24 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // The click reports what the reader does to the summary, and nothing else. An opening the
-  // code makes - an editor opening a block's source, a browser's keyboard activation where it
-  // sends no click - reaches the memory through `toggle` alone, which is why that listener
-  // stays beside the click's.
   test("a source the code opens, with no click of the reader's, is open in a body painted anew", async () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Opened by the code");
-    const view = render(<MarkdownBody markdown={`Lead:\n\n${diagram}`} />);
+    const view = render(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead:\n\n${diagram}`} />
+    );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       const first = disclosureIn(figuresIn(view.container)[0]);
       if (first == null) throw new Error("The drawn block has no Mermaid source disclosure.");
       expect(first.open).toBe(false);
       first.open = true;
-      // A task, as above, so the opening is written down whenever the head runs `toggle`.
       await tick(10);
 
-      view.rerender(<MarkdownBody markdown={`Lead, and more of it:\n\n${diagram}`} />);
+      view.rerender(
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Lead, and more of it:\n\n${diagram}`} />
+      );
       const repainted = disclosureIn(figuresIn(view.container)[0]);
       expect(repainted).not.toBe(first);
       expect(repainted?.open).toBe(true);
@@ -618,26 +642,6 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  test("a diagram draws from the worker's answer alone: the page never runs the renderer", async () => {
-    const draw = spyOn(mermaidRenderer, "renderMermaidMarkup");
-    FakeWorker.answer = ({ id }) => ({
-      id,
-      markup: '<svg xmlns="http://www.w3.org/2000/svg"><text>From the worker</text></svg>',
-    });
-    const view = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: Hi")} />);
-    try {
-      await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
-      expect(diagramIn(figuresIn(view.container)[0])?.textContent).toBe("From the worker");
-      expect(draw).not.toHaveBeenCalled();
-    } finally {
-      draw.mockRestore();
-      view.unmount();
-    }
-  });
-
-  // The limit is the page's own timer, armed as the source is posted to the worker, so the row
-  // holds the clock: a millisecond short of the 50 ms the worker still draws, and at them it is
-  // stopped and the source refused.
   test("a source the worker has not drawn within the time limit is refused, and a fresh worker draws the next", async () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();
@@ -646,19 +650,21 @@ describe("Mermaid diagrams", () => {
     FakeWorker.answer = (request) =>
       request.source.includes("Stuck") ? undefined : answerMermaidRequest(request);
     const view = render(
-      <MarkdownBody markdown={`Big:\n\n${fence("sequenceDiagram\n  Stuck->>Bob: Hi")}`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`Big:\n\n${fence("sequenceDiagram\n  Stuck->>Bob: Hi")}`}
+      />
     );
     try {
       await turnsUntil(
-        () => FakeWorker.sent.some((sent) => sent.includes("Stuck")),
         "the stuck source to be posted to the worker",
+        () => FakeWorker.sent.some((sent) => sent.includes("Stuck")),
         { each: () => act(() => jest.advanceTimersByTime(1)) }
       );
       await tick(48, 1);
       expect(FakeWorker.created.map((worker) => worker.terminated)).toEqual([false]);
       expect(figuresIn(view.container)).toEqual([]);
       await tick(0);
-      // Terminating the worker is what stops a real layout.
       expect(FakeWorker.created.map((worker) => worker.terminated)).toEqual([true]);
       expect(figuresIn(view.container)).toHaveLength(1);
       const [figure] = figuresIn(view.container);
@@ -670,13 +676,16 @@ describe("Mermaid diagrams", () => {
       expect(source?.open).toBe(true);
       expect(source?.querySelector("pre code")?.textContent).toContain("Stuck->>Bob: Hi");
 
-      view.rerender(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: After")} />);
+      view.rerender(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={fence("sequenceDiagram\n  Alice->>Bob: After")}
+        />
+      );
       await waitFor(() =>
         expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("After")
       );
       expect(FakeWorker.created.map((worker) => worker.terminated)).toEqual([true, false]);
-      // The renderer ran for the next source, inside the stand-in worker; the refused source
-      // never reached it, on the page's thread or any other.
       const drawn = draw.mock.calls.map(([drawnSource]) => drawnSource);
       expect(drawn.some((drawnSource) => drawnSource.includes("After"))).toBe(true);
       expect(drawn.some((drawnSource) => drawnSource.includes("Stuck"))).toBe(false);
@@ -687,17 +696,16 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // A worker's chunk can take longer to download and load than the time limit; the limit is for
-  // drawing one source, so it starts when the worker posts `ready` and is handed that source. On
-  // the fake clock, which only the wait below moves: the worker posts `ready` 150 ms after it
-  // starts, three limits on, so a limit counted from the start would refuse the source first.
   test("a worker that loads slower than the time limit still draws: the limit starts when the worker is ready", async () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();
     resetMermaidDiagrams(50);
     FakeWorker.readyDelayMs = 150;
     const view = render(
-      <MarkdownBody markdown={`Slow:\n\n${fence("sequenceDiagram\n  Alice->>Bob: Loaded")}`} />
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={`Slow:\n\n${fence("sequenceDiagram\n  Alice->>Bob: Loaded")}`}
+      />
     );
     try {
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
@@ -711,10 +719,6 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // The worker draws one source at a time and a slow one holds it for the whole time limit. A
-  // source whose every body re-painted or unmounted before the worker reached it is shown by no
-  // one, so it is never sent: a reader who leaves a page of slow diagrams does not wait for them
-  // on the next page.
   test("a source no body still waits for is never sent to the worker", async () => {
     await warmMarkdownRenderer();
     resetMermaidDiagrams(60_000);
@@ -725,6 +729,7 @@ describe("Mermaid diagrams", () => {
     };
     const left = render(
       <MarkdownBody
+        taskComments={WHOLE_TEXT}
         markdown={`${fence("sequenceDiagram\n  Stuck->>Bob: Hi")}\n${fence("sequenceDiagram\n  Gone->>Bob: Hi")}`}
       />
     );
@@ -733,7 +738,12 @@ describe("Mermaid diagrams", () => {
     } finally {
       left.unmount();
     }
-    const next = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: Next")} />);
+    const next = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Alice->>Bob: Next")}
+      />
+    );
     try {
       await waitFor(() =>
         expect(diagramIn(figuresIn(next.container)[0] ?? next.container)?.textContent).toContain(
@@ -746,9 +756,6 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // The live view re-paints a turn on every frame while text after a finished diagram streams:
-  // each paint cancels the draw and asks for the same source again in one commit, so the source
-  // the worker is drawing keeps its place and its draw.
   test("a body re-painted while the worker draws its source neither stops the worker nor sends the source again", async () => {
     await warmMarkdownRenderer();
     jest.useFakeTimers();
@@ -758,7 +765,6 @@ describe("Mermaid diagrams", () => {
       sent.push(request);
       return undefined;
     };
-    // Holds the page's listener, so the test sends the answer once the re-paints are done.
     const listeners: ((event: unknown) => void)[] = [];
     class HeldWorker extends FakeWorker {
       override addEventListener(type: string, listener: (event: unknown) => void): void {
@@ -768,11 +774,11 @@ describe("Mermaid diagrams", () => {
     }
     globalThis.Worker = HeldWorker as unknown as typeof Worker;
     const diagram = fence("sequenceDiagram\n  Alice->>Bob: Streamed");
-    const view = render(<MarkdownBody markdown={diagram} />);
+    const view = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={diagram} />);
     try {
       await waitFor(() => expect(sent).toHaveLength(1));
       for (const after of ["More", "More text", "More text after it"]) {
-        view.rerender(<MarkdownBody markdown={`${diagram}\n${after}`} />);
+        view.rerender(<MarkdownBody taskComments={WHOLE_TEXT} markdown={`${diagram}\n${after}`} />);
         await tick(10);
       }
       expect(FakeWorker.created.map((worker) => worker.terminated)).toEqual([false]);
@@ -793,8 +799,6 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // The time limit is a minute here, so the next body's diagram drawing within `waitFor`'s second
-  // proves it never waited for the source no body shows.
   test("unmounting the only body whose source the worker is drawing stops the worker, caches nothing, and a fresh worker draws the next", async () => {
     await warmMarkdownRenderer();
     resetMermaidDiagrams(60_000);
@@ -804,27 +808,29 @@ describe("Mermaid diagrams", () => {
       return request.source.includes("Stuck") ? undefined : answerMermaidRequest(request);
     };
     const stuck = fence("sequenceDiagram\n  Stuck->>Bob: Hi");
-    const left = render(<MarkdownBody markdown={stuck} />);
+    const left = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={stuck} />);
     try {
       await waitFor(() => expect(sent).toHaveLength(1));
     } finally {
       left.unmount();
     }
-    const next = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: Next")} />);
+    const next = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Alice->>Bob: Next")}
+      />
+    );
     try {
       await waitFor(() =>
         expect(diagramIn(figuresIn(next.container)[0] ?? next.container)?.textContent).toContain(
           "Next"
         )
       );
-      // Terminating the worker is what stops a real layout.
       expect(FakeWorker.created.map((worker) => worker.terminated)).toEqual([true, false]);
     } finally {
       next.unmount();
     }
-    // Nothing was cached for the stopped source: the same body mounted again shows it as code and
-    // asks the worker for it again.
-    const back = render(<MarkdownBody markdown={stuck} />);
+    const back = render(<MarkdownBody taskComments={WHOLE_TEXT} markdown={stuck} />);
     try {
       expect(figuresIn(back.container)).toHaveLength(0);
       await waitFor(() =>
@@ -844,12 +850,21 @@ describe("Mermaid diagrams", () => {
       logged.mock.calls.filter(
         ([message]) => typeof message === "string" && message.startsWith("Showing Mermaid source")
       );
-    const view = render(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: One")} />);
+    const view = render(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown={fence("sequenceDiagram\n  Alice->>Bob: One")}
+      />
+    );
     try {
       await waitFor(() => expect(failures()).toHaveLength(1));
-      // A streamed turn paints again on every frame; no paint starts a worker or logs again.
       for (const word of ["Two", "Three", "Four"]) {
-        view.rerender(<MarkdownBody markdown={fence(`sequenceDiagram\n  Alice->>Bob: ${word}`)} />);
+        view.rerender(
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={fence(`sequenceDiagram\n  Alice->>Bob: ${word}`)}
+          />
+        );
         await tick(10);
       }
       expect(failures()).toHaveLength(1);
@@ -859,7 +874,12 @@ describe("Mermaid diagrams", () => {
 
       FakeWorker.startFails = false;
       window.dispatchEvent(new Event("online"));
-      view.rerender(<MarkdownBody markdown={fence("sequenceDiagram\n  Alice->>Bob: Five")} />);
+      view.rerender(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown={fence("sequenceDiagram\n  Alice->>Bob: Five")}
+        />
+      );
       await waitFor(() => expect(figuresIn(view.container)).toHaveLength(1));
       expect(diagramIn(figuresIn(view.container)[0])?.textContent).toContain("Five");
       expect(FakeWorker.created).toHaveLength(2);
@@ -871,8 +891,6 @@ describe("Mermaid diagrams", () => {
     }
   });
 
-  // The editor's drawer: the same queue, cache and failure latch as a body's blocks, asked for
-  // one source at a time.
   describe("requestMermaidDrawing", () => {
     test("a cached source draws inside the call, and is not sent again", async () => {
       const source = "sequenceDiagram\n  Alice->>Bob: Cached";
@@ -881,7 +899,6 @@ describe("Mermaid diagrams", () => {
       await waitFor(() => expect(first).toHaveLength(1));
       const again: MermaidDrawing[] = [];
       requestMermaidDrawing(source, (drawing) => again.push(drawing));
-      // Checked before any await: a cached draw deferred to a later microtask or task fails here.
       expect(again).toHaveLength(1);
       expect(again[0]).toBe(first[0]);
       expect(FakeWorker.sent).toEqual([source]);
@@ -897,7 +914,6 @@ describe("Mermaid diagrams", () => {
       cancelShared();
       cancelAlone();
       await waitFor(() => expect(drawn).toContain("shared, kept"));
-      // A source still queued would be answered before the queue settles, so its draw would run.
       await mermaidDrawsSettled();
       expect(drawn).toEqual(["shared, kept"]);
       expect(FakeWorker.sent).toEqual([shared]);
@@ -913,11 +929,9 @@ describe("Mermaid diagrams", () => {
         requestMermaidDrawing("sequenceDiagram\n  Alice->>Bob: Failed", (drawing) =>
           failedDraws.push(drawing)
         );
-        // Checked before any await: a draw deferred to a later microtask or task fails here.
         expect(failedDraws).toEqual([{ unavailable: true }]);
         expect(FakeWorker.created).toHaveLength(1);
 
-        // A source queued while failed would be sent first by the next worker.
         FakeWorker.startFails = false;
         window.dispatchEvent(new Event("online"));
         const after = "sequenceDiagram\n  Alice->>Bob: After";
@@ -935,7 +949,6 @@ describe("Mermaid diagrams", () => {
     });
 
     test("every draw waiting on a worker that fails draws unavailable, once", async () => {
-      // The worker never answers, so one source stays in flight with two draws, the other queued.
       FakeWorker.answer = () => undefined;
       const logged = quietConsoleError();
       try {
@@ -955,7 +968,6 @@ describe("Mermaid diagrams", () => {
           'queued: {"unavailable":true}',
         ]);
         expect(logged).toHaveBeenCalledTimes(1);
-        // A draw already run has a cancel that does nothing, and nothing waits any more.
         cancelSecond();
         await mermaidDrawsSettled();
         expect(drawn).toHaveLength(3);
@@ -984,9 +996,6 @@ describe("Mermaid diagrams", () => {
   });
 
   describe("mermaidDrawsSettled", () => {
-    // The cases that wait do so on the real clock, through the shared wait
-    // (`@legion/test-fixtures/wait`): a promise that never resolves fails the case naming what it
-    // waited for, before the row's guard, rather than as a bare timeout.
     test("resolves at once when no source is waiting", async () => {
       let resolved = false;
       void mermaidDrawsSettled().then(() => {

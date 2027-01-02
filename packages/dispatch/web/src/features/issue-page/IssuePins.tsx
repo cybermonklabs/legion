@@ -1,11 +1,14 @@
-import { type InfiniteData, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { Actor, DispatchEvent, DisplayTree } from "@legion/contracts";
+import { WITHHELD_EVENT_TYPE } from "@legion/contracts/dispatch-api-constants";
+import { type InfiniteData, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
-import type { DispatchEvent, DisplayTree } from "../../api/types";
+import { issueAsksQuery } from "../../api/queries";
+import { LoadingLine } from "../../components/LoadingLine";
 import { PinButton } from "../../components/PinButton";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/classes";
+import { ListMoreControl } from "../../components/ShowMore";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { shownEvents } from "../activity/activity-model";
 import { EventEditedMark } from "../activity/EventBody";
 import { SentenceParts } from "../activity/SentenceParts";
 import { eventDescription } from "../issue/event-description";
@@ -17,61 +20,26 @@ import {
   pinnedConversations,
   pinnedEventIds,
 } from "../issue/pins";
-import { fetchPinnedEvents } from "../margin/useMarginItems";
+import { pinnedEventQueries } from "../margin/useMarginItems";
 import { EditedMark } from "../refs/PostMarks";
+import { buildIssuePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { EVENT_FRESH } from "../refs/reference-target";
-import { buildIssuePath } from "../refs/routes";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useListPages } from "./details-leaves";
 import { historyLogKey } from "./history-log";
-import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
+import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
-import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
+import { ANSWER_LINES, CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
-import { issueAsksQuery, issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
-/**
- * The reader's pins, as links to what they pinned: each pinned ask, comment and message by its
- * first line, a link to its own address, which focuses its row in the outline, with its Unpin
- * beside it. A pin of what the outline draws no row for - a thread the history holds - links to
- * its address too, which opens the history at it, and an old pin of a handoff opens the history.
- * Each line of the history the reader pinned (`history-entries.tsx`'s Pin, an `event:<id>` pin)
- * is listed under them: who did it and what the line says, with a link that opens the history
- * and its Unpin. The pins are one list, drawn 20 at a time with Show more under them. The pin of
- * a row itself is the focused row's, in its facts (`FocusedNodeFacts.tsx`).
- *
- * The words come from the reads the outline and the history are drawn from, so the list costs
- * no request of its own for a pin they hold: each read here is the outline's, by its definition
- * (`useIssueTree.ts`) and with its options (`EVENT_FRESH`: kept fresh by events, never read again
- * by its age, and by a window focus only while its last read failed), so it shares the outline's
- * answer and is read again only when the outline's is. A pinned line of the history that the
- * history's own pages do not hold - an event that writes a post, which the history's read leaves
- * out, or one older than the pages read so far - is read by its id once those pages have
- * answered (`fetchPinnedEvents`), as the margin's Pinned tab reads it. A record's line is its
- * one line, as the outline draws a node's (`PinLine`), drawn whole, wrapping rather than cut.
- * Where a read has not answered, has failed, or holds no words for a pin - a handoff - the pin is
- * drawn by the page's word for its kind and never by its id. Until the reader's own state has
- * answered, which pins there are is not known: the section draws its heading alone, and says
- * None only once that state holds no pin.
- *
- * A comment or a message its author corrected carries its mark here as its row in the outline
- * does (INFRA-1523, R2 and R3), read from the same answer as its words: one its author deleted
- * is drawn as the deleted line (`node-line.tsx`'s `DeletedLine`), from the delete and never from
- * its words, its actor named as the page names an author, and stays a link to the post; one its
- * author edited says ` · edited` after its line (`EditedMark`), as a parent line in the outline
- * says it (`ParentLink`). A line of the history whose post its author edited since says
- * ` · edited` after the line (`EventEditedMark`), as the margin's Pinned tab says it; the line
- * of a deleted post's event already says who deleted it (`eventDescription`). Both marks are the
- * page's own words (`CONTROL_LABELS.post_deleted_by`, `CONTROL_LABELS.post_edited`), marked as
- * its chrome.
- */
+const PIN_WORDS = "min-w-0 flex-1 [overflow-wrap:anywhere]";
+
 export function IssuePins({
   dismissed,
   issueKey,
 }: {
-  /** The reader's pins and dismissals of this issue (`UserIssueState.dismissed`), or
-   *  `undefined` while the reader's state has not answered. */
   dismissed: readonly string[] | undefined;
   issueKey: string;
 }): ReactNode {
@@ -81,72 +49,62 @@ export function IssuePins({
   const reading = pins.length > 0;
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  // The history's own filtered log, under its key (`IssueHistory.tsx`), which the history under
-  // this list reads: watched here and never asked for, so a pinned line it holds is drawn from
-  // its pages with no extra read.
   const log = useQuery<InfiniteData<DispatchEvent[]>>({
     enabled: false,
     queryKey: historyLogKey(issueKey),
   });
   const logEvents = eventPins.length === 0 ? [] : (log.data?.pages.flat() ?? []);
-  // Any pinned event not in the history's pages - a post-write event pinned on the Activity tab,
-  // which the history's filtered read leaves out, or an event older than the pages read so far -
-  // is read by id once the history's pages are in, under the same shape the margin's Pinned tab
-  // uses (`fetchPinnedEvents`), so every pinned line keeps its text and its post's marks.
   const missingEventPins =
     log.data === undefined
       ? []
       : eventPins.filter((eventId) => !logEvents.some((one) => String(one.id) === eventId));
-  const fetchedEventPins = useQuery({
-    ...EVENT_FRESH,
-    enabled: missingEventPins.length > 0,
-    queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, eventPins),
-    queryKey: ["events", issueKey, "margin-pinned", eventPins],
+  const fetchedEventPins = useQueries({
+    queries:
+      missingEventPins.length > 0
+        ? pinnedEventQueries(issueKey, eventPins).map((query) => ({ ...EVENT_FRESH, ...query }))
+        : [],
+    combine: (reads) => ({
+      events: reads.flatMap(({ data }) => data ?? []),
+      fetching: reads.some(({ isFetching }) => isFetching),
+    }),
   });
-  const events =
-    fetchedEventPins.data === undefined ? logEvents : [...logEvents, ...fetchedEventPins.data];
-  /** The record a pin names, as the read that holds it answered it: its text as stored, the
-   *  server's reading of it, and for a comment or a message its author's corrections of it
-   *  (`edited_at`, `deleted_at`, `deleted_by`), which its line is marked by. None where that read
-   *  has not answered or holds no such record, and for a handoff, whose words no read here
-   *  holds. */
+  const readEvents = [...logEvents, ...fetchedEventPins.events];
+  const events = shownEvents(readEvents);
+  const withheld = new Set(
+    readEvents
+      .filter((one) => (one.type as string) === WITHHELD_EVENT_TYPE)
+      .map((one) => String(one.id))
+  );
+  const eventsReading = log.isFetching || fetchedEventPins.fetching;
   const pinRecord = (kind: ConversationPinKind, id: string): PinnedRecord | undefined => {
     if (kind === "ask") {
       const ask = asks.data?.find((one) => one.id === id);
       return ask === undefined
         ? undefined
-        : { deleted: null, edited: null, text: ask.question, tree: ask.question_tree };
+        : {
+            deleted: null,
+            edited: null,
+            questionDocument: ask.question_document,
+            text: ask.question,
+            tree: ask.question_tree,
+          };
     }
-    const post =
-      kind === "comment"
-        ? comments.data?.find((one) => one.id === id)
-        : kind === "message"
-          ? (messages.data ?? [])
-              .flatMap((thread) => [thread.message, ...(thread.replies ?? [])])
-              .find((one) => one.id === id)
-          : undefined;
+    const post = kind === "comment" ? comments.data?.find((one) => one.id === id) : undefined;
     return post === undefined
       ? undefined
       : {
+          authorKind: post.author.kind,
           deleted: postDeletion(post),
           edited: post.edited_at,
+          questionDocument: post.question_document,
           text: post.body,
           tree: post.body_tree,
         };
   };
-  // The pins are one list, 20 at a time with Show more under them (`useListPages`): the pins of
-  // asks, comments and messages first, and the history's lines after them.
   const pages = useListPages<HTMLUListElement>();
   const drawnPins = pins.slice(0, pages.drawn);
   const drawnEventPins = eventPins.slice(0, Math.max(0, pages.drawn - pins.length));
   const heading = useRef<HTMLHeadingElement>(null);
-  // An Unpin takes its pin's row away, and the focus with it: once the list is drawn without
-  // that row, the focus goes to the pin drawn in its place - the next pin, or the first of the
-  // next page where the row was the last one drawn - else the one before, else the section's
-  // heading, rather than falling to the page. A reader who has put the focus elsewhere by then
-  // keeps it there. Every row holds its pin's link as a child of its own; an event pin's actor is
-  // a link further in, inside its line.
   const unpinned = useRef<{ readonly at: number; readonly id: string } | null>(null);
   const unpin = (id: string) => {
     const rows = [...(pages.list.current?.children ?? [])];
@@ -187,7 +145,7 @@ export function IssuePins({
         </p>
       ) : (
         <>
-          <ul className="mt-1 flex min-w-0 flex-col gap-0.5" ref={pages.list}>
+          <ul className="mt-1 flex min-w-0 flex-col gap-1" ref={pages.list}>
             {drawnPins.map((pin) => {
               const id = conversationItemId(pin.kind, pin.id);
               const record = pinRecord(pin.kind, pin.id);
@@ -201,9 +159,7 @@ export function IssuePins({
                         : buildIssuePath({ id: pin.id, key: issueKey, kind: pin.kind })
                     }
                   >
-                    {/* Where no read holds the record - its read has not answered or has failed,
-                        or it is a handoff, whose words no read here holds - there are no words to
-                        wait on, so the pin is drawn by the page's word for its kind at once. */}
+                    {}
                     {record?.deleted != null ? (
                       <DeletedLine deleted={record.deleted} />
                     ) : record === undefined ? (
@@ -222,23 +178,38 @@ export function IssuePins({
             {drawnEventPins.map((eventId) => {
               const id = eventItemId({ id: Number(eventId) });
               const event = events.find((one) => String(one.id) === eventId);
+              const unread = withheld.has(eventId)
+                ? "withheld"
+                : eventsReading
+                  ? "loading"
+                  : undefined;
               return (
                 <li className="flex min-w-0 items-center gap-2 text-sm" data-pin={id} key={id}>
-                  {event === undefined ? null : (
-                    <span className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${pageMutedText}`}>
+                  {event === undefined ? (
+                    unread === "withheld" ? (
+                      <span className={`${PIN_WORDS} ${pageQuietText}`} {...pageChrome}>
+                        {ANSWER_LINES.pin_event_withheld}
+                      </span>
+                    ) : unread === "loading" ? (
+                      <LoadingLine className={PIN_WORDS} tone="quiet" {...pageChrome}>
+                        {ANSWER_LINES.pin_event_loading}
+                      </LoadingLine>
+                    ) : null
+                  ) : (
+                    <span className={`${PIN_WORDS} ${pageMutedText}`}>
                       <span data-node-words="" {...authorText}>
                         <SentenceParts
                           parts={[{ actor: event.actor }, " ", ...eventDescription(event)]}
                         />
                       </span>
-                      {/* ` · edited` is the page's own word, as a row's edited mark is. */}
+                      {}
                       <span {...pageChrome}>
                         <EventEditedMark event={event} />
                       </span>
                     </span>
                   )}
                   <Link
-                    className={`${event === undefined ? "min-w-0 flex-1" : "shrink-0"} ${link}`}
+                    className={`${event === undefined && unread === undefined ? "min-w-0 flex-1" : "shrink-0"} ${link}`}
                     to={buildIssuePath({ key: issueKey, kind: "activity" })}
                     {...pageChrome}
                   >
@@ -249,30 +220,22 @@ export function IssuePins({
               );
             })}
           </ul>
-          {pages.more(pins.length + eventPins.length, undefined, "mt-1")}
+          <ListMoreControl className="mt-1" more={pages.more(pins.length + eventPins.length)} />
         </>
       )}
     </section>
   );
 }
 
-/** A pinned record's text as stored, the server's reading of it where the read sent one, and a
- *  comment's or a message's corrections: its delete and when it was last edited, none for an
- *  ask. */
 interface PinnedRecord {
+  readonly authorKind?: Actor["kind"];
   readonly deleted: PostDeletion | null;
   readonly edited: string | null | undefined;
+  readonly questionDocument: string | null | undefined;
   readonly text: string;
   readonly tree: DisplayTree | undefined;
 }
 
-/** A pin's line: its record's one line, as the outline draws a node's (`node-line.tsx`'s
- *  `useNodeLine`) - its first line, projected from the server's reading of its text where the
- *  read sent one and from its text as stored otherwise, each reference in it read as its
- *  target's name, and cut by R1's first-line rule - with the record as the source its references
- *  are read against. Nothing of it until the projection has answered, and the page's word for
- *  the pin's kind where the line holds no words. A pin no read holds the record of is drawn by
- *  `IssuePins` itself, so the projection runs only for a record there is. */
 function PinLine({
   id,
   issueKey,
@@ -284,10 +247,16 @@ function PinLine({
   kind: ConversationPinKind;
   record: PinnedRecord;
 }): ReactNode {
-  const { line, reads } = useNodeLine(
+  const title = useNodeLine(
     {
       id,
-      source: textSourceOf(textSourceKind(kind), id, issueKey),
+      source: textSourceOf(
+        textSourceKind(kind),
+        id,
+        issueKey,
+        record.questionDocument,
+        record.authorKind
+      ),
       text: record.text,
       tree: record.tree,
       type: kind,
@@ -296,8 +265,10 @@ function PinLine({
   );
   return (
     <>
-      {reads}
-      <span {...(line === "" ? pageChrome : authorText)}>{lineOrKindWord(line, kind)}</span>
+      {title.reads}
+      <span {...(title.line === "" ? pageChrome : authorText)}>
+        {renderNodeLineName(title, kind)}
+      </span>
     </>
   );
 }

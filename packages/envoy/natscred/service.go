@@ -1,8 +1,10 @@
 package natscred
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"strings"
 	"sync"
@@ -10,160 +12,349 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsconn"
 )
 
-// ServiceUser is the CONNECT user a service presents beside its platform identity token as the
-// password, which is how the auth service tells a service's credential from a session's.
 const ServiceUser = "service"
 
-// ServiceRenewBefore is how long before the token it connected with lapses a service's connection
-// moves to a later one: the auth service answers a service's user with its token's expiry, and a
-// projected Kubernetes token is rewritten by the kubelet at 80% of its life, a Google identity
-// token minted fresh on each read, so a later one is there to read well before then.
+const StepDownUser = "stepdown"
+
+// CatchupStoreUser and CatchupAnswerUser are the two CONNECT users of the read service, which signs in
+// with one token as both: its storage login holds the natsgrant.CatchupStore grant and its answering
+// login the natsgrant.CatchupAnswer grant.
+const (
+	CatchupStoreUser  = "catchup-store"
+	CatchupAnswerUser = "catchup-answer"
+)
+
+// CaptureReadUser selects an account's capture-read entry and its natsgrant.CaptureRead grant,
+// separately from the default entry.
+const CaptureReadUser = "capture-read"
+
+// RoleServiceUser is the CONNECT user of the role service, whose one connection holds the
+// natsgrant.RoleService grant.
+const RoleServiceUser = "role-service"
+
+// RoleStorageUser is the CONNECT user of the role service's storage identity. It selects an
+// account's role-storage entry, so that one account can also hold the entry of the role service's
+// other sign-in.
+const RoleStorageUser = "role-storage"
+
+// AuditDrillUser and AuditDrillControlUser select an account's audit-drill and audit-drill-control
+// entries, so one account can hold both beside its default entry.
+const (
+	AuditDrillUser        = "audit-drill"
+	AuditDrillControlUser = "audit-drill-control"
+)
+
+const ClickHouseUser = "clickhouse"
+
+// FanoutUser and FanoutAnswerUser are the two CONNECT users of fan-out, which signs in with one token
+// as both: its storing login holds the natsgrant.Fanout grant and its answering login the
+// natsgrant.FanoutAnswer grant.
+const (
+	FanoutUser       = "fanout"
+	FanoutAnswerUser = "fanout-answer"
+)
+
+// ProgramUser is the CONNECT user of a program that follows topics with its own service account's token as the
+// password (package program). A program is no service of a deployment, so no setting lists its account.
+const ProgramUser = "program"
+
+// HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
+// admits only while the hold row reads held, in the system account.
+const HoldCensusUser = "hold-census"
+
+// ConnectionCutUser is the CONNECT user of the auth service's own login that lists and ends the hub's
+// connections, in the system account. The auth service refuses it while the writer hold's row reads
+// held.
+const ConnectionCutUser = "connection-cut"
+
+// OperatorUserPrefix begins the CONNECT user of the held operator's user in each store account
+// of the account layout, operator-<account word>, which the auth service admits only while the
+// hold row reads held, in that account. On a server with the tag envoy-layout-native, which has no hold, it
+// admits that user at all times.
+const OperatorUserPrefix = "operator-"
+
+// ReaderUserPrefix begins the CONNECT user of the diagnostic reader of one store account on a server with the
+// tag envoy-layout-native, jsread-<account word>. Elsewhere that reader signs in as ServiceUser.
+const ReaderUserPrefix = "jsread-"
+
+// BackupUserPrefix begins the CONNECT user that copies the stores of one store account on a server with the
+// tag envoy-layout-native, backup-<account word>.
+const BackupUserPrefix = "backup-"
+
+// IsServiceUser reports whether user is a CONNECT user that a service presents beside its
+// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
+// RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
+// FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix or
+// ReaderUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is no
+// service's, so the auth service reads no platform token beside it. Which entry a user asks for, and
+// whether a step declares the store account such a user names, is the auth service's to decide.
+func IsServiceUser(user string) bool {
+	switch user {
+	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
+		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser:
+		return true
+	}
+	word, named := strings.CutPrefix(user, OperatorUserPrefix)
+	if !named {
+		word, named = strings.CutPrefix(user, ReaderUserPrefix)
+	}
+	return named && word != "" && !strings.ContainsFunc(word, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
+	})
+}
+
+// ServiceRenewBefore is what a service's token must have left, and more, for its keeper to use it for
+// another login. With less left each login would end sooner than the one before, so the keeper waits
+// for a later token. What writes the token replaces it at least this long before it expires.
 const ServiceRenewBefore = 10 * time.Minute
 
-// servicePoll is how often a service's Keeper, once its token is due, asks its reader for a later
-// one and tries it, and checks that its reconnect has presented it.
+// LoginLife is the longest the hub's auth callout keeps a user it admits, whatever its credential
+// allows; natsgrant.CalloutUserLife is this. nats-server closes a connection when its user ends.
+const LoginLife = 900 * time.Second
+
+// ShortestDrawnToken is the least that a service's token must have left for the hub's auth callout to
+// draw the length of its login.
+const ShortestDrawnToken = 2 * time.Minute
+
+// ShortestCalloutLife is the shortest login the hub's auth callout gives a service whose token has
+// left to live, left being at most LoginLife: seven tenths of left, or all of left when less than two
+// minutes are left. A hub that draws the length of each login draws evenly from here up to left, so
+// that logins that began together need not end together, and it draws nothing in a token's last two
+// minutes, where a client that renews early would sign in again and again. A service's keeper counts
+// each login's end from here, so it logs in again before the shortest login ends whether or not the
+// hub draws. A callout that draws must take its shortest draw from this function, so the two agree.
+func ShortestCalloutLife(left time.Duration) time.Duration {
+	if left < ShortestDrawnToken {
+		return left
+	}
+	return left * 7 / 10
+}
+
+// ServiceLoginRenewBefore is how long before the shortest login the hub can give ends
+// (ShortestCalloutLife) a service's keeper starts to log in again at the latest, on a token that
+// expires no sooner than its own: the hub ends each login at most LoginLife after it began however
+// long the token lives, and NATS renews no login on a live connection. The keeper draws the moment
+// anew for each login, from the last two fifths of the wait until then, so that two copies of a
+// service whose tokens end together do not stay in step and lose their connections together. From
+// the drawn moment the keeper probes once a second until the hub admits a token or the connection
+// logs in again.
+const ServiceLoginRenewBefore = 2 * time.Minute
+
 const servicePoll = time.Second
 
-// serviceProbeCutoff is how long before the presented token lapses a service's Keeper stops
-// trying to move its connection to a later one: past it, the connection keeps the user it has,
-// the server drops it when that user expires, and nats.go reconnects with whatever token the
-// reader answers then, retrying a refusal (IgnoreAuthErrorAbort).
-const serviceProbeCutoff = 30 * time.Second
-
-// TokenReader reads a service's platform identity token as it is now, for each CONNECT.
 type TokenReader interface {
 	Read() (string, error)
 }
 
-// Service is the credential of a service: user ServiceUser and, as the password, the platform
-// identity token reader answers at each CONNECT, the auth service verifying it and answering the
-// grant BROKER_NATS_SERVICES lists its account for. The option sets IgnoreAuthErrorAbort: a
-// refused token is retried, not given up on, so a service whose token the hub refused while the
-// broker was down connects again once it answers. A token reader cannot read is sent as no
-// password, which the auth service refuses and the client retries.
-//
-// The Keeper reads the expiry of the token the connection presented (unverified, its 'exp') and,
-// ServiceRenewBefore ahead of it, waits for reader to answer a token that lapses later. It then
-// dials a throwaway connection (a probe) with that token, and reconnects the connection only once
-// a probe is admitted: while the auth service is down, a reconnect would be refused and the
-// connection cut until the service answers again, though its user has minutes left to live. A
-// probe refused or failing is tried again every servicePoll until serviceProbeCutoff before the
-// presented token lapses; past that, the connection is left as it is until the server drops it
-// at expiry. Once it has reconnected, the Keeper waits for that reconnect to present a token
-// before it reads the next expiry.
 func Service(reader TokenReader) (nats.Option, Keeper) {
-	credential := &serviceCredential{reader: reader}
+	return serviceCredentialOf(reader, ServiceUser)
+}
+
+// CatchupStore is the connection credential of the read service's storage login.
+func CatchupStore(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, CatchupStoreUser)
+}
+
+// CatchupAnswer is the connection credential of the read service's answering login.
+func CatchupAnswer(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, CatchupAnswerUser)
+}
+
+func StepDown(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, StepDownUser)
+}
+
+func ConnectionCut(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, ConnectionCutUser)
+}
+
+// RoleService is the connection credential of the role service.
+func RoleService(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, RoleServiceUser)
+}
+
+func RoleStorage(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, RoleStorageUser)
+}
+
+func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
+	credential := &serviceCredential{user: user, reader: reader, draw: rand.Int64N}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
 
-// serviceCredential is Service's state: the reader and the token the last CONNECT presented.
 type serviceCredential struct {
-	reader TokenReader
+	user              string
+	reader            TokenReader
+	clock             clock.Clock
+	life, renewBefore time.Duration
+	draw              func(n int64) int64
 
 	mu        sync.Mutex
-	presented string
+	presented map[string]presentation
+	last      string
 }
 
-// userInfo is the CONNECT's user and password: ServiceUser and the token reader answers now.
+type presentation struct {
+	first, last, expiry time.Time
+}
+
 func (c *serviceCredential) userInfo() (string, string) {
 	token, err := c.reader.Read()
 	if err != nil {
 		token = ""
 	}
 	c.mu.Lock()
-	c.presented = token
-	c.mu.Unlock()
-	return ServiceUser, token
+	defer c.mu.Unlock()
+	now := c.clk().Now()
+	c.last = token
+	for each, held := range c.presented {
+		if !held.expiry.After(now) {
+			delete(c.presented, each)
+		}
+	}
+	if expiry, err := ExpiryOf(token); err == nil && expiry.After(now) {
+		held, seen := c.presented[token]
+		if !seen {
+			held = presentation{first: now, expiry: expiry}
+		}
+		held.last = now
+		if c.presented == nil {
+			c.presented = map[string]presentation{}
+		}
+		c.presented[token] = held
+	}
+	return c.user, token
 }
 
-func (c *serviceCredential) token() string {
+func (c *serviceCredential) presentedFor(since, loggedIn time.Time) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.presented
+	chosen, earliest := "", time.Time{}
+	for token, held := range c.presented {
+		if held.first.After(loggedIn) || !held.last.After(since) || !held.expiry.After(loggedIn) {
+			continue
+		}
+		if chosen == "" || held.expiry.Before(earliest) {
+			chosen, earliest = token, held.expiry
+		}
+	}
+	if chosen == "" {
+		return c.last
+	}
+	return chosen
 }
 
-// Keep moves nc to a later token ServiceRenewBefore ahead of each one it presented, reconnecting
-// it only once a probe with that token is admitted, until ctx ends or nc closes. Past
-// serviceProbeCutoff before the presented token lapses it stops trying for that token, and waits
-// for the reconnect nats.go makes when the server drops the connection at expiry.
+func (c *serviceCredential) clk() clock.Clock {
+	return cmp.Or[clock.Clock](c.clock, clock.Real())
+}
+
+func (c *serviceCredential) loginEnd(loggedIn, expiry time.Time) time.Time {
+	return loggedIn.Add(ShortestCalloutLife(min(cmp.Or(c.life, LoginLife), expiry.Sub(loggedIn))))
+}
+
+func (c *serviceCredential) renewal(loggedIn, expiry time.Time) time.Time {
+	longest := c.loginEnd(loggedIn, expiry).Sub(loggedIn) - cmp.Or(c.renewBefore, ServiceLoginRenewBefore)
+	if longest <= 0 {
+		return loggedIn
+	}
+	shortest := longest * 3 / 5
+	return loggedIn.Add(shortest + time.Duration(c.draw(int64(longest-shortest)+1)))
+}
+
+// Failed does nothing: each login reads the token again.
+func (c *serviceCredential) Failed(error) {}
+
+// Keep tries to log nc in again before the hub ends its login. It counts from one token: of the
+// tokens the credential presented, on any connection, since nc's login before and still alive at
+// nc's last login, refused ones included, the one that expires first, or else the last token the
+// credential read. At the moment it drew from that login and that token, it probes the token the
+// reader holds, and it reconnects nc once the hub admits the probe, a reconnect that Renewals counts
+// as a planned renewal; the reconnect reads the token again. It counts each login from the moment nc
+// reads itself connected, so a reconnect nats.go makes by itself starts the count again. From the
+// drawn moment it reads the token again a second after each attempt that finds no token it may take:
+// a read that begins more than ServiceRenewBefore before the token it counts from expires takes a
+// token that expires no sooner than it, and a later read takes only a later token, such as one the
+// kubelet has written. Once the reader holds a token it may take and the hub would admit it, Keep
+// reconnects.
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
+	connected := nc.StatusChanged(nats.CONNECTED)
+	defer nc.RemoveStatusListener(connected)
+	loggedIn, since := c.clk().Now(), time.Time{}
+	mine := c.presentedFor(since, loggedIn)
+	login := func() {
+		since, loggedIn = loggedIn, c.clk().Now()
+		mine = c.presentedFor(since, loggedIn)
+	}
 	for {
-		presented := c.token()
-		expiry, err := expiryOf(presented)
+		expiry, err := ExpiryOf(mine)
 		wait := servicePoll
 		if err == nil {
-			wait = time.Until(expiry.Add(-ServiceRenewBefore))
+			wait = c.renewal(loggedIn, expiry).Sub(c.clk().Now())
 		}
-		if !sleep(ctx, wait) || nc.IsClosed() {
+		relogged, live := c.await(ctx, connected, wait)
+		switch {
+		case !live || nc.IsClosed():
 			return
-		}
-		if err != nil || c.token() != presented {
-			// Nothing readable was presented yet, or a reconnect of nats.go's own presented
-			// another token while this waited: read the expiry again.
+		case relogged:
+			login()
+			continue
+		case err != nil:
+			mine = c.presentedFor(since, c.clk().Now())
 			continue
 		}
-		admitted, live := c.admitLater(ctx, nc, presented, expiry)
+		relogged, live = c.admitLater(ctx, nc, connected, expiry)
 		if !live {
 			return
 		}
-		if admitted && nc.ForceReconnect() != nil {
+		if !relogged && !renewOn(ctx, nc, connected) {
 			return
 		}
-		// Wait for the connection to present another token: the reconnect just made, or, past
-		// the cutoff, the one nats.go makes once the server drops the connection at expiry.
-		for c.token() == presented {
-			if !sleep(ctx, servicePoll) || nc.IsClosed() {
-				return
-			}
-		}
+		login()
 	}
 }
 
-// admitLater waits, asking the reader every servicePoll, for a token that lapses after expiry
-// and that a probe is admitted with, and reports whether one was. It gives up, reporting false,
-// at serviceProbeCutoff before expiry, and when the connection presents a token other than
-// presented on a reconnect of nats.go's own. live is false when ctx ended or nc closed first.
-func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, presented string, expiry time.Time) (admitted, live bool) {
-	cutoff := expiry.Add(-serviceProbeCutoff)
-	for time.Now().Before(cutoff) && c.token() == presented {
+func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, connected <-chan nats.Status, expiry time.Time) (relogged, live bool) {
+	usable := func() bool { return nc.Status() == nats.CONNECTED }
+	for {
+		if !usable() {
+			live := awaitLogin(ctx, connected)
+			return live, live
+		}
+		again := c.clk().Now().Before(expiry.Add(-ServiceRenewBefore))
 		if token, err := c.reader.Read(); err == nil {
-			if later, err := expiryOf(token); err == nil && later.After(expiry) && probe(nc, token) == nil {
-				return true, true
+			if offered, err := ExpiryOf(token); err == nil && (offered.After(expiry) || again && offered.Equal(expiry)) &&
+				usable() && probe(nc, c.user, token) == nil {
+				select {
+				case <-connected:
+					return true, ctx.Err() == nil
+				default:
+				}
+				if !usable() {
+					live := awaitLogin(ctx, connected)
+					return live, live
+				}
+				return false, ctx.Err() == nil
 			}
 		}
-		if !sleep(ctx, servicePoll) || nc.IsClosed() {
+		relogged, live := c.await(ctx, connected, servicePoll)
+		if !live || nc.IsClosed() {
 			return false, false
 		}
+		if relogged {
+			return true, true
+		}
 	}
-	return false, true
 }
 
-// probe dials a throwaway connection where nc connects, presenting token as the password of user
-// ServiceUser, and closes it: nil when the server admitted it, which for a service means the auth
-// service answers and admits token now.
-//
-// It reaches the server as nc does, through the fields of nc's options that say where and how:
-// its servers, name, TLS, dialer, websocket proxy path and headers, and timeout. It reads them as
-// they are when it runs, since by then they are final whatever applied them: internal/bus sets
-// the SOCKS5 proxy's dialer, its host lookup and a bounded timeout after the credential's option
-// (connect.go, connectWithContext), so a copy of the options taken when that option was applied
-// would dial the hub around the proxy. It reads no other field, and never copies nc.Opts whole:
-// nats.go writes a running connection's options only through its Set*Handler methods, under a
-// lock this package cannot take, and internal/bus calls two of them on a replacement connection
-// it discards (nats.go, ensureConnWithContext), so a whole copy would race with those writes and
-// these field reads do not.
-//
-// Everything else is nats.go's default, so the probe presents no other credential, never
-// reconnects, and has no callbacks: nc's ConnectedCB starts a Keeper beside the connection it
-// makes (internal/bus, keepAlongside), and its handlers would report the probe's connect and close
-// as nc's own.
-func probe(nc *nats.Conn, token string) error {
+func probe(nc *nats.Conn, user, token string) error {
 	from := &nc.Opts
 	opts := nats.GetDefaultOptions()
 	opts.Url, opts.Servers, opts.NoRandomize, opts.IgnoreDiscoveredServers = from.Url, from.Servers, from.NoRandomize, from.IgnoreDiscoveredServers
@@ -174,9 +365,12 @@ func probe(nc *nats.Conn, token string) error {
 	opts.Timeout, opts.Dialer, opts.CustomDialer, opts.SkipHostLookup = from.Timeout, from.Dialer, from.CustomDialer, from.SkipHostLookup
 	opts.ProxyPath, opts.Compression = from.ProxyPath, from.Compression
 	opts.WebSocketConnectionHeaders, opts.WebSocketConnectionHeadersHandler = from.WebSocketConnectionHeaders, from.WebSocketConnectionHeadersHandler
-	opts.User, opts.Password = ServiceUser, token
+	opts.User, opts.Password = user, token
 	opts.AllowReconnect = false
-	conn, err := opts.Connect()
+	conn, err := natsconn.Connect("", func(o *nats.Options) error {
+		*o = opts
+		return nil
+	})
 	if err != nil {
 		return err
 	}
@@ -184,27 +378,36 @@ func probe(nc *nats.Conn, token string) error {
 	return nil
 }
 
-// sleep waits d, reporting false when ctx ended first.
-func sleep(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
+func (c *serviceCredential) await(ctx context.Context, connected <-chan nats.Status, d time.Duration) (relogged, live bool) {
+	select {
+	case <-connected:
+		return true, true
+	default:
 	}
-	timer := time.NewTimer(d)
+	if d <= 0 {
+		return false, ctx.Err() == nil
+	}
+	timer := c.clk().NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
+		return false, false
+	case <-connected:
+		return true, true
+	case <-timer.C():
+		return false, true
+	}
+}
+
+func awaitLogin(ctx context.Context, connected <-chan nats.Status) bool {
+	select {
+	case <-ctx.Done():
 		return false
-	case <-timer.C:
+	case <-connected:
 		return true
 	}
 }
 
-// ServiceFile is the token in the file at path, read afresh at every Read: a projected Kubernetes
-// ServiceAccount token, which the kubelet rewrites in place. setting is what the caller read path
-// from (a variable or a flag), which a failed Read names: a file that could not be read is named
-// by setting and the system's reason alone (redact.File), never by path or by the error's own
-// text, which repeats it, since path is where a person who pasted the token itself put it. A file
-// that was read, and is empty, is named by its path too.
 func ServiceFile(path, setting string) TokenReader {
 	return serviceFile{path: path, setting: setting}
 }
@@ -225,14 +428,8 @@ func (f serviceFile) Read() (string, error) {
 	return token, nil
 }
 
-// googleReadTimeout bounds one read of the metadata server.
 const googleReadTimeout = 10 * time.Second
 
-// ServiceGoogle is this VM's Google identity token for audience, minted by its metadata server at
-// every Read (googleidentity.Token). setting is what the caller read audience from (a variable or
-// a flag), which a failed Read names: the audience is a value a person can paste a credential
-// into, so it prints whole only where internal/redact's allow-list prints it, a plain http(s) URL,
-// and by setting alone otherwise.
 func ServiceGoogle(audience, setting string) TokenReader {
 	return serviceGoogle{audience: audience, setting: setting}
 }
@@ -242,17 +439,21 @@ type serviceGoogle struct {
 }
 
 func (g serviceGoogle) Read() (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), googleReadTimeout)
+	return ReadServiceGoogle(context.Background(), g.audience, g.setting)
+}
+
+// ReadServiceGoogle reads this machine's Google service identity token within ctx.
+func ReadServiceGoogle(ctx context.Context, audience, setting string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, googleReadTimeout)
 	defer cancel()
-	token, err := googleidentity.Token(ctx, g.audience)
+	token, err := googleidentity.Token(ctx, audience)
 	if err != nil {
+		g := serviceGoogle{audience: audience, setting: setting}
 		return "", fmt.Errorf("natscred: read %s: %w", g.describe(), err)
 	}
 	return token, nil
 }
 
-// describe names the token Read reads by the setting its audience came from, never
-// AGENT_SECRETS_MACHINE_AUDIENCE, the setting of agent-secrets' own Google identity.
 func (g serviceGoogle) describe() string {
 	audience := "the audience " + g.setting + " names"
 	if redact.Clean(g.audience) {

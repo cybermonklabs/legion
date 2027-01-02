@@ -40,12 +40,11 @@
 -- main's 20261119003157 or 20261119203047 among them, before this one, and none of them names
 -- pending_basis_seed or reparent_seed, so a queued row of either stops the upgrade at the first of
 -- them (SQLSTATE 23514). On such a database, with every daemon of it stopped, an operator first
--- deletes the queued rows of both kinds, with the statement of docs/kubernetes.md's rollback of
--- this release (`delete from public.outbox where kind in ('pending_basis_seed',
--- 'reparent_seed');`), then runs the upgrade, which ends with this file and admits both kinds
--- again. The delete costs little: the next boot queues a pending-basis seed again for each step
--- that still waits, and a re-parented root and its new parent's architect are not told of that one
--- move.
+-- deletes the queued rows of both kinds, with the statement of block A of this header's way back
+-- (`delete from public.outbox where kind in ('pending_basis_seed', 'reparent_seed');`), then runs
+-- the upgrade, which ends with this file and admits both kinds again. The delete costs little: the
+-- next boot queues a pending-basis seed again for each step that still waits, and a re-parented
+-- root and its new parent's architect are not told of that one move.
 --
 -- A daemon of an earlier release refuses neither row at the database, since this list admits
 -- them, and runs neither: none of its outbox lanes lists either kind (record.LaneKinds), and its
@@ -53,6 +52,138 @@
 -- stays queued until this release runs it.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- The way back of this migration's release, which holds a parent's start while a child of it is
+-- open (20261114064234_design_gate_basis and 20261114232555_awaiting_children with it), is the last
+-- paragraph of this header (migrations.WayBack), run with every daemon of the database stopped,
+-- before the earlier image is pinned. Block A deletes the rows an earlier release refuses. Block B
+-- clears phases.entry_from, whichever path the rollback takes. Block C clears the three given
+-- columns of phases on a rollback below 20261111225552_phase_entry, whose way back drops
+-- phases.entry. Block D moves each issue out of awaiting_children where the rollback cannot wait
+-- until none stands in it; keep the list its returning prints, since the earlier release queues no
+-- start for any of those issues, and an operator starts each by hand.
+--
+-- with this release still running: the simplest rollback waits until no issue
+-- stands in awaiting_children. The wait ends by itself as the parents' open children finish. Read
+-- it with select count(*) from public.issues where phase = 'awaiting_children'. Once it reads 0,
+-- block D of this release's way back is not needed, while blocks A and B still are, and block C on
+-- a rollback below 20261111225552_phase_entry.
+--
+-- Where the rollback cannot wait, block D moves each issue out of awaiting_children. The earlier
+-- release's boot writes each moved issue's Dispatch status to its phase's (correctStatuses in that
+-- release's workflow/resume.go). Nothing of it starts the phase's worker: the move into the wait
+-- finished every start the issue owed, and the statement writes none. So, once the earlier daemon
+-- is up, start each one by hand, for the role of the phase the statement returned (planning the
+-- planner, implementing the implementer, testing the tester, reviewing the reviewer). The earlier
+-- release's retry below starts the phase with a task of its own, whose reason is the operator's
+-- retry (restartPhase and retryPhase in that release's workflow/engine.go), so it carries neither
+-- the held task nor the held reason. Give each worker that work in a comment on the issue before
+-- the retry. Where the held start is planning or implementing, or merged is true, give the held
+-- task, since that task carries the reason (a tester's failures, a review's words). Otherwise the
+-- issue went from a held testing, reviewing or accepting to the phase the statement returned, by
+-- the rule above, which is testing on today's line: give the held start and the held reason, as
+-- this release's return names them in that step's task. In either case, name each child in
+-- held_merged with its pull request, as this release's return does; where it is null, no held child
+-- merged. For a tester, add the sentence every testing task of a parent ends with in this release
+-- (workflow's baseMergeRun), which the earlier release's task lacks, word for word, unless the held
+-- task you give ends with it already:
+--   Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference.
+-- Read the claim's token on the issue's row for that role in
+-- legion claims list --operator-token-file <file>. The earlier release's legion claims retry starts
+-- a phase again only for a claim that failed or that an operator stopped (retryStart and
+-- restartWorkedPhase in its api/operator.go), so stop a claim in any other state first, which
+-- retires it, and then retry it:
+--   legion claims stop --operator-token-file <file> --claim <token>
+--   legion claims retry --operator-token-file <file> --claim <token>
+-- The retry starts the phase again on the claim's own session. An issue back in accepting has no
+-- worker to start: its architect signs it off as any issue in accepting. Nothing tells that
+-- architect: this release's return would have sent it an awaiting-children notice that the issue
+-- waits on its sign-off, and block A of the way back below deletes such notices. So tell it on its
+-- role topic, or in a comment on the issue, that the issue is back in accepting. Where the list
+-- shows no claim of that role, the role has never run on the issue, and its architect decides how
+-- its work goes on.
+--
+-- -- Block A: once.
+-- -- The four notice kinds this release adds, with the Ref and Actor they carry.
+-- delete from public.outbox
+--   where kind = 'notice'
+--     and payload->>'kind' in ('awaiting-children', 'basis-ended', 'basis-changes-requested', 'resting-root');
+-- -- The two reads of Dispatch this release adds.
+-- delete from public.outbox where kind in ('pending_basis_seed', 'reparent_seed');
+-- -- The retirement of the task a stopped worker's claim holds, and the message that its phase ended.
+-- delete from public.outbox where kind = 'supervise' and payload->>'op' = 'retire_task';
+-- delete from public.outbox where kind = 'phase_ended';
+-- -- The message that tells the role a merge forward was asked of (the implementer, or the merger for an ask made in merging) that the move into the wait dropped it.
+-- delete from public.outbox
+--   where kind = 'role_message'
+--     and starts_with(payload->>'body', issue || ': the issue moved into awaiting_children, where it waits on its open Dispatch children.');
+-- -- A catch-up's step entries, without the two fields an earlier release does not know.
+-- update public.outbox
+--   set payload = jsonb_set(payload, '{catch_up,gates}',
+--     (select jsonb_agg(gate - 'pending' - 'basis' order by position)
+--        from jsonb_array_elements(payload->'catch_up'->'gates') with ordinality as entries(gate, position)))
+--   where kind = 'notice' and payload->>'kind' = 'catch-up'
+--     and jsonb_path_exists(payload, '$.catch_up.gates[*] ? (exists (@.pending) || exists (@.basis))');
+-- -- Block B: once, whichever path the rollback takes.
+-- update public.phases set entry_from = null where entry_from is not null;
+-- -- Block C: once, only on a rollback below 20261111225552_phase_entry.
+-- update public.phases set entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0
+--   where (entry_given_task, entry_given_entry, entry_given_generation) <> ('', 0, 0);
+-- -- Block D: once, only where the rollback cannot wait until no issue stands in awaiting_children.
+-- with moved as (
+--   select i.key, i.children_wait_start as held_start, i.children_wait_task as held_task, i.children_wait_reason as held_reason,
+--     i.children_wait_children as held_children, i.generation, pr.merged, run.task, walk.after_position,
+--     case
+--       when i.children_wait_start in ('planning', 'implementing') or pr.merged then i.children_wait_start
+--       when run.task is null then 'testing'
+--       else coalesce(walk.after_implementing, i.children_wait_start)
+--     end as back_to,
+--     (select string_agg(format('%s (pull request #%s)', w.child, p.number), ', ' order by w.position)
+--        from unnest(i.children_wait_children) with ordinality as w(child, position)
+--        join public.issues as c on c.key = w.child and c.project = i.project and c.phase = 'done'
+--        join public.pull_requests as p on p.issue = w.child and p.state = 'merged') as held_merged
+--   from public.issues as i
+--   cross join lateral (
+--     select exists (select 1 from public.pull_requests as p where p.issue = i.key and p.state = 'merged') as merged
+--   ) as pr
+--   left join lateral (
+--     select t.task from public.plan_tasks as t where t.issue = i.key and t.generation = i.generation
+--   ) as run on true
+--   left join lateral (
+--     select s.position as after_position,
+--       case s.role
+--         when 'planner' then 'planning' when 'implementer' then 'implementing' when 'tester' then 'testing'
+--         when 'reviewer' then 'reviewing' when 'acceptance' then 'accepting'
+--       end as after_implementing
+--     from public.plan_steps as impl
+--     join public.plan_steps as s
+--       on s.issue = impl.issue and s.generation = impl.generation and s.task = impl.task and s.position = impl.position + 1
+--     join public.plan_steps as held
+--       on held.issue = impl.issue and held.generation = impl.generation and held.task = impl.task
+--         and held.position > impl.position
+--         and held.role = case i.children_wait_start
+--           when 'testing' then 'tester' when 'reviewing' then 'reviewer' when 'accepting' then 'acceptance'
+--         end
+--     where impl.issue = i.key and impl.generation = i.generation and impl.task = run.task and impl.role = 'implementer'
+--   ) as walk on true
+--   where i.phase = 'awaiting_children'
+-- ),
+-- tasks as (
+--   update public.plan_tasks as t
+--     set running_kind = 'step', position = moved.after_position
+--     from moved
+--     where t.issue = moved.key and t.generation = moved.generation and t.task = moved.task
+--       and moved.back_to <> moved.held_start
+--   returning t.issue
+-- )
+-- update public.issues as i
+--   set phase = moved.back_to,
+--     children_wait_start = null, children_wait_task = null, children_wait_reason = null, children_wait_since = null,
+--     children_wait_children = null, children_waited_at = null
+--   from moved
+--   where i.key = moved.key
+--   returning i.key, i.phase, moved.merged, moved.held_start, moved.held_task, moved.held_reason, moved.held_children,
+--     moved.held_merged;
 alter table outbox drop constraint if exists outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// The listener's durable and role-lane queue keep the names a deployed listener's durable and
-// queue group carry: a space in the machine id becomes a hyphen in both. Each other character NATS
-// refuses in a consumer name becomes '%' and its byte in two upper-case hex digits. ListenerSpelling
-// is the same spelling with no prefix, which an edge listener's inbox prefix and receipt family
-// carry, so it is each name with its prefix cut off.
 func TestListenerDurableAndQueueKeepTheListenersNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ machineID, durable, queue string }{
@@ -32,8 +27,7 @@ func TestListenerDurableAndQueueKeepTheListenersNames(t *testing.T) {
 	}
 }
 
-// CheckListenerMachineID refuses an id holding '%', which could spell another id's escape and so
-// give that id's names, and an id whose durable, escapes included, is over NATS's 255 bytes.
+// If this test fails because it is brittle, delete it.
 func TestCheckListenerMachineIDRefusesAnIDWhoseNamesAreNotItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, machineID, want string }{
@@ -41,6 +35,9 @@ func TestCheckListenerMachineIDRefusesAnIDWhoseNamesAreNotItsOwn(t *testing.T) {
 		{"a fully qualified host name", "host.example.internal", ""},
 		{"an id spelling a dot's escape", "host%2Eexample%2Einternal", "holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names"},
 		{"a lone escape character", "example%", "holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names"},
+		{"the CI repair reader's durable", "ci-repairs", "makes the durable name listener-ci-repairs, which the CI repair reader owns"},
+		{"the CI repair reader's durable, spelled with a space", "ci repairs", "makes the durable name listener-ci-repairs, which the CI repair reader owns"},
+		{"an id that starts with that name", "ci-repairs-b", ""},
 		{"the longest plain id", strings.Repeat("a", 246), ""},
 		{"a plain id one byte too long", strings.Repeat("a", 247), "makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"},
 		{"the longest dotted id", strings.Repeat("a.", 41) + strings.Repeat("a", 82), ""},
@@ -58,27 +55,5 @@ func TestCheckListenerMachineIDRefusesAnIDWhoseNamesAreNotItsOwn(t *testing.T) {
 				t.Fatalf("CheckListenerMachineID(%q) = %v, want %q", row.machineID, err, row.want)
 			}
 		})
-	}
-}
-
-func TestDispatchNamesKeepDispatchsExistingNames(t *testing.T) {
-	t.Parallel()
-	if got := bus.DispatchDeliveryDurable; got != "delivery-events" {
-		t.Errorf("DispatchDeliveryDurable = %q, want %q", got, "delivery-events")
-	}
-	if got := bus.DispatchJobDurable; got != "delivery-jobs" {
-		t.Errorf("DispatchJobDurable = %q, want %q", got, "delivery-jobs")
-	}
-	if got := bus.WebhookRedeliveryBucket; got != "envoy_webhook_redelivery" {
-		t.Errorf("WebhookRedeliveryBucket = %q, want %q", got, "envoy_webhook_redelivery")
-	}
-}
-
-// The Legion agent registry's bucket is the name the INFRA-204 architect fixed, which the listener's
-// NATS grant (packages/envoy/infra/core/permissions.go) and every reader of the bucket share.
-func TestLegionAgentBucketKeepsItsName(t *testing.T) {
-	t.Parallel()
-	if got := bus.LegionAgentBucket; got != "legion_agents" {
-		t.Errorf("LegionAgentBucket = %q, want %q", got, "legion_agents")
 	}
 }

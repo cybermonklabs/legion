@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// yattrMarkSuffixOracle is the pattern a record mark's Y.Text attribute key was read by before
-// yattrToMarkName checked its bytes: a type, `--` and 8 standard base64 characters.
 var yattrMarkSuffixOracle = regexp.MustCompile(`^(.*)--[a-zA-Z0-9+/=]{8}$`)
 
 func TestYattrToMarkNameDropsARecordMarksDigest(t *testing.T) {
@@ -34,7 +32,6 @@ func TestYattrToMarkNameDropsARecordMarksDigest(t *testing.T) {
 	}
 }
 
-// Whatever the key, yattrToMarkName reads it as the pattern it replaced did.
 func FuzzYattrToMarkName(f *testing.F) {
 	for _, seed := range []string{"proofComment--AbCd12+/", "a--b--abcdefgh", "x\n--abcdefgh", "--abcdefg", "\xff\xfe--ABCDEFGH", "strong"} {
 		f.Add(seed)

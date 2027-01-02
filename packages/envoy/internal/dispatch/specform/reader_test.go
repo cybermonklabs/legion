@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// storedMarkdown is markdown as Dispatch stores a version of it: parsed, then rendered again. The
-// renderer writes a space at either end of a text as "&#32;", a hard break as a backslash at the
-// end of its line, and an id on each typed block.
 func storedMarkdown(t *testing.T, markdown string) string {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -24,7 +21,6 @@ func storedMarkdown(t *testing.T, markdown string) string {
 	return stored
 }
 
-// findingNames is "<kind> <node> <rule>" for each finding, in order.
 func findingNames(findings []Finding) []string {
 	var names []string
 	for _, finding := range findings {
@@ -33,11 +29,6 @@ func findingNames(findings []Finding) []string {
 	return names
 }
 
-// The rules read the blocks of the tree that the application reads, and the text that a person
-// reads in them, from the markdown that Dispatch stores: a character reference is its character,
-// a hard break is white space between two words, and a block in a block quote or a list item is a
-// block. Each row names the findings, and the text whose body the person reads, so a row with no
-// finding still shows that the text was read.
 func TestTheRulesReadTheTextThatThePersonReads(t *testing.T) {
 	const year = "Dispatch keeps each record for one year."
 	for _, test := range []struct {
@@ -94,15 +85,13 @@ func TestTheRulesReadTheTextThatThePersonReads(t *testing.T) {
 	}
 }
 
-// A typed block written with no id is stored with the id that the parser gives it, and the text is
-// named by that id, the id that every reader of the stored document reads.
 func TestATextIsNamedByTheIDOfTheStoredBlock(t *testing.T) {
 	stored := storedMarkdown(t, ":::requirement{}\nLegion lands a change.\n:::\n")
 	tree, err := pmdoc.ParseRendering(stored)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, _ := tree.Children[0].Attrs[pmdoc.BlockIDAttr].(string)
+	id := tree.Children[0].ID()
 	got, err := ExtractDocument("spec.md", 1, stored)
 	if err != nil {
 		t.Fatal(err)
@@ -112,8 +101,6 @@ func TestATextIsNamedByTheIDOfTheStoredBlock(t *testing.T) {
 	}
 }
 
-// A document that the parser refuses is refused here too, with the document's name: the form
-// judges nothing that the application does not read.
 func TestADocumentThatTheParserRefusesIsAnError(t *testing.T) {
 	if _, err := ExtractDocument("spec.md", 3, "<div>\nblock HTML\n</div>\n"); err == nil {
 		t.Fatal("ExtractDocument of block HTML: no error, want the parser's refusal")

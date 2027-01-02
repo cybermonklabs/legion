@@ -1,10 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/proxy_trust_read_unix_test.go
-//
-// readTrustSource retries its open and its fstat when a signal interrupts them (EINTR), as the os
-// package does. A real EINTR needs a slow file system and a signal that lands inside the call, so
-// the two system calls are replaced with ones that answer EINTR first.
 package main
 
 import (
@@ -14,6 +9,8 @@ import (
 
 // TestReadTrustSourceRetriesAnInterruptedOpenAndFstat: an open and an fstat that each answer EINTR
 // twice before they succeed still read the file whole, after three calls each.
+//
+//nolint:paralleltest // swaps trustSourceOpen and trustSourceFstat
 func TestReadTrustSourceRetriesAnInterruptedOpenAndFstat(t *testing.T) {
 	path := writeLoginFile(t, "trust.pem", "the file's trust\n")
 	oldOpen, oldFstat := trustSourceOpen, trustSourceFstat

@@ -1,28 +1,3 @@
-/**
- * The row of each keyed write of `DispatchClient` (each POST and PATCH): what the method's callers
- * read of its 2xx answer, which `#writePayload` checks before any caller reads it. Dispatch answers a
- * write's 2xx only after the write committed, so a 2xx that names the call's key back and is not
- * this row is a landing whose answer was lost (`ANSWER_LOST`), never a failure of the call. A 2xx
- * that names no key back is no answer of the call's, whatever it holds.
- *
- * A row names only members a caller reads, and each in the form the route answers it in the
- * OpenAPI document the server generates (`packages/contracts/schemas/dispatch-openapi.json`):
- * required where the route always answers it, nullable where the route may answer null. A member a
- * caller reads only behind a guard of its own (`??`, `=== undefined`, an explicit refusal) is
- * named as optional: its absence is what that caller already handles, and a row stricter than
- * Dispatch's true answer would turn a good answer into `ANSWER_LOST`. A row keeps every member it
- * does not name, at every depth (`z.looseObject`), and the caller reads the answer as it came.
- * `__tests__/dispatch-write-rows.test.ts` drives every method against the least and the most
- * answer its route declares, and holds every row to that rule.
- *
- * Where `@legion/contracts` declares a member in the form the route answers, the row takes that
- * declaration (`issueFields`, `askFields`, `commentFields`, `messageFields`, `artifactFields`,
- * `versionFields`, `ArchitectureSourceSchema`, `ExternalLinkSchema`, `InboundActorSchema`).
- * Those declarations are the bus payloads' rows, and where a payload's form is not the route's (a
- * list the route answers as `null` when empty, a closed set of words the route answers as any
- * string), the row writes the route's form. No `@legion/contracts` schema holds a whole write's
- * answer: the answer types are generated from the OpenAPI document as TypeScript types alone.
- */
 import {
   ArchitectureSourceSchema,
   artifactFields,
@@ -34,283 +9,223 @@ import {
   messageFields,
   versionFields,
 } from "@legion/contracts";
+import { WriteRecipientsSchema } from "@legion/contracts/dispatch-api-v2";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 
-/** The components of an issue as `architectureGuidance` and `componentsChange` read them. The
- *  route answers `ids` as `null` when empty, where the payload's `IssueComponentsSchema` has a
- *  list, and `mode` as any string. */
-const components = z.looseObject({
-  mode: z.string(),
-  ids: z.array(z.string()).nullish(),
-  reason: z.string().nullish(),
+export const writeRecipientsRow = /* @__PURE__ */ lazySchema("writeRecipientsRow", () => {
+  const writeRecipient = WriteRecipientsSchema.shape.items.unwrap().element;
+  return WriteRecipientsSchema.loose().extend({
+    items: z.array(
+      writeRecipient.loose().extend({
+        attempts: z
+          .array(writeRecipient.shape.attempts.unwrap().element.partial({ item_id: true }).loose())
+          .optional(),
+      })
+    ),
+    event_ids: WriteRecipientsSchema.shape.event_ids.unwrap(),
+  });
 });
 
-/** A write's `advice`, as `renderAdvice` reads it (`dispatch-commands/advice.ts`) where no `try`
- *  of the caller's own catches what it throws; the route answers `WriteAdvice` on an issue's
- *  write and `DocumentWriteAdvice` on a project document's, which carries no `issue_status`,
- *  `session_writes_since_human` or `your_open_asks`. `decision_blocks` is read only as
- *  `=== 0`, which an absent count leaves unprinted. Its `suggestions`, `declined_asks` and
- *  `decision_block_checks` are read inside a `try` that prints a line of its own for any shape
- *  (`related-check.ts`), so the row names none of them. */
-const advice = z
-  .looseObject({
-    decision_blocks: z.number().int().optional(),
-    issue_status: z.string().optional(),
-    legion_managed_status: z.boolean().optional(),
-    session_writes_since_human: z.number().int().optional(),
-    your_open_asks: z
-      .array(z.looseObject({ id: z.string(), question: z.string() }))
-      .nullable()
-      .optional(),
-    unparsed_openers: z
-      .looseObject({ count: z.number().int(), examples: z.array(z.string()).nullable() })
-      .optional(),
-    moved_approval_request: z
-      .looseObject({
-        ask_id: z.string(),
-        issue: z.string().optional(),
-        project: z.string().optional(),
-        documents: z
-          .array(
-            z.looseObject({
-              artifact_id: z.string(),
-              name: z.string(),
-              primary: z.boolean(),
-              role: z.string().optional(),
-              requested_version: z.number().int(),
-              version: z.number().int(),
-            })
-          )
-          .nullable(),
-      })
-      .optional(),
-    superseded_approval: z
-      .looseObject({
-        version: z.number().int(),
-        approved_version: z.number().int(),
-        approved_by: z.string(),
-        design_gates: z.array(z.looseObject({ issue: z.string(), step: z.string() })).optional(),
-      })
-      .optional(),
+export type WriteRecipientRow = z.output<typeof writeRecipientsRow>["items"][number];
+
+export const writeRecipientFields = /* @__PURE__ */ lazySchema("writeRecipientFields", () => ({
+  write_recipients: z.unknown().optional(),
+}));
+
+function writeObject<Shape extends Record<string, z.ZodType>>(shape: Shape) {
+  return z.looseObject({ ...shape, ...writeRecipientFields });
+}
+
+const components = /* @__PURE__ */ lazySchema("components", () =>
+  z.looseObject({
+    mode: z.string(),
+    ids: z.array(z.string()).nullish(),
+    reason: z.string().nullish(),
   })
-  .optional();
+);
 
-/** The advice of a write whose caller renders it inside `otherAdviceLines`, which prints one line
- *  of its own for advice it cannot show (`issueCommand`, `askCommand`, `docEditCommand`): that
- *  `try` is the caller's guard, so the row names the member and none of its members. */
-const caughtAdvice = z.unknown().optional();
+const advice = /* @__PURE__ */ lazySchema("advice", () =>
+  z
+    .looseObject({
+      decision_blocks: z.number().int().optional(),
+      issue_status: z.string().optional(),
+      legion_managed_status: z.boolean().optional(),
+      session_writes_since_human: z.number().int().optional(),
+      your_open_asks: z
+        .array(z.looseObject({ id: z.string(), question: z.string() }))
+        .nullable()
+        .optional(),
+      unparsed_openers: z
+        .looseObject({ count: z.number().int(), examples: z.array(z.string()).nullable() })
+        .optional(),
+      moved_approval_request: z
+        .looseObject({
+          ask_id: z.string(),
+          issue: z.string().optional(),
+          project: z.string().optional(),
+          documents: z
+            .array(
+              z.looseObject({
+                artifact_id: z.string(),
+                name: z.string(),
+                primary: z.boolean(),
+                role: z.string().optional(),
+                requested_version: z.number().int(),
+                version: z.number().int(),
+              })
+            )
+            .nullable(),
+        })
+        .optional(),
+      superseded_approval: z
+        .looseObject({
+          version: z.number().int(),
+          approved_version: z.number().int(),
+          approved_by: z.string(),
+          design_gates: z.array(z.looseObject({ issue: z.string(), step: z.string() })).optional(),
+        })
+        .optional(),
+    })
+    .optional()
+);
 
-/** An ask as `askCommand`, `editAskCommand` and `askOwnerDetails` read it. */
-const ask = {
+const caughtAdvice = /* @__PURE__ */ lazySchema("caughtAdvice", () => z.unknown().optional());
+
+const ask = /* @__PURE__ */ lazySchema("ask", () => ({
   id: askFields.id,
   issue_key: askFields.issue_key,
   artifact_id: askFields.artifact_id,
-};
+}));
 
-/** An ask's write: `askCommand` reads the question, the urgency, whom it waits on and the advice
- *  too. The route answers `urgency` as any string, where the payload has the set of urgencies. */
-const askWrite = z.looseObject({
-  ...ask,
-  question: askFields.question,
-  urgency: z.string(),
-  waiting_on_person: z.string().optional(),
-  advice: caughtAdvice,
-});
+const askWrite = /* @__PURE__ */ lazySchema("askWrite", () =>
+  writeObject({
+    ...ask,
+    question: askFields.question,
+    urgency: z.string(),
+    waiting_on_person: z.string().optional(),
+    advice: caughtAdvice,
+    under: z.string().optional(),
+  })
+);
 
-/** A comment's write as `commentCommand` reads it on a document of a project, where the details
- *  name the document rather than an issue. */
-const documentComment = {
+const threadComment = /* @__PURE__ */ lazySchema("threadComment", () => ({
   id: commentFields.id,
+  joined_thread: z.string().optional(),
+}));
+
+const documentComment = /* @__PURE__ */ lazySchema("documentComment", () => ({
+  ...threadComment,
   ask_waiting_on: z.string().optional(),
   advice,
-};
+  under: z.string().optional(),
+}));
 
-/** A suggestion as `suggestCommand` reads it: its id alone. */
-const suggestion = z.looseObject({ id: commentFields.id });
+const suggestion = /* @__PURE__ */ lazySchema("suggestion", () => writeObject(threadComment));
 
-/** One architecture source as `architectureSyncLines` reads it; the payload's declaration is the
- *  route's form. */
-const {
-  repo,
-  branch,
-  last_error,
-  last_commit,
-  last_sync_at,
-  components: sourceComponents,
-} = ArchitectureSourceSchema.unwrap().shape;
-const architectureSource = z.looseObject({
-  repo,
-  branch,
-  last_error,
-  last_commit,
-  last_sync_at,
-  components: sourceComponents,
+const commentOwner = /* @__PURE__ */ lazySchema("commentOwner", () =>
+  writeObject({
+    id: commentFields.id,
+    issue_key: commentFields.issue_key,
+    artifact_id: commentFields.artifact_id,
+  })
+);
+
+const architectureSource = /* @__PURE__ */ lazySchema("architectureSource", () => {
+  const {
+    repo,
+    branch,
+    last_error,
+    last_commit,
+    last_sync_at,
+    components: sourceComponents,
+  } = ArchitectureSourceSchema.unwrap().shape;
+  return z.looseObject({
+    repo,
+    branch,
+    last_error,
+    last_commit,
+    last_sync_at,
+    components: sourceComponents,
+  });
 });
 
-/** An upload's stored document and version, as `textWithPictures` reads them for a picture. */
-const pictureUpload = {
+const pictureUpload = /* @__PURE__ */ lazySchema("pictureUpload", () => ({
   artifact: z.looseObject({ slug: artifactFields.slug }),
   version: z.looseObject({ number: versionFields.number }),
-};
+}));
 
-/** An upload's stored document as `artifactCommand` reads it, the picture's `slug` among its
- *  members. `primary` is read as `primary || name === "spec.md"`, which an absent flag leaves to
- *  the name. The route answers `role` as any string, where the payload has the set of roles. */
-const uploadedDocument = {
+const uploadedDocument = /* @__PURE__ */ lazySchema("uploadedDocument", () => ({
   id: artifactFields.id,
   slug: artifactFields.slug,
   name: artifactFields.name,
   primary: artifactFields.primary.optional(),
   role: z.string().optional(),
   issue_key: artifactFields.issue_key.optional(),
-};
+}));
 
-/** The person or session a review or a retraction names, as `actorText` reads it. */
 const actor = InboundActorSchema;
 
-/** The rows of the POSTs that store nothing, each marked where `WRITE_ROWS` holds it
- *  (`storesNothing`), the one place the flag is kept: Dispatch's parse and render of a text
- *  (`markdownRoundTrip` and `fileRoundTrip`, `POST /api/v1/markdown/round-trip` and
- *  `POST /api/v1/markdown/file-round-trip`: their handlers, `postMarkdownRoundTrip` and
- *  `postFileRoundTrip`, parse and render the text and answer it, and call no store), the
- *  related-item check (`related`, `POST /api/v1/projects/{key}/related`: its
- *  handler's `answerRelated` runs `relatedCheck` with `record` unset, so no related_checks record
- *  is written), and a result's dry run (`dryRunResult`, a validation-only preview, which records
- *  nothing). */
-const STORE_NOTHING = new WeakSet<z.ZodType>();
+export type WriteRow = Pick<z.ZodType, "safeParse">;
 
-/** `row`, marked as the row of a route that stores nothing (`rowStores`). */
+const STORE_NOTHING = new WeakSet<WriteRow>();
+
 function storesNothing<Row extends z.ZodType>(row: Row): Row {
   STORE_NOTHING.add(row);
   return row;
 }
 
-/** Whether the route whose 2xx `row` reads stores what it is sent. A 2xx of one that stores
- *  nothing and gives no answer made nothing, so it is no landing (`DispatchClient.#writePayload`). */
-export function rowStores(row: z.ZodType): boolean {
+export function rowStores(row: WriteRow): boolean {
   return !STORE_NOTHING.has(row);
 }
 
-/** A priority an issue advances and a link it carries, in the payload's forms (`issueFields`,
- *  `ExternalLinkSchema`), whose items refuse a member they do not name: here each keeps it, as
- *  every row does. */
-const advance = z.looseObject(issueFields.advances.unwrap().unwrap().element.unwrap().shape);
-const externalLink = z.looseObject(ExternalLinkSchema.unwrap().shape);
+const emptied = /* @__PURE__ */ lazySchema("emptied", () =>
+  z.union([z.undefined(), writeObject({ value: z.looseObject({}).nullable() })])
+);
 
-/** An issue as `issueUpdateCommand` reads the answer of its PATCH (`WRITE_ROWS.updateIssue`). */
-const updatedIssue = z.looseObject({
-  key: issueFields.key,
-  status: issueFields.status,
-  title: issueFields.title.optional(),
-  priority: issueFields.priority.optional(),
-  assignee: issueFields.assignee.optional(),
-  route: issueFields.route.optional(),
-  parent: issueFields.parent.optional(),
-  components: components.optional(),
-  repo: issueFields.repo.optional(),
-  resolved_repo: issueFields.resolved_repo.optional(),
-  labels: issueFields.labels.nullish(),
-  blocked_by: issueFields.blocked_by.nullish(),
-  advances: z.array(advance).nullable().optional(),
-  external_links: z.array(externalLink).nullish(),
-  advice,
-});
+export const UNREAD_ANSWER: WriteRow = { safeParse: (data) => ({ success: true, data }) };
 
-export const WRITE_ROWS = {
-  /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
-   *  prints it where no check was made), so the row names it. It reads `components` only inside
-   *  `otherAdviceLines`, whose `try` prints a line of its own, so the row names none of it. */
-  issue: z.looseObject({
+const advance = /* @__PURE__ */ lazySchema("advance", () =>
+  z.looseObject(issueFields.advances.unwrap().unwrap().element.unwrap().shape)
+);
+const externalLink = /* @__PURE__ */ lazySchema("externalLink", () =>
+  z.looseObject(ExternalLinkSchema.unwrap().shape)
+);
+
+const needsChange = /* @__PURE__ */ lazySchema("needsChange", () =>
+  z.looseObject({
+    added: z.array(z.string()).nullish(),
+    removed: z.array(z.string()).nullish(),
+  })
+);
+
+const updatedIssue = /* @__PURE__ */ lazySchema("updatedIssue", () =>
+  writeObject({
     key: issueFields.key,
-    title: issueFields.title,
-    project: issueFields.project,
-    assignee: issueFields.assignee.optional(),
-    repo: issueFields.repo.optional(),
-    advice: caughtAdvice,
-  }),
-  markdownRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),
-  fileRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),
-  related: storesNothing(z.looseObject({ outcome: z.string() })),
-  /** `issueUpdateCommand` reads the key and the status on every path, and each other member only
-   *  where the call wrote it, so those are optional. */
-  updateIssue: updatedIssue,
-  /** The same write where the call wrote `components`: `componentsChange` reads them with no guard
-   *  of its own, so this row requires them (`DispatchClient.updateIssue` picks it). */
-  updateIssueComponents: updatedIssue.extend({ components }),
-  claimIssue: z.looseObject({
     status: issueFields.status,
-    claim: z.looseObject({ at: z.string() }).nullable(),
-    legion_managed_status: z.boolean().optional(),
-  }),
-  /** `statusChangeCommand` reads each changed issue's key, status and parent, and the named
-   *  issue's status and the URLs of its links, the links behind a `?? []` of its own. */
-  changeIssueStatus: z.looseObject({
-    changed: z
-      .array(
-        z.looseObject({
-          key: issueFields.key,
-          status: issueFields.status,
-          parent: z.string().nullable(),
-        })
-      )
-      .nullable(),
-    issue: z.looseObject({
-      status: issueFields.status,
-      external_links: z.array(externalLink).nullish(),
-    }),
-  }),
-  ask: askWrite,
-  artifactAsk: askWrite,
-  editAsk: z.looseObject({ ...ask, question: askFields.question }),
-  resolveAsk: z.looseObject({
-    ...ask,
-    resolution: z.looseObject({ reason: z.string() }).optional(),
-  }),
-  createProject: z.looseObject({
-    key: z.string(),
-    name: z.string(),
-    created_at: z.string(),
-    default_assignee: z.string().optional(),
-  }),
-  /** Dispatch answers a project with no source 404 `SOURCE_NOT_FOUND`, so a 2xx holds one. */
-  syncArchitectureSources: z.array(architectureSource),
-  syncArchitectureSource: architectureSource,
-  /** `requestApprovalCommand` reads `approval` where the answer holds no ask, which the route
-   *  always answers, and its `by` through `?.`. */
-  requestApproval: z.looseObject({
-    version: z.number().int(),
-    coverage: z.array(z.string()).nullish(),
-    coverage_unread: z.boolean().optional(),
-    ask: z
-      .looseObject({
-        ...ask,
-        question: askFields.question,
-        waiting_on_person: z.string().optional(),
-      })
-      .nullable(),
-    approval: z.looseObject({ by: z.looseObject({ id: z.string() }).nullish() }),
-  }),
-  planApprove: z.looseObject({ version: z.number().int() }),
-  /** `deployCommand` prints the recorded build: its program, commit, time, source, recorder and
-   *  link, and the whole answer under `--json`. */
-  recordDeploy: z.looseObject({
-    deploy: z.looseObject({
-      program: z.string(),
-      commit: z.string(),
-      deployed_at: z.string(),
-      source: z.string(),
-      url: z.string(),
-      recorded_by: actor,
-    }),
-  }),
-  reviewArtifact: z.looseObject({
-    version: z.number().int(),
-    state: z.string(),
-    ask_id: z.string().nullable(),
-    reason: z.string().nullable(),
-    actor,
-  }),
-  recordResult: z.looseObject({
+    title: issueFields.title.optional(),
+    priority: issueFields.priority.optional(),
+    assignee: issueFields.assignee.optional(),
+    route: issueFields.route.optional(),
+    parent: issueFields.parent.optional(),
+    components: components.optional(),
+    repo: issueFields.repo.optional(),
+    resolved_repo: issueFields.resolved_repo.optional(),
+    due_date: issueFields.due_date,
+    labels: issueFields.labels.nullish(),
+    blocked_by: issueFields.blocked_by.nullish(),
+    needs: issueFields.needs.nullish(),
+    needs_change: needsChange.optional(),
+    advances: z.array(advance).nullable().optional(),
+    external_links: z.array(externalLink).nullish(),
+    advice,
+  })
+);
+
+export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "needs_change">;
+
+const checkResultRecorded = /* @__PURE__ */ lazySchema("checkResultRecorded", () =>
+  writeObject({
     line: z.string(),
     result: z.looseObject({
       id: z.string(),
@@ -320,87 +235,383 @@ export const WRITE_ROWS = {
       check_issue_key: z.string(),
       commit_sha: z.string(),
     }),
-  }),
-  dryRunResult: storesNothing(z.looseObject({ line: z.string(), result: z.unknown() })),
-  retractResult: z.looseObject({
-    result_id: z.string(),
-    reason: z.string(),
-    created_at: z.string(),
-    actor,
-  }),
-  recordSpecCheckResult: z.looseObject({
+  })
+);
+const checkResultDryRun = storesNothing(
+  /* @__PURE__ */ lazySchema("checkResultDryRun", () => z.looseObject({ line: z.string() }))
+);
+const claimedIssue = /* @__PURE__ */ lazySchema("claimedIssue", () =>
+  writeObject({
+    status: issueFields.status,
+    claim: z.looseObject({ at: z.string() }).nullable(),
+    legion_managed_status: z.boolean().optional(),
+  })
+);
+
+const milestone = /* @__PURE__ */ lazySchema("milestone", () =>
+  writeObject({
     id: z.string(),
-    seq: z.number().int(),
-    attestation: z.looseObject({
-      predicate: z.looseObject({ check: z.string(), verdict: z.string() }),
-    }),
-  }),
-  comment: z.looseObject({ ...documentComment, issue_key: commentFields.issue_key }),
-  artifactComment: z.looseObject(documentComment),
+    name: z.string(),
+    order: z.number().refine(Number.isInteger),
+    tasks: z.array(z.string()),
+    missing_tasks: z.array(z.string()),
+    done_at: z.string().nullable(),
+    due_date: z.string().nullable(),
+    due_date_by: InboundActorSchema.nullable(),
+    due_date_set_at: z.string().nullable(),
+    updated_at: z.string(),
+    updated_by: InboundActorSchema,
+    issues: z.array(z.string()).optional(),
+    issue_details: z
+      .array(
+        z.looseObject({
+          key: issueFields.key,
+          title: issueFields.title,
+          status: issueFields.status,
+          closed_at: z.string().nullable(),
+          due_date: z.string().nullable(),
+        })
+      )
+      .optional(),
+    omitted_issues: z.number().int().nonnegative().optional(),
+    ask_details: z
+      .array(
+        z.looseObject({
+          id: z.string(),
+          title: z.string(),
+          state: z.string(),
+          recipient: z.string().nullable(),
+          issue_key: z.string(),
+        })
+      )
+      .optional(),
+    waits_for: z
+      .looseObject({
+        milestones: z.array(z.string()),
+        issues: z.array(z.string()),
+        omitted_issues: z.number().int().nonnegative(),
+        asks: z.array(z.string()).optional(),
+        omitted_asks: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
+    expected_at: z.string().nullable().optional(),
+    expected_first_at: z.string().nullable().optional(),
+    expected_set_at: z.string().nullable().optional(),
+    expected_set_by: InboundActorSchema.nullable().optional(),
+  })
+);
+
+export const WRITE_ROWS = {
+  issue: /* @__PURE__ */ lazySchema("WRITE_ROWS.issue", () =>
+    writeObject({
+      key: issueFields.key,
+      title: issueFields.title,
+      project: issueFields.project,
+      assignee: issueFields.assignee.optional(),
+      repo: issueFields.repo.optional(),
+      due_date: issueFields.due_date,
+      advice: caughtAdvice,
+    })
+  ),
+  markdownRoundTrip: storesNothing(
+    /* @__PURE__ */ lazySchema("WRITE_ROWS.markdownRoundTrip", () =>
+      z.looseObject({ markdown: z.string() })
+    )
+  ),
+  fileRoundTrip: storesNothing(
+    /* @__PURE__ */ lazySchema("WRITE_ROWS.fileRoundTrip", () =>
+      z.looseObject({ markdown: z.string() })
+    )
+  ),
+  related: storesNothing(
+    /* @__PURE__ */ lazySchema("WRITE_ROWS.related", () => z.looseObject({ outcome: z.string() }))
+  ),
+  updateIssue: updatedIssue,
+  updateIssueComponents: /* @__PURE__ */ lazySchema("WRITE_ROWS.updateIssueComponents", () =>
+    updatedIssue.extend({ components })
+  ),
+  claimIssue: claimedIssue,
+  releaseIssueClaim: claimedIssue,
+  putMilestone: /* @__PURE__ */ lazySchema("WRITE_ROWS.putMilestone", () =>
+    milestone.extend({
+      created: z.boolean(),
+      dropped_tasks: z.array(z.string()).optional(),
+      dropped_issues: z.array(z.string()).optional(),
+    })
+  ),
+  removeMilestone: milestone,
+  changeIssueStatus: /* @__PURE__ */ lazySchema("WRITE_ROWS.changeIssueStatus", () =>
+    writeObject({
+      changed: z
+        .array(
+          z.looseObject({
+            key: issueFields.key,
+            status: issueFields.status,
+            parent: z.string().nullable(),
+          })
+        )
+        .nullable(),
+      issue: z.looseObject({
+        status: issueFields.status,
+        external_links: z.array(externalLink).nullish(),
+      }),
+    })
+  ),
+  dryRunStatusChange: storesNothing(
+    /* @__PURE__ */ lazySchema("WRITE_ROWS.dryRunStatusChange", () => z.looseObject({}))
+  ),
+  ask: askWrite,
+  artifactAsk: askWrite,
+  editAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.editAsk", () =>
+    writeObject({ ...ask, question: askFields.question })
+  ),
+  resolveAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.resolveAsk", () =>
+    writeObject({
+      ...ask,
+      resolution: z.looseObject({ reason: z.string() }).optional(),
+    })
+  ),
+  answerAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.answerAsk", () =>
+    writeObject({
+      ...ask,
+      state: z.string(),
+      answer: z
+        .looseObject({
+          user: z.string(),
+          selected: z.array(z.string()).nullable(),
+          text: z.string().nullable(),
+          act: z
+            .looseObject({ session: z.string().optional(), token_name: z.string().optional() })
+            .optional(),
+        })
+        .nullable(),
+    })
+  ),
+  createProject: /* @__PURE__ */ lazySchema("WRITE_ROWS.createProject", () =>
+    writeObject({
+      key: z.string(),
+      name: z.string(),
+      created_at: z.string(),
+      default_assignee: z.string().optional(),
+    })
+  ),
+  syncArchitectureSources: /* @__PURE__ */ lazySchema("WRITE_ROWS.syncArchitectureSources", () =>
+    writeObject({ items: z.array(architectureSource).nullable() })
+  ),
+  requestApproval: /* @__PURE__ */ lazySchema("WRITE_ROWS.requestApproval", () =>
+    writeObject({
+      version: z.number().int(),
+      coverage: z.array(z.string()).nullish(),
+      coverage_unread: z.boolean().optional(),
+      index_owed: z
+        .looseObject({
+          documents: z.array(z.looseObject({ issue: z.string(), slug: z.string() })),
+          more: z.number().int().optional(),
+        })
+        .optional(),
+      ask: z
+        .looseObject({
+          ...ask,
+          question: askFields.question,
+          waiting_on_person: z.string().optional(),
+        })
+        .nullable(),
+      approval: z.looseObject({ by: z.looseObject({ id: z.string() }).nullish() }),
+    })
+  ),
+  planApprove: /* @__PURE__ */ lazySchema("WRITE_ROWS.planApprove", () =>
+    writeObject({ version: z.number().int() })
+  ),
+  recordDeploy: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordDeploy", () =>
+    writeObject({
+      program: z.string(),
+      commit: z.string(),
+      deployed_at: z.string(),
+      source: z.string(),
+      url: z.string(),
+      recorded_by: actor,
+    })
+  ),
+  reviewArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.reviewArtifact", () =>
+    writeObject({
+      version: z.number().int(),
+      state: z.string(),
+      ask_id: z.string().nullable(),
+      reason: z.string().nullable(),
+      actor,
+    })
+  ),
+  recordResult: checkResultRecorded,
+  dryRunResult: checkResultDryRun,
+  carryResult: checkResultRecorded,
+  dryRunCarryResult: checkResultDryRun,
+  retractResult: /* @__PURE__ */ lazySchema("WRITE_ROWS.retractResult", () =>
+    writeObject({
+      id: z.string(),
+      retracted: z.looseObject({ reason: z.string(), created_at: z.string(), actor }),
+    })
+  ),
+  recordSpecCheckResult: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordSpecCheckResult", () =>
+    writeObject({
+      id: z.string(),
+      seq: z.number().int(),
+      attestation: z.looseObject({
+        predicate: z.looseObject({ check: z.string(), verdict: z.string() }),
+      }),
+    })
+  ),
+  followAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.followAsk", () =>
+    writeObject({ session_id: z.string(), since: z.string() })
+  ),
+  unfollowAsk: emptied,
+  deleteArtifact: emptied,
+  writePersonWait: /* @__PURE__ */ lazySchema("WRITE_ROWS.writePersonWait", () =>
+    writeObject({ id: z.string() })
+  ),
+  comment: /* @__PURE__ */ lazySchema("WRITE_ROWS.comment", () =>
+    writeObject({ ...documentComment, issue_key: commentFields.issue_key })
+  ),
+  artifactComment: /* @__PURE__ */ lazySchema("WRITE_ROWS.artifactComment", () =>
+    writeObject(documentComment)
+  ),
   suggest: suggestion,
   artifactSuggest: suggestion,
-  resolveComment: z.looseObject({
-    id: commentFields.id,
-    issue_key: commentFields.issue_key,
-    artifact_id: commentFields.artifact_id,
-  }),
-  /** `editCommentCommand` reads what `resolveCommentCommand` reads of its answer. */
-  editComment: z.looseObject({
-    id: commentFields.id,
-    issue_key: commentFields.issue_key,
-    artifact_id: commentFields.artifact_id,
-  }),
-  message: z.looseObject({ id: messageFields.id, advice }),
-  /** `editMessageCommand` reads the id and the issue, which it refuses when null. */
-  editMessage: z.looseObject({ id: messageFields.id, issue_key: messageFields.issue_key }),
-  agentMessage: z.looseObject({
-    id: messageFields.id,
-    deliveries: z
-      .array(
-        z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
-      )
-      .nullish(),
-  }),
-  messageReply: z.looseObject({
-    id: messageFields.id,
-    body: messageFields.body,
-    in_reply_to: messageFields.in_reply_to.optional(),
-    duplicate: z.boolean().optional(),
-  }),
-  /** `postDeliveryReply` reads nothing of the answer: any object Dispatch answers is the row. */
-  deliveryReply: z.looseObject({}),
-  acceptMessageDelivery: z.looseObject({
-    message_id: z.string(),
-    body: z.string(),
-    delivery: z.string(),
-  }),
-  docEdit: z.looseObject({
-    applied: z.number().int(),
-    version: z.looseObject({ number: versionFields.number }).nullable(),
-    changed: z.boolean().optional(),
-    unchanged_ops: z.array(z.number().int()).nullish(),
-    lost_ops: z.array(z.number().int()).nullish(),
-    written: z.string().optional(),
-    token: z.string().optional(),
-    advice: caughtAdvice,
-  }),
-  /** No caller of `nameArtifactVersion` reads its answer: any object Dispatch answers is the row. */
-  nameArtifactVersion: z.looseObject({}),
-  writeHandoff: z.looseObject({
-    id: z.string(),
-    issue_key: z.string(),
-    phase: z.string(),
-    version: z.number().int(),
-  }),
-  projectArtifact: z.looseObject({
-    artifact: z.looseObject({ ...uploadedDocument, project: artifactFields.project }),
-    version: pictureUpload.version,
-    advice,
-  }),
-  agentArtifact: z.looseObject(pictureUpload),
-  artifact: z.looseObject({
-    artifact: z.looseObject(uploadedDocument),
-    version: pictureUpload.version,
-    advice,
-  }),
+  resolveComment: commentOwner,
+  reopenComment: commentOwner,
+  acceptSuggestion: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptSuggestion", () =>
+    commentOwner.extend({ lost: z.boolean().nullish() })
+  ),
+  rejectSuggestion: commentOwner,
+  editComment: commentOwner,
+  message: /* @__PURE__ */ lazySchema("WRITE_ROWS.message", () =>
+    writeObject({ id: messageFields.id, advice })
+  ),
+  editMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.editMessage", () =>
+    writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
+  ),
+  deleteMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.deleteMessage", () =>
+    writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
+  ),
+  agentMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentMessage", () =>
+    writeObject({
+      id: messageFields.id,
+      deliveries: z
+        .array(
+          z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
+        )
+        .nullish(),
+    })
+  ),
+  agentComment: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentComment", () =>
+    writeObject({
+      id: commentFields.id,
+      deliveries: z
+        .array(
+          z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
+        )
+        .nullish(),
+    })
+  ),
+  directReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.directReply", () =>
+    writeObject({
+      id: commentFields.id,
+      body: commentFields.body,
+      reply_to: commentFields.reply_to.optional(),
+      answers: commentFields.answers.optional(),
+      duplicate: z.boolean().optional(),
+    })
+  ),
+  messageReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.messageReply", () =>
+    writeObject({
+      id: messageFields.id,
+      body: messageFields.body,
+      in_reply_to: messageFields.in_reply_to.optional(),
+      duplicate: z.boolean().optional(),
+    })
+  ),
+  deliveryReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.deliveryReply", () => writeObject({})),
+  acceptMessageDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptMessageDelivery", () =>
+    writeObject({
+      message_id: z.string(),
+      body: z.string(),
+      delivery: z.string(),
+    })
+  ),
+  acceptCommentDelivery: /* @__PURE__ */ lazySchema("WRITE_ROWS.acceptCommentDelivery", () =>
+    writeObject({
+      comment_id: z.string(),
+      body: z.string(),
+      delivery: z.string(),
+    })
+  ),
+  docEdit: /* @__PURE__ */ lazySchema("WRITE_ROWS.docEdit", () =>
+    writeObject({
+      applied: z.number().int(),
+      version: z.looseObject({ number: versionFields.number }).nullable(),
+      changed: z.boolean().optional(),
+      unchanged_ops: z.array(z.number().int()).nullish(),
+      lost_ops: z.array(z.number().int()).nullish(),
+      written: z.string().optional(),
+      token: z.string().optional(),
+      advice: caughtAdvice,
+    })
+  ),
+  renameArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.renameArtifact", () =>
+    writeObject({
+      id: artifactFields.id,
+      slug: artifactFields.slug,
+      name: artifactFields.name,
+    })
+  ),
+  writeHandoff: /* @__PURE__ */ lazySchema("WRITE_ROWS.writeHandoff", () =>
+    writeObject({
+      id: z.string(),
+      issue_key: z.string(),
+      phase: z.string(),
+      version: z.number().int(),
+    })
+  ),
+  projectArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.projectArtifact", () =>
+    writeObject({
+      artifact: z.looseObject({ ...uploadedDocument, project: artifactFields.project }),
+      version: pictureUpload.version,
+      advice,
+    })
+  ),
+  agentArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentArtifact", () =>
+    writeObject(pictureUpload)
+  ),
+  artifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.artifact", () =>
+    writeObject({
+      artifact: z.looseObject(uploadedDocument),
+      version: pictureUpload.version,
+      advice,
+    })
+  ),
+  restoreArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.restoreArtifact", () =>
+    z.looseObject({
+      id: artifactFields.id,
+      slug: artifactFields.slug,
+      name: artifactFields.name,
+    })
+  ),
+  conversationNodes: /* @__PURE__ */ lazySchema("WRITE_ROWS.conversationNodes", () =>
+    writeObject({
+      nodes: z.array(
+        z.looseObject({ address: z.string(), state: z.string(), revision: z.string() })
+      ),
+    })
+  ),
+  recordCheckInReminder: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordCheckInReminder", () =>
+    z.looseObject({
+      reminder: z.looseObject({
+        id: z.string(),
+        due_at: z.string(),
+        recorded_at: z.string(),
+        message: z.string(),
+      }),
+      next_due_at: z.string(),
+      now: z.string(),
+    })
+  ),
 } satisfies Record<string, z.ZodType>;

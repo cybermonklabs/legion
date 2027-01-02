@@ -1,16 +1,3 @@
-// What the two suites that start more than one envoy-dispatch process on one Postgres and one NATS
-// share: the pair and its database, the API calls a row makes, and the notification stream's head
-// and its full publication. The multiprocess suite (multiprocess_test.go) starts two processes of
-// this tree; the two-build suite (twobuild_test.go) starts one of this tree and one of an earlier
-// build. The processes' own logs, the stream read by sequence, the delivery durables and settings,
-// and the GitHub App a process boots with are in nats_unreachable_test.go, which every build of the
-// tests compiles.
-//
-// This file carries no build constraint, so every build of the tests compiles it too. It holds no
-// test, only what the two tagged suites call: a constraint naming both tags
-// (`multiprocess || twobuild`) is a shape .github/scripts/go-tagged-tests.sh refuses, since it
-// reads only a bare tag, and each suite's file keeps its own bare tag.
-
 package main
 
 import (
@@ -21,77 +8,100 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// ───── the pair ─────────────────────────────────────────────────────────────
-
-// multiprocessNATS is the NATS server a pair's processes share: one of this test's own, with
-// JetStream for Dispatch's outbox stream, running in this test process and ending with the test.
-// The server itself, and not only its URL, because a row reads what it has bound from the
-// server's own listings (/connz, dispatchPair.natsServer).
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
-	return testnats.Start(t)
+	server, url := testnats.Start(t)
+	provisionNATS(t, url)
+	return server, url
 }
 
-// multiprocessSigningKey is the one DISPATCH_SIGNING_KEY every process of a pair carries: a
-// session cookie minted by one process is presented to the other on the next request, and a
-// process whose key set a live peer does not share refuses to start (processes.Register).
+func provisionNATS(t *testing.T, url string) {
+	t.Helper()
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	_, js := streamCheckBus(t, url)
+	provisionStreamsBesideNotifications(t, js)
+	durable := envoybustest.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
+		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
+	}
+}
+
 const multiprocessSigningKey = "multiprocess-signing-key"
 
-// dispatchPair is two envoy-dispatch processes on one database and one NATS server, each reaching
-// NATS through a proxy of its own (proxies), so a row can cut one process off NATS alone.
+const fleetBuildC1 = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+
+func stampedDispatchFixture(t *testing.T) string {
+	t.Helper()
+	return cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1, serverTag)
+}
+
 type dispatchPair struct {
-	a, b     *dispatchProcess
-	database *store.Store
-	// natsServer is the server nats names, for a row that reads the server's own connection
-	// listing rather than a client's view; nil for a pair started without one (startHookPair).
+	a, b       *dispatchProcess
+	database   *store.Store
 	natsServer *testnats.Server
 	nats       string
+	binary     string
 	proxies    map[*dispatchProcess]*testnats.Proxy
 }
 
-// newPair opens the database and takes the NATS server the pair will share, and starts nothing:
-// a row that must seed durable state the processes read at boot (the delivery settings their
-// intakes' settings cache reads before the intakes bind) or hold a lock their first pass will wait
-// on does that between this and start.
 func newPair(t *testing.T) *dispatchPair {
 	t.Helper()
 	return newPairOn(t, storetest.Open(t))
 }
 
-// newPairOn is newPair on database, which the caller made: the two-build suite's, which its builds
-// migrated in production's order (laneDatabase).
+func newRollingPair(t *testing.T, binary string) *dispatchPair {
+	t.Helper()
+	pair := newPair(t)
+	pair.binary = binary
+	return pair
+}
+
 func newPairOn(t *testing.T, database *store.Store) *dispatchPair {
 	t.Helper()
 	server, url := multiprocessNATS(t)
+	return pairOver(database, server, url)
+}
+
+func pairOver(database *store.Store, server *testnats.Server, url string) *dispatchPair {
 	return &dispatchPair{database: database, natsServer: server, nats: url, proxies: map[*dispatchProcess]*testnats.Proxy{}}
 }
 
-// databaseURL is the connection string a process is started with: the database storetest cloned
-// for this test (databaseURLOf).
+func (p *dispatchPair) startProcess(t *testing.T, env map[string]string) *dispatchProcess {
+	t.Helper()
+	return p.startProcessSettling(t, env, 0)
+}
+
+func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string, settle time.Duration) *dispatchProcess {
+	t.Helper()
+	proxy := testnats.StartProxy(t, p.nats)
+	process := startDispatchProcessWith(t, p.databaseURL(t),
+		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle, Binary: p.binary})
+	p.proxies[process] = proxy
+	return process
+}
+
 func (p *dispatchPair) databaseURL(t *testing.T) string {
 	t.Helper()
 	return databaseURLOf(t, p.database)
 }
 
-// databaseURLOf is the connection string of database as its pool's configuration names it. The
-// credential is written through url.UserPassword when the pool carries a password, since CI's
-// Postgres takes one (DISPATCH_TEST_DATABASE_URL) where a trust-authenticated development server
-// does not, and a URL built without it is refused with SQLSTATE 28P01 before the process can serve
-// anything. The child connects within the bound the test's own fixture gives its connects
-// (testdb.WithConnectDeadline: the binary's deadline), so a connect a loaded machine answers late
-// slows the child rather than failing it at pgx's two minutes.
 func databaseURLOf(t *testing.T, database *store.Store) string {
 	t.Helper()
 	config := database.Pool.Config().ConnConfig
@@ -99,11 +109,14 @@ func databaseURLOf(t *testing.T, database *store.Store) string {
 	if config.Password != "" {
 		credential = url.UserPassword(config.User, config.Password).String()
 	}
-	return testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
+	dsn := testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
 		credential, config.Host, config.Port, config.Database))
+	if path := config.RuntimeParams["search_path"]; path != "" {
+		dsn += "&search_path=" + url.QueryEscape(path)
+	}
+	return dsn
 }
 
-// other is the process of the pair that is not one.
 func (p *dispatchPair) other(one *dispatchProcess) *dispatchProcess {
 	if one == p.a {
 		return p.b
@@ -111,7 +124,6 @@ func (p *dispatchPair) other(one *dispatchProcess) *dispatchProcess {
 	return p.a
 }
 
-// name is what a failure calls a process of the pair.
 func (p *dispatchPair) name(one *dispatchProcess) string {
 	if one == p.a {
 		return "A"
@@ -119,15 +131,16 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 	return "B"
 }
 
-// ───── the API a row drives ─────────────────────────────────────────────────
+func stop(t *testing.T, processes ...*dispatchProcess) {
+	t.Helper()
+	for _, p := range processes {
+		p.Terminate(t)
+	}
+	for _, p := range processes {
+		p.WaitExit(t, "SIGTERM")
+	}
+}
 
-// uniqueProjectKey is prefix with six random characters after it, within the project key's own
-// grammar (contracts.ProjectKeyPattern). Every topic a row publishes on carries its project key,
-// and it has to be this run's alone: a NATS server the harness keeps running outlives the run,
-// and the notification stream recognises a repeat by its dedupe key and topic for
-// DeliveryDuplicateWindow, three days. A fresh database always numbers its events from one, so a
-// second run against a fixed project key would publish the very dedupe keys the stream still
-// holds, have every JetStream publish suppressed as a duplicate, and read back nothing.
 func uniqueProjectKey(t *testing.T, prefix string) string {
 	t.Helper()
 	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -141,81 +154,205 @@ func uniqueProjectKey(t *testing.T, prefix string) string {
 	return prefix + string(suffix)
 }
 
-// createProject creates the project key, which the rows that make issues need first.
 func (p *dispatchProcess) createProject(t *testing.T, key, name string) {
 	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/projects",
-		fmt.Sprintf(`{"key":%q,"name":%q}`, key, name), http.StatusCreated)
+	if err := p.tryCreateProject(key, name); err != nil {
+		t.Fatal(err)
+	}
 }
 
-// createIssueIn creates an issue in project with title and spec, and returns its key and its spec
-// document's id.
-//
-// It forces the create past the near-copy gate. These cases want several issues of one project
-// holding the same spec, which is what the gate refuses (dispatch://INFRA-1160/spec#b-r2), and
-// what they are about is the document rooms rather than the filing: a filer who means a near copy
-// passes force in the same way.
+func (p *dispatchProcess) tryCreateProject(key, name string) error {
+	_, err := p.tryCall(http.MethodPost, "/api/v1/projects",
+		fmt.Sprintf(`{"key":%q,"name":%q}`, key, name), http.StatusCreated)
+	return err
+}
+
 func (p *dispatchProcess) createIssueIn(t *testing.T, project, title, spec string) (key, artifactID string) {
 	t.Helper()
+	key, artifactID, err := p.tryCreateIssueIn(project, title, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, artifactID
+}
+
+func (p *dispatchProcess) tryCreateIssueIn(project, title, spec string) (key, artifactID string, err error) {
 	body := fmt.Sprintf(`{"project":%q,"title":%q,"spec":%q,"force":true}`, project, title, spec)
-	created := p.call(t, http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+	created, err := p.tryCall(http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+	if err != nil {
+		return "", "", err
+	}
 	var issue struct {
 		Key               string `json:"key"`
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
 	if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
-		t.Fatalf("create issue: %v: %s", err, created)
+		return "", "", fmt.Errorf("create issue: %v: %s", err, created)
 	}
-	return issue.Key, issue.PrimaryArtifactID
+	return issue.Key, issue.PrimaryArtifactID, nil
 }
 
-// documentText is the markdown GET /api/v1/artifacts/{id}/text answers: the document as this
-// process renders it now.
 func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", http.StatusOK)
+	text, err := p.tryDocumentText(p.requestContext(), artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+func (p *dispatchProcess) tryDocumentText(ctx context.Context, artifactID string) (string, error) {
+	path := "/api/v1/artifacts/" + artifactID + "/text"
+	answer, err := p.trySendWithin(ctx, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
+	if err != nil {
+		return "", fmt.Errorf("GET %s: %w", path, err)
+	}
+	if answer.status != http.StatusOK {
+		return "", answerError{fmt.Errorf("GET %s: status %d, want %d: %s", path, answer.status, http.StatusOK, answer.body)}
+	}
 	var document struct {
 		Markdown string `json:"markdown"`
 	}
-	if err := json.Unmarshal(answer, &document); err != nil {
-		t.Fatalf("decode the document's text: %v: %s", err, answer)
+	if err := json.Unmarshal(answer.body, &document); err != nil {
+		return "", answerError{fmt.Errorf("decode the document's text: %w: %s", err, answer.body)}
 	}
-	return document.Markdown
+	return document.Markdown, nil
 }
 
-// ───── the notification stream ──────────────────────────────────────────────
+func asReaderOfAsks(login string) http.Header {
+	header := asUser(login)
+	header.Set(contracts.DispatchAsksHeader, "1")
+	return header
+}
 
-// waitForEveryEventPublished waits for every event row the outbox publishes to carry published_at.
-// A row whose payload says `pending` is a subscription command the outbox never publishes, so it
-// is not waited for; the predicate is spelled as the outbox's own (outbox.readBatchSQL).
-func waitForEveryEventPublished(t *testing.T, database *store.Store, within time.Duration) {
+const (
+	outboxLogPrefix = "dispatch outbox: "
+	tookHold        = "took the publisher hold"
+	releasedHold    = "released the publisher hold"
+	lostHold        = "lost the publisher hold"
+)
+
+type healthReport struct {
+	NATS            *bool     `json:"nats"`
+	OutboxInbox     *string   `json:"outbox_inbox"`
+	MissingStreams  *[]string `json:"missing_streams"`
+	OutboxPublisher *bool     `json:"outbox_publisher"`
+}
+
+func (r healthReport) publishing() bool { return r.OutboxPublisher != nil && *r.OutboxPublisher }
+
+func (r healthReport) String() string {
+	if r.OutboxPublisher == nil {
+		return "no outbox_publisher field"
+	}
+	return fmt.Sprintf("outbox_publisher %v", *r.OutboxPublisher)
+}
+
+func (p *dispatchProcess) readHealthReport(ctx context.Context) (healthReport, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
+	if err != nil {
+		return healthReport{}, err
+	}
+	response, err := dispatchTestClient.Do(request)
+	if err != nil {
+		return healthReport{}, err
+	}
+	defer response.Body.Close()
+	var report healthReport
+	if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
+		return healthReport{}, fmt.Errorf("decode /healthz (status %d): %w", response.StatusCode, err)
+	}
+	return report, nil
+}
+
+type outboxLine struct {
+	at        time.Time
+	message   string
+	instance  string
+	reason    string
+	started   time.Time
+	stopped   time.Time
+	stoppedBy time.Time
+	text      string
+}
+
+func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
-		var unpublished int
-		if err := database.Pool.QueryRow(context.Background(), `
-			select count(*) from events
-			where published_at is null and (payload ->> 'pending') is distinct from 'true'
-		`).Scan(&unpublished); err != nil {
-			t.Fatalf("count unpublished events: %v", err)
+	var lines []outboxLine
+	for _, logged := range p.linesMatching(logLineStarting(outboxLogPrefix)) {
+		line := outboxLine{
+			at: lineTime(t, logged), message: strings.TrimPrefix(logged.Message, outboxLogPrefix), text: logged.Raw,
 		}
-		if unpublished == 0 {
-			return
+		line.instance, _ = logged.Field("instance")
+		line.reason, _ = logged.Field("reason")
+		moment := func(key string, required bool) time.Time {
+			value, ok := logged.Field(key)
+			if !ok {
+				if required {
+					t.Fatalf("the line %q carries no %s, so the publishing period it bounds cannot be read", logged.Raw, key)
+				}
+				return time.Time{}
+			}
+			at, err := time.Parse(time.RFC3339Nano, value)
+			if err != nil {
+				t.Fatalf("read the %s of the line %q: %v", key, logged.Raw, err)
+			}
+			return at
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%d events were still unpublished after %v", unpublished, within)
-		}
-		time.Sleep(100 * time.Millisecond)
+		ends := line.message == releasedHold || line.message == lostHold
+		line.started = moment("started", line.message == tookHold)
+		line.stopped = moment("stopped", ends)
+		line.stoppedBy = moment("stopped_by", ends)
+		lines = append(lines, line)
 	}
+	return lines
 }
 
-// streamHead is the last sequence the notification stream holds when a row begins, read before
-// that row publishes anything: readStreamFrom reads past it, so nothing already on the stream is
-// counted as the row's. A row starts a NATS server of its own, whose stream begins empty, so the
-// head it reads is zero; reading it is what keeps that an assumption the row does not make.
+type publishingPeriod struct {
+	instance                    string
+	from, to                    time.Time
+	started, stopped, stoppedBy time.Time
+	open                        bool
+}
+
+func publishingPeriods(lines []outboxLine) []publishingPeriod {
+	var periods []publishingPeriod
+	for _, line := range lines {
+		switch line.message {
+		case tookHold:
+			periods = append(periods, publishingPeriod{
+				instance: line.instance, from: line.at, started: line.started, open: true,
+			})
+		case releasedHold, lostHold:
+			if last := len(periods) - 1; last >= 0 && periods[last].open {
+				periods[last].to, periods[last].open = line.at, false
+				periods[last].stopped, periods[last].stoppedBy = line.stopped, line.stoppedBy
+			}
+		}
+	}
+	return periods
+}
+
+const unpublishedEventPredicate = `published_at is null and (payload ->> 'pending') is distinct from 'true'`
+
+func waitForEveryEventPublished(t *testing.T, database *store.Store) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (string, bool) {
+		var unpublished int
+		if err := database.Pool.QueryRow(reading, `
+			select count(*) from event_delivery
+			where `+unpublishedEventPredicate+`
+		`).Scan(&unpublished); err != nil {
+			return fmt.Sprintf("count unpublished events: %v", err), false
+		}
+		return fmt.Sprint(unpublished), unpublished == 0
+	})
+}
+
 func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		if errors.Is(err, natsgo.ErrStreamNotFound) {
 			return 0
@@ -223,4 +360,22 @@ func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 		t.Fatalf("read the notification stream: %v", err)
 	}
 	return info.State.LastSeq
+}
+
+func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStreamContext, durable, when string) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("%s to have nothing pending and nothing awaiting acknowledgement %s", durable, when), func() (withOutput[string], bool) {
+		info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, durable, natsgo.Context(reading))
+		if err != nil {
+			err = fmt.Errorf("read %s: %w", durable, err)
+			failOnAnswer(t, err)
+			return readWith(err.Error(), lazyText(buffers)), false
+		}
+		return readWith(fmt.Sprintf("%d pending and %d awaiting acknowledgement, its ack floor at consumer %d of stream %d against %d of %d delivered",
+				info.NumPending, info.NumAckPending, info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream),
+				lazyText(buffers)),
+			info.NumPending == 0 && info.NumAckPending == 0 &&
+				info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream
+	})
 }

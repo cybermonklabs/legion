@@ -1,36 +1,279 @@
 package daemon
 
-//ci:builds packages/envoy ./cmd/dispatch startScratchDispatchOn starts the dispatch command testbuild.EnvoyBinary builds, which runs go build ./cmd/dispatch in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
-
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats.go"
+	"github.com/yuin/goldmark"
 
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/roundtrip"
+	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestOutboxPostsDespiteAQuotedOrForeignRowMarkerAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	base, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, base)
+	now := time.Now().UTC()
+	const quoted = "<!-- legion-outbox:72 -->"
+	const foreign = "<!-- legion-outbox:73 -->"
+	dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]string{"body": "A person posted this.\n\n" + foreign}, nil)
+
+	post := func(id int64, body string) {
+		t.Helper()
+		runner := &outbox{dispatchProject: "LEGION", log: quietLogger(),
+			dispatch: dispatch.New(base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))}
+		row := record.OutboxRow{ID: id, Issue: issue, CreatedAt: now}
+		if err := runner.message(t.Context(), row, record.MessagePost{Body: body}); err != nil {
+			t.Fatalf("post fallback for row %d: %v", id, err)
+		}
+	}
+	for range 2 {
+		post(71, "The first notice quotes:\n"+quoted)
+		post(72, "The quoted notice still needs its own post.")
+		post(73, "The notice that a person named still needs its own post.")
+	}
+
+	daemonMarkers := map[string]int{}
+	personPosts := 0
+	for _, event := range postEvents(t, base, token, issue) {
+		if event.Type != "comment.created" {
+			continue
+		}
+		body := strings.TrimRight(event.Payload.Body, "\r\n")
+		marker := body[strings.LastIndexByte(body, '\n')+1:]
+		switch {
+		case event.Actor.Kind == "session" && event.Actor.ID == "legion-daemon:LEGION":
+			daemonMarkers[marker]++
+			if marker == "<!-- legion-outbox:71 -->" && !strings.Contains(body, quoted) {
+				t.Fatalf("the first comment lost its quoted marker: %q", body)
+			}
+		case event.Actor.Kind == "user" && marker == foreign:
+			personPosts++
+		}
+	}
+	if personPosts != 1 || len(daemonMarkers) != 3 || daemonMarkers["<!-- legion-outbox:71 -->"] != 1 ||
+		daemonMarkers[quoted] != 1 || daemonMarkers[foreign] != 1 {
+		t.Fatalf("person posts = %d, daemon markers = %v, want the foreign post and one daemon post for each of rows 71–73",
+			personPosts, daemonMarkers)
+	}
+}
+
+func TestOutboxRequiresProvenDaemonMarkerAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
+	scratch.acceptProofsAt(scratch.base)
+	issue := createScratchDispatchIssue(t, scratch.base)
+	now := time.Now().UTC()
+	const marker = "<!-- legion-outbox:74 -->"
+	seed := daemonPostRequest(t, scratch, issue, "comments", "The actor only named the daemon.\n\n"+marker, "")
+	unsigned := &http.Client{Transport: dispatch.BearerTransport(scratch.token, nil)}
+	response, err := unsigned.Do(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("the unsigned control comment answered %s, want 201", response.Status)
+	}
+
+	session := dispatch.DaemonSession(issue)
+	requests := provedNoticeRequests(t, session)
+	runner := &outbox{
+		dispatchProject: "LEGION",
+		dispatch:        dispatch.New(scratch.base, api.DaemonAPIVersion(), requests, dispatch.WritesAs(session)),
+		log:             quietLogger(),
+	}
+	row := record.OutboxRow{ID: 74, Issue: issue, CreatedAt: now}
+	payload := record.MessagePost{Body: "The daemon posted the workspace notice."}
+	for range 2 {
+		if err := runner.message(t.Context(), row, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if posts := sentPosts(t, requests); len(posts) != 1 {
+		t.Fatalf("the proved daemon made %d posts, want one despite the unproved marker", len(posts))
+	}
+	var proved, unproved int
+	for _, event := range postEvents(t, scratch.base, scratch.token, issue) {
+		if event.Type != "comment.created" || event.Actor.ID != session ||
+			!strings.HasSuffix(strings.TrimRight(event.Payload.Body, "\r\n"), marker) {
+			continue
+		}
+		if event.Actor.Proven {
+			proved++
+		} else {
+			unproved++
+		}
+	}
+	if proved != 1 || unproved != 1 {
+		t.Fatalf("the issue stored %d proved and %d unproved markers for %s, want one of each", proved, unproved, session)
+	}
+}
+
+func TestOutboxPostsDespiteAnEditedCutDaemonMarkerAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
+	scratch.acceptProofsAt(scratch.base)
+	body := strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 6665)+"\n\n", 6), "\n\n")
+	commentIssue := createScratchDispatchIssue(t, scratch.base)
+	var messageIssue struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "LEGION", "title": "A long message with an edited marker"}, &messageIssue)
+	issues := map[string]string{"comments": commentIssue, "messages": messageIssue.Key}
+	for index, route := range []string{"comments", "messages"} {
+		t.Run(route, func(t *testing.T) {
+			issue := issues[route]
+			row := record.OutboxRow{ID: 75 + int64(index), Issue: issue, CreatedAt: time.Now().UTC()}
+			session := dispatch.DaemonSession(issue)
+			requests := provedNoticeRequests(t, session)
+			seed := daemonPostRequest(t, scratch, issue, route, body, "")
+			post, err := (&http.Client{Transport: requests.base}).Do(seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			postBody, err := io.ReadAll(post.Body)
+			post.Body.Close()
+			if err != nil || post.StatusCode != http.StatusCreated {
+				t.Fatalf("post the authenticated long body: %s %s (%v)", post.Status, postBody, err)
+			}
+			events := postEvents(t, scratch.base, scratch.token, issue)
+			index := slices.IndexFunc(events, func(event postEvent) bool {
+				return event.Actor.Proven && event.Actor.ID == session && event.Payload.BodyTruncated
+			})
+			if index < 0 || events[index].Payload.ID == "" {
+				t.Fatal("the event feed has no authenticated cut creation")
+			}
+
+			marker := record.MessageMarker(row.ID)
+			editedBody := body + "\n\n" + marker
+			editBody, err := json.Marshal(map[string]any{"body": editedBody, "actor": map[string]string{"kind": "session", "id": session}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit, err := http.NewRequestWithContext(t.Context(), http.MethodPatch,
+				scratch.base+"/api/v1/"+route+"/"+events[index].Payload.ID, bytes.NewReader(editBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			edit.Header.Set("Authorization", "Bearer "+scratch.token)
+			edit.Header.Set("Content-Type", "application/json")
+			res, err := scratchDispatchClient.Do(edit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			editReply, err := io.ReadAll(res.Body)
+			res.Body.Close()
+			if err != nil || res.StatusCode != http.StatusOK {
+				t.Fatalf("append the marker with the unproved edit: %s %s (%v)", res.Status, editReply, err)
+			}
+
+			client := dispatch.New(scratch.base, api.DaemonAPIVersion(), requests, dispatch.WritesAs(session))
+			bodies, err := client.NoticeBodiesSince(t.Context(), issue, row.CreatedAt)
+			if err != nil || len(bodies) != 1 || bodies[0].Body != editedBody {
+				t.Fatalf("the cut read must reach the edited body before the retry, got %d bodies (%v)", len(bodies), err)
+			}
+			runner := &outbox{dispatchProject: "LEGION", dispatch: client, log: quietLogger()}
+			for range 2 {
+				if err := runner.message(t.Context(), row, record.MessagePost{Body: "This is the real notice."}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if posts := sentPosts(t, requests); len(posts) != 1 {
+				t.Fatalf("the proved daemon made %d posts, want one despite the edited cut marker", len(posts))
+			}
+		})
+	}
+}
+
+func provedNoticeRequests(t *testing.T, session string) *requestLog {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(session, "LEGION", true, keyThumbprint(t, key))
+	proof := cipherclient.NewDPoPTransport(key, http.DefaultTransport)
+	return &requestLog{base: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		request := r.Clone(r.Context())
+		request.Header.Set("Authorization", "DPoP "+token)
+		return proof.RoundTrip(request)
+	})}
+}
+
+func TestAnIssueNoticeFallbackFinishesOnADefiniteKeyRefusalAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	d := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, d.base)
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	now := time.Now().UTC()
+	payload := record.MessagePost{Body: "Architect of " + issue + ": the workspace was kept.", NoticeFallback: true}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, payload, now))
+	other := record.MessagePost{Body: "Another comment holds the same key."}
+	postAs(t, d, issue, "notice-comments", other.RawPost(math.MaxInt64), messageKey("LEGION", newestRowID(t, pool)))
+	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
+	logs := &syncBuffer{}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records,
+		dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), requests), log: slog.New(slog.NewTextHandler(logs, nil)),
+		now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+	for range 3 {
+		if err := runner.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Hour)
+	}
+	if got := sentPosts(t, requests); len(got) != 1 || !strings.Contains(logs.String(), "KEY_REUSED") {
+		t.Fatalf("fallback posts = %q; log = %s; want one post attempt with the real Dispatch key refusal", got, logs.String())
+	}
+	if rows := outboxRows(t, pool); rows != 0 {
+		t.Fatalf("outbox kept %d rows after a definite fallback refusal, want no retry or replacement notice", rows)
+	}
+}
 
 func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
@@ -43,8 +286,9 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 
 	first := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now },
+		pool:            pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 	if err := first.RunOnce(context.Background()); err != nil {
 		t.Fatalf("first delivery = %v; a failed finish leaves the row leased and is not the tick's error", err)
@@ -55,8 +299,9 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 
 	restarted := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now.Add(outboxLease + time.Second) },
+		pool:            pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
+		now:           func() time.Time { return now.Add(outboxLease + time.Second) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now.Add(outboxLease + time.Second) },
 	}
 	if err := restarted.RunOnce(context.Background()); err != nil {
 		t.Fatalf("restart recovery: %v", err)
@@ -65,36 +310,29 @@ func TestOutboxMessageCrashRecoveryPostsOnceAgainstScratchDispatch(t *testing.T)
 		t.Fatalf("outbox rows after recovery = %d, want finished row", remaining)
 	}
 
-	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
+		t.Fatalf("read real Dispatch posts: %v", err)
 	}
 	markers := 0
-	for _, body := range bodies {
-		if strings.Contains(body, "<!-- legion-outbox:") {
+	for _, post := range bodies {
+		if strings.Contains(post.Body, "<!-- legion-outbox:") {
 			markers++
 		}
 	}
 	if markers != 1 {
-		t.Fatalf("outbox-marked messages = %d in %#v, want one post across crash recovery", markers, bodies)
+		t.Fatalf("outbox-marked posts = %d in %#v, want one post across crash recovery", markers, bodies)
 	}
 }
 
-// A long READY packet posts whole and reads back byte for byte. Dispatch bounds a message body
-// block by block, so a 40,000-unit packet of ordinary paragraphs is taken; its message.created
-// event carries only the first part of it and says so (body_truncated), which leaves the outbox's
-// marker off the end of the event's body. The runner reads such a body from the message itself,
-// so the row run again after a crash before its finish finds its own marker and posts nothing,
-// and the issue holds exactly one message.
 func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	baseURL, token := startScratchDispatch(t)
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
+	baseURL, token := scratch.base, scratch.token
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
 	now := time.Now().UTC()
-	// Six paragraphs of 6,665 characters, 40,000 units in all: every block is far under
-	// Dispatch's own block bound and the body is far over the units one event carries.
 	packet := record.MessagePost{Body: strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 6665)+"\n\n", 6), "\n\n")}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, packet, now))
 	var id int64
@@ -102,18 +340,24 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 		t.Fatalf("read the queued row: %v", err)
 	}
 
+	firstWrites := &dispatchWriteLog{rowID: id}
+	firstCrash := &leasedOutboxCrash{crashAfterPostStore: crashAfterPostStore{Store: records}, rowID: id}
 	first := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: crashAfterPostStore{Store: records}, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now },
+		pool: pool, records: firstCrash, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", firstWrites)),
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
+	logStart := scratch.output.Len()
 	if err := first.RunOnce(context.Background()); err != nil {
 		t.Fatalf("first delivery = %v; a failed finish leaves the row leased and is not the tick's error", err)
 	}
+	waitForFirstDispatchWrites(t, scratch.output, logStart, firstCrash.claimedAt, firstWrites.requests())
 	restarted := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now.Add(outboxLease + time.Second) },
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
+		now:           func() time.Time { return now.Add(outboxLease + time.Second) },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now.Add(outboxLease + time.Second) },
 	}
 	if err := restarted.RunOnce(context.Background()); err != nil {
 		t.Fatalf("restart recovery: %v", err)
@@ -122,23 +366,713 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 		t.Fatalf("outbox rows after recovery = %d, want the row posted and finished", remaining)
 	}
 
-	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
+		t.Fatalf("read real Dispatch posts: %v", err)
 	}
-	if want := packet.Posted(id); len(bodies) != 1 || bodies[0] != want {
-		t.Fatalf("Dispatch messages = %d of %d characters, want the 40,000-character packet posted once, whole, under row %d's marker",
-			len(bodies), len(strings.Join(bodies, "")), id)
+	if want := packet.Posted(id); len(bodies) != 1 || bodies[0].Body != want {
+		t.Fatalf("Dispatch posts = %d, want the 40,000-character packet posted once, whole, under row %d's marker", len(bodies), id)
 	}
-	cut, truncated := messageCreatedEvent(t, baseURL, token, issue)
+	cut, truncated := commentCreatedEvent(t, baseURL, token, issue)
 	if !truncated || strings.Contains(cut, record.MessageMarker(id)) {
-		t.Fatalf("the message.created event carries %d characters (truncated=%v), want a cut body with no marker in it", len(cut), truncated)
+		t.Fatalf("the comment.created event carries %d characters (truncated=%v), want a cut body with no marker in it", len(cut), truncated)
+	}
+	fullCore := strings.Repeat(strings.Repeat("x", 30000)+"\n\n", 34) + "y"
+	for index, row := range []struct {
+		name, body, escaped string
+		artifact            bool
+	}{
+		{"dense parties and astral text", strings.Repeat("dispatch://role/a ", 1760) + strings.Repeat("😀", 160), strings.Repeat(`dispatch\://role/a `, 1760) + strings.Repeat("😀", 160), false},
+		{"generated extra block", strings.TrimSuffix(strings.Repeat("x\n\n", 32767), "\n\n"), strings.TrimSuffix(strings.Repeat("x\n\n", 32767), "\n\n"), true},
+		{"open fence", "```\n" + strings.Repeat("dispatch://role/a ", 1700), "```\n" + strings.Repeat(`dispatch\://role/a `, 1700), false},
+		{"full canonical base plus refusal", fullCore, fullCore, true},
+		{"193 CRLF pairs at the canonical base", "", "", true},
+	} {
+		for _, kind := range []string{"notice", "status"} {
+			var created struct {
+				Key string `json:"key"`
+			}
+			body, escaped := row.body, row.escaped
+			dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": fmt.Sprintf("Legacy %d %s", index, kind)}, &created)
+			observedStatus, targetStatus := "done", "done"
+			if row.name == "193 CRLF pairs at the canonical base" && kind == "status" {
+				observedStatus, targetStatus = "todo", "in_progress"
+				setDispatchStatus(t, baseURL, created.Key, observedStatus)
+			} else {
+				setDispatchStatus(t, baseURL, created.Key, "done")
+			}
+			var raw []byte
+			var rowKind record.OutboxKind
+			if kind == "notice" {
+				payload := map[string]any{"body": body}
+				if row.artifact {
+					payload["artifact"] = map[string]string{"name": "legacy-full-list", "content": "A full list."}
+				}
+				raw, _ = json.Marshal(payload)
+				rowKind = record.OutboxKindDispatchMessage
+			} else {
+				raw, _ = json.Marshal(map[string]any{"kind": "ordinary", "status": targetStatus, "observedStatus": observedStatus, "reason": body})
+				rowKind = record.OutboxKindDispatchStatus
+			}
+			var legacyID int64
+			createdAt := now.Truncate(time.Microsecond)
+			if err := pool.QueryRow(context.Background(), `insert into outbox(issue,kind,payload,attempts,next_at,last_error,created_at) values($1,$2,$3::jsonb,0,$4,'',$4) returning id`, created.Key, string(rowKind), raw, createdAt).Scan(&legacyID); err != nil {
+				t.Fatal(err)
+			}
+			if row.name == "full canonical base plus refusal" {
+				marker := "\n\n" + record.MessageMarker(legacyID)
+				probe, _ := json.Marshal(map[string]any{"body": fullCore + marker, "actor": map[string]string{"kind": "session", "id": "legion-daemon:LEGION"}})
+				body = strings.Repeat("z", (1<<20)-len(probe)-4) + "\n\n" + fullCore
+				escaped = body
+				canonical, _ := json.Marshal(map[string]any{"body": body + marker, "actor": map[string]string{"kind": "session", "id": "legion-daemon:LEGION"}})
+				if len(canonical) != 1<<20 {
+					t.Fatalf("%s canonical request = %d bytes, want 1048576", kind, len(canonical))
+				}
+				if kind == "notice" {
+					raw, _ = json.Marshal(map[string]any{"body": body, "artifact": map[string]string{"name": "legacy-full-list", "content": "A full list."}})
+				} else {
+					raw, _ = json.Marshal(map[string]any{"kind": "ordinary", "status": "done", "observedStatus": "done", "reason": body})
+				}
+				if _, err := pool.Exec(context.Background(), `update outbox set payload=$1::jsonb where id=$2`, raw, legacyID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.name == "193 CRLF pairs at the canonical base" {
+				digits := strconv.FormatInt(legacyID, 10)
+				body = strings.Repeat(strings.Repeat("x", 8000)+"\r\n"+strings.Repeat("y", 8000)+"\r\n\r\n", 64) + strings.Repeat("z", 24087-len(digits)) + "\r\n"
+				escaped = strings.Repeat(strings.Repeat("x", 8000)+"\n"+strings.Repeat("y", 8000)+"\n\n", 64) + strings.Repeat("z", 24087-len(digits)) + "\n"
+				marker := "\n\n<!-- legion-outbox:" + digits + " -->"
+				canonical, err := json.Marshal(map[string]any{"body": escaped + marker, "actor": map[string]string{"kind": "session", "id": "legion-daemon:LEGION"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rawRequest, err := json.Marshal(map[string]any{"body": body + marker, "actor": map[string]string{"kind": "session", "id": "legion-daemon:LEGION"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Count(body, "\r\n") != 193 || len(body) != 1048473-len(digits) || len(escaped+marker) != 1048305 || len(canonical) != 1048576 || len(rawRequest) != 1048962 {
+					t.Fatalf("%s CRLF fixture has %d pairs, %d raw bytes, %d LF post bytes and %d/%d canonical/raw JSON bytes", kind, strings.Count(body, "\r\n"), len(body), len(escaped+marker), len(canonical), len(rawRequest))
+				}
+				if kind == "notice" {
+					raw, _ = json.Marshal(map[string]any{"body": body, "artifact": map[string]string{"name": "legacy-full-list", "content": "A full list."}})
+				} else {
+					raw, _ = json.Marshal(map[string]any{"kind": "ordinary", "status": targetStatus, "observedStatus": observedStatus, "reason": body})
+				}
+				if _, err := pool.Exec(context.Background(), `update outbox set payload=$1::jsonb where id=$2`, raw, legacyID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var original string
+			if err := pool.QueryRow(context.Background(), "select payload::text from outbox where id=$1", legacyID).Scan(&original); err != nil {
+				t.Fatal(err)
+			}
+			writes := &dispatchWriteLog{rowID: legacyID}
+			requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", writes)}
+			crash := &leasedOutboxCrash{crashAfterPostStore: crashAfterPostStore{Store: records}, rowID: legacyID}
+			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: crash, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, coreNow: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
+			var statusBefore dispatch.Issue
+			checkCRLFStatus := row.name == "193 CRLF pairs at the canonical base" && kind == "status"
+			readStatus := func() dispatch.Issue {
+				t.Helper()
+				issue, err := runner.dispatch.IssueRow(t.Context(), created.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return issue
+			}
+			checkStatusMoved := func(after dispatch.Issue) {
+				t.Helper()
+				if after.Status != "in_progress" || after.LastSeq <= statusBefore.LastSeq {
+					t.Fatalf("CRLF status moved from %s/%d to %s/%d, want in_progress past its first reading", statusBefore.Status, statusBefore.LastSeq, after.Status, after.LastSeq)
+				}
+			}
+			if checkCRLFStatus {
+				statusBefore = readStatus()
+				if statusBefore.Status != "todo" {
+					t.Fatalf("CRLF status starts at %s, want todo", statusBefore.Status)
+				}
+			}
+			logStart := scratch.output.Len()
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", legacyID)}) {
+				t.Fatalf("%s/%s sent keys %q, want the original legacy row's key", row.name, kind, keys)
+			}
+			firstCalls := requests.all()
+			waitForFirstDispatchWrites(t, scratch.output, logStart, crash.claimedAt, writes.requests())
+			var retained, lastError string
+			var retainedAt time.Time
+			if err := pool.QueryRow(context.Background(), "select payload::text,created_at,last_error from outbox where id=$1", legacyID).Scan(&retained, &retainedAt, &lastError); err != nil {
+				t.Fatal(err)
+			}
+			if retained != original || !retainedAt.Equal(createdAt) {
+				t.Fatal("the first attempt changed the legacy row's identity or raw intent")
+			}
+			statusDeferred, wantPatches := false, 1
+			statusPatch := http.MethodPatch + " /api/v2/issues/" + created.Key
+			if row.name == "193 CRLF pairs at the canonical base" {
+				var payload struct {
+					Body   string `json:"body"`
+					Reason string `json:"reason"`
+				}
+				if err := json.Unmarshal([]byte(retained), &payload); err != nil {
+					t.Fatal(err)
+				}
+				retainedBody := payload.Body
+				if kind == "status" {
+					retainedBody = payload.Reason
+					statusAfter := readStatus()
+					statusDeferred = !slices.Contains(firstCalls, statusPatch)
+					if !statusDeferred && statusAfter.Status == statusBefore.Status &&
+						strings.Contains(lastError, "set Dispatch issue "+created.Key+" to in_progress") &&
+						strings.Contains(lastError, "context deadline exceeded") {
+						statusDeferred, wantPatches = true, 2
+					} else if !statusDeferred {
+						checkStatusMoved(statusAfter)
+					} else if statusAfter.Status != statusBefore.Status ||
+						!strings.Contains(lastError, "context deadline exceeded") ||
+						(!strings.Contains(lastError, "post Dispatch comment for "+created.Key) &&
+							!strings.Contains(lastError, "read Dispatch issue "+created.Key+" after posting the reason of its status write")) {
+						t.Fatalf("first CRLF reason sent no status PATCH: status is %s, row error %q, want %s and a timeout posting the reason or reading the issue afterward",
+							statusAfter.Status, lastError, statusBefore.Status)
+					}
+				}
+				if retainedBody != body || strings.Count(retainedBody, "\r\n") != 193 {
+					t.Fatal("the first attempt did not preserve all 193 CRLF pairs in the raw payload")
+				}
+			}
+			runner.records = records
+			runner.now = func() time.Time { return now.Add(outboxLease + time.Second) }
+			if err := runner.RunOnce(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", legacyID)}) {
+				t.Fatalf("%s/%s recovery sent keys %q, want only the original attempt under its row's key", row.name, kind, keys)
+			}
+			if checkCRLFStatus {
+				if statusDeferred {
+					checkStatusMoved(readStatus())
+				}
+				var patches int
+				for _, request := range requests.all() {
+					if request == statusPatch {
+						patches++
+					}
+				}
+				if patches != wantPatches {
+					t.Fatalf("CRLF status sent %d PATCH requests, want %d across delivery and recovery", patches, wantPatches)
+				}
+			}
+			var comments []struct {
+				ID   string `json:"id"`
+				Body string `json:"body"`
+			}
+			dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+created.Key+"/comments", nil, &comments)
+			want := escaped
+			if row.artifact && kind == "notice" {
+				want += "\n\nDispatch refused the full list that this comment links, with status 409 and code ISSUE_CLOSED."
+			}
+			want += "\n\n" + record.MessageMarker(legacyID)
+			if len(comments) != 1 || comments[0].Body != want {
+				t.Fatalf("%s/%s did not store the complete independent source once", row.name, kind)
+			}
+			if row.name == "generated extra block" {
+				rawBlocks := strings.Count(body+"\n\n"+record.MessageMarker(legacyID), "\n\n") + 1
+				finalBlocks := strings.Count(comments[0].Body, "\n\n") + 1
+				wantBlocks := 32768
+				if kind == "notice" {
+					wantBlocks++
+				}
+				if rawBlocks != 32768 || finalBlocks != wantBlocks {
+					t.Fatalf("%s block counts raw=%d final=%d, want 32768/%d", kind, rawBlocks, finalBlocks, wantBlocks)
+				}
+			}
+			if remaining := outboxRows(t, pool); remaining != 0 {
+				t.Fatalf("%s/%s left %d rows", row.name, kind, remaining)
+			}
+		}
 	}
 }
 
-// A post Dispatch refuses the same way on every attempt — one block of the body over Dispatch's
-// own block bound — is no retry's to repair. The row finishes and its issue's architect is told
-// Dispatch's own refusal, rather than the row climbing its backoff for ever and telling nobody.
+type leasedOutboxCrash struct {
+	crashAfterPostStore
+	rowID     int64
+	claimedAt time.Time
+}
+
+func (s *leasedOutboxCrash) ClaimRow(ctx context.Context, tx pgx.Tx, id int64, now time.Time, lease time.Duration) (record.OutboxRow, bool, error) {
+	asked := time.Now()
+	row, claimed, err := s.crashAfterPostStore.ClaimRow(ctx, tx, id, now, lease)
+	if err == nil && claimed && id == s.rowID {
+		s.claimedAt = asked
+	}
+	return row, claimed, err
+}
+
+type dispatchWrite struct {
+	method, path, userAgent string
+}
+
+type dispatchWriteLog struct {
+	rowID int64
+	mu    sync.Mutex
+	sent  []dispatchWrite
+}
+
+func (l *dispatchWriteLog) RoundTrip(req *http.Request) (*http.Response, error) {
+	switch req.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return http.DefaultTransport.RoundTrip(req)
+	}
+	req = req.Clone(req.Context())
+	l.mu.Lock()
+	agent := fmt.Sprintf("legion-outbox-test/%d/%d", l.rowID, len(l.sent)+1)
+	req.Header.Set("User-Agent", agent)
+	l.sent = append(l.sent, dispatchWrite{req.Method, req.URL.EscapedPath(), agent})
+	l.mu.Unlock()
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func (l *dispatchWriteLog) requests() []dispatchWrite {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.sent)
+}
+
+func waitForFirstDispatchWrites(t *testing.T, served *syncBuffer, logStart int, claimedAt time.Time, requests []dispatchWrite) {
+	t.Helper()
+	if claimedAt.IsZero() {
+		t.Fatal("the first outbox delivery did not acquire its row")
+	}
+	if len(requests) == 0 {
+		t.Fatal("the first outbox delivery sent no Dispatch writes")
+	}
+	deadline := claimedAt.Add(outboxLease)
+	waitStarted := time.Now()
+	var pending []dispatchWrite
+	var observed []string
+	ended := func() bool {
+		pending = slices.Clone(requests)
+		observed = observed[:0]
+		for _, line := range dispatchlog.ServerLines(served.String()[logStart:]) {
+			if line.Message != "dispatch: request" {
+				continue
+			}
+			method, _ := line.Field("method")
+			if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
+				continue
+			}
+			path, _ := line.Field("path")
+			agent, _ := line.Field("user_agent")
+			status, _ := line.Field("status")
+			elapsed, _ := line.Field("elapsed_ms")
+			stamp, _ := line.Field("time")
+			observed = append(observed, fmt.Sprintf("%s %s agent=%s status=%s elapsed_ms=%s at %s", method, path, agent, status, elapsed, stamp))
+			request := dispatchWrite{method, path, agent}
+			index := slices.Index(pending, request)
+			if index < 0 {
+				continue
+			}
+			loggedAt, err := time.Parse(time.RFC3339Nano, stamp)
+			if err != nil {
+				t.Fatalf("Dispatch logged an invalid completion time for %q: %v\n%s", request, err, line.Raw)
+			}
+			if loggedAt.Before(claimedAt) || !loggedAt.Before(deadline) {
+				t.Fatalf("Dispatch logged %q at %s outside its row lease [%s, %s)\n%s",
+					request, stamp, claimedAt.UTC().Format(time.RFC3339Nano), deadline.UTC().Format(time.RFC3339Nano), line.Raw)
+			}
+			pending = slices.Delete(pending, index, index+1)
+		}
+		return len(pending) == 0
+	}
+	waitDeadline := waitStarted.Add(testwait.Bounded(t, deadline.Sub(waitStarted), testwait.Margin()))
+	for !ended() {
+		left := time.Until(waitDeadline)
+		if left <= 0 {
+			t.Fatalf("waited %s from the row's acquisition for Dispatch to end %q by the original %s lease at %s; acquired at %s; polling cutoff was %s; still waiting for %q; Dispatch logged %q",
+				time.Since(claimedAt), requests, outboxLease, deadline.UTC().Format(time.RFC3339Nano), claimedAt.UTC().Format(time.RFC3339Nano), waitDeadline.UTC().Format(time.RFC3339Nano), pending, observed)
+		}
+		<-time.After(min(testwait.Poll, left))
+	}
+	t.Logf("Dispatch ended first-delivery writes %q after waiting %s: %q", requests, time.Since(waitStarted), observed)
+}
+
+func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	baseURL, token := startScratchDispatch(t)
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := createScratchDispatchIssue(t, baseURL)
+	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), requests)
+	now := time.Now().UTC()
+	run := func(store record.Store) {
+		t.Helper()
+		runner := &outbox{
+			dispatchProject: "LEGION", log: quietLogger(), pool: pool, records: store, dispatch: client,
+			now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+			coreNow: func() time.Time { return now },
+		}
+		if err := runner.RunOnce(context.Background()); err != nil {
+			t.Fatalf("run the outbox: %v", err)
+		}
+	}
+	read := func() dispatch.Issue {
+		t.Helper()
+		shown, err := client.IssueRow(context.Background(), issue)
+		if err != nil {
+			t.Fatalf("read %s: %v", issue, err)
+		}
+		return shown
+	}
+
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: "A notice of the daemon's."}, now))
+	notice := newestRowID(t, pool)
+	run(crashAfterPostStore{Store: records})
+	now = now.Add(outboxLease + time.Second)
+	run(records)
+
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.OrdinaryStatusWrite("in_progress", read().Status, "The reason of the daemon's write."), now))
+	reason := newestRowID(t, pool)
+	run(records)
+
+	if remaining := outboxRows(t, pool); remaining != 0 {
+		t.Fatalf("outbox rows after the runs = %d, want the notice and the status write finished", remaining)
+	}
+
+	reading := read()
+	held := record.OwnWriteAsker{Issue: issue, ReadingSeq: reading.LastSeq, Status: "todo", Requester: claim.RoleController}
+	if err := intake.FenceOwnWrite(context.Background(), client, held); err != nil {
+		t.Fatalf("fence the unsettled write: %v", err)
+	}
+	if after := read(); after.LastSeq != reading.LastSeq+1 {
+		t.Fatalf("the unsettled write's fence moved %s from sequence %d to %d, want one event past its reading", issue, reading.LastSeq, after.LastSeq)
+	}
+	if _, err := client.SetStatusAtKeyed(context.Background(), reading, "todo", "stale-after-intake-fence"); err == nil {
+		t.Fatal("the status read before the fixed intake fence still wrote after it")
+	} else {
+		var refusal *dispatch.Error
+		if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
+			t.Fatalf("stale intake-fence write = %v, want ISSUE_CHANGED", err)
+		}
+	}
+
+	var posts []postEvent
+	for _, event := range postEvents(t, baseURL, token, issue) {
+		if event.Type == "comment.created" || event.Type == "message.created" {
+			posts = append(posts, event)
+		}
+	}
+	wants := []struct {
+		what string
+		has  func(body string) bool
+	}{
+		{"the notice", func(body string) bool { return strings.HasSuffix(body, record.MessageMarker(notice)) }},
+		{"the reason", func(body string) bool {
+			return strings.HasPrefix(body, "The reason of the daemon's write.") && strings.HasSuffix(body, record.MessageMarker(reason))
+		}},
+		{"the unsettled write's fence", func(body string) bool { return body == held.Fence() }},
+	}
+	if len(posts) != len(wants) {
+		t.Fatalf("%s holds the posts %+v, want %d", issue, posts, len(wants))
+	}
+	for i, want := range wants {
+		post := posts[i]
+		if post.Type != "comment.created" || post.Actor.Kind != "session" || post.Actor.ID != dispatch.DaemonSession(issue) || !want.has(post.Payload.Body) {
+			t.Errorf("post %d = %+v, want %s as a comment.created of the daemon's session %s", i, post, want.what, dispatch.DaemonSession(issue))
+		}
+	}
+	noticeRoute := http.MethodPost + " /api/v2/issues/" + issue + "/notice-comments"
+	comments := http.MethodPost + " /api/v2/issues/" + issue + "/comments"
+	if posts := sentPosts(t, requests); !slices.Equal(posts, []string{noticeRoute, noticeRoute, comments}) {
+		t.Errorf("the daemon's client posted %q, want queued notice routes and the ordinary fixed intake fence", posts)
+	}
+	if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", notice), messageKey("LEGION", reason)}) {
+		t.Errorf("the daemon's row-based keys = %q, want the notice and reason keys in order", keys)
+	}
+	if keys := requests.commentKeys(); !slices.Equal(keys, []string{""}) {
+		t.Errorf("the fixed intake fence's keys = %q, want one request with no Idempotency-Key", keys)
+	}
+}
+
+func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/ses_notice_control":
+			_, _ = w.Write([]byte(`{"session_id":"ses_notice_control","title":"Notice control","capabilities":["btw","steer"]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
+			_, _ = w.Write([]byte(`[{"session_id":"ses_notice_control","title":"Notice control","capabilities":["btw","steer"]}]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+			_, _ = w.Write([]byte(`{"event_id":"notice-control-envelope","recipient":"ses_notice_control"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer listener.Close()
+	accountFile := filepath.Join(t.TempDir(), "listener-account-token")
+	if err := os.WriteFile(accountFile, []byte("scratch-notice-dispatch-account"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"ENVOY_URL=" + listener.URL, "ENVOY_ACCOUNT_TOKEN_FILE=" + accountFile}})
+	baseURL, token := scratch.base, scratch.token
+	database, err := pgxpool.New(context.Background(), scratch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "envoy", "internal", "dispatch", "text", "testdata", "cases", "body-parties.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture []struct {
+		Name    string `json:"name"`
+		Body    string `json:"body"`
+		Escaped string `json:"escaped"`
+		Parties []struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"parties"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture) == 0 {
+		t.Fatal("the body-party fixture is empty")
+	}
+	people := map[string]struct{}{"alice@example.com": {}}
+	for _, row := range fixture {
+		for _, party := range row.Parties {
+			if party.Kind == "person" {
+				people[party.ID] = struct{}{}
+			}
+		}
+	}
+	logins := make([]string, 0, len(people))
+	for login := range people {
+		logins = append(logins, login)
+		if _, err := database.Exec(context.Background(), "insert into public.people(email) values($1) on conflict(email) do nothing", login); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := createScratchDispatchIssue(t, baseURL)
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+	var control struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": "Independent notice audience controls"}, &control)
+	var personControl struct {
+		ID string `json:"id"`
+	}
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+control.Key+"/comments", map[string]string{"body": "Ask [@O'Connor](dispatch://person/o'connor@example.co.uk)now."}, &personControl)
+	var named, enrolled bool
+	if err := database.QueryRow(context.Background(), `select exists(select from item_person_mentions where comment_id=$1 and login=$2),exists(select from user_threads where thread_id=$1 and login=$2)`, personControl.ID, "o'connor@example.co.uk").Scan(&named, &enrolled); err != nil {
+		t.Fatal(err)
+	}
+	if !named || !enrolled {
+		t.Fatalf("independent apostrophe control: mention=%t inbox=%t, want both", named, enrolled)
+	}
+	var sessionControl struct {
+		ID string `json:"id"`
+	}
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+control.Key+"/comments", map[string]string{"body": "Ask dispatch://agent/ses_notice_control."}, &sessionControl)
+	var attempts int
+	if err := database.QueryRow(context.Background(), "select count(*) from comment_deliveries where comment_id=$1 and target='session:ses_notice_control'", sessionControl.ID).Scan(&attempts); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 1 {
+		t.Fatalf("independent routed-session control: %d attempts, want one", attempts)
+	}
+	before, err := client.IssueRow(context.Background(), issue)
+	if err != nil {
+		t.Fatalf("read %s: %v", issue, err)
+	}
+	var wrote, posted strings.Builder
+	var rendered []string
+	text := func(words string) { wrote.WriteString(words); posted.WriteString(words) }
+	party := func(address string, prose bool) {
+		wrote.WriteString(address)
+		posted.WriteString(strings.Replace(address, "dispatch://", `dispatch\://`, 1))
+		if prose {
+			rendered = append(rendered, address)
+		}
+	}
+	text("Sent back to ")
+	party("dispatch://agent/ses_reviewer", true)
+	text(", ")
+	party("dispatch://role/legion-legion-legion-1-reviewer", true)
+	text(" and ")
+	party("dispatch://person/alice@example.com", true)
+	text(", as ")
+	party("dispatch://agent/legion-daemon:LEGION", true)
+	text(" said.\n\nAlso asked")
+	for i := range 11 {
+		text(" ")
+		party(fmt.Sprintf("dispatch://agent/ses_other%d", i+1), true)
+	}
+	text(".\n\nA stray backtick: `")
+	party("dispatch://agent/ses_tick", true)
+	text(" ends nothing.\n\nIn code: `see ")
+	party("dispatch://agent/ses_code", false)
+	text(" now`.\n\n<span title=\"")
+	party("dispatch://agent/ses_html", false)
+	text("\">tagged</span>\n\n```\n")
+	party("dispatch://agent/ses_fence", false)
+	text("\n```\n\nSee [the reviewer](")
+	party("dispatch://agent/ses_link", false)
+	text(")/artifact/x and dispatch://agent/ses_reviewer/artifact/notes-md.\n\nSent back at [the reviewer](")
+	party("dispatch://agent/ses_linked", false)
+	text(")")
+	party("dispatch://agent/legion-daemon:LEGION", true)
+	text("'s request, after [the tester](")
+	party("dispatch://agent/ses_tester", false)
+	text(")")
+	party("dispatch://role/legion-legion-legion-1-tester", true)
+	text("'s.")
+	text(" Ask [@O'Connor](")
+	party("dispatch://person/o'connor@example.co.uk", false)
+	text(")now.")
+	const moved = "Legion moved this issue from testing back to implementing at the tester's request: "
+	now := time.Now().UTC()
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: moved + wrote.String()}, now))
+	notice := newestRowID(t, pool)
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.OrdinaryStatusWrite("in_progress", before.Status, wrote.String()), now))
+	reason := newestRowID(t, pool)
+	runner := &outbox{
+		dispatchProject: "LEGION", log: quietLogger(), pool: pool, records: records, dispatch: client,
+		now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint,
+		coreNow: func() time.Time { return now },
+	}
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatalf("run the outbox: %v", err)
+	}
+	if remaining := outboxRows(t, pool); remaining != 0 {
+		t.Fatalf("outbox rows after the run = %d, want the notice and the status write posted and finished, none refused", remaining)
+	}
+	var threads []struct {
+		ID string `json:"id"`
+	}
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+issue+"/comments", nil, &threads)
+	stored := map[string]string{
+		moved + posted.String() + "\n\n" + record.MessageMarker(notice): "the notice",
+		posted.String() + "\n\n" + record.MessageMarker(reason):         "the reason",
+	}
+	if len(threads) != len(stored) {
+		t.Fatalf("%s holds %d comments, want the notice's and the reason's", issue, len(threads))
+	}
+	for _, thread := range threads {
+		var read struct {
+			Comment struct {
+				Body       string            `json:"body"`
+				Mentions   []json.RawMessage `json:"mentions"`
+				Deliveries []json.RawMessage `json:"deliveries"`
+			} `json:"comment"`
+		}
+		dispatchCall(t, baseURL, http.MethodGet, "/api/v1/comments/"+thread.ID, nil, &read)
+		what, found := stored[read.Comment.Body]
+		if !found {
+			t.Errorf("comment %s stores %q, want the notice or the reason with each party address escaped and nothing else changed", thread.ID, read.Comment.Body)
+			continue
+		}
+		if len(read.Comment.Mentions) != 0 || len(read.Comment.Deliveries) != 0 {
+			t.Errorf("%s's comment mentions %s and has the delivery attempts %s, want neither", what, read.Comment.Mentions, read.Comment.Deliveries)
+		}
+		var html bytes.Buffer
+		if err := goldmark.Convert([]byte(read.Comment.Body), &html); err != nil {
+			t.Fatalf("render %s's comment: %v", what, err)
+		}
+		for _, address := range rendered {
+			if !strings.Contains(html.String(), address) {
+				t.Errorf("%s's comment renders without %q as the agent wrote it:\n%s", what, address, html.String())
+			}
+		}
+		var personRows int
+		if err := database.QueryRow(context.Background(), `select (select count(*) from item_person_mentions where comment_id=$1)+(select count(*) from user_threads where thread_id=$1 and login=any($2))`, thread.ID, logins).Scan(&personRows); err != nil {
+			t.Fatal(err)
+		}
+		if personRows != 0 {
+			t.Errorf("%s enrolled a person in Inbox", what)
+		}
+	}
+	type fixtureNotice struct {
+		name, issue, escaped string
+		row                  int64
+	}
+	queued := make([]fixtureNotice, 0, len(fixture))
+	for _, row := range fixture {
+		var created struct {
+			Key string `json:"key"`
+		}
+		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": row.Name}, &created)
+		enqueueOutbox(t, pool, records, mustOutboxRow(t, created.Key, record.MessagePost{Body: row.Body}, now))
+		queued = append(queued, fixtureNotice{name: row.Name, issue: created.Key, escaped: row.Escaped, row: newestRowID(t, pool)})
+	}
+	if err := runner.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if remaining := outboxRows(t, pool); remaining != 0 {
+		t.Fatalf("fixture leaves %d unfinished rows", remaining)
+	}
+	for _, row := range queued {
+		dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+row.issue+"/comments", nil, &threads)
+		if len(threads) != 1 {
+			t.Errorf("%s's issue %s holds %d comments, want exactly one", row.name, row.issue, len(threads))
+		}
+		found := 0
+		suffix := "\n\n" + record.MessageMarker(row.row)
+		for _, thread := range threads {
+			var read struct {
+				Comment struct {
+					Body       string            `json:"body"`
+					Mentions   []json.RawMessage `json:"mentions"`
+					Deliveries []json.RawMessage `json:"deliveries"`
+				} `json:"comment"`
+			}
+			dispatchCall(t, baseURL, http.MethodGet, "/api/v1/comments/"+thread.ID, nil, &read)
+			if !strings.HasSuffix(read.Comment.Body, suffix) {
+				continue
+			}
+			found++
+			if got := strings.TrimSuffix(read.Comment.Body, suffix); got != row.escaped {
+				t.Errorf("%s stored %q, want %q", row.name, got, row.escaped)
+			}
+			if len(read.Comment.Mentions) != 0 || len(read.Comment.Deliveries) != 0 {
+				t.Errorf("%s reached an agent", row.name)
+			}
+			var recipients int
+			if err := database.QueryRow(context.Background(), `select (select count(*) from item_person_mentions where comment_id=$1)+(select count(*) from user_threads where thread_id=$1 and login=any($2))`, thread.ID, logins).Scan(&recipients); err != nil {
+				t.Fatal(err)
+			}
+			if recipients != 0 {
+				t.Errorf("%s enrolled a person in Inbox", row.name)
+			}
+		}
+		if found != 1 {
+			t.Errorf("%s has %d stored comments, want exactly one under row %d", row.name, found, row.row)
+		}
+		created := 0
+		for _, event := range postEvents(t, baseURL, token, row.issue) {
+			if event.Type == "comment.created" {
+				created++
+			}
+			if event.Type == "comment.delivery" {
+				t.Errorf("%s's issue %s holds a comment.delivery event, want no delivery", row.name, row.issue)
+			}
+		}
+		if created != 1 {
+			t.Errorf("%s's issue %s holds %d comment.created events, want exactly one", row.name, row.issue, created)
+		}
+	}
+	for _, event := range postEvents(t, baseURL, token, issue) {
+		if event.Type == "comment.delivery" {
+			t.Errorf("%s's log holds a comment.delivery event, want no delivery of either comment", issue)
+		}
+	}
+}
+
 func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -150,19 +1084,20 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, over, now))
 	runner := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now },
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
 
-	bodies, err := dispatch.New(baseURL, dispatch.BearerTransport(token, nil)).MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
+		t.Fatalf("read real Dispatch posts: %v", err)
 	}
 	if len(bodies) != 0 {
-		t.Fatalf("Dispatch messages = %#v, want the refused post on no issue", bodies)
+		t.Fatalf("Dispatch posts = %#v, want the refused post on no issue", bodies)
 	}
 	var kind string
 	var payload []byte
@@ -183,19 +1118,14 @@ func TestOutboxFinishesAPostDispatchRefusesAndTellsTheArchitectAgainstScratchDis
 	}
 }
 
-// A done write posts its reason on the issue before it writes the status, and the reason here is
-// one block over Dispatch's own block bound, which Dispatch refuses on every attempt. Against the
-// real server: no message is on the issue, the status is set all the same, and the issue's
-// architect is told what was refused and that the status stands. Without that, the daemon's
-// record would read done while the Dispatch issue kept the status it had, and nobody would know.
 func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
-	client := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
-	before, err := client.GetIssue(context.Background(), issue)
+	client := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	before, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the scratch issue: %v", err)
 	}
@@ -205,21 +1135,22 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 		record.OrdinaryStatusWrite("done", before.Status, reason), now))
 	runner := &outbox{
 		dispatchProject: "LEGION", log: quietLogger(),
-		pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		now: func() time.Time { return now },
+		pool: pool, records: records, dispatch: dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil)),
+		now:           func() time.Time { return now },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
 	}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
 
-	bodies, err := client.MessageBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := client.NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil {
-		t.Fatalf("read real Dispatch messages: %v", err)
+		t.Fatalf("read real Dispatch posts: %v", err)
 	}
 	if len(bodies) != 0 {
-		t.Fatalf("Dispatch messages = %#v, want the refused reason on no issue", bodies)
+		t.Fatalf("Dispatch posts = %#v, want the refused reason on no issue", bodies)
 	}
-	after, err := client.GetIssue(context.Background(), issue)
+	after, err := client.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the scratch issue after the run: %v", err)
 	}
@@ -245,80 +1176,73 @@ func TestOutboxSetsTheStatusOfAWriteWhoseReasonDispatchRefusesAgainstScratchDisp
 	}
 }
 
-// The daemon's Dispatch client names itself to a real Dispatch: the access-log line of its call
-// carries the User-Agent `legion-daemon/(devel)`, which a build no release stamps (this test
-// binary) sends, and the /api/v1 path the client still calls.
 func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	t.Parallel()
 	served := &syncBuffer{}
 	d := startScratchDispatchOn(t, scratchDispatchOptions{log: served})
 	issue := createScratchDispatchIssue(t, d.base)
-	if _, err := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil)).GetIssue(context.Background(), issue); err != nil {
+	if _, err := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, nil)).IssueRow(context.Background(), issue); err != nil {
 		t.Fatalf("read %s through the daemon's client: %v", issue, err)
 	}
 
-	// Dispatch writes the line once its handler has returned, which can be just after the answer
-	// reached the client.
-	path := "/api/v1/issues/" + issue
-	var line string
-	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
-		line = accessLogLine(served.String(), http.MethodGet, path)
-		return line != ""
+	path := "/api/v2/issues/" + issue
+	var line dispatchlog.Line
+	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
+		var found bool
+		line, found = accessLogLine(served.String(), http.MethodGet, path)
+		return found
 	}) {
 		t.Fatalf("Dispatch logged no access line for GET %s:\n%s", path, served.String())
 	}
-	if got := textLogValue(line, "user_agent"); got != "legion-daemon/(devel)" {
-		t.Fatalf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line)
+	if err := checkScratchDispatchUserAgent(line); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// accessLogLine is the first of Dispatch's access-log lines in output (msg "dispatch: request",
-// internal/dispatch/accesslog) for method on path, or "" when it has written none.
-func accessLogLine(output, method, path string) string {
-	for line := range strings.Lines(output) {
-		if strings.Contains(line, `msg="dispatch: request"`) && textLogValue(line, "method") == method && textLogValue(line, "path") == path {
-			return strings.TrimRight(line, "\n")
+func accessLogLine(output, method, path string) (dispatchlog.Line, bool) {
+	for _, line := range dispatchlog.ServerLines(output) {
+		gotMethod, _ := line.Field("method")
+		gotPath, _ := line.Field("path")
+		if line.Message == "dispatch: request" && gotMethod == method && gotPath == path {
+			return line, true
 		}
 	}
-	return ""
+	return dispatchlog.Line{}, false
 }
 
-// textLogValue is the value of key in one line of slog's text format, which Dispatch logs in: the
-// bare word after ` key=`, or the quoted string there unquoted; "" for a key the line lacks.
-func textLogValue(line, key string) string {
-	at := strings.Index(line, " "+key+"=")
-	if at < 0 {
-		return ""
+func checkScratchDispatchUserAgent(line dispatchlog.Line) error {
+	if got, _ := line.Field("user_agent"); got != "legion-daemon/(devel)" {
+		return fmt.Errorf("the access line's user_agent = %q, want legion-daemon/(devel):\n%s", got, line.Raw)
 	}
-	rest := strings.TrimRight(line[at+len(key)+2:], "\n")
-	if strings.HasPrefix(rest, `"`) {
-		quoted, err := strconv.QuotedPrefix(rest)
-		if err != nil {
-			return ""
-		}
-		value, err := strconv.Unquote(quoted)
-		if err != nil {
-			return ""
-		}
-		return value
-	}
-	if end := strings.IndexByte(rest, ' '); end >= 0 {
-		return rest[:end]
-	}
-	return rest
+	return nil
 }
 
-// The daemon's board lane publishes an issue's role sessions to a real Dispatch built from this
-// tree, and the route stores them: the tester's ready claim is the one holder Dispatch lists. Once
-// the claim retires, the next publication sends the empty set and the tester's session leaves the
-// list. The first read is made before the lane runs, so the holder Dispatch lists after it is the
-// publication's own and not a set something else wrote.
+func scratchDispatchListening(output, addr string) bool {
+	for _, line := range dispatchlog.ServerLinesEitherForm(output) {
+		if got, _ := line.Field("addr"); line.Message == "dispatch: listening" && got == addr {
+			return true
+		}
+	}
+	return false
+}
+
+func scratchDispatchReady(output, addr, base string) bool {
+	if !scratchDispatchListening(output, addr) {
+		return false
+	}
+	if response, err := pollClient.Get(base + "/api/v1"); err == nil {
+		response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	}
+	return false
+}
+
 func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
 	issue := createScratchDispatchIssue(t, baseURL)
 	r := newRoleHoldersRig(t)
-	r.runner.dispatch = dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	r.runner.dispatch = dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
 	logs := &syncBuffer{}
 	r.runner.log = slog.New(slog.NewTextHandler(logs, nil))
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-tester", "ready", time.Minute)
@@ -342,21 +1266,17 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Fatalf("before the lane ran, Dispatch lists %+v, want no holder", got)
 	}
 	run()
-	if got, want := holders(), []dispatch.RoleHolder{{Role: "tester", Session: "ses-tester"}}; !reflect.DeepEqual(got, want) {
+	if got, want := holders(), []dispatch.RoleHolder{{Role: "tester", Session: "ses-tester", Claim: string(tester), WorksStep: true}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the publication, Dispatch lists %+v, want %+v", got, want)
 	}
 
-	r.moveClaim(tester, "retired")
+	r.moveClaim(tester, "failed")
 	r.enqueue(issue)
 	run()
 	if got := holders(); len(got) != 0 {
-		t.Fatalf("after the tester retired, Dispatch lists %+v, want no holder", got)
+		t.Fatalf("after the tester failed, Dispatch lists %+v, want no holder", got)
 	}
 
-	// A set the route refuses ends the row on the first answer, rather than being sent for as long
-	// as the issue lives: a claim whose session is no session id, which the route answers 400
-	// INVALID_ROLE_HOLDER. The daemon logs one ERROR line naming the issue and the code, and
-	// Dispatch keeps the set it holds.
 	r.seedClaim(issue, claim.RoleReviewer, "ses reviewer", "ready", time.Minute)
 	r.enqueue(issue)
 	run()
@@ -375,11 +1295,9 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	}
 }
 
-// scratchRoleHolders is the set of role holders the scratch Dispatch at baseURL names on issue, read
-// with the agent token token.
 func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.RoleHolder {
 	t.Helper()
-	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v1/issues/"+url.PathEscape(issue)+"/role-holders", nil, bearing(token))
+	status, body := dispatchAnswerWith(t, baseURL, http.MethodGet, "/api/v2/issues/"+url.PathEscape(issue)+"/role-holder-session-set", nil, bearing(token))
 	if status != http.StatusOK {
 		t.Fatalf("read the role holders of %s = %d %s", issue, status, body)
 	}
@@ -396,16 +1314,6 @@ func scratchRoleHolders(t *testing.T, baseURL, token, issue string) []dispatch.R
 	return read.Holders
 }
 
-// A result's stored role is the one its session holds in the set the daemon last published, and a
-// session whose claim ended records with no role once the daemon publishes the end. Against a real
-// Dispatch built from this tree: the issue's Verification document holds one check, a ready tester
-// claim with session ses-tester is published, and a pass ses-tester records through the results
-// route, naming no role, is stored as the tester's. The claim retires and the daemon publishes the
-// set again, and the next pass is stored with no role, under a pull-request line that says so.
-//
-// The control is the pass recorded after the retirement and before its publication: Dispatch still
-// holds the set that names ses-tester, so it is stored as the tester's. What moves the stored role
-// is the publication, not the retirement in the daemon's own database.
 func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	t.Parallel()
 	baseURL, token := startScratchDispatch(t)
@@ -416,7 +1324,7 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 			"The scratch Dispatch records a result against the check.\n:::\n",
 	}, nil)
 	r := newRoleHoldersRig(t)
-	r.runner.dispatch = dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	r.runner.dispatch = dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
 	tester := r.seedClaim(issue, claim.RoleTester, "ses-tester", "ready", time.Minute)
 
 	publish := func() {
@@ -429,13 +1337,12 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 			t.Fatalf("the outbox holds %d rows after the run, want the publication finished", rows)
 		}
 	}
-	// recordPass records a pass of k1 on the issue as session ses-tester through the results route,
-	// naming no role, and answers the role Dispatch stored and the pull-request body line.
 	recordPass := func(when string) (string, string) {
 		t.Helper()
 		status, answer := dispatchAnswerWith(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
 			"check": "k1", "verdict": "pass", "commit": "1111111111111111111111111111111111111111",
-			"actor": map[string]string{"kind": "session", "id": "ses-tester"},
+			"negative_control": "Break it and watch it fail.",
+			"actor":            map[string]string{"kind": "session", "id": "ses-tester"},
 		}, bearing(token))
 		if status != http.StatusCreated {
 			t.Fatalf("%s: record a pass as ses-tester = %d: %s", when, status, answer)
@@ -460,27 +1367,41 @@ func TestAnEndedClaimRecordsWithNoRoleInScratchDispatch(t *testing.T) {
 	if role, _ := recordPass("while the claim holds its role"); role != "tester" {
 		t.Fatalf("while the tester's ready claim is published, the pass was stored with role %q, want tester", role)
 	}
-	r.moveClaim(tester, "retired")
-	if role, _ := recordPass("after the retirement, before its publication"); role != "tester" {
-		t.Fatalf("control: before the retirement was published, the pass was stored with role %q, want tester: Dispatch still holds the set that names ses-tester", role)
+	r.moveClaim(tester, "failed")
+	if role, _ := recordPass("after the failure, before its publication"); role != "tester" {
+		t.Fatalf("control: before the failure was published, the pass was stored with role %q, want tester: Dispatch still holds the set that names ses-tester", role)
 	}
 	publish()
-	role, line := recordPass("after the retirement was published")
+	role, line := recordPass("after the failure was published")
 	if role != "" || !strings.Contains(line, "recorded with no role of the issue.") {
-		t.Fatalf("after the retirement was published, the pass was stored with role %q under the line %q, want no role and a line that says so", role, line)
+		t.Fatalf("after the failure was published, the pass was stored with role %q under the line %q, want no role and a line that says so", role, line)
 	}
 }
 
-// messageCreatedEvent is the issue's message.created event as Dispatch serves it: the body the
-// event carries, and whether Dispatch says that body is only the first part of the message's.
-func messageCreatedEvent(t *testing.T, baseURL, token, issue string) (string, bool) {
+type postEvent struct {
+	Type  string `json:"type"`
+	Actor struct {
+		Kind   string `json:"kind"`
+		ID     string `json:"id"`
+		Proven bool   `json:"proven"`
+	} `json:"actor"`
+	Payload struct {
+		ID            string `json:"id"`
+		Body          string `json:"body"`
+		BodyTruncated bool   `json:"body_truncated"`
+	} `json:"payload"`
+}
+
+func postEvents(t *testing.T, baseURL, token, issue string) []postEvent {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
+	replies, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
 	if err != nil {
 		t.Fatalf("create the events request: %v", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	response, err := scratchDispatchClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET the issue's events: %v", err)
 	}
@@ -488,23 +1409,33 @@ func messageCreatedEvent(t *testing.T, baseURL, token, issue string) (string, bo
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("GET the issue's events = %s", response.Status)
 	}
-	var events []struct {
-		Type    string `json:"type"`
-		Payload struct {
-			Body          string `json:"body"`
-			BodyTruncated bool   `json:"body_truncated"`
-		} `json:"payload"`
-	}
+	var events []postEvent
 	if err := json.NewDecoder(response.Body).Decode(&events); err != nil {
 		t.Fatalf("decode the issue's events: %v", err)
 	}
-	for _, event := range events {
-		if event.Type == "message.created" {
+	return events
+}
+
+func commentCreatedEvent(t *testing.T, baseURL, token, issue string) (string, bool) {
+	t.Helper()
+	for _, event := range postEvents(t, baseURL, token, issue) {
+		if event.Type == "comment.created" {
 			return event.Payload.Body, event.Payload.BodyTruncated
 		}
 	}
-	t.Fatal("the issue has no message.created event")
+	t.Fatal("the issue has no comment.created event")
 	return "", false
+}
+
+func markedEvents(t *testing.T, baseURL, token, issue, marker string) []string {
+	t.Helper()
+	var marked []string
+	for _, event := range postEvents(t, baseURL, token, issue) {
+		if strings.Contains(event.Payload.Body, marker) {
+			marked = append(marked, event.Type)
+		}
+	}
+	return marked
 }
 
 type crashAfterPostStore struct{ record.Store }
@@ -513,20 +1444,12 @@ func (crashAfterPostStore) FinishOutbox(context.Context, pgx.Tx, int64, string) 
 	return errors.New("simulated crash before finish")
 }
 
-// startScratchDispatch starts the real Dispatch server against a scratch Postgres database of its
-// own with no NATS at all, and returns its base URL and agent token. Nothing it does reaches a
-// bus: a test that only drives the outbox against it wants no events.
 func startScratchDispatch(t *testing.T) (string, string) {
 	t.Helper()
 	d := startScratchDispatchOn(t, scratchDispatchOptions{})
 	return d.base, d.token
 }
 
-// startScratchDispatchWithNATS is startScratchDispatch with its events turned on: the same server,
-// publishing every issue event on natsURL, which is the NATS server the test holds
-// (testnats.URL). Dispatch reconciles the ENVOY_NOTIFICATIONS stream there on its first
-// connection, which it makes in the background once it starts, so the caller creates none — and
-// must take the NATS server before this call, since testnats.URL empties it of every stream.
 func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string) {
 	t.Helper()
 	if natsURL == "" {
@@ -536,66 +1459,57 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 	return d.base, d.token
 }
 
-// scratchDispatchOptions are what a scratch Dispatch server's callers vary.
+// createsStaged starts a scratch Dispatch that creates what its block schema reads and leaves to the
+// next release, such as a plan task's role.
+var createsStaged = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
+
 type scratchDispatchOptions struct {
-	// natsURL is the NATS server the server publishes its events on; empty runs it with NATS off.
-	natsURL string
-	// root is the checkout whose packages/envoy the server runs in and whose
-	// packages/dispatch/web/dist it serves; empty is four directories above the working directory,
-	// which is this checkout when go test runs the package in its own directory. root does not
-	// choose the binary: testbuild.EnvoyBinary builds the checkout testbuild.RootEnv names, else
-	// the one holding the working directory.
-	root string
-	// log, when set, receives the server's output as well.
-	log io.Writer
-	// createStaged runs the server with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CREATE_STAGED=1, so
-	// it creates each element its block schema stages for the next version: a write of a plan whose
-	// task blocks name their parent is taken, which a release that only reads parent refuses where
-	// the document the write starts from holds no parent yet.
-	createStaged bool
-	// env is settings of the caller's own, each NAME=value, set after every setting the server
-	// otherwise runs with, so a caller adds one the scratch server does not set or replaces one
-	// it does (os/exec keeps the last value of a name): DISPATCH_SERVER_URL naming an origin the
-	// server is not served at, the secrets broker its broker tokens are read back at
-	// (DISPATCH_AGENT_SECRETS_URL and its account token, DISPATCH_PROOF_ORIGINS), a listener
-	// (ENVOY_URL) or a GitHub App and the GitHub it calls. Nothing else of the caller's
-	// environment named DISPATCH_, ENVOY_ or NATS_ reaches the server.
-	env []string
-}
-
-// scratchDispatch is a real Dispatch server a test runs: its binary (which this process builds
-// once), its own database, the port it serves on (kept across a restart, since whatever the test
-// pointed at the server names it), and the running process. stop and start take it down and bring
-// it back on the same port and database; the test's end stops it and drops the database.
-type scratchDispatch struct {
-	t        *testing.T
-	binary   string
-	dir      string
-	webDist  string
-	database string
-	natsURL  string
-	token    string
-	home     string
-	log      io.Writer
-	// createStaged is scratchDispatchOptions.createStaged, kept so a restart runs the same server.
-	createStaged bool
+	natsURL      string
+	natsSetupURL string
+	root         string
+	binary       string
+	database     string
+	log          io.Writer
 	env          []string
-	// socket is the port's own socket, made at the first start (ownPort).
-	socket  *os.File
-	port    int
-	base    string
-	command *exec.Cmd
-	exited  chan error
-	output  *syncBuffer
+	github       string
+	addressed    func(base string) []string
 }
 
-// startScratchDispatchOn gives the server a scratch database of its own on the test DSN's
-// Postgres (testdb.PlainDatabase: a child process reads it) and starts the cmd/dispatch this
-// process built.
+type scratchDispatch struct {
+	t            *testing.T
+	binary       string
+	dir          string
+	webDist      string
+	database     string
+	natsURL      string
+	token        string
+	home         string
+	log          io.Writer
+	env          []string
+	socket       *os.File
+	port         int
+	base         string
+	command      *exec.Cmd
+	exited       chan error
+	output       *syncBuffer
+	github       string
+	proofOrigins []string
+}
+
+func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
+	return &scratchDispatch{
+		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
+		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
+		token: scratchAgentToken, home: home,
+	}
+}
+
 func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scratchDispatch {
 	t.Helper()
-	database := testdb.PlainDatabase(t, "dispatch_scratch_test")
 	root := options.root
+	if root == "" {
+		root = os.Getenv(testbuild.RootEnv)
+	}
 	if root == "" {
 		root = filepath.Join("..", "..", "..", "..")
 	}
@@ -603,42 +1517,69 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	if err != nil {
 		t.Fatalf("resolve repository root: %v", err)
 	}
-	d := &scratchDispatch{
-		t: t, binary: testbuild.EnvoyBinary(t, "./cmd/dispatch"), dir: filepath.Join(root, "packages", "envoy"),
-		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
-		natsURL: options.natsURL, token: scratchAgentToken, home: filepath.Join(t.TempDir(), "home"),
-		log: options.log, createStaged: options.createStaged, env: options.env,
+	binary, database := options.binary, options.database
+	switch {
+	case binary == "" && database != "":
+		t.Fatal("a prepared scratch Dispatch database requires the executable that migrated it")
+	case binary == "":
+		binary, database = scratchDispatchClone(t, root)
+	case database == "":
+		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
+	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))
+	d.natsURL, d.log, d.env, d.github = options.natsURL, options.log, options.env, options.github
+	if d.github != "" {
+		d.env = append([]string{
+			"DISPATCH_GITHUB_API_BASE=" + d.github,
+			"DISPATCH_APP_CLIENT_ID=Iv1.scratch",
+			"DISPATCH_APP_PEM_B64=" + scratchAppKey(t),
+		}, options.env...)
+	}
+	d.env = append(sharedScratchBroker().dispatchEnv(), d.env...)
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
-	t.Cleanup(d.stop)
+	if options.addressed != nil {
+		d.socket, d.port = ownPort(t)
+		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
+		d.env = append(d.env, options.addressed(d.base)...)
+	}
+	if d.natsURL != "" {
+		settings := testnatsstream.Settings{Environment: environLookup(d.env)}
+		if _, bounded := t.Deadline(); bounded {
+			settings.GiveUp, _ = testwait.Context(t).Deadline()
+		}
+		if _, err := testnatsstream.Provision([]string{d.natsURL}, settings); err != nil {
+			t.Fatalf("provision scratch Dispatch's bus: %v", err)
+		}
+		readRateLaneAt(t, cmp.Or(options.natsSetupURL, d.natsURL))
+	}
+	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
 }
 
-// start runs the server and returns once it has logged that it serves on its port and GET /api/v1
-// there answers 200. The first start serves on a port the kernel chooses; a restart serves on the
-// same one again.
+func readRateLaneAt(t *testing.T, natsURL string) {
+	t.Helper()
+	conn, err := nats.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("connect to scratch Dispatch's bus: %v", err)
+	}
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open scratch Dispatch's JetStream: %v", err)
+	}
+	readRateLane(t, js)
+}
+
 func (d *scratchDispatch) start() {
 	t := d.t
 	t.Helper()
-	// Readiness is a server process starting, and at the first start migrating a fresh database.
-	// The wait's deadline is two minutes from here, or ten seconds before the test's deadline when
-	// that is sooner; when the wait fails, the test fails with the server's output.
-	deadline := time.Now().Add(2 * time.Minute)
-	if testDeadline, ok := t.Deadline(); ok && testDeadline.Add(-10*time.Second).Before(deadline) {
-		deadline = testDeadline.Add(-10 * time.Second)
-	}
-	// Dispatch serves on the port's own socket (DISPATCH_LISTEN_FD), which the first start makes
-	// (ownPort) and every later start reuses, so a restart serves on the same port.
 	if d.socket == nil {
 		d.socket, d.port = ownPort(t)
 		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
 	}
-	// start sets SO_REUSEADDR before each listen so that the connections an earlier Dispatch
-	// closed, which wait out TIME_WAIT on the port, do not refuse the listen; ownPort says what
-	// else the option allows.
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
 		t.Fatalf("let scratch Dispatch's socket listen past its closed connections: %v", err)
@@ -646,46 +1587,9 @@ func (d *scratchDispatch) start() {
 	if err := syscall.Listen(fd, syscall.SOMAXCONN); err != nil {
 		t.Fatalf("listen on scratch Dispatch's port %d: %v", d.port, err)
 	}
-	listening := fmt.Sprintf(`msg="dispatch: listening" addr=127.0.0.1:%d`, d.port)
-	command := exec.Command(d.binary)
-	command.Dir = d.dir
-	// No name of the test process's environment that starts DISPATCH_, ENVOY_ or NATS_ reaches the
-	// scratch server, as run-server.sh drops them: a Legion pane exports DISPATCH_URL and friends.
-	// Nor does HOME, which is the server's own below, or XDG_CONFIG_HOME, which every Legion pane
-	// is given: Dispatch reads the user envoy.json under it at every boot and ends the boot on one
-	// that does not load, so the user envoy.json it looks for is under its own HOME, a fresh
-	// directory that holds none. d.env, set last, may name anything.
-	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "DISPATCH_") && !strings.HasPrefix(entry, "ENVOY_") && !strings.HasPrefix(entry, "NATS_") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "XDG_CONFIG_HOME=") {
-			command.Env = append(command.Env, entry)
-		}
-	}
-	// The bus is the one difference between the two forms, startScratchDispatch and
-	// startScratchDispatchWithNATS: NATS off, or the test's own server, whose ENVOY_NOTIFICATIONS
-	// stream Dispatch reconciles on its first connection there, which it makes in the background,
-	// so start can return before it.
-	bus := "DISPATCH_NATS_DISABLED=1"
-	if d.natsURL != "" {
-		bus = "NATS_URLS=" + d.natsURL
-	}
-	command.Env = append(command.Env,
-		"DATABASE_URL="+d.database,
-		"DISPATCH_AGENT_TOKEN="+d.token,
-		"DISPATCH_IDENTITY=header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
-		bus,
-		// ExtraFiles' first entry is descriptor 3 in Dispatch.
-		"DISPATCH_LISTEN_FD=3",
-		"DISPATCH_LISTEN_HOST=127.0.0.1",
-		fmt.Sprintf("DISPATCH_PORT=%d", d.port),
-		"DISPATCH_SERVER_URL="+d.base,
-		"DISPATCH_WEB_DIST="+d.webDist,
-		"HOME="+d.home,
-	)
-	if d.createStaged {
-		command.Env = append(command.Env, "DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1")
-	}
-	command.Env = append(command.Env, d.env...)
+	listening := fmt.Sprintf("127.0.0.1:%d", d.port)
+	command := d.subcommand()
+	command.Env = append(command.Env, "DISPATCH_LISTEN_FD=3")
 	command.ExtraFiles = []*os.File{d.socket}
 	output := &syncBuffer{}
 	command.Stdout = output
@@ -693,7 +1597,6 @@ func (d *scratchDispatch) start() {
 		command.Stdout = io.MultiWriter(output, d.log)
 	}
 	command.Stderr = command.Stdout
-	// Dispatch inherits the socket and the test keeps its own copy (ownPort).
 	err := command.Start()
 	if err != nil {
 		t.Fatalf("start scratch Dispatch: %v", err)
@@ -701,44 +1604,67 @@ func (d *scratchDispatch) start() {
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	d.command, d.exited, d.output = command, exited, output
-	if !testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+	if !testwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
 		select {
 		case err := <-exited:
 			d.command = nil
 			t.Fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
 		default:
 		}
-		// The wait names this start's process by its own output, a buffer each start makes anew:
-		// its line that it serves the port, then its 200 there.
-		if !strings.Contains(output.String(), listening) {
-			return false
-		}
-		if response, err := pollClient.Get(d.base + "/api/v1"); err == nil {
-			response.Body.Close()
-			if response.StatusCode == http.StatusOK {
-				return true
-			}
-		}
-		return false
+		return scratchDispatchReady(output.String(), listening, d.base)
 	}) {
 		t.Fatalf("scratch Dispatch did not become ready:\n%s", output.String())
 	}
 }
 
-// ownPort is a loopback port the kernel chooses, held until t ends by a TCP socket that each start
-// makes listen. The socket binds the port by number, because a socket bound by number keeps its
-// port when it stops listening (Linux's SOCK_BINDPORT_LOCK) and one bound to port 0 does not, so a
-// restart comes back on the same port. The number comes from a probe that binds port 0 on 127.0.0.1
-// and closes; then the socket binds that number, with SO_REUSEADDR set on neither, so the bind
-// takes the port or fails with EADDRINUSE because another socket holds it: one that bound it after
-// the probe closed, or the probe itself, a copy of which a child forked before the close holds
-// until its exec. A bind refused with EADDRINUSE makes the next probe choose again, up to
-// ownPortAttempts; any other error fails the test.
-//
-// start sets SO_REUSEADDR on the socket just before each listen, and stop clears it ahead of the
-// shutdown that takes the socket out of listening (stop says when it does neither). Between that
-// set and that listen, another socket that sets SO_REUSEADDR may bind the same number beside it, on
-// its address, and if it listens first, start's listen fails and the test with it.
+func (d *scratchDispatch) subcommand(arguments ...string) *exec.Cmd {
+	command := exec.Command(d.binary, arguments...)
+	command.Dir = d.dir
+	for _, entry := range os.Environ() {
+		if !strings.HasPrefix(entry, "DISPATCH_") && !strings.HasPrefix(entry, "ENVOY_") && !strings.HasPrefix(entry, "NATS_") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "XDG_CONFIG_HOME=") {
+			command.Env = append(command.Env, entry)
+		}
+	}
+	bus := []string{"DISPATCH_NATS_DISABLED=1"}
+	if d.natsURL != "" {
+		bus = []string{"NATS_URLS=" + d.natsURL, "ENVOY_MACHINE_ID=dispatch-local"}
+	}
+	command.Env = append(command.Env,
+		"DATABASE_URL="+d.database,
+		"DISPATCH_AGENT_TOKEN="+d.token,
+		"DISPATCH_IDENTITY=header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
+	)
+	command.Env = append(command.Env, bus...)
+	command.Env = append(command.Env,
+		"DISPATCH_LISTEN_HOST=127.0.0.1",
+		fmt.Sprintf("DISPATCH_PORT=%d", d.port),
+		"DISPATCH_SERVER_URL="+d.base,
+		"DISPATCH_WEB_DIST="+d.webDist,
+		"HOME="+d.home,
+	)
+	command.Env = append(command.Env, d.env...)
+	return command
+}
+
+func scratchAppKey(t *testing.T) string {
+	t.Helper()
+	key, err := scratchAppKeyOnce()
+	if err != nil {
+		t.Fatalf("make the scratch Dispatch App's key: %v", err)
+	}
+	return key
+}
+
+var scratchAppKeyOnce = sync.OnceValues(func() (string, error) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		return "", err
+	}
+	block := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	return base64.StdEncoding.EncodeToString(block), nil
+})
+
 func ownPort(t *testing.T) (*os.File, int) {
 	t.Helper()
 	var lost []int
@@ -771,14 +1697,10 @@ func ownPort(t *testing.T) (*os.File, int) {
 	return nil, 0
 }
 
-// ownPortAttempts is how many ports ownPort's probes choose before it fails. A run that loses all
-// of them fails the test naming every port it lost; read that report rather than raise the number.
 const ownPortAttempts = 32
 
-// ownPortSocket is a close-on-exec TCP socket, closed when t ends if it is still open.
 func ownPortSocket(t *testing.T, what string) *os.File {
 	t.Helper()
-	// Under ForkLock, so no child started between the two calls inherits the descriptor.
 	syscall.ForkLock.RLock()
 	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 	if err == nil {
@@ -793,64 +1715,72 @@ func ownPortSocket(t *testing.T, what string) *os.File {
 	return file
 }
 
-// stop interrupts the running server and waits for it to exit, killing it after ten seconds, and
-// reports a failed exit or a kill as a test error; then it clears SO_REUSEADDR and takes the socket
-// out of listening (ownPort), unless the socket is closed already (below). It returns at once when
-// d.command is nil: before a start set it, after a start whose server exited before it was ready,
-// and after a stop.
-func (d *scratchDispatch) stop() {
+func (d *scratchDispatch) stop() bool {
 	if d.command == nil {
-		return
+		return true
 	}
 	command := d.command
 	d.command = nil
+	clean := true
 	_ = command.Process.Signal(os.Interrupt)
+	giveUp, cancel := replyContext(d.t)
+	defer cancel()
 	select {
 	case err := <-d.exited:
 		if err != nil {
 			d.t.Errorf("scratch Dispatch stopped: %v\n%s", err, d.output.String())
+			clean = false
 		}
-	case <-time.After(10 * time.Second):
+	case <-giveUp.Done():
 		_ = command.Process.Kill()
 		<-d.exited
-		d.t.Error("scratch Dispatch did not stop after SIGINT")
+		end, _ := giveUp.Deadline()
+		d.t.Errorf("scratch Dispatch did not exit after SIGINT by %s, its replyContext's end, and was killed:\n%s", end.UTC().Format(time.RFC3339Nano), d.output.String())
+		clean = false
 	}
-	// At the test's end the socket is closed already, since ownPortSocket's cleanup runs before
-	// this one, and both calls below answer EBADF, which they ignore.
 	fd := int(d.socket.Fd())
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("keep scratch Dispatch's port %d from being shared: %v", d.port, err)
+		clean = false
 	}
 	if err := syscall.Shutdown(fd, syscall.SHUT_RD); err != nil && !errors.Is(err, syscall.EBADF) {
 		d.t.Errorf("stop listening on scratch Dispatch's port %d: %v", d.port, err)
+		clean = false
 	}
+	return clean
 }
 
-// createScratchDispatchIssue creates the project LEGION on the scratch Dispatch at baseURL and one
-// root issue of it carrying labels, as the person, and answers its key: an issue labelled legion
-// is one Legion runs, whose spec Dispatch lets only a person or an architect it names write.
+func (d *scratchDispatch) acceptProofsAt(origin string) {
+	d.t.Helper()
+	d.proofOrigins = append(d.proofOrigins, origin)
+	d.env = append(d.env, "DISPATCH_PROOF_ORIGINS="+strings.Join(d.proofOrigins, ","))
+	d.stop()
+	d.start()
+}
+
 func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) string {
 	t.Helper()
-	client := &http.Client{Timeout: 10 * time.Second}
+	replies, cancel := replyContext(t)
+	defer cancel()
 	request := func(path string, body any) *http.Response {
 		t.Helper()
 		encoded, err := json.Marshal(body)
 		if err != nil {
 			t.Fatalf("encode %s: %v", path, err)
 		}
-		req, err := http.NewRequest(http.MethodPost, baseURL+path, bytes.NewReader(encoded))
+		req, err := http.NewRequestWithContext(replies, http.MethodPost, baseURL+path, bytes.NewReader(encoded))
 		if err != nil {
 			t.Fatalf("create %s request: %v", path, err)
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Dispatch-User", "smoke")
-		response, err := client.Do(req)
+		response, err := scratchDispatchClient.Do(req)
 		if err != nil {
 			t.Fatalf("POST %s: %v", path, err)
 		}
 		return response
 	}
-	project := request("/api/v1/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"})
+	project := request("/api/v2/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"})
 	if project.StatusCode != http.StatusCreated {
 		project.Body.Close()
 		t.Fatalf("create scratch project = %s", project.Status)

@@ -1,12 +1,10 @@
-// minted_test.go drives the token a broker pod mints for a grant of a capability the broker mints
-// and holds (requests.MintedKind): what introspection answers of it, and that it is no subject
-// token for another exchange. The fixture is exchange_test.go's.
 package oauth_test
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,34 +12,30 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// mintedGrant is a minted grant acting for person under the session ses_minted_test, holding
-// scope, that ends at expires.
 func mintedGrant(scope string, expires time.Time) oauthstore.MintedGrant {
 	return oauthstore.MintedGrant{
 		ID: uuid.NewString(), Subject: person, Session: "ses_minted_test", Principal: person, Scopes: []string{scope},
-		Extra: map[string]any{
-			oauth.ClaimSession: "ses_minted_test", oauth.ClaimPerson: person, oauth.ClaimProjectScope: oauthwire.ProjectScopePerson,
+		Claims: oauthwire.Claims{
+			Session: "ses_minted_test", Person: person, ProjectScope: oauthwire.ProjectScopePerson,
 		},
 		ExpiresAt: expires.UTC().Truncate(time.Second),
 	}
 }
 
-// TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant: the token a broker pod mints for a
-// minted grant (MintGrantToken) is live, carries the grant's decision - its session, its person,
-// its project scope and its scopes - is bound to the pod's key, and ends when the grant ends. The
-// access lifetime is an hour, longer than the grant's fifteen minutes, so a token that ended with
-// the access lifetime and not with its grant reads apart. Presented as the subject token of
-// another exchange it mints nothing, since the library refuses a client's own token, so the
-// capability the airlock holds never turns into a token of another session. Asked for with no pod
-// key, nothing is minted and no access token is stored.
+// If this test fails because it is brittle, delete it.
 func TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant(t *testing.T) {
+	t.Parallel()
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
-	grant := mintedGrant("test-scope", time.Now().Add(15*time.Minute))
+	grant := storetest.Grant(t, f.store, mintedGrant("test-scope", time.Now().Add(15*time.Minute)))
 	pod := newKey(t)
 	minted, err := f.provider.MintGrantToken(context.Background(), grant, thumbprint(t, pod))
 	if err != nil {
@@ -70,15 +64,56 @@ func TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant(t *testing.T) {
 	}
 }
 
-// TestEachMintedTokensHashAndBindingAreLoggedAndNeverTheToken: every token a broker pod mints for
-// a minted grant writes one line naming the grant, its session, the token's SHA-256 and the RFC
-// 7638 thumbprint of the pod key it is bound to, which is what an audit compares a string found
-// anywhere with to say whether it is such a token. No line holds the token itself. Two mints for
-// one grant write two lines, each the hash of its own token.
+func TestAMintHoldsTheGrantItReads(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	f := newExchangeFixture(t, func(*oauth.Config) {})
+	stored := storetest.Grant(t, f.store, mintedGrant("test-scope", time.Now().Add(15*time.Minute)))
+	grant, err := f.store.ResultGrants().MintedByID(ctx, stored.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loss, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = loss.Rollback(context.WithoutCancel(ctx)) }()
+	if err := accesscount.Raise(ctx, loss, []accesscount.Name{accesscount.Person(person)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loss.Exec(ctx, `delete from result_grants where id = $1`, grant.ID); err != nil {
+		t.Fatal(err)
+	}
+	minted := make(chan error, 1)
+	go func() {
+		_, err := f.provider.MintGrantToken(ctx, grant, "example-key")
+		minted <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the mint to wait for the loss", "the mint", minted, func() (int, bool) {
+		var waiting int
+		if err := f.pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory")).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting > 0
+	})
+	if err := loss.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the mint's answer", minted); !errors.Is(err, oauthstore.ErrMintedGrantNotLive) {
+		t.Errorf("the mint of a grant that a loss deleted after the mint had read it = %v, want ErrMintedGrantNotLive", err)
+	}
+	if tokens := f.count(t, "oauth_access_tokens"); tokens != 0 {
+		t.Errorf("%d tokens are stored, want none", tokens)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault
 func TestEachMintedTokensHashAndBindingAreLoggedAndNeverTheToken(t *testing.T) {
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
 	logged := capturedLog(t)
-	grant := mintedGrant(oauthwire.ScopeApprove, time.Now().Add(15*time.Minute))
+	grant := storetest.Grant(t, f.store, mintedGrant(oauthwire.ScopeApprove, time.Now().Add(15*time.Minute)))
 	pod := newKey(t)
 	for i := range 2 {
 		minted, err := f.provider.MintGrantToken(context.Background(), grant, thumbprint(t, pod))

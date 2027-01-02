@@ -1,53 +1,29 @@
 package asof
 
-import "slices"
+import (
+	"slices"
+	"strings"
 
-// The shadows of an issue and of the tables its own write keeps beside it: issue_links
-// (blocked_by), issue_external_links and issue_components (its own attachment). Each reads the
-// issue's state from its newest issue.created, issue.updated or issue.closed payload at the cut,
-// by seq: the payload holds the issue row as that write left it (model.IssueEventPayload, built
-// from the issue the write read back). An issue whose first such event is later than the cut did
-// not exist at the cut and is in no shadow.
-
-// issueStateTypes are the events whose payload is the whole issue. The predicate of the partial
-// index events_issue_state (migration 20261120004315) names exactly these types, in this order,
-// so that the planner can prove that the index serves the shadow's read, and the predicate of
-// events_issue_activity names every other type as not these (issueActivityAt): a change here
-// needs new indexes.
-var issueStateTypes = []string{"issue.created", "issue.updated", "issue.closed"}
-
-// IssueStateTypes are the event types the issues shadow reads an issue's state from, in the order
-// of the predicates of events_issue_state and events_issue_activity.
-func IssueStateTypes() []string { return slices.Clone(issueStateTypes) }
-
-// issueClaimTypes are the events whose payload is the issue's claim alone
-// (model.IssueClaimEventPayload). The predicate of the partial index events_issue_claim names
-// exactly these types, in this order, so that the planner can prove that the index serves the
-// claim's read (issueClaimAt): a change here needs a new index.
-var issueClaimTypes = []string{"issue.claimed", "issue.released"}
-
-// IssueClaimTypes are the event types the issues shadow reads an issue's claim from, in the order
-// of the predicate of events_issue_claim.
-func IssueClaimTypes() []string { return slices.Clone(issueClaimTypes) }
-
-// The type lists of the issues' shadows as SQL lists (sqlList), each quoted once.
-var (
-	issueStateList = sqlList(issueStateTypes)
-	issueClaimList = sqlList(issueClaimTypes)
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// issueStateAt is the newest whole-issue event of the issue aliased issue at the cut, by seq:
-// its seq, its created_at and its payload. One owner's seq is its events' commit order, which
-// created_at, each transaction's start, is not.
-//
-// The seq is found first from events_issue_state alone, which includes created_at, and only the
-// one event that holds it is read from the table (an issue's seq is unique, events_issue_key_seq_key).
-// A read that compared each event's created_at from the table fetched every event of an issue made
-// after the cut and found none: at an early cut most issues are such issues, and an issue read,
-// whose children's progress reads every issue, spent 1.2 to 1.6 s in those fetches on a copy of
-// production's event log. The outer LIMIT keeps the read a subquery of one row; without it the
-// planner flattens it into the statement, counts a fraction of a row for each issue, and plans
-// the issue listing as if it held a few dozen issues (87 s on the copy).
+var issueStateTypes = []string{"issue.created", "issue.updated", "issue.closed"}
+
+func IssueStateTypes() []string { return slices.Clone(issueStateTypes) }
+
+var issueClaimTypes = []string{"issue.claimed", "issue.released"}
+
+func IssueClaimTypes() []string { return slices.Clone(issueClaimTypes) }
+
+var (
+	issueStateList = sqlList(IssueStateTypes())
+	issueClaimList = sqlList(IssueClaimTypes())
+)
+
+func IssueStateList() string { return issueStateList }
+
+var issuesShadowVersionText = versions.TextOf("v")
+
 func issueStateAt(issue, cut string) string {
 	return `select e.seq, e.created_at, e.payload from public.events e
 			where e.issue_key = ` + issue + `.key and e.type in ` + issueStateList + `
@@ -59,12 +35,6 @@ func issueStateAt(issue, cut string) string {
 			limit 1`
 }
 
-// issueClaimAt is the claim of the issue aliased issue at the cut, its newest state at the cut
-// being state: the claim of whichever is newer by seq, that state's payload or the issue's newest
-// issue.claimed or issue.released at the cut, which carries the claim alone; SQL null for no
-// claim. It is a scalar subquery of the shadow's select list, one for each claim column, so a
-// statement that reads neither column reads no claim: PostgreSQL drops a select-list column of an
-// inlined WITH member that the statement does not read, and a lateral join it cannot drop.
 func issueClaimAt(issue, state, cut string) string {
 	return `(select ` + jsonValue("x.claim") + ` from (
 			select ` + state + `.seq, ` + state + `.payload->'claim' as claim
@@ -76,64 +46,11 @@ func issueClaimAt(issue, state, cut string) string {
 		) x order by x.seq desc limit 1)`
 }
 
-// issueActivityAt is aggregate, over e, of the events at the cut of the issue aliased i that are
-// not whole-issue events, as a scalar subquery. Its predicate names the type list of
-// events_issue_activity, so that the read reads that index alone; that index's predicate also
-// holds issue_key is not null, which e.issue_key = i.key implies.
 func issueActivityAt(aggregate, cut string) string {
 	return `(select ` + aggregate + ` from public.events e
 				where e.issue_key = i.key and e.type not in ` + issueStateList + ` and e.created_at <= ` + cut + `)`
 }
 
-// issuesShadow is decision 2's issues. Columns that no write changes after the insert (key,
-// project_key, number, created_by, created_at) are the row's. Every other column is the newest
-// payload's, a key a payload of an older shape lacks reading as the column's default (repo before
-// event 3,946), with these exceptions:
-//
-//   - claimed_by and claimed_at: the claim of whichever is newer by seq, that payload or the
-//     newest issue.claimed or issue.released, which carries the claim alone (issueClaimAt).
-//
-//   - last_seq: the newest seq of the issue's events at the cut, as the append sets it
-//     (events.Broker.QueueAppend).
-//
-//   - updated_at: the latest created_at of the issue's events at the cut, which the append keeps
-//     with greatest(), or the payload's own updated_at when that is later.
-//
-//     Each of the two is the greater of what the issue's whole-issue events at the cut give, read
-//     from events_issue_state (the newest of them is the state's own seq), and what its other
-//     events at the cut give, read from events_issue_activity (issueActivityAt), each from the
-//     index alone. One index of every event of the issue would serve the newest state's read too,
-//     and the planner, which takes an issue to hold a few events at an early cut, then read the
-//     state of a busy issue from it and sorted its events.
-//
-//   - closed_at: the newest payload's alone, never the row's. The payload is the record of the
-//     close: a close's issue.closed carries the stamp that the row keeps, which the close takes
-//     after its asks' document writes (clock_timestamp(), api/issue_patch.go), and a later write
-//     of the issue, a reopen included, appends a payload of its own and changes no earlier one.
-//     A close written before INFRA-4620 holds the first stamp, the start of its transaction.
-//     That is earlier than the row's stamp by at most the length of the close's own transaction.
-//     Every read at a cut has that error already, since an event's created_at is the start of its
-//     transaction (a write that commits after the cut can read as made before it), so closed_at
-//     is not named absent. At a cut inside a close's own transaction, after its start and before
-//     its stamp, closed_at can be later than the cut.
-//
-//   - rank: the payload's, in the column's collation "C" (migration 0049): rank compares its
-//     base-62 digits as bytes, and a text read from a payload takes the database's default
-//     collation, which orders the ranks U, Z and a as a, U, Z.
-//
-//   - search and title_lexemes: what the issues_search trigger computes, from the title at the
-//     cut and the primary document's newest version at the cut (issue_search_vector, title_lexemes),
-//     never the present text.
-//
-//   - tasks_done, tasks_total and tasks_version: the row's present values. Progress at a cut is
-//     counted in Go from the primary document's version at the cut (decision 9).
-//
-//   - last_event_at and last_event_at_seq: SQL null, as a row holds the pair before
-//     20261125144002 fills it. A reader takes a null pair for unknown and probes the event of
-//     last_seq instead (api's priorityReadQuery), here the shadow's last_seq at the cut, so it
-//     reads the issue's newest event at the cut. The row's present pair names the issue's newest
-//     event now, which can be later than the cut, and the pair at the cut is that same probe; so
-//     the shadow reads neither, and a statement pays nothing for the two columns.
 func issuesShadow(cut string) string {
 	title := `coalesce(s.payload->>'title', '')`
 	return `select i.key as key,
@@ -154,7 +71,7 @@ func issuesShadow(cut string) string {
 		(s.payload->>'closed_at')::timestamptz as closed_at,
 		greatest(s.seq, ` + issueActivityAt("max(e.seq)", cut) + `) as last_seq,
 		public.issue_search_vector(i.key, ` + title + `, (
-			select v.markdown from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
+			select ` + issuesShadowVersionText + ` from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
 			where a.issue_key = i.key and a.is_primary and v.created_at <= ` + cut + `
 			order by v.number desc limit 1)) as search,
 		(coalesce(s.payload->>'rank', '') collate "C") as rank,
@@ -168,58 +85,139 @@ func issuesShadow(cut string) string {
 		public.title_lexemes(` + title + `) as title_lexemes,
 		s.payload->>'repo' as repo,
 		null::timestamptz as last_event_at,
-		null::bigint as last_event_at_seq
+		null::bigint as last_event_at_seq,
+		(s.payload->>'due_date')::date as due_date
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s`
 }
 
-// issueLinksShadow is each blocked_by link the issue's newest payload at the cut names (the
-// table's one kind, issue_links_kind_check). A write of blocked_by deletes the issue's links and
-// inserts the new set (writeBlockedBy, api/issue_parent.go), each with the write's now(); so a
-// present row whose created_at is at or before the cut is the row as it stood, and a link whose
-// row was written again since takes the time of the payload's own event, at which it stood.
+func deliveryRankIssueRevisionsShadow(cut string) string {
+	return `select i.key as issue_key,
+		(s.payload->>'rank_revision')::bigint as revision
+	from public.issues i
+	cross join lateral (` + issueStateAt("i", cut) + `) s
+	where (s.payload->>'rank_revision')::bigint > 0`
+}
+
+// IssueUnchangedAfter is a condition on the row issue of public.issues: that no write has touched the
+// issue since the cut, so that a read at the cut may take a column from the row as it stands and
+// build nothing. That holds for a column when each write of it raises updated_at to at least the
+// time of the event that records it, and an issue is inserted with its issue.created event. It holds
+// for title, for created_by and for the columns of IssueRowsAtCut, but for closed_at. Read closed_at,
+// which can stand some seconds from the time in its event, and repo, which differs from its events on
+// old issues, from the issues view. The task counts have no past value: a write of them raises no
+// updated_at (docs.RecordTaskProgress), and the view gives today's.
+func IssueUnchangedAfter(issue, cut string) string {
+	return `(` + issue + `.updated_at <= ` + cut + `)`
+}
+
+// IssueThen joins, under the name issue, the columns of one issue as it stood at the cut to a from
+// list that holds its row of public.issues under the name row. An issue that nobody touched since the
+// cut (IssueUnchangedAfter) gives them from the row, and the issues view is not read for it.
+func IssueThen(row, cut, issue string, columns ...string) string {
+	now, then := make([]string, len(columns)), make([]string, len(columns))
+	for index, column := range columns {
+		now[index], then[index] = row+"."+column, "x."+column
+	}
+	return `
+		cross join lateral (select ` + IssueUnchangedAfter(row, cut) + ` as unchanged offset 0) ` + issue + `_unchanged
+		cross join lateral (
+			select ` + strings.Join(now, ", ") + ` where ` + issue + `_unchanged.unchanged
+			union all
+			select ` + strings.Join(then, ", ") + ` from issues x where x.key = ` + row + `.key and not ` + issue + `_unchanged.unchanged
+		) ` + issue
+}
+
+// IssueRowsAtCut selects every issue that existed at the cut, with the columns that a list filters
+// and orders its issues by. An issue that nobody touched since the cut (IssueUnchangedAfter) gives
+// them from its row as it stands, and only the others are built from their events, so a list
+// builds the issues that changed and not its whole project.
+//
+// The others come from changed, a term of the statement that builds them (IssuesChangedAfter), under
+// the names of the columns here. A list that reads its rows twice names one materialized term in
+// both, and so builds each of them once.
+//
+// The row does not hold the time an issue closed as its event does, so closed_at reads the event of
+// each closed issue, and open, which costs no such read, says only whether the issue was open.
+//
+// The statement around it goes through Bind, which gives issues and events as they stood at the
+// cut.
+func IssueRowsAtCut(cut, changed string) string {
+	return `(
+			select r.key, r.project_key, r.status, (r.rank collate "C") as rank, r.labels, r.priority, r.parent_key,
+				r.created_at, r.updated_at, r.closed_at is null as open,
+				case when r.closed_at is not null then (
+					select (e.payload->>'closed_at')::timestamptz from events e
+					where e.issue_key = r.key and e.type in ` + issueStateList + `
+					order by e.seq desc limit 1) end as closed_at
+			from public.issues r
+			where ` + IssueUnchangedAfter("r", cut) + `
+			union all
+			select i.key, i.project_key, i.status, i.rank, i.labels, i.priority, i.parent_key,
+				i.created_at, i.updated_at, i.open, i.closed_at
+			from ` + changed + ` i
+		)`
+}
+
+// IssuesChangedAfter is a condition on the row issue of the issues view at the cut: that a write has
+// touched the issue since (IssueUnchangedAfter), so that a read at the cut builds it from its events.
+func IssuesChangedAfter(issue, cut string) string {
+	return issue + `.key in (select r.key from public.issues r where not ` + IssueUnchangedAfter("r", cut) + `)`
+}
+
+func IssueAtCut(key, cut string) string {
+	return `(exists (select 1 from events state_event
+                            where state_event.issue_key = ` + key + ` and state_event.type in ` + issueStateList + `)
+                    or exists (select 1 from public.issues present_issue
+                                where present_issue.key = ` + key + ` and ` + IssueUnchangedAfter("present_issue", cut) + `))`
+}
+
+func IssuesNamingParent(parent string) string {
+	return `select e.issue_key from events e where e.type in ` + issueStateList + ` and e.payload->>'parent' = ` + parent
+}
+
+func IssuesNamingBlocker(target string) string {
+	return `select e.issue_key from events e where e.type in ` + issueStateList +
+		` and e.payload->'blocked_by' @> jsonb_build_array((` + target + `)::text)`
+}
+
 func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
 		b.target_key as target_key,
-		coalesce(l.created_at, s.created_at) as created_at
+		case when l.created_at <= ` + cut + ` then l.created_at else s.created_at end as created_at,
+		l.project_key, l.target_project_key, l.target_owner_required, l.target_parties,
+		l.copied_project_keys, l.copied_owner_required, l.copied_parties
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
 	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
-		and l.target_key = b.target_key and l.created_at <= ` + cut
+		and l.target_key = b.target_key`
 }
 
-// issueExternalLinksShadow is each external link the issue's newest payload at the cut names. A
-// link the request gave no kind is stored as 'url' (api/issue_patch.go), and the payload, read
-// back from the table, carries the stored kind.
 func issueExternalLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		x.link->>'url' as url,
-		coalesce(nullif(x.link->>'kind', ''), 'url') as kind
+		coalesce(nullif(x.link->>'kind', ''), 'url') as kind,
+		current_keys.project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements(` + jsonArray(`s.payload->'external_links'`) + `) as x(link)
+	left join public.issue_external_links current_keys on current_keys.issue_key = i.key
+		and current_keys.url = x.link->>'url'
 	where jsonb_typeof(x.link) = 'object' and x.link->>'url' is not null`
 }
 
-// issueComponentsShadow is the issue's own attachment at the cut, read from the effective
-// attachment its newest payload carries (model.IssueComponents): the issue has a row of its own
-// exactly when that attachment is its own, mode explicit or none with no inherited_from. A write
-// deletes the row and inserts the new one with the write's now() (writeIssueComponents,
-// api/issue_components.go); a present row last written at or before the cut gives its times,
-// and one written again since takes the time of the payload's own event. The members of an
-// explicit attachment are issue_component_members, which no shadow holds: the component split is
-// left out at a cut (reason M).
 func issueComponentsShadow(cut string) string {
 	return `select i.key as issue_key,
 		s.payload->'components'->>'mode' as mode,
 		s.payload->'components'->>'reason' as reason,
-		coalesce(c.created_at, s.created_at) as created_at,
-		coalesce(c.updated_at, s.created_at) as updated_at
+		case when c.updated_at <= ` + cut + ` then c.created_at else s.created_at end as created_at,
+		case when c.updated_at <= ` + cut + ` then c.updated_at else s.created_at end as updated_at,
+		c.project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
-	left join public.issue_components c on c.issue_key = i.key and c.updated_at <= ` + cut + `
+	left join public.issue_components c on c.issue_key = i.key
 	where jsonb_typeof(s.payload->'components') = 'object'
 		and s.payload->'components'->>'mode' in ('explicit', 'none')
 		and s.payload->'components'->>'inherited_from' is null`

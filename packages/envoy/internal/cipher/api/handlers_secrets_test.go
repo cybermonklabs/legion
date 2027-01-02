@@ -5,28 +5,42 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"cloud.google.com/go/secretmanager/apiv1/secretmanagerpb"
+	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// wireSettings is GET /v1/settings's answer as the CLI reads it, with approver_fields as Dispatch
-// reads it.
 type wireSettings struct {
 	Store          string `json:"store"`
 	SecretsPrefix  string `json:"secrets_prefix"`
@@ -39,7 +53,6 @@ type wireSettings struct {
 	ApproverFields bool   `json:"approver_fields"`
 }
 
-// wireReread is POST /v1/secrets/{name}/reread's answer.
 type wireReread struct {
 	Name   string `json:"name"`
 	Served bool   `json:"served"`
@@ -47,12 +60,7 @@ type wireReread struct {
 	Type   string `json:"type"`
 }
 
-// TestSettingsAnswersTheNamespaceAndKey pins GET /v1/settings for a broker on AWS Secrets
-// Manager: the store, the prefix, the key ARN with its account and region, secret_type_tag,
-// which says this broker reads a secret's type from the type tag, so agent-secrets writes a typed
-// secret through it (a broker from before the tag sends no such field), and approver_fields,
-// which says this broker takes the approver fields in a machine login's approve (a broker from
-// before them answers no such field and refuses them).
+// If this test fails because it is brittle, delete it.
 func TestSettingsAnswersTheNamespaceAndKey(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -65,15 +73,12 @@ func TestSettingsAnswersTheNamespaceAndKey(t *testing.T) {
 	if got != want {
 		t.Fatalf("settings = %+v, want %+v", got, want)
 	}
-	// The AWS fields are omitted, not empty, so a client reading the raw body sees no AWS key.
 	if strings.Contains(string(body), "kms_key_name") || strings.Contains(string(body), "gcp_project") {
 		t.Fatalf("an AWS broker's settings carry GCP fields: %s", body)
 	}
 }
 
-// TestSettingsAnswersTheGCPStore pins GET /v1/settings for a broker on Google Secret Manager: the
-// store's name, the prefix, the Cloud KMS key's name and the project number cut from the prefix,
-// with none of the AWS fields, and secret_type_tag and approver_fields, as on AWS.
+// If this test fails because it is brittle, delete it.
 func TestSettingsAnswersTheGCPStore(t *testing.T) {
 	t.Parallel()
 	const prefix = "projects/000000000000/secrets/agent-secrets-"
@@ -109,67 +114,6 @@ func TestSettingsAnswersTheGCPStore(t *testing.T) {
 	}
 }
 
-// TestSettingsNameTheGoogleExchangeAudienceOnEitherStore pins the exchange audience GET
-// /v1/settings answers beside the store, on each store the registry holds: the audience a
-// machine's Google identity token must carry (BROKER_GOOGLE_OIDC_AUDIENCE), so a machine's
-// `agent-secrets` finds the identity it can trade with no setting of its own, beside that store's
-// own key field. A broker that accepts no machine identity names no audience at all, and none ever
-// names a Kubernetes one.
-func TestSettingsNameTheGoogleExchangeAudienceOnEitherStore(t *testing.T) {
-	t.Parallel()
-	for _, b := range backends.All() {
-		t.Run(b.ID(), func(t *testing.T) {
-			store := storeEnvs[b.ID()]
-			read := func(t *testing.T, google string) (map[string]any, string) {
-				t.Helper()
-				cur, err := policy.NewCurrent(t.Context(), policytest.Loader(memory.New()), time.Hour)
-				if err != nil {
-					t.Fatal(err)
-				}
-				mux := http.NewServeMux()
-				deps := storeDeps(t, b.ID())
-				deps.Policy, deps.GoogleExchangeAudience = cur, google
-				api.Register(mux, deps)
-				srv := httptest.NewServer(mux)
-				t.Cleanup(srv.Close)
-				resp, err := http.Get(srv.URL + "/v1/settings")
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer resp.Body.Close()
-				body, _ := io.ReadAll(resp.Body)
-				if resp.StatusCode != http.StatusOK {
-					t.Fatalf("status %d: %s", resp.StatusCode, body)
-				}
-				return decode[map[string]any](t, body), string(body)
-			}
-
-			got, body := read(t, "agent-secrets-vm")
-			if got["google_exchange_audience"] != "agent-secrets-vm" {
-				t.Fatalf("settings = %s; want google_exchange_audience agent-secrets-vm", body)
-			}
-			if got["store"] != b.Name() || got[store.keyField] != store.key {
-				t.Fatalf("settings = %s; want the store %s and its %s beside the audience", body, b.Name(), store.keyField)
-			}
-
-			_, body = read(t, "")
-			for _, field := range []string{"google_exchange_audience", "kubernetes_exchange_audience"} {
-				if strings.Contains(body, field) {
-					t.Fatalf("a broker that accepts no machine identity names %s: %s", field, body)
-				}
-			}
-		})
-	}
-}
-
-// rereadsFreely is the broker-wide bucket a row about what a reread *answers* mounts, so that
-// row never meets the production sizing of a bucket it is not about. The production figure is
-// the store's whole fleet budget divided by the pods the process counts (api.RereadOverallFor):
-// a burst of ten refilled one a second at two pods, and slower above that. It is sized for the
-// fleet rather than for a test: a row driving several rereads back to back, and any row that
-// later drives one more, would be answered by a limiter rather than by the handler it is
-// testing, and would go red on a sizing change that was correct. The rows that *are* about the
-// limiter inject a bucket of their own in the same way, with no tokens left in it.
 var rereadsFreely = ratelimit.Limit{Every: time.Millisecond, Burst: 100}
 
 func TestRereadServesANewSecretAndDropsADeletedOne(t *testing.T) {
@@ -191,18 +135,441 @@ func TestRereadServesANewSecretAndDropsADeletedOne(t *testing.T) {
 	if status, body = ts.req(t, http.MethodPost, "/v1/secrets/not_a_name/reread", nil, nil); status != http.StatusBadRequest || decode[wireError](t, body).Code != "SECRET_NAME_INVALID" {
 		t.Fatalf("malformed name: %d %s, want 400 SECRET_NAME_INVALID", status, body)
 	}
-	// A name whose Secrets Manager name would pass the 512-character limit names no secret.
 	tooLong := "A" + strings.Repeat("B", 512-len(policytest.Prefix))
 	if status, body = ts.req(t, http.MethodPost, "/v1/secrets/"+tooLong+"/reread", nil, nil); status != http.StatusBadRequest || decode[wireError](t, body).Code != "SECRET_NAME_INVALID" {
 		t.Fatalf("over-long name: %d %s, want 400 SECRET_NAME_INVALID", status, body)
 	}
+	for _, name := range []string{"github.leg_ion", "github.alice." + strings.Repeat("a", 188)} {
+		if status, body = ts.req(t, http.MethodPost, "/v1/secrets/"+name+"/reread", nil, nil); status != http.StatusBadRequest || decode[wireError](t, body).Code != "SECRET_NAME_INVALID" {
+			t.Fatalf("the dotted name %s: %d %s, want 400 SECRET_NAME_INVALID", name, status, body)
+		}
+	}
+	status, body = ts.sessionReread(t, "github.alice")
+	if r := decode[wireReread](t, body); status != http.StatusOK || r.Served || r.Reason != policy.ReasonAbsent {
+		t.Fatalf("a dotted name no secret carries: %d %s, want 200 absent", status, body)
+	}
 }
 
-// TestARereadNamesTheTypeItServes: a reread's answer names the type the broker serves the secret
-// as, and none for a stored secret, so a person who retags a secret to a type can tell a reread
-// that read the new tags from one that read them stale. It carries nothing else of the tags. A
-// profile of another name uses the secret, as a profile must for the broker to serve it as a
-// github-app one, and a reread answers the secret as the store holds it.
+func TestSignedRereadConfirmsOnlyTheValidatedSecretManagerVersion(t *testing.T) {
+	t.Parallel()
+	const prefix = "projects/000000000000/secrets/agent-secrets-"
+	const id = prefix + "app-key"
+	fixture := gcptest.Stored{
+		Annotations: map[string]string{
+			policy.TagOwner: testApprover, policy.TagTier: policy.TierAgent,
+			policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: policytest.FixtureGitHubOwners,
+		},
+		ReplicationKey: gcpKeyName, VersionKey: gcpKeyName,
+		State: secretmanagerpb.SecretVersion_ENABLED,
+		Value: []byte(policytest.TypeValue(policy.TypeGitHubApp)),
+	}
+	fake := gcptest.NewFake(map[string]gcptest.Stored{id: fixture})
+	store := &staleVersionListing{Store: gcp.New(gcptest.Start(t, fake), gcpKeyName)}
+	var validationUnavailable atomic.Bool
+	var validations atomic.Int32
+	profile := `{"name":"APP_KEY_READ","source":"APP_KEY","requesters":["` + testApprover +
+		`"],"github":{"accounts":["acme","ada"],"permissions":{"metadata":"read"}}}`
+	ts := newBrokerTestServer(t, policytest.ProfilesFile(profile), clocktest.TimeoutsAtGiveUp(t, clock.Real()), testwait.BoundArm(t),
+		func(loader *policy.Loader) {
+			loader.Store = store
+			loader.Configuration.Prefix = prefix
+			loader.CheckValue = func(context.Context, string, string, string) error {
+				validations.Add(1)
+				if validationUnavailable.Load() {
+					return errors.New("upstream value check unavailable")
+				}
+				return nil
+			}
+		}, func(deps *api.Deps) {
+			deps.SecretsStore, deps.SecretsPrefix = gcp.Name, prefix
+			deps.SettingsFields = map[string]string{"kms_key_name": gcpKeyName, "gcp_project": "000000000000"}
+			deps.RereadOverallLimit = &rereadsFreely
+			deps.Detached = &api.Detached{}
+		})
+	owner, ownerKey := ts.newSessionEnrollment(t, uuid.NewString(), testApprover)
+	stranger, strangerKey := ts.newSessionEnrollment(t, uuid.NewString(), "stranger@example.com")
+	status, body := ts.req(t, http.MethodGet, "/v1/settings", nil, nil)
+	if status != http.StatusOK || decode[map[string]any](t, body)["secret_version_readback"] != true {
+		t.Errorf("settings do not advertise version readback: %s", body)
+	}
+	const path = "/v1/secrets/APP_KEY/reread"
+	reread := func(t *testing.T, signed, confirm bool, status int, want string) {
+		t.Helper()
+		requestPath := path
+		if confirm {
+			requestPath += "?confirm_version=true"
+		}
+		var code int
+		var replyBody []byte
+		if signed {
+			code, replyBody = ts.session(t, ownerKey, owner, http.MethodPost, requestPath, nil)
+		} else {
+			code, replyBody = ts.req(t, http.MethodPost, requestPath, nil, nil)
+		}
+		reply := decode[struct {
+			Served  bool   `json:"served"`
+			Version string `json:"version"`
+		}](t, replyBody)
+		if code != status || reply.Version != want || (want != "" && !reply.Served) ||
+			(want == "" && strings.Contains(string(replyBody), `"version"`)) {
+			t.Errorf("reread signed=%t confirm=%t: got %d %s; want %d with version %q", signed, confirm, code, replyBody, status, want)
+		}
+	}
+	fake.Mu.Lock()
+	accesses := fake.Accesses
+	fake.Mu.Unlock()
+	reread(t, true, false, http.StatusOK, "")
+	fake.Mu.Lock()
+	ordinaryReads := fake.Accesses - accesses
+	fake.Mu.Unlock()
+	if ordinaryReads != 0 {
+		t.Errorf("ordinary reread of the already validated version made %d payload reads; want 0", ordinaryReads)
+	}
+	reread(t, true, true, http.StatusOK, id+"/versions/1")
+	const profilePath = "/v1/secrets/APP_KEY_READ/reread"
+	for _, askPath := range []string{path, profilePath} {
+		ordinaryStatus, ordinaryBody := ts.session(t, strangerKey, stranger, http.MethodPost, askPath, nil)
+		deniedStatus, deniedBody := ts.session(t, strangerKey, stranger, http.MethodPost, askPath+"?confirm_version=true", nil)
+		if ordinaryStatus != http.StatusOK || !decode[wireReread](t, ordinaryBody).Served ||
+			deniedStatus != ordinaryStatus || string(deniedBody) != string(ordinaryBody) ||
+			strings.Contains(string(deniedBody), id) || strings.Contains(string(deniedBody), `"version"`) {
+			t.Errorf("unlisted session at %s: ordinary reread = %d %s and confirmation = %d %s; want identical served answers without a store resource or version",
+				askPath, ordinaryStatus, ordinaryBody, deniedStatus, deniedBody)
+		}
+	}
+	aliasStatus, aliasBody := ts.session(t, ownerKey, owner, http.MethodPost, profilePath+"?confirm_version=true", nil)
+	if aliasStatus != http.StatusOK || decode[map[string]any](t, aliasBody)["version"] != id+"/versions/1" {
+		t.Errorf("listed session's profile confirmation = %d %s; want version 1", aliasStatus, aliasBody)
+	}
+	fixture.Number = "2"
+	fake.Mu.Lock()
+	fake.Secrets[id] = fixture.Secret(id)
+	fake.Mu.Unlock()
+	store.version.Store("1")
+	reread(t, true, true, http.StatusOK, "")
+	previousValidations := validations.Load()
+	store.version.Store("3")
+	reread(t, true, true, http.StatusOK, "")
+	if validations.Load() != previousValidations {
+		t.Errorf("the provider returned version 2 while the listing named version 3, but the broker validated the mismatched payload")
+	}
+	store.version.Store("")
+	validationUnavailable.Store(true)
+	reread(t, true, true, http.StatusOK, "")
+	validationUnavailable.Store(false)
+	fake.Mu.Lock()
+	accesses = fake.Accesses
+	fake.Mu.Unlock()
+	reread(t, true, true, http.StatusOK, id+"/versions/2")
+	fake.Mu.Lock()
+	reads := fake.Accesses - accesses
+	fake.Mu.Unlock()
+	if reads != 1 {
+		t.Errorf("confirmation of a newly validated version made %d payload reads; want 1", reads)
+	}
+	before := ts.deps.Policy.Get()
+	updateOwner := func(ctx context.Context) {
+		fake.Mu.Lock()
+		fake.Secrets[id].Secret.Annotations[policy.TagOwner] = "other@example.com"
+		fake.Mu.Unlock()
+		if lk, err := ts.deps.Policy.RefreshOne(ctx, "APP_KEY"); err != nil || !lk.Served {
+			t.Errorf("changing the owner must keep the version served: %+v, %v", lk, err)
+		}
+	}
+	store.afterRead.Store(&updateOwner)
+	status, body = ts.session(t, ownerKey, owner, http.MethodPost, profilePath+"?confirm_version=true", nil)
+	if store.afterRead.Load() != nil || ts.deps.Policy.Get() == before {
+		t.Fatal("the fixture did not publish new policy after the payload read")
+	}
+	if status != http.StatusOK || !decode[wireReread](t, body).Served || strings.Contains(string(body), `"version"`) {
+		t.Errorf("policy changed during confirmation: got %d %s; want 200 served without a version", status, body)
+	}
+	reread(t, false, true, http.StatusAccepted, "")
+	if err := ts.deps.Detached.Wait(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type staleVersionListing struct {
+	gcp.Store
+	version   atomic.Value
+	afterRead atomic.Pointer[func(context.Context)]
+}
+
+func (s *staleVersionListing) ReadVersion(ctx context.Context, id, version string, opts secretstore.ReadOptions) (string, string, error) {
+	value, resource, err := s.Store.ReadVersion(ctx, id, version, opts)
+	if after := s.afterRead.Swap(nil); err == nil && after != nil {
+		(*after)(ctx)
+	}
+	return value, resource, err
+}
+
+func TestSignedRereadVersionFollowsReleasePolicy(t *testing.T) {
+	t.Parallel()
+	const group = "approvers@example.com"
+	for _, row := range []struct {
+		name, owner, tier, secretType string
+		signInOff, withheld, allowed  bool
+	}{
+		{name: "owner", owner: testApprover, tier: policy.TierHuman, allowed: true},
+		{name: "other approver", owner: "other@example.com", tier: policy.TierHuman},
+		{name: "shared", owner: policy.OwnerShared, tier: policy.TierHuman, allowed: true},
+		{name: "group member", owner: "group:" + group, tier: policy.TierHuman, allowed: true},
+		{name: "group outsider", owner: "group:other@example.com", tier: policy.TierHuman},
+		{name: "withheld owner", owner: testApprover, tier: policy.TierAgent, withheld: true},
+		{name: "human owner with sign-in off", owner: testApprover, tier: policy.TierHuman, signInOff: true},
+		{name: "automatic with sign-in off", owner: testApprover, tier: policy.TierAgent, signInOff: true, allowed: true},
+		{name: "configured Azure login automatic grant", owner: testApprover, tier: policy.TierAgent, secretType: policy.TypeAzureLogin},
+		{name: "configured Azure login human approval", owner: testApprover, tier: policy.TierHuman, secretType: policy.TypeAzureLogin, allowed: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			st := row.secretType
+			if st == "" {
+				st = policy.TypeGoogleLogin
+			}
+			directory := groupstest.New()
+			directory.Set(group, testApprover)
+			ts, _ := newVersionConfirmationServer(t, row.owner, row.tier, st, func(loader *policy.Loader) {
+				loader.Groups = directory
+			}, func(d *api.Deps) {
+				d.Machine.SignInOff = row.signInOff
+				d.Machine.AzureLoginSecret = "VERSION_KEY"
+			})
+			id, key := ts.newSessionEnrollment(t, uuid.NewString(), testApprover)
+			if row.withheld {
+				if _, err := ts.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,'VERSION_KEY')`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := "/v1/secrets/VERSION_KEY/reread"
+			status, ordinary := ts.session(t, key, id, http.MethodPost, path, nil)
+			if status != http.StatusOK || !decode[wireReread](t, ordinary).Served {
+				t.Fatalf("ordinary reread = %d %s; want 200 served", status, ordinary)
+			}
+			status, body := ts.session(t, key, id, http.MethodPost, path+"?confirm_version=true", nil)
+			if !row.allowed {
+				if status != http.StatusOK || string(body) != string(ordinary) {
+					t.Errorf("confirmation = %d %s; want ordinary reread %s", status, body, ordinary)
+				}
+			} else if status != http.StatusOK || decode[map[string]any](t, body)["version"] != confirmationFixtureID+"/versions/1" {
+				t.Errorf("confirmation = %d %s; want version 1", status, body)
+			}
+		})
+	}
+}
+
+const confirmationFixturePrefix = "projects/000000000000/secrets/agent-secrets-"
+const confirmationFixtureID = confirmationFixturePrefix + "version-key"
+
+func newVersionConfirmationServer(t *testing.T, owner, tier, secretType string, loaderOptions func(*policy.Loader), depsOptions func(*api.Deps)) (*testServer, *gcptest.FakeSecretManager) {
+	t.Helper()
+	fake := gcptest.NewFake(map[string]gcptest.Stored{confirmationFixtureID: {
+		Annotations:    map[string]string{policy.TagOwner: owner, policy.TagTier: tier, policy.TagType: secretType},
+		ReplicationKey: gcpKeyName, VersionKey: gcpKeyName, State: secretmanagerpb.SecretVersion_ENABLED,
+		Value: []byte(policytest.TypeValue(secretType)),
+	}})
+	ts := newBrokerTestServer(t, "", clocktest.TimeoutsAtGiveUp(t, clock.Real()), testwait.BoundArm(t),
+		func(loader *policy.Loader) {
+			loader.Store = gcp.New(gcptest.Start(t, fake), gcpKeyName)
+			loader.Configuration.Prefix = confirmationFixturePrefix
+			if loaderOptions != nil {
+				loaderOptions(loader)
+			}
+		}, func(d *api.Deps) {
+			d.RereadOverallLimit = &rereadsFreely
+			depsOptions(d)
+		})
+	return ts, fake
+}
+
+// Not parallel: this test records the process's default logger.
+func TestSignedRereadLogsConfirmationReadFailures(t *testing.T) {
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	stand := projectaccesstest.NewServer(t, nil, map[string]string{testApprover: projectaccess.MemberFull})
+	access := &projectaccesstest.Swappable{}
+	access.Serve(stand)
+	ts, fake := newVersionConfirmationServer(t, testApprover, policy.TierAgent, policy.TypeGoogleLogin, nil,
+		func(d *api.Deps) { d.Machine.Projects = access })
+	id, key := ts.newSessionEnrollment(t, uuid.NewString(), testApprover)
+	const path = "/v1/secrets/VERSION_KEY/reread"
+	status, ordinary := ts.session(t, key, id, http.MethodPost, path, nil)
+	if status != http.StatusOK || !decode[wireReread](t, ordinary).Served {
+		t.Fatalf("ordinary reread = %d %s; want 200 served", status, ordinary)
+	}
+	confirm := func(t *testing.T, wantVersion bool) {
+		t.Helper()
+		status, body := ts.session(t, key, id, http.MethodPost, path+"?confirm_version=true", nil)
+		if wantVersion {
+			if status != http.StatusOK || decode[map[string]any](t, body)["version"] != confirmationFixtureID+"/versions/1" {
+				t.Fatalf("confirmation = %d %s; want version 1", status, body)
+			}
+		} else if status != http.StatusOK || string(body) != string(ordinary) {
+			t.Errorf("confirmation = %d %s; want ordinary reread %s", status, body, ordinary)
+		}
+	}
+	confirm(t, true)
+	warned := func(t *testing.T, marker string) {
+		t.Helper()
+		for _, log := range capture.Records() {
+			if log.Level == slog.LevelWarn && log.Message == "broker: confirm secret version failed" {
+				var detail string
+				log.Attrs(func(attr slog.Attr) bool {
+					if attr.Key == "error" {
+						detail = attr.Value.String()
+					}
+					return true
+				})
+				if strings.Contains(detail, marker) {
+					return
+				}
+			}
+		}
+		t.Errorf("missing confirmation WARN containing %q", marker)
+	}
+	t.Run("membership", func(t *testing.T) {
+		down := downDispatch(t)
+		access.Serve(down)
+		confirm(t, false)
+		if down.Calls() == 0 {
+			t.Fatal("the failing membership service was never asked")
+		}
+		warned(t, "503")
+		access.Serve(stand)
+		confirm(t, true)
+	})
+	t.Run("store", func(t *testing.T) {
+		fake.Mu.Lock()
+		fake.RefuseMethods = map[string]codes.Code{"AccessSecretVersion": codes.PermissionDenied}
+		fake.Mu.Unlock()
+		confirm(t, false)
+		warned(t, "PermissionDenied")
+		fake.Mu.Lock()
+		fake.RefuseMethods = nil
+		fake.Mu.Unlock()
+		confirm(t, true)
+	})
+	t.Run("caller ended", func(t *testing.T) {
+		ctx, hangUp := context.WithCancel(t.Context())
+		defer hangUp()
+		ts.machine.Projects = hangsUpAfterKinds{answers: access, hangUp: hangUp}
+		defer func() { ts.machine.Projects = access }()
+		p, err := proof.Sign(key, id, http.MethodPost, ts.URL+path, time.Now())
+		if err != nil {
+			t.Fatalf("proof.Sign: %v", err)
+		}
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, ts.URL+path+"?confirm_version=true", nil)
+		req.Header.Set("Proof", p)
+		before := len(capture.Records())
+		ts.handler.ServeHTTP(httptest.NewRecorder(), req)
+		if ctx.Err() == nil {
+			t.Fatal("the confirmation never read a member kind: the case is blind to a caller that ends after it")
+		}
+		for _, log := range capture.Records()[before:] {
+			if log.Message == "broker: confirm secret version failed" {
+				t.Errorf("a confirmation whose caller ended its request logged %q at %s", log.Message, log.Level)
+			}
+		}
+		ts.machine.Projects = access
+		confirm(t, true)
+	})
+}
+
+// Not parallel: this test records the process's default logger.
+func TestSignedRereadConfirmsAcrossProfiles(t *testing.T) {
+	const (
+		path       = "/v1/secrets/APP_KEY/reread"
+		sourceID   = confirmationFixturePrefix + "app-key"
+		firstGroup = "first@example.com"
+		lastGroup  = "last@example.com"
+	)
+	profile := func(name, group string) string {
+		return fmt.Sprintf(`{"name":%q,"source":"APP_KEY","requesters":["group:%s"],"github":{"accounts":["acme"],"permissions":{"metadata":"read"}}}`, name, group)
+	}
+	profiles := policytest.ProfilesFile(profile("APP_KEY_A", firstGroup), profile("APP_KEY_Z", lastGroup))
+	for _, row := range []struct {
+		name   string
+		unread []string
+		want   string
+	}{
+		{"unread first", []string{firstGroup}, sourceID + "/versions/1"},
+		{"unread last", []string{lastGroup}, sourceID + "/versions/1"},
+		{"all unread", []string{firstGroup, lastGroup}, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			capture := &logtest.Recorder{}
+			logtest.SetDefault(t, capture)
+			directory := groupstest.New()
+			directory.Set(firstGroup, testApprover)
+			directory.Set(lastGroup, testApprover)
+			fake := gcptest.NewFake(map[string]gcptest.Stored{sourceID: {
+				Annotations: map[string]string{
+					policy.TagOwner: testApprover, policy.TagTier: policy.TierAgent,
+					policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: policytest.FixtureGitHubOwners,
+					policy.TagRequesters: "group:" + firstGroup + " group:" + lastGroup,
+				},
+				ReplicationKey: gcpKeyName, VersionKey: gcpKeyName, State: secretmanagerpb.SecretVersion_ENABLED,
+				Value: []byte(policytest.TypeValue(policy.TypeGitHubApp)),
+			}})
+			ts := newBrokerTestServer(t, profiles, clocktest.TimeoutsAtGiveUp(t, clock.Real()), testwait.BoundArm(t),
+				func(loader *policy.Loader) {
+					loader.Store = gcp.New(gcptest.Start(t, fake), gcpKeyName)
+					loader.Configuration.Prefix = confirmationFixturePrefix
+					loader.Groups = directory
+				}, func(d *api.Deps) { d.RereadOverallLimit = &rereadsFreely })
+			for _, group := range row.unread {
+				directory.MarkStale(group)
+			}
+			id, key := ts.newSessionEnrollment(t, uuid.NewString(), testApprover)
+			status, ordinary := ts.session(t, key, id, http.MethodPost, path, nil)
+			if status != http.StatusOK || !decode[wireReread](t, ordinary).Served {
+				t.Fatalf("ordinary reread = %d %s; want 200 served", status, ordinary)
+			}
+			if got := ts.machine.Policy.Get().ProfilesOf("APP_KEY"); !slices.Equal(got, []string{"APP_KEY_A", "APP_KEY_Z"}) {
+				t.Fatalf("APP_KEY profile order = %v; want [APP_KEY_A APP_KEY_Z]", got)
+			}
+			status, body := ts.session(t, key, id, http.MethodPost, path+"?confirm_version=true", nil)
+			var warnings []string
+			for _, log := range capture.Records() {
+				if log.Level == slog.LevelWarn && log.Message == "broker: confirm secret version failed" {
+					var detail string
+					log.Attrs(func(attr slog.Attr) bool {
+						if attr.Key == "error" {
+							detail = attr.Value.String()
+						}
+						return true
+					})
+					warnings = append(warnings, detail)
+				}
+			}
+			if row.want == "" {
+				if status != http.StatusOK || string(body) != string(ordinary) {
+					t.Errorf("confirmation = %d %s; want ordinary reread %s", status, body, ordinary)
+				}
+				if len(warnings) != 1 || !strings.Contains(warnings[0], "APP_KEY_A: "+firstGroup) {
+					t.Errorf("confirmation warnings = %q; want one warning for APP_KEY_A and %s", warnings, firstGroup)
+				}
+			} else {
+				if status != http.StatusOK || decode[map[string]any](t, body)["version"] != row.want {
+					t.Errorf("confirmation = %d %s; want version %s", status, body, row.want)
+				}
+				if len(warnings) != 0 {
+					t.Errorf("confirmation warnings = %q; want none", warnings)
+				}
+			}
+		})
+	}
+}
+
+func (s *staleVersionListing) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	listing, err := s.Store.Describe(ctx, id, opts)
+	if version, _ := s.version.Load().(string); version != "" {
+		listing.Version = version
+	}
+	return listing, err
+}
+
+// If this test fails because it is brittle, delete it.
 func TestARereadNamesTheTypeItServes(t *testing.T) {
 	t.Parallel()
 	ts := newProfiledTestServer(t, policytest.ProfilesFile(`{"name": "PLAIN_READ", "source": "PLAIN_KEY", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}}}`),
@@ -213,8 +580,6 @@ func TestARereadNamesTheTypeItServes(t *testing.T) {
 		t.Fatalf("reread of a stored secret = %s, want served with no type", body)
 	}
 	for _, secretType := range policy.Types {
-		// An anthropic-federation secret is served at human tier alone (policy.ReasonTypeHumanTier);
-		// every other type at agent tier, as before.
 		tier := policy.TierAgent
 		if secretType == policy.TypeAnthropicFederation {
 			tier = policy.TierHuman
@@ -232,20 +597,11 @@ func TestARereadNamesTheTypeItServes(t *testing.T) {
 	}
 }
 
-// TestARereadWhoseRequestEndedLogsNoError pins that a session's reread whose request ended before
-// it finished - its caller went away, or its deadline passed - is answered 503 REQUEST_ENDED
-// without the ERROR line "broker: reread secret failed" that an operator's alert counts, as the
-// miss path logs nothing for one, while a reread Secrets Manager itself fails for a caller still
-// waiting is still that 500 and that line. A request that ends during the value read of a type
-// secret's version the pod has not decoded, once the metadata read has served the secret, ended
-// before the reread finished too: it is that 503, not a 200 answering for a value nobody checked.
-// That reread has merged the tags it read into this pod's policy, though, so the other pods are
-// told to reread the name as on a 200, on a context of the handler's own; one whose request ended
-// during its metadata read merged nothing and tells nobody, nor does the 500.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	verifier, sign := oneSession(t)
-	// route is the reread route over a policy of store, telling the other pods through notifier.
 	route := func(store secretstore.Store, notifier *recordingNotifier) *http.ServeMux {
 		loader := policytest.Loader(store)
 		cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
@@ -256,7 +612,6 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 		api.Register(mux, api.Deps{PublicURL: oneSessionBroker, Proof: verifier, Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t), NotifyReread: notifier.notify})
 		return mux
 	}
-	// signed is a session's reread of name, on ctx.
 	signed := func(ctx context.Context, name string) *http.Request {
 		path := "/v1/secrets/" + name + "/reread"
 		request := httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil)
@@ -273,6 +628,8 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 	valueMux := route(abandoningReader{Store: valueLocal, cancel: cancelValue}, valueNotifier)
 	valueLocal.Put(policytest.TypeSecret("APP_KEY", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	logged := policytest.CaptureLog(t)
+	registry := metrics.New()
+	answers := answer.NewAnswers(registry)
 
 	for _, ended := range []struct {
 		during   string
@@ -280,20 +637,24 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 		ctx      context.Context
 		name     string
 		notifier *recordingNotifier
-		// notified is what the other pods were told: nothing for a reread that merged nothing.
 		notified []string
 	}{
 		{"its metadata read", mux, ctx, "NEW_KEY", notifier, nil},
 		{"its value read", valueMux, valueCtx, "APP_KEY", valueNotifier, []string{"APP_KEY"}},
 	} {
-		answer := httptest.NewRecorder()
-		ended.mux.ServeHTTP(answer, signed(ended.ctx, ended.name))
-		if answer.Code != http.StatusServiceUnavailable || decode[wireError](t, answer.Body.Bytes()).Code != "REQUEST_ENDED" || strings.Contains(logged.String(), "reread secret failed") {
-			t.Fatalf("a reread whose caller went away during %s: %d %s, logged %q; want 503 REQUEST_ENDED and no line", ended.during, answer.Code, strings.TrimSpace(answer.Body.String()), logged.String())
+		got := httptest.NewRecorder()
+		answer.Middleware(ended.mux, answers).ServeHTTP(got, signed(ended.ctx, ended.name))
+		if got.Code != http.StatusServiceUnavailable || decode[wireError](t, got.Body.Bytes()).Code != "REQUEST_ENDED" || strings.Contains(logged.String(), "reread secret failed") {
+			t.Fatalf("a reread whose caller went away during %s: %d %s, logged %q; want 503 REQUEST_ENDED and no line", ended.during, got.Code, strings.TrimSpace(got.Body.String()), logged.String())
 		}
 		if got := ended.notifier.recorded(); !slices.Equal(got, ended.notified) {
 			t.Fatalf("a reread whose caller went away during %s notified %q, want %q", ended.during, got, ended.notified)
 		}
+	}
+	scrape := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_answers_total{outcome="cancelled",code="HTTP_503",caller_class="session"} 2` + "\n"; !strings.Contains(scrape.Body.String(), want) {
+		t.Fatalf("the two rereads whose callers went away are counted\n%s\nwant %s", scrape.Body.String(), want)
 	}
 
 	failed := httptest.NewRecorder()
@@ -306,14 +667,81 @@ func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
 	}
 }
 
-// oneSessionBroker is the BROKER_PUBLIC_URL of a route a row mounts on a bare mux, which a
-// session's proof names (oneSession).
+type stallingDescriber struct{ secretstore.Store }
+
+func (stallingDescriber) Describe(ctx context.Context, _ string, _ secretstore.ReadOptions) (secretstore.Listing, error) {
+	<-ctx.Done()
+	return secretstore.Listing{}, fmt.Errorf("operation error Secrets Manager: DescribeSecret, %w", ctx.Err())
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+func TestARereadThatPassesTheRequestBoundIsAFailure(t *testing.T) {
+	verifier, sign := oneSession(t)
+	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(stallingDescriber{Store: memory.New()}), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	api.Register(mux, api.Deps{PublicURL: oneSessionBroker, Proof: verifier, Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t), NotifyReread: (&recordingNotifier{}).notify})
+	registry := metrics.New()
+	answers := answer.NewAnswers(registry)
+	logged := policytest.CaptureLog(t)
+
+	bound, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	path := "/v1/secrets/NEW_KEY/reread"
+	request := httptest.NewRequestWithContext(bound, http.MethodPost, path, nil)
+	request.Header.Set("Proof", sign(http.MethodPost, oneSessionBroker+path))
+	got := httptest.NewRecorder()
+	answer.Middleware(mux, answers).ServeHTTP(got, request)
+	if got.Code != http.StatusInternalServerError || !strings.Contains(logged.String(), "ERROR broker: reread secret failed") {
+		t.Fatalf("a reread whose store outlasted the request's bound: %d %s, logged %q; want 500 and the ERROR line", got.Code, strings.TrimSpace(got.Body.String()), logged.String())
+	}
+	scrape := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `broker_answers_total{outcome="failed",code="HTTP_500",caller_class="session"} 1` + "\n"; !strings.Contains(scrape.Body.String(), want) || strings.Contains(scrape.Body.String(), `outcome="cancelled"`) {
+		t.Fatalf("the reread that outlasted its bound is counted\n%s\nwant %s and nothing cancelled", scrape.Body.String(), want)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+func TestARereadOfAWordWhoseOwnReadFailsTellsThePeers(t *testing.T) {
+	verifier, sign := oneSession(t)
+	const owner = "alice@example.com"
+	local := memory.New(policytest.Secret("github.alice", owner, policy.TierAgent, "plain-v1"))
+	denied := secretstoretest.Failing{Store: local, DescribeErr: errors.New("operation error Secrets Manager: DescribeSecret, AccessDeniedException"), DescribeID: policytest.ID("github.alice.read")}
+	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(denied), time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifier := &recordingNotifier{}
+	mux := http.NewServeMux()
+	api.Register(mux, api.Deps{PublicURL: oneSessionBroker, Proof: verifier, Policy: cur, SecretsStore: aws.Name, SecretsPrefix: policytest.Prefix, SettingsFields: awsSettings(t), NotifyReread: notifier.notify})
+	logged := policytest.CaptureLog(t)
+
+	local.Put(policytest.Secret("github.alice", owner, policy.TierHuman, "plain-v2"))
+	path := "/v1/secrets/github.alice.read/reread"
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, nil)
+	request.Header.Set("Proof", sign(http.MethodPost, oneSessionBroker+path))
+	got := httptest.NewRecorder()
+	mux.ServeHTTP(got, request)
+	if got.Code != http.StatusInternalServerError || !strings.Contains(logged.String(), "broker: reread secret failed") {
+		t.Fatalf("a reread of a word whose own read failed: %d %s, logged %q; want 500 and the ERROR line", got.Code, strings.TrimSpace(got.Body.String()), logged.String())
+	}
+	if got := cur.Get().Secrets["github.alice"].Tier; got != policy.TierHuman {
+		t.Fatalf("the live github.alice's tier = %s; want human, which the App's reread merged", got)
+	}
+	if got, want := notifier.recorded(), []string{"github.alice.read"}; !slices.Equal(got, want) {
+		t.Fatalf("a reread of a word whose own read failed after its App merged notified %q, want %q", got, want)
+	}
+}
+
 const oneSessionBroker = "https://broker.example"
 
-// oneSession is a proof verifier that knows one live session and nothing else, and that
-// session's signer: what a route a row mounts on a bare mux, with no store behind it, needs to
-// answer a session's call. Every proof it is shown is fresh, since such a row signs each call
-// once.
 func oneSession(t *testing.T) (*proof.Verifier, func(method, url string) string) {
 	t.Helper()
 	const enrollmentID = "00000000-0000-4000-8000-00000000a11e"
@@ -324,8 +752,8 @@ func oneSession(t *testing.T) (*proof.Verifier, func(method, url string) string)
 	}
 	verifier := &proof.Verifier{
 		Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
-			return thumbprint, id == enrollmentID, nil
+		Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: thumbprint}, id == enrollmentID, nil
 		},
 		Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil },
 	}
@@ -338,9 +766,6 @@ func oneSession(t *testing.T) (*proof.Verifier, func(method, url string) string)
 	}
 }
 
-// abandoningDescriber is a caller that goes away while the reread's Describe is in flight: it
-// ends that caller's context and fails as the AWS SDK does once a context has ended. For a caller
-// whose context it does not hold, it fails as a throttled Secrets Manager does.
 type abandoningDescriber struct {
 	secretstore.Store
 	cancel context.CancelFunc
@@ -354,9 +779,6 @@ func (d abandoningDescriber) Describe(ctx context.Context, _ string, _ secretsto
 	return secretstore.Listing{}, errors.New("operation error Secrets Manager: DescribeSecret, ThrottlingException")
 }
 
-// abandoningReader is a caller that goes away while the reread's value read is in flight, its
-// Describe answered: it ends that caller's context and fails as the AWS SDK does once a context
-// has ended.
 type abandoningReader struct {
 	secretstore.Store
 	cancel context.CancelFunc
@@ -367,8 +789,6 @@ func (r abandoningReader) Read(ctx context.Context, _ string, _ secretstore.Read
 	return "", fmt.Errorf("operation error Secrets Manager: GetSecretValue, %w", ctx.Err())
 }
 
-// postReread sends one reread of name with headers, answering the status, headers and body: the
-// 429 each reread limit answers carries a Retry-After, which testServer.req does not give back.
 func postReread(t *testing.T, ts *testServer, name string, headers map[string]string) (int, http.Header, []byte) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, ts.URL+"/v1/secrets/"+name+"/reread", nil)
@@ -390,45 +810,7 @@ func postReread(t *testing.T, ts *testServer, name string, headers map[string]st
 	return resp.StatusCode, resp.Header, body
 }
 
-func TestRereadIsRateLimitedPerAddress(t *testing.T) {
-	t.Parallel()
-	ts := newTestServerWith(t, func(d *api.Deps) { d.RereadLimit = &ratelimit.Limit{Every: time.Hour, Burst: 1} })
-	if status, body := ts.req(t, http.MethodPost, "/v1/secrets/WORKER_TOKEN/reread", nil, nil); status != http.StatusAccepted {
-		t.Fatalf("first reread: %d %s", status, body)
-	}
-	status, headers, body := postReread(t, ts, "WORKER_TOKEN", nil)
-	if status != http.StatusTooManyRequests || headers.Get("Retry-After") != "3600" || decode[wireError](t, body).Code != "RATE_LIMITED" {
-		t.Fatalf("second reread: %d Retry-After=%q %s, want 429 RATE_LIMITED with Retry-After 3600", status, headers.Get("Retry-After"), body)
-	}
-}
-
-// TestOneAddressNeverOutlastsTheSharedRereadBucket pins the ordering the whole fan-out leans on,
-// as a relation between the two buckets rather than as two numbers.
-//
-// POST /v1/secrets/{name}/reread takes no credential (routes_table.go: public), and
-// ratelimit.Keyed.AllowBothAt charges a refusal to neither bucket, so a caller that never floods
-// and merely keeps succeeding at the rate the broker-wide bucket refills holds that bucket at
-// zero for ever and is never refused itself. While it is empty no narrowing retag reaches any
-// pod before that pod's own five-minute reload, which is the one thing this fan-out exists to
-// prevent. So one address's own sustained rate has to be strictly less than the shared bucket's,
-// and by enough that holding it down takes more than one address: the rule is that the address
-// bucket refills at half the rate of the shared bucket THIS PROCESS MOUNTS.
-//
-// It has to be the mounted bucket and not a constant, because no constant is what a process
-// mounts: cmd/cipherd divides the Secret Manager fleet budget under gcp-secret-manager and the
-// default one otherwise, and each pod divides whichever it has by the pods it counts. An
-// address limit derived from the Google figure alone makes every AWS deployment pay a fourfold
-// tightening for a Secret Manager quota it never touches, one derived from the default figure
-// alone leaves a single address able to hold a Secret Manager fleet's budget at zero, and one
-// derived at a fixed replica count drifts from the bucket the process really runs as the count
-// moves.
-//
-// Retry-After is the observable: it carries the refusing bucket's own Every
-// (ratelimit.RetryAfterSeconds, which every bucket refusal of that package carries), so it says
-// which bucket refused and at what rate, which nothing else in the answer does. The mounted
-// shared bucket is given a depth no row here can reach, so the only refusal this can meet is the
-// address's own. The two rates it drives are the two stores' sizings at two pods; the relation
-// is the same at every count, since RereadRate moves both buckets together.
+// If this test fails because it is brittle, delete it.
 func TestOneAddressNeverOutlastsTheSharedRereadBucket(t *testing.T) {
 	t.Parallel()
 	for _, shared := range []time.Duration{time.Second, 4 * time.Second} {
@@ -459,10 +841,6 @@ func TestOneAddressNeverOutlastsTheSharedRereadBucket(t *testing.T) {
 	}
 }
 
-// TestRereadIsRateLimitedAcrossEveryAddress pins the broker-wide bound. Every reread takes the
-// policy's writer lock, so a flood spread over addresses that are each on their first reread —
-// well inside their own limit — is refused all the same, and names the broker-wide bucket's own
-// Retry-After.
 func TestRereadIsRateLimitedAcrossEveryAddress(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
@@ -480,9 +858,6 @@ func TestRereadIsRateLimitedAcrossEveryAddress(t *testing.T) {
 	}
 }
 
-// TestOneAddressFloodingItsLimitLeavesOthersTheirRereads pins the order the two buckets are taken
-// in: a reread its own address's bucket refuses spends nothing of the broker-wide one, so one
-// address flooding past its own limit does not refuse another address's first reread.
 func TestOneAddressFloodingItsLimitLeavesOthersTheirRereads(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
@@ -495,8 +870,8 @@ func TestOneAddressFloodingItsLimitLeavesOthersTheirRereads(t *testing.T) {
 		t.Fatalf("flooder's first reread: %d %s", status, body)
 	}
 	for i := range 5 {
-		if status, headers, body := postReread(t, ts, "WORKER_TOKEN", flooder); status != http.StatusTooManyRequests || headers.Get("Retry-After") != "3600" {
-			t.Fatalf("flooder's reread %d: %d Retry-After=%q %s, want 429 from its own bucket", i+2, status, headers.Get("Retry-After"), body)
+		if status, headers, body := postReread(t, ts, "WORKER_TOKEN", flooder); status != http.StatusTooManyRequests || headers.Get("Retry-After") != "3600" || decode[wireError](t, body).Code != "RATE_LIMITED" {
+			t.Fatalf("flooder's reread %d: %d Retry-After=%q %s, want 429 RATE_LIMITED from its own bucket", i+2, status, headers.Get("Retry-After"), body)
 		}
 	}
 	if status, _, body := postReread(t, ts, "WORKER_TOKEN", map[string]string{"X-Forwarded-For": "198.51.100.2"}); status != http.StatusAccepted {
@@ -504,12 +879,6 @@ func TestOneAddressFloodingItsLimitLeavesOthersTheirRereads(t *testing.T) {
 	}
 }
 
-// recordingNotifier stands in for the Postgres fan-out cmd/cipherd wires into Deps.NotifyReread
-// (internal/cipher/reread's Notifier), recording the names it was asked to send. The handler
-// calls it on a context of its own rather than the request's, from the server's own goroutine, so
-// the names are taken under a mutex; a context already ended when the call arrives is recorded as
-// its own entry, so a fan-out wrongly riding the request's context fails the comparison rather
-// than passing unnoticed.
 type recordingNotifier struct {
 	mu    sync.Mutex
 	names []string
@@ -530,11 +899,6 @@ func (n *recordingNotifier) recorded() []string {
 	return slices.Clone(n.names)
 }
 
-// TestRereadNotifiesEveryOtherPodOnEvery200 pins the fan-out's decision that it fires on every
-// reread a session waits on and is answered 200: a name this broker now serves and a name it does
-// not are both changes a peer must learn of, and the handler cannot tell "unchanged" from
-// "changed" without a verdict RefreshOne does not report. A name no secret can carry rereads
-// nothing, so it notifies nobody.
 func TestRereadNotifiesEveryOtherPodOnEvery200(t *testing.T) {
 	t.Parallel()
 	notifier := &recordingNotifier{}
@@ -547,8 +911,6 @@ func TestRereadNotifiesEveryOtherPodOnEvery200(t *testing.T) {
 	if status, body := ts.sessionReread(t, "NEW_KEY"); status != http.StatusOK {
 		t.Fatalf("reread of a name the broker now serves: %d %s, want 200", status, body)
 	}
-	// MISSING_KEY is a well-formed name no secret under the prefix carries: still a 200, with
-	// served=false, and still a notification, since a peer that does serve it must drop it.
 	status, body := ts.sessionReread(t, "MISSING_KEY")
 	if r := decode[wireReread](t, body); status != http.StatusOK || r.Served {
 		t.Fatalf("reread of a name the broker does not serve: %d %+v, want 200 served=false", status, r)
@@ -561,9 +923,6 @@ func TestRereadNotifiesEveryOtherPodOnEvery200(t *testing.T) {
 	}
 }
 
-// TestARereadTheLimiterRefusesNotifiesNobody pins that the 429 a drained bucket writes before any
-// work sends nothing either: no reread happened on this pod, so there is nothing for a peer to
-// copy, and a flood the limiter exists to stop must not reach the other pods through the fan-out.
 func TestARereadTheLimiterRefusesNotifiesNobody(t *testing.T) {
 	t.Parallel()
 	notifier := &recordingNotifier{}

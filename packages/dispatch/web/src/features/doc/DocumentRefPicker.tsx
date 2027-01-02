@@ -1,30 +1,28 @@
-import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
+import {
+  type DispatchWritingBoxRow,
+  dispatchWritingBox,
+} from "@legion/contracts/dispatch-writing-boxes";
 import type {
   EditorReferencePicker,
   ReferenceInsertion,
   ReferencePickerCaret,
 } from "@legion/proof-editor";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
+import { placeWaiting } from "../../components/waiting-place";
+import type { PopSide } from "../../lib/pop-place";
+import { dateInsertion, savedDateMention } from "../refs/date-mention";
+import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
 import { RefPickerList } from "../refs/RefPickerList";
 import { type RefPickerInsertion, readTrigger } from "../refs/ref-picker";
+import { isTimeAddress } from "../refs/time-link";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { EditorHandle } from "./editor";
 
-/** How far under the caret the list hangs, so it clears the line being typed. */
 const LIST_GAP_PX = 4;
 
-/** The writing list's row of a document's own body, which an editor names unless it hosts the
- *  picker for another box. */
 const DOCUMENT_BODY = dispatchWritingBox("document-body", "document-text");
 
-/** A pick as the document takes it: a party's mention is the words it shows with the address
- *  it names, which the editor writes as a link mark, and every other pick is the bare address
- *  as text. The Markdown a `<textarea>` host writes for a mention (`insertion.text`) would be
- *  stored here as the escaped characters of that Markdown, which every reader of the document
- *  would then read as `[Planner](` and an address rather than as a mention (R4). A `](` the
- *  reader typed is no link's address here (the picker is told the document's links are marks),
- *  so a party picked after one is still its mention. */
 function documentInsertion(insertion: RefPickerInsertion): ReferenceInsertion {
   const { end, link, start, text, trigger } = insertion;
   return link === undefined
@@ -32,28 +30,57 @@ function documentInsertion(insertion: RefPickerInsertion): ReferenceInsertion {
     : { end, href: link.href, start, text: link.words, trigger };
 }
 
-/** Whether a door of the picker stands open at `caret`, as the picker reads the text before it
- *  (`useRefPicker`, a document's links being marks). */
 function opensDoor(caret: ReferencePickerCaret | undefined): boolean {
   return caret !== undefined && readTrigger(caret.text, caret.text.length, "marks") !== undefined;
 }
 
-/**
- * The reference picker in a document's body: the same picker every other box has
- * (`features/refs/useRefPicker.ts`), hosted by the editor rather than by the shared text field,
- * because the body is a ProseMirror document and not a textarea.
- *
- * The boundary is the one `DocumentReferences` already draws for the titles, the other way
- * round: the editor owns the document and this owns the picker. The editor reports the text of
- * the caret's own block up to the caret and offers it every key
- * (`@legion/proof-editor`'s `src/reference-picker.ts`); this reads the open door and the query
- * from those characters, draws the rows, and answers a pick as the words to write and the
- * stretch of that same text they replace, which the editor writes as one transaction. So the
- * pick reaches every other reader of the document through collaboration and stands in the
- * document's stored text, which is what a drawn title never does. Another text drawn in the same
- * editor - a priority's description (`PriorityDescription`) - hosts the same picker under its own
- * row of the writing list (`writing`).
- */
+function focusEditor(editor: EditorHandle | undefined): void {
+  const view = editor?.view;
+  if (view !== undefined && !view.isDestroyed) view.focus();
+}
+
+function AtCaret({
+  caret,
+  children,
+}: {
+  caret: ReferencePickerCaret;
+  children: ReactNode;
+}): ReactNode {
+  const ref = useRef<HTMLDivElement>(null);
+  const side = useRef<PopSide>("below");
+  useLayoutEffect(() => {
+    const box = ref.current;
+    const list = box?.firstElementChild;
+    if (box === null || list == null) return;
+    const { scrollTop } = list;
+    const { style } = box;
+    const placeUnderCaret = () => {
+      style.removeProperty("--available-height");
+      style.removeProperty("--available-width");
+      style.bottom = "auto";
+      style.left = `${caret.left}px`;
+      style.top = `${caret.bottom + LIST_GAP_PX}px`;
+      const { bottom, right } = box.getBoundingClientRect();
+      return bottom <= window.innerHeight && right <= window.innerWidth;
+    };
+    const fits = placeUnderCaret();
+    if (!fits || side.current === "above") {
+      const line = new DOMRect(caret.left, caret.top, 0, caret.bottom - caret.top);
+      side.current = placeWaiting(box, line, { gap: LIST_GAP_PX, kept: side.current });
+      if (fits && side.current === "below") placeUnderCaret();
+    }
+    if (list.scrollTop !== scrollTop) list.scrollTop = scrollTop;
+  });
+  return (
+    <div
+      className="fixed z-(--layer-popup) flex max-h-(--available-height) w-80 max-w-(--available-width) flex-col"
+      ref={ref}
+    >
+      {children}
+    </div>
+  );
+}
+
 export function DocumentRefPicker({
   editor,
   enabled,
@@ -62,45 +89,66 @@ export function DocumentRefPicker({
   writing = DOCUMENT_BODY,
 }: {
   editor: EditorHandle | undefined;
-  /** False while the document takes no edits: a reader who cannot type has nothing to pick. */
   enabled: boolean;
-  /** The issue this document belongs to, whose people the picker offers. */
   issueKey?: string;
-  /** The project a document of a project belongs to, whose components it offers. */
   project?: string;
-  /** The box's row of the writing list, whose write says which parties a pick may name: a
-   *  document's body where it is left out. */
   writing?: DispatchWritingBoxRow;
 }): ReactNode {
   const [caret, setCaret] = useState<ReferencePickerCaret | undefined>(undefined);
+  const [dateRequest, setDateRequest] = useState<OpenDateMention>();
+  const dateIsOpen = useRef(false);
+  dateIsOpen.current = dateRequest !== undefined;
   const picker = useRefPicker({
     caret: caret?.text.length ?? 0,
     delivers: writing.delivers,
     enabled: caret !== undefined,
     issueKey,
     links: "marks",
+    onDatePick: (range) => {
+      if (caret === undefined || editor === undefined) return false;
+      const bounds = new DOMRect(caret.left, caret.top, 0, caret.bottom - caret.top);
+      const focused = document.activeElement;
+      setDateRequest({
+        anchor: { getBoundingClientRect: () => bounds },
+        focus: focused instanceof HTMLElement ? focused : null,
+        restoreFocus: () => focusEditor(editor),
+        onPick: (date) => editor.insertReference(documentInsertion(dateInsertion(date, range))),
+      });
+      return true;
+    },
     project,
     text: caret?.text ?? "",
   });
-  // The key handler below reads the picker and the editor as they stand rather than as the
-  // render that built the bridge saw them, so the bridge is built once and the editor is told
-  // about it once: a fresh value on every render would be a transaction on every render.
   const pickerNow = useRef(picker);
   pickerNow.current = picker;
   const editorNow = useRef(editor);
   editorNow.current = editor;
-  // The caret the picker last drew. A report draws the picker again only where it may change
-  // what the picker shows: a door open at the caret drawn, or at the one reported
-  // (`readTrigger`). Between two carets with no door the picker draws nothing either way, so a
-  // keystroke of plain words, or the focus coming to the editor, draws nothing again.
   const drawn = useRef<ReferencePickerCaret | undefined>(undefined);
 
   const bridge = useMemo<EditorReferencePicker>(
     () => ({
+      clearLinkAfterDeletion: isTimeAddress,
       onCaret: (reported) => {
+        if (dateIsOpen.current && reported === undefined) return;
         if (!opensDoor(drawn.current) && !opensDoor(reported)) return;
         drawn.current = reported;
         setCaret(reported);
+      },
+      openLink: (link, method) => {
+        if (dateIsOpen.current) return false;
+        const saved = savedDateMention(link.href, link.words);
+        if (saved === undefined) return false;
+        dateIsOpen.current = true;
+        const focused = document.activeElement;
+        setDateRequest({
+          anchor: link.anchor,
+          focus: focused instanceof HTMLElement ? focused : null,
+          keepFocus: method === "hover",
+          ...(method === "keyboard" ? { restoreFocus: () => focusEditor(editorNow.current) } : {}),
+          saved,
+          onPick: (date) => link.replace(date.href, date.words),
+        });
+        return true;
       },
       pressKey: (key) => {
         const result = pickerNow.current.pressKey(key);
@@ -121,21 +169,24 @@ export function DocumentRefPicker({
       editor?.setReferencePicker(null);
       drawn.current = undefined;
       setCaret(undefined);
+      setDateRequest(undefined);
     };
   }, [bridge, editor, enabled]);
 
-  if (!enabled || caret === undefined || !picker.open) return null;
+  if (!enabled) return null;
   return (
-    // Fixed, by the caret the editor reported: the list belongs to where the reader is typing,
-    // which in a document of any length is nowhere near its foot.
-    <div
-      className="fixed z-50 w-80"
-      style={{ left: `${caret.left}px`, top: `${caret.bottom + LIST_GAP_PX}px` }}
-    >
-      <RefPickerList
-        onTake={(insertion) => editor?.insertReference(documentInsertion(insertion))}
-        picker={picker}
-      />
-    </div>
+    <>
+      {caret === undefined || !picker.open ? null : (
+        <AtCaret caret={caret}>
+          <RefPickerList
+            onTake={(insertion) => editor?.insertReference(documentInsertion(insertion))}
+            picker={picker}
+          />
+        </AtCaret>
+      )}
+      {dateRequest === undefined ? null : (
+        <LazyDateMentionPicker request={dateRequest} onClose={() => setDateRequest(undefined)} />
+      )}
+    </>
   );
 }

@@ -1,78 +1,108 @@
 package tmux
 
 import (
+	"cmp"
+	"fmt"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
+	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// Launcher is how a pane runs one harness (runtime.Backends), as boot resolved it: the command the
-// pane's `legion worker-shim` runs after `--`, and how a live pane running it is told from any other
-// process.
 type Launcher interface {
-	// Launch is spec's inner command and the -e pairs its pane carries beside every pane's, with
-	// whatever the harness keeps under the state directory for the claim made. promptFile is the
-	// file launch wrote the claim's composed prompt to (runtime.WriteSystemPrompt), which the
-	// command names as the agent's system prompt.
 	Launch(spec runtime.SpawnSpec, host Host, promptFile string) (inner string, pairs []string, err error)
-	// Marker is what the command line of a pane's process holds while the pane runs this harness:
-	// the last tier of verifyPane (runsAgent).
 	Marker() string
-	// SessionsDir is the directory under which the harness, started for spec's claim in a pane
-	// whose environment is env (the pane's: the daemon's allow-listed variables, the XDG base
-	// directories under the state directory, and the operator's pane variables) in workDir, keeps
-	// its sessions, one folder per working directory: where a resume looks for a recorded session
-	// that was carried onto this host from elsewhere (sessionFileOf), and for the file of a
-	// session the claim recorded by its id alone (sessionFileByID).
 	SessionsDir(spec runtime.SpawnSpec, host Host, env map[string]string, workDir string) (string, error)
 }
 
-// Host is what a launch's command names of the daemon's host: its state directory and the `legion`
-// binary every pane runs.
 type Host struct {
 	StateDir, Legion string
+	Modes            paneuser.Modes
+	Session          string
 }
 
-// NewOmpLauncher is Oh My Pi's launch: the configured omp_launch_prefix and the invocation boot
-// resolved (omplaunch.ResolveInvocation).
 func NewOmpLauncher(prefix []string, invocation string) Launcher {
-	return ompLauncher{prefix: prefix, invocation: invocation}
+	return NewOmpAgentLauncher(prefix, invocation, "")
+}
+
+// NewOmpAgentLauncher is NewOmpLauncher for panes whose launcher also runs Oh My Pi itself, over ACP. file is the
+// absolute path of the program that invocation starts, by which that launcher knows its process.
+//
+// Over ACP, Oh My Pi chooses the ID of a new conversation itself, so the daemon has none that it could register at
+// the secrets broker before the start. The agent and its launcher present the token of dispatch_token_file. The order
+// names no installer of skills: Legion's plugin gives a role its skills, and the directory that the installer would
+// write is that of the person's own Oh My Pi, which all roles share. XDG_STATE_HOME names the directory of the
+// launcher's own state only to the launcher: Oh My Pi and what it starts keep the one of the pane.
+func NewOmpAgentLauncher(prefix []string, invocation, file string) Launcher {
+	return ompLauncher{prefix: prefix, invocation: invocation, file: file}
 }
 
 type ompLauncher struct {
-	prefix     []string
-	invocation string
+	prefix           []string
+	invocation, file string
 }
 
-// Launch is innerCommand on promptFile. An Oh My Pi pane carries one pair of its own, and only when
-// it resumes a recorded session: runtime.SessionExclusiveVariable set to 1, so a resume of a
-// session another live process still holds ends the pane's Oh My Pi rather than moving it onto a
-// session id the daemon never recorded. The pair comes after the operator's pane variables, which
-// may not name it (runtime.PaneVariableRefusal). A fresh launch carries no pairs.
-func (l ompLauncher) Launch(spec runtime.SpawnSpec, _ Host, promptFile string) (string, []string, error) {
+func (l ompLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile string) (string, []string, error) {
 	var pairs []string
 	if spec.ResumeSessionFile != "" {
 		pairs = []string{"-e", runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
 	}
-	return innerCommand(l.prefix, l.invocation, spec.ResumeSessionFile, promptFile), pairs, nil
+	return innerCommand(l.prefix, l.invocation, spec, host.Session, promptFile), pairs, nil
 }
 
-// Marker is "omp", which the invocation in an Oh My Pi pane's command line names.
 func (ompLauncher) Marker() string { return "omp" }
 
-// SessionsDir is where Oh My Pi, started under env in workDir, keeps its sessions
-// (ompdirs.SessionsDir). A pane's environment never holds PI_CODING_AGENT_DIR, which would move the
-// agent directory itself: the daemon's allow-list does not carry it and
-// runtime.PaneVariableRefusal refuses it as a pane variable. A launch prefix that sets a profile is
-// not read here, as ompdirs says of its own reads.
 func (ompLauncher) SessionsDir(_ runtime.SpawnSpec, _ Host, env map[string]string, workDir string) (string, error) {
 	return ompdirs.SessionsDir(env, workDir)
 }
 
-// agentMarkers are the markers of launchers, sorted, and the harnesses they run as one phrase, in
-// the order their names sort: what verifyPane accepts and what it says a pane is not running.
+func agentStateRoot(stateDir string) string { return filepath.Join(stateDir, "agents") }
+
+func (l ompLauncher) agentRun(spec runtime.SpawnSpec, host Host, run paneRun) (shimwire.LauncherStart, error) {
+	root, prompt, err := run.onRealPaths(host.StateDir)
+	if err != nil {
+		return shimwire.LauncherStart{}, err
+	}
+	state, err := makeClaimDir(filepath.Join(agentStateRoot(root), string(spec.Claim)), "the directory of the agent's state", host.Modes)
+	if err != nil {
+		return shimwire.LauncherStart{}, err
+	}
+	conversation := spec.ResumeSession
+	if spec.ResumeSessionFile != "" {
+		if conversation = cmp.Or(spec.ResumeSessionID, sessionFileID(filepath.Base(spec.ResumeSessionFile))); conversation == "" {
+			return shimwire.LauncherStart{}, fmt.Errorf("spawn %s: the session file %s names no conversation of Oh My Pi", spec.Claim, spec.ResumeSessionFile)
+		}
+	}
+	command := "unset XDG_STATE_HOME; "
+	if run.stateHome != "" {
+		command = "export XDG_STATE_HOME=" + shellprefix.Word(run.stateHome) + "; "
+	}
+	environment := []string{"XDG_STATE_HOME=" + state, shimwire.ProcessKeyFileVariable + "=" + filepath.Join(state, processKeyFile),
+		runtime.SessionExclusiveVariable + "=" + runtime.SessionExclusiveValue}
+	if !run.sessionDatabase {
+		environment = append(environment, ompsessions.StorageVariable+"="+ompsessions.FileStorage)
+	}
+	return shimwire.LauncherStart{
+		ID: "start-" + strconv.FormatUint(spec.Generation, 10), Generation: spec.Generation, Claim: string(spec.Claim),
+		TaskScope: spec.TaskScope, Env: environment,
+		Argv: []string{"/bin/sh", "-c", command + "exec " + omplaunch.WithPrefix(l.prefix, l.invocation) + ` "$@"`, "omp", "acp"},
+		Agent: &shimwire.LauncherAgentOrder{
+			Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(cmp.Or(spec.ServesAs, spec.Role)),
+			Directory: run.workDir, Conversation: conversation, Executable: l.file, Model: spec.OhMyPiModel(),
+			RoleTextFile: prompt, ProviderEnvDir: run.providerEnvDir, NewTries: launcherconn.AgentNewTries,
+		},
+	}, nil
+}
+
 func agentMarkers(launchers map[runtime.Backend]Launcher) (markers []string, agents string) {
 	var names []string
 	for backend, launcher := range launchers {

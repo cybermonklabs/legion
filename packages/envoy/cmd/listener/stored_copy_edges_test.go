@@ -1,6 +1,3 @@
-// Two edges of the stored-copy answer: a read that does not answer within the request's budget,
-// and a copy the stream deleted whose id it later forgets.
-
 package main
 
 import (
@@ -19,19 +16,23 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// standInReader stands in for the stream's read of a stored message: it answers stored, or, when
-// stored is nil, answers nothing until the read's ctx ends, as a read the server never answers.
 type standInReader struct {
 	stored *bus.StoredMessage
 	reads  int
 }
 
-func (r *standInReader) NextStoredMessage(ctx context.Context, _ string, _ uint64) (bus.StoredMessage, error) {
+func (r *standInReader) StoredCopyAt(ctx context.Context, seq uint64, _ ...string) (bus.StoredMessage, error) {
+	return r.StoredMessageAt(ctx, "", seq)
+}
+
+func (r *standInReader) StoredMessageAt(ctx context.Context, _ string, _ uint64) (bus.StoredMessage, error) {
 	r.reads++
 	if r.stored != nil {
 		return *r.stored, nil
@@ -40,11 +41,6 @@ func (r *standInReader) NextStoredMessage(ctx context.Context, _ string, _ uint6
 	return bus.StoredMessage{}, ctx.Err()
 }
 
-// A repeat whose read of the stored copy does not answer within the request's budget is the
-// stored-copy 503: Retry-After 1, no envelope, the read's own reason after the prefix, recorded
-// stored_copy_unreadable, and the request's envelope untouched. The stream's duplicate verdict is
-// stood in for, and so is the read, which answers nothing until the request's budget ends. The
-// control is the same verdict with a read that answers the copy at once, which is the answer.
 func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 	t.Parallel()
 	const seq = 7
@@ -64,7 +60,7 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 		}
 		repeat := item
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: seq, Subject: item.Topic, Data: data}}
-		duplicate, err := publishHeld(context.Background(), reader, duplicateVerdict, &requestRecord{}, sender, &repeat)
+		duplicate, err := publishHeld(context.Background(), reader, repeat.Topic, duplicateVerdict, &requestRecord{}, sender, &repeat)
 		if err != nil || !duplicate || repeat.EventID != copied.EventID {
 			t.Fatalf("a read that answers answered duplicate %t, event %s (%v); want duplicate and the copy's %s", duplicate, repeat.EventID, err, copied.EventID)
 		}
@@ -75,7 +71,7 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 		reader := &standInReader{}
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
-		_, err := publishHeld(ctx, reader, duplicateVerdict, &requestRecord{}, sender, &repeat)
+		_, err := publishHeld(ctx, reader, repeat.Topic, duplicateVerdict, &requestRecord{}, sender, &repeat)
 		if reader.reads != 1 || !errors.Is(err, errStoredCopyUnread) || repeat.EventID != item.EventID {
 			t.Fatalf("a read that did not answer gave %d reads, error %v, event %s; want one read, errStoredCopyUnread and the request's own envelope untouched",
 				reader.reads, err, repeat.EventID)
@@ -88,27 +84,31 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
 			t.Fatalf("a read that did not answer was answered %d with Retry-After %q, want 503 with 1; body %s", recorder.Code, recorder.Header().Get("Retry-After"), body)
 		}
-		if !strings.Contains(body, storedCopyUnreadablePrefix+": read sequence 7 of notifications.team.slow-read: context deadline exceeded") || strings.Contains(body, `"event_id"`) {
-			t.Fatalf("a read that did not answer was answered %s, want the stored-copy error naming the read's deadline once, and no envelope", body)
+		for _, private := range []string{"notifications.team.slow-read", "read sequence 7", "context deadline exceeded", `"event_id"`} {
+			if strings.Contains(body, private) {
+				t.Errorf("a read that did not answer exposes %q: %s", private, body)
+			}
+		}
+		var refusal struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		if decodeErr := json.Unmarshal(recorder.Body.Bytes(), &refusal); decodeErr != nil || refusal.Error == "" || refusal.Code != listenerwire.CodeStoredCopyUnread {
+			t.Errorf("a read that did not answer returned %s (%v); want an error with code %q, no uncertainty code", body, decodeErr, listenerwire.CodeStoredCopyUnread)
 		}
 		lines := linesIn(logs.String(), "listener publish", nil)
 		if len(lines) != 1 || lines[0]["outcome"] != string(outcomeStoredCopyUnreadable) {
 			t.Fatalf("a read that did not answer wrote %v, want one line recorded %s", lines, outcomeStoredCopyUnreadable)
 		}
+		if diagnostic, _ := lines[0]["error"].(string); diagnostic != err.Error() {
+			t.Errorf("server diagnostic = %q; want the complete stored-read cause %q", diagnostic, err.Error())
+		}
+		if lines[0]["sender"] != nil {
+			t.Errorf("a duplicate's failed read charged a sender: %v", lines[0])
+		}
 	})
 }
 
-// A copy the stream deleted while it still remembers the copy's id keeps a repeat's answer the
-// stored-copy 503, and once the stream forgets the id, a repeat stores a new copy and answers its
-// own envelope with no duplicate. The 503 row runs under the stream's own duplicate window, so the
-// stream remembers the id however long the publish, the read and the delete take. Only then is
-// the window cut to seconds, standing in for the 72 hours of the deployed one, so the stream
-// forgets the id.
-//
-// The cut is two stream updates, which cutTheDuplicateWindow below carries with the nats-server
-// defect they work around. The listener's keeper puts the deployed 72 hours back every 30 s from
-// its start (bus.defaultKeepInterval), and a pass between the cut and the forget keeps the id
-// under 72 hours again, so the row holds the keeper off.
 func TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy(t *testing.T) {
 	t.Parallel()
 	rig, _ := newSenderLimitRigOnServer(t, bus.WithKeepInterval(backgroundReadsHeld))
@@ -119,9 +119,7 @@ func TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy(t *testing.T) {
 
 	first := held(t, rig.publishFrom(t, sender, subject, key))
 	first.requireStatus(t, "the first publish", http.StatusOK)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	stored, err := readStored(ctx, rig.harness.client, subject)
+	stored, err := readStored(testwait.Context(t), rig.harness.client, subject)
 	if err != nil || len(stored) != 1 {
 		t.Fatalf("the stream holds %d copies on %s (%v), want the first publish's one", len(stored), subject, err)
 	}
@@ -144,24 +142,13 @@ func TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy(t *testing.T) {
 	fresh.requireHeld(t, "the repeat after the stream forgot the id", heldCopy(t, rig.harness.client, subject), false)
 }
 
-// forgottenIdWindow is the duplicate window the forgotten-id rows cut the stream's to: seconds,
-// standing in for the 72 hours of the deployed one.
 const forgottenIdWindow = 3 * time.Second
 
-// awaitARepeatStoredOnceForgotten waits for a repeat of first, the publish from sender on subject
-// under key, to be stored as a new copy once the stream forgets the id: a 200 that is no
-// duplicate, with an envelope of its own. It returns that answer. The forgotten-id rows share it,
-// so the bound and the reading they hold the cut to are one.
 func awaitARepeatStoredOnceForgotten(t *testing.T, rig *senderLimitRig, sender, subject string, key map[string]any, first heldAnswer) heldAnswer {
 	t.Helper()
-	// The wait is for a product time, the stream's duplicate window, and each caller has just cut
-	// it, so its failure says how long it has been since the cut, the window cut to and the window
-	// the stream reports now. A repeat not yet stored as a new copy, refused or answered as a
-	// duplicate, after many times the window is either a window that is not the one the row set or
-	// a server that has not pruned its duplicate table, and the two read differently here.
 	var fresh heldAnswer
 	cutAt := time.Now()
-	if !testwait.Holds(listenerWaitBound(t), testwait.Poll, func() bool {
+	if !testwait.HeldBeforeGiveUp(t, func() bool {
 		fresh = held(t, rig.publishFrom(t, sender, subject, key))
 		return fresh.status == http.StatusOK && !fresh.Duplicate
 	}) {
@@ -180,30 +167,6 @@ func awaitARepeatStoredOnceForgotten(t *testing.T, rig *senderLimitRig, sender, 
 	return fresh
 }
 
-// cutTheDuplicateWindow cuts the stream config's stream to the duplicate window window, in two
-// stream updates: one to a second more than window, then one to window itself. config is the
-// stream's own, as StreamInfo answered it, and is left as it was.
-//
-// Two updates work around a defect of nats-server v2.15.1 and v2.15.3, not a choice of style. A
-// stream update whose duplicate window changes re-arms the stream's purge of remembered ids to
-// fire in a microsecond (server/stream.go:2795-2800) before it stores the new window
-// (server/stream.go:2979-2981). It holds the dedupe lock during each of those steps and drops it
-// between them; across both it holds the stream's own lock, which the purge
-// (server/stream.go:5628) never takes, so a purge can run between the two and read the window
-// being replaced. After a cut from 72 hours it keeps the id and re-arms itself for about 72
-// hours, and the duplicate check is a lookup of the id with no test of its age
-// (server/stream.go:5619), so the stream never forgets the id and every repeat answers the
-// stored-copy 503. The second update re-arms the purge once the first one's window is stored, so
-// whichever window that purge reads, the old or the new, is seconds long.
-//
-// This cut can go back to one update when packages/envoy/go.mod moves to a nats-server release
-// that stores the new window before it re-arms the purge. The proof to run then is the
-// forced-order row TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut
-// (forced_order_dedupe_window_test.go), ported to that release first: its hold point is this
-// defect's own order, so on a release without it testnats.DedupeReset is gone (hooks.go's
-// missing), and the row must then hold wherever that release lets a purge run during an update
-// and await the window that purge reads, which is the new one. With the row ported, cut this
-// helper to one update: it must pass, where on v2.15.1 it fails 5 of 5.
 func cutTheDuplicateWindow(js natsgo.JetStreamContext, config natsgo.StreamConfig, window time.Duration) error {
 	for _, step := range []time.Duration{window + time.Second, window} {
 		config.Duplicates = step
@@ -212,4 +175,67 @@ func cutTheDuplicateWindow(js natsgo.JetStreamContext, config natsgo.StreamConfi
 		}
 	}
 	return nil
+}
+
+func TestAStoredDuplicateRefusesForgedFrames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, subject, data string }{
+		{"agent_names_role", "notifications.agent.INFRA.ses_duplicate", `{"topic":"notifications.role.INFRA.reviewer","dedupe_key":"duplicate"}`},
+		{"team_unreadable_role", "notifications.team.a", `{"topic":"notifications.team.b","role":7,"dedupe_key":"duplicate"}`},
+		{"team_doubled_topic", "notifications.team.a", `{"topic":"notifications.team.a","Topic":"notifications.role.INFRA.reviewer","dedupe_key":"duplicate"}`},
+		{"team_doubled_dedupe_key", "notifications.team.a", `{"topic":"notifications.team.a","dedupe_key":"another","dedupe_key":"duplicate"}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reader := &standInReader{stored: &bus.StoredMessage{Subject: row.subject, Sequence: 7, Data: []byte(row.data)}}
+			held, _, err := storedCopy(t.Context(), reader, row.subject, contracts.Envelope{DedupeKey: "duplicate"}, 7)
+			if !errors.Is(err, errStoredCopyUnread) || !strings.Contains(err.Error(), "forged_topic") || held.DedupeKey != "" {
+				t.Fatalf("stored duplicate door: got %+v, %v; want errStoredCopyUnread naming forged_topic and no envelope", held, err)
+			}
+		})
+	}
+}
+
+func TestAKeyedRepeatRefusesForgedFrames(t *testing.T) {
+	t.Parallel()
+	const target = "ses_keyed_duplicate"
+	subject := contracts.AgentSubject("INFRA", target)
+	item := contracts.Envelope{Topic: subject, DedupeKey: "duplicate"}
+	handoff, err := json.Marshal(listenerwire.LegionHandoff{OriginalTopic: subject, TargetSession: target, Project: "infra", Envelope: item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handoffSubject := listenerwire.LegionHandoffSubject("infra", target)
+	doubledEnvelope := `{"topic":"` + subject + `","dedupe_key":"another","Dedupe_Key":"duplicate"}`
+	doubledHandoff := `{"original_topic":"` + subject + `","target_session":"` + target + `","project":"infra","envelope":` + doubledEnvelope + `}`
+	typedTwinHandoff := `{"original_topic":"` + subject + `","target_session":"` + target + `","project":"infra","envelope":{"topic":"` + subject + `","dedupe_key":"duplicate","Dedupe_Key":7}}`
+	for _, row := range []struct {
+		name, subject, data, refusal string
+	}{
+		{"agent_names_role", subject, `{"topic":"notifications.role.INFRA.reviewer","dedupe_key":"duplicate"}`, copyrules.ForgedTopic},
+		{"agent_doubled_topic", subject, `{"topic":"` + subject + `","Topic":"notifications.role.INFRA.reviewer","dedupe_key":"duplicate"}`, copyrules.ForgedTopic},
+		{"agent_doubled_dedupe_key", subject, `{"topic":"` + subject + `","dedupe_key":"another","dedupe_key":"duplicate"}`, copyrules.ForgedTopic},
+		{"handoff_doubled_dedupe_key", handoffSubject, doubledHandoff, `holds dedupe key "another"`},
+		{"handoff_that_does_not_decode", handoffSubject, `{"envelope":`, "decode sequence 7"},
+		{"another_subject", "notifications.team.a", `{"topic":"notifications.team.a","dedupe_key":"duplicate"}`, "neither a copy for"},
+		{"control:_the_stored_copy", subject, `{"topic":"` + subject + `","dedupe_key":"duplicate"}`, ""},
+		{"control:_the_stored_handoff", handoffSubject, string(handoff), ""},
+		{"control:_a_stored_handoff_whose_envelope_adds_a_typed_case_twin", handoffSubject, typedTwinHandoff, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			reader := &standInReader{stored: &bus.StoredMessage{Subject: row.subject, Sequence: 7, Data: []byte(row.data)}}
+			repeat, err := readKeyedCopy(t.Context(), reader, item, 7)
+			if row.refusal != "" {
+				if !errors.Is(err, errStoredCopyRefused) || !strings.Contains(err.Error(), row.refusal) || repeat != nil {
+					t.Fatalf("keyed repeat door: got %+v, %v; want errStoredCopyRefused naming %s and no repeat", repeat, err, row.refusal)
+				}
+				return
+			}
+			if err != nil || repeat == nil || repeat.held.Topic != subject || repeat.held.DedupeKey != item.DedupeKey || (repeat.handoff != nil) != (row.subject != subject) {
+				t.Fatalf("keyed repeat of the %s: got %+v, %v; want its envelope on %s with key %s", row.name, repeat, err, subject, item.DedupeKey)
+			}
+		})
+	}
+	if _, refusal := copyrules.ReadStoredFrame(handoffSubject, []byte(doubledEnvelope)); refusal != "" {
+		t.Errorf("the stored-frame door refuses the doubled envelope on %s with %s; want it admitted, so that only the envelope's exact keys refuse the hand-off", handoffSubject, refusal)
+	}
 }

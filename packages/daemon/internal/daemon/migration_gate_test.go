@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -10,47 +11,30 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A7's first boot, for the root the release must not take a slot from: one whose architect is
-// still writing the spec. The slot such a root holds is read from its gate — record.AtWork gives
-// an admitted root work only while its design gate has never opened — so the migration's
-// backfill of design_gates.ever_opened decides it.
-//
-// The backfill reads a member of the tree standing in a phase other than admitted as proof that
-// the gate opened. A parked member is one: workflow's leave records any non-root member a person
-// moves to backlog, icebox, triage or done at phase.Done, whatever the gate was doing, and a
-// child of a live tree is recorded before any release (the daemon records every live-tree child).
-// So a tree whose architect has not yet had its spec approved, and one of whose filed children a
-// person parked, reads as a tree whose gate opened.
-//
-// What that costs after the upgrade: the first admission pass takes the root's slot back while
-// its architect works, the root is in neither part of the waiting line (its gate is not open, so
-// it is no first-phase candidate, and record.ran reads ever_opened, so it is no queued root),
-// and the cap under-counts a tree that is working.
 func TestTheMigrationLeavesAGateThatNeverOpenedUnopened(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := preReleaseStore(t)
 	pool := st.Pool()
-	records := record.NewStore()
+	predecessor := preReleaseGateRecords{}
 	root, parked := bootProject+"-1", bootProject+"-2"
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		// The root whose architect is writing the spec, and the child of its tree a person
-		// parked before any approval, which the record keeps at phase done.
-		if err := records.PutIssue(ctx, tx, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, predecessor, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, bootIssue(parked, root, "backlog", phase.Done)); err != nil {
+		if err := seedLegacyBootIssue(ctx, tx, predecessor, bootIssue(parked, root, "backlog", phase.Done)); err != nil {
 			return err
 		}
-		// The gate as the architect registered it: a document and a version, with no approval.
 		if _, err := tx.Exec(ctx, `insert into design_gates (issue, artifact_id, latest_version, approved_version)
 			values ($1, 'spec', 1, null)`, root); err != nil {
 			return err
 		}
-		return records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now().UTC()})
+		_, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, $2)`, root, time.Now().UTC())
+		return err
 	}); err != nil {
 		t.Fatalf("seed the pre-release records: %v", err)
 	}
@@ -67,12 +51,44 @@ func TestTheMigrationLeavesAGateThatNeverOpenedUnopened(t *testing.T) {
 		t.Fatalf("the migration marked the gate of %s as having opened, though no version of its spec was ever approved: a parked child is recorded at phase done whatever the gate did", root)
 	}
 
-	// And the boot that follows leaves the architect its slot.
-	handlers := bootHandlers(t, records, 2)
+	handlers := bootHandlers(t, record.NewStore(), 2)
 	if _, err := intake.ApplyFact(ctx, pool, "daemon", "boot-1", intake.DaemonBooted{Boot: 1}, handlers...); err != nil {
 		t.Fatalf("apply the first boot on the release: %v", err)
 	}
 	if holders := slotHolders(t, pool); len(holders) != 1 || holders[0] != root {
 		t.Fatalf("the slots after the first boot = %v, want the root whose architect is writing the spec to keep its own", holders)
 	}
+}
+
+type preReleaseGateRecords struct {
+	record.Store
+}
+
+func (preReleaseGateRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, standing record.PhaseCopy) error {
+	var gateVersion *int
+	var artifact *string
+	var sinceSeq *int64
+	var since *time.Time
+	if wait := issue.Awaiting; wait != nil {
+		gateVersion, artifact = &wait.GateVersion, &wait.Artifact
+		sinceSeq, since = &wait.Since.Seq, &wait.Since.At
+	}
+	_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, tree_generation,
+		status, rank, handed_over, last_dispatch_seq, dispatch_status, repo, default_branch, github_repo, issue_state,
+		awaiting_gate_version, awaiting_artifact, awaiting_since_seq, awaiting_since)
+		values ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+			$17, $18, $19, $20)`,
+		issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(standing.Phase), int64(issue.Generation),
+		issue.Status, issue.Rank, issue.HandedOver, issue.LastDispatchSeq, issue.DispatchStatus, issue.Repo, issue.DefaultBranch,
+		issue.GitHubRepo, string(issue.OwnState), gateVersion, artifact, sinceSeq, since)
+	if err != nil {
+		return fmt.Errorf("seed the predecessor issue %s: %w", issue.Key, err)
+	}
+	return nil
+}
+
+func putPreReleaseSlot(ctx context.Context, tx pgx.Tx, slot record.Slot) error {
+	_, err := tx.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, $3)`,
+		slot.Issue, slot.Index, slot.AdmittedAt)
+	return err
 }

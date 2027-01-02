@@ -11,7 +11,10 @@
     },
     "head": {
       "sha": "1111111111111111111111111111111111111111",
-      "ref": "acceptance-driver"
+      "ref": "acceptance-driver",
+      "repo": {
+        "full_name": "example-org/example-repo"
+      }
     },
     "base": {
       "ref": "main"
@@ -25,6 +28,8 @@
     "type": "User"
   },
   "repository": {
+    "id": 1296269,
+    "node_id": "MDEwOlJlcG9zaXRvcnkxMjk2MjY5",
     "name": "example-repo",
     "full_name": "example-org/example-repo",
     "owner": {

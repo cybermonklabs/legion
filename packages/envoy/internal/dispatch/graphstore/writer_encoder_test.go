@@ -10,15 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A run of rows one writer wrote shares one encoding of that writer (writerEncoder): a write of a
-// version's blocks names one writer for every node and tuple of it, and an encoding per row held as
-// many copies of the same bytes as the version has blocks. Every builder of a write's arguments
-// that binds a writer - a node's made_by (nodeParams), a tuple's who (tupleParams, and
-// tupleParamsOf, which the append binds), a claim's who (claimParams) and the made_by the append
-// states a node's base attributes with (appendedNodeParams) - hands each row of a run the bytes the
-// run's first row took, and a row whose writer differs from the row before it bytes of its own. A
-// run is read on the actor as a row records it: one carrying the request's credential is the same
-// writer as one without it, and no row's bytes name the credential.
 func TestARunOfRowsByOneWriterSharesOneEncodingOfIt(t *testing.T) {
 	at := time.Date(2026, 11, 21, 0, 0, 0, 0, time.UTC)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -32,9 +23,9 @@ func TestARunOfRowsByOneWriterSharesOneEncodingOfIt(t *testing.T) {
 	claims := make([]Claim, len(writers))
 	for index, writer := range writers {
 		id := fmt.Sprintf("b-%d", index)
-		nodes[index] = Node{Kind: "block", ID: id, Supertag: "paragraph", Visibility: "project", State: "live", MadeAt: at, MadeBy: writer}
-		tuples[index] = Tuple{FromKind: "block", FromID: id, Kind: "part_of", ToKind: "artifact", ToID: "a-1", At: at, Who: writer, Asserted: true}
-		claims[index] = Claim{FromKind: "block", FromID: id, Kind: "held_by", ToKind: "person", ToID: "alice", At: at, Who: writer}
+		nodes[index] = Node{Type: NodeType{kind: "block", supertag: "paragraph"}, ID: id, Visibility: "project", State: "live", MadeAt: at, MadeBy: writer}
+		tuples[index] = Tuple{FromKind: "block", FromID: id, Kind: LinkPartOf, ToKind: "artifact", ToID: "a-1", At: at, Who: writer, Asserted: true}
+		claims[index] = Claim{FromKind: "block", FromID: id, Kind: LinkHeldBy, ToKind: "person", ToID: "alice", At: at, Who: writer}
 	}
 	type binding struct {
 		name    string

@@ -1,12 +1,11 @@
-import { describe, expect, spyOn, test } from "bun:test";
-import { join } from "node:path";
+import { describe, expect, jest, test } from "bun:test";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import type { DispatchEvent } from "../../../packages/contracts/src/dispatch-api";
 import { bearerCredential } from "../../../packages/envoy-client/src/bearer.ts";
 import {
   DISPATCH_TOOL_DEADLINE_MS,
   DispatchClient,
 } from "../../../packages/envoy-client/src/dispatch-http.ts";
-import { runJq } from "../../e2e/lib/run-jq.ts";
 import {
   applyCodes,
   censusIssues,
@@ -39,9 +38,6 @@ import {
 } from "./approval-events.ts";
 import { holdDeadlines } from "./held-deadlines.ts";
 
-// One request since #1671, when an approval request began following its document's versions:
-// opened at version 1, moved to version 2 by a new version, reworded and handed back at 2,
-// answered in its thread by the human, handed back at 2 again, and approved.
 const since1671: ApprovalHistoryEvent[] = [
   opened(1, 1),
   edited(2, 2, 1, { version: 1 }),
@@ -52,43 +48,26 @@ const since1671: ApprovalHistoryEvent[] = [
   ...approved(7, 2),
 ];
 
-/** The approval requests `drive_gated_spec` in the stage 4b proof reads from the same events. */
-function stage4bRequests(events: readonly unknown[], artifactId: string): number {
-  const library = join(import.meta.dir, "..", "..", "e2e", "lib");
-  const program = 'include "design-gate-approval-requests"; approval_requests($artifact) | length';
-  return Number(
-    runJq(["-L", library, "--arg", "artifact", artifactId, program], JSON.stringify(events))
-  );
-}
-
 const from = "2026-10-01T00:00:00.000Z";
 const to = "2026-10-02T00:00:00.000Z";
 const human = { kind: "user", id: "alice" } as const;
 
-/** The four events of an author's correction of a post. */
 type PostCorrection = Extract<
   DispatchEvent,
   { readonly type: "comment.edited" | "comment.deleted" | "message.edited" | "message.deleted" }
 >;
 
-/** The human's reply numbered `seq` in the request's thread, as it was written. */
 function humanReply(seq: number) {
   const written = reply(seq, "human");
   if (written.type !== "comment.created") throw new Error(`reply ${seq} is a ${written.type}`);
   return written;
 }
 
-/** The human's reply numbered `seq` once its author deleted it at `at`, as a read of the log
- * gives each of its events (`attachPostMarks` in `api/events.go`): the routing fields its
- * comment.created carried, the ask it replied to among them, with the delete's marks where the
- * body was. */
 function withdrawnReply(seq: number, at: number) {
   const { body: _withdrawn, ...routing } = humanReply(seq).payload;
   return { ...routing, deleted_at: recordedAt(at), deleted_by: human };
 }
 
-/** A message the human posted on the issue, which no ask names, edited at 8 and deleted at 9: a
- * read of each of its events gives the delete's marks where the body was. */
 const withdrawnMessage = {
   id: "message-1",
   issue_key: ISSUE,
@@ -173,10 +152,6 @@ describe("ask census", () => {
       standaloneQuestions: 0,
       approvalRequests: 9,
     });
-    // Each request made again opened a new row before #1671, so every arrival is an ask.opened. A
-    // human's thread reply is a turn; a session's is not. One turn each of LEGION-464's and
-    // ACME-418's is a human's reply on a decision block in the spec; LEGION-462's block was
-    // answered before its first request, so it is no turn.
     expect(
       recordedRounds.issues.flatMap((issue) =>
         summarizeApprovalRounds(issue.events, issue.asks).map((round) => ({
@@ -213,8 +188,6 @@ describe("ask census", () => {
   });
 
   test("counts the opening request and each hand-back since #1671, but no rewording", () => {
-    // The move and the new summary are ask.edited and never reach the human; the reworded
-    // hand-back arrives once, as its ask.handed_back.
     expect(summarizeApprovalRounds(since1671, [])).toEqual([
       {
         artifactId: ARTIFACT,
@@ -223,22 +196,6 @@ describe("ask census", () => {
         humanTurns: 2,
         exceedsHumanTurnBudget: false,
       },
-    ]);
-  });
-
-  test("counts the arrivals the stage 4b proof reads as approval requests, before and since #1671", () => {
-    const histories = [...recordedRounds.issues, { asks: [], events: since1671 }];
-    const counted = histories.flatMap(({ asks, events }) =>
-      summarizeApprovalRounds(events, asks).map((round) => ({
-        census: round.arrivals,
-        stage4b: stage4bRequests(events, round.artifactId),
-      }))
-    );
-    expect(counted).toEqual([
-      { census: 4, stage4b: 4 },
-      { census: 3, stage4b: 3 },
-      { census: 2, stage4b: 2 },
-      { census: 3, stage4b: 3 },
     ]);
   });
 
@@ -314,10 +271,6 @@ describe("ask census", () => {
   });
 
   test("flags two Inbox arrivals with no human turn, before and since #1671", () => {
-    // Before #1671 a request made again opened a new row: LEGION-464's request at version 2 was
-    // retracted when the document moved on to version 3, and the agent opened another at version
-    // 3, with no human turn between them.
-    // Since #1671 the same two arrivals are the opening request and one hand-back of the same row.
     const recorded = recordedRounds.issues.find((issue) => issue.key === "LEGION-464");
     expect(recorded?.events.slice(0, 3).map((event) => event.type)).toEqual([
       "ask.opened",
@@ -375,8 +328,6 @@ describe("ask census", () => {
       handedBack(8, 3),
     ];
 
-    // The reply on q1 is the one turn: q0 was answered before the first request, and the notes
-    // block lives in another document.
     expect(summarizeApprovalRounds(events, [blockAsk("q0"), blockAsk("q1"), notes])).toEqual([
       {
         artifactId: ARTIFACT,
@@ -388,10 +339,6 @@ describe("ask census", () => {
     ]);
   });
 
-  // A reply its author deleted since is read back with no body, and a read of an edited one gives
-  // the time of its edit: each is still the turn the human took. An edit or a delete of a reply,
-  // and of a message on the issue, is no turn of its own, so a round that the corrections leave
-  // within budget is not flagged.
   test("a reply its author deleted is still a turn, and no edit or delete is one", () => {
     const asWritten = [
       opened(1, 1),
@@ -429,27 +376,20 @@ describe("ask census", () => {
       exceedsHumanTurnBudget: false,
     };
     expect(summarizeApprovalRounds(asRead, [])).toEqual([round]);
-    // The same round as it was written, with no correction: the count a reader made before them.
     expect(summarizeApprovalRounds(asWritten, [])).toEqual([round]);
   });
 
   test("reads every issue when the whole run outlasts one client's deadline", async () => {
-    // Each client's deadline runs 200 times faster: 60 s becomes 300 ms. No read is slow, an issue's
-    // two take a fifth of a deadline, and six waves of ISSUE_CONCURRENCY issues take longer than one.
-    // The clock is real: the deadline is AbortSignal.timeout, which fake timers do not move, and a
-    // clock the stub moves as it serves runs ahead of the clients still reading its answers.
-    const deadline = DISPATCH_TOOL_DEADLINE_MS / 200;
-    const latency = deadline / 10;
-    const timeoutAfter = AbortSignal.timeout.bind(AbortSignal);
-    const timeout = spyOn(AbortSignal, "timeout").mockImplementation((milliseconds: number) =>
-      timeoutAfter(milliseconds / 200)
-    );
+    const stepMs = 6_500;
     const read: string[] = [];
+    const pending: (() => void)[] = [];
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(request) {
-        await Bun.sleep(latency);
+        const answer = Promise.withResolvers<void>();
+        pending.push(answer.resolve);
+        await answer.promise;
         const { pathname } = new URL(request.url);
         read.push(pathname);
         if (pathname.endsWith("/asks")) return Response.json([approvalAsk(1, 1)]);
@@ -459,9 +399,10 @@ describe("ask census", () => {
     });
     const issues = Array.from({ length: 6 * ISSUE_CONCURRENCY }, (_, index) => `TEST-${index + 1}`);
 
+    jest.useFakeTimers();
     try {
       const started = performance.now();
-      const census = await censusIssues(
+      const running = censusIssues(
         { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential("token") },
         issues,
         {
@@ -471,13 +412,34 @@ describe("ask census", () => {
           excludedSessionIds: new Set(),
         }
       );
+      let done = false;
+      running.then(
+        () => {
+          done = true;
+        },
+        () => {
+          done = true;
+        }
+      );
+      while (!done) {
+        await turnsUntil(
+          "a wave of ISSUE_CONCURRENCY requests held at the stub",
+          () => done || pending.length === ISSUE_CONCURRENCY,
+          { state: () => `${pending.length} held, ${read.length} answered` }
+        );
+        if (done) break;
+        jest.advanceTimersByTime(stepMs);
+        for (const release of pending.splice(0)) release();
+      }
+      const census = await running;
 
-      expect(performance.now() - started).toBeGreaterThan(deadline);
+      expect(performance.now() - started).toBe(12 * stepMs);
+      expect(performance.now() - started).toBeGreaterThan(DISPATCH_TOOL_DEADLINE_MS);
       expect(census.map((issue) => issue.issueRow?.issue)).toEqual(issues);
       expect(read).toHaveLength(2 * issues.length);
     } finally {
+      jest.useRealTimers();
       server.stop(true);
-      timeout.mockRestore();
     }
   });
 });

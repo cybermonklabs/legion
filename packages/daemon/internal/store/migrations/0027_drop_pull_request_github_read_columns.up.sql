@@ -5,6 +5,8 @@
 -- lifecycle input; it reads nothing from GitHub's checks. So no row holds anything the daemon
 -- would lose: reconciled is false, head_updated_at_source is 'webhook', and failing_statuses holds
 -- no failing status.
+--
+-- It carries no way back.
 alter table pull_requests drop column reconciled;
 alter table pull_requests drop column head_updated_at_source;
 alter table pull_requests drop column failing_statuses;

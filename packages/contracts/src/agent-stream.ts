@@ -1,332 +1,929 @@
-/**
- * The live agent conversation stream: what an Oh My Pi session publishes about its own turns,
- * and what the Dispatch server relays to a browser watching it (LEGION-232).
- *
- * Nothing here is ever stored. The subjects deliberately sit outside `notifications.`, the only
- * prefix family the `ENVOY_NOTIFICATIONS` JetStream stream captures (`bus/stream.go`), so every
- * frame travels over core NATS and the bus retains none of it; the Dispatch server relays frames
- * to an attached viewer and writes no row and no log line carrying a frame body. A session's own
- * transcript on its host stays the record.
- *
- * The frame shape is assistant-ui's `ThreadMessageLike` reduced to what a session can produce, so
- * the dashboard's adapter is a rename rather than a translation and no harness knowledge reaches
- * the browser.
- */
+import type {
+  AgentStreamToolCallView,
+  AgentStreamToolKind,
+  AgentStreamToolResultStatus,
+  AgentStreamToolResultView,
+  AgentStreamToolStatus,
+} from "./agent-stream-tools";
+import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
+import type { TranscriptSources } from "./transcript-sources";
 
-/** Subject root of the stream. Outside `notifications.`: see the note above. */
+export { AGENT_STREAM_HISTORY_PROBE, AGENT_STREAM_WATCH_TTL_MS } from "./agent-stream-constants";
+
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
 
-/** Wire version every frame and control message carries. */
 export const AGENT_STREAM_PROTOCOL = 1 as const;
 
-/** Where a session publishes its conversation frames. */
 export function agentStreamFramesSubject(sessionID: string): string {
   return `${AGENT_STREAM_SUBJECT_PREFIX}${sessionID}.frames`;
 }
 
-/** Where a session listens for a viewer's replay request and watch pings. */
 export function agentStreamControlSubject(sessionID: string): string {
   return `${AGENT_STREAM_SUBJECT_PREFIX}${sessionID}.control`;
 }
 
-/**
- * How long a `watch` or `replay` keeps a session publishing. A session with no viewer inside
- * this window puts nothing on the wire at all, which is why the relay pings while a viewer is
- * attached; it must therefore ping well inside the window.
- */
-export const AGENT_STREAM_WATCH_TTL_MS = 30_000;
-
-/** How often the relay re-arms a watched session. */
 export const AGENT_STREAM_WATCH_INTERVAL_MS = 10_000;
 
-/** Longest a viewer waits for the session's own replay before showing the live stream alone. */
 export const AGENT_STREAM_REPLAY_TIMEOUT_MS = 2_000;
 
-/**
- * Caps the publisher applies before a frame leaves the session. NATS refuses a payload over
- * 1 MiB, and a tool that reads a large file would otherwise re-send it on every snapshot.
- */
+export const AGENT_STREAM_INTERRUPT_ANSWER_MS = 5_000;
+
+export const AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS = 60_000;
+
 export const AGENT_STREAM_LIMITS = {
-  /** Assistant or user prose, and reasoning, per part. */
   partChars: 16_000,
-  /** A tool call's rendered arguments, and a tool result's output. */
   toolChars: 8_000,
-  /** `AgentStreamMessage.model`: an identifier, not prose, so this is far tighter than the part
-   *  and tool caps above — generous for any real `provider/model` pair, bounding only the
-   *  pathological case of a host (or a forged frame) naming something absurd. */
+  toolTitleChars: 200,
   modelChars: 200,
-  /** Messages the session keeps for replay. */
   historyMessages: 200,
-  /** Bytes of replay the session will answer with, newest first. */
   historyBytes: 512 * 1024,
-  /** Shortest gap between two snapshots of the same streaming message. */
   snapshotIntervalMs: 100,
-  /** Slash commands one `commands` frame lists. */
   commands: 500,
-  /** `AgentStreamCommand.name`, an identifier. */
   commandNameChars: 100,
-  /** `AgentStreamCommand.description`, one line of help. */
   commandDescriptionChars: 200,
+  turnIdChars: 200,
+  stopReasonChars: 200,
+  withdrawnMessages: 100,
+  images: 16,
+  imageTypeChars: 100,
 } as const;
 
-/** Marks text a cap cut short. */
 export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
+
+export const AGENT_STREAM_TRANSCRIPT_SEQ = 1;
+
+export const AGENT_STREAM_HISTORY_TIE_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+
+export function isAgentStreamHistoryTie(value: unknown): value is string {
+  return typeof value === "string" && AGENT_STREAM_HISTORY_TIE_PATTERN.test(value);
+}
+
+interface AgentStreamHistoryPosition {
+  readonly at: number;
+  readonly historyTie?: string;
+}
+
+function wireHistoryTie(position: AgentStreamHistoryPosition): string | undefined {
+  return position.historyTie;
+}
+
+export function compareAgentStreamHistoryPosition<T extends AgentStreamHistoryPosition>(
+  left: T,
+  right: T,
+  tieOf: (position: T) => string | undefined = wireHistoryTie
+): number {
+  if (left.at !== right.at) return left.at - right.at;
+  const leftTie = tieOf(left);
+  const rightTie = tieOf(right);
+  if (leftTie === rightTie) return 0;
+  if (leftTie === undefined) return 1;
+  if (rightTie === undefined || leftTie < rightTie) return -1;
+  return 1;
+}
 
 export type AgentStreamPart =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "reasoning"; readonly text: string }
   | {
       readonly type: "tool-call";
+      readonly kind?: AgentStreamToolKind;
+      readonly status?: AgentStreamToolStatus;
+      readonly startedAt?: number;
+      readonly view?: AgentStreamToolCallView;
       readonly toolCallId: string;
       readonly toolName: string;
-      /** The call's arguments as pretty JSON; the viewer renders it, never re-parses it. */
       readonly argsText: string;
+      readonly title?: string;
     };
+
+export const AGENT_STREAM_EVENT_ID_PREFIX = "e:";
+
+export function isAgentStreamEventId(id: string): boolean {
+  return id.startsWith(AGENT_STREAM_EVENT_ID_PREFIX);
+}
+
+const PI_CARD_ID_PREFIX = "c";
+const PI_CARD_ID_SEPARATOR = ":";
+const PI_CARD_ID = new RegExp(
+  String.raw`^${PI_CARD_ID_PREFIX}-?\d+(?:\.\d+)?(?:e[+-]?\d+)?${PI_CARD_ID_SEPARATOR}`
+);
+
+export function agentStreamPiCardId(timestamp: number, card: string): string {
+  return `${PI_CARD_ID_PREFIX}${timestamp}${PI_CARD_ID_SEPARATOR}${card}`;
+}
+
+export function isAgentStreamPiCardId(id: string): boolean {
+  return PI_CARD_ID.test(id);
+}
+
+export const AGENT_STREAM_SOURCE_HEADING_SUFFIX = ":";
+
+const PI_CARD_SOURCE = "Envoy message";
+const PI_CARD_FROM = `${PI_CARD_SOURCE} from `;
+const PI_CARD_HEADING_END = `${AGENT_STREAM_SOURCE_HEADING_SUFFIX}\n\n`;
+const PI_CARD_BARE_HEADING = `${PI_CARD_SOURCE}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+const PI_CARD_BARE_PREFIX = `${PI_CARD_SOURCE}${PI_CARD_HEADING_END}`;
+
+export function agentStreamCardOrigin(sender: string | undefined): string {
+  return sender === undefined ? PI_CARD_SOURCE : `${PI_CARD_FROM}${sender}`;
+}
+
+export function formatAgentStreamPiCardText(from: string | undefined, body: string): string {
+  return `${agentStreamCardOrigin(from)}${PI_CARD_HEADING_END}${body}`;
+}
+
+export function splitAgentStreamPiCardText(text: string): { heading: string; body: string } {
+  if (text.startsWith(PI_CARD_FROM)) {
+    const end = text.indexOf(PI_CARD_HEADING_END, PI_CARD_FROM.length);
+    if (end !== -1) {
+      return {
+        heading: text.slice(0, end + AGENT_STREAM_SOURCE_HEADING_SUFFIX.length),
+        body: text.slice(end + PI_CARD_HEADING_END.length),
+      };
+    }
+  }
+  return {
+    heading: PI_CARD_BARE_HEADING,
+    body: text.startsWith(PI_CARD_BARE_PREFIX) ? text.slice(PI_CARD_BARE_PREFIX.length) : text,
+  };
+}
+
+export interface AgentStreamDeliveredMessage {
+  readonly sender: string;
+  readonly body: string;
+  readonly notes: readonly string[];
+}
+
+export function agentStreamDeliveredHeading(sender: string): string {
+  return `${agentStreamCardOrigin(sender)}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
+}
+
+export function formatAgentStreamDeliveredMessage(message: AgentStreamDeliveredMessage): string[] {
+  return [agentStreamDeliveredHeading(message.sender), message.body, ...message.notes];
+}
+
+export function readAgentStreamDeliveredMessage(
+  message: Pick<AgentStreamMessage, "parts" | "sender">
+): AgentStreamDeliveredMessage | undefined {
+  const { sender } = message;
+  if (sender === undefined) return undefined;
+  const [heading, body = "", ...notes] = message.parts.flatMap((part) =>
+    part.type === "text" ? [part.text] : []
+  );
+  return heading === agentStreamDeliveredHeading(sender) ? { body, notes, sender } : undefined;
+}
+
+export interface AgentStreamBackgroundJob {
+  readonly jobId?: string;
+  readonly toolName?: string;
+  readonly status?: "completed" | "failed" | "cancelled";
+  readonly durationMs?: number;
+}
+
+export function readAgentStreamBackgroundJob(value: unknown): AgentStreamBackgroundJob | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { durationMs, jobId, status, toolName } = value as Record<string, unknown>;
+  const job = {
+    ...(typeof jobId === "string" && jobId.trim() !== "" && { jobId }),
+    ...(typeof toolName === "string" && toolName.trim() !== "" && { toolName }),
+    ...((status === "completed" || status === "failed" || status === "cancelled") &&
+      ({ status } as const)),
+    ...(typeof durationMs === "number" &&
+      Number.isFinite(durationMs) &&
+      durationMs >= 0 && { durationMs }),
+  };
+  return Object.keys(job).length === 0 ? undefined : job;
+}
+
+export type AgentStreamSendState = { readonly at: number } & (
+  | { readonly name: "waiting" | "dropped" }
+  | { readonly name: "refused"; readonly reason: string }
+);
+
+export interface AgentStreamAuthor {
+  readonly kind: "user" | "session" | "system";
+  readonly id: string;
+}
 
 export interface AgentStreamMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
-  /** The host's own timestamp for the message, in epoch milliseconds: the conversation order. */
   readonly at: number;
+  readonly historyTie?: string;
   readonly parts: readonly AgentStreamPart[];
-  /** True while the message is still being produced. */
   readonly streaming: boolean;
-  /**
-   * The Dispatch message this user message delivered, set when the session matched the user
-   * message to a person's direct message it sent in as its user's own turn. A turn the session did
-   * not match carries none (`packages/pi-envoy/README.md`, "A person's message from Dispatch",
-   * says which).
-   */
   readonly dispatchMessageId?: string;
-  /**
-   * `provider/model` that produced this assistant turn (e.g. `anthropic/claude-opus-5`), read off
-   * the host's own assistant message (LEGION-548). Absent on a user message, and on an assistant
-   * message whose publishing host carries no model identity it can report (an adapter with no
-   * access to it, or a build older than this field).
-   */
+  readonly sender?: string;
+  readonly author?: AgentStreamAuthor;
+  readonly state?: AgentStreamSendState;
+  readonly backgroundJobs?: readonly AgentStreamBackgroundJob[];
+  readonly backgroundJobsTruncated?: true;
   readonly model?: string;
+  readonly images?: readonly AgentStreamImage[];
+  readonly imagesOmitted?: number;
+  readonly eventKind?: AgentStreamEventKind;
+  readonly failure?: AgentStreamFailure;
+}
+
+export interface AgentStreamFailure {
+  readonly title: string;
+  readonly words?: string;
+}
+
+function isFailureText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim() !== "" &&
+    value.length <= AGENT_STREAM_LIMITS.partChars + AGENT_STREAM_TRUNCATION_SUFFIX.length
+  );
+}
+
+export function readAgentStreamFailure(value: unknown): AgentStreamFailure | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { title, words } = value as Record<string, unknown>;
+  if (!isFailureText(title)) return undefined;
+  return isFailureText(words) ? { title, words } : { title };
+}
+
+export const AGENT_STREAM_EVENT_KINDS = ["notice", "compaction"] as const;
+export type AgentStreamEventKind = (typeof AGENT_STREAM_EVENT_KINDS)[number];
+
+export function readAgentStreamEventKind(value: unknown): AgentStreamEventKind | undefined {
+  return AGENT_STREAM_EVENT_KINDS.find((kind) => kind === value);
+}
+
+export interface AgentStreamImage {
+  readonly mimeType: string;
+  readonly bytes: number;
+  readonly cursor: string;
 }
 
 export interface AgentStreamToolResult {
   readonly toolCallId: string;
+  readonly status?: AgentStreamToolResultStatus;
+  readonly endedAt?: number;
+  readonly view?: AgentStreamToolResultView;
   readonly toolName: string;
   readonly at: number;
   readonly output: string;
   readonly isError: boolean;
+  readonly images?: readonly AgentStreamImage[];
+  readonly imagesOmitted?: number;
 }
 
-/**
- * One slash command a person can send the session from Dispatch (LEGION-394). The session runs a
- * Send or Aside that starts with `/name` as typed input, as its own terminal would, and lists what
- * its terminal picker offers, in that picker's order, each name once: `builtin`, a built-in its
- * host can run headless, or one only the terminal's own interface runs (`/new`, `/resume`), listed
- * with `terminalOnly`, which gets the session's reply that it did not run; `extension`, a command
- * an extension registered; `prompt`, a TypeScript custom command, an MCP prompt, a markdown file
- * command (`commands/*.md`) or a prompt template (`prompts/*.md`), each expanded into the person's
- * user message; and `skill`, a skill (`skill:<name>`).
- */
 export interface AgentStreamCommand {
-  /** The command without its slash: `compact`, `skill:dispatch`; see `isTypableCommandName`. */
   readonly name: string;
   readonly description?: string;
   readonly source: "builtin" | "extension" | "prompt" | "skill";
   readonly terminalOnly?: true;
 }
 
-/** Whether `name` is a command name a person can type after the slash: one non-empty token, with
- *  no whitespace and no control character. The session lists only such names, and a viewer
- *  refuses a list holding any other. */
 export function isTypableCommandName(name: string): boolean {
   return /^[^\s\p{Cc}]+$/u.test(name);
 }
 
-/**
- * The model and thinking level the session runs now, as its own `/model` and `/effort` report them
- * (INFRA-195): the whole state each time it changes, kept in every replay just before the
- * `commands` frame. A person switches either by sending `/model <provider/id>` or `/effort <level>`,
- * which the session runs as typed input; this frame only shows the result.
- */
 export interface AgentStreamSettingsReported {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "settings";
   readonly seq: number;
   readonly reported: true;
-  /** The current model as `provider/id`, exactly as the host names it; absent when the session has
-   *  no model selected. */
   readonly model?: string;
-  /** Every model the session lists as available to it, each `provider/id`, in the host's
-   *  `getAvailableModels()` order. Never cut and never truncated: a pick sends the exact id. */
   readonly models: readonly string[];
-  /**
-   * Null when the current model has no adjustable thinking (the host offers no effort selector).
-   * `level` is the configured level `/effort` reports, null when the model's default applies;
-   * `levels` are the selectors `/effort` offers for the current model, in the host's order.
-   */
   readonly thinking: {
     readonly level: string | null;
     readonly levels: readonly string[];
   } | null;
+  readonly transcriptSources?: TranscriptSources;
 }
 
-/**
- * A session whose plugin can report its settings but cannot read them from its host: the host has
- * no `AgentRegistry` export, lists no live session under this id, or lacks one of the getters.
- * A session that sends no `settings` frame at all runs a plugin older than the frame.
- */
 export interface AgentStreamSettingsUnreported {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "settings";
   readonly seq: number;
   readonly reported: false;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamSettings = AgentStreamSettingsReported | AgentStreamSettingsUnreported;
 
-/**
- * One frame. `seq` is the session's own monotonic counter, monotonic across the session's
- * processes too: a session relaunched with `--resume` numbers its frames above every frame the
- * earlier process sent, so a page held open across the relaunch keeps applying them. The publisher
- * seeds it from its clock (milliseconds × 1,000), so that holds while a process averages under
- * 1,000 frames a millisecond and the clock does not run back across a relaunch. Frames for one
- * message arrive in any order the host's concurrent handlers produce them, so a viewer applies a
- * frame only when its `seq` beats the one it already holds for that id.
- */
+export interface AgentStreamConversationFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "conversation";
+  readonly seq: number;
+  readonly id: string;
+  readonly changed?: true;
+  readonly transcriptSources?: TranscriptSources;
+}
+
+export interface AgentStreamReplayNeededFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "replay-needed";
+  readonly seq: number;
+  readonly transcriptSources?: TranscriptSources;
+}
+
+export type AgentStreamTurnFrame = {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "turn";
+  readonly seq: number;
+  readonly silent?: true;
+  readonly transcriptSources?: TranscriptSources;
+} & (
+  | { readonly running: true; readonly turnId: string; readonly idle?: never }
+  | { readonly running: false; readonly turnId?: never; readonly idle?: true }
+) &
+  (
+    | { readonly stoppable: true; readonly reason?: never }
+    | { readonly stoppable: false; readonly reason: string }
+  );
+
+export const AGENT_STREAM_WORK_LIMITS = {
+  planEntries: 100,
+  subagents: 64,
+  textChars: 500,
+} as const;
+
+export const AGENT_STREAM_PLAN_STATUSES = [
+  "pending",
+  "in_progress",
+  "blocked",
+  "completed",
+  "abandoned",
+] as const;
+export type AgentStreamPlanStatus = (typeof AGENT_STREAM_PLAN_STATUSES)[number];
+
+export interface AgentStreamPlanEntry {
+  readonly content: string;
+  readonly status: AgentStreamPlanStatus;
+  readonly phase?: string;
+  readonly blocker?: string;
+}
+
+export interface AgentStreamPlanFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "plan";
+  readonly seq: number;
+  readonly entries: readonly AgentStreamPlanEntry[];
+  readonly omitted?: number;
+  readonly kept?: true;
+  readonly transcriptSources?: TranscriptSources;
+}
+
+export const AGENT_STREAM_SUBAGENT_STATES = [
+  "pending",
+  "running",
+  "completed",
+  "failed",
+  "incomplete",
+] as const;
+export type AgentStreamSubagentState = (typeof AGENT_STREAM_SUBAGENT_STATES)[number];
+
+export interface AgentStreamSubagent {
+  readonly id: string;
+  readonly title: string;
+  readonly state: AgentStreamSubagentState;
+  readonly agent?: string;
+  readonly activity?: string;
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  readonly toolCount?: number;
+  readonly transcriptCursor?: string;
+  readonly toolCallId?: string;
+}
+
+export interface AgentStreamSubagentsFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "subagents";
+  readonly seq: number;
+  readonly subagents: readonly AgentStreamSubagent[];
+  readonly omitted?: number;
+  readonly kept?: true;
+  readonly transcriptSources?: TranscriptSources;
+}
+
 export type AgentStreamFrame =
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "message";
       readonly seq: number;
+      readonly conversationSeq?: number;
       readonly message: AgentStreamMessage;
+      readonly supersedes?: readonly string[];
+      readonly publishedAt?: number;
+      readonly relayedAt?: number;
     }
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "tool-result";
       readonly seq: number;
+      readonly conversationSeq?: number;
       readonly result: AgentStreamToolResult;
+      readonly publishedAt?: number;
+      readonly relayedAt?: number;
     }
-  /** The session's model and thinking level; see `AgentStreamSettings`. */
+  | {
+      readonly v: typeof AGENT_STREAM_PROTOCOL;
+      readonly kind: "conversation-cleared";
+      readonly seq: number;
+    }
+  | AgentStreamConversationFrame
+  | AgentStreamTurnFrame
+  | AgentStreamPlanFrame
+  | AgentStreamSubagentsFrame
   | AgentStreamSettings
-  /**
-   * The slash commands the session takes from Dispatch, the whole list each time it changes, and
-   * the last frame of a replay. A host without `sendUserInput` sends none, and a viewer then offers
-   * no completion. A host that has the method can still answer `unavailable` in a guest or embedder;
-   * its list remains useful, and that pick gets the session's refusal reply.
-   */
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "commands";
       readonly seq: number;
       readonly commands: readonly AgentStreamCommand[];
+      readonly transcriptSources?: TranscriptSources;
     }
-  /**
-   * How much of its context window the session fills now, as the host's own `getContextUsage()`
-   * reports it (INFRA-812). The publisher sends it after each message of a turn, at each turn
-   * start and after a compaction, at most one time in each of its own intervals, and keeps in
-   * every replay the newest reading or the `context-cleared` frame, whichever came last. The frame
-   * carries the two figures, and may carry the number of the interval it went out in; the share
-   * the figures make is the viewer's to draw.
-   *
-   * They travel in a frame of their own rather than beside the model on `settings` because a
-   * viewer drops a whole frame whose fields do not validate, and a bad figure here would take
-   * the model picker and the thinking level down with it.
-   */
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "context";
       readonly seq: number;
-      /** Context tokens the conversation holds now, as the host estimates them. */
       readonly tokens: number;
-      /**
-       * The current model's context window, in tokens. Always above zero: a session whose host
-       * reports no window sends `context-cleared` instead.
-       */
       readonly contextWindow: number;
-      /**
-       * The number of the publisher's interval this reading went out in, absent from a publisher
-       * older than it, as are `at` and `readAt`. The session's first frame is the one after the
-       * last it numbered; a reading the interval held back goes out when that interval is up,
-       * numbered the next; a reading that goes out at once is numbered on by every whole interval
-       * since the last one opened, so an interval that sent nothing is a number no frame carries.
-       * No viewer reads the three: they are the session's own record of when it read and
-       * published, which its frames' order can be checked against with no clock of the reader's.
-       */
       readonly interval?: number;
-      /** Epoch ms on the session's clock: when the reading went out under `interval`, which for
-       *  a reading the interval held back is the moment that interval was up. */
       readonly at?: number;
-      /** Epoch ms on the session's clock: when the reading was taken. */
       readonly readAt?: number;
+      readonly transcriptSources?: TranscriptSources;
     }
-  /**
-   * The session reports no context window now: its host answers no usage, or a window of zero
-   * (INFRA-4325). A viewer draws no ring and no figure. The frame shares the `context` frame's
-   * slot, and a viewer applies whichever of the two carries the higher `seq`. A viewer that
-   * predates it drops it: a page built before it drops a frame of a kind it does not know. The
-   * answer of no window goes through the publisher's interval as a reading does, and the frame
-   * may carry the same record of it, `interval`, `at` and `readAt`, as the `context` frame does.
-   */
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "context-cleared";
       readonly seq: number;
-      /** As on the `context` frame. */
       readonly interval?: number;
-      /** As on the `context` frame. */
       readonly at?: number;
-      /** As on the `context` frame. */
       readonly readAt?: number;
+      readonly transcriptSources?: TranscriptSources;
     };
 
-/** What the relay asks a session for, and the ping that keeps it publishing. */
 export interface AgentStreamControlMessage {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly type: "replay" | "watch";
 }
 
-/**
- * Whether the session is answering the relay on its control subject, sent as the stream's
- * `responder` event whenever the answer changes and once at the start of every connection.
- *
- * Nobody answering is not an empty history: the session's plugin predates the live view, or the
- * session is not running. Only the session itself can tell the two apart, and it does so by
- * replying at all, which every release that can stream does. The relay retries the replay on
- * each watch tick while nobody answers, so a session restarted onto a newer plugin turns this
- * true and delivers its history without the viewer reloading.
- */
+export const AGENT_STREAM_HISTORY_CURSOR_BYTES = 256;
+
+export interface AgentStreamHistoryRequest {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly type: "history";
+  readonly before: string;
+}
+
+const historyCursorEncoder = new TextEncoder();
+
+export function isAgentStreamHistoryCursor(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= AGENT_STREAM_HISTORY_CURSOR_BYTES &&
+    historyCursorEncoder.encode(value).length <= AGENT_STREAM_HISTORY_CURSOR_BYTES
+  );
+}
+
+export function parseAgentStreamHistoryRequest(value: unknown): AgentStreamHistoryRequest | null {
+  if (!isWireObject(value)) return null;
+  const { v, type, before } = value;
+  if (v !== AGENT_STREAM_PROTOCOL || type !== "history" || !isAgentStreamHistoryCursor(before)) {
+    return null;
+  }
+  return { v, type, before };
+}
+
+export type AgentStreamInterrupt = {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly type: "interrupt";
+  readonly turnId: string;
+};
+
+export type AgentStreamInterruptAnswer = { readonly v: typeof AGENT_STREAM_PROTOCOL } & (
+  | { readonly outcome: "stopped"; readonly withdrawn: string[]; readonly reason?: never }
+  | { readonly outcome: "nothing_to_stop"; readonly withdrawn?: never; readonly reason?: never }
+  | { readonly outcome: "cannot_stop"; readonly withdrawn?: never; readonly reason: string }
+);
+
+function isWireObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isBoundedStopText(value: unknown, limit: number): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  if (value.length <= limit) return true;
+  if (value.length > limit * 2) return false;
+  let chars = 0;
+  for (const _ of value) {
+    chars += 1;
+    if (chars > limit) return false;
+  }
+  return true;
+}
+
+export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurnFrame {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["kind"] !== "turn" ||
+    typeof value["seq"] !== "number" ||
+    !Number.isSafeInteger(value["seq"]) ||
+    value["seq"] < 1 ||
+    typeof value["running"] !== "boolean" ||
+    typeof value["stoppable"] !== "boolean"
+  ) {
+    return false;
+  }
+  return (
+    (value["running"]
+      ? isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
+      : !("turnId" in value)) &&
+    (!("idle" in value) || (!value["running"] && value["idle"] === true)) &&
+    (!("silent" in value) || value["silent"] === true) &&
+    (value["stoppable"]
+      ? !("reason" in value)
+      : isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars))
+  );
+}
+
+export function parseAgentStreamInterrupt(value: unknown): AgentStreamInterrupt | null {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["type"] !== "interrupt" ||
+    !isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
+  ) {
+    return null;
+  }
+  return value as AgentStreamInterrupt;
+}
+
+function isWithdrawnMessageList(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length > AGENT_STREAM_LIMITS.withdrawnMessages) return false;
+  for (const id of value) {
+    if (typeof id !== "string") return false;
+  }
+  return true;
+}
+
+function isInterruptAnswer(value: unknown): value is AgentStreamInterruptAnswer {
+  if (!isWireObject(value) || value["v"] !== AGENT_STREAM_PROTOCOL) return false;
+  switch (value["outcome"]) {
+    case "stopped":
+      return !("reason" in value) && isWithdrawnMessageList(value["withdrawn"]);
+    case "nothing_to_stop":
+      return !("withdrawn" in value) && !("reason" in value);
+    case "cannot_stop":
+      return (
+        !("withdrawn" in value) &&
+        isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars)
+      );
+    default:
+      return false;
+  }
+}
+
+export function parseAgentStreamInterruptAnswer(value: unknown): AgentStreamInterruptAnswer | null {
+  return isInterruptAnswer(value) ? value : null;
+}
+
 export interface AgentStreamResponder {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly responding: boolean;
 }
 
-/** What a session answers a replay request with: everything it still holds, oldest first. */
 export interface AgentStreamReplay {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly session_id: string;
   readonly frames: readonly AgentStreamFrame[];
+  readonly conversation?: AgentStreamConversationFrame;
+  readonly earlier?: string | null;
+  readonly unwatchedThrough?: number;
+  readonly seq?: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
-/** Cuts `text` to `limit` characters, marking it when it had to. */
+export interface AgentStreamHistoryPage {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "history";
+  readonly session_id: string;
+  readonly frames: readonly AgentStreamFrame[];
+  readonly earlier?: string;
+  readonly image?: AgentStreamImagePieceData;
+  readonly transcriptSources?: TranscriptSources;
+}
+
+export interface AgentStreamImagePieceData {
+  readonly data: string;
+  readonly next?: string;
+}
+
+export type AgentStreamImagePiece = Omit<AgentStreamHistoryPage, "frames" | "image"> & {
+  readonly frames: readonly [];
+  readonly image: AgentStreamImagePieceData;
+};
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/u;
+
+function isHistoryCursor(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    historyCursorEncoder.encode(value).length <= AGENT_STREAM_HISTORY_CURSOR_BYTES
+  );
+}
+
+function isImage(value: unknown): value is AgentStreamImage {
+  if (!isWireObject(value)) return false;
+  const { mimeType, bytes, cursor } = value;
+  return (
+    typeof mimeType === "string" &&
+    mimeType.length > 0 &&
+    mimeType.length <= AGENT_STREAM_LIMITS.imageTypeChars &&
+    typeof bytes === "number" &&
+    Number.isSafeInteger(bytes) &&
+    bytes >= 0 &&
+    isHistoryCursor(cursor)
+  );
+}
+
+export function readAgentStreamImages(value: unknown): readonly AgentStreamImage[] | undefined {
+  return Array.isArray(value) && value.length <= AGENT_STREAM_LIMITS.images && value.every(isImage)
+    ? value
+    : undefined;
+}
+
+export function readAgentStreamImagesOmitted(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+export function readAgentStreamImagePiece(
+  value: unknown,
+  sessionID: string
+): AgentStreamImagePiece | undefined {
+  if (
+    !isWireObject(value) ||
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["kind"] !== "history" ||
+    value["session_id"] !== sessionID ||
+    !Array.isArray(value["frames"]) ||
+    value["frames"].length > 0 ||
+    !isWireObject(value["image"])
+  ) {
+    return undefined;
+  }
+  const { data, next } = value["image"];
+  return typeof data === "string" &&
+    data.length % 4 === 0 &&
+    BASE64.test(data) &&
+    (next === undefined || isHistoryCursor(next))
+    ? (value as unknown as AgentStreamImagePiece)
+    : undefined;
+}
+
 export function capAgentStreamText(text: string, limit: number): string {
   if (text.length <= limit) return text;
-  return text.slice(0, limit) + AGENT_STREAM_TRUNCATION_SUFFIX;
+  if (
+    text.length <= limit + AGENT_STREAM_TRUNCATION_SUFFIX.length &&
+    text.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)
+  ) {
+    return text;
+  }
+  const code = text.codePointAt(limit - 1);
+  const end = code !== undefined && code > 0xffff ? limit - 1 : limit;
+  return text.slice(0, end) + AGENT_STREAM_TRUNCATION_SUFFIX;
 }
 
-/**
- * What a `!command`'s report puts between the person's own line and the rest of it: the output,
- * fenced, and how the command ended (dispatch://INFRA-812, R4). The session writes the report
- * (`shellCommandReport` in `packages/pi-envoy/src/typed-shell.ts`) and publishes it as the
- * person's own user message, because they ran the line and the host wrote nothing; the Agents
- * page reads it back to show the pair once rather than one under the other. The rule is spelt
- * here so neither side can drift from the other.
- */
+function isWorkText(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= AGENT_STREAM_WORK_LIMITS.textChars + AGENT_STREAM_TRUNCATION_SUFFIX.length
+  );
+}
+
+function isWorkCount(value: unknown): boolean {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+function isWorkFrame(value: unknown, kind: "plan" | "subagents"): value is Record<string, unknown> {
+  return (
+    isWireObject(value) &&
+    value["v"] === AGENT_STREAM_PROTOCOL &&
+    value["kind"] === kind &&
+    Number.isSafeInteger(value["seq"]) &&
+    (value["omitted"] === undefined || isWorkCount(value["omitted"])) &&
+    (value["kept"] === undefined || value["kept"] === true)
+  );
+}
+
+function isPlanEntry(value: unknown): value is AgentStreamPlanEntry {
+  if (!isWireObject(value)) return false;
+  const { content, status, phase, blocker } = value;
+  return (
+    isWorkText(content) &&
+    AGENT_STREAM_PLAN_STATUSES.some((known) => known === status) &&
+    (phase === undefined || isWorkText(phase)) &&
+    (blocker === undefined || isWorkText(blocker))
+  );
+}
+
+export function isAgentStreamPlanFrame(value: unknown): value is AgentStreamPlanFrame {
+  if (!isWorkFrame(value, "plan")) return false;
+  const entries = value["entries"];
+  return (
+    Array.isArray(entries) &&
+    entries.length <= AGENT_STREAM_WORK_LIMITS.planEntries &&
+    entries.every(isPlanEntry)
+  );
+}
+
+function isSubagent(value: unknown): value is AgentStreamSubagent {
+  if (!isWireObject(value)) return false;
+  const {
+    id,
+    title,
+    state,
+    agent,
+    activity,
+    startedAt,
+    endedAt,
+    toolCount,
+    transcriptCursor,
+    toolCallId,
+  } = value;
+  return (
+    isWorkText(id) &&
+    isWorkText(title) &&
+    AGENT_STREAM_SUBAGENT_STATES.some((known) => known === state) &&
+    (agent === undefined || isWorkText(agent)) &&
+    (activity === undefined || isWorkText(activity)) &&
+    (startedAt === undefined || Number.isFinite(startedAt)) &&
+    (endedAt === undefined || Number.isFinite(endedAt)) &&
+    (toolCount === undefined || isWorkCount(toolCount)) &&
+    (transcriptCursor === undefined || isAgentStreamHistoryCursor(transcriptCursor)) &&
+    (toolCallId === undefined || (toolCallId !== "" && isWorkText(toolCallId)))
+  );
+}
+
+export function isAgentStreamSubagentsFrame(value: unknown): value is AgentStreamSubagentsFrame {
+  if (!isWorkFrame(value, "subagents")) return false;
+  const subagents = value["subagents"];
+  return (
+    Array.isArray(subagents) &&
+    subagents.length <= AGENT_STREAM_WORK_LIMITS.subagents &&
+    subagents.every(isSubagent)
+  );
+}
+
+export function agentStreamSubagentEnded({ state }: Pick<AgentStreamSubagent, "state">): boolean {
+  return state !== "pending" && state !== "running";
+}
+
+export function dispatchEventBody(body: string): { readonly body: string; readonly cut: boolean } {
+  if (body.length <= DISPATCH_EVENT_BODY_MAX) return { body, cut: false };
+  const before = body.charCodeAt(DISPATCH_EVENT_BODY_MAX - 1);
+  const at = body.charCodeAt(DISPATCH_EVENT_BODY_MAX);
+  const astride = before >= 0xd800 && before <= 0xdbff && at >= 0xdc00 && at <= 0xdfff;
+  const head = body.slice(0, astride ? DISPATCH_EVENT_BODY_MAX - 1 : DISPATCH_EVENT_BODY_MAX);
+  const blank = head.lastIndexOf("\n\n");
+  if (blank > 0) return { body: head.slice(0, blank), cut: true };
+  const line = head.lastIndexOf("\n");
+  return { body: line > 0 ? head.slice(0, line) : head, cut: true };
+}
+
+export function shellCommandFrom(body: string): string | undefined {
+  if (!body.startsWith("!")) return undefined;
+  const command = body.slice(1).trim();
+  return command === "" ? undefined : command;
+}
+
 export const SHELL_COMMAND_REPORT_SEPARATOR = "\n\n";
 
-/**
- * Whether `text`, a streamed user turn's text, is the report of the `!command` message whose
- * stored body is `body`: the body is a command, and the report opens with that whole body and
- * the separator above. Anything else is some other text under the message's tag, which the bus
- * is open to any client to publish.
- */
+export const SHELL_OUTPUT_MAX = 8_000;
+
+export const MOVED_SESSION_REASON = "this session is no longer the one open here.";
+
+export const MOVED_ACCEPTED_SEND_REPLY =
+  "The session closed before the agent saw this message. The message can reach the agent if this session resumes.";
+
+const EXIT_STATUS_PREFIX = "The command ended with exit status ";
+const SIGNAL_PREFIX = "The command was killed by ";
+const TIMEOUT_PREFIX = "The command was stopped after ";
+const TIMEOUT_SUFFIX = " ms.";
+const SPAWN_FAILURE_PREFIX = "The command could not start: ";
+const STATUS_END = ".";
+const LINE_BREAKS = /[\r\n\u2028\u2029]+/gu;
+
+export const SHELL_COMMAND_REPORT_TEXT = {
+  empty: "The command printed nothing.",
+  cut: `The output was cut at ${SHELL_OUTPUT_MAX} characters.`,
+  withheld: `The agent was not handed this output: ${MOVED_SESSION_REASON}`,
+  stopped: "The command was stopped.",
+  exitStatus: (code: number | null) => `${EXIT_STATUS_PREFIX}${code}${STATUS_END}`,
+  signal: (signal: string) => `${SIGNAL_PREFIX}${signal}${STATUS_END}`,
+  timeout: (limitMs: number) => `${TIMEOUT_PREFIX}${limitMs}${TIMEOUT_SUFFIX}`,
+  spawnFailure: (detail: string) =>
+    `${SPAWN_FAILURE_PREFIX}${detail.replace(LINE_BREAKS, " ")}${STATUS_END}`,
+} as const;
+
 export function isShellCommandReport(text: string, body: string): boolean {
-  return body.startsWith("!") && text.startsWith(`${body}${SHELL_COMMAND_REPORT_SEPARATOR}`);
+  return (
+    body.startsWith("!") &&
+    text.startsWith(body) &&
+    text.startsWith(SHELL_COMMAND_REPORT_SEPARATOR, body.length)
+  );
+}
+
+export function shellCommandReportOutput(text: string, body: string): string | undefined {
+  return isShellCommandReport(text, body)
+    ? text.slice(body.length + SHELL_COMMAND_REPORT_SEPARATOR.length)
+    : undefined;
+}
+
+const FENCE = /^(`{3,})\n/u;
+const CUT_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.cut;
+const WITHHELD_TRAILER = SHELL_COMMAND_REPORT_SEPARATOR + SHELL_COMMAND_REPORT_TEXT.withheld;
+const EXIT_STATUS_DETAIL = /^-?[1-9]\d*$/u;
+const SIGNAL_DETAIL = /^(?:SIG[A-Z0-9]+(?:[+-]\d+)?|[1-9]\d*)$/u;
+const TIMEOUT_DETAIL = /^-?(?:\d+(?:\.\d+)?(?:e[+-]\d+)?|Infinity)$/u;
+
+function matchesStatus(
+  status: string,
+  prefix: string,
+  detail: RegExp,
+  suffix = STATUS_END
+): boolean {
+  return (
+    status.startsWith(prefix) &&
+    status.endsWith(suffix) &&
+    detail.test(status.slice(prefix.length, -suffix.length))
+  );
+}
+
+export interface ShellCommandReport {
+  readonly output?: string;
+  readonly exitCode?: number;
+  readonly notes: readonly string[];
+}
+
+export function readShellCommandReport(report: string): ShellCommandReport | undefined {
+  const notes: string[] = [];
+  const fence = FENCE.exec(report)?.[1];
+  let output: string | undefined;
+  let end: number;
+  if (fence === undefined) {
+    if (!report.startsWith(SHELL_COMMAND_REPORT_TEXT.empty)) return undefined;
+    end = SHELL_COMMAND_REPORT_TEXT.empty.length;
+    notes.push(SHELL_COMMAND_REPORT_TEXT.empty);
+  } else {
+    const close = report.indexOf(fence, fence.length + 1);
+    if (close <= fence.length + 2 || report[close - 1] !== "\n") return undefined;
+    output = report.slice(fence.length + 1, close - 1);
+    end = close + fence.length;
+  }
+
+  let tail = report.slice(end);
+  const withheld = tail.endsWith(WITHHELD_TRAILER);
+  if (withheld) tail = tail.slice(0, -WITHHELD_TRAILER.length);
+  const cut = tail.startsWith(CUT_TRAILER);
+  if (cut) {
+    tail = tail.slice(CUT_TRAILER.length);
+    notes.push(SHELL_COMMAND_REPORT_TEXT.cut);
+  }
+  let exitCode: number | undefined;
+  if (tail === "") {
+    exitCode = 0;
+  } else {
+    if (!tail.startsWith(SHELL_COMMAND_REPORT_SEPARATOR)) return undefined;
+    const status = tail.slice(SHELL_COMMAND_REPORT_SEPARATOR.length);
+    const code = matchesStatus(status, EXIT_STATUS_PREFIX, EXIT_STATUS_DETAIL)
+      ? Number(status.slice(EXIT_STATUS_PREFIX.length, -STATUS_END.length))
+      : undefined;
+    if (!cut && fence === undefined && status.startsWith(SPAWN_FAILURE_PREFIX)) {
+      if (!status.endsWith(STATUS_END) || status.search(LINE_BREAKS) !== -1) return undefined;
+      notes.push(status);
+    } else if (code !== undefined && Number.isSafeInteger(code)) {
+      exitCode = code;
+    } else if (
+      code !== undefined ||
+      status === SHELL_COMMAND_REPORT_TEXT.stopped ||
+      matchesStatus(status, SIGNAL_PREFIX, SIGNAL_DETAIL) ||
+      matchesStatus(status, TIMEOUT_PREFIX, TIMEOUT_DETAIL, TIMEOUT_SUFFIX)
+    ) {
+      notes.push(status);
+    } else {
+      return undefined;
+    }
+  }
+  if (withheld) notes.push(SHELL_COMMAND_REPORT_TEXT.withheld);
+  return {
+    notes,
+    ...(output === undefined ? {} : { output }),
+    ...(exitCode === undefined ? {} : { exitCode }),
+  };
+}
+
+export function completedShellOutput(text: string, body: string): string | undefined {
+  const output = shellCommandReportOutput(text, body);
+  if (output === undefined || shellCommandFrom(body) === undefined) return undefined;
+  return readShellCommandReport(output) === undefined ? undefined : output;
 }

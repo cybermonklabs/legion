@@ -1,33 +1,64 @@
 package natscallout
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 )
 
-// logInterval is the least time between two log lines of one kind while the replica runs: the
-// first event after a quiet interval is logged at the reporter's next tick, and those that follow
-// it inside the interval are counted and wait for the next line. A closing replica's last line
-// comes whenever Close does (report's final).
 const logInterval = time.Minute
 
-// tally counts events by key between two log lines, and keeps the detail of each key's first. It
-// is the service's one counting scheme for what it logs: refusals by label, failed answers by
-// step, and drops by reason, which reach it from the drops hand-off (countDrops). Its lock is held
-// only to count, never across a write, so it never waits on the log, and what it keeps between two
-// lines is a count and one detail per key, whatever the log does meanwhile. The keys are fixed
-// words, so they are bounded too.
+const maxRefusedSessions = 1 << 15
+
+type refusedSessions struct {
+	mu     sync.Mutex
+	clock  clock.Clock
+	logged map[string]time.Time
+	due    []refusedSession
+}
+
+type refusedSession struct{ id, label string }
+
+func (r *refusedSessions) add(id, label string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock.Now()
+	last, known := r.logged[id]
+	if known && now.Sub(last) < logInterval || !known && len(r.logged) == maxRefusedSessions || len(r.due) == maxRefusedSessions {
+		return
+	}
+	if r.logged == nil {
+		r.logged = make(map[string]time.Time)
+	}
+	r.logged[id] = now
+	r.due = append(r.due, refusedSession{id, label})
+}
+
+func (r *refusedSessions) take() []refusedSession {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock.Now()
+	maps.DeleteFunc(r.logged, func(_ string, at time.Time) bool { return now.Sub(at) >= logInterval })
+	due := r.due
+	r.due = nil
+	return due
+}
+
 type tally struct {
 	mu     sync.Mutex
 	counts map[string]int64
 	first  map[string]string
 	logged time.Time
+	clock  clock.Clock
 }
 
-// add counts one event under key, and keeps detail's string when it is key's first since the last
-// line; detail is called only then.
 func (t *tally) add(key string, detail func() string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -38,8 +69,6 @@ func (t *tally) add(key string, detail func() string) {
 	t.counts[key]++
 }
 
-// addCount counts n events under key, and keeps detail as key's first when key has none kept since
-// the last line and detail is not empty.
 func (t *tally) addCount(key string, n int64, detail string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -56,33 +85,25 @@ func (t *tally) init() {
 	}
 }
 
-// take returns the counts since the last line and each key's first detail, and starts the next,
-// when any are counted and logInterval has passed since the last line, or final is set; otherwise
-// nothing.
+func (t *tally) now() time.Time {
+	if t.clock == nil {
+		return time.Now()
+	}
+	return t.clock.Now()
+}
+
 func (t *tally) take(final bool) (map[string]int64, map[string]string, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.counts) == 0 || (!final && time.Since(t.logged) < logInterval) {
+	now := t.now()
+	if len(t.counts) == 0 || (!final && !t.logged.IsZero() && now.Sub(t.logged) < logInterval) {
 		return nil, nil, false
 	}
 	counts, first := t.counts, t.first
-	t.counts, t.first, t.logged = make(map[string]int64), make(map[string]string), time.Now()
+	t.counts, t.first, t.logged = make(map[string]int64), make(map[string]string), now
 	return counts, first, true
 }
 
-// reportWhileRunning is the service's one log writer. No request's goroutine, the delivery
-// goroutine and the heartbeat among them, writes to the log: a log line is a write, and a write
-// can block, as the broker's stdout does when the reader of the pod's log falls behind. Written
-// where it is made, a refusal's line held the refusal's answer, its place in the refusing bound
-// and, for a refusal made in a decision slot, that slot, so a stalled log stopped the replica
-// answering; written on the heartbeat, a line would stop the beat, and a stalled log would read
-// as a stalled replica. Each of them counts what it would log (drops, refusals, failures), and
-// every livenessTick this goroutine writes, at most once a logInterval for each kind, the counts
-// and each key's first detail. A log that stalls holds this goroutine alone, and what waits for it
-// is counts; the drop metric does not wait for it, since the counter moves it (countWhileRunning).
-// Close stops it once every request has been answered, and waits for its last report for
-// drainBound at most; that report writes whatever is counted, inside the interval or not, so a
-// replica that stops logs what it counted in its last minute.
 func (s *Service) reportWhileRunning() {
 	defer close(s.reported)
 	ticker := time.NewTicker(s.settings.tick)
@@ -98,8 +119,8 @@ func (s *Service) reportWhileRunning() {
 	}
 }
 
-// report writes what each tally holds, when its interval allows or final is set.
 func (s *Service) report(final bool) {
+	s.reportLogin()
 	if counts, first, ok := s.answer.dropped.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: dropped authorization requests unanswered; the hub refuses each client at its authorization timeout",
 			append(countFields(counts, first), "waiting_bound", s.settings.maxWaiting, "refusing_bound", s.settings.maxRefusing)...)
@@ -108,20 +129,41 @@ func (s *Service) report(final bool) {
 		level := slog.LevelWarn
 		message := "natscallout: refused NATS connections"
 		if counts[labelUnsealed] > 0 {
-			// A request in the clear means the hub's callout lost its curve key and every token
-			// and proof is crossing the wire unencrypted: said loudly.
 			level = slog.LevelError
 			message = "natscallout: refused NATS connections, among them requests that arrived in the clear: the hub's auth_callout names no xkey, so every token and proof crosses the wire unencrypted"
 		}
 		s.answer.logAt(level, message, countFields(counts, first)...)
 	}
+	for _, refused := range s.answer.sessions.take() {
+		s.answer.logAt(slog.LevelWarn, "natscallout: refused a session for its mail path", "session", refused.id, "reason", refused.label)
+	}
+	if counts, first, ok := s.answer.shortTokens.take(final); ok {
+		s.answer.logAt(slog.LevelWarn, "natscallout: admitted a service token with less than two minutes left; check that its source renews it", countFields(counts, first)...)
+	}
 	if counts, first, ok := s.answer.failures.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: answers that could not be sent", countFields(counts, first)...)
 	}
+	if counts, first, ok := s.answer.unread.take(final); ok {
+		s.answer.logAt(slog.LevelWarn, "natscallout: admitted sessions that cannot send to a role, because the authority in the broker's answer cannot be read", countFields(counts, first)...)
+	}
+	s.answer.reportDecisions()
 }
 
-// countFields is a tally's counts as log fields: their total, then, in the keys' order, each key's
-// count and its first event's detail (key_first) when one was kept.
+func (r *Refusal) detail(kind, host string, arrived, answered time.Time) string {
+	detail := fmt.Sprintf("%s (%s from %s at %s)", r.Reason, kind, host, answered.UTC().Format("2006-01-02T15:04:05.000Z"))
+	if r.Cause != nil {
+		detail += ": " + r.Cause.Error()
+	}
+	var unread *sessionpath.Unread
+	if errors.As(r.Cause, &unread) {
+		detail += ";"
+		for number := range slices.Chunk(unread.Fields(arrived), 2) {
+			detail += fmt.Sprintf(" %v=%v", number...)
+		}
+	}
+	return detail
+}
+
 func countFields(counts map[string]int64, first map[string]string) []any {
 	keys := make([]string, 0, len(counts))
 	total := int64(0)

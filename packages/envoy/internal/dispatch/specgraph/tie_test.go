@@ -6,19 +6,9 @@ import (
 	"testing"
 )
 
-// A tie covers a path it names, each file directly in a "<dir>/*" directory and each file under a
-// "<dir>/**" directory, and no other path: not a file one level deeper than "<dir>/*", not a path
-// that only starts with a tied path, and not a file in a directory that only starts with a tied
-// directory's name.
 func TestTieCovers(t *testing.T) {
 	t.Parallel()
-	tie, err := NewTie([]string{"p/testdata/**", "go.work", "p/*", "go.work"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"go.work", "p/*", "p/testdata/**"}; !tie.Known || !slices.Equal(tie.Paths, want) {
-		t.Errorf("NewTie = %+v, want known, paths %q", tie, want)
-	}
+	tie := Tie{Paths: []string{"go.work", "p/*", "p/testdata/**"}, Known: true}
 	for path, want := range map[string]bool{
 		"go.work":             true,
 		"p/a.go":              true,
@@ -28,7 +18,7 @@ func TestTieCovers(t *testing.T) {
 		"go.work.sum":         false,
 		"pp/a.go":             false,
 		"p":                   false,
-		"p/testdata":          true, // a file named testdata directly in p
+		"p/testdata":          true,
 		"p/testdatax/y.json":  false,
 	} {
 		if got := tie.Covers(path); got != want {
@@ -42,35 +32,26 @@ func TestTieCovers(t *testing.T) {
 	}
 }
 
-// NewTie refuses an entry in any form but a repository path, "<dir>/*" and "<dir>/**", and names
-// the entry. It refuses a tie of no path, which would read as none (R18: a tie that Dispatch cannot
-// derive "reads as unknown, not as none").
-func TestNewTieRefusesAnotherForm(t *testing.T) {
+func TestATieOfAnotherFormIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, entry := range []string{"p/*.go", "p/**/x", "", "/abs", "*", "**", "p/", "p//a.go", "./p/a.go", "p/../q", `p\a.go`} {
-		_, err := NewTie([]string{"go.work", entry})
+		err := tiePathsFault([]string{"go.work", entry})
 		if err == nil {
-			t.Errorf("NewTie accepts %q", entry)
+			t.Errorf("tiePathsFault accepts %q", entry)
 			continue
 		}
 		if quoted := `"` + strings.ReplaceAll(entry, `\`, `\\`) + `"`; !strings.Contains(err.Error(), quoted) {
-			t.Errorf("NewTie(%q): %v, want the entry %s named", entry, err, quoted)
+			t.Errorf("tiePathsFault(%q): %v, want the entry %s named", entry, err, quoted)
 		}
 	}
-	if _, err := NewTie(nil); err == nil {
-		t.Error("NewTie accepts a tie of no path")
+	if err := tiePathsFault(nil); err == nil {
+		t.Error("tiePathsFault accepts a tie of no path")
 	}
 }
 
-// ReadCommitTies reads the tie of each check at each commit (R18: "At each commit, Dispatch derives
-// four ties"). A check that the object of a commit does not name, and each check at a commit that
-// the form does not name, has a tie that is not known. It refuses a commit of no letter and no digit,
-// as the scenario reader refuses such a commit of a subject, a tie that NewTie refuses, naming its
-// commit and its check, and a value of another type, such as the form by check alone, which names
-// no commit, with the form that the file needs and the place of the value.
 func TestReadCommitTies(t *testing.T) {
 	t.Parallel()
-	ties, err := ReadCommitTies(strings.NewReader(`{"c1":{"a":["p/**","go.work"],"b":["go.work"]},"c2":{"a":["go.work"]}}`))
+	ties, err := ReadCommitTies(strings.NewReader(`{"c1":{"a":["p/**","go.work","p/**"],"b":["go.work"]},"c2":{"a":["go.work"]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

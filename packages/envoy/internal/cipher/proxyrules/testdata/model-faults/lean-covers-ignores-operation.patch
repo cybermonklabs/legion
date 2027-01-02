@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
++++ b/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean
+@@ -367,7 +367,7 @@
+   | some os => os.any fun o =>
+     let oh := o.host.getD ""
+     o.method == row.method && (oh.isEmpty || lowerAscii oh == lowerAscii (row.host.getD "")) &&
+       prefixOK o.pathPrefix row.pathPrefix &&
+-      (o.operation.isEmpty || o.operation == row.operation)
++      true
+ 
+ /-- Go's `Outside`: the rows `old` does not cover, in order, and `none` (a nil slice) when it

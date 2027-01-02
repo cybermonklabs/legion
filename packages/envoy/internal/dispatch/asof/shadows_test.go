@@ -1,6 +1,7 @@
 package asof_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -13,30 +14,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// shadowedTables are the tables the plan's decision 2 gives a shadow, events among them.
 var shadowedTables = []string{
-	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_versions",
-	"artifact_reviews", "check_results", "check_result_retractions", "issue_links",
-	"issue_external_links", "issue_components", "priority_tuples", "projects", "repo_projects",
-	"ask_followers", "comment_deliveries", "message_deliveries",
+	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "artifacts", "artifact_retirements", "artifact_deletions",
+	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
+	"check_result_supersessions",
+	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
+	"ask_followers", "comment_deliveries", "graph_tuples",
+	"pull_request_heads", "merge_window_repositories", "workflow_task_slots", "workflow_tuples", "workflow_nodes",
+	"workflow_task_pull_requests", "workflow_run_reports", "workflow_run_launches",
 }
 
-// column is one column by its name, its type, as pg_type names it (int4, _text, timestamptz),
-// and its collation, as information_schema names it: empty for a type that has none and for the
-// database's default collation.
+var emptyAtEveryCut = map[string]bool{
+	"artifact_version_counts": true,
+	"pull_request_heads":      true, "merge_window_repositories": true, "workflow_task_slots": true,
+	"workflow_tuples": true, "workflow_nodes": true,
+	"workflow_task_pull_requests": true, "workflow_run_reports": true, "workflow_run_launches": true,
+}
+
+var readAtACut = map[string]string{"graph_tuples": "from_kind = 'priority' or to_kind = 'priority'"}
+
 type column struct{ name, kind, collation string }
 
-// A route at a cut runs its present statements, which name each column of a table, select * from
-// it, or scan its columns by position. So each shadow answers every column of its table, by name,
-// type and collation and in the table's order: a column a migration adds later fails here by name
-// until its shadow answers it, and a text column read from a payload takes the database's default
-// collation where the table names another (issues.rank is "C", so that it orders as its digits'
-// bytes), so a statement that orders or compares it at a cut answers in another order. Each
-// shadow also runs, bound in front of a statement at a cut of now, over a database with a row in
-// every shadowed table written as the writers write them, and at that cut answers each table's
-// rows.
 func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -69,13 +72,12 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 	for _, table := range shadowed {
 		t.Run("rows of "+table+" at a cut of now", func(t *testing.T) {
 			var stored int
-			if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+table).Scan(&stored); err != nil {
+			if err := w.database.Pool.QueryRow(ctx, "select count(*) from "+table+" where "+cmp.Or(readAtACut[table], "true")).Scan(&stored); err != nil {
 				t.Fatalf("count the rows of %s: %v", table, err)
 			}
 			if stored == 0 {
 				t.Fatalf("the seed wrote no row of %s", table)
 			}
-			// Every column of every row is read, so each expression of the shadow runs.
 			rows, err := w.database.Pool.Query(atNow, "select * from "+table)
 			if err != nil {
 				t.Fatalf("select * from %s at a cut of now: %v", table, err)
@@ -90,21 +92,20 @@ func TestEveryShadowAnswersEveryColumnOfItsTable(t *testing.T) {
 			if err := rows.Err(); err != nil {
 				t.Fatalf("select * from %s at a cut of now: %v", table, err)
 			}
-			if answered != stored {
+			switch {
+			case emptyAtEveryCut[table] && answered != 0:
+				t.Errorf("%s at a cut of now answers %d of the %d rows it holds, want none: its shadow holds no row at any cut", table, answered, stored)
+			case !emptyAtEveryCut[table] && answered != stored:
 				t.Errorf("%s at a cut of now answers %d rows, want the %d it holds", table, answered, stored)
 			}
 		})
 	}
 }
 
-// catalogQuerier is what catalogColumns reads the catalog through: the pool, or the transaction
-// that holds a temporary view.
 type catalogQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// catalogColumns are the columns of the relation schema.relation, as information_schema names
-// them, in their order.
 func catalogColumns(t *testing.T, catalog catalogQuerier, schema, relation string) []column {
 	t.Helper()
 	rows, err := catalog.Query(context.Background(), `
@@ -118,11 +119,6 @@ func catalogColumns(t *testing.T, catalog catalogQuerier, schema, relation strin
 	return columns
 }
 
-// shadowColumns are the columns the shadow of table answers: the columns of a temporary view of a
-// statement that reads it through the WITH list Shadows writes for it. PostgreSQL gives a view's
-// column the type and the collation of its expression, which the catalog names as it names a
-// table's, so the shadow's columns are read as the table's are. The view lives in a transaction
-// that the read rolls back.
 func shadowColumns(t *testing.T, w world, cut asof.Cut, table string) []column {
 	t.Helper()
 	ctx := context.Background()
@@ -142,8 +138,6 @@ func shadowColumns(t *testing.T, w world, cut asof.Cut, table string) []column {
 	return catalogColumns(t, tx, schema, view)
 }
 
-// compareColumns names each way got is not want: a column it lacks, one of another type or
-// another collation, one the table does not have, and any other order.
 func compareColumns(want, got []column) []string {
 	var problems []string
 	answered := map[string]column{}
@@ -174,7 +168,6 @@ func compareColumns(want, got []column) []string {
 	return problems
 }
 
-// difference is what want holds that got lacks, and what got holds that want lacks.
 func difference(want, got []string) (missing, extra []string) {
 	for _, name := range want {
 		if !slices.Contains(got, name) {
@@ -189,19 +182,11 @@ func difference(want, got []string) (missing, extra []string) {
 	return missing, extra
 }
 
-// seedEveryShadowedTable writes a row of every shadowed table, each with the events its writer
-// appends beside it, so a shadow at a cut of now answers each row the table holds.
 func seedEveryShadowedTable(t *testing.T, w world) {
 	t.Helper()
 	ctx := context.Background()
 	made := when(t, "2026-11-10T08:00:00Z")
 	w.project("ASOF", "carol", made.Add(-time.Hour))
-	w.exec(`insert into repo_projects (repo, project, created_by, is_default, created_at) values ('acme/asof', 'ASOF', $1, true, $2)`,
-		w.encode(alice), made)
-	w.event(projectOwned("ASOF"), "settings.repo_project.updated", alice, map[string]any{
-		"deleted": false,
-		"mapping": model.RepoProject{Repo: "acme/asof", Project: "ASOF", Default: true, CreatedBy: alice, CreatedAt: made},
-	}, made)
 
 	blocker := newIssue("ASOF-2", "ASOF", 2, "The blocker", made)
 	w.insertIssue(blocker)
@@ -243,6 +228,24 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	}
 	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'The spec of every table.', $2)`, spec, made)
 	w.event(issueOwned("ASOF-1"), "artifact.created", alice, map[string]any{"artifact": map[string]any{"id": spec}}, made)
+	var retiredDoc string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ('ASOF-1', 'ASOF', 'retired-md', 'retired.md', 'doc', $1, $2) returning id::text`, w.encode(alice), made).Scan(&retiredDoc); err != nil {
+		t.Fatalf("insert a retired document: %v", err)
+	}
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, retiredDoc, made)
+	var deletedDoc string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ('ASOF-1', 'ASOF', 'deleted-md', 'deleted.md', 'doc', $1, $2) returning id::text`, w.encode(alice), made).Scan(&deletedDoc); err != nil {
+		t.Fatalf("insert a deleted document: %v", err)
+	}
+	w.event(issueOwned("ASOF-1"), "artifact.created", alice, map[string]any{"artifact": map[string]any{"id": deletedDoc}}, made)
+	deletedAt := made.Add(3 * time.Minute)
+	w.exec(`insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1, $2, $3, 1)`,
+		deletedDoc, deletedAt, w.encode(alice))
+	w.event(issueOwned("ASOF-1"), "artifact.removed", alice, map[string]any{"artifact": map[string]any{"id": deletedDoc}}, deletedAt)
 	w.exec(`insert into artifact_reviews (artifact_id, version, state, actor, created_at) values ($1, 1, 'approved', $2, $3)`,
 		spec, w.encode(alice), made)
 	var result string
@@ -256,16 +259,49 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.exec(`insert into check_result_retractions (result_id, reason, actor, created_at) values ($1, 'wrong commit', $2, $3)`,
 		result, w.encode(alice), made)
 
-	// An ask a session opened, and a reply another session wrote in its thread: each follows it
-	// (asks.FollowAuthor, called by the ask's and the reply's writes).
+	const earlier = "00000000-0000-4000-8000-00000000a101"
+	const later = "00000000-0000-4000-8000-00000000a102"
+	w.exec(`insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id,
+		check_version, check_sha256, role, commit_sha, verdict, actor, created_at) values
+		($1, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'fail', $5, $6),
+		($2, 'ASOF-1', 'ASOF-1', $3, 'b2', 1, 'sha', 'tester', $4, 'pass', $5, $7)`,
+		earlier, later, spec, strings.Repeat("a", 40), w.encode(alice), made, made.Add(time.Minute))
+	w.exec(`insert into check_result_supersessions (earlier_result_id, later_result_id, reason, recorded_by, created_at, earlier_context, later_context)
+		values ($1, $2, 'the replay ran in a repaired environment', $3, $4,
+		'{"branch":"main","environment":"Original gateway"}', '{"branch":"main","environment":"Repaired gateway"}')`,
+		earlier, later, w.encode(alice), made.Add(2*time.Minute))
+
+	w.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', $1, '{}', $2)`, strings.Repeat("c", 40), made)
+	w.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete, event_at, checked_at)
+		values ('acme/widgets', 7, $1, 'legion/asof-1', 'main', 'merged', 'ASOF-1', true, $2, $2)`, strings.Repeat("b", 40), made)
+	w.exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ('ASOF-1', 'default/work', 'work')`)
+	w.exec(`insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+		values ('acme/widgets', 7, 'ASOF-1', 'default/work')`)
+	const run = "00000000-0000-4000-8000-0000000000b1"
+	w.exec(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+		values ('ASOF-1', $1, 1, 'work', 'step', 0, 1, 's-1', gen_random_uuid())`, run)
+	w.exec(`insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
+		values ('ASOF-1', $1, 1, 'Report', 'pass', $2, '{}')`, run, strings.Repeat("b", 40))
+	w.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('plan', 'asof-plan', 'plan', 'project', 'live',
+			'{"issue":"ASOF-1","generation":1,"tasks":[{"id":"work","role":"implementer"}]}'::jsonb, $1, $2, 0)`,
+		made, w.encode(alice))
+	w.exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('plan', 'asof-plan', 'part_of', 'issue', 'ASOF-1', $1, $2, 0)`, made, w.encode(alice))
+
 	askID := "00000000-0000-4000-8000-0000000000a1"
 	key := "ASOF-1"
 	ask := model.Ask{ID: askID, IssueKey: &key, Author: sessionActor("s-1"), Kind: "question", Question: "Ship it?",
 		Options: []model.AskOption{{Label: "yes"}, {Label: "no"}}, Urgency: "med", State: "open", CreatedAt: made}
 	w.exec(`insert into asks (id, issue_key, author, question, options, created_at) values ($1, 'ASOF-1', $2, 'Ship it?', $3, $4)`,
 		askID, w.encode(ask.Author), w.encode(ask.Options), made)
-	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}), made)
+	w.event(issueOwned(key), "ask.opened", ask.Author, model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""), made)
 	w.exec(`insert into ask_followers (ask_id, session_id, since) values ($1, 's-1', $2)`, askID, made)
+	w.exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('ask', $1, 'answer_state', 'value', 'open', $2, $3, 0),
+			('priority', 'asof-priority', 'title', 'value', 'Ship', $2, $3, 0),
+			('issue', 'ASOF-1', 'advances', 'priority', 'asof-priority', $2, $3, 0)`, askID, made, w.encode(ask.Author))
 
 	replyID := "00000000-0000-4000-8000-0000000000c1"
 	turn := "human"
@@ -281,40 +317,124 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	w.event(issueOwned(key), "comment.delivery", sessionActor("s-2"), model.CommentDeliveryEventPayload{
 		CommentID: replyID, AskID: &askID, Target: "session:s-3", Attempt: 1, Delivery: "btw", SessionID: &sessionID, State: "sent",
 	}, reply.CreatedAt.Add(time.Second))
-
-	messageID := "00000000-0000-4000-8000-0000000000d1"
-	target := "session:s-3"
-	message := model.Message{ID: messageID, IssueKey: &key, Author: alice, Body: "Look at the spec.", Target: &target,
-		CreatedAt: made.Add(2 * time.Minute), Deliveries: []model.MessageDelivery{}}
-	w.exec(`insert into messages (id, issue_key, author, body, target, created_at) values ($1, 'ASOF-1', $2, $3, $4, $5)`,
-		messageID, w.encode(alice), message.Body, target, message.CreatedAt)
-	w.event(issueOwned(key), "message.created", alice, messagePayload(message), message.CreatedAt)
-	w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by, created_at)
-		values ($1, 1, 'btw', 's-3', 'envelope-2', 'sent', $2, $3)`, messageID, w.encode(alice), message.CreatedAt)
-	w.event(issueOwned(key), "message.delivery", alice, model.MessageDeliveryEventPayload{
-		MessageID: messageID, Attempt: 1, Delivery: "btw", SessionID: "s-3", Target: target, State: "sent",
-	}, message.CreatedAt.Add(time.Second))
 }
 
-// A comment and an issue message each read at a cut with the body they held then, by the one
-// clock decision 2 names, the events': the body a later edit or delete replaced is the
-// post_body_history row that write kept, for a write after INFRA-1523's history began; for an
-// edit before it, the body of the newest event at the cut, unless that event cut it. A post
-// deleted after the cut reads deleted, with its present deleted_at and no body (decision 14), as
-// the present read gives it. A body longer than an event carries reads whole at a cut through
-// the history row an edit after the cut kept.
+func TestEachAttemptHasTheStateOfItsOwnNewestReceiptAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	made := when(t, "2026-11-10T08:00:00Z")
+	key := "ASOF-1"
+	w.project("ASOF", "carol", made)
+	issue := newIssue(key, "ASOF", 1, "Deliveries", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	const (
+		commentID = "00000000-0000-4000-8000-0000000000c1"
+		messageID = "00000000-0000-4000-8000-0000000000d1"
+		directID  = "00000000-0000-4000-8000-0000000000d2"
+	)
+	comment := newComment(commentID, key, alice, "@session:s-1 @session:s-2", made)
+	w.exec(`insert into comments (id, issue_key, author, body, created_at) values ($1, $2, $3, $4, $5)`,
+		commentID, key, w.encode(alice), comment.Body, made)
+	w.event(issueOwned(key), "comment.created", alice, commentPayload(comment), made)
+	target := "session:s-1"
+	for id, issueKey := range map[string]*string{messageID: &key, directID: nil} {
+		message := model.Message{ID: id, IssueKey: issueKey, Author: alice, Body: "Look at this.", Target: &target,
+			CreatedAt: made, Deliveries: []model.MessageDelivery{}}
+		w.exec(`insert into messages (id, issue_key, author, body, target, created_at) values ($1, $2, $3, $4, $5, $6)`,
+			id, issueKey, w.encode(alice), message.Body, target, made)
+		w.event(owner{issue: issueKey}, "message.created", alice, messagePayload(message), made)
+	}
+
+	type attempt struct {
+		post, target string
+		number       int
+	}
+	type state struct{ state, failure string }
+	var attempts []attempt
+	for _, number := range []int{1, 2} {
+		attempts = append(attempts, attempt{commentID, "session:s-1", number}, attempt{commentID, "session:s-2", number},
+			attempt{messageID, "session:s-1", number}, attempt{directID, "session:s-1", number})
+	}
+	at := func(one attempt, round string, wrote string) state {
+		return state{wrote, fmt.Sprintf("%s of %s, attempt %d of %s", round, one.target, one.number, one.post)}
+	}
+	receive := func(one attempt, got state, when time.Time) {
+		session := strings.TrimPrefix(one.target, "session:")
+		if one.post == commentID {
+			w.event(issueOwned(key), "comment.delivery", alice, model.CommentDeliveryEventPayload{CommentID: one.post,
+				Target: one.target, Attempt: one.number, Delivery: "btw", SessionID: &session, State: got.state, Error: got.failure}, when)
+			return
+		}
+		to := issueOwned(key)
+		if one.post == directID {
+			to = owner{}
+		}
+		w.event(to, "message.delivery", alice, model.MessageDeliveryEventPayload{MessageID: one.post,
+			Target: one.target, Attempt: one.number, Delivery: "btw", SessionID: session, State: got.state, Error: got.failure}, when)
+	}
+	want := map[attempt]state{}
+	for _, one := range attempts {
+		last := at(one, "the receipt after the cut", "sent")
+		if one.post == commentID {
+			w.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, created_at)
+				values ($1, $2, $3, 'btw', $4, $5, $6, $7)`, one.post, one.target, one.number, strings.TrimPrefix(one.target, "session:"), last.state, last.failure, made)
+		} else {
+			w.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, created_at)
+				values ($1, $2, 'btw', 's-1', $3, $4, $5)`, one.post, one.number, last.state, last.failure, made)
+		}
+		receive(one, at(one, "the first receipt", "queued"), made.Add(time.Second))
+	}
+	for _, one := range attempts {
+		want[one] = at(one, "the second receipt", "failed")
+		receive(one, want[one], made.Add(2*time.Second))
+	}
+	for _, one := range attempts {
+		if one.post == commentID {
+			continue
+		}
+		to := issueOwned(key)
+		if one.post == directID {
+			to = owner{}
+		}
+		session := strings.TrimPrefix(one.target, "session:")
+		w.event(to, "message.accepted", alice, model.MessageAcceptedEventPayload{MessageID: one.post, Attempt: one.number,
+			SessionID: session, AcceptedAs: "user_turn", Target: one.target}, made.Add(2300*time.Millisecond))
+		w.event(to, "message.withdrawn", alice, model.MessageWithdrawnEventPayload{MessageID: one.post, Attempt: one.number,
+			SessionID: session, Target: one.target, TurnID: "turn-1"}, made.Add(2600*time.Millisecond))
+	}
+	for _, one := range attempts {
+		receive(one, at(one, "the receipt after the cut", "sent"), made.Add(4*time.Second))
+	}
+
+	got := map[attempt]state{}
+	rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T08:00:03Z"),
+		`select comment_id::text as post, target, attempt, state, error from comment_deliveries`)
+	for _, row := range scanAll(t, rows, err) {
+		failure, _ := row["error"].(string)
+		got[attempt{row["post"].(string), row["target"].(string), int(row["attempt"].(int32))}] = state{row["state"].(string), failure}
+	}
+	for _, one := range attempts {
+		if got[one] != want[one] {
+			t.Errorf("attempt %d of %s to %s at the cut: %q, want %q", one.number, one.post, one.target, got[one], want[one])
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("the cut holds %d attempts, want %d", len(got), len(want))
+	}
+}
+
 func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
 	var (
 		made     = when(t, "2026-11-10T08:00:00Z")
-		legacy   = when(t, "2026-11-10T09:00:00Z") // an edit before the history began
-		began    = when(t, "2026-11-10T10:00:00Z") // the history began
+		legacy   = when(t, "2026-11-10T09:00:00Z")
+		began    = when(t, "2026-11-10T10:00:00Z")
 		edited   = when(t, "2026-11-10T11:00:00Z")
 		deleted  = when(t, "2026-11-10T13:00:00Z")
-		long     = strings.Repeat("A body past the event bound. ", 1200) // 34,800 UTF-16 units
+		long     = strings.Repeat("A body past the event bound. ", 1200)
 		key      = "ASOF-1"
-		postedAt = made.Add(time.Millisecond) // comments.created_at is clock_timestamp(), later than the event
+		postedAt = made.Add(time.Millisecond)
 	)
 	if _, truncated := model.EventBody(long); !truncated {
 		t.Fatalf("a body of %d bytes rides whole in an event; the test needs one the event cuts", len(long))
@@ -325,9 +445,6 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 	w.insertIssue(issue)
 	w.issueEvent("issue.created", issue, issue.CreatedAt)
 
-	// comment writes a comment as it stands now and its events: created at made with body, then
-	// each edit, which keeps the body it replaced (only from the history's start: an edit before
-	// it kept none), then a delete when deletedAt is set.
 	type edit struct {
 		at   time.Time
 		body string
@@ -354,7 +471,6 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 			w.event(issueOwned(key), "comment.deleted", alice, commentPayload(current), *deletedAt)
 		}
 	}
-	// message is comment for an issue message (api/messages.go, api/message_corrections.go).
 	message := func(id, body string, edits []edit, deletedAt *time.Time) {
 		current := model.Message{ID: id, IssueKey: &key, Author: alice, Body: body, CreatedAt: made, Deliveries: []model.MessageDelivery{}}
 		w.exec(`insert into messages (id, issue_key, author, body, created_at) values ($1, $2, $3, $4, $5)`,
@@ -444,12 +560,9 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		if _, ok := comments[postedLater]; ok {
 			t.Errorf("a comment created after the cut is in the shadow at the cut")
 		}
-		messages := read(t, cut, "messages")
-		check(t, messages, messageEdited, "a message edited before and after the cut", post{body: "second", editedAt: &edited})
-		check(t, messages, messageDeleted, "a message deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
+		check(t, comments, messageEdited, "a moved message edited before and after the cut", post{body: "second", editedAt: &edited})
+		check(t, comments, messageDeleted, "a moved message deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
 
-		// The search vector is the body's at the cut, so a search of the present body finds
-		// nothing there.
 		var second, third int
 		if err := w.database.Pool.QueryRow(atCut(t, cut), `
 			select count(*) filter (where search @@ plainto_tsquery('english', 'second')),
@@ -468,11 +581,8 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 		check(t, comments, twiceEdited, "a comment edited twice after the cut", post{body: "first"})
 		check(t, comments, deletedLater, "a comment deleted after the cut", post{body: "", deletedAt: &deleted, deletedBy: true})
 		check(t, comments, longEditedLater, "a long comment edited after the history began", post{body: long})
-		// No row keeps what that edit replaced, and the newest event at the cut carries only
-		// the first part of the body: the body is '', which the answer names absent (reason T).
 		check(t, comments, longEditedEarly, "a long comment edited before the history began", post{body: ""})
-		messages := read(t, cut, "messages")
-		check(t, messages, messageEdited, "a message edited twice after the cut", post{body: "first"})
+		check(t, comments, messageEdited, "a moved message edited twice after the cut", post{body: "first"})
 	})
 
 	t.Run("the present read is unchanged", func(t *testing.T) {
@@ -483,19 +593,13 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 	})
 }
 
-// Two edits of one post can overlap: the second edit's transaction begins while the first one
-// holds the post's lock, and the first writes its post_body_history row after the second began.
-// So a history row's edited_at does not pair it with its edit. Its place does: the j-th row of a
-// post in edited_at, id order is the row of the post's j-th edit or delete since the history
-// began. At a cut between the two starts the post reads with the body the first edit wrote, the
-// one the second edit replaced.
 func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) {
 	w := newWorld(t)
 	var (
 		made   = when(t, "2026-11-10T08:00:00Z")
-		began  = when(t, "2026-11-10T09:00:00Z") // the history began
-		first  = when(t, "2026-11-10T11:00:00Z") // the first edit's transaction begins
-		second = when(t, "2026-11-10T11:00:01Z") // the second begins while the first holds the lock
+		began  = when(t, "2026-11-10T09:00:00Z")
+		first  = when(t, "2026-11-10T11:00:00Z")
+		second = when(t, "2026-11-10T11:00:01Z")
 		key    = "ASOF-1"
 	)
 	w.exec(`update schema_migrations set applied_at = $1 where version = 20261110224508`, began)
@@ -513,12 +617,10 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		commentID, key, w.encode(alice), made.Add(time.Millisecond), second)
 	w.event(issueOwned(key), "comment.created", alice, commentPayload(comment), made)
 	message := model.Message{ID: messageID, IssueKey: &key, Author: alice, Body: "draft", CreatedAt: made, Deliveries: []model.MessageDelivery{}}
-	w.exec(`insert into messages (id, issue_key, author, body, created_at, edited_at) values ($1, $2, $3, 'final', $4, $5)`,
-		messageID, key, w.encode(alice), made, second)
+	w.exec(`insert into messages (id, issue_key, author, body, created_at) values ($1, $2, $3, 'draft', $4)`,
+		messageID, key, w.encode(alice), made)
 	w.event(issueOwned(key), "message.created", alice, messagePayload(message), made)
 
-	// Each edit appends its event and keeps the body it replaced under the post's lock: the first
-	// edit at a moment after the second began, the second once the first committed.
 	for _, edit := range []struct {
 		at, kept time.Time
 		replaced string
@@ -536,6 +638,7 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		w.event(issueOwned(key), "message.edited", alice, messagePayload(message), edit.at)
 		w.exec(`insert into post_body_history (message_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
 			messageID, edit.replaced, w.encode(alice), edit.kept)
+		w.exec(`update messages set body = $2, edited_at = $3 where id = $1`, messageID, edit.body, edit.at)
 	}
 
 	for _, row := range []struct {
@@ -546,13 +649,13 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		{name: "after both edits", cut: "2026-11-10T12:00:00Z", want: "final"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, post := range []struct{ table, id string }{{"comments", commentID}, {"messages", messageID}} {
+			for _, post := range []struct{ what, id string }{{"the comment", commentID}, {"the moved message", messageID}} {
 				var body string
-				if err := w.database.Pool.QueryRow(atCut(t, row.cut), "select body from "+post.table+" where id = $1", post.id).Scan(&body); err != nil {
-					t.Fatalf("read the %s row at %s: %v", post.table, row.cut, err)
+				if err := w.database.Pool.QueryRow(atCut(t, row.cut), "select body from comments where id = $1", post.id).Scan(&body); err != nil {
+					t.Fatalf("read %s at %s: %v", post.what, row.cut, err)
 				}
 				if body != row.want {
-					t.Errorf("%s at %s: body %q, want %q", post.table, row.cut, body, row.want)
+					t.Errorf("%s at %s: body %q, want %q", post.what, row.cut, body, row.want)
 				}
 			}
 		})
@@ -573,11 +676,6 @@ func abbreviate(text string) string {
 	return fmt.Sprintf("%s… (%d bytes)", text[:40], len(text))
 }
 
-// A priority's advances are a log of tuples, each asserting or retracting a relation at its
-// time. At a cut the log holds the tuples written then, so the relation's newest tuple there is
-// its state then: one retracted after the cut still stands, and one asserted after it does not.
-// Read through prioritystore.AdvancesTupleRead, the reading of the log the issue read and the
-// listing make (issueAdvancesTerms, api/issue_queries.go), and through the log's own history read.
 func TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -592,7 +690,6 @@ func TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut(t *testing.T) {
 		{"ship", false, bob, "2026-11-10T12:00:00Z"},
 		{"polish", true, alice, "2026-11-10T12:00:00Z"},
 	} {
-		// Each relation is written in its own transaction, as api's writeIssueAdvances writes it.
 		tx, err := w.database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin: %v", err)
@@ -625,21 +722,17 @@ func TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut(t *testing.T) {
 	if got, want := relations(t, ctx), []string{"polish asserted=true", "ship asserted=false"}; !slices.Equal(got, want) {
 		t.Errorf("the relations now are %v, want %v", got, want)
 	}
-	history, err := prioritystore.History(atCut(t, "2026-11-10T11:00:00Z"), w.database.Pool, prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
-	if err != nil {
-		t.Fatalf("read the log at the cut: %v", err)
-	}
-	if len(history) != 1 || history[0].ToID != "ship" || !history[0].Asserted {
-		t.Errorf("the log at the cut is %+v, want the one tuple asserting ship", history)
+	for _, table := range []string{"priority_tuples", "graph_tuples"} {
+		rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T11:00:00Z"), `
+			select to_id, asserted from `+table+` where from_kind = $1 and from_id = $2 and kind = $3 order by seq`,
+			prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
+		history := scanAll(t, rows, err)
+		if len(history) != 1 || history[0]["to_id"] != "ship" || history[0]["asserted"] != true {
+			t.Errorf("the log of %s at the cut is %+v, want the one tuple asserting ship", table, history)
+		}
 	}
 }
 
-// An issue's state at a cut is its newest whole-issue payload at or before the cut by seq, the
-// order its writes committed in under the owner's lock, not by created_at, the time each write
-// began: a write that began earlier and committed later is the newer. Its claim is the newer of
-// that payload's and the newest claim event's; last_seq is the newest seq at the cut, and
-// updated_at the latest time among its events then. An issue created after the cut is in no
-// shadow.
 func TestTheIssueShadowTakesTheNewestPayloadBySeqAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	made := when(t, "2026-11-10T09:00:00Z")
@@ -690,15 +783,6 @@ func TestTheIssueShadowTakesTheNewestPayloadBySeqAtTheCut(t *testing.T) {
 	}
 }
 
-// closed_at at a cut is the newest payload's at the cut, whatever the row holds. A close's payload
-// is its record: a close written now carries the stamp the row keeps, and a close written before
-// this change (INFRA-4620) the start of its transaction, earlier than the row's stamp. Each close
-// here is of that older kind, so its payload and the row disagree, and the answer is the
-// payload's. A close the issue was reopened from since, or one a later close replaced, is the
-// closed_at its own payload carried too. A closed issue's later rank move appends an issue.updated
-// read back from the row, which carries the row's stamp: a cut after the move answers that stamp,
-// and a cut before it answers the close's payload, both before the move and the later reopen are
-// written and after.
 func TestTheShadowClosedAtIsTheNewestPayloadsWhateverTheRowHolds(t *testing.T) {
 	w := newWorld(t)
 	made := when(t, "2026-11-10T09:00:00Z")
@@ -738,9 +822,6 @@ func TestTheShadowClosedAtIsTheNewestPayloadsWhateverTheRowHolds(t *testing.T) {
 	history("ASOF-2", 2, true, true)
 	history("ASOF-3", 3, true, false)
 
-	// ASOF-4 is closed and later moved in rank, which a closed issue takes; ASOF-5 is moved and
-	// then reopened. Each rank move's payload is read back from the row, so it carries the
-	// row's second stamp.
 	laterIssues := map[string]model.Issue{}
 	for number, key := range []string{"ASOF-4", "ASOF-5"} {
 		issue := newIssue(key, "ASOF", number+4, key, made)
@@ -802,11 +883,6 @@ func TestTheShadowClosedAtIsTheNewestPayloadsWhateverTheRowHolds(t *testing.T) {
 	}
 }
 
-// issues.rank is text collate "C" (migration 0049): a rank compares its base-62 digits as bytes,
-// 0-9 before A-Z before a-z. The issues shadow reads the rank from the payload, so it names that
-// collation too, and the issue listing's order (issueListOrder, api/issue_queries.go) puts the
-// ranks U, Z and a in the order the present listing does, where the database's default collation
-// would put a first.
 func TestTheIssueListingAtACutOrdersRanksAsThePresentDoes(t *testing.T) {
 	w := newWorld(t)
 	made := when(t, "2026-11-10T09:00:00Z")
@@ -839,11 +915,6 @@ func TestTheIssueListingAtACutOrdersRanksAsThePresentDoes(t *testing.T) {
 	}
 }
 
-// Migration 20261111210103 filled every project's default assignee with no event. Dispatch
-// records a change of it from its first settings.project_default_assignee.updated
-// (2026-11-15T07:01:28Z): at a cut the default is the newest such event's; else the present one
-// when no such event is later than the cut and the cut is from that time on; else unknown, a null
-// the answer names absent (reason D).
 func TestTheProjectDefaultIsUnknownBeforeItsFirstEvent(t *testing.T) {
 	w := newWorld(t)
 	made := when(t, "2026-11-01T00:00:00Z")
@@ -879,18 +950,14 @@ func TestTheProjectDefaultIsUnknownBeforeItsFirstEvent(t *testing.T) {
 	}
 }
 
-// Migration 20261119000230 added projects.default_repo and filled it from each project's
-// repository mapping, whose default row named the project's default repository before it. From
-// that migration on, each change of the default appends a project.updated that carries the
-// project, which leaves default_repo out where the default is cleared. So at a cut the default is
-// the newest such event's since the migration; else the present one, when no such event is later
-// than the cut; else the mapping's default row, at the cut or, for a later cut, at the migration.
 func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 	w := newWorld(t)
 	w.exec(`update schema_migrations set applied_at = '2026-11-19T00:00:00Z' where version = 20261119000230`)
 	made := when(t, "2026-11-01T00:00:00Z")
 	w.project("MAPPED", "carol", made)
 	w.project("CHANGED", "carol", made)
+	w.project("ROWED", "carol", made)
+	w.project("MOVED", "carol", made)
 	for _, mapping := range []struct{ repo, at string }{
 		{"acme/first", "2026-11-10T00:00:00Z"},
 		{"acme/second", "2026-11-12T00:00:00Z"},
@@ -898,10 +965,23 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 		w.event(projectOwned("MAPPED"), "settings.repo_project.updated", alice,
 			map[string]any{"mapping": map[string]any{"repo": mapping.repo, "project": "MAPPED", "default": true}}, when(t, mapping.at))
 	}
-	// The second mapping took the default, so its switch demoted the first, as the writer does.
 	w.event(projectOwned("MAPPED"), "settings.repo_project.updated", alice,
 		map[string]any{"mapping": map[string]any{"repo": "acme/first", "project": "MAPPED", "default": false}}, when(t, "2026-11-12T00:00:00Z"))
 	w.exec(`update projects set default_repo = 'acme/second' where key = 'MAPPED'`)
+
+	w.exec(`insert into repo_projects (repo, project, created_by, is_default, created_at) values ('acme/rowed', 'ROWED', $1, true, $2)`,
+		w.encode(alice), when(t, "2026-11-05T00:00:00Z"))
+	steps := []string{model.GatedStepCriteria}
+	w.exec(`update projects set default_repo = 'acme/rowed', gated_steps = $1 where key = 'ROWED'`, steps)
+	w.event(projectOwned("ROWED"), "project.updated", alice,
+		map[string]any{"key": "ROWED", "name": "ROWED", "gated_steps": steps, "default_repo": "acme/rowed"}, when(t, "2026-11-20T00:00:00Z"))
+
+	w.event(projectOwned("MOVED"), "settings.repo_project.updated", alice,
+		map[string]any{"mapping": map[string]any{"repo": "acme/old", "project": "MOVED", "default": true}}, when(t, "2026-11-10T00:00:00Z"))
+	w.exec(`update projects set default_repo = 'acme/new' where key = 'MOVED'`)
+	w.event(projectOwned("MOVED"), "project.updated", alice,
+		map[string]any{"key": "MOVED", "name": "MOVED", "default_repo": "acme/new"}, when(t, "2026-11-20T00:00:00Z"))
+
 	w.event(projectOwned("CHANGED"), "project.updated", alice,
 		map[string]any{"key": "CHANGED", "name": "CHANGED", "default_repo": "acme/set"}, when(t, "2026-11-20T00:00:00Z"))
 	w.event(projectOwned("CHANGED"), "project.updated", alice,
@@ -911,10 +991,18 @@ func TestTheProjectDefaultRepositoryAtACut(t *testing.T) {
 		want         *string
 		why          string
 	}{
-		{"2026-11-11T00:00:00Z", "MAPPED", new("acme/first"), "the mapping's default row at the cut, before the migration"},
-		{"2026-11-13T00:00:00Z", "MAPPED", new("acme/second"), "the mapping's default row moved before the cut"},
-		{"2026-11-20T00:00:00Z", "MAPPED", new("acme/second"), "no change since the migration: the present value"},
-		{"2026-11-19T12:00:00Z", "CHANGED", nil, "a change after the cut, none before it: the mapping, which names none, at the migration"},
+		{"2026-11-11T00:00:00Z", "MAPPED", nil, "before the migration: unknown"},
+		{"2026-11-13T00:00:00Z", "MAPPED", nil, "before the migration, after the mapping's default moved: unknown"},
+		{"2026-11-18T23:59:59.999999Z", "MAPPED", nil, "one microsecond before the migration's applied_at: unknown"},
+		{"2026-11-19T00:00:00Z", "MAPPED", new("acme/second"), "at applied_at with no event after: the present value"},
+		{"2026-11-20T00:00:00Z", "MAPPED", new("acme/second"), "after the migration, no event since: the present value"},
+		{"2026-11-10T00:00:00Z", "ROWED", nil, "a mapping row no event names, before the migration: unknown"},
+		{"2026-11-19T12:00:00Z", "ROWED", nil, "after the migration, before the project's first event since: the value the migration filled, which no event holds: unknown"},
+		{"2026-11-20T12:00:00Z", "ROWED", new("acme/rowed"), "after a project.updated that changed only the gated steps: that event's default_repo"},
+		{"2026-11-19T12:00:00Z", "MOVED", nil, "after the migration, before the project's first change of its default since: unknown"},
+		{"2026-11-20T12:00:00Z", "MOVED", new("acme/new"), "the first change since the migration, at the cut"},
+		{"2026-11-10T00:00:00Z", "CHANGED", nil, "no mapping, before the migration: null"},
+		{"2026-11-19T12:00:00Z", "CHANGED", nil, "after the migration, before the first change: null"},
 		{"2026-11-20T12:00:00Z", "CHANGED", new("acme/set"), "the newest change at the cut"},
 		{"2026-11-22T00:00:00Z", "CHANGED", nil, "a change that leaves default_repo out clears it"},
 	} {
@@ -937,10 +1025,6 @@ func deref(value *string) string {
 	return *value
 }
 
-// A document's title correction appends artifact.renamed with the name it replaced
-// (api/artifact_rename.go), so at a cut a document carries the previous_name of its first rename
-// after the cut, and the present name when none is later. A document made after the cut is in no
-// shadow.
 func TestAnArtifactRenamedAfterTheCutCarriesItsOldName(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -990,6 +1074,370 @@ func TestAnArtifactRenamedAfterTheCutCarriesItsOldName(t *testing.T) {
 			if exists := !when(t, row.cut).Before(later.CreatedAt); seen != exists {
 				t.Errorf("the document made at %s is in the shadow: %t, want %t", later.CreatedAt, seen, exists)
 			}
+		})
+	}
+}
+
+func TestTheVersionCountAtACutCountsTheVersionsThen(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	made := when(t, "2026-11-10T08:30:00Z")
+	key := "ASVC-1"
+	w.project("ASVC", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASVC", 1, "Version counts at a cut", made.Add(-time.Hour))
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, issue.CreatedAt)
+
+	insertArtifact := func(slug, name string, created time.Time) string {
+		t.Helper()
+		var id string
+		if err := w.database.Pool.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+			values ($1, 'ASVC', $2, $3, 'doc', $4, $5) returning id::text`,
+			key, slug, name, w.encode(alice), created).Scan(&id); err != nil {
+			t.Fatalf("insert artifact %s: %v", slug, err)
+		}
+		return id
+	}
+	insertVersion := func(artifactID string, number int, at time.Time) {
+		t.Helper()
+		w.exec(`
+			insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+			values ($1, $2, $3, $4, $5)`,
+			artifactID, number, fmt.Sprintf("# Version %d\n", number), w.encode([]model.Actor{alice}), at)
+	}
+
+	notes := insertArtifact("notes", "notes.md", made)
+	insertVersion(notes, 1, when(t, "2026-11-10T09:00:00Z"))
+	insertVersion(notes, 2, when(t, "2026-11-10T10:00:00Z"))
+	insertVersion(notes, 3, when(t, "2026-11-10T12:00:00Z"))
+
+	sparse := insertArtifact("sparse", "sparse.md", made)
+	insertVersion(sparse, 1, when(t, "2026-11-10T09:00:00Z"))
+	insertVersion(sparse, 3, when(t, "2026-11-10T11:00:00Z"))
+
+	const keptCount = `select artifacts.id::text, ` + model.KeptVersionCount + ` from artifacts where artifacts.issue_key = $1`
+	var stored int
+	if err := w.database.Pool.QueryRow(ctx, `
+		select count(*) from artifact_version_counts
+		where (artifact_id = $1 and version_count = 3) or (artifact_id = $2 and version_count = 2)`, notes, sparse).Scan(&stored); err != nil {
+		t.Fatalf("read the present artifact_version_counts: %v", err)
+	}
+	if stored != 2 {
+		t.Fatalf("the present artifact_version_counts holds %d of the two rows the triggers store (notes 3, sparse 2), want both", stored)
+	}
+
+	for _, row := range []struct {
+		cut        string
+		wantNotes  int
+		wantSparse int
+	}{
+		{"2026-11-10T08:45:00Z", 0, 0},
+		{"2026-11-10T09:30:00Z", 1, 1},
+		{"2026-11-10T10:30:00Z", 2, 1},
+		{"2026-11-10T11:30:00Z", 2, 2},
+		{"2026-11-10T13:00:00Z", 3, 2},
+	} {
+		t.Run(row.cut, func(t *testing.T) {
+			var kept int
+			if err := w.database.Pool.QueryRow(atCut(t, row.cut), `select count(*) from artifact_version_counts`).Scan(&kept); err != nil {
+				t.Fatalf("count artifact_version_counts at cut %s: %v", row.cut, err)
+			}
+			if kept != 0 {
+				t.Errorf("artifact_version_counts at cut %s answers %d rows, want none", row.cut, kept)
+			}
+			rows, err := w.database.Pool.Query(atCut(t, row.cut), keptCount, key)
+			if err != nil {
+				t.Fatalf("query the kept version count at cut %s: %v", row.cut, err)
+			}
+			defer rows.Close()
+			counts := map[string]*int{}
+			for rows.Next() {
+				var id string
+				var count *int
+				if err := rows.Scan(&id, &count); err != nil {
+					t.Fatalf("scan the kept version count at cut %s: %v", row.cut, err)
+				}
+				counts[id] = count
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read the kept version counts at cut %s: %v", row.cut, err)
+			}
+			for label, check := range map[string]struct {
+				id   string
+				want int
+			}{
+				"notes":  {notes, row.wantNotes},
+				"sparse": {sparse, row.wantSparse},
+			} {
+				got, seen := counts[check.id]
+				if !seen {
+					t.Errorf("%s (%s) absent at cut %s", label, check.id, row.cut)
+					continue
+				}
+				if got == nil {
+					t.Errorf("%s version_count at cut %s = nil, want %d", label, row.cut, check.want)
+					continue
+				}
+				if *got != check.want {
+					t.Errorf("%s version_count at cut %s = %d, want %d", label, row.cut, *got, check.want)
+				}
+			}
+		})
+	}
+}
+
+// A create dates the first version with the start of its transaction, and the document's own row with
+// a later reading of the clock (docs.QueueNewArtifact). The row's time alone would leave the document
+// out at the very time that its first version names.
+func TestADocumentIsReadFromTheTimeOfItsFirstVersion(t *testing.T) {
+	w := newWorld(t)
+	w.project("ASFV", "carol", when(t, "2026-11-10T08:00:00Z"))
+	first := when(t, "2026-11-10T09:00:00.5Z")
+	created := first.Add(94 * time.Millisecond)
+	for _, document := range []struct {
+		slug     string
+		versions int
+		from     time.Time
+	}{
+		{"written-with-its-first-version", 2, first},
+		{"without-a-version", 0, created},
+	} {
+		t.Run(document.slug, func(t *testing.T) {
+			var id string
+			if err := w.database.Pool.QueryRow(context.Background(), `
+				insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+				values ('ASFV', $1, $1, 'doc', $2, $3) returning id::text`, document.slug, w.encode(alice), created).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			for number := range document.versions {
+				w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A text.', $3)`,
+					id, number+1, first.Add(time.Duration(number)*time.Hour))
+			}
+			for _, row := range []struct {
+				cut  time.Time
+				want int
+			}{{document.from.Add(-time.Microsecond), 0}, {document.from, 1}, {created, 1}} {
+				var found int
+				if err := w.database.Pool.QueryRow(atCut(t, row.cut.Format(time.RFC3339Nano)),
+					`select count(*) from artifacts where id = $1`, id).Scan(&found); err != nil {
+					t.Fatal(err)
+				}
+				if found != row.want {
+					t.Errorf("the read at %s finds the document %d times, want %d", row.cut.Format(time.RFC3339Nano), found, row.want)
+				}
+			}
+		})
+	}
+}
+
+// Each past read of documents passes over every document made since. Looking up the first version of
+// each of them costs a read of a year ago one lookup for every document of that year.
+func TestAPastReadLooksUpNoFirstVersionOfADocumentMadeLongAfterIt(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	cut := when(t, "2026-11-10T09:00:00Z")
+	w.project("ASLV", "carol", cut.Add(-time.Hour))
+	const soon, late = 3, 200
+	for _, made := range []struct {
+		name  string
+		count int
+		after time.Duration
+	}{{"soon", soon, 59 * time.Minute}, {"late", late, 61 * time.Minute}} {
+		w.exec(`
+			with made as (
+				insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+				select 'ASLV', $1 || '-' || n, $1 || '-' || n, 'doc', $2::jsonb, $3::timestamptz from generate_series(1, $4::int) n
+				returning id, created_at)
+			insert into artifact_versions (artifact_id, number, markdown, created_at)
+			select id, 1, 'A text.', created_at from made`, made.name, w.encode(alice), cut.Add(made.after), made.count)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, `vacuum analyze artifacts, artifact_versions`); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := asof.Bind(`select count(*) from artifacts where project_key = $1`, mustCut(t, cut.Format(time.RFC3339Nano)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, text := explaintest.AnalyzedPlan(t, ctx, w.database.Pool, bound, "ASLV")
+	var versions []explaintest.Node
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation == "artifact_versions" {
+			versions = append(versions, node)
+		}
+	}
+	if read := explaintest.RowsHandled(versions); read != soon {
+		t.Errorf("the read looks up %v first versions, want %d: those of the documents made within the hour after it, and none of the %d made later:\n%s",
+			read, soon, late, text)
+	}
+}
+
+func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	made := when(t, "2026-11-10T09:00:00Z")
+	key := "ASOF-2"
+	w.project("ASOF", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASOF", 2, "A retired plan", made.Add(-time.Hour))
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, issue.CreatedAt)
+	var id string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at, role)
+		values ($1, 'ASOF', 'plan-md', 'plan.md', 'doc', $2, $3, 'plan') returning id::text`, key, w.encode(alice), made).Scan(&id); err != nil {
+		t.Fatalf("insert the plan document: %v", err)
+	}
+	retired := when(t, "2026-11-10T12:00:00Z")
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, id, retired)
+	w.exec(`update artifacts set role = null where id = $1`, id)
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, model.DocumentRetiredEventPayload{
+		ArtifactID: id, RefKey: key, Name: "plan.md", Role: "plan", Reason: "folded into the spec",
+	}, retired)
+
+	for _, row := range []struct {
+		cut     string
+		role    any
+		retired bool
+	}{
+		{"2026-11-10T10:00:00Z", "plan", false},
+		{"2026-11-10T13:00:00Z", nil, true},
+	} {
+		t.Run(row.cut, func(t *testing.T) {
+			rows, err := w.database.Pool.Query(atCut(t, row.cut), `
+				select a.id::text, a.role, exists (select 1 from artifact_retirements r where r.artifact_id = a.id) as retired
+				from artifacts a where a.issue_key = $1`, key)
+			read := scanAll(t, rows, err)
+			if len(read) != 1 || read[0]["id"] != id {
+				t.Fatalf("the shadow's documents of %s at the cut = %v, want the plan document alone", key, read)
+			}
+			if read[0]["role"] != row.role {
+				t.Errorf("the document's role at the cut = %v, want %v", read[0]["role"], row.role)
+			}
+			if got := read[0]["retired"]; got != row.retired {
+				t.Errorf("the document is retired at the cut: %v, want %t", got, row.retired)
+			}
+		})
+	}
+}
+
+func TestADecisionsDocumentUsesItsLatestRetirementAtTheCut(t *testing.T) {
+	w := newWorld(t)
+	const key = "ASOF-2"
+	made := when(t, "2026-11-10T09:00:00Z")
+	first, second, latest := made.Add(time.Hour), made.Add(3*time.Hour), made.Add(5*time.Hour)
+	id, payload := w.seedDecisionsDocument(key, 2, made)
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $3, 1)`, id, first, latest)
+	for _, retirement := range []struct {
+		at   time.Time
+		mark int64
+	}{{first, 0}, {second, 0}, {latest, 1}} {
+		payload.VersionsThrough = retirement.mark
+		w.event(issueOwned(key), model.DocumentRetiredEventType, alice, payload, retirement.at)
+	}
+	edited := second.Add(time.Hour)
+	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'A rollback edit.', $2)`, id, edited)
+	for _, row := range []struct {
+		cut, last time.Time
+		owed      bool
+	}{
+		{first.Add(time.Minute), first, false},
+		{second.Add(time.Minute), second, false},
+		{edited, second, true},
+		{latest, latest, false},
+	} {
+		cut := row.cut.Format(time.RFC3339)
+		t.Run(cut, func(t *testing.T) {
+			var gotFirst, gotLast time.Time
+			var owed bool
+			if err := w.database.Pool.QueryRow(atCut(t, cut), `
+				select retired_at, last_retired_at, (select a.id `+refs.DecisionsDocumentOf("$2", true)+`) is not null
+				from artifact_retirements where artifact_id = $1
+			`, id, key).Scan(&gotFirst, &gotLast, &owed); err != nil {
+				t.Fatalf("read the retirement at the cut: %v", err)
+			}
+			if !gotFirst.Equal(first) || !gotLast.Equal(row.last) || owed != row.owed {
+				t.Errorf("the cut reads first %v, last %v, owed %t; want %v, %v, %t",
+					gotFirst, gotLast, owed, first, row.last, row.owed)
+			}
+		})
+	}
+}
+
+func TestARetiredDecisionsDocumentKeepsItsNullRoleAtTheSameCut(t *testing.T) {
+	w := newWorld(t)
+	const key = "ASOF-2"
+	made := when(t, "2026-11-10T09:00:00Z")
+	first := made.Add(time.Hour)
+	cut := atCut(t, first.Add(time.Minute).Format(time.RFC3339))
+	id, retirement := w.seedDecisionsDocument(key, 2, made)
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at) values ($1, $2, $2)`, id, first)
+	retirement.Role = "decisions"
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, first)
+	requireNullRole := func(stage string) {
+		t.Helper()
+		var role *string
+		if err := w.database.Pool.QueryRow(cut, `select role from artifacts where id = $1`, id).Scan(&role); err != nil {
+			t.Fatalf("%s: read the role at the cut: %v", stage, err)
+		}
+		if role != nil {
+			t.Errorf("%s: the role at the same cut is %q, want null", stage, *role)
+		}
+	}
+	requireNullRole("after the first retirement")
+	w.exec(`update artifacts set role = 'decisions' where id = $1`, id)
+	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'A rollback edit.', $2)`,
+		id, first.Add(time.Hour))
+	requireNullRole("after the rollback upload repaired the role")
+	second := first.Add(2 * time.Hour)
+	w.exec(`update artifact_retirements set last_retired_at = $2, versions_through = 1 where artifact_id = $1`, id, second)
+	w.exec(`update artifacts set role = null where id = $1`, id)
+	retirement.VersionsThrough = 1
+	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, second)
+	requireNullRole("after the second retirement")
+}
+
+func TestACutBetweenTwoRetirementsReadsTheFirstRetirementsVersionMark(t *testing.T) {
+	made := when(t, "2026-11-10T09:00:00Z")
+	retired := made.Add(time.Hour)
+	cut := retired.Add(time.Hour)
+	edited, second := cut.Add(time.Hour), cut.Add(2*time.Hour)
+	for _, c := range []struct {
+		name     string
+		versions []time.Time
+		owed     bool
+	}{
+		{"a version the first mark covers", []time.Time{retired.Add(time.Minute)}, false},
+		{"a version above the first mark", []time.Time{retired, retired.Add(time.Minute)}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			const key = "ASOF-2"
+			id, retirement := w.seedDecisionsDocument(key, 2, made)
+			for number, at := range c.versions {
+				w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A version.', $3)`, id, number+1, at)
+			}
+			w.exec(`insert into artifact_retirements (artifact_id, retired_at, last_retired_at, versions_through) values ($1, $2, $2, 1)`, id, retired)
+			retirement.VersionsThrough = 1
+			w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, retired)
+			requireAtCut := func(stage string) {
+				t.Helper()
+				var owed bool
+				if err := w.database.Pool.QueryRow(atCut(t, cut.Format(time.RFC3339)),
+					`select (select a.id `+refs.DecisionsDocumentOf("$1", true)+`) is not null`, key).Scan(&owed); err != nil {
+					t.Fatalf("%s: read the decisions document at the cut: %v", stage, err)
+				}
+				if owed != c.owed {
+					t.Errorf("%s: the cut names the decisions document %t, want %t: the first retirement's mark is 1 and the document's newest version at the cut is %d",
+						stage, owed, c.owed, len(c.versions))
+				}
+			}
+			requireAtCut("before the second retirement")
+			newest := len(c.versions) + 1
+			w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A rollback edit.', $3)`, id, newest, edited)
+			w.exec(`update artifact_retirements set last_retired_at = $2, versions_through = $3 where artifact_id = $1`, id, second, newest)
+			retirement.VersionsThrough = int64(newest)
+			w.event(issueOwned(key), model.DocumentRetiredEventType, alice, retirement, second)
+			requireAtCut("after the second retirement")
 		})
 	}
 }

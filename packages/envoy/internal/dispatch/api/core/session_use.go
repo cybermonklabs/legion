@@ -1,0 +1,190 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
+	actor := BrokerSessionActor(caller)
+	use := namedSessionUse(actor, caller.Session)
+	use.Project, use.Broker = Deref(actor.Project), true
+	return s.recordSessionUse(ctx, use, nil)
+}
+
+func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
+	if CredentialProvesSession(caller) {
+		return nil
+	}
+	return s.recordSessionUse(ctx, namedSessionUse(caller, session), nil)
+}
+
+func (s *Server) WriteAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
+	NoteActorSession(r, session, supplied)
+	return s.recordNamedSession(r.Context(), caller, session)
+}
+
+func (s *Server) ActThroughSession(r *http.Request, session string) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	accesslog.NoteActingSession(r.Context(), session)
+	return s.recordNamedSession(r.Context(), caller, session)
+}
+
+// ReadThroughSession records a read that names session as a use of it: only where a personal token
+// makes the read, and only where session is not known to act for another person and is no Legion
+// daemon's.
+//
+// A read that leaves something out while session has no record gives wholeUnrecorded, which tells
+// whether it is whole all the same. It is asked once the record failed. Where it says no, or fails,
+// the record gets the longer second try, and a record that fails again fails the read.
+func (s *Server) ReadThroughSession(r *http.Request, session string, wholeUnrecorded func(context.Context) (bool, error)) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	if !HoldsPersonalToken(caller) {
+		return nil
+	}
+	if err := s.RefuseNamedConversationSession(r.Context(), s.Database(), caller, session); err != nil {
+		if RefusesAnotherPerson(err) {
+			return nil
+		}
+		return err
+	}
+	accesslog.NoteActingSession(r.Context(), session)
+	err := s.recordSessionUse(r.Context(), namedSessionUse(caller, session), wholeUnrecorded)
+	if _, refused := errors.AsType[*apicode.Refused](err); err == nil || refused {
+		return err
+	}
+	return fmt.Errorf("%w: %w", Errorf(apicode.InternalError,
+		"the session's use could not be recorded, so nothing was read; retry the request"), err)
+}
+
+func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, wholeUnrecorded func(context.Context) (bool, error)) error {
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+		return nil
+	}
+	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.Recorded(use) {
+		return nil
+	}
+	request := ctx
+	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
+	settled, err := s.writeSessionUseBriefly(ctx, use)
+	if err != nil {
+		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
+			return err
+		}
+		_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
+		if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
+			reason := missedRecordReason(err)
+			s.Log().Warn("dispatch: a session's use was not recorded, so the request goes on without the record",
+				"session", use.Session, "reason", reason, "count", s.SessionRecords.Miss("use", reason), "error", err)
+			return nil
+		}
+		if settled, err = s.writeSessionUseBounded(ctx, use); err != nil {
+			return err
+		}
+	}
+	if settled {
+		s.SessionRecords.Mu.Lock()
+		s.SessionRecords.Remember(use.Session).Use = use
+		s.SessionRecords.Mu.Unlock()
+	}
+	return nil
+}
+
+func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store.SessionUse) bool {
+	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
+	defer cancel()
+	required, err := access.SessionUseRequired(ctx, q, use)
+	return err == nil && !required
+}
+
+func (s *Server) readsWhole(ctx context.Context, wholeUnrecorded func(context.Context) (bool, error)) bool {
+	if wholeUnrecorded == nil {
+		return true
+	}
+	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
+	defer cancel()
+	whole, err := wholeUnrecorded(ctx)
+	return err == nil && whole
+}
+
+func (s *Server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse) (bool, error) {
+	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
+	defer cancel()
+	tx, err := s.Deps.Store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, sessionUseSettings)
+	if err != nil {
+		return false, err
+	}
+	return s.writeSessionUse(ctx, tx, use)
+}
+
+func (s *Server) writeSessionUseBounded(ctx context.Context, use store.SessionUse) (bool, error) {
+	ctx, cancel := BoundedTransaction(ctx)
+	defer cancel()
+	settled := false
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{})
+	if err == nil {
+		defer tx.Rollback(ctx)
+		if err = limitToTransactionBound(ctx, tx); err == nil {
+			settled, err = s.writeSessionUse(ctx, tx, use)
+		}
+	}
+	if stoppedBeforeCommit(ctx, err) {
+		return false, Errorf(apicode.TransactionTimeout,
+			"the session's use could not be recorded within %s, so the request was not applied; retry the request",
+			ServerTransactionBound)
+	}
+	return settled, err
+}
+
+func (s *Server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.SessionUse) (bool, error) {
+	defer tx.Rollback(ctx)
+	settled := false
+	if err := store.AsOwner(ctx, tx, store.OwnerRecordsSessionUse, func(tx pgx.Tx) error {
+		var err error
+		settled, err = store.RecordSessionUse(ctx, tx, use)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return settled, nil
+}
+
+func (s *Server) tieSession(ctx context.Context, pool *store.Pool, session, person string, proof access.SessionProof) (bool, error) {
+	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
+	newest, err := writeSessionTie(ctx, pool, sessionUseSettings, session, person, proof)
+	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		return newest, err
+	}
+	ctx, cancel := BoundedTransaction(ctx)
+	defer cancel()
+	newest, err = writeSessionTie(ctx, pool, "", session, person, proof)
+	if stoppedBeforeCommit(ctx, err) {
+		return false, Errorf(apicode.TransactionTimeout,
+			"the session's person could not be recorded within %s, so the request was not applied; retry the request",
+			ServerTransactionBound)
+	}
+	return newest, err
+}

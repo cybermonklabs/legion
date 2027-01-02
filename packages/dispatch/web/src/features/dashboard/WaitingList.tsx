@@ -1,25 +1,36 @@
-import { type FocusEvent, type ReactNode, useMemo } from "react";
-
-import { primarySpec } from "../../api/issue-cache";
-import type { Decision, IssueAskRow, IssueDetails } from "../../api/types";
+import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "@legion/contracts";
+import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
-  pageHairBorder,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/classes";
-import { cardPaths, fromDecision, withStatementTexts } from "../decision-card/adapters";
+  type FocusEvent,
+  type ReactNode,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { primarySpec } from "../../api/issue-cache";
+import { ownStopOf } from "../../components/focus-place";
+import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
+import { focusIsLoose, watchFocusLeaving } from "../../lib/roving";
+import { pageHairBorder } from "../../theme/classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
+import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
+import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
   type CardPalette,
   DecisionCard,
   type DecisionCardProps,
+  type DecisionText,
 } from "../decision-card/DecisionCard";
+import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
-import { useSetFocusedNode } from "../issue-page/focused-node";
-import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
+import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
+import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
+import { DETAILS_OR_PHONE_THREAD } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
   DASHBOARD_WORDS,
@@ -28,30 +39,22 @@ import {
   PRESET_NAMES,
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
+import { ShowNext } from "../issue-page/ShowNext";
 import { buildDispatchReference } from "../refs/routes";
-import { textSourceOf } from "../refs/text-references";
+import { type TextSource, textSourceOf } from "../refs/text-references";
 import { DashboardAskBody } from "./DashboardAskBody";
+import { DashboardReplyFocus } from "./reply-focus";
 import { textMarks } from "./row-text";
 import { ThreadItem } from "./ThreadItem";
 import type { DashboardNames } from "./useDashboardNames";
 import type { WaitingItem } from "./useWaitingItems";
 
-/** The page Dashboard is drawn on: today's issue page, as its first tab, or the new page, as its
- *  opening view. */
 export type DashboardPage = "today" | "new";
 
-/** The palette the ask body and the decision card draw in on each page: the new page's own
- *  colours on the new page (dispatch://INFRA-3940 R13), and on today's page the classes they
- *  always drew there. */
 const PALETTES: Readonly<Record<DashboardPage, CardPalette>> = { new: "page", today: "main" };
 
-/** How many items the list draws at a time (R4). */
 export const WAITING_STEP = 5;
 
-/** A question or an approval request, by the ask body, answered in place (`DashboardAskBody`),
- *  in the page's palette on the new page. On the new page, the focus going inside the item sets
- *  the page's focused node to the ask, so Details draws that ask's facts where it draws a focused
- *  node's (dispatch://INFRA-5702/spec#b-r-reads); today's page draws no Details panel. */
 function AskItem({
   ask,
   issueKey,
@@ -64,27 +67,23 @@ function AskItem({
   const setFocusedNode = useSetFocusedNode();
   const body = <DashboardAskBody ask={ask} palette={PALETTES[page]} />;
   if (page === "today") return body;
-  // The ask as the page's focused node reads it: the ask by its own id, its address, its words,
-  // who asked it and how it stands, which is open for every ask the list holds.
   const focus = () =>
     setFocusedNode({
       author: ask.author,
       id: ask.id,
       item: { id: ask.id, kind: "ask" },
       reference: buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" }),
-      source: textSourceOf("ask", ask.id, issueKey),
+      source: textSourceOf("ask", ask.id, issueKey, ask.question_document),
       state: NODE_STATE_WORDS.ask.open,
       text: ask.question,
       ...(ask.question_tree === undefined ? {} : { tree: ask.question_tree }),
       type: "ask",
     });
-  // The focus leaving the item hands the page back to the issue itself, as the outline does
-  // (`IssueTree.tsx`'s `useReleaseFocus`), unless it went to Details, where the reader reads the
-  // ask's facts, or stays inside the item.
   const release = (event: FocusEvent<HTMLDivElement>) => {
+    if (isBlurringKeptSlot()) return;
     const to = event.relatedTarget;
     if (to instanceof Node && event.currentTarget.contains(to)) return;
-    if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
+    if (to instanceof Element && to.closest(DETAILS_OR_PHONE_THREAD) !== null) return;
     setFocusedNode(undefined);
   };
   return (
@@ -95,9 +94,6 @@ function AskItem({
   );
 }
 
-/** An approval a newer version made stale, by the one approval control, in the page's words:
- *  the document by the page's word for it, the version approved and the newer one, and Approve
- *  and Request changes (R5). */
 function StaleItem({
   document,
   issue,
@@ -106,13 +102,11 @@ function StaleItem({
   issue: IssueDetails;
 }): ReactNode {
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className={`flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`}>
       <span className={`text-sm font-medium ${pageInkText}`} {...pageChrome}>
         {document.id === issue.primary_artifact_id ? PRESET_NAMES.spec : PRESET_NAMES.verification}
       </span>
-      {/* The one approval control draws its own words, not the page's: a hosted control, marked
-          as the margin's own cards are (`IssueMargin.tsx`), and `contents` keeps the chip this
-          line's item. */}
+      {}
       <div className="contents" {...authorText}>
         <ApprovalChip artifact={document} variant="header" />
       </div>
@@ -120,45 +114,53 @@ function StaleItem({
   );
 }
 
-/** A decision to review, by the decision card with its author line and level word on (R5), its
- *  text and heading drawn by `RowText`, in the palette of the page it is drawn on. A statement
- *  it shaped is drawn by the words the batched name read gives it, so the card reads no
- *  statement of its own (R8). */
+function WaitingDecisionText({
+  name,
+  source,
+  text,
+}: {
+  readonly name: string | undefined;
+  readonly source: TextSource | undefined;
+  readonly text: DecisionText;
+}): ReactNode {
+  const body = useTextBelowHeading(text, name);
+  return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
+}
+
 function DecisionItem({
   decision,
-  documentId,
   issue,
   names,
   palette,
 }: {
-  decision: Decision;
-  /** The issue's decisions document, which Keep and Change write to; none until it is known. */
-  documentId: string | undefined;
+  decision: DecisionEntry;
   issue: IssueDetails;
   names: DashboardNames;
   palette: CardPalette;
 }): ReactNode {
-  const source = textSourceOf("artifact", documentId, issue.key);
+  const documentId = decisionDocumentId(issue, decision);
+  const source = decisionTextSource(decision, documentId, issue.key);
   const { reads, tree: headingTree, words: name } = useDecisionHeadingWords(decision, source);
+  const card = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
-    () =>
-      withStatementTexts(fromDecision(decision), (reference) => ({
-        text: names.excerptOf(reference),
-      })),
-    [decision, names]
+    () => withStatementTexts(card, (reference) => ({ text: names.excerptOf(reference) })),
+    [card, names]
   );
+  const headingReading = useMemo(() => headingWords(headingTree), [headingTree]);
   const props: DecisionCardProps = {
     authorLine: true,
+    children: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
     decision: shown,
-    heading: {
-      node: <RowText markdown={decision.heading} source={source} tabStops tree={headingTree} />,
-      words: name,
-    },
+    heading: name,
     marks: textMarks,
     palette,
     paths: cardPaths(issue.key, primarySpec(issue)),
     renderText: (text) => (
-      <RowText markdown={text.markdown} source={source} tabStops tree={text.tree} />
+      <WaitingDecisionText
+        name={decision.question === null ? shown.heading : undefined}
+        source={source}
+        text={text}
+      />
     ),
   };
   return (
@@ -178,15 +180,26 @@ function DecisionItem({
   );
 }
 
+function headingWords(tree: DisplayTree | undefined): DisplayTree | undefined {
+  const content = tree?.content;
+  if (tree === undefined || !Array.isArray(content)) return tree;
+  return {
+    ...tree,
+    content: (content as DisplayTree[]).map((node) => {
+      if (node.type !== "heading") return node;
+      const { attrs: _level, ...words } = node;
+      return { ...words, type: "paragraph" };
+    }),
+  };
+}
+
 function ItemBody({
-  decisionsDocument,
   issue,
   item,
   names,
   page,
   viewer,
 }: {
-  decisionsDocument: string | undefined;
   issue: IssueDetails;
   item: WaitingItem;
   names: DashboardNames;
@@ -203,7 +216,6 @@ function ItemBody({
       return (
         <DecisionItem
           decision={item.decision}
-          documentId={decisionsDocument}
           issue={issue}
           names={names}
           palette={PALETTES[page]}
@@ -222,15 +234,18 @@ function ItemBody({
   }
 }
 
-/**
- * Dashboard's second part, first and largest (dispatch://INFRA-5702/spec#b-r-waiting): what waits
- * on the reader under its count, which is the number of items. It draws five items at a time,
- * newest first, each whole and acted on in place, with a control that says how many are left and
- * draws the next five; where nothing waits, one line of the page's words says so. Until the reads
- * the items come from have answered, it draws neither a count nor a line.
- */
+interface EditedReply {
+  readonly item: Extract<WaitingItem, { kind: "thread" }>;
+  readonly issue: string;
+  readonly viewer: string;
+}
+
+function itemKey(item: WaitingItem): string {
+  return `${item.kind}-${item.id}`;
+}
+
 export function WaitingList({
-  decisionsDocument,
+  active = true,
   drawn,
   issue,
   items,
@@ -239,22 +254,90 @@ export function WaitingList({
   page,
   viewer,
 }: {
-  /** The issue's decisions document, as the decisions read names it. */
-  decisionsDocument: string | undefined;
-  /** How many items the list draws, a step of `WAITING_STEP` at a time. */
+  active?: boolean;
   drawn: number;
-  /** The issue, once its read has answered. */
   issue: IssueDetails | undefined;
-  /** R4's items, newest first, once the reads they come from have answered. */
   items: readonly WaitingItem[] | undefined;
   names: DashboardNames;
   onMore: () => void;
-  /** The page the list is drawn on. */
   page: DashboardPage;
   viewer: string | undefined;
 }): ReactNode {
+  const [editing, setEditing] = useState<EditedReply>();
+  const { drawn: kept, holdThroughPress } = useHeldThroughPress(editing);
+  const committed = useRef<readonly WaitingItem[]>([]);
+  const focusedRow = useRef<HTMLLIElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const canKeep = (reply: EditedReply) =>
+    active &&
+    items !== undefined &&
+    reply.issue === issue?.key &&
+    reply.viewer === viewer &&
+    !items.some((item) => item.id === reply.item.id && item.kind !== "thread");
+  const held = kept !== undefined && canKeep(kept) ? kept : undefined;
+  if (editing !== undefined && !canKeep(editing)) setEditing(undefined);
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
+  const heldKey = held === undefined ? undefined : itemKey(held.item);
+  const ordinaryIndex = shown.findIndex((item) => itemKey(item) === heldKey);
+  if (held !== undefined && heldKey !== undefined) {
+    const matches = (item: WaitingItem) => itemKey(item) === heldKey;
+    const previousIndex = committed.current.findIndex(matches);
+    const later = new Set(committed.current.slice(previousIndex + 1).map(itemKey));
+    const live = items?.find(matches);
+    const reply = live ?? committed.current[previousIndex] ?? held.item;
+    if (ordinaryIndex !== -1) shown.splice(ordinaryIndex, 1);
+    else if (live !== undefined) shown.pop();
+    const firstLater = shown.findIndex((item) => later.has(itemKey(item)));
+    const limit = firstLater === -1 ? shown.length : firstLater;
+    shown.splice(ordinaryIndex === -1 ? limit : Math.min(ordinaryIndex, limit), 0, reply);
+  }
+  const { control, list } = useFirstNewRow<HTMLOListElement>({
+    onShow: onMore,
+    rows: shown.map(itemKey),
+    stays: (rows) => lastRowOf(rows) ?? heading.current,
+    stopOf: ownStopOf,
+  });
+  useLayoutEffect(() => {
+    committed.current = shown;
+  });
+  const holdRowsThrough = useEffectEvent(holdThroughPress);
+  useLayoutEffect(() => {
+    const row = focusedRow.current;
+    if (held === undefined || row === null) return;
+    const stays = (into: Node) =>
+      row.contains(into) ||
+      (into instanceof Element && into.closest("[data-selection-bar]") !== null);
+    const presses = new AbortController();
+    document.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (event.target instanceof Node && !stays(event.target)) holdRowsThrough(event);
+      },
+      { capture: true, signal: presses.signal }
+    );
+    const stopWatching = watchFocusLeaving(stays, () =>
+      setEditing((current) => (current === held ? undefined : current))
+    );
+    return () => {
+      presses.abort();
+      stopWatching();
+    };
+  }, [held]);
+  const focusWaiting = () => heading.current?.focus({ preventScroll: true });
+  const releaseReply = (item: WaitingItem) => {
+    setEditing((current) =>
+      current?.item.id === item.id && current.issue === issue?.key && current.viewer === viewer
+        ? undefined
+        : current
+    );
+  };
+  const finishReply = (item: WaitingItem) => {
+    const row = focusedRow.current;
+    if (heldKey !== itemKey(item) || row === null) return;
+    if (focusIsLoose(row)) focusWaiting();
+    releaseReply(item);
+  };
   return (
     <section aria-label={DASHBOARD_WORDS.parts.waiting} className="space-y-3">
       <div className="flex items-baseline gap-3">
@@ -262,54 +345,70 @@ export function WaitingList({
           <p
             className={`text-3xl leading-none font-semibold tabular-nums ${pageInkText}`}
             data-testid="dashboard-waiting-count"
+            {...{ elementtiming: "issue-page-content" }}
             {...authorText}
           >
             {items.length}
           </p>
         )}
-        <h2 className={`text-base font-semibold ${pageInkText}`} {...pageChrome}>
+        <h2
+          className={`text-sm font-semibold ${pageInkText}`}
+          onKeyDown={(event) => {
+            if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
+          ref={heading}
+          tabIndex={-1}
+          {...pageChrome}
+        >
           {DASHBOARD_WORDS.parts.waiting}
         </h2>
       </div>
-      {items === undefined || issue === undefined ? null : items.length === 0 ? (
+      {items === undefined || issue === undefined ? null : shown.length === 0 ? (
         <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
           {EMPTY_STATE_LINES.dashboard}
         </p>
       ) : (
-        <ol className="space-y-3">
+        <ol className="space-y-3" ref={list}>
           {shown.map((item) => (
             <li
               className={`rounded-xl border p-3 ${pageHairBorder}`}
-              data-testid={`dashboard-item-${item.kind}-${item.id}`}
-              key={`${item.kind}-${item.id}`}
+              data-testid={`dashboard-item-${itemKey(item)}`}
+              key={itemKey(item)}
+              ref={itemKey(item) === heldKey ? focusedRow : undefined}
             >
-              <ItemBody
-                decisionsDocument={decisionsDocument}
-                issue={issue}
-                item={item}
-                names={names}
-                page={page}
-                viewer={viewer}
-              />
+              <DashboardReplyFocus.Provider
+                value={
+                  item.kind !== "thread" || viewer === undefined || !active
+                    ? null
+                    : {
+                        enter: () =>
+                          setEditing((current) =>
+                            current?.item.id === item.id
+                              ? current
+                              : {
+                                  issue: issue.key,
+                                  item,
+                                  viewer,
+                                }
+                          ),
+                        finish: () => finishReply(item),
+                        leave: (focused) => {
+                          if (focused) focusWaiting();
+                          releaseReply(item);
+                        },
+                      }
+                }
+              >
+                <ItemBody issue={issue} item={item} names={names} page={page} viewer={viewer} />
+              </DashboardReplyFocus.Provider>
             </li>
           ))}
         </ol>
       )}
-      {left > 0 ? (
-        <button
-          className={`rounded-lg border px-3 py-1 text-sm font-medium ${pageLineBorder} ${pageMutedText}`}
-          onClick={onMore}
-          type="button"
-          {...pageChrome}
-        >
-          {DASHBOARD_WORDS.next_five}
-          <span className={pageQuietText}>
-            {" · "}
-            <span {...authorText}>{left}</span>
-            {` ${DASHBOARD_WORDS.left}`}
-          </span>
-        </button>
-      ) : null}
+      <ShowNext {...control} label={DASHBOARD_WORDS.next_five} left={left} variant="secondary" />
     </section>
   );
 }

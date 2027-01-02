@@ -7,23 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// secondCredentialID is a second launcher credential of the person credentialID's sign-in names:
-// a second Dispatch sign-in of that person.
 const secondCredentialID = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
 
-// TestEachDispatchSignInHoldsAPrincipalOfItsOwn: the claims of a Dispatch sign-in, the one Machine
-// decides with a consented scope set, name the principal consented:<person>:<credential>, written
-// out here so a change of the form fails beside the person's own. It is not the person's
-// (person:<person>), which a machine login of the same person holds, and it is not another
-// sign-in's: the broker holds a session name to one principal (oauthstore.Store.BindSession), so
-// a sign-in takes no name its person's machine login or other sign-in wrote under, and the
-// listener records it as no session of theirs. A second trade naming the same credential is the
-// same principal; that a refresh keeps the credential, and so the principal, is api's
-// TestEachRefreshOfADispatchSignInIsADispatchSignIn.
-//
-// Controls: building a consented claim's principal from its person alone
-// (oauthwire.ConsentedPrincipal(approver, "")), or giving it PersonPrincipal, fails the first row,
-// which names the sign-in's own credential.
 func TestEachDispatchSignInHoldsAPrincipalOfItsOwn(t *testing.T) {
 	set := listed(t)
 	first := "consented:" + person + ":" + credentialID

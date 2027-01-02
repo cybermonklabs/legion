@@ -7,7 +7,6 @@ set -euo pipefail
 
 readonly dispatch_url="${DISPATCH_URL%/}"
 readonly dispatch_user="$DISPATCH_USER"
-# DISPATCH_AGENT_TOKEN may list several values while the token rotates; the first is the current one.
 read -r agent_token _ <<<"$DISPATCH_AGENT_TOKEN"
 readonly agent_token
 readonly project_key="E2E${RANDOM}"
@@ -37,8 +36,6 @@ request() {
     "$@"
 }
 
-# agent_request sends the agent's bearer on standard input from printf, a shell builtin, so it is
-# in no command line; its callers give their bodies with -d.
 agent_request() {
   printf 'Authorization: Bearer %s' "$agent_token" | curl -fsS \
     -H @- \
@@ -53,16 +50,15 @@ project="$(request -X POST "${dispatch_url}/api/v1/projects" \
   exit 1
 }
 
-issue="$(request -X POST "${dispatch_url}/api/v1/issues" \
+issue="$(request -X POST "${dispatch_url}/api/v2/issues" \
   -d "{\"project\":\"${project_key}\",\"title\":\"Dispatch API E2E\",\"spec\":\"The quick brown fox\"}")"
 [[ "$issue" == *"\"key\":\"${issue_key}\""* ]] || {
   printf 'issue response did not contain %s: %s\n' "$issue_key" "$issue" >&2
   exit 1
 }
 
-# The event feed replays the issue creation, then must emit the live answer event.
 bun "$root/scripts/e2e/lib/dispatch-live-events.ts" \
-  --url "$dispatch_url" --user "$dispatch_user" --since 0 --until '"state":"answered"' --timeout 5 \
+  --url "$dispatch_url" --user "$dispatch_user" --web-build dev --since 0 --until '"state":"answered"' --timeout 5 \
   >"$events_file" &
 events_pid=$!
 sleep 0.1

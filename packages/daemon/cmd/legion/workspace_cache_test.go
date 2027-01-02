@@ -1,16 +1,28 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
+	"hash/crc32"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/netip"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,11 +32,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// cmdCacheToken is the bearer token the cache command's tests hand the cache, and the fetch's
-// present.
 const cmdCacheToken = "cache-token-of-acme-widgets"
 
-// writeCacheToken is a file, outside the issue volume and TMPDIR, holding body.
 func writeCacheToken(t *testing.T, body string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "cache-token")
@@ -34,13 +43,29 @@ func writeCacheToken(t *testing.T, body string) string {
 	return file
 }
 
-// cacheArgs are a cache pod's container's: the volume's root, and an address of the test's own.
 func (v *issueVolume) cacheArgs() []string {
 	return []string{"cache", "--repo", winitRepo, "--root", v.root, "--listen", "127.0.0.1:0"}
 }
 
-// Every refusal `cache` makes happens before it runs git, listens or writes anything: its root is
-// as it was, and no one-shot credential is left in its TMPDIR.
+func waitForCacheAddress(t *testing.T, stdout, stderr *lockedBuffer) string {
+	t.Helper()
+	var address netip.AddrPort
+	if !testwait.Holds(testwait.Remaining(t), 10*time.Millisecond, func() bool {
+		lines := strings.Split(stdout.String(), "\n")
+		for _, line := range lines[:len(lines)-1] {
+			candidate, err := netip.ParseAddrPort(line[strings.LastIndexByte(line, ' ')+1:])
+			if err == nil && candidate.Addr().IsLoopback() && candidate.Port() != 0 {
+				address = candidate
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("cache did not report a loopback address: stdout %q, stderr %q", stdout.String(), stderr.String())
+	}
+	return address.String()
+}
+
 func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -63,7 +88,6 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 			says: func(*issueVolume) string { return `--repo "../x" has a ".." segment` },
 		},
 		{
-			// --repo is read first: the root and the token are wrong too.
 			name: "a bad --repo, before every other input",
 			args: func(*issueVolume) []string { return []string{"cache", "--repo", "acme", "--root", "cache"} },
 			env:  func(t *testing.T, v *issueVolume) { delete(v.env, "LEGION_PROVISION_TOKEN_FILE") },
@@ -81,6 +105,12 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 			args: func(v *issueVolume) []string { return append(v.cacheArgs(), "--refresh", "0s") },
 			code: 1,
 			says: func(*issueVolume) string { return "--refresh must be positive (got 0s)" },
+		},
+		{
+			name: "a --backstop that is not positive",
+			args: func(v *issueVolume) []string { return append(v.cacheArgs(), "--backstop", "0s") },
+			code: 1,
+			says: func(*issueVolume) string { return "--backstop must be positive (got 0s)" },
 		},
 		{
 			name: "LEGION_REPOSITORY_CACHE_TOKEN_FILE unset",
@@ -172,10 +202,6 @@ func TestWorkspaceInitCacheRefusesBeforeServing(t *testing.T) {
 	}
 }
 
-// `cache` exits 1 for every failure, a failure from GitHub too: the fetch's exit 3 for a cause
-// outside an issue's volume (workspace.InitExitOutsideVolume) is an issue pod's alone. Here GitHub
-// answers the fetch of the cache's first fill with a 403, and the cache, with no clone to serve,
-// ends.
 func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -195,18 +221,14 @@ func TestWorkspaceInitCacheExitsOneWhenGitHubRefusesItsFirstClone(t *testing.T) 
 		if says := "The requested URL returned error: 403"; code != 1 || !strings.Contains(stderr.String(), says) {
 			t.Fatalf("cache exited %d, stderr %q; want 1 naming %q", code, stderr.String(), says)
 		}
-	case <-time.After(testwait.Bounded(t, 1<<60, 30*time.Second)):
-		t.Fatalf("cache did not end after GitHub refused its first clone, before the test binary's deadline: stdout %q, stderr %q", stdout.String(), stderr.String())
+	case <-time.After(testwait.Remaining(t)):
+		t.Fatalf("cache did not end after GitHub refused its first clone, before its testwait bound expired: stdout %q, stderr %q", stdout.String(), stderr.String())
 	}
 	if got := fetchAttempts(t, attempts); got != 1 {
 		t.Fatalf("git fetched %d times, want 1", got)
 	}
 }
 
-// `cache` serves the repository's cache until its context ends: it says where it listens, fills
-// its clone of the repository onto its root with the provisioning token handed to git as a one-shot
-// credential under its TMPDIR, answers /healthz ready at the remote's head to a request carrying no
-// token, holds no token on the volume, and exits 0 once stopped.
 func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -220,22 +242,9 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		exited <- v.runContext(ctx, v.cacheArgs(), &stdout, &stderr)
 	}()
 
-	address := ""
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, 30*time.Second), 10*time.Millisecond, func() bool {
-		for _, line := range strings.Split(stdout.String(), "\n") {
-			if found, ok := strings.CutPrefix(line, "workspace-init cache: serving acme/widgets on "); ok {
-				address = found
-			}
-		}
-		return address != ""
-	}) {
-		t.Fatalf("cache never said where it serves: stdout %q, stderr %q", stdout.String(), stderr.String())
-	}
+	address := waitForCacheAddress(t, &stdout, &stderr)
 	var health repocache.Health
-	// Each read of /healthz, and the wait for one that says ready, ends when what is left of the
-	// test binary's deadline less 30 s has passed: a /healthz that takes the connection and never
-	// answers fails the row by name, where a request with no bound hung it to go test's alarm.
-	wait := testwait.Bounded(t, 1<<60, 30*time.Second)
+	wait := testwait.Remaining(t)
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), wait)
 	defer readyCancel()
 	if !testwait.Holds(wait, 20*time.Millisecond, func() bool {
@@ -245,7 +254,7 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 		}
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
-			t.Fatalf("GET /healthz: %v (each read's bound ends %s before the test binary's deadline); stdout %q, stderr %q", err, 30*time.Second, stdout.String(), stderr.String())
+			t.Fatalf("GET /healthz: %v (each read's bound is %s); stdout %q, stderr %q", err, wait.Round(time.Millisecond), stdout.String(), stderr.String())
 		}
 		err = json.NewDecoder(response.Body).Decode(&health)
 		response.Body.Close()
@@ -262,18 +271,20 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	if main := v.git(t, "--git-dir="+filepath.Join(v.root, "acme", "widgets.git"), "log", "-1", "--format=%s", "refs/heads/main"); main != "seed" {
 		t.Fatalf("the cache's main is %q, want the remote's", main)
 	}
-	// The first fill reads GitHub's HEAD and then fetches its branch, each with the credential; a
-	// refresh the cache began since does the same.
 	credential := logLines(t, v.credentialLog)
 	if len(credential) < 2 {
 		t.Fatalf("GitHub was reached with %q, want at least the first fill's read of GitHub's HEAD and its fetch", credential)
 	}
 	for _, line := range credential {
-		if tokenFile, held, _ := strings.Cut(line, " "); held != "ghs_test" || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
+		tokenFile, held := line, ""
+		if i := strings.LastIndexByte(line, ' '); i >= 0 {
+			tokenFile, held = line[:i], line[i+1:]
+		}
+		if held != provisionToken || !strings.HasPrefix(tokenFile, v.tmp+string(filepath.Separator)) {
 			t.Fatalf("the first fill was handed %s holding %q, want the provisioning token under TMPDIR %s", tokenFile, held, v.tmp)
 		}
 	}
-	holdsNoToken(t, v.root, "while the cache serves")
+	v.holdsNoToken(t, "while the cache serves")
 
 	cancel()
 	if code := testwait.Receive(t, "the cache to stop with its context", exited); code != 0 {
@@ -284,12 +295,8 @@ func TestWorkspaceInitCacheServesTheRepositoryUntilStopped(t *testing.T) {
 	}
 }
 
-// cmdTestBucket is the bucket the cache command's bucket test points the cache at: the
-// placeholder bucket the double's fixtures name.
 const cmdTestBucket = "example-legion-packs"
 
-// cacheGet is GET url, presenting bearer where it is not empty, within ctx: the status, the
-// headers and the body read whole.
 func cacheGet(t *testing.T, ctx context.Context, url, bearer string) (int, http.Header, []byte) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -311,17 +318,8 @@ func cacheGet(t *testing.T, ctx context.Context, url, bearer string) (int, http.
 	return response.StatusCode, response.Header, body
 }
 
-// `cache` runs the real command path with a Cloud Storage double on a loopback address that
-// STORAGE_EMULATOR_HOST names, as the real-binary harness runs it. With
-// LEGION_REPOSITORY_CACHE_BUCKET set it uploads each pack and index of its clone to that bucket and
-// answers /packs with its token: the bucket, the narrowed clone's refs, its main at the planted
-// commit and no other branch, and every pack with its index, each the size and SHA-256 of the
-// clone's own file, and each address one the double serves that file's exact bytes for, with no
-// credential. With the variable unset it sends the double nothing and /packs is the mux's 404,
-// naming no repository. Either way no line it prints holds a signed address, a V4 parameter, its
-// bearer or the planted ref's contents.
 func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
-	// Not parallel: it sets STORAGE_EMULATOR_HOST for the whole process (startPacksCache), which the cache's bucket reads there as Google's clients do.
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		bucket bool
@@ -330,6 +328,7 @@ func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
 		{"with the bucket unset it sends the double nothing and /packs is 404", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			v := newIssueVolume(t).withRemote(t, "main")
 			cache, planted := v.startPacksCache(t, tc.bucket)
 			ctx := testwait.Context(t)
@@ -377,11 +376,6 @@ func TestWorkspaceInitCacheUsesTheBucketWhenSet(t *testing.T) {
 	}
 }
 
-// requireBucketManifest fails the test unless body is a /packs manifest of the volume's cache
-// clone: the test bucket; refs that hold main at the planted commit and name no other branch, as
-// the narrowed clone holds them; and every pack and index of the clone, each pack with its index,
-// each under the repository's lowercase prefix with the size and SHA-256 of the clone's own file.
-// It answers the manifest's objects.
 func requireBucketManifest(t *testing.T, v *issueVolume, body []byte, planted string) []workspace.PackObject {
 	t.Helper()
 	var manifest workspace.PackManifest
@@ -435,4 +429,193 @@ func requireBucketManifest(t *testing.T, v *issueVolume, body []byte, planted st
 		}
 	}
 	return manifest.Objects
+}
+
+func TestWorkspaceInitFillsFromS3WithoutReadingTar(t *testing.T) {
+	t.Parallel()
+	v := newIssueVolume(t).withRemote(t, "main")
+	remote := v.env["WINIT_REMOTE"]
+	v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/main", "planted.txt", "from the cached history\n")
+	head := v.git(t, "--git-dir="+remote, "rev-parse", "refs/heads/main")
+	v.git(t, "--git-dir="+remote, "repack", "-a", "-d", "--quiet")
+
+	var damagedPack atomic.Bool
+	var damagedReads atomic.Int32
+	s3 := newWorkspaceS3StandIn(t, &damagedPack, &damagedReads)
+	v.provisionEnv()
+	v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	cmd := exec.CommandContext(ctx, buildLegion(t), append([]string{"workspace-init"}, v.cacheArgs()...)...)
+	cmd.Env = append(v.process().environ,
+		repocache.BucketEnv+"=s3://"+cmdTestBucket,
+		"AWS_REGION=us-west-2",
+		"AWS_ACCESS_KEY_ID=cache-writer",
+		"AWS_SECRET_ACCESS_KEY=stand-in-key",
+		"AWS_SESSION_TOKEN=",
+		"AWS_ENDPOINT_URL_S3="+s3.URL,
+	)
+	var cacheOut, cacheErr lockedBuffer
+	cmd.Stdout, cmd.Stderr = &cacheOut, &cacheErr
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		_ = cmd.Wait()
+	})
+
+	address := waitForCacheAddress(t, &cacheOut, &cacheErr)
+	target, err := url.Parse("http://" + address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
+		status, _, _ := cacheGet(t, ctx, target.JoinPath("packs").String(), cmdCacheToken)
+		return status == http.StatusOK
+	}) {
+		t.Fatalf("cache never served an authenticated pack manifest: stdout %q, stderr %q", cacheOut.String(), cacheErr.String())
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	var tarReads atomic.Int32
+	var allowTar atomic.Bool
+	cache := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/tar" {
+			tarReads.Add(1)
+			if !allowTar.Load() {
+				http.Error(w, "/tar is unavailable", http.StatusBadGateway)
+				return
+			}
+		}
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(cache.Close)
+	v.env[cacheURLEnv] = cache.URL
+	code, stdout, stderr := v.answered(t, "workspace-init provision from S3", v.args("LEGION-42"))
+	if code != 0 || tarReads.Load() != 0 || !strings.Contains(stdout, "source=bucket") {
+		t.Fatalf("workspace fill did not use S3: exit %d, /tar requests %d, stdout %q, stderr %q; cache stdout %q, stderr %q",
+			code, tarReads.Load(), stdout, stderr, cacheOut.String(), cacheErr.String())
+	}
+	got := v.git(t, "--git-dir="+filepath.Join(v.clone(), ".git"), "rev-parse", "refs/remotes/origin/main")
+	if got != head {
+		t.Errorf("origin/main = %s, want %s from the cached history", got, head)
+	}
+	body, err := os.ReadFile(filepath.Join(v.workspace("LEGION-42"), "planted.txt"))
+	if err != nil || string(body) != "from the cached history\n" {
+		t.Errorf("checked-out planted.txt = %q, %v", body, err)
+	}
+
+	t.Run("a damaged S3 pack falls back to tar", func(t *testing.T) {
+		allowTar.Store(true)
+		damagedPack.Store(true)
+		fresh := newIssueVolume(t)
+		fresh.provisionEnv()
+		fresh.env["WINIT_REMOTE"] = remote
+		fresh.env[repocache.CacheTokenFileEnv] = v.env[repocache.CacheTokenFileEnv]
+		fresh.env[cacheURLEnv] = cache.URL
+		code, stdout, stderr := fresh.answered(t, "workspace-init provision after damaged S3 download", fresh.args("LEGION-43"))
+		if code != 0 || damagedReads.Load() == 0 || tarReads.Load() != 1 || !strings.Contains(stdout, "source=/tar") {
+			t.Fatalf("workspace did not recover from a damaged S3 download: exit %d, damaged reads %d, /tar requests %d, stdout %q, stderr %q",
+				code, damagedReads.Load(), tarReads.Load(), stdout, stderr)
+		}
+	})
+}
+
+func newWorkspaceS3StandIn(t *testing.T, damagedPack *atomic.Bool, damagedReads *atomic.Int32) *httptest.Server {
+	t.Helper()
+	const bucketPath = "/example-legion-packs"
+	const prefix = "acme/widgets/objects/pack/"
+
+	type storedPack struct {
+		body   []byte
+		digest string
+		crc    string
+	}
+	var mu sync.Mutex
+	objects := map[string]storedPack{}
+	standIn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		query := r.URL.Query()
+		if r.Method == http.MethodGet && strings.TrimSuffix(r.URL.Path, "/") == bucketPath &&
+			query.Get("list-type") == "2" && query.Get("prefix") == prefix {
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>example-legion-packs</Name><Prefix>acme/widgets/objects/pack/</Prefix><KeyCount>0</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated></ListBucketResult>`)
+			return
+		}
+		name, inBucket := strings.CutPrefix(r.URL.Path, bucketPath+"/")
+		if !inBucket || !strings.HasPrefix(name, prefix) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		object, present := objects[name]
+		switch r.Method {
+		case http.MethodPut:
+			if r.Header.Get("If-None-Match") != "*" || !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=cache-writer/") {
+				http.Error(w, "want an authenticated create-only request", http.StatusBadRequest)
+				return
+			}
+			if present {
+				w.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			sum := sha256.Sum256(body)
+			crc := crc32.Checksum(body, crc32.MakeTable(crc32.Castagnoli))
+			checksum := base64.StdEncoding.EncodeToString([]byte{byte(crc >> 24), byte(crc >> 16), byte(crc >> 8), byte(crc)})
+			digest := hex.EncodeToString(sum[:])
+			if r.Header.Get("X-Amz-Meta-Sha256") != digest || r.Header.Get("X-Amz-Checksum-Crc32c") != checksum {
+				http.Error(w, "wrong object's checksums", http.StatusBadRequest)
+				return
+			}
+			objects[name] = storedPack{body, digest, checksum}
+			if strings.HasSuffix(name, ".idx") {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusPreconditionFailed)
+				_, _ = io.WriteString(w, `<Error><Code>PreconditionFailed</Code><Message>Another writer created the index first.</Message></Error>`)
+				return
+			}
+			w.Header().Set("X-Amz-Checksum-Crc32c", checksum)
+			w.Header().Set("ETag", `"`+digest[:32]+`"`)
+		case http.MethodHead, http.MethodGet:
+			if !present {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(object.body)))
+			w.Header().Set("Content-Type", "application/octet-stream")
+			if r.Header.Get("X-Amz-Checksum-Mode") == "ENABLED" {
+				w.Header().Set("X-Amz-Checksum-Crc32c", object.crc)
+			}
+			w.Header().Set("X-Amz-Meta-Sha256", object.digest)
+			w.Header().Set("ETag", `"`+object.digest[:32]+`"`)
+			if r.Method == http.MethodGet {
+				if r.Header.Get("Authorization") != "" || query.Get("X-Amz-Signature") == "" ||
+					!strings.HasPrefix(query.Get("X-Amz-Credential"), "cache-writer/") {
+					w.Header().Del("Content-Length")
+					w.WriteHeader(http.StatusForbidden)
+					_ = xml.NewEncoder(w).Encode(struct {
+						XMLName xml.Name `xml:"Error"`
+						Code    string
+					}{Code: "SignatureDoesNotMatch"})
+					return
+				}
+				body := object.body
+				if damagedPack.Load() && strings.HasSuffix(name, ".pack") {
+					damagedReads.Add(1)
+					body = bytes.Clone(body)
+					body[len(body)/2] ^= 1
+				}
+				_, _ = w.Write(body)
+			}
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(standIn.Close)
+	return standIn
 }

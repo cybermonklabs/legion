@@ -11,19 +11,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-// The shadows' tests seed rows and events in the shapes Dispatch's writers give them. The
-// writers are package api's handlers, which need a whole server; these helpers write the same
-// statements and the same payload types, and each names the writer it mirrors.
 
 var alice = model.Actor{Kind: "user", ID: "alice"}
 
 func sessionActor(id string) model.Actor { return model.Actor{Kind: "session", ID: id} }
 
-// world is one test's database and the helpers that seed it.
 type world struct {
 	t        *testing.T
 	database *store.Store
@@ -34,7 +30,6 @@ func newWorld(t *testing.T) world {
 	return world{t: t, database: storetest.Open(t)}
 }
 
-// when is a time of the seed, given in RFC 3339.
 func when(t *testing.T, raw string) time.Time {
 	t.Helper()
 	parsed, err := time.Parse(time.RFC3339Nano, raw)
@@ -44,8 +39,6 @@ func when(t *testing.T, raw string) time.Time {
 	return parsed.UTC()
 }
 
-// atCut is a context that carries the cut raw names: every statement the store sends under it
-// is bound to the shadows.
 func atCut(t *testing.T, raw string) context.Context {
 	t.Helper()
 	return asof.WithCut(context.Background(), mustCut(t, raw))
@@ -67,7 +60,6 @@ func (w world) encode(value any) []byte {
 	return encoded
 }
 
-// owner is the owner of an event as events_one_owner holds it: an issue or a project here.
 type owner struct {
 	issue, project *string
 }
@@ -75,12 +67,10 @@ type owner struct {
 func issueOwned(key string) owner   { return owner{issue: &key} }
 func projectOwned(key string) owner { return owner{project: &key} }
 
-// event appends an event as events.Broker.QueueAppend does, in one statement: the owner's next
-// seq, read from its row, and that row's last_seq (and an issue's updated_at, by greatest())
-// moved to it. The event's created_at is at, the start of the transaction that wrote it.
 func (w world) event(o owner, kind string, actor model.Actor, payload any, at time.Time) int64 {
 	w.t.Helper()
-	args := []any{o.issue, nil, o.project, kind, w.encode(actor), w.encode(payload), at}
+	_, carriesRankRevision := payload.(interface{ WithRankRevision(*int64) any })
+	args := []any{o.issue, nil, o.project, kind, w.encode(actor), w.encode(payload), at, carriesRankRevision && o.issue != nil}
 	var id int64
 	if err := w.database.Pool.QueryRow(context.Background(), `
 		with appended as (
@@ -89,7 +79,8 @@ func (w world) event(o owner, kind string, actor model.Actor, payload any, at ti
 				(select last_seq from issues where key = $1) + 1,
 				(select last_seq from artifacts where id = $2::uuid) + 1,
 				(select last_seq from projects where key = $3) + 1,
-				0), $4, $5, $6, false, $7)
+				0), $4, $5, case when $8::boolean then jsonb_set($6::jsonb, '{rank_revision}', to_jsonb(`+store.IssueRankRevisionOf("$1")+`))
+				else $6::jsonb end, false, $7)
 			returning id, seq, created_at
 		), issue as (
 			update issues set last_seq = appended.seq, updated_at = greatest(issues.updated_at, appended.created_at)
@@ -106,8 +97,6 @@ func (w world) event(o owner, kind string, actor model.Actor, payload any, at ti
 	return id
 }
 
-// project inserts a project as it stands now, made at created, and its project.created event
-// (api/projects.go writes both).
 func (w world) project(key, defaultAssignee string, created time.Time) {
 	w.t.Helper()
 	w.exec(`insert into projects (key, name, default_assignee, created_at) values ($1, $1, $2, $3)`,
@@ -116,7 +105,6 @@ func (w world) project(key, defaultAssignee string, created time.Time) {
 		map[string]any{"key": key, "name": key, "created_at": created, "open_asks": 0, "gated_steps": []string{}}, created)
 }
 
-// newIssue is an issue as its payload carries it (model.Issue), with every list an empty list.
 func newIssue(key, project string, number int, title string, created time.Time) model.Issue {
 	return model.Issue{
 		Key: key, Project: project, Number: number, Title: title, Status: model.IssueStatusTriage, Rank: "m",
@@ -126,9 +114,6 @@ func newIssue(key, project string, number int, title string, created time.Time) 
 	}
 }
 
-// insertIssue inserts the issues row as it stands now. Its events come after it, each with the
-// issue as that write left it (issueEvent), as api/issue_create.go and api/issue_patch.go append
-// them.
 func (w world) insertIssue(issue model.Issue) {
 	w.t.Helper()
 	var claimedBy any
@@ -145,14 +130,35 @@ func (w world) insertIssue(issue model.Issue) {
 		issue.Priority, issue.Parent, issue.Route, issue.Repo, claimedBy, claimedAt)
 }
 
-// issueEvent appends a whole-issue event whose payload is issue as the write left it
-// (model.NewIssueEventPayload).
 func (w world) issueEvent(kind string, issue model.Issue, at time.Time) int64 {
 	w.t.Helper()
 	return w.event(issueOwned(issue.Key), kind, alice, model.NewIssueEventPayload(issue, model.ReferenceChanges{}), at)
 }
 
-// newComment is an issue's comment as its payload carries it.
+func (w world) storeDecisionsDocument(issue model.Issue, made time.Time) string {
+	w.t.Helper()
+	var id string
+	if err := w.database.Pool.QueryRow(context.Background(), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ($1, $2, $3, 'decisions.md', 'doc', $4, $5) returning id::text
+	`, issue.Key, issue.Project, refs.RetiredDecisionsSlug, w.encode(alice), made).Scan(&id); err != nil {
+		w.t.Fatalf("store the decisions document of %s: %v", issue.Key, err)
+	}
+	return id
+}
+
+func (w world) seedDecisionsDocument(key string, number int, made time.Time) (string, model.DocumentRetiredEventPayload) {
+	w.t.Helper()
+	w.project("ASOF", "carol", made)
+	issue := newIssue(key, "ASOF", number, "Retired decisions", made)
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, made)
+	id := w.storeDecisionsDocument(issue, made)
+	return id, model.DocumentRetiredEventPayload{
+		ArtifactID: id, RefKey: key + "/" + refs.RetiredDecisionsSlug, Name: "decisions.md", Reason: "Converted into the spec.",
+	}
+}
+
 func newComment(id, issueKey string, author model.Actor, body string, created time.Time) model.Comment {
 	return model.Comment{
 		ID: id, IssueKey: &issueKey, Author: author, Body: body, CreatedAt: created,
@@ -160,34 +166,24 @@ func newComment(id, issueKey string, author model.Actor, body string, created ti
 	}
 }
 
-// commentPayload is the payload of a comment.* event (model.CommentEventPayload), the body cut
-// as an event carries it (model.EventBody).
 func commentPayload(comment model.Comment) model.CommentEventPayload {
 	body, truncated := model.EventBody(comment.Body)
 	comment.Body = body
 	return model.CommentEventPayload{Comment: comment, BodyTruncated: truncated}
 }
 
-// messagePayload is the payload of a message.* event (model.MessageEventPayload), the body cut as
-// an event carries it.
 func messagePayload(message model.Message) model.MessageEventPayload {
 	body, truncated := model.EventBody(message.Body)
 	message.Body = body
 	return model.MessageEventPayload{Message: message, BodyTruncated: truncated}
 }
 
-// keepReplacedBody writes the post_body_history row an edit or a delete of a post writes in its
-// own transaction (postBodyHistoryStep, api/post_history.go): the body it replaced, its actor, and
-// edited_at, the column's clock_timestamp() as the statement runs, a moment after the
-// transaction began at began.
 func (w world) keepReplacedBody(column, postID, body string, began time.Time) {
 	w.t.Helper()
 	w.exec(`insert into post_body_history (`+column+`, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
 		postID, body, w.encode(alice), began.Add(time.Millisecond))
 }
 
-// scanAll reads every row of rows into maps of column to value, so a test names the columns it
-// checks. It fails the test on any error.
 func scanAll(t *testing.T, rows pgx.Rows, err error) []map[string]any {
 	t.Helper()
 	if err != nil {

@@ -12,18 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A publication queued again while a run holds it — an issue's design gates (EnqueueDesignGates)
-// and its role holders (store.EnqueueRoleHolders, which writes queuedAgainMark itself) — stays
-// that run's to its end, and that end alone frees it. The run's renewal, the read of its lease and
-// its retry still match the lease; its finish frees the row, due at once with no attempt and no
-// error, rather than deleting what the change queued; and a run that no longer holds the row
-// matches nothing, not even where the run that holds it now was queued again too. So no stale run
-// frees, renews or retries a row another run holds.
-//
-// Each publication is a subtest on one database, the role holders' through store's own SQL, so the
-// mark the two packages write is held to one by what record's renewal, finish and retry do over a
-// row each queued again.
 func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -31,7 +21,6 @@ func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testin
 	for _, publication := range []struct {
 		name  string
 		issue string
-		// queue queues the publication again for the change-th change of what it stands for.
 		queue func(tx pgx.Tx, issue string, change int)
 	}{
 		{"design gates", "LEGION-301", func(tx pgx.Tx, issue string, change int) {
@@ -100,7 +89,7 @@ func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testin
 			}
 			retry := func(lease string, at time.Time) {
 				t.Helper()
-				inTx(t, st, func(tx pgx.Tx) { must(t, records.RetryOutbox(ctx, tx, id, lease, at, "Dispatch is down")) })
+				inTx(t, st, func(tx pgx.Tx) { must(t, records.RetryOutbox(ctx, tx, id, lease, at, "Dispatch is down", nil)) })
 			}
 			renew := func(lease string, until time.Time) (bool, bool) {
 				t.Helper()
@@ -123,15 +112,12 @@ func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testin
 				return held
 			}
 
-			// The publication waits on its backoff after a failed run, with an attempt and an error.
 			queue()
 			queued, _ := read()
 			id = queued.ID
 			failed := mustClaim(now, "the first run")
 			retry(failed.LeaseToken, now)
 
-			// The next run is inside its PUT when what the row stands for changes again, and then
-			// once more: the second change leaves the mark as the first wrote it, once.
 			running := mustClaim(now, "the run the change lands in")
 			queue()
 			marked, rows := read()
@@ -154,7 +140,6 @@ func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testin
 			}
 			claimsNothing(now.Add(90*time.Second), "past the lease the claim gave and inside the renewed one")
 
-			// The run's finish frees the row, due at once, as a fresh row the change would have queued.
 			if err := finish(running.LeaseToken); err != nil {
 				t.Fatalf("the running run's finish of %s = %v, want the row freed", issue, err)
 			}
@@ -168,8 +153,6 @@ func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testin
 			}
 			next := mustClaim(now.Add(10*time.Second), "the run after the freed one")
 
-			// The run that ended holds nothing now: its finish, its renewal, its read and its retry
-			// all miss the next run's lease, and so does its finish once that run is queued again.
 			if err := finish(running.LeaseToken); !errors.Is(err, ErrOutboxLeaseLost) {
 				t.Fatalf("the ended run's second finish of %s = %v, want %v", issue, err, ErrOutboxLeaseLost)
 			}
@@ -189,14 +172,12 @@ func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testin
 			}
 			claimsNothing(now.Add(20*time.Second), "the next run, queued again, after the ended run's finish")
 
-			// The next run fails, and the row waits its backoff as any failed run's row does.
 			backoff := now.Add(5 * time.Minute)
 			retry(next.LeaseToken, backoff)
 			if row, rows := read(); rows != 1 || row.LeaseToken != "" || row.Attempts != 1 || !row.NextAt.Equal(backoff) || row.LastError == "" {
 				t.Fatalf("the publication of %s after the queued-again run failed = %d rows, %+v: want it unleased, one attempt, due at %s", issue, rows, row, backoff)
 			}
 
-			// A run that nothing queued again finishes the row: it is deleted.
 			last := mustClaim(backoff, "the run after the backoff")
 			if err := finish(last.LeaseToken); err != nil {
 				t.Fatalf("the last run's finish of %s = %v", issue, err)

@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,169 +9,291 @@ import (
 	"time"
 	"weak"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+	"golang.org/x/sync/semaphore"
+
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Room catch-up is what a process does with the durable change another process announces
-// (room_sync.go): it brings its own room of that document up to the stored head, so a room a
-// remote write left behind takes that write in and stays open, and only a room whose stored
-// history was replaced under it is closed and reloaded. roomCatchUps is the follower that runs it,
-// on the lane room sync gives the document-change channels.
-
-// documentHead is a documentHeadChannel payload: the document (R), the head its change left (V)
-// and the process that made it (P).
-type documentHead struct {
-	R string `json:"r"`
-	V int64  `json:"v"`
-	P string `json:"p"`
+type remoteUpdateOrigin struct {
+	slot    *suppressSlot
+	through int64
 }
 
-// remoteUpdateOrigin tags the Yjs transaction a catch-up applies to a room (catchUpRoom): rows
-// another process stored, already durable, which the room's persistence must not store again. It
-// carries the suppression slot that holds them from it, finished by the room's update observer
-// before ygo's persistence observer hands the update on (onLoadDocument), exactly as a published
-// live write's is (liveWriteOrigin). Being non-zero sized keeps each origin distinct, since ygo
-// compares origins by interface equality.
-type remoteUpdateOrigin struct{ slot *suppressSlot }
-
-// catchUpOutcome is what one catch-up of a room found (catchUpRoom).
 type catchUpOutcome int
 
 const (
-	// catchUpCurrent: the room already held every stored row; nothing was applied.
 	catchUpCurrent catchUpOutcome = iota
-	// catchUpApplied: the room took in the stored rows it lacked, as one batch.
 	catchUpApplied
-	// catchUpReplaced: the stored history is no longer the one the room holds a prefix of
-	// (historyReplaced), so no row can bring it up to date: the room is closed and reloaded.
 	catchUpReplaced
-	// catchUpGone: the room no longer holds the instance asked about, or none at all.
 	catchUpGone
 )
 
-// catchUpStatement reads, in one statement and so one snapshot, the bounds of room $1's stored
-// history - its lowest version and its head (a prune's checkpoint ceiling while one stands, as
-// headVersion has it) - and every row past $2, the version the room's instance holds every update
-// through, up to that head. The bounds come back on every row, and on a row of their own with no
-// version when there is nothing past $2.
-const catchUpStatement = `
+const catchUpBounds = `
 	with bounds as (
 		select coalesce(min(version), 0) as low,
-		       coalesce((select ceiling from doc_checkpoints where artifact_id = $1), max(version), 0) as high
-		from doc_updates where artifact_id = $1
-	)
-	select bounds.low, bounds.high, stored.version, stored.update
+		       coalesce((select ceiling from doc_checkpoints where artifact_id = (select $1::uuid)), max(version), 0) as high,
+		       ` + historyGenerationSQL + ` as generation
+		from doc_updates where artifact_id = (select $1::uuid)
+	)`
+
+const catchUpRows = `
 	from bounds
 	left join doc_updates stored
-		on stored.artifact_id = $1 and stored.version > $2 and stored.version <= bounds.high
+		on stored.artifact_id = (select $1::uuid) and stored.version > (select $2::bigint) and stored.version <= bounds.high`
+
+const catchUpStatement = catchUpBounds + `
+	select bounds.low, bounds.high, stored.version, stored.update,
+	       (select coalesce(max(g.version), 0) from doc_guarded_ranges g where g.artifact_id = (select $1::uuid)),
+	       bounds.generation` + catchUpRows + `
 	order by stored.version`
 
-// storedRow is one stored update a catch-up read.
+const guardedCatchUpStatement = catchUpBounds + `
+	select bounds.low, bounds.high, stored.version, stored.update,
+	       (select jsonb_agg(array[g.client, g.clock, g.length]) from doc_guarded_ranges g
+	        where g.artifact_id = (select $1::uuid) and g.version <= stored.version
+	          and g.version > coalesce((select max(p.version) from doc_updates p where p.artifact_id = (select $1::uuid) and p.version < stored.version), 0)),
+	       bounds.generation,
+	       exists (select 1 from doc_guarded_ranges h where h.artifact_id = (select $1::uuid))` + catchUpRows + `
+	order by stored.version`
+
 type storedRow struct {
 	version int64
 	update  []byte
+	markers []byte
 }
 
-// readCatchUp is catchUpStatement through q: the lowest stored version and the head (0 for none),
-// and the rows past through in version order.
-func readCatchUp(ctx context.Context, q Queryer, room string, through int64) (low, high int64, rows []storedRow, err error) {
-	result, err := q.Query(ctx, catchUpStatement, room, through)
+type storedBounds struct {
+	low        int64
+	high       int64
+	generation int64
+}
+
+var guardedRooms sync.Map
+
+func readCatchUp(ctx context.Context, q store.Queryer, room string, through int64) (bounds storedBounds, rows []storedRow, err error) {
+	if _, known := guardedRooms.Load(room); !known {
+		var newestGuard int64
+		bounds, rows, err = queryCatchUp(ctx, q, catchUpStatement, room, through, func(*storedRow) any { return &newestGuard })
+		if err != nil || newestGuard == 0 {
+			return bounds, rows, err
+		}
+	}
+	var holds bool
+	bounds, rows, err = queryCatchUp(ctx, q, guardedCatchUpStatement, room, through, func(row *storedRow) any { return &row.markers }, &holds)
 	if err != nil {
-		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		return storedBounds{}, nil, err
+	}
+	if holds {
+		guardedRooms.Store(room, struct{}{})
+	} else {
+		guardedRooms.Delete(room)
+	}
+	return bounds, rows, nil
+}
+
+func queryCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, fifth func(*storedRow) any, more ...any) (bounds storedBounds, rows []storedRow, err error) {
+	bounds, err = eachCatchUp(ctx, q, statement, room, through, fifth, func(_ storedBounds, row storedRow) error {
+		if row.version != 0 {
+			rows = append(rows, row)
+		}
+		return nil
+	}, more...)
+	return bounds, rows, err
+}
+
+func eachCatchUp(ctx context.Context, q store.Queryer, statement, room string, through int64, fifth func(*storedRow) any, use func(storedBounds, storedRow) error, more ...any) (bounds storedBounds, err error) {
+	result, err := q.Query(ctx, statement, room, through)
+	if err != nil {
+		return storedBounds{}, fmt.Errorf("read the document's stored updates past its room: %w", err)
 	}
 	defer result.Close()
+	var version *int64
+	var row storedRow
+	dest := append([]any{&bounds.low, &bounds.high, &version, &row.update, fifth(&row), &bounds.generation}, more...)
 	for result.Next() {
-		var version *int64
-		var update []byte
-		if err := result.Scan(&low, &high, &version, &update); err != nil {
-			return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		if err := result.Scan(dest...); err != nil {
+			return storedBounds{}, fmt.Errorf("read the document's stored updates past its room: %w", err)
 		}
+		row.version = 0
 		if version != nil {
-			rows = append(rows, storedRow{version: *version, update: update})
+			row.version = *version
+		}
+		if err := use(bounds, row); err != nil {
+			return bounds, err
 		}
 	}
 	if err := result.Err(); err != nil {
-		return 0, 0, nil, fmt.Errorf("read the document's stored updates past its room: %w", err)
+		return storedBounds{}, fmt.Errorf("read the document's stored updates past its room: %w", err)
 	}
-	return low, high, rows, nil
+	return bounds, nil
 }
 
-// catchUpRoom brings live, room's resident instance, up to the stored head: it reads the stored
-// rows past the instance's cursor through q (catchUpStatement, one snapshot), skips the ones the
-// instance already holds - its own browsers' appends and published live writes made while it was
-// behind (roomCursor.above) - and applies the rest as one batch, the way publishLiveUpdate applies
-// a committed write: a Yjs transaction tagged remoteUpdateOrigin, under a suppression slot so the
-// room's persistence does not store again what is already stored, then a broadcast to the room's
-// peers. Each applied row then enters the instance's hold (so an upload on this process consumes
-// its pending-author rows, as for a reload) and its cursor, which folds whatever the instance
-// appended past the gap. The hold and the cursor move after the update is in the document, not
-// before: a derived write reads the cursor under the document's advisory lock, which this does not
-// hold, and a cursor ahead of the document would let a settlement version text missing the rows
-// it says are held.
-//
-// It writes through srv.GetDoc and roomServer.holdOpen, never Server.Apply, which would load an
-// absent room and wait on a failed one: a room that has gone, or that a close holds, is left
-// alone (catchUpGone), and the room that replaces it loads at the head. One catch-up of an
-// instance runs at a time (roomInstance.catchUp); the caller holds the document's advisory lock
-// only when it already did (a settlement, reading through its own transaction), and the follower
-// (roomCatchUps) never takes it while it holds that mutex. A history that is no longer the one the
-// instance holds a prefix of is reported, not applied (catchUpReplaced): the caller closes the
-// room. A batch that cannot be merged, applied or broadcast fails the room, which reloads from
-// the store, and is returned as the error.
-//
-// After a batch the document must have nothing pending: every row past the cursor was applied,
-// and each depends only on rows before it, so an item left waiting for a missing dependency is a
-// store that holds a state the document never held (plan D3.8). That is logged at ERROR, naming
-// the room and the versions, and the room is left as it is.
-func (s *Service) catchUpRoom(ctx context.Context, q Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
+func caughtUp(ctx context.Context, q store.Queryer, room string, stand roomStand, doc *crdt.Doc) (bounds storedBounds, added bool, err error) {
+	var newestGuard int64
+	bounds, err = eachCatchUp(ctx, q, catchUpStatement, room, stand.through, func(*storedRow) any { return &newestGuard }, func(bounds storedBounds, row storedRow) error {
+		if newestGuard > stand.through || storedHistoryReplaced(stand, bounds) {
+			return errUnfoldable
+		}
+		if row.version != 0 {
+			if err := decodeStoredState(doc, row.update); err != nil {
+				return fmt.Errorf("%w: %w", errUnfoldable, err)
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errUnfoldable) {
+		return bounds, false, nil
+	}
+	return bounds, err == nil, err
+}
+
+func (s *Service) catchUpRoomFromPool(ctx, wait context.Context, rooms store.SeparatePool, room string, live *crdt.Doc) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	instance.catchUp.Lock()
-	defer instance.catchUp.Unlock()
+	if err := takeCatchUpTurn(wait, instance.catchUpTurn); err != nil {
+		return 0, err
+	}
+	defer instance.catchUpTurn.Release(1)
+	for {
+		outcome, err := s.catchUpFreeRoom(ctx, wait, rooms, room, live, instance)
+		if !errors.Is(err, errCatchUpHeld) {
+			return outcome, err
+		}
+		if err := lockCatchUp(wait, instance.catchUp); err != nil {
+			return 0, err
+		}
+		instance.catchUp.Release(1)
+	}
+}
+
+var errCatchUpHeld = errors.New("another catch-up of the room holds it")
+
+func (s *Service) catchUpFreeRoomFromPool(ctx context.Context, rooms store.SeparatePool, room string, live *crdt.Doc) (catchUpOutcome, error) {
+	instance := s.instanceOf(live)
+	if instance == nil {
+		return catchUpGone, nil
+	}
+	if !instance.catchUpTurn.TryAcquire(1) {
+		return 0, errCatchUpHeld
+	}
+	defer instance.catchUpTurn.Release(1)
+	return s.catchUpFreeRoom(ctx, ctx, rooms, room, live, instance)
+}
+
+func (s *Service) catchUpFreeRoom(ctx, connect context.Context, rooms store.SeparatePool, room string, live *crdt.Doc, instance *roomInstance) (catchUpOutcome, error) {
+	conn, err := rooms.AcquireJudged(connect)
+	if err != nil {
+		return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
+	}
+	defer conn.Release()
+	if err := tryCatchUp(connect, instance.catchUp); err != nil {
+		return 0, err
+	}
+	defer instance.catchUp.Release(1)
+	return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+		defer conn.Release()
+		return readCatchUp(ctx, conn, room, through)
+	})
+}
+
+func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
+	return s.catchUpRoomTaking(ctx, ctx, lockCatchUp, q, room, live)
+}
+
+func (s *Service) catchUpRoomTaking(ctx, wait context.Context, take func(context.Context, *semaphore.Weighted) error, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
+	instance := s.instanceOf(live)
+	if instance == nil {
+		return catchUpGone, nil
+	}
+	if err := take(wait, instance.catchUp); err != nil {
+		return 0, err
+	}
+	defer instance.catchUp.Release(1)
+	return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+		return readCatchUp(ctx, q, room, through)
+	})
+}
+
+func takeCatchUpTurn(ctx context.Context, turn *semaphore.Weighted) error {
+	if err := turn.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("wait for a turn at the room's catch-up: %w", err)
+	}
+	return nil
+}
+
+func lockCatchUp(ctx context.Context, lock *semaphore.Weighted) error {
+	if err := lock.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("wait for the room's other catch-up: %w", err)
+	}
+	return nil
+}
+
+func tryCatchUp(_ context.Context, lock *semaphore.Weighted) error {
+	if !lock.TryAcquire(1) {
+		return errCatchUpHeld
+	}
+	return nil
+}
+
+func (s *Service) catchUpRoomLocked(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, read func(through int64) (storedBounds, []storedRow, error)) (catchUpOutcome, error) {
 	if s.srv.GetDoc(room) != live {
 		return catchUpGone, nil
 	}
 	through, above := instance.cursor.held()
-	low, high, rows, err := readCatchUp(ctx, q, room, through)
-	if s.catchUps.afterRead != nil {
-		s.catchUps.afterRead(room)
-	}
+	bounds, rows, err := read(through)
+	s.catchUps.noteRead(room)
 	if err != nil {
 		return 0, err
 	}
-	if storedHistoryReplaced(through, low, high) {
+	instance.committed.raise(bounds.generation, bounds.high)
+	if storedHistoryReplaced(roomStand{through: through, generation: instance.cursor.historyGeneration()}, bounds) {
 		return catchUpReplaced, nil
 	}
-	versions := make([]int64, 0, len(rows))
+	return s.applyStoredRows(ctx, room, live, instance, rows, above)
+}
+
+func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, rows []storedRow, above []int64) (catchUpOutcome, error) {
+	rows = slices.DeleteFunc(rows, func(row storedRow) bool {
+		_, held := slices.BinarySearch(above, row.version)
+		return held
+	})
+	if len(rows) == 0 {
+		return catchUpCurrent, nil
+	}
 	updates := make([][]byte, 0, len(rows))
+	versions := make([]int64, 0, len(rows))
 	for _, row := range rows {
-		if _, held := slices.BinarySearch(above, row.version); held {
-			continue
-		}
 		versions = append(versions, row.version)
 		updates = append(updates, row.update)
 	}
-	if len(updates) == 0 {
-		return catchUpCurrent, nil
-	}
-	batch, err := mergeUpdates(updates)
+	batch, guarded, err := cutStoredRows(rows)
 	if err != nil {
-		err = fmt.Errorf("merge the stored updates a catch-up applies: %w", err)
-		s.failRoom(room, err)
+		err = fmt.Errorf("prepare the stored updates: %w", err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 		return 0, err
 	}
-	applied, open, err := s.applyRemoteBatch(room, live, batch)
+	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded, slices.Max(versions))
 	if !open {
 		return catchUpGone, nil
 	}
+	s.countTakenUpdates(instance.resident, updates...)
 	if err != nil {
-		err = fmt.Errorf("apply the stored updates a catch-up read: %w", err)
-		s.failRoom(room, err)
+		err = fmt.Errorf("apply the stored updates: %w", err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 		return 0, err
+	}
+	taken := slices.Max(versions)
+	instance.cursor.othersTaken.Store(taken)
+	if applied == nil {
+		s.observeRoomDoc(room, live)
+		instance.cursor.othersMeasured.Store(taken)
 	}
 	for _, version := range versions {
 		instance.hold.add(version)
@@ -180,36 +301,30 @@ func (s *Service) catchUpRoom(ctx context.Context, q Queryer, room string, live 
 	}
 	if parks(live) {
 		pending := live.PendingStats()
-		s.log().Error("dispatch: a document room holds updates it cannot place after catching up to the stored head",
+		s.log().Error("dispatch: a document room holds stored updates it cannot place",
 			"room", room, "versions", versions, "pending_items", pending.Items, "pending_delete_ranges", pending.DeleteRanges)
 	}
 	if applied == nil {
 		return catchUpApplied, nil
 	}
-	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(ctx)), room, applied); err != nil &&
+	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(context.WithoutCancel(ctx))), room, applied); err != nil &&
 		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
-		// The room holds what its browsers did not receive; failing it closes them, and they sync
-		// the stored document when they reconnect.
-		err = fmt.Errorf("broadcast the stored updates a catch-up applied: %w", err)
-		s.failRoom(room, err)
+		err = fmt.Errorf("broadcast the applied stored updates: %w", err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 		return 0, err
 	}
 	return catchUpApplied, nil
 }
 
-// applyRemoteBatch applies batch to live under a suppression slot of its own, holding the room
-// open (holdOpen) so no close retires its persistence worker under the commit. It returns what the
-// room recorded for the batch's transaction - nil when the batch changed nothing, whose slot it
-// cancels, since a slot left queued holds the worker at the room's next update - and whether the
-// room still held live; a room that does not writes nothing.
-func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch []byte) (applied []byte, open bool, err error) {
+func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded []byte, through int64) (applied []byte, open bool, err error) {
 	release, open := s.srv.holdOpen(room, live)
 	if !open {
 		return nil, false, nil
 	}
 	defer release()
+	countStoredDecode(len(batch) + len(guarded))
 	slot := s.prepareSuppressedPersistence(room)
-	origin := &remoteUpdateOrigin{slot: slot}
+	origin := &remoteUpdateOrigin{slot: slot, through: through}
 	unsubscribe := live.OnUpdate(func(update []byte, updateOrigin any) {
 		if updateOrigin == origin {
 			applied = append([]byte(nil), update...)
@@ -220,122 +335,65 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch []byte) (a
 	if applied == nil {
 		s.cancelSuppressedPersistence(room, slot)
 	}
+	if err == nil && len(guarded) > 0 {
+		err = live.ApplyGuardedUpdateV1(guarded)
+	}
 	return applied, true, err
 }
 
-// historyReplacedUnderLock reads, under the document's advisory lock, whether room's stored history
-// is replaced under live's cursor (historyReplaced), for the follower to confirm a verdict before
-// it closes the room. Read without the lock the verdict can be this process's own write between
-// its cursor advance and its commit - a live write records its versions on the cursor before it
-// commits (Ledger.takeRoomCursors), and so does settlement's own repair - which reads as a head
-// below the cursor; under the lock no such write is in flight. The follower calls it holding no
-// catch-up mutex, so the lock order (advisory lock, then that mutex) holds.
-func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, live *crdt.Doc) (bool, error) {
+func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, live *crdt.Doc) (replaced bool, err error) {
 	cursor := s.cursorOf(live)
 	if cursor == nil {
 		return false, nil
 	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
-		return false, err
-	}
-	through := cursor.heldThrough()
-	var low, high int64
-	if err := tx.QueryRow(ctx, `
-		select coalesce(min(version), 0), coalesce(max(version), 0) from doc_updates where artifact_id = $1
-	`, room).Scan(&low, &high); err != nil {
-		return false, fmt.Errorf("read the document's stored bounds: %w", err)
-	}
-	return storedHistoryReplaced(through, low, high), nil
+	err = s.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
+		return lockDocumentRoom(ctx, tx, room)
+	}, func(tx pgx.Tx) error {
+		if err := cursor.resolved(ctx); err != nil {
+			return err
+		}
+		var bounds storedBounds
+		if err := tx.QueryRow(ctx, `
+			select coalesce(min(version), 0), coalesce(max(version), 0), `+historyGenerationSQL+`
+			from doc_updates where artifact_id = $1
+		`, room).Scan(&bounds.low, &bounds.high, &bounds.generation); err != nil {
+			return fmt.Errorf("read the document's stored bounds: %w", err)
+		}
+		replaced = storedHistoryReplaced(cursor.stand(), bounds)
+		return nil
+	})
+	return replaced, err
 }
 
-// storedHistoryReplaced is historyReplaced for a room held through through, against the stored
-// history's bounds: low, its lowest version, and high, its head, each 0 for an empty history.
-func storedHistoryReplaced(through, low, high int64) bool {
-	return historyReplaced(through, high, low != 0 && low <= through)
+func storedHistoryReplaced(stand roomStand, bounds storedBounds) bool {
+	return historyReplaced(stand, bounds.high, bounds.generation, bounds.low != 0 && bounds.low <= stand.through)
 }
 
-// catchUpRetryInterval is the first wait before a room whose catch-up reached no verdict - a read
-// that failed, a close of a replaced history that failed or that something of this process held
-// off - is tried again, doubling for each such attempt in a row up to catchUpRetryBackoffMax.
-// Nothing else comes back for such a room: the notification that brought it here is spent, and a
-// document nobody writes again notifies nobody again. At the ceiling a room that keeps getting no
-// answer costs one wake a minute rather than one every interval for the life of the process. It
-// adds no jitter, for it is one process re-reading one of its own rooms, which nothing else is in
-// step with.
 const (
 	catchUpRetryInterval   = 2 * time.Second
 	catchUpRetryBackoffMax = time.Minute
 )
 
-// catchUpRetryBackoff is the wait before the attempt-th try in a row (from 1) of a room whose
-// catch-ups reach no verdict.
-func catchUpRetryBackoff(attempt int) time.Duration {
-	wait := catchUpRetryInterval
-	for n := 1; n < attempt && wait < catchUpRetryBackoffMax; n++ {
-		wait *= 2
-	}
-	return min(wait, catchUpRetryBackoffMax)
-}
+var catchUpRetryBackoff = retry.Backoff{Base: catchUpRetryInterval, Cap: catchUpRetryBackoffMax}
 
-// catchUpLoadingWait is how often, and catchUpLoadingTimeout for how long, a catch-up scheduled for
-// a room still loading (keepInstance) looks again for ygo to publish it.
 const (
 	catchUpLoadingWait    = 10 * time.Millisecond
 	catchUpLoadingTimeout = 5 * time.Second
 )
 
-// roomCatchUps is the follower: it keeps this process's rooms at the stored head as other
-// processes append, on documentChangedChannel's lane (roomSync.handlers), one goroutine that also
-// carries documentHeadChannel, so the two channels' notifications are decided in the order they
-// arrived. What wakes a catch-up of a room:
-//
-//   - a documentHeadChannel notification from another process for a head past the room's cursor
-//     (headNotified); this process's own (p is its id) and one the room already holds wake none;
-//   - a bare documentChangedChannel notification (changed): an old build's write during a roll
-//     sends only that, and so does every write as the twin of its documentHeadChannel
-//     notification, which is dropped when the head before it was this process's own;
-//   - each LISTEN that stands, for every room this process has loaded (sweep): a notification
-//     sent while the hub had no connection reached nobody;
-//   - each room instance that starts (schedule), whose load can have raced an append;
-//   - a retry, for a room whose last catch-up reached no verdict (woke).
-//
-// Requests coalesce per room: a burst of notifications for one room that arrive before its
-// catch-up runs costs that one catch-up, and a catch-up that finds the room at the head ends with
-// that one read.
 type roomCatchUps struct {
+	catchUpSeams
 	service *Service
-	// now is the clock retries are timed on, the service's; a test moves its own.
-	now func() time.Time
-	// decided runs after each notification is decided, afterRead after each catch-up's read. Nil
-	// outside tests: a test reads them to know a notification was decided and whether it read.
-	decided   func(room string)
-	afterRead func(room string)
-	// ownHead is the room of the last documentHeadChannel notification, when this process sent it:
-	// the bare notification right after it is its twin (announceDocumentHead). Only the lane reads
-	// and writes it.
-	ownHead string
+	now     func() time.Time
 
-	mu sync.Mutex
-	// lane is the lane that runs the catch-ups (attach), nil until room sync is registered.
-	lane *roomSyncLane
-	// pending holds each room whose catch-up is queued on the lane and has not started: a request
-	// for it meanwhile adds nothing.
-	pending map[string]bool
-	// loading holds, for each room whose instance scheduled a catch-up while still loading, that
-	// instance and how long to wait for ygo to publish it.
-	loading map[string]loadingRoom
-	// deferred is when each room waiting to be tried again may be, and attempts how many tries in
-	// a row reached no verdict for it; a verdict takes the room out of both (settled).
+	mu       sync.Mutex
+	lane     *roomSyncLane
+	pending  map[string]bool
+	loading  map[string]loadingRoom
 	deferred map[string]time.Time
 	attempts map[string]int
 }
 
-// loadingRoom is a room instance that scheduled its own catch-up while ygo was still loading it.
 type loadingRoom struct {
 	instance weak.Pointer[crdt.Doc]
 	until    time.Time
@@ -352,16 +410,12 @@ func newRoomCatchUps(service *Service) *roomCatchUps {
 	}
 }
 
-// attach makes lane the one that runs the catch-ups.
 func (c *roomCatchUps) attach(lane *roomSyncLane) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.lane = lane
 }
 
-// schedule queues a catch-up of live, room's instance still loading (keepInstance). Before room
-// sync is registered there is no lane and nothing to queue: the sweep after its first LISTEN
-// catches the room up.
 func (c *roomCatchUps) schedule(room string, live *crdt.Doc) {
 	c.mu.Lock()
 	if c.lane == nil {
@@ -373,15 +427,6 @@ func (c *roomCatchUps) schedule(room string, live *crdt.Doc) {
 	c.request(room, catchUpAsked)
 }
 
-// request queues one catch-up of room on the lane, unless one is queued already. Before room sync
-// is registered there is no lane, and nothing is queued: the sweep after its first LISTEN catches
-// up every room this process has loaded. cause is what asks for it: another process's
-// notification (headNotified, changed), this process itself (schedule), or the causes of the
-// catch-up it is asked again in place of (closeReplaced). The test hooks carry cause to the next
-// catch-up of room to start (testHooks.carryCatchUpCause), under c.mu, so a queued one this finds
-// pending has not started yet: that one or the one this queues takes cause on, unless another
-// catch-up of the room starts first. The one this queues also takes on the causes a catch-up that
-// found the room loading kept for that load (testHooks.takeKeptForLoad).
 func (c *roomCatchUps) request(room string, cause catchUpCause) {
 	c.mu.Lock()
 	if c.lane == nil {
@@ -396,119 +441,32 @@ func (c *roomCatchUps) request(room string, cause catchUpCause) {
 	c.pending[room] = true
 	lane := c.lane
 	c.mu.Unlock()
-	lane.push(func(ctx context.Context) {
+	if !lane.push(func(ctx context.Context) {
 		c.mu.Lock()
 		delete(c.pending, room)
 		c.mu.Unlock()
 		c.catchUpFor(ctx, room, c.service.hooks.takeKeptForLoad(c.service, room))
-	})
-}
-
-// headNotified is documentHeadChannel's handler.
-func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
-	var head documentHead
-	if err := json.Unmarshal([]byte(payload), &head); err != nil || head.R == "" {
-		c.ownHead = ""
-		c.service.log().Warn("dispatch: drop a document head notification that does not decode", "payload", payload, "error", err)
-		return
-	}
-	defer c.noteDecided(head.R)
-	if head.P == c.service.processID {
-		c.ownHead = head.R
-		return
-	}
-	c.ownHead = ""
-	if live := c.service.srv.GetDoc(head.R); live != nil {
-		if cursor := c.service.cursorOf(live); cursor != nil && head.V <= cursor.heldThrough() {
-			return
-		}
-	}
-	c.request(head.R, catchUpNotified)
-}
-
-// changed is documentChangedChannel's handler: the bare artifact id. It is the twin of the
-// documentHeadChannel notification right before it when that one was this process's own, and is
-// dropped; any other is an old build's write, or a new build's whose head this process had no
-// reason to read for - a prune lowering the head reads as a head the room already holds - and
-// asks for a catch-up, which a burst coalesces.
-func (c *roomCatchUps) changed(_ context.Context, room string) {
-	defer c.noteDecided(room)
-	own := c.ownHead == room
-	c.ownHead = ""
-	if own {
-		return
-	}
-	c.request(room, catchUpNotified)
-}
-
-func (c *roomCatchUps) noteDecided(room string) {
-	if c.decided != nil {
-		c.decided(room)
+	}) {
+		c.mu.Lock()
+		delete(c.pending, room)
+		c.mu.Unlock()
 	}
 }
 
-// sweep catches up every room this process has loaded; it runs after each LISTEN stands
-// (roomSync.connected), which the test hooks count (RoomCounters.ListenStands).
-// service.roomLoads is every room loaded since its document was last collected (keepInstance), so
-// this ranges over every resident room; an entry whose room has gone costs a lookup and no
-// database read.
-func (c *roomCatchUps) sweep(ctx context.Context) {
-	c.service.hooks.countListenStand()
-	c.service.roomLoads.Range(func(room, _ any) bool {
-		c.catchUpFor(ctx, room.(string), catchUpSwept)
-		return true
-	})
-}
-
-// woke is the lane's wake (roomSyncHandler.woke, asked of wakeIn): each room whose retry is due -
-// after a try that reached no verdict, or a look again for a room still loading - caught up again.
-// The catch-up takes on the causes the try it retries carried on (catchUpFor).
 func (c *roomCatchUps) woke(ctx context.Context) {
 	for _, room := range c.dueRooms() {
 		c.catchUpFor(ctx, room, catchUpAsked)
 	}
 }
 
-// catchUpCause is what asked for a catch-up: the causes the test hooks record a head for, a
-// notification and a LISTEN's sweep (catchUpFor), as a set. A catch-up that does not answer for
-// its room carries its causes on to the next catch-up of the room to start, which takes them on
-// with its own (testHooks.takeCatchUpCauses); one that carries both records both heads.
 type catchUpCause uint8
 
 const (
-	// catchUpAsked, the empty set, is a catch-up this process asked for itself: a room
-	// instance's start (schedule), and a retry or a look again (woke), which takes on the causes
-	// the try it retries carried on.
-	catchUpAsked catchUpCause = 0
-	// catchUpNotified is one another process's notification asked for (headNotified, changed).
+	catchUpAsked    catchUpCause = 0
 	catchUpNotified catchUpCause = 1 << 0
-	// catchUpSwept is the sweep after a LISTEN stands (sweep).
-	catchUpSwept catchUpCause = 1 << 1
+	catchUpSwept    catchUpCause = 1 << 1
 )
 
-// catchUp is catchUpFor a catch-up this process asked for itself (catchUpAsked). The lane calls
-// catchUpFor; this form goes with its last caller.
-func (c *roomCatchUps) catchUp(ctx context.Context, room string) {
-	c.catchUpFor(ctx, room, catchUpAsked)
-}
-
-// catchUpFor is one catch-up of room's resident instance on the lane (catchUpRoom, read through
-// the pool), cause being what asked for it, and what follows from it: a replaced history closes the
-// room (closeReplaced), and a catch-up that reached no verdict is tried again later (armRetry). A
-// room with no instance resident has nothing to catch up, but one still loading is looked for
-// again shortly (takeLoading).
-//
-// Where the test hooks are on, it takes on, at its start, the causes carried to the room's next
-// catch-up (testHooks.takeCatchUpCauses), which is this one: the lane runs a room's catch-ups one
-// at a time. Where it leaves the room to a later try - a retry (armRetry), a look again
-// (takeLoading), the catch-up asked again in place of a close (closeReplaced) - it carries them on
-// to that try, and where it finds no room while ygo is loading one, before the load has started
-// the room's instance, it leaves them to the catch-up that instance schedules
-// (testHooks.keepForLoadingRoom). One a notification or a sweep asked for that brought the room to
-// the stored head, or found it there, records the head the room then holds through
-// (testHooks.recordCaughtUpHead): what carried, to the room's readers, the changes another process
-// stored. One that found the room gone (catchUpGone) records nothing: the instance it read is not
-// the one the room holds.
 func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchUpCause) {
 	service := c.service
 	cause |= service.hooks.takeCatchUpCauses(room)
@@ -521,7 +479,11 @@ func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchU
 		service.hooks.keepForLoadingRoom(service, room, cause)
 		return
 	}
-	outcome, err := service.catchUpRoom(ctx, service.store.Pool, room, live)
+	rooms, err := service.store.Pool.Rooms()
+	var outcome catchUpOutcome
+	if err == nil {
+		outcome, err = service.catchUpRoomFromPool(ctx, ctx, rooms, room, live)
+	}
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
@@ -538,36 +500,21 @@ func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchU
 	}
 }
 
-// takeLoading reports whether the catch-up of room that cause asked for should run now, live
-// being the instance the room holds (nil for none): a room whose instance scheduled this catch-up
-// while loading and is not published yet is looked for again in catchUpLoadingWait, which carries
-// cause on (testHooks.carryCatchUpCause), until that instance is collected or
-// catchUpLoadingTimeout passes.
 func (c *roomCatchUps) takeLoading(room string, live *crdt.Doc, cause catchUpCause) bool {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	loading, ok := c.loading[room]
-	if !ok {
-		return true
-	}
-	if live == nil {
+	if loading, ok := c.loading[room]; ok && live == nil {
 		if instance := loading.instance.Value(); instance != nil && now.Before(loading.until) {
-			c.deferred[room] = now.Add(catchUpLoadingWait)
-			c.service.hooks.carryCatchUpCause(room, cause)
+			c.deferLocked(room, now.Add(catchUpLoadingWait), cause)
 			return false
 		}
 	}
 	delete(c.loading, room)
+	delete(c.deferred, room)
 	return true
 }
 
-// closeReplaced closes live, room's instance whose stored history was replaced (catchUpReplaced),
-// once a read under the document's lock confirms it (historyReplacedUnderLock), so the next access
-// loads the document at the head. A verdict the locked read does not confirm was this process's
-// own write in flight, and the room is caught up again instead (request), under cause. The close
-// is closeRoomBehindHead's, which an open live write of this process holds off; held off or
-// failed, the room is tried again under cause (armRetry).
 func (c *roomCatchUps) closeReplaced(ctx context.Context, room string, live *crdt.Doc, cause catchUpCause) {
 	service := c.service
 	replaced, err := service.historyReplacedUnderLock(ctx, room, live)
@@ -588,19 +535,18 @@ func (c *roomCatchUps) closeReplaced(ctx context.Context, room string, live *crd
 	case errors.Is(err, errRoomCloseHeldOff):
 		c.armRetry(room, cause)
 	case err != nil:
-		c.service.log().Warn("dispatch: close a document room whose stored history was replaced", "room", room, "error", err)
+		if ctx.Err() == nil {
+			c.service.log().Warn("dispatch: close a document room whose stored history was replaced", "room", room, "error", err)
+		}
 		c.armRetry(room, cause)
 	case closed:
 		c.settled(room)
 		c.service.log().Info("dispatch: closed a document room whose stored history was replaced", "room", room)
 	default:
-		// Another close or another instance answers for the room now (closeRoomBehindHead).
 		c.settled(room)
 	}
 }
 
-// wakeIn is the lane's clock (roomSyncHandler.nextWake): how long until the earliest room waiting
-// to be tried again may be, and zero, never, while none waits.
 func (c *roomCatchUps) wakeIn() time.Duration {
 	now := c.now()
 	c.mu.Lock()
@@ -614,12 +560,9 @@ func (c *roomCatchUps) wakeIn() time.Duration {
 	if earliest.IsZero() {
 		return 0
 	}
-	// A time already passed asks for the shortest wait there is, rather than the zero that would
-	// read as "never".
 	return max(earliest.Sub(now), time.Nanosecond)
 }
 
-// dueRooms takes the rooms whose retry is due out of the deferred set, for the wake to catch up.
 func (c *roomCatchUps) dueRooms() []string {
 	now := c.now()
 	c.mu.Lock()
@@ -634,23 +577,24 @@ func (c *roomCatchUps) dueRooms() []string {
 	return due
 }
 
-// armRetry gives room another try after one that cause asked for reached no verdict, further out
-// for each such try in a row (catchUpRetryBackoff). The retry carries cause on
-// (testHooks.carryCatchUpCause), so it records the heads that try would have.
 func (c *roomCatchUps) armRetry(room string, cause catchUpCause) {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.attempts[room]++
-	c.deferred[room] = now.Add(catchUpRetryBackoff(c.attempts[room]))
-	c.service.hooks.carryCatchUpCause(room, cause)
+	c.deferLocked(room, now.Add(catchUpRetryBackoff.Ceiling(c.attempts[room])), cause)
 }
 
-// settled ends room's run of tries that reached no verdict, and any retry still waiting for it:
-// the try that got here answered for the room.
+func (c *roomCatchUps) deferLocked(room string, until time.Time, cause catchUpCause) {
+	c.deferred[room] = until
+	c.service.hooks.carryCatchUpCause(room, cause)
+	if c.lane != nil {
+		c.lane.signal()
+	}
+}
+
 func (c *roomCatchUps) settled(room string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.attempts, room)
-	delete(c.deferred, room)
 }

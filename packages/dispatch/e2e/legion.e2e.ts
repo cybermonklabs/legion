@@ -1,11 +1,5 @@
-// The Settings page's Legion daemon field (dispatch://INFRA-1077). No dashboard page draws a
-// daemon's board, so the one Legion surface a browser drives is the Settings section where a
-// project's daemon is named, listed, refused a bad URL, and removed.
-// Every spec is tagged `@legion`, so `--grep @legion` runs this file's work and nothing else.
-//
-// A project's daemon is named by `PUT /api/v1/projects/{key}/legion/daemon` and removed by its
-// DELETE, both deployment-scoped; the route stores a base URL and never calls the host, so these
-// specs need no daemon to be reachable.
+/** @stack real the Settings page's Legion daemon field: naming a project's daemon, refusing a state
+ *  URL that is not a daemon's in the server's own words, and removing it */
 import { baseUrl, userHeaders } from "./api";
 import { listTrigger, pickFromList } from "./filters";
 import { LEGION_PROJECT, seedLegionDaemon, seedLegionProject } from "./legion-seed";
@@ -14,9 +8,6 @@ import { asUser } from "./users";
 
 const DAEMON_URL = "http://legion.acme.internal:9731";
 
-// A1/A4: naming a project's daemon on the Settings page, beside the Delivery settings. No Legion
-// view exists for it to bring, so the row is the naming itself: a project that named no daemon is
-// given one, and the section lists it once the page is read again from the server.
 test("the Settings page names a project's Legion daemon @legion", async ({ browser }) => {
   await seedLegionProject();
   const context = await asUser(browser, "alice");
@@ -35,8 +26,6 @@ test("the Settings page names a project's Legion daemon @legion", async ({ brows
     await page.getByRole("button", { name: "Save Legion daemon" }).click();
     expect((await saved).status()).toBe(200);
 
-    // The section lists the daemon the naming stored, as the server reads it back: the section
-    // fills its list before its refetch settles, so only a reload proves what was stored.
     await page.reload();
     await expect(page.locator("[data-legion-daemons]")).toContainText(DAEMON_URL);
   } finally {
@@ -44,10 +33,6 @@ test("the Settings page names a project's Legion daemon @legion", async ({ brows
   }
 });
 
-// The other half of the Settings field: the URL it refuses, in the server's own words, and the
-// Remove that stops the reading. A state URL that is not an absolute http(s) one with a host and no
-// path is refused, and the page carries a second copy of that rule (`legionStateUrl` in
-// LegionDaemonsSection.tsx) while only the server's copy decides what is stored.
 test("the Settings page refuses a state URL that is not a daemon's, and its Remove stops the reading @legion", async ({
   browser,
 }) => {
@@ -57,7 +42,6 @@ test("the Settings page refuses a state URL that is not a daemon's, and its Remo
   const bad = `${DAEMON_URL}/legion/v1/state`;
 
   try {
-    // What the server says about this URL, so the page can be held to its wording.
     const refusal = await fetch(
       new URL(`/api/v1/projects/${LEGION_PROJECT}/legion/daemon`, baseUrl),
       {
@@ -74,7 +58,6 @@ test("the Settings page refuses a state URL that is not a daemon's, and its Remo
     const section = page.locator("[data-legion-daemons]");
     await expect(section).toContainText(DAEMON_URL);
 
-    // The page refuses the same URL, in the server's own words, and sends no write at all.
     let wrote = false;
     page.on("request", (request) => {
       if (
@@ -89,10 +72,8 @@ test("the Settings page refuses a state URL that is not a daemon's, and its Remo
     await page.getByRole("button", { name: "Save Legion daemon" }).click();
     await expect(page.getByRole("alert")).toHaveText(refused.error);
     expect(wrote).toBe(false);
-    // The refusal changed nothing: the project still reads the daemon it did.
     await expect(section).toContainText(DAEMON_URL);
 
-    // Remove stops the reading, and the section lists no daemon.
     const removed = page.waitForResponse(
       (response) =>
         response.request().method() === "DELETE" &&

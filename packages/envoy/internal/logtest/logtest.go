@@ -1,13 +1,3 @@
-// Package logtest makes a test's handler the default logger's for the test's lifetime, holds
-// Recorder, the handler a test captures records with, and reads back a log of JSON lines.
-// slog.SetDefault also points the log package's output at that handler and clears its flags, and
-// setting the previous default logger back undoes neither, so the restore puts the log package's
-// output and flags back as well: without that, every log.Print after the test writes into its
-// finished buffer instead of stderr. Tests across this module capture the default logger this way,
-// so it lives here once; it is an ordinary package rather than a _test.go file because Go cannot
-// share test-only code across packages (see internal/cputest's identical reasoning). The locked
-// buffer those handlers write into lives here too, because a test that swaps the default logger
-// needs a sink the code under test and the test itself may hold at the same time.
 package logtest
 
 import (
@@ -21,15 +11,11 @@ import (
 	"testing"
 )
 
-// SetDefault makes handler the default logger's until t ends, then puts back the previous default
-// logger and the log package's output and flags.
 func SetDefault(t testing.TB, handler slog.Handler) {
 	t.Helper()
 	Swap(t, handler)
 }
 
-// Swap is SetDefault for a test that puts the defaults back before it ends: it returns the
-// function that does, which t's cleanup also calls. Calling it again sets back the same defaults.
 func Swap(t testing.TB, handler slog.Handler) (restore func()) {
 	t.Helper()
 	restore = Keep(t)
@@ -37,9 +23,6 @@ func Swap(t testing.TB, handler slog.Handler) (restore func()) {
 	return restore
 }
 
-// Keep is Swap for a test that sets the default logger itself, as the code it tests does: when t
-// ends it puts back the default logger and the log package's output and flags as they are now,
-// and it returns the function that does.
 func Keep(t testing.TB) (restore func()) {
 	t.Helper()
 	previous, output, flags := slog.Default(), log.Writer(), log.Flags()
@@ -52,8 +35,6 @@ func Keep(t testing.TB) (restore func()) {
 	return restore
 }
 
-// JSONLines is each line of written, a log of one JSON object a line, decoded, failing t on a line
-// that is no JSON object.
 func JSONLines(t testing.TB, written string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -67,7 +48,6 @@ func JSONLines(t testing.TB, written string) []map[string]any {
 	return lines
 }
 
-// LineWhere is the first of lines for which holds says true, and false when none does.
 func LineWhere(lines []map[string]any, holds func(map[string]any) bool) (map[string]any, bool) {
 	for _, line := range lines {
 		if holds(line) {
@@ -77,13 +57,6 @@ func LineWhere(lines []map[string]any, holds func(map[string]any) bool) (map[str
 	return nil, false
 }
 
-// Recorder is the slog.Handler a test reads its code's own log records through, rather than a
-// rendering of them: every record written while it is the default logger's handler is kept, with
-// its attributes as the code logged them. It is a handler for SetDefault and Swap, and each
-// package reads Records back in its own vocabulary.
-//
-// Its zero value is ready, and the goroutines a package logs from may share it: Handle takes a
-// lock and clones the record, which slog requires of a handler that keeps one past the call.
 type Recorder struct {
 	mu      sync.Mutex
 	records []slog.Record
@@ -98,11 +71,69 @@ func (r *Recorder) Handle(_ context.Context, record slog.Record) error {
 	return nil
 }
 
-func (r *Recorder) WithAttrs([]slog.Attr) slog.Handler { return r }
-func (r *Recorder) WithGroup(string) slog.Handler      { return r }
+func (r *Recorder) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if len(attrs) == 0 {
+		return r
+	}
+	return derived{recorder: r}.then(step{attrs: attrs})
+}
 
-// Records are the records kept so far, in the order they were written, as a slice of the
-// caller's own, so one written while the caller reads it changes nothing it holds.
+func (r *Recorder) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return r
+	}
+	return derived{recorder: r}.then(step{group: name})
+}
+
+type derived struct {
+	recorder *Recorder
+	steps    []step
+}
+
+type step struct {
+	group string
+	attrs []slog.Attr
+}
+
+func (h derived) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h derived) Handle(ctx context.Context, record slog.Record) error {
+	attrs := make([]slog.Attr, 0, record.NumAttrs())
+	record.Attrs(func(attr slog.Attr) bool {
+		attrs = append(attrs, attr)
+		return true
+	})
+	for _, s := range slices.Backward(h.steps) {
+		switch {
+		case s.group == "":
+			attrs = slices.Concat(s.attrs, attrs)
+		case len(attrs) > 0:
+			attrs = []slog.Attr{{Key: s.group, Value: slog.GroupValue(attrs...)}}
+		}
+	}
+	folded := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
+	folded.AddAttrs(attrs...)
+	return h.recorder.Handle(ctx, folded)
+}
+
+func (h derived) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if len(attrs) == 0 {
+		return h
+	}
+	return h.then(step{attrs: attrs})
+}
+
+func (h derived) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	return h.then(step{group: name})
+}
+
+func (h derived) then(next step) derived {
+	return derived{recorder: h.recorder, steps: append(slices.Clip(h.steps), next)}
+}
+
 func (r *Recorder) Records() []slog.Record {
 	r.mu.Lock()
 	defer r.mu.Unlock()

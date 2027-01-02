@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,25 +20,14 @@ import (
 	"time"
 )
 
-// cgroupIdleBefore is how far before window_start cgroup-merge keeps samples, so the replay's
-// idle_cores_before, over the replayIdleSpan before window_start, has samples that bracket it.
 const cgroupIdleBefore = 60 * time.Second
 
-// replayIdleSpan is the span before window_start whose Dispatch cores are the replay's
-// idle_cores_before (the warm-up's heartbeats and streams, no replay request).
 const replayIdleSpan = 30 * time.Second
 
-// replayDrainMax is the longest span after window_end that the replay's drain_cpu_s covers: up to
-// meta.json's end, at most this long.
 const replayDrainMax = 300 * time.Second
 
-// cgroupMaxGap is the longest time in the window a role may go without a good sample; a longer
-// gap marks the step failed (kind sampler_gap in step-failed.json).
 const cgroupMaxGap = 30 * time.Second
 
-// cgroupSample is one line of the cluster sampler's cgroup.jsonl: one container's cgroup v2
-// counters at one 5 s sample, on the sampler's clock. A read that failed is a line with Error set
-// and no number.
 type cgroupSample struct {
 	At            time.Time `json:"at"`
 	Role          string    `json:"role"`
@@ -47,70 +38,55 @@ type cgroupSample struct {
 	CPUMax        string    `json:"cpu_max"`
 	MemoryCurrent *int64    `json:"memory_current"`
 	InactiveFile  *int64    `json:"inactive_file"`
+	MemoryMax     string    `json:"memory_max,omitempty"`
 	Error         string    `json:"error"`
 }
 
-// good is true for a sample that holds every number and no error; any other line is a failed read,
-// never a zero.
 func (s *cgroupSample) good() bool {
 	return s.Error == "" && s.UsageUsec != nil && s.ThrottledUsec != nil && s.MemoryCurrent != nil && s.InactiveFile != nil
 }
 
-// workingSet is memory.current less memory.stat inactive_file, as the kubelet counts it, never
-// below 0.
 func (s *cgroupSample) workingSet() int64 { return max(0, *s.MemoryCurrent-*s.InactiveFile) }
 
 func usageUsec(s *cgroupSample) int64     { return *s.UsageUsec }
 func throttledUsec(s *cgroupSample) int64 { return *s.ThrottledUsec }
 
-// roleSamples are one role's samples that a step needs, out of the whole run's file.
 type roleSamples struct {
-	// seen is true when the role has any line at or before the window end: it was sampled during
-	// the step, so it must have good samples in its window.
-	seen bool
-	// before is the latest good sample before the kept span, after the earliest good sample after
-	// it; in is every sample in the span, good or failed.
-	before, after *cgroupSample
+	seen          bool
+	before, after map[string]*cgroupSample
 	in            []cgroupSample
 }
 
-// series is the role's kept samples in time order (in), its good samples with the bracketing ones
-// (good), and the restart cuts of good (restartCuts).
-func (rs *roleSamples) series() (in, good []cgroupSample, cut []bool) {
+func (rs *roleSamples) series() (in, good []cgroupSample, prev []int) {
+	byTime := func(a, b cgroupSample) int { return cmp.Or(a.At.Compare(b.At), strings.Compare(a.Pod, b.Pod)) }
 	in = slices.Clone(rs.in)
-	slices.SortStableFunc(in, func(a, b cgroupSample) int { return a.At.Compare(b.At) })
-	if rs.before != nil {
-		good = append(good, *rs.before)
+	slices.SortStableFunc(in, byTime)
+	for _, s := range rs.before {
+		good = append(good, *s)
 	}
 	for i := range in {
 		if in[i].good() {
 			good = append(good, in[i])
 		}
 	}
-	if rs.after != nil {
-		good = append(good, *rs.after)
+	for _, s := range rs.after {
+		good = append(good, *s)
 	}
-	return in, good, restartCuts(good)
+	slices.SortStableFunc(good, byTime)
+	return in, good, counterPrev(good)
 }
 
-// roleSeries is a role's samples as its figures read them over a step's window: in, good and cut
-// (series) and the 5 s cores (intervalCores).
 type roleSeries struct {
 	in, good []cgroupSample
-	cut      []bool
-	cores    []float64
+	prev     []int
+	cores    map[string][]coreInterval
 }
 
-// window is the role's roleSeries over the window from ws to we.
 func (rs *roleSamples) window(ws, we time.Time) roleSeries {
-	in, good, cut := rs.series()
-	return roleSeries{in: in, good: good, cut: cut, cores: intervalCores(good, cut, ws, we)}
+	in, good, prev := rs.series()
+	return roleSeries{in: in, good: good, prev: prev, cores: intervalCores(good, prev, ws, we)}
 }
 
-// readCgroupSamples streams the samples file at path and keeps, per role, the samples from `from`
-// to `to` and the good samples that bracket that span; a role is seen when it has a line at or
-// before windowEnd. A line that is not a sample is an error naming the file and line, except an
-// unterminated last line, which the sampler may still be writing: it is skipped.
 func readCgroupSamples(path string, from, windowEnd, to time.Time) (map[string]*roleSamples, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -144,32 +120,27 @@ func readCgroupSamples(path string, from, windowEnd, to time.Time) (map[string]*
 	}
 }
 
-// keepCgroupSample files s under its role when the step needs it: in the span from `from` to `to`,
-// or as the nearest good sample on either side of it.
 func keepCgroupSample(roles map[string]*roleSamples, s cgroupSample, from, windowEnd, to time.Time) {
 	rs := roles[s.Role]
 	if rs == nil {
-		rs = &roleSamples{}
+		rs = &roleSamples{before: map[string]*cgroupSample{}, after: map[string]*cgroupSample{}}
 		roles[s.Role] = rs
 	}
 	rs.seen = rs.seen || !s.At.After(windowEnd)
 	switch {
 	case s.At.Before(from):
-		if s.good() && (rs.before == nil || s.At.After(rs.before.At)) {
-			rs.before = &s
+		if last := rs.before[s.Pod]; s.good() && (last == nil || s.At.After(last.At)) {
+			rs.before[s.Pod] = &s
 		}
 	case s.At.After(to):
-		if s.good() && (rs.after == nil || s.At.Before(rs.after.At)) {
-			rs.after = &s
+		if first := rs.after[s.Pod]; s.good() && (first == nil || s.At.Before(first.At)) {
+			rs.after[s.Pod] = &s
 		}
 	default:
 		rs.in = append(rs.in, s)
 	}
 }
 
-// cgroupFile is a step's cgroup.json: each role's CPU and memory over the step's window, from the
-// cluster sampler's cgroup v2 counters. Failed is set when a role went over cgroupMaxGap without a
-// good sample in the window, or had none; Failures says which and why.
 type cgroupFile struct {
 	WindowStart time.Time             `json:"window_start"`
 	WindowEnd   time.Time             `json:"window_end"`
@@ -179,49 +150,58 @@ type cgroupFile struct {
 	Roles       map[string]cgroupRole `json:"roles"`
 }
 
-// cgroupFailure is why a role marks the step failed.
 type cgroupFailure struct {
 	Role   string `json:"role"`
 	Reason string `json:"reason"`
 }
 
-// cgroupRole is one role's figures over the window. A figure that the samples cannot give is null,
-// never 0: cores_mean, cpu_s and throttled_s need a good sample at or before window_start and one
-// at or after window_end; cores_peak_5s two good samples in the window; the working set one.
 type cgroupRole struct {
-	Pods        []string `json:"pods"`
-	Container   string   `json:"container"`
-	Samples     int      `json:"samples"`
-	FailedReads int      `json:"failed_reads"`
-	// Restarts are the container restarts the series shows in the window: usage or throttled time
-	// going down, or another pod or container. A pair of samples across one adds nothing, so the
-	// figures undercount the time around it and never go negative.
-	Restarts            int      `json:"restarts"`
-	CPUMax              string   `json:"cpu_max"`
-	LimitCores          *float64 `json:"limit_cores"`
-	CoresMean           *float64 `json:"cores_mean"`
-	CoresPeak5s         *float64 `json:"cores_peak_5s"`
-	CPUS                *float64 `json:"cpu_s"`
-	ThrottledS          *float64 `json:"throttled_s"`
-	WorkingSetBytesMean *float64 `json:"working_set_bytes_mean"`
-	WorkingSetBytesMax  *int64   `json:"working_set_bytes_max"`
-	MaxGapS             float64  `json:"max_gap_s"`
-	// Minutes are the role's figures for each whole minute from window_start, in order (cgroupMinutes);
-	// a minute is null when it has a gap over cgroupMaxGap.
-	Minutes []*cgroupMinute `json:"minutes"`
+	Pods                []string             `json:"pods"`
+	Container           string               `json:"container"`
+	Samples             int                  `json:"samples"`
+	FailedReads         int                  `json:"failed_reads"`
+	Restarts            int                  `json:"restarts"`
+	CPUMax              string               `json:"cpu_max"`
+	LimitCores          *float64             `json:"limit_cores"`
+	CoresMean           *float64             `json:"cores_mean"`
+	CoresPeak5s         *float64             `json:"cores_peak_5s"`
+	CPUS                *float64             `json:"cpu_s"`
+	ThrottledS          *float64             `json:"throttled_s"`
+	WorkingSetBytesMean *float64             `json:"working_set_bytes_mean"`
+	WorkingSetBytesMax  *int64               `json:"working_set_bytes_max"`
+	MaxGapS             float64              `json:"max_gap_s"`
+	Minutes             []*cgroupMinute      `json:"minutes"`
+	ByPod               map[string]cgroupPod `json:"by_pod,omitempty"`
 }
 
-// cgroupMinute is one whole minute of a role's window: its cores (the usage counter's rise over the
-// minute, its ends interpolated as cores_mean's are, over 60 s) and the mean working set of its good
-// samples.
+type cgroupPod struct {
+	LimitCores         *float64 `json:"limit_cores"`
+	CoresMean          *float64 `json:"cores_mean"`
+	WorkingSetBytesMax int64    `json:"working_set_bytes_max"`
+}
+
+func (r *cgroupRole) hottest() (pod string, cores, limit *float64) {
+	if len(r.ByPod) == 0 {
+		return "", r.CoresMean, r.LimitCores
+	}
+	top := -1.0
+	for _, name := range slices.Sorted(maps.Keys(r.ByPod)) {
+		p := r.ByPod[name]
+		if p.CoresMean == nil || p.LimitCores == nil {
+			continue
+		}
+		if share := *p.CoresMean / *p.LimitCores; share > top {
+			top, pod, cores, limit = share, name, p.CoresMean, p.LimitCores
+		}
+	}
+	return pod, cores, limit
+}
+
 type cgroupMinute struct {
 	Cores               float64 `json:"cores"`
 	WorkingSetBytesMean float64 `json:"working_set_bytes_mean"`
 }
 
-// mergeCgroup reduces every sampled role's samples to its figures over the window from ws to we.
-// dispatch is the dispatch role's series, which the replay block's CPU fields read too; nil when
-// the role has no samples.
 func mergeCgroup(roles map[string]*roleSamples, ws, we time.Time) (cf cgroupFile, dispatch *roleSeries) {
 	cf = cgroupFile{WindowStart: ws, WindowEnd: we, WindowS: we.Sub(ws).Seconds(), Roles: map[string]cgroupRole{}}
 	names := make([]string, 0, len(roles))
@@ -248,19 +228,17 @@ func mergeCgroup(roles map[string]*roleSamples, ws, we time.Time) (cf cgroupFile
 	}
 	cf.Failed = len(cf.Failures) > 0
 	if rs := roles["dispatch"]; rs != nil && dispatch == nil {
-		// Not seen in the window, so not summarized; its samples still bracket the replay's spans.
 		s := rs.window(ws, we)
 		dispatch = &s
 	}
 	return cf, dispatch
 }
 
-// summarizeCgroupRole is one role's figures over the window from ws to we, from its series w;
-// samples kept outside the window count only as the counters' brackets.
 func summarizeCgroupRole(rs *roleSamples, w roleSeries, ws, we time.Time) cgroupRole {
-	in, good, cut := w.in, w.good, w.cut
+	in, good, prev := w.in, w.good, w.prev
 
 	r := cgroupRole{Pods: []string{}}
+	pods := map[string]cgroupPod{}
 	var last *cgroupSample
 	var wsSum float64
 	var wsMax int64
@@ -284,15 +262,20 @@ func summarizeCgroupRole(rs *roleSamples, w roleSeries, ws, we time.Time) cgroup
 		maxGap, gapFrom = max(maxGap, s.At.Sub(gapFrom)), s.At
 		wsSum += float64(s.workingSet())
 		wsMax = max(wsMax, s.workingSet())
+		pods[s.Pod] = cgroupPod{LimitCores: cpuMaxCores(s.CPUMax), WorkingSetBytesMax: max(pods[s.Pod].WorkingSetBytesMax, s.workingSet())}
 		last = s
 	}
-	r.MaxGapS = max(maxGap, we.Sub(gapFrom)).Seconds()
+	r.MaxGapS = max(maxGap, we.Sub(gapFrom), rs.podMaxGap(in, ws, we)).Seconds()
 	if r.Samples > 0 {
 		mean := wsSum / float64(r.Samples)
 		r.WorkingSetBytesMean, r.WorkingSetBytesMax = &mean, &wsMax
 	}
 	if last == nil {
-		last = rs.before
+		for _, s := range rs.before {
+			if last == nil || s.At.After(last.At) {
+				last = s
+			}
+		}
 	}
 	if last != nil {
 		r.CPUMax = last.CPUMax
@@ -300,48 +283,132 @@ func summarizeCgroupRole(rs *roleSamples, w roleSeries, ws, we time.Time) cgroup
 	}
 
 	windowS := we.Sub(ws).Seconds()
-	if usec, ok := counterBetween(good, cut, ws, we, usageUsec); ok && windowS > 0 {
+	if usec, ok := counterBetween(good, prev, ws, we, usageUsec); ok && windowS > 0 {
 		cpuS := usec / 1e6
 		cores := cpuS / windowS
 		r.CPUS, r.CoresMean = &cpuS, &cores
 	}
-	if usec, ok := counterBetween(good, cut, ws, we, throttledUsec); ok {
+	if usec, ok := counterBetween(good, prev, ws, we, throttledUsec); ok {
 		throttled := usec / 1e6
 		r.ThrottledS = &throttled
 	}
 	for i := 1; i < len(good); i++ {
-		if cut[i] && !good[i].At.Before(ws) && !good[i-1].At.After(we) {
+		if prev[i] < 0 && !good[i].At.Before(ws) && !good[i-1].At.After(we) {
 			r.Restarts++
 		}
 	}
-	if len(w.cores) > 0 {
-		peak := slices.Max(w.cores)
-		r.CoresPeak5s = &peak
+	r.CoresPeak5s = peakCores(w.cores)
+	r.Minutes = cgroupMinutes(good, prev, ws, we)
+	if len(pods) > 1 {
+		r.ByPod = pods
+		for name, cores := range podCores(good, prev, ws, we) {
+			if p, ok := pods[name]; ok {
+				p.CoresMean = &cores
+				pods[name] = p
+			}
+		}
 	}
-	r.Minutes = cgroupMinutes(good, cut, ws, we)
 	return r
 }
 
-// intervalCores is the cores of each interval between consecutive good samples that both lie in
-// the window from ws to we and have no restart between them: the 5 s cores.
-func intervalCores(good []cgroupSample, cut []bool, ws, we time.Time) []float64 {
-	var out []float64
-	for i := 1; i < len(good); i++ {
-		a, b := &good[i-1], &good[i]
-		dt := b.At.Sub(a.At).Seconds()
-		if cut[i] || dt <= 0 || a.At.Before(ws) || b.At.After(we) {
+func (rs *roleSamples) podMaxGap(in []cgroupSample, ws, we time.Time) time.Duration {
+	var gap time.Duration
+	goodAt := map[string]time.Time{}
+	for i := range in {
+		s := &in[i]
+		if s.Pod == "" {
 			continue
 		}
-		out = append(out, float64(*b.UsageUsec-*a.UsageUsec)/1e6/dt)
+		at := s.At
+		switch {
+		case at.Before(ws):
+			at = ws
+		case at.After(we):
+			at = we
+		}
+		from, known := goodAt[s.Pod]
+		if !known {
+			if from = at; rs.before[s.Pod] != nil {
+				from = ws
+			}
+			goodAt[s.Pod] = from
+		}
+		gap = max(gap, at.Sub(from))
+		if s.good() {
+			goodAt[s.Pod] = at
+		}
+	}
+	for pod := range rs.after {
+		if from, known := goodAt[pod]; known {
+			gap = max(gap, we.Sub(from))
+		}
+	}
+	return gap
+}
+
+type coreInterval struct {
+	from, to time.Time
+	cores    float64
+}
+
+func intervalCores(good []cgroupSample, prev []int, ws, we time.Time) map[string][]coreInterval {
+	out := map[string][]coreInterval{}
+	for i := range good {
+		if prev[i] < 0 {
+			continue
+		}
+		a, b := &good[prev[i]], &good[i]
+		dt := b.At.Sub(a.At).Seconds()
+		if dt <= 0 || a.At.Before(ws) || b.At.After(we) {
+			continue
+		}
+		out[b.Pod] = append(out[b.Pod], coreInterval{from: a.At, to: b.At, cores: float64(*b.UsageUsec-*a.UsageUsec) / 1e6 / dt})
 	}
 	return out
 }
 
-// gapFreeSpan is the indexes lo and hi of the good samples that span from `from` to `to`: the
-// last one at or before from and the first at or after to. ok is false when no good sample
-// brackets one of the ends, or when two consecutive ones in the span are over cgroupMaxGap apart:
-// a figure over the span would rest on the samples around a gap, not on samples in it.
-func gapFreeSpan(good []cgroupSample, from, to time.Time) (lo, hi int, ok bool) {
+func peakCores(pods map[string][]coreInterval) *float64 {
+	type change struct {
+		at    time.Time
+		cores float64
+	}
+	var changes []change
+	for _, intervals := range pods {
+		for _, v := range intervals {
+			changes = append(changes, change{v.from, v.cores}, change{v.to, -v.cores})
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	slices.SortFunc(changes, func(a, b change) int { return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.cores, b.cores)) })
+	now, peak := 0.0, 0.0
+	for _, c := range changes {
+		now += c.cores
+		peak = max(peak, now)
+	}
+	return &peak
+}
+
+func podCores(good []cgroupSample, prev []int, ws, we time.Time) map[string]float64 {
+	usec, covered := map[string]float64{}, map[string]time.Duration{}
+	for i := range good {
+		if prev[i] < 0 {
+			continue
+		}
+		a, b := &good[prev[i]], &good[i]
+		if part, whole := overlap(a, b, ws, we); part > 0 {
+			usec[b.Pod] += float64(*b.UsageUsec-*a.UsageUsec) * float64(part) / float64(whole)
+			covered[b.Pod] += part
+		}
+	}
+	for pod, d := range covered {
+		usec[pod] = usec[pod] / 1e6 / d.Seconds()
+	}
+	return usec
+}
+
+func gapFreeSpan(good []cgroupSample, prev []int, from, to time.Time) (lo, hi int, ok bool) {
 	lo = sort.Search(len(good), func(i int) bool { return good[i].At.After(from) }) - 1
 	hi = sort.Search(len(good), func(i int) bool { return !good[i].At.Before(to) })
 	if lo < 0 || hi == len(good) {
@@ -352,34 +419,35 @@ func gapFreeSpan(good []cgroupSample, from, to time.Time) (lo, hi int, ok bool) 
 			return 0, 0, false
 		}
 	}
+	for i := range good {
+		if prev[i] < 0 {
+			continue
+		}
+		a, b := &good[prev[i]], &good[i]
+		if part, whole := overlap(a, b, from, to); part > 0 && whole > cgroupMaxGap {
+			return 0, 0, false
+		}
+	}
 	return lo, hi, true
 }
 
-// spanCPUSeconds is the CPU-seconds of the usage counter's rise from `from` to `to`, over a
-// gap-free span of the good samples (gapFreeSpan); ok is false without one.
-func spanCPUSeconds(good []cgroupSample, cut []bool, from, to time.Time) (cpuS float64, ok bool) {
-	lo, hi, ok := gapFreeSpan(good, from, to)
-	if !ok {
+func spanCPUSeconds(good []cgroupSample, prev []int, from, to time.Time) (cpuS float64, ok bool) {
+	if _, _, ok := gapFreeSpan(good, prev, from, to); !ok {
 		return 0, false
 	}
-	usec, _ := counterBetween(good[lo:hi+1], cut[lo:hi+1], from, to, usageUsec)
+	usec, _ := counterBetween(good, prev, from, to, usageUsec)
 	return usec / 1e6, true
 }
 
-// cgroupMinutes is the figures of each whole minute from ws to we over the good samples (cut marks
-// the restarts, as restartCuts does). A minute is null when the good samples do not span it
-// without a gap (gapFreeSpan).
-func cgroupMinutes(good []cgroupSample, cut []bool, ws, we time.Time) []*cgroupMinute {
+func cgroupMinutes(good []cgroupSample, prev []int, ws, we time.Time) []*cgroupMinute {
 	out := make([]*cgroupMinute, int(we.Sub(ws)/time.Minute))
 	for m := range out {
 		from := ws.Add(time.Duration(m) * time.Minute)
 		to := from.Add(time.Minute)
-		lo, hi, ok := gapFreeSpan(good, from, to)
+		lo, hi, ok := gapFreeSpan(good, prev, from, to)
 		if !ok {
 			continue
 		}
-		// With both ends bracketed and no gap over cgroupMaxGap, at least one good sample lies in the
-		// minute (from its start, inclusive, to its end), so the working-set mean has a sample.
 		var wsSum float64
 		n := 0
 		for _, s := range good[lo : hi+1] {
@@ -388,52 +456,54 @@ func cgroupMinutes(good []cgroupSample, cut []bool, ws, we time.Time) []*cgroupM
 				n++
 			}
 		}
-		usec, _ := counterBetween(good[lo:hi+1], cut[lo:hi+1], from, to, usageUsec)
+		usec, _ := counterBetween(good, prev, from, to, usageUsec)
 		out[m] = &cgroupMinute{Cores: usec / 1e6 / time.Minute.Seconds(), WorkingSetBytesMean: wsSum / float64(n)}
 	}
 	return out
 }
 
-// restartCuts marks, for each good sample after the first, whether a restart lies between it and
-// the one before: usage or throttled time went down, or the pod or container changed.
-func restartCuts(good []cgroupSample) []bool {
-	cut := make([]bool, len(good))
-	for i := 1; i < len(good); i++ {
-		a, b := &good[i-1], &good[i]
-		cut[i] = a.Pod != b.Pod || a.Container != b.Container || *b.UsageUsec < *a.UsageUsec || *b.ThrottledUsec < *a.ThrottledUsec
+func counterPrev(good []cgroupSample) []int {
+	prev := make([]int, len(good))
+	last := map[[2]string]int{}
+	for i := range good {
+		b := &good[i]
+		container := [2]string{b.Pod, b.Container}
+		j, ok := last[container]
+		if !ok || *b.UsageUsec < *good[j].UsageUsec || *b.ThrottledUsec < *good[j].ThrottledUsec {
+			j = -1
+		}
+		prev[i], last[container] = j, i
 	}
-	return cut
+	return prev
 }
 
-// counterBetween is how much a counter (value) rose from `from` to `to` over the good samples, each
-// pair of consecutive samples interpolated linearly; a pair across a restart (cut) adds nothing.
-// ok is false unless a good sample at or before from and one at or after to bracket the span.
-func counterBetween(good []cgroupSample, cut []bool, from, to time.Time, value func(*cgroupSample) int64) (rise float64, ok bool) {
+func overlap(a, b *cgroupSample, from, to time.Time) (part, whole time.Duration) {
+	lo, hi := a.At, b.At
+	if lo.Before(from) {
+		lo = from
+	}
+	if hi.After(to) {
+		hi = to
+	}
+	return hi.Sub(lo), b.At.Sub(a.At)
+}
+
+func counterBetween(good []cgroupSample, prev []int, from, to time.Time, value func(*cgroupSample) int64) (rise float64, ok bool) {
 	if len(good) == 0 || good[0].At.After(from) || good[len(good)-1].At.Before(to) {
 		return 0, false
 	}
-	for i := 1; i < len(good); i++ {
-		a, b := &good[i-1], &good[i]
-		dt := b.At.Sub(a.At)
-		if cut[i] || dt <= 0 {
+	for i := range good {
+		if prev[i] < 0 {
 			continue
 		}
-		lo, hi := a.At, b.At
-		if lo.Before(from) {
-			lo = from
-		}
-		if hi.After(to) {
-			hi = to
-		}
-		if hi.After(lo) {
-			rise += float64(value(b)-value(a)) * float64(hi.Sub(lo)) / float64(dt)
+		a, b := &good[prev[i]], &good[i]
+		if part, whole := overlap(a, b, from, to); part > 0 {
+			rise += float64(value(b)-value(a)) * float64(part) / float64(whole)
 		}
 	}
 	return rise, true
 }
 
-// cpuMaxCores is the CPU limit that cgroup v2 cpu.max ("<quota> <period>") sets, in cores; nil
-// for "max" (no limit) or a text that is not a quota and a period.
 func cpuMaxCores(text string) *float64 {
 	f := strings.Fields(text)
 	if len(f) != 2 || f[0] == "max" {
@@ -448,11 +518,8 @@ func cpuMaxCores(text string) *float64 {
 	return &cores
 }
 
-// stepFailedKindSamplerGap is the kind of the step-failed.json reasons that cgroup-merge writes;
-// the shell writes the others (restart, for example).
 const stepFailedKindSamplerGap = "sampler_gap"
 
-// stepFailedReason is one reason in step-failed.json.
 type stepFailedReason struct {
 	Kind   string `json:"kind"`
 	Role   string `json:"role,omitempty"`
@@ -460,13 +527,10 @@ type stepFailedReason struct {
 }
 
 func runCgroupMerge(args []string) error {
-	fs := flag.NewFlagSet("cgroup-merge", flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen cgroup-merge <step dir> <cgroup.jsonl>")
-		fmt.Fprintln(fs.Output(), "writes <step dir>/cgroup.json from the samples in the window of <step dir>/meta.json, and fills")
-		fmt.Fprintln(fs.Output(), "the CPU fields of <step dir>/summary.json's replay block from the dispatch role's samples")
+	fs := newCommandFlagSet("cgroup-merge", flag.ExitOnError)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	if fs.NArg() != 2 {
 		fs.Usage()
 		return fmt.Errorf("name a step directory and a samples file")
@@ -476,8 +540,6 @@ func runCgroupMerge(args []string) error {
 	if err != nil {
 		return err
 	}
-	// The replay's drain runs from window_end to meta.json's end, at most replayDrainMax; samples
-	// past window_end bracket the counters only, so they change no figure of cgroup.json.
 	var drainEnd time.Time
 	to := we
 	if end.After(we) {
@@ -518,8 +580,6 @@ func runCgroupMerge(args []string) error {
 	return nil
 }
 
-// readStepWindow is the window of the step directory's meta.json, and its end (zero when meta.json
-// has none).
 func readStepWindow(dir string) (ws, we, end time.Time, err error) {
 	path := filepath.Join(dir, "meta.json")
 	b, err := os.ReadFile(path)
@@ -537,10 +597,6 @@ func readStepWindow(dir string) (ws, we, end time.Time, err error) {
 	return m.WindowStart, m.WindowEnd, m.End, nil
 }
 
-// recordSamplerGaps makes the step directory's step-failed.json hold one sampler_gap reason per
-// failure, and keeps every reason of another kind and every other key the file holds. A re-run
-// replaces the sampler_gap reasons, so none is duplicated; when that leaves no reason, a file that
-// held only sampler_gap reasons is removed. With no failure and no file it writes nothing.
 func recordSamplerGaps(dir string, failures []cgroupFailure) error {
 	path := filepath.Join(dir, "step-failed.json")
 	doc := map[string]json.RawMessage{}
@@ -598,19 +654,6 @@ func recordSamplerGaps(dir string, failures []cgroupFailure) error {
 	return os.WriteFile(path, append(out, '\n'), 0o644)
 }
 
-// fillReplayCPU fills the CPU fields of the step's summary.json replay block from the Dispatch
-// role's cgroup samples (w, their series, nil without samples; role, its cgroup.json figures), for
-// a run that read no /proc (cpu_source "none", -allow-foreign): cpu_source "cgroup", dispatch_cpu_s
-// (the window's, role's cpu_s), idle_cores_before (the replayIdleSpan before ws), cores_full_rate
-// and cores_full_rate_idle_corrected (replayCoresFullRate and replayIdleCorrected with the inputs'
-// rate factor, over the window ws to we, which window_s then holds), and drain_cpu_s (we to
-// drainEnd; none when drainEnd is zero). A figure the samples cannot give stays null, never 0:
-// the window's needs the role's cpu_s, the idle and drain spans a gap-free span (gapFreeSpan).
-// saturated_reasons keep the timeouts and inflight_at_end reasons loadgen gave, and gain
-// dispatch_cpu when the 5 s cores (intervalCores) reach 0.9 × the container's CPU limit
-// (role.limit_cores) in at least 10% of the window's intervals. Every field is computed from the
-// samples again, so a re-run gives the same block. Everything else in summary.json keeps its bytes.
-// It returns what it did, "" when summary.json has no replay block.
 func fillReplayCPU(dir string, w *roleSeries, role cgroupRole, ws, we, drainEnd time.Time) (string, error) {
 	path := filepath.Join(dir, "summary.json")
 	doc, err := os.ReadFile(path)
@@ -647,7 +690,6 @@ func fillReplayCPU(dir string, w *roleSeries, role cgroupRole, ws, we, drainEnd 
 		path, rec.CPUSource, fmtFloatPtr(rec.DispatchCPUS), fmtFloatPtr(rec.IdleCoresBefore), fmtFloatPtr(rec.DrainCPUS), rec.Saturated, rec.SaturatedReasons), nil
 }
 
-// fillReplayRecord is fillReplayCPU's computation on the decoded block.
 func fillReplayRecord(rec *replayRecord, w *roleSeries, role cgroupRole, ws, we, drainEnd time.Time) {
 	rec.CPUSource = "none"
 	rec.DispatchCPUS, rec.CoresFullRate, rec.IdleCoresBefore, rec.CoresFullRateIdleCorrected, rec.DrainCPUS = nil, nil, nil, nil, nil
@@ -658,7 +700,7 @@ func fillReplayRecord(rec *replayRecord, w *roleSeries, role cgroupRole, ws, we,
 		}
 	}
 	if w != nil {
-		good, cut := w.good, w.cut
+		good, prev := w.good, w.prev
 		windowS := we.Sub(ws).Seconds()
 		rate := rec.Inputs.RateFactor
 		if role.CPUS != nil {
@@ -669,7 +711,7 @@ func fillReplayRecord(rec *replayRecord, w *roleSeries, role cgroupRole, ws, we,
 				rec.CoresFullRate = &cores
 			}
 		}
-		if idleS, ok := spanCPUSeconds(good, cut, ws.Add(-replayIdleSpan), ws); ok {
+		if idleS, ok := spanCPUSeconds(good, prev, ws.Add(-replayIdleSpan), ws); ok {
 			idle := idleS / replayIdleSpan.Seconds()
 			rec.IdleCoresBefore = &idle
 			if rec.DispatchCPUS != nil && rate > 0 {
@@ -678,30 +720,28 @@ func fillReplayRecord(rec *replayRecord, w *roleSeries, role cgroupRole, ws, we,
 			}
 		}
 		if !drainEnd.IsZero() {
-			if drain, ok := spanCPUSeconds(good, cut, we, drainEnd); ok {
+			if drain, ok := spanCPUSeconds(good, prev, we, drainEnd); ok {
 				rec.DrainCPUS = &drain
 			}
 		}
 		if rec.DispatchCPUS != nil || rec.IdleCoresBefore != nil || rec.DrainCPUS != nil {
 			rec.CPUSource = "cgroup"
 		}
-		if cores := w.cores; role.LimitCores != nil && len(cores) > 0 {
+		if role.LimitCores != nil && slices.ContainsFunc(slices.Collect(maps.Values(w.cores)), func(pod []coreInterval) bool {
 			high := 0
-			for _, c := range cores {
-				if c >= 0.9**role.LimitCores {
+			for _, v := range pod {
+				if v.cores >= 0.9**role.LimitCores {
 					high++
 				}
 			}
-			if float64(high) >= 0.1*float64(len(cores)) {
-				reasons = append([]string{saturatedCPU}, reasons...)
-			}
+			return float64(high) >= 0.1*float64(len(pod))
+		}) {
+			reasons = append([]string{saturatedCPU}, reasons...)
 		}
 	}
 	rec.Saturated, rec.SaturatedReasons = len(reasons) > 0, reasons
 }
 
-// topLevelValue is where key's value lies in the JSON object doc, as the byte offsets [start, end);
-// found is false when the object has no such key.
 func topLevelValue(doc []byte, key string) (start, end int, found bool, err error) {
 	dec := json.NewDecoder(bytes.NewReader(doc))
 	tok, err := dec.Token()
@@ -727,7 +767,6 @@ func topLevelValue(doc []byte, key string) (start, end int, found bool, err erro
 	return 0, 0, false, nil
 }
 
-// fmtFloatPtr is *p with three decimals, or null.
 func fmtFloatPtr(p *float64) string {
 	if p == nil {
 		return "null"

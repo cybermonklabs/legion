@@ -4,42 +4,53 @@ import (
 	"context"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// roleRecipient is one role a message is addressed to: issue, whose role it is - an architect's is
-// the issue it is the architect of, its tree's root for the tree's own - role, and row, the issue
-// whose outbox the message is written to, which differs from issue only for an architect told of
-// an issue below its own.
 type roleRecipient struct {
-	issue string
-	role  claim.Role
-	row   string
+	issue  string
+	role   claim.Role
+	row    string
+	agent  claim.Agent
+	worker claim.Token
 }
 
-// addressedRole is a recipient the daemon can name: the claim token whose role topic the message
-// is published to, and the issue its outbox row belongs to.
 type addressedRole struct {
 	token claim.Token
+	role  claim.Role
+	agent claim.Agent
 	issue string
 }
 
-// addressRoles resolves the claim token of each recipient, in the given order and without
-// duplicates. A recipient with no role is a phase no worker holds, and is skipped.
-//
-// A nil unnamable policy aborts the transaction if a token cannot be built. The conflict
-// and gate notices use logUnnamable so an invalid recipient does not roll back the record.
-func (e *Engine) addressRoles(project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error) ([]addressedRole, error) {
+func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error, runs []record.Run) ([]addressedRole, error) {
 	projectToken, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, err
+	}
+	if runs == nil {
+		issues := make([]string, 0, len(recipients))
+		for _, recipient := range recipients {
+			if recipient.role != "" && recipient.worker == "" && !slices.Contains(issues, recipient.issue) {
+				issues = append(issues, recipient.issue)
+			}
+		}
+		if runs, err = e.store.OpenRuns(ctx, tx, issues); err != nil {
+			return nil, err
+		}
 	}
 	addressed := make([]addressedRole, 0, len(recipients))
 	for _, recipient := range recipients {
 		if recipient.role == "" {
 			continue
 		}
-		token, err := claim.NewToken(projectToken, recipient.issue, recipient.role)
+		var err error
+		token := recipient.worker
+		if token == "" {
+			token, err = RoleWorker(projectToken, recipient.issue, recipient.role, runs)
+		}
 		if err != nil {
 			if unnamable == nil {
 				return nil, err
@@ -52,14 +63,11 @@ func (e *Engine) addressRoles(project string, recipients []roleRecipient, unnama
 		if slices.ContainsFunc(addressed, func(a addressedRole) bool { return a.token == token }) {
 			continue
 		}
-		addressed = append(addressed, addressedRole{token: token, issue: recipient.row})
+		addressed = append(addressed, addressedRole{token: token, role: recipient.role, agent: recipient.agent, issue: recipient.row})
 	}
 	return addressed, nil
 }
 
-// logUnnamable is the unnamable policy of a sender whose message is secondary to the record its
-// transaction writes: the holder is logged, on the commit, with what the message was about, and
-// the rest are told.
 func (e *Engine) logUnnamable(ctx context.Context, what string, attributes ...any) func(roleRecipient, error) error {
 	return func(recipient roleRecipient, err error) error {
 		e.logOnCommit(ctx, what, append(slices.Clone(attributes), "issue", recipient.issue, "role", recipient.role, "error", err)...)

@@ -1,60 +1,188 @@
 package session
 
 import (
-	"strconv"
-	"strings"
+	"context"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// millisText renders d as whole milliseconds, grouped in threes: 300000 reads as "300,000 ms".
-func millisText(d time.Duration) string {
-	digits := strconv.FormatInt(int64(d/time.Millisecond), 10)
-	var grouped strings.Builder
-	for i, digit := range digits {
-		if i > 0 && (len(digits)-i)%3 == 0 {
-			grouped.WriteByte(',')
-		}
-		grouped.WriteRune(digit)
+func TestDefaultRegistryWindowKeepsARegistrationLiveForFiveMinutes(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now().Truncate(time.Millisecond))
+	registry := givenUpRegistry(t, setupNATS(t), WithSessionTTL(time.Hour), withSessionFakeClock(fake))
+	const id = "ses_default_window"
+	if err := registry.Put(id, SessionEntry{Port: 1, MachineID: "box"}); err != nil {
+		t.Fatalf("register session: %v", err)
 	}
-	return grouped.String() + " ms"
+
+	fake.Advance(5*time.Minute - time.Millisecond)
+	if _, got := registry.Lookup(id); got != Live {
+		t.Fatalf("just before the default window: got %s, want %s", got, Live)
+	}
+	fake.Advance(time.Millisecond)
+	if _, got := registry.Lookup(id); got != Live {
+		t.Fatalf("at the default window: got %s, want %s", got, Live)
+	}
+	fake.Advance(time.Millisecond)
+	if _, got := registry.Lookup(id); got != Unresponsive {
+		t.Fatalf("past the default window: got %s, want %s", got, Unresponsive)
+	}
 }
 
-// TestSESSIONTESTTheRegistryResolvesTheDeclaredWindows reads the two windows the listener judges
-// a session's registration by, as a registry opened with no window of its own resolves them: the
-// live window a refresh renews, and the window after which a reader treats the process that
-// wrote a role claim as gone. Both are declared once in packages/contracts and generated here,
-// and the pane's refresh interval is set against the live window, so a registry that resolved
-// another number would read live panes as unresponsive however the declaration reads.
-//
-// The live window is read from the registry rather than from the option, because it is what
-// every reader of the registry judges a record's age by (Windows, registry.go): a registry given
-// no WithSessionLiveWindow resolves the package's own declaration.
-func TestSESSIONTESTTheRegistryResolvesTheDeclaredWindows(t *testing.T) {
-	registry, err := OpenSessionRegistry(t.Context(), setupNATS(t).Conn)
+// The listener that ships passes a request wait of 0, which leaves the store its default. An open on
+// a machine that holds an answer back for longer than that sends its request again.
+func TestASessionRegistryGivenNoRequestWaitHasTenSeconds(t *testing.T) {
+	t.Parallel()
+	registry, err := OpenSessionRegistry(t.Context(), setupNATS(t).Conn, WithSessionReplicas(1), WithSessionRequestWait(0))
 	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
+		t.Fatalf("open the session registry with no request wait of its own: %v", err)
 	}
-
-	live, _ := registry.Windows()
-	if live != contracts.SessionLiveWindow {
-		t.Errorf("the registry resolved a live window of %s, but contracts.SessionLiveWindow is %s",
-			millisText(live), millisText(contracts.SessionLiveWindow))
+	t.Cleanup(registry.StopWatch)
+	if got := registry.watch().RequestWait(); got != 10*time.Second {
+		t.Fatalf("a registry given no request wait of its own waits %s, want 10s", got)
 	}
-	if ClaimStaleAfter != contracts.SessionClaimStale {
-		t.Errorf("ClaimStaleAfter is %s, but contracts.SessionClaimStale is %s",
-			millisText(ClaimStaleAfter), millisText(contracts.SessionClaimStale))
-	}
-
-	// The windows this run read, logged only where both checks above held, so no line here can
-	// read as the declared value under an error saying it is not that value. They appear under
-	// `go test -v` alone.
-	if t.Failed() {
-		return
-	}
-
-	t.Logf("the registry resolved a live window of %s (contracts.SessionLiveWindow)", millisText(live))
-	t.Logf("ClaimStaleAfter is %s (contracts.SessionClaimStale)", millisText(ClaimStaleAfter))
 }
+
+// The listener gives neither store a clock.
+func TestAStoreGivenNoClockReadsTheMachines(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionRequestWait(untilGiveUp(t)))
+	if err != nil {
+		t.Fatalf("open session registry: %v", err)
+	}
+	t.Cleanup(registry.StopWatch)
+	known, err := OpenKnownSessions(t.Context(), client.Conn, append(givenUpKnownOptions(t), WithKnownSessionReplicas(1))...)
+	if err != nil {
+		t.Fatalf("open known-session store: %v", err)
+	}
+	t.Cleanup(known.StopWatch)
+
+	for store, now := range map[string]func() time.Time{"registry": registry.now, "known-session store": known.now} {
+		before := time.Now()
+		read := now()
+		if after := time.Now(); read.Before(before) || read.After(after) {
+			t.Errorf("the %s's clock read %v between %v and %v on the machine's", store, read, before, after)
+		}
+	}
+}
+
+func TestStartGuardKeepsAbsoluteGiveUp(t *testing.T) {
+	t.Parallel()
+	t.Run("delayed arm", func(t *testing.T) {
+		testwait.Bubble(t, func(t testing.TB) {
+			giveUp := time.Now().Add(45 * time.Second)
+			clock := givenUpStartClock(startGuardTestDeadline{
+				TB: t, deadline: testwait.DeadlineGivingUpAt(giveUp), bounded: true,
+			})
+			sampled := time.Until(giveUp)
+			<-time.After(16 * time.Second)
+
+			cause := errors.New("the start guard reached give-up")
+			ctx, cancel := clock.WithTimeoutCause(context.Background(), sampled, cause)
+			defer cancel()
+			if deadline, bounded := ctx.Deadline(); !bounded || !deadline.Equal(giveUp) {
+				t.Errorf("delayed arm deadline = %v, bounded = %t, want %v", deadline, bounded, giveUp)
+			}
+
+			<-time.After(time.Until(giveUp) - time.Nanosecond)
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("just before give-up: %v", err)
+			}
+			<-time.After(time.Nanosecond)
+			synctest.Wait()
+			if err := ctx.Err(); err != context.DeadlineExceeded {
+				t.Errorf("at give-up: Err = %v, want %v", err, context.DeadlineExceeded)
+			}
+			if got := context.Cause(ctx); got != cause {
+				t.Errorf("at give-up: cause = %v, want %v", got, cause)
+			}
+		})
+	})
+
+	t.Run("earlier parent", func(t *testing.T) {
+		testwait.Bubble(t, func(t testing.TB) {
+			giveUp := time.Now().Add(45 * time.Second)
+			clock := givenUpStartClock(startGuardTestDeadline{
+				TB: t, deadline: testwait.DeadlineGivingUpAt(giveUp), bounded: true,
+			})
+			parentEnd := time.Now().Add(20 * time.Second)
+			parentCause := errors.New("the parent's deadline passed")
+			parent, cancelParent := context.WithDeadlineCause(context.Background(), parentEnd, parentCause)
+			defer cancelParent()
+			ctx, cancel := clock.WithTimeoutCause(parent, time.Hour, errors.New("the start guard reached give-up"))
+			defer cancel()
+			if deadline, bounded := ctx.Deadline(); !bounded || !deadline.Equal(parentEnd) {
+				t.Errorf("earlier parent deadline = %v, bounded = %t, want %v", deadline, bounded, parentEnd)
+			}
+
+			<-time.After(time.Until(parentEnd))
+			synctest.Wait()
+			if err := ctx.Err(); err != context.DeadlineExceeded {
+				t.Errorf("at the parent's deadline: Err = %v, want %v", err, context.DeadlineExceeded)
+			}
+			if got := context.Cause(ctx); got != parentCause {
+				t.Errorf("at the parent's deadline: cause = %v, want %v", got, parentCause)
+			}
+		})
+	})
+
+	t.Run("caller cancellation", func(t *testing.T) {
+		testwait.Bubble(t, func(t testing.TB) {
+			giveUp := time.Now().Add(45 * time.Second)
+			clock := givenUpStartClock(startGuardTestDeadline{
+				TB: t, deadline: testwait.DeadlineGivingUpAt(giveUp), bounded: true,
+			})
+			parent, cancelParent := context.WithCancelCause(context.Background())
+			defer cancelParent(nil)
+			ctx, cancel := clock.WithTimeoutCause(parent, time.Hour, errors.New("the start guard reached give-up"))
+			defer cancel()
+
+			callerCause := errors.New("the caller stopped the start")
+			cancelParent(callerCause)
+			if err := ctx.Err(); err != context.Canceled {
+				t.Errorf("after caller cancellation: Err = %v, want %v", err, context.Canceled)
+			}
+			if got := context.Cause(ctx); got != callerCause {
+				t.Errorf("after caller cancellation: cause = %v, want %v", got, callerCause)
+			}
+		})
+	})
+
+	t.Run("unbounded cancellation only", func(t *testing.T) {
+		testwait.Bubble(t, func(t testing.TB) {
+			clock := givenUpStartClock(startGuardTestDeadline{TB: t})
+			ctx, cancel := clock.WithTimeoutCause(context.Background(), time.Second, errors.New("the start guard reached give-up"))
+			defer cancel()
+			if deadline, bounded := ctx.Deadline(); bounded {
+				t.Errorf("unbounded deadline = %v, want no deadline", deadline)
+			}
+
+			<-time.After(time.Second)
+			synctest.Wait()
+			if err := ctx.Err(); err != nil {
+				t.Errorf("an unbounded guard expired before cancellation: %v", err)
+			}
+			cancel()
+			if err := ctx.Err(); err != context.Canceled {
+				t.Errorf("after cancellation: Err = %v, want %v", err, context.Canceled)
+			}
+			if got := context.Cause(ctx); got != context.Canceled {
+				t.Errorf("after cancellation: cause = %v, want %v", got, context.Canceled)
+			}
+		})
+	})
+}
+
+type startGuardTestDeadline struct {
+	testing.TB
+	deadline time.Time
+	bounded  bool
+}
+
+func (t startGuardTestDeadline) Deadline() (time.Time, bool) { return t.deadline, t.bounded }

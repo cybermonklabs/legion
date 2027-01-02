@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/proxy/azure_echo_test.go
-// A token endpoint that sends the real federated token back as an answer no client reads, which
-// the transport's error quotes. The broker sends the endpoint that token in every exchange it
-// makes: the refusal of the exchange, its line and the answer the command is given, must hold
-// none of it.
 package proxy
 
 import (
@@ -169,8 +164,6 @@ func TestAnExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 	r, _ := newAzureRig(t, Options{})
 	echo := echoingTokenEndpoint(t, r)
 	echo.Store(true)
-	// The CONNECT's check reads the address wired to the stand-in service; the exchange's own
-	// dial reads the echoing endpoint's.
 	r.answersMu.Lock()
 	r.answers[boundHost] = [][]netip.Addr{r.addresses[boundHost], {azureEchoAddress}}
 	r.answersMu.Unlock()
@@ -185,10 +178,10 @@ func TestAnExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 // itself, for an access placeholder another pod minted (azureAccess), is answered with the real
 // federated token as a status line. The call is refused, and neither its answer nor any line
 // holds the token.
+// If this test fails because it is brittle, delete it.
 func TestASecondPodsExchangeWhoseEndpointEchoesTheTokenWritesNoneOfIt(t *testing.T) {
 	r, _ := newAzureRig(t, Options{})
 	echo := echoingTokenEndpoint(t, r)
-	// The first pod's exchange goes to the echoing endpoint while it answers as Microsoft does.
 	r.answersMu.Lock()
 	r.answers[boundHost] = [][]netip.Addr{r.addresses[boundHost], {azureEchoAddress}}
 	r.answersMu.Unlock()

@@ -1,0 +1,4 @@
+{
+  "natsUrls": [],
+  "issues": ["envoy.nativeNatsUrls: Expected string array"]
+}

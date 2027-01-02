@@ -1,25 +1,29 @@
-import type { ReactNode } from "react";
+import { Button } from "@legion/design/ui";
+import { type ReactNode, type Ref, useState } from "react";
 
-import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
-import { dangerText, textSecondaryOnSurface } from "../theme/classes";
-import { heldPress } from "./held-press";
+import { AGENT_LIST_REFILLING, canReadAgain, isAgentListRefilling } from "../api/client";
+import { pageFailedText } from "../theme/classes";
+import { dangerText, pageQuietText, textSecondaryOnSurface } from "../theme/shell-classes";
+import { useReadPress } from "./held-press";
+import { PagePalette, usePageWords } from "./tooltips";
 
 export interface QueryErrorProps {
-  /** The failure itself. An agent list that is refilling (`isAgentListRefilling`) is not a
-   *  failure to report: the shared refilling notice replaces `message`, as status, not alert. */
+  alert?: boolean;
+  callerMovesFocus?: boolean;
+  children?: ReactNode;
+  compact?: boolean;
   error?: unknown;
+  failure?: number | undefined;
   message: string;
-  /** Omitted for a failure a retry cannot get past; no Retry is offered then. */
-  onRetry?: () => void;
-  /** Holds Retry while the retried request is in flight (`heldPress`): it keeps the focus and its
-   *  Tab stop, and a press of it sends nothing then. */
+  onRetry?: (() => unknown) | undefined;
+  refused?: string | undefined;
+  retryLabel?: string;
+  retryName?: string;
+  retryRef?: Ref<HTMLButtonElement> | undefined;
   retrying?: boolean;
+  tone?: string;
 }
 
-/**
- * The line every view shows while Envoy's agent list refills, in place of any claim that an
- * agent is absent. One test id on every view, so a browser test finds it the same way on each.
- */
 export function AgentListRefilling({ className }: { className?: string }): ReactNode {
   return (
     <p className={className} data-testid="agent-list-refilling" role="status">
@@ -28,32 +32,68 @@ export function AgentListRefilling({ className }: { className?: string }): React
   );
 }
 
-/**
- * A retryable error state for a failed query or write, matching the Conversation
- * pin-state queue's affordance.
- */
 export function QueryError({
+  alert = true,
+  callerMovesFocus = false,
+  children,
+  compact = false,
   error,
+  failure,
   message,
   onRetry,
+  refused,
+  retryLabel = "Retry",
+  retryName,
+  retryRef,
   retrying = false,
+  tone,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
+  const helps = canReadAgain(error);
+  const [helped, setHelped] = useState(helps);
+  if (!retrying && helped !== helps) setHelped(helps);
+  const offersRetry = onRetry !== undefined && helped;
+  const readPress = useReadPress(retrying, () => onRetry?.());
+  const words = usePageWords();
+  const onPage = words !== null;
+  const role = refilling || !alert ? undefined : "alert";
+  const quiet = onPage ? pageQuietText : textSecondaryOnSurface;
+  const ink = refilling ? quiet : (tone ?? (onPage ? pageFailedText : dangerText));
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${refilling ? textSecondaryOnSurface : dangerText}`}
-      role={refilling ? undefined : "alert"}
+      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${onPage ? "" : ink}`}
+      role={onPage ? undefined : role}
     >
-      {/* A refusal that lists its findings one per line (`SPEC_FORM`) keeps those lines. */}
-      {refilling ? <AgentListRefilling /> : <p className="whitespace-pre-line">{message}</p>}
-      {onRetry === undefined ? null : (
-        <button
-          className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
-          {...heldPress(retrying, onRetry)}
-          type="button"
+      {refilling ? (
+        <AgentListRefilling className={onPage ? ink : undefined} />
+      ) : (
+        <p
+          className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""} ${onPage ? ink : ""}`}
+          key={failure}
+          role={onPage ? role : undefined}
         >
-          Retry
-        </button>
+          {message}
+        </p>
+      )}
+      {!offersRetry && children == null ? null : (
+        <span className="flex shrink-0 items-center gap-3 any-pointer-coarse:min-h-11">
+          {offersRetry ? (
+            <PagePalette>
+              <Button
+                {...words?.pageChrome}
+                aria-label={retryName}
+                onClick={callerMovesFocus ? () => void onRetry() : readPress.onClick}
+                pending={retrying}
+                ref={retryRef}
+                refused={refused}
+                variant="link"
+              >
+                {retryLabel}
+              </Button>
+            </PagePalette>
+          ) : null}
+          {children}
+        </span>
       )}
     </div>
   );

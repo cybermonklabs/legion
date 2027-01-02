@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// storedAttribution is what a delivery row holds that the attribution reads: its six inputs, its
-// session trailers and its issue. A column that holds null reads as a nil slice, and an empty
-// array as an empty one.
 type storedAttribution struct {
 	titleKeys, citedIssues, branchKeys, commitKeys, bodyTrailerKeys, commitTrailerKeys, sessions []string
 	issue                                                                                        *string
@@ -33,8 +30,6 @@ func readStoredAttribution(t *testing.T, ctx context.Context, pool *store.Pool, 
 	return row
 }
 
-// sameStoredAttribution reports whether a and b hold the same arrays, null apart from empty, and
-// the same issue.
 func sameStoredAttribution(a, b storedAttribution) bool {
 	for _, pair := range [][2][]string{
 		{a.titleKeys, b.titleKeys}, {a.citedIssues, b.citedIssues}, {a.branchKeys, b.branchKeys},
@@ -54,19 +49,8 @@ func (row storedAttribution) String() string {
 		row.sessions, creditedTo(row.issue))
 }
 
-// TestAPullRequestGoneFromGitHubKeepsTheInputsItHas: the backfill reads again a delivery row whose
-// inputs are stored but stale — its trailer keys were never read (#503), or an edit after the
-// merge asked for a fresh read (#504). When GitHub answers that the pull request is gone, that
-// row is not marked unfetchable: it is complete, the timeline's metrics read it, and nothing clears
-// the mark. Nor does it lose the inputs it has, which are all the batch can credit it by. The read
-// ends, the row keeps every input, its sessions and its issue exactly, #503's null trailer columns
-// becoming empty, and the backfill does not list it again.
-//
-// The pull request names something in every input, so an input written over with an empty array,
-// or with another read's, differs from the one stored, and the check before the read fails the
-// test where the fixture would not show that.
 func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	fake := newFakeGitHub(t)
@@ -97,7 +81,7 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 		t.Fatalf("forget #504's inputs, as an edit after the merge does: %v", err)
 	}
 
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
 		t.Fatalf("read the unread attribution inputs: %v", err)
 	}
@@ -121,6 +105,15 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 		t.Fatalf("list the unread rows: %v", err)
 	}
 	if len(listed) != 0 {
-		t.Errorf("the backfill still lists %d rows after GitHub answered both gone, want none: a gone pull request is read once", len(listed))
+		t.Errorf("the backfill still lists %d rows after GitHub answered both gone, want none: #503 is read once, and #504 is backed off", len(listed))
+	}
+	var stale, backedOff bool
+	if err := pool.QueryRow(ctx, `
+		select attribution_inputs_stale, attribution_retry_after > now() from delivery_pull_requests where repo = 'acme/gadgets' and number = 504
+	`).Scan(&stale, &backedOff); err != nil {
+		t.Fatalf("read #504: %v", err)
+	}
+	if !stale || !backedOff {
+		t.Errorf("after GitHub answered #504 gone it holds stale %v and a retry time ahead %v, want both: its inputs are older than the edit", stale, backedOff)
 	}
 }

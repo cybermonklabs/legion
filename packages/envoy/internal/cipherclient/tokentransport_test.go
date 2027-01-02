@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/tokentransport_test.go
-
 package cipherclient
 
 import (
@@ -9,18 +7,20 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
-// TestAnInactiveTokenIsDroppedAndTradedAgain: a server that answers one 401
-// BROKER_TOKEN_NOT_ACTIVE, as Dispatch answers a token the broker ended before it lapsed, makes the
-// next request carry a token traded afresh rather than the one it refused, which the client would
-// otherwise present until its renewal came due. The refusal reaches the caller as the server
-// wrote it, body and all.
 func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
+	t.Parallel()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 		return 200, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 3600}
 	})
@@ -40,11 +40,11 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, `{"kind":"agent"}`)
 	})
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub()})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	caller := &http.Client{Transport: NewTokenTransport(client, http.DefaultTransport)}
+	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
 
 	if status, body := presentTo(t, caller, server+"/api/v1/whoami"); status != http.StatusUnauthorized || body != refusal {
 		t.Fatalf("the first request was answered %d %q, want the server's 401 %q as it wrote it", status, body, refusal)
@@ -62,15 +62,51 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	}
 }
 
-// TestAFailedTradeSendsNothing: a request whose token the broker will not trade for answers the
-// broker's refusal and never reaches the server, so no request goes out without a token.
+func TestARefusalWithAnotherCodeKeepsTheToken(t *testing.T) {
+	t.Parallel()
+	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+		return 200, map[string]any{"access_token": "token-" + strconv.Itoa(n), "token_type": "DPoP", "expires_in": 3600}
+	})
+	const refusal = `{"code":"FORBIDDEN","error":"this caller may not read that"}`
+	var mu sync.Mutex
+	var presented []string
+	server := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		presented = append(presented, r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, refusal)
+	})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
+
+	for range 2 {
+		if status, body := presentTo(t, caller, server+"/api/v1/whoami"); status != http.StatusUnauthorized || body != refusal {
+			t.Fatalf("the request was answered %d %q, want the server's 401 %q as it wrote it", status, body, refusal)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(presented) != 2 || presented[0] != "DPoP token-0" || presented[1] != "DPoP token-0" {
+		t.Fatalf("the server was presented %q, want DPoP token-0 both times: a 401 with another code is not a sign the token ended", presented)
+	}
+	if trades := len(broker.Requests()); trades != 1 {
+		t.Fatalf("the client traded %d times, want 1", trades)
+	}
+}
+
 func TestAFailedTradeSendsNothing(t *testing.T) {
+	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this account"}
 	})
 	var sent atomic.Int64
 	server := newRawServer(t, func(http.ResponseWriter, *http.Request) { sent.Add(1) })
-	caller := &http.Client{Transport: NewTokenTransport(refusalClient(t, broker), nil)}
+	caller := &http.Client{Transport: NewTokenTransport(refusalClient(t, broker), ownTransport(t))}
 
 	response, err := caller.Get(server + "/api/v1/whoami")
 	if err == nil {
@@ -85,24 +121,18 @@ func TestAFailedTradeSendsNothing(t *testing.T) {
 	}
 }
 
-// TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs: a client whose token is inside its
-// renewal window, and whose renewal loop is stuck on a trade the broker never answers, still sends
-// each request at once, presenting the token in hand, which is good for minutes yet, rather than
-// queue behind a renewal the request does not need.
 func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
+	t.Parallel()
 	hanging, release := make(chan struct{}), make(chan struct{})
 	var hang sync.Once
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 		if n == 0 {
-			// Two minutes: inside DefaultRenewBefore from the moment it lands.
 			return 200, map[string]any{"access_token": "token-0", "token_type": "DPoP", "expires_in": 120}
 		}
 		hang.Do(func() { close(hanging) })
 		<-release
 		return 503, map[string]any{"error": "unavailable"}
 	})
-	// The stub's server waits for its handlers when it closes, so the hung trade is released first:
-	// this cleanup, registered after the stub's own, runs before it.
 	t.Cleanup(func() { close(release) })
 	var mu sync.Mutex
 	var presented []string
@@ -112,40 +142,35 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 		mu.Unlock()
 		_, _ = io.WriteString(w, `{"kind":"agent"}`)
 	})
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub()})
+	now := time.Now()
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), Now: func() time.Time { return now }, HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := client.Token(t.Context()); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
-	// The renewal loop trades at once, the token in hand being inside its renewal window, and
-	// hangs there.
 	go func() { _ = client.Run(t.Context(), func(context.Context, *Token) error { return nil }) }()
-	select {
-	case <-hanging:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the renewal loop never asked the broker for the next token")
-	}
+	testwait.Receive(t, "the renewal loop's trade to reach the broker", hanging)
 
-	caller := &http.Client{Transport: NewTokenTransport(client, nil)}
+	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
+	ctx := testwait.Context(t)
 	const requests = 3
 	for range requests {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/api/v1/whoami", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		answered := make(chan error, 1)
 		go func() {
-			response, err := caller.Get(server + "/api/v1/whoami")
+			response, err := caller.Do(req)
 			if err == nil {
 				response.Body.Close()
 			}
 			answered <- err
 		}()
-		select {
-		case err := <-answered:
-			if err != nil {
-				t.Fatalf("the request answered %v, want the server's answer", err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("the request waited on the hung renewal, though the token in hand is live for minutes yet")
+		if err := testwait.Receive(t, "the request to finish while the renewal remains held", answered); err != nil {
+			t.Fatalf("the request answered %v, want the server's answer", err)
 		}
 	}
 	mu.Lock()
@@ -163,7 +188,286 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	}
 }
 
-// presentTo sends GET target through caller, answering the status and the body.
+func TestAnArmedTokenTransportStopsWaitingToDropWhenItsRequestEnds(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.Held()
+	trading, release := make(chan context.Context, 1), make(chan struct{})
+	var trades atomic.Int64
+	exchange := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		_ = r.Body.Close()
+		n := trades.Add(1) - 1
+		if n == 1 {
+			trading <- r.Context()
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Request: r,
+			Body: io.NopCloser(strings.NewReader(`{"access_token":"token-` + strconv.FormatInt(n, 10) + `","token_type":"DPoP","expires_in":3600}`))}, nil
+	})
+	client, err := NewWithTimeouts(Config{BrokerURL: cipheraddr.New("https://broker.example"), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: exchange}}, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, err := client.Token(t.Context()); err != nil || token.AccessToken != "token-0" {
+		t.Fatalf("the first Token = %+v, %v; want token-0", token, err)
+	}
+	loop, stopLoop := context.WithCancel(testwait.Context(t))
+	renewed, loopReturned := make(chan *Token, 1), make(chan struct{})
+	releaseRenewal := sync.OnceFunc(func() { close(release) })
+	var loopErr error
+	t.Cleanup(func() {
+		stopLoop()
+		releaseRenewal()
+		testwait.ReceiveInCleanup(t, "the renewal loop to stop after its trade is released", loopReturned)
+	})
+	go func() {
+		defer close(loopReturned)
+		loopErr = client.Run(loop, func(_ context.Context, token *Token) error {
+			renewed <- token
+			stopLoop()
+			return nil
+		})
+	}()
+	trade := testwait.Receive(t, "the renewal to hold its trade at the broker", trading)
+
+	const refusal = `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"the secrets broker does not hold this access token as live"}`
+	presented := make(chan string, 2)
+	reader := NewTokenTransport(client, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		presented <- r.Header.Get("Authorization")
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Request: r,
+			Body: io.NopCloser(strings.NewReader(refusal))}, nil
+	}))
+	type answer struct {
+		response *http.Response
+		err      error
+	}
+	read := func(ctx context.Context) <-chan answer {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://dispatch.example/api/v1/whoami", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := make(chan answer, 1)
+		go func() {
+			response, err := reader.RoundTrip(req)
+			result <- answer{response, err}
+		}()
+		return result
+	}
+	checkRefusal := func(got answer) {
+		t.Helper()
+		if got.err != nil {
+			t.Fatalf("RoundTrip = %v; want the server's inactive-token refusal", got.err)
+		}
+		defer got.response.Body.Close()
+		body, err := io.ReadAll(got.response.Body)
+		if err != nil || got.response.StatusCode != http.StatusUnauthorized || string(body) != refusal {
+			t.Fatalf("the reader answered %d %q, %v; want the server's unchanged 401 %q", got.response.StatusCode, body, err, refusal)
+		}
+	}
+	parent, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	result := read(parent)
+	if authorization := testwait.Receive(t, "the reader to present its live token while renewal is held", presented); authorization != "DPoP token-0" {
+		t.Fatalf("the reader presented %q; want DPoP token-0", authorization)
+	}
+	cancel()
+	checkRefusal(testwait.Receive(t, "the reader's inactive-token refusal before its renewal is released", result))
+	if token := client.live(); token != nil {
+		t.Fatalf("the canceled invalidation left %+v; want the refused token dropped while renewal holds the gate", token)
+	}
+	if trade.Err() != nil || trades.Load() != 2 {
+		t.Fatalf("the renewal's context is %v after %d trades; want the held renewal still live and no other trade", trade.Err(), trades.Load())
+	}
+
+	releaseRenewal()
+	if token := testwait.Receive(t, "the renewal's fresh token after its trade is released", renewed); token.AccessToken != "token-1" {
+		t.Fatalf("the renewal handed its caller %+v; want token-1", token)
+	}
+	testwait.Receive(t, "the renewal loop to return on cancellation", loopReturned)
+	if loopErr != nil {
+		t.Fatalf("Run = %v; want nil on cancellation", loopErr)
+	}
+	if token := client.live(); token == nil || token.AccessToken != "token-1" {
+		t.Fatalf("the completed renewal left %+v; want its replacement token", token)
+	}
+	client.Drop(&Token{AccessToken: "token-0"})
+	if token := client.live(); token == nil || token.AccessToken != "token-1" {
+		t.Fatalf("dropping the earlier refused token left %+v; want the replacement token preserved", token)
+	}
+	client.armedMu.Lock()
+	canceled, cancelDrop := context.WithCancel(t.Context())
+	cancelDrop()
+	client.drop(canceled, &Token{AccessToken: "token-0"})
+	client.armedMu.Unlock()
+	if token := client.live(); token == nil || token.AccessToken != "token-1" {
+		t.Fatalf("the canceled earlier-token drop left %+v; want the replacement token preserved", token)
+	}
+	result = read(testwait.Context(t))
+	checkRefusal(testwait.Receive(t, "a live reader to drop the renewed token after the gate is released", result))
+	if authorization := testwait.Receive(t, "the later reader's presented token", presented); authorization != "DPoP token-1" {
+		t.Fatalf("the later reader presented %q; want DPoP token-1", authorization)
+	}
+	if token := client.live(); token != nil {
+		t.Fatalf("the live reader kept %+v after its inactive-token refusal; want it dropped", token)
+	}
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("the completed trades left sender timers armed at %v", armed)
+	}
+}
+
+func TestACanceledInvalidationSurvivesARetryableHeldTradeFailure(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.Held()
+	var now atomic.Int64
+	now.Store(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).UnixNano())
+	trading, release := make(chan context.Context, 1), make(chan struct{})
+	var trades atomic.Int64
+	exchange := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		_ = r.Body.Close()
+		n := trades.Add(1) - 1
+		if n == 1 {
+			trading <- r.Context()
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: make(http.Header), Request: r,
+				Body: io.NopCloser(strings.NewReader(`{"error":"temporarily_unavailable"}`))}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Request: r,
+			Body: io.NopCloser(strings.NewReader(`{"access_token":"token-` + strconv.FormatInt(n, 10) + `","token_type":"DPoP","expires_in":3600}`))}, nil
+	})
+	client, err := NewWithTimeouts(Config{
+		BrokerURL: cipheraddr.New("https://broker.example"), Key: testKey(t), Subject: projectedStub(),
+		HTTP: &http.Client{Transport: exchange}, Now: func() time.Time { return time.Unix(0, now.Load()) },
+	}, fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := client.Token(t.Context())
+	if err != nil || first == nil || first.AccessToken != "token-0" {
+		t.Fatalf("the first Token = %+v, %v; want token-0", first, err)
+	}
+	const refusal = `{"code":"BROKER_TOKEN_NOT_ACTIVE"}`
+	presented, refuse := make(chan string, 1), make(chan struct{})
+	releaseRefusal := sync.OnceFunc(func() { close(refuse) })
+	reader := NewTokenTransport(client, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		presented <- r.Header.Get("Authorization")
+		<-refuse
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Request: r,
+			Body: io.NopCloser(strings.NewReader(refusal))}, nil
+	}))
+	parent, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	request, err := http.NewRequestWithContext(parent, http.MethodGet, "https://dispatch.example/api/v1/whoami", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		token *Token
+		err   error
+	}
+	readReturned, holderReturned := make(chan struct{}), make(chan struct{})
+	var response *http.Response
+	var readErr error
+	var holder answer
+	releaseTrade := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() {
+		releaseRefusal()
+		releaseTrade()
+		testwait.ReceiveInCleanup(t, "the refused reader to return", readReturned)
+	})
+	go func() {
+		defer close(readReturned)
+		response, readErr = reader.RoundTrip(request)
+	}()
+	if got := testwait.Receive(t, "the reader to present the first token", presented); got != "DPoP token-0" {
+		t.Errorf("the reader presented %q; want DPoP token-0", got)
+	}
+	now.Store(first.Expiry.Add(-5 * time.Second).UnixNano())
+	go func() {
+		defer close(holderReturned)
+		holder.token, holder.err = client.Token(testwait.Context(t))
+	}()
+	t.Cleanup(func() {
+		releaseTrade()
+		testwait.ReceiveInCleanup(t, "the held trade to return", holderReturned)
+	})
+	trade := testwait.Receive(t, "the concurrent refresh in the token's last five seconds", trading)
+	cancel()
+	releaseRefusal()
+	testwait.Receive(t, "the canceled reader's refusal before releasing the trade", readReturned)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	body, bodyErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if bodyErr != nil || response.StatusCode != http.StatusUnauthorized || string(body) != refusal {
+		t.Errorf("the reader answered %d %q, %v; want the unchanged 401 %q", response.StatusCode, body, bodyErr, refusal)
+	}
+	if trade.Err() != nil || trades.Load() != 2 {
+		t.Errorf("the holder's context = %v after %d trades; want its single refresh still live", trade.Err(), trades.Load())
+	}
+	releaseTrade()
+	testwait.Receive(t, "the retryably failed refresh to return", holderReturned)
+	var unavailable *UnavailableError
+	if holder.token != nil || !errors.As(holder.err, &unavailable) {
+		t.Errorf("the failed refresh returned %+v, %v; want no refused token and the retryable failure", holder.token, holder.err)
+	}
+	later, err := client.Token(t.Context())
+	if err != nil || later == nil || later.AccessToken != "token-2" || trades.Load() != 3 {
+		t.Errorf("the next Token = %+v, %v after %d trades; want a fresh token-2", later, err, trades.Load())
+	}
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Errorf("the completed trades left sender timers armed at %v", armed)
+	}
+}
+
+func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
+	t.Parallel()
+	const minted = "token-for-the-default-transport"
+	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
+		return 200, map[string]any{"access_token": minted, "token_type": "DPoP", "expires_in": 3600}
+	})
+	var mu sync.Mutex
+	var authorizations, proofs []string
+	server := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		authorizations = append(authorizations, r.Header.Get("Authorization"))
+		proofs = append(proofs, r.Header.Get("DPoP"))
+		mu.Unlock()
+		_, _ = io.WriteString(w, `{"kind":"agent"}`)
+	})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := &http.Client{Transport: NewTokenTransport(client, nil)}
+
+	target := server + "/api/v1/whoami"
+	if status, body := presentTo(t, caller, target); status != http.StatusOK || body != `{"kind":"agent"}` {
+		t.Fatalf("the request was answered %d %q, want the server's 200", status, body)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(authorizations) != 1 {
+		t.Fatalf("the server received %d requests, want 1", len(authorizations))
+	}
+	if want := "DPoP " + minted; authorizations[0] != want {
+		t.Errorf("the server was presented %q, want the token the broker minted, %q", authorizations[0], want)
+	}
+	if _, claims, err := decodeProof(proofs[0]); err != nil {
+		t.Errorf("the request carried the DPoP header %q, want a proof: %v", proofs[0], err)
+	} else if claims["htu"] != target {
+		t.Errorf("the request's proof names the URL %v, want the request's own, %s", claims["htu"], target)
+	}
+}
+
 func presentTo(t *testing.T, caller *http.Client, target string) (int, string) {
 	t.Helper()
 	response, err := caller.Get(target)

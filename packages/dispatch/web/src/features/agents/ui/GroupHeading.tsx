@@ -1,0 +1,46 @@
+import type { Agent } from "@legion/contracts";
+import { DisclosureButton } from "@legion/design/ui";
+import type { ReactNode } from "react";
+import { textSecondaryOnCanvas } from "../../../theme/shell-classes";
+import { AGENT_GROUP_LABELS, type AgentGroup } from "../agent-groups";
+import { groupCountLabel } from "../selection";
+
+export function GroupHeading({
+  agents,
+  counted,
+  expanded,
+  group,
+  onToggle,
+  selected,
+}: {
+  agents: readonly Agent[];
+  counted: boolean;
+  expanded: boolean;
+  group: AgentGroup;
+  onToggle: () => void;
+  selected: ReadonlySet<string>;
+}): ReactNode {
+  return (
+    <div
+      className={`flex min-h-11 items-center text-sm font-medium ${textSecondaryOnCanvas}`}
+      data-agent-fold={group}
+      data-testid={`agents-group-${group}`}
+    >
+      <DisclosureButton
+        data-testid={`agents-group-toggle-${group}`}
+        dense
+        onClick={onToggle}
+        open={expanded}
+      >
+        <span className="flex items-center gap-1">
+          <span data-testid={`agents-group-name-${group}`}>{AGENT_GROUP_LABELS[group]}</span>
+          {counted ? (
+            <span className="tabular-nums" data-testid={`agents-group-count-${group}`}>
+              {groupCountLabel(agents, selected)}
+            </span>
+          ) : null}
+        </span>
+      </DisclosureButton>
+    </div>
+  );
+}

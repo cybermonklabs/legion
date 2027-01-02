@@ -1,65 +1,107 @@
 import type { Table } from "@tanstack/react-table";
 import { type ReactNode, type RefObject, useState } from "react";
-import { textSecondaryOnCanvas } from "../theme/classes";
-import { CONTROL, type ControlSize } from "./control-names";
+import { textSecondaryOnCanvas } from "../theme/shell-classes";
+import { CONTROL } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";
 import { StepButton } from "./StepButton";
 
-/** What a pager takes from the page it belongs to beyond what its rows are called, which a
- *  table hands on unread. */
 export interface PagerOptions {
-  /** The page sizes the reader may choose, in the order they are offered. */
   readonly pageSizes: readonly number[];
-  /** The page size that means every row, which reads as `All rows` rather than a count per
-   *  page. Any size at least this big is that choice. */
   readonly allRows?: number;
   readonly testId: string;
+  readonly total?: false;
 }
 
 export interface PagerProps<TData> extends PagerOptions {
-  /** What the table's rows are called, and the words its groups and its lines are counted in:
-   *  `3 of 40 issues in 4 groups`, `Rows 1–25 of 40`. The table's own `noun`. */
   readonly noun: RowNoun;
   readonly table: Table<TData>;
-  /** Measured by `useTableLayout`, which gives the box the room left under this line. */
+  readonly loading?: boolean;
+  readonly unread?: string;
   readonly pagerRef?: RefObject<HTMLDivElement | null>;
-  /** How much room the steps and the list of page sizes take (`ControlSize`): the table's own
-   *  `size`, which is the page's. */
-  readonly size?: ControlSize;
 }
 
-/** A caller's noun where a line starts with it: `rows` gives `Rows 1–25 of 40` and `Rows per
- *  page`, so the caller names its rows once rather than once per capitalisation. */
 const sentence = (word: string) => `${word.charAt(0).toLocaleUpperCase()}${word.slice(1)}`;
 
-/**
- * The one line under a table: how much of the listing it is showing, which page of it, the
- * steps between pages and how many rows a page holds. Every word it counts in is its caller's,
- * so the same pager serves a list of issues and a list of anything else.
- *
- * How many rows a page holds is picked from the shared single pick (`MultiSelect`), whose text
- * box narrows the page sizes. The list holds each size as a string, and a pick hands the table
- * the number back. A pick of the size a page holds sets nothing, as a `<select>` set to the value
- * it holds fires nothing.
- */
 export function Pager<TData>({
-  allRows = Number.MAX_SAFE_INTEGER,
   noun,
-  pageSizes,
-  pagerRef,
-  size = "comfortable",
   table,
-  testId,
+  loading,
+  total: totals,
+  unread,
+  ...options
 }: PagerProps<TData>): ReactNode {
-  const [choosing, setChoosing] = useState(false);
   const { pageIndex, pageSize } = table.getState().pagination;
-  const { grouping } = table.getState();
-  const rowsOnPages = table.getPrePaginationRowModel().rows.length;
+  const grouped = table.getState().grouping.length > 0;
   const leafCount = table.getFilteredRowModel().rows.length;
   const groupCount = table.getGroupedRowModel().rows.length;
   const total = table.options.data.length;
-  const { group, line } = noun;
+  const { group } = noun;
+  return (
+    <PageControls
+      {...options}
+      canNext={table.getCanNextPage()}
+      canPrevious={table.getCanPreviousPage()}
+      line={noun.line}
+      loading={loading}
+      next={() => table.nextPage()}
+      pageCount={table.getPageCount()}
+      pageIndex={pageIndex}
+      pageSize={pageSize}
+      previous={() => table.previousPage()}
+      rowsOnPages={table.getRowCount()}
+      setPageSize={(size) => table.setPageSize(size)}
+      summary={
+        totals === false
+          ? undefined
+          : `${leafCount} of ${total} ${total === 1 ? noun.one : noun.many}${
+              grouped ? ` in ${groupCount} ${groupCount === 1 ? group.one : group.many}` : ""
+            }`
+      }
+      total={totals}
+      unread={unread}
+    />
+  );
+}
+
+interface PageControlsProps extends PagerOptions {
+  readonly canNext: boolean;
+  readonly canPrevious: boolean;
+  readonly line: RowNoun["line"];
+  readonly loading?: boolean;
+  readonly next: () => void;
+  readonly pageCount: number;
+  readonly pageIndex: number;
+  readonly pageSize: number;
+  readonly pagerRef?: RefObject<HTMLDivElement | null>;
+  readonly previous: () => void;
+  readonly rowsOnPages: number;
+  readonly setPageSize: (size: number) => void;
+  readonly summary?: string;
+  readonly unread?: string;
+}
+
+export function PageControls({
+  allRows = Number.MAX_SAFE_INTEGER,
+  canNext,
+  canPrevious,
+  line,
+  loading = false,
+  next,
+  pageCount,
+  pageIndex,
+  pageSize,
+  pageSizes,
+  pagerRef,
+  previous,
+  rowsOnPages,
+  setPageSize,
+  summary,
+  testId,
+  total: totals,
+  unread,
+}: PageControlsProps): ReactNode {
+  const [choosing, setChoosing] = useState(false);
   return (
     <div
       ref={pagerRef}
@@ -67,31 +109,25 @@ export function Pager<TData>({
       data-testid={testId}
       className={`flex shrink-0 flex-wrap items-center gap-3 text-sm ${textSecondaryOnCanvas}`}
     >
-      <span>
-        {leafCount} of {total} {total === 1 ? noun.one : noun.many}
-        {grouping.length > 0
-          ? ` in ${groupCount} ${groupCount === 1 ? group.one : group.many}`
-          : ""}
-      </span>
+      {loading || summary === undefined ? null : <span>{summary}</span>}
       <span className="ml-auto">
-        {pageSize >= allRows
-          ? `All ${rowsOnPages} ${rowsOnPages === 1 ? line.one : line.many}`
-          : `${sentence(line.many)} ${rowsOnPages === 0 ? 0 : pageIndex * pageSize + 1}–${Math.min((pageIndex + 1) * pageSize, rowsOnPages)} of ${rowsOnPages}`}
+        {loading
+          ? null
+          : pageSize >= allRows
+            ? `All ${rowsOnPages} ${rowsOnPages === 1 ? line.one : line.many}`
+            : `${sentence(line.many)} ${rowsOnPages === 0 ? 0 : pageIndex * pageSize + 1}–${Math.min((pageIndex + 1) * pageSize, rowsOnPages)}${totals === false ? "" : ` of ${rowsOnPages}`}`}
       </span>
-      <StepButton
-        ariaDisabled={!table.getCanPreviousPage()}
-        onClick={() => table.previousPage()}
-        size={size}
-      >
+      <StepButton onClick={previous} refused={canPrevious ? undefined : "This is the first page."}>
         ‹ Previous
       </StepButton>
       <span>
-        Page {pageIndex + 1} of {Math.max(table.getPageCount(), 1)}
+        Page {pageIndex + 1}
+        {loading ? null : ` of ${Math.max(pageCount, 1)}`}
       </span>
       <StepButton
-        ariaDisabled={!table.getCanNextPage()}
-        onClick={() => table.nextPage()}
-        size={size}
+        onClick={next}
+        pending={loading && unread === undefined && !canNext}
+        refused={canNext ? undefined : (unread ?? (loading ? undefined : "This is the last page."))}
       >
         Next ›
       </StepButton>
@@ -101,7 +137,7 @@ export function Pager<TData>({
         mode="single"
         onOpenChange={setChoosing}
         onPick={(picked) => {
-          if (picked !== String(pageSize)) table.setPageSize(Number(picked));
+          if (picked !== String(pageSize)) setPageSize(Number(picked));
         }}
         open={choosing}
         optionLabel={(value) =>
@@ -109,7 +145,6 @@ export function Pager<TData>({
         }
         options={pageSizes.map(String)}
         searchLabel="Search page sizes"
-        size={size}
         value={String(pageSize)}
       />
     </div>

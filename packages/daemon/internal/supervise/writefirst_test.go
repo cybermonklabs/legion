@@ -1,14 +1,5 @@
 package supervise
 
-// A decision of the daemon that ends a claim's process revokes the agent's capability, stops its
-// pod-session registration and sends the clean stop of its Envoy session only once its claim write
-// landed or failed owed. A decision whose stop is best effort writes before it stops; a suspension
-// of a live process and a stop or a close (suspendNow, end) ask the runtime first, and a refusal of
-// the runtime writes nothing; so does a decision that replaces the process with a relaunch in the
-// same decision (suspendProcess), which acts once the relaunch's claim write lands or fails owed,
-// whichever write that is (writeTry, waitOnMachine or relaunchRefused). A refused write acts on
-// nothing more; a write the window after a refusal holds back acts once a later write lands.
-
 import (
 	"context"
 	"errors"
@@ -23,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// stopCounter is a Registrar that counts the pod-session registrations a machine starts and the
-// stops of each.
 type stopCounter struct {
 	mu               sync.Mutex
 	started, stopped int
@@ -49,8 +38,6 @@ func (r *stopCounter) counts() (started, stopped int) {
 	return r.started, r.stopped
 }
 
-// cleanStopCounter counts the clean stops of an Envoy session the machine tells the daemon of
-// (Deps.SessionGone).
 type cleanStopCounter struct {
 	mu    sync.Mutex
 	count int
@@ -68,18 +55,12 @@ func (c *cleanStopCounter) told() int {
 	return c.count
 }
 
-// failWith makes err the answer of every claim write the store refuses from now on (refuseWhere):
-// a refusal of the row, or a failure the rule owes.
 func (s *refusingStore) failWith(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.err = err
 }
 
-// recordFirst is a machine over a claim in a refusingStore, with a broker that records the
-// revocations of the agent's capability, a registrar that counts the stops of the pod-session
-// registration and a count of the clean stops of the agent's Envoy session, its process in an
-// issue pod so that its session is registered for the pod to trade.
 type recordFirst struct {
 	*harness
 	s          *refusingStore
@@ -100,11 +81,6 @@ func recordFirstHarness(t *testing.T, c Claim) *recordFirst {
 	return r
 }
 
-// reachEnrolled walks the claim to state, its process in the issue pod, its agent's capability
-// enrolled at the broker and its session registered for the pod: launched, the shim's hello with
-// the pod's identity, registered, ready, and through a task for working and idle, as reach walks
-// it. A claim that records a session is enrolled and registered at its hello, so it can stop
-// short of a registration (StateShimConnected).
 func (r *recordFirst) reachEnrolled(state ClaimState) {
 	h := r.harness
 	h.t.Helper()
@@ -138,13 +114,8 @@ func (r *recordFirst) reachEnrolled(state ClaimState) {
 	}
 }
 
-// acted is what the decisions so far asked of the world outside the machine: the runtime's stops
-// and releases, the broker's revocations, the registrar's stops and the clean stops of the Envoy
-// session.
 type acted struct{ suspends, releases, revocations, registrationStops, cleanStops int }
 
-// wantMemoryIsTheRow is the harness's for a process in an issue pod: the pods an agent registered
-// in are memory's alone, which the rebuild keeps, so they are left out of the claims compared.
 func (r *recordFirst) wantMemoryIsTheRow() {
 	r.t.Helper()
 	fresh, quiet := r.rowMachine()
@@ -161,38 +132,20 @@ func (r *recordFirst) wantMemoryIsTheRow() {
 
 func (r *recordFirst) acted() acted {
 	_, stopped := r.registrar.counts()
-	return acted{suspends: len(r.rt.CallsOf("Suspend")), releases: len(r.rt.CallsOf("Release")),
+	return acted{suspends: len(r.rt.CallsOf("Stop")), releases: len(r.rt.CallsOf("Release")),
 		revocations: len(r.broker.revocations()), registrationStops: stopped, cleanStops: r.cleanStops.told()}
 }
 
-// since is what the decisions asked of the world after before was read.
 func (a acted) since(before acted) acted {
 	return acted{a.suspends - before.suspends, a.releases - before.releases,
 		a.revocations - before.revocations, a.registrationStops - before.registrationStops,
 		a.cleanStops - before.cleanStops}
 }
 
-// staleTimer is an event every state decides by its fence, after the head of the decision has
-// made the write the machine owes (repair): a timer no arming of this machine made.
 func (h *harness) staleTimer() error {
 	return h.handle(Timer{Claim: h.token, Kind: TimerProbe, Generation: h.generation(), Seq: 1 << 40})
 }
 
-// daemonDecision is one decision of the daemon that ends the claim's process, brought to the moment
-// before it (before), the claim writes that are its record (record), the decision itself (decide),
-// the state its record writes (to), what it asks of the world before its record whatever the store
-// answers (first), and all it asks of the world once its record is written or owed (acts, first
-// included).
-//
-// first is the runtime's stop or release of a suspension of a live process, of a stop or a close
-// and of a relaunching retirement or deadline (suspendNow, end, suspendProcess), which keep that
-// call before their record; refuse makes the runtime refuse it, and runtimeRefused is the state
-// memory and the row read after that refusal, "" for the state they read before the decision. A
-// decision whose stop is best effort stops nothing before its record and has no refuse; a death's
-// first is the clean stop its judgement sends (died).
-//
-// landed is all a relaunching retirement or deadline (suspendProcess) asks of the world once its
-// launching write has landed, first included; the zero value for every other decision.
 type daemonDecision struct {
 	name           string
 	claim          func() Claim
@@ -206,16 +159,10 @@ type daemonDecision struct {
 	landed         acted
 }
 
-// writesState picks the claim writes of a claim in state.
 func writesState(state ClaimState) func(string, Claim) bool {
 	return func(_ string, c Claim) bool { return c.State == state }
 }
 
-// daemonDecisions is every decision of the daemon that ends a claim's process, one row each, with
-// the failing branches of a prompt retirement and of a registration deadline: first those whose
-// stop is best effort, then the suspensions of a live process (suspendNow), then the stops and the
-// closes (end), and last the relaunching branches of a prompt retirement and of a registration
-// deadline (suspendProcess).
 func daemonDecisions() []daemonDecision {
 	withBudgets := func(b Budgets) func() Claim {
 		return func() Claim {
@@ -232,84 +179,61 @@ func daemonDecisions() []daemonDecision {
 	died := acted{cleanStops: 1}
 	stoppedAfter := acted{suspends: 1, revocations: 1, registrationStops: 1}
 	stoppedAndToldAfter := acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
-	releasedAfter := acted{releases: 1, revocations: 1, registrationStops: 1}
+	releasedAndToldAfter := acted{releases: 1, revocations: 1, registrationStops: 1, cleanStops: 1}
 	suspendedFirst, releasedFirst := acted{suspends: 1}, acted{releases: 1}
-	// A relaunch whose launching write fails owed stops the process it let go once more, since no
-	// start is coming to wait it out (writeTry).
 	relaunchOwed := acted{suspends: 2, revocations: 1, registrationStops: 1}
-	refuseSuspend := func(h *harness, err error) { h.rt.FailSuspend(err) }
+	refuseSuspend := func(h *harness, err error) { h.rt.FailStop(err) }
 	refuseRelease := func(h *harness, err error) { h.rt.FailRelease(err) }
-	heldOverATurn := func(r *recordFirst) {
-		r.reachEnrolled(StateWorking)
-		if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-			r.t.Fatalf("control: the suspension of a working claim answered %v, want it held", err)
-		}
-	}
 	return []daemonDecision{
 		{
-			name: "a failure: the death that spends the deaths", claim: withBudgets(Budgets{Deaths: 2}),
+			name: "an exhaustion: the death that spends the deaths", claim: withBudgets(Budgets{Deaths: 2}),
 			before: func(r *recordFirst) { r.reachEnrolled(StateWorking) },
-			record: writesState(StateFailed),
+			record: writesState(StateExhausted),
 			decide: func(r *recordFirst) error {
 				return r.handle(RuntimeObservation{Observation: runtime.Observation{Locator: r.locator(), Kind: runtime.Gone, At: r.clock.Now()}})
 			},
-			to: StateFailed, first: died, acts: stoppedAndToldAfter,
+			to: StateExhausted, first: died, acts: stoppedAndToldAfter,
 		},
 		{
-			name: "a failure at the last prompt retirement", claim: withBudgets(Budgets{PromptFailures: 2, PromptRetires: 1}),
+			name: "an exhaustion at the last prompt retirement", claim: withBudgets(Budgets{PromptFailures: 2, PromptRetires: 1}),
 			before: func(r *recordFirst) {
 				r.reachEnrolled(StateReady)
 				r.must(RequestDeliver{Claim: r.token, Task: "implement the plan"})
 			},
-			record: writesState(StateFailed),
+			record: writesState(StateExhausted),
 			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
-			to:     StateFailed, acts: stoppedAfter,
+			to:     StateExhausted, acts: stoppedAfter,
 		},
 		{
-			name: "a failure at the registration deadline with the launch budget spent", claim: func() Claim {
+			name: "an exhaustion at the registration deadline with the launch budget spent", claim: func() Claim {
 				c := recordsSession()
 				c.Budgets.LaunchFailures = 2
 				return c
 			},
 			before: func(r *recordFirst) { r.reachEnrolled(StateShimConnected) },
-			record: writesState(StateFailed),
+			record: writesState(StateExhausted),
 			decide: func(r *recordFirst) error { return r.fireNow(TimerRegistration) },
-			to:     StateFailed, acts: stoppedAfter,
+			to:     StateExhausted, acts: stoppedAfter,
 		},
 		{
 			name: "a tree root's exit", claim: rootClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateReady) },
-			record: writesState(StateSuspended),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateSuspended, acts: stoppedAndToldAfter,
+			to: StateQueued, acts: releasedAndToldAfter,
 		},
 		{
 			name: "a worker's exit", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateRetired, acts: releasedAfter,
+			to: StateQueued, acts: releasedAndToldAfter,
 		},
 		{
-			name: "the suspension over a process found gone: a death under a held suspension", claim: queuedClaim,
-			before: heldOverATurn,
-			record: writesState(StateSuspended),
-			decide: func(r *recordFirst) error {
-				return r.handle(RuntimeObservation{Observation: runtime.Observation{Locator: r.locator(), Kind: runtime.Gone, At: r.clock.Now()}})
-			},
-			to: StateSuspended, first: died, acts: stoppedAndToldAfter,
-		},
-		{
-			// The read of the process is the first report of its death, so no death was judged
-			// and the suspension sends the dead session's clean stop itself, once its record is
-			// written: before the runtime's stop of the dead process, whatever that stop answers
-			// (suspendOverADeadProcess). The take-back of the dead turn's task is written before
-			// the record, and lands. The control: the clean stop sent once the take-back has
-			// landed, before the suspension's record, records that stop in the refused row.
 			name: "the suspension over a process found gone: a suspension over a process the read found gone", claim: queuedClaim,
 			before: func(r *recordFirst) {
 				r.reachEnrolled(StateWorking)
@@ -318,86 +242,65 @@ func daemonDecisions() []daemonDecision {
 					r.t.Fatalf("control: the read of the claim's process answered %q, want %q", got, ProcessGone)
 				}
 			},
-			record: writesState(StateSuspended),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
-				return r.handle(RequestSuspend{Claim: r.token, Reason: "a fresh session was asked for", By: SuspendedByOperator, NeverHold: true})
+				return r.handle(RequestEnd{Claim: r.token, Reason: "a fresh session was asked for"})
 			},
-			to: StateSuspended, acts: stoppedAndToldAfter,
+			to: StateQueued, acts: stoppedAndToldAfter,
 		},
 		{
-			name: "the suspension with no process: a waiting relaunch that a held suspension ends", claim: queuedClaim,
-			before: func(r *recordFirst) {
-				// The launching write fails owed, so the launch waits for the probe interval with
-				// no process, and the suspension is held for it.
-				r.s.failWith(brokenConnection())
-				r.s.refuseWhere(writesState(StateLaunching))
-				_ = r.handle(RequestSpawn{Claim: r.token})
-				r.wantState(StateLaunching)
-				if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-					r.t.Fatalf("control: the suspension of a launch waiting with no process answered %v, want it held", err)
-				}
-				r.s.refuseWhere(nil)
-				r.staleTimer() // the owed launching write is made, so the row holds the launch
-			},
-			record: writesState(StateSuspended),
-			decide: func(r *recordFirst) error { return r.fireNow(TimerRelaunch) },
-			to:     StateSuspended,
-		},
-		{
-			name: "the suspension of a live process: an operator's suspension of an idle claim", claim: queuedClaim,
+			name: "the end of a live process: the daemon's end of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateSuspended),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
-				return r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator})
+				return r.handle(RequestEnd{Claim: r.token})
 			},
-			to: StateSuspended, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
+			to: StateQueued, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
 		},
 		{
-			name: "the suspension of a live process: a held suspension at its turn's end", claim: queuedClaim,
-			before: heldOverATurn,
-			record: writesState(StateSuspended),
-			decide: func(r *recordFirst) error { return r.handleQuiet(StreamTurnEnd{Claim: r.token}) },
-			to:     StateSuspended, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
-			// The turn's end is recorded all the same, and the hold stays for its retry.
-			runtimeRefused: StateIdle,
-		},
-		{
-			name: "the suspension of a live process: a project pause's stop of an idle claim", claim: queuedClaim,
+			name: "the end of a live process: a project pause's end of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) {
 				r.reachEnrolled(StateIdle)
 				r.pause.set(7)
 			},
-			record: func(method string, c Claim) bool { return method == "PauseStopped" },
-			decide: func(r *recordFirst) error { return r.handle(pauseStop(r.token, 7)) },
-			to:     StateSuspended, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
+			record: writesState(StateQueued),
+			decide: func(r *recordFirst) error { return r.handle(pauseEnd(r.token, 7)) },
+			to:     StateQueued, first: suspendedFirst, acts: stoppedAndToldAfter, refuse: refuseSuspend,
 		},
 		{
 			name: "a stop: the operator's stop of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
-			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: SuspendedByOperator}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			record: writesState(StateQueued),
+			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByOperator}) },
+			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
+		},
+		{
+			name: "a stop: the controller's stop of a tree root's idle architect", claim: rootClaim,
+			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
+			record: writesState(StateQueued),
+			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByController}) },
+			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the workflow's close of the tree", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestTreeClose{Claim: r.token}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the workflow's close of an issue as done", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestIssueClose{Claim: r.token}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the operator's close of a tree no workflow issue backs", claim: rootClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestOperatorClose{Claim: r.token}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAndToldAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a relaunch: a prompt retirement that is not the last", claim: withBudgets(Budgets{PromptFailures: 2}),
@@ -408,9 +311,7 @@ func daemonDecisions() []daemonDecision {
 			record: writesState(StateLaunching),
 			decide: func(r *recordFirst) error { return r.fireNow(TimerTurn) },
 			to:     StateLaunching, first: suspendedFirst, acts: relaunchOwed, landed: stoppedAfter,
-			refuse: refuseSuspend,
-			// The take-back of the prompt's task is written all the same, and the claim stays ready
-			// over its process.
+			refuse:         refuseSuspend,
 			runtimeRefused: StateReady,
 		},
 		{
@@ -424,9 +325,6 @@ func daemonDecisions() []daemonDecision {
 	}
 }
 
-// fireNow decides the timer of kind the machine holds armed, as its firing would, and answers the
-// decision's error, which a firing logs rather than returns (fire). The timer's own firing later
-// is fenced out: the decision took it off the machine.
 func (h *harness) fireNow(kind TimerKind) error {
 	h.t.Helper()
 	h.m.mu.Lock()
@@ -439,19 +337,15 @@ func (h *harness) fireNow(kind TimerKind) error {
 	return h.handle(Timer{Claim: h.token, Kind: kind, Generation: generation, Seq: a.seq, DeliveryID: a.deliveryID})
 }
 
-// A decision of the daemon whose record the store refuses revokes nothing, stops no registration
-// and sends no clean stop: one whose stop is best effort stops nothing either, and a suspension of
-// a live process, a stop or a close, or a relaunching retirement or deadline has made only the
-// runtime's stop or release it makes before its record. Memory and the row read as they did before
-// the decision, and the decision answers the store's refusal. A suspension of a live process, a
-// stop or a close, or a relaunching retirement or deadline whose stop or release the runtime
-// refuses writes no record at all: it answers the runtime's refusal, and memory and the row stand
-// as they were.
 func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range daemonDecisions() {
 		t.Run(tc.name, func(t *testing.T) {
 			r := recordFirstHarness(t, tc.claim())
 			tc.before(r)
+			if r.claim().Locator != nil {
+				r.reportActivity()
+			}
 			r.s.failWith(checkRefusal())
 			before, memory, row := r.acted(), r.state(), r.store.load(r.token).State
 			r.s.refuseWhere(tc.record)
@@ -477,7 +371,6 @@ func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
 			tc.before(r)
 			r.s.failWith(checkRefusal())
 			before, memory, row, mark := r.acted(), r.state(), r.store.load(r.token).State, r.s.mark()
-			// A record the decision tried to write would be refused, and counted as such.
 			r.s.refuseWhere(tc.record)
 			tc.refuse(r.harness, errBoom)
 
@@ -508,9 +401,8 @@ func TestADaemonDecisionWhoseRecordIsRefusedActsOnNothing(t *testing.T) {
 	}
 }
 
-// A decision of the daemon whose record fails owed acts, and the write stays owed: the claim's next
-// decision writes the row.
 func TestADaemonDecisionWhoseRecordIsOwedActsAndTheRepairWritesIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range daemonDecisions() {
 		t.Run(tc.name, func(t *testing.T) {
 			r := recordFirstHarness(t, tc.claim())
@@ -550,12 +442,8 @@ func TestADaemonDecisionWhoseRecordIsOwedActsAndTheRepairWritesIt(t *testing.T) 
 	}
 }
 
-// A retirement or a registration deadline that relaunches its claim's process in the same decision
-// stops the process first and leaves what the let-go ends outside the machine to the relaunch's
-// launching write, its record (suspendProcess): when that write reaches the store, the runtime's
-// stop is all the decision has asked of the world, and once it has landed the agent's capability is
-// revoked and its pod-session registration stopped, each once.
 func TestARelaunchingDecisionActsOnlyOnceItsLaunchingWriteLands(t *testing.T) {
+	t.Parallel()
 	for _, tc := range daemonDecisions() {
 		if tc.landed == (acted{}) {
 			continue
@@ -565,8 +453,6 @@ func TestARelaunchingDecisionActsOnlyOnceItsLaunchingWriteLands(t *testing.T) {
 			tc.before(r)
 			before := r.acted()
 			var atRecord *acted
-			// Every write lands; the first that is the decision's record reads what was asked of
-			// the world by then.
 			r.s.refuseWhere(func(method string, c Claim) bool {
 				if atRecord == nil && tc.record(method, c) {
 					asked := r.acted().since(before)
@@ -595,12 +481,8 @@ func TestARelaunchingDecisionActsOnlyOnceItsLaunchingWriteLands(t *testing.T) {
 	}
 }
 
-// An operator's suspension of an idle claim whose claim write the server refuses leaves the claim
-// as the store holds it, in memory too, and the agent's capability standing. The runtime's stop
-// comes before the record, as it always has, so the process is stopped; the claim records it as the
-// row does. A machine a daemon start builds over the row reads the same. Once the store takes
-// writes and the window after the refusal has ended, a second suspension is written.
 func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	broker := h.withSecrets()
 	h.launch()
@@ -611,15 +493,16 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 	h.must(StreamTurnStart{Claim: h.token})
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
+	h.reportActivity()
 	if h.claim().Enrollment == nil {
 		t.Fatal("control: the idle claim holds no enrollment")
 	}
 	process := h.locator()
 
-	refusal := &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_suspended_by_check"`,
-		Severity: "ERROR", ConstraintName: "claims_suspended_by_check"}
+	refusal := &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
+		Severity: "ERROR", ConstraintName: "claims_state_check"}
 	h.store.fail("PutClaim", refusal)
-	err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
+	err := h.handle(RequestEnd{Claim: h.token})
 	if !errors.Is(err, refusal) {
 		t.Fatalf("the refused suspension answered %v, want the server's refusal", err)
 	}
@@ -642,24 +525,19 @@ func TestASuspendWhoseWriteIsRefusedLeavesTheClaimAsStored(t *testing.T) {
 
 	h.store.fail("PutClaim", nil)
 	h.advance(testProbe)
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); err != nil {
+	if err := h.handle(RequestEnd{Claim: h.token}); err != nil {
 		t.Fatalf("the second suspension answered %v", err)
 	}
-	if got, stored := h.state(), h.store.load(h.token).State; got != StateSuspended || stored != StateSuspended {
+	if got, stored := h.state(), h.store.load(h.token).State; got != StateQueued || stored != StateQueued {
 		t.Fatalf("after the second suspension memory reads %s and the row %s, want both suspended", got, stored)
 	}
 }
 
-// An operator's stop of a claim that holds its update round's unanswered task writes the retired
-// claim with the delete of that task in one transaction. The runtime's release comes before that
-// write, as it always has. A failure the rule owes leaves the retirement owed, the process
-// released, and the claim's next decision writes the row retired with no delivery. A refusal leaves
-// the claim as the store holds it, in memory too, the task held and the agent's capability
-// standing, as a machine built from the store reads it.
-func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
+func TestAStopWhoseWriteFailsLeavesTheClaimAsStored(t *testing.T) {
+	t.Parallel()
 	stopped := func(t *testing.T, fail error) (*harness, *fakeEnroller, Delivery, error) {
 		t.Helper()
-		h := updateHarness(t, PodUpdateContract)
+		h := updateHarness(t, podUpdateContract)
 		broker := h.withSecrets()
 		h.launch()
 		h.helloWithIdentity()
@@ -669,40 +547,42 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 		}
 		h.openUpdate(testRound, testReasons)
 		ask := h.unsentAsk(testRound)
-		h.store.fail("RetireDelivery", fail)
-		err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		h.reportActivity()
+		h.store.fail("PutClaim", fail)
+		err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator})
 		return h, broker, ask, err
 	}
 	t.Run("owed", func(t *testing.T) {
 		owed := brokenConnection()
-		h, _, _, err := stopped(t, owed)
+		h, _, ask, err := stopped(t, owed)
 		if !errors.Is(err, owed) {
 			t.Fatalf("the stop answered %v, want the store's failure", err)
 		}
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 		if releases := h.rt.CallsOf("Release"); len(releases) != 1 {
 			t.Fatalf("the runtime released %+v, want the process released once", releases)
 		}
 		h.m.mu.Lock()
-		owing := h.m.owedWrite != nil && h.m.owedWrite.retire != ""
+		owing := h.m.owedWrite != nil
 		h.m.mu.Unlock()
 		if !owing {
-			t.Fatal("the retirement is not owed")
+			t.Fatal("the stop's write is not owed")
 		}
 		if row := h.store.load(h.token); row.State != StateIdle {
 			t.Fatalf("control: the failed write left the row %s, want idle", row.State)
 		}
 
-		h.store.fail("RetireDelivery", nil)
-		if err := h.handle(RequestStop{Claim: h.token, By: SuspendedByOperator}); err != nil {
+		h.store.fail("PutClaim", nil)
+		if err := h.handle(RequestStop{Claim: h.token, By: AskedByOperator}); err != nil {
 			t.Fatalf("the claim's next decision answered %v", err)
 		}
 		row := h.store.load(h.token)
-		if row.State != StateRetired || row.Pending != nil {
-			t.Fatalf("after the claim's next decision the row reads %s holding %+v, want retired with no delivery", row.State, row.Pending)
+		if row.State != StateQueued || row.UpdateRound != testRound || row.Pending == nil || row.Pending.ID != ask.ID {
+			t.Fatalf("after the claim's next decision the row reads %s in round %q holding %+v, want queued in round %q holding its ask %s",
+				row.State, row.UpdateRound, row.Pending, testRound, ask.ID)
 		}
-		if releases := h.rt.CallsOf("Release"); len(releases) != 1 {
-			t.Fatalf("the runtime released %+v, want the one release", releases)
+		if releases := h.rt.CallsOf("Release"); len(releases) != 2 {
+			t.Fatalf("the runtime released %+v, want the first stop's release and the second's", releases)
 		}
 	})
 	t.Run("refused", func(t *testing.T) {
@@ -731,19 +611,8 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 	})
 }
 
-// A decision of the daemon made in the window after a refused claim write, while the claim's
-// writes wait, acts outside the machine only once its record is written, and the window's end
-// writes that record with no other event of the claim's: once the decision lets the process go, no
-// observation of it comes. A suspension of a live process stops the process first, as every one
-// does, and at the window's end it revokes the agent's capability, stops the registration and sends
-// the clean stop. At the window's end, a worker's exit releases the process, revokes and stops the
-// registration, and a failure from a provider error that cannot clear stops the process, revokes,
-// stops the registration and reports the failure. Where the write after the window is refused,
-// nothing is ever revoked.
 func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *testing.T) {
-	// inTheWindow is an idle claim, its capability enrolled and its session registered, in the
-	// window a refused write opened: the queue of a task of the outbox's, written with the claim in
-	// one transaction.
+	t.Parallel()
 	inTheWindow := func(t *testing.T) *recordFirst {
 		t.Helper()
 		r := recordFirstHarness(t, queuedClaim())
@@ -756,25 +625,23 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 		return r
 	}
 	for _, tc := range []struct {
-		name   string
-		decide func(r *recordFirst) error
-		to     ClaimState
-		// first is what the decision asks of the world before its record, and acts is all it asks
-		// once its record is written, first included; reports is the durable reports it makes then.
+		name        string
+		decide      func(r *recordFirst) error
+		to          ClaimState
 		first, acts acted
 		reports     []ClaimState
 	}{
 		{
-			name:   "an operator's suspension of the live process",
-			decide: func(r *recordFirst) error { return r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}) },
-			to:     StateSuspended, first: acted{suspends: 1}, acts: acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
+			name:   "a daemon suspension of the live process",
+			decide: func(r *recordFirst) error { return r.handle(RequestEnd{Claim: r.token}) },
+			to:     StateQueued, first: acted{suspends: 1}, acts: acted{suspends: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
 		},
 		{
 			name: "a worker's exit",
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateRetired, acts: acted{releases: 1, revocations: 1, registrationStops: 1},
+			to: StateQueued, acts: acted{releases: 1, revocations: 1, registrationStops: 1, cleanStops: 1},
 		},
 		{
 			name: "a failure from a provider error that cannot clear",
@@ -815,7 +682,6 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 				t.Fatalf("the decision in the window reported %v before its record was written, want nothing", got)
 			}
 
-			// Only the clock moves, past the window's end: no event of the claim's comes.
 			r.advance(testProbe)
 
 			if stored := r.store.load(r.token).State; stored != tc.to {
@@ -838,10 +704,10 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 	t.Run("the write after the window is refused, and nothing is ever revoked", func(t *testing.T) {
 		r := inTheWindow(t)
 		before := r.acted()
-		if err := r.handle(RequestSuspend{Claim: r.token, By: SuspendedByOperator}); !errors.Is(err, errWritesWait) {
+		if err := r.handle(RequestEnd{Claim: r.token}); !errors.Is(err, errWritesWait) {
 			t.Fatalf("the suspension in the window answered %v, want its write held", err)
 		}
-		r.s.refuseWhere(writesState(StateSuspended))
+		r.s.refuseWhere(writesState(StateQueued))
 		for range 3 {
 			r.advance(testProbe)
 			_ = r.staleTimer()
@@ -857,12 +723,8 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 	})
 }
 
-// A write the window after a refused claim write holds back owes nothing where its decision leaves
-// nothing to do outside the machine: a queue of a task of the outbox's changes memory only once the
-// store takes its write, so the window leaves no owed mark, and the first decision after the window
-// makes no claim write for it and logs no write made good, whose line an operator reads only as the
-// close of a write that did not take.
 func TestAWriteTheWindowHeldWithNothingToActOnOwesNothing(t *testing.T) {
+	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
 	h.reach(StateReady)
 	s.refuseCalls("PutClaim")

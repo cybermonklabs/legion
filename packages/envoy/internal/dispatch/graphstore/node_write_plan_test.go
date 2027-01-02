@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,52 +16,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// planBatchNodes is how many nodes the node write under test carries, and planBatchRoles how many
-// roles the claims under test claim, two claims each. A plan that reads the batch again for each
-// row of what drives it reads it that many times, which is what the checks below count. The
-// controls run that quadratic plan, so a larger batch makes them slower.
-//
-// The node batch's size is part of what TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce
-// proves. Under about 300 nodes the planner's plan for the append itself reads its batch again for
-// each row: at 200 nodes the append of the write held for its cause scans graph_nodes once for
-// each node under force_custom_plan and fails the check, not only its controls. 500 nodes hold it
-// with margin.
 const (
 	planBatchNodes = 500
 	planBatchRoles = 200
 )
 
-// TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce explains the statement queueAppend queues
-// after a node write of planBatchNodes block nodes, as each kind of writer queues it, over a
-// graph_nodes analyzed while it held the migrations' seed rows alone: the planner then estimates
-// the mark the node write left on the batch's rows at one row of the table, as it does in
-// production for a batch the table's statistics do not count yet. With hash and merge joins off,
-// a nested loop is all the planner has left, and under each plan-cache mode the plan must read
-// the batch once and graph_nodes through its primary key alone, one probe per node
-// (explaintest.RequireEachRowProbedOnce).
-//
-// The statement is the one the writer itself queued, with the arguments it bound (queuedBy), run
-// after the node write the same writer queued before it, in a transaction rolled back. Each
-// control is that statement with one of its two joins of the batch to graph_nodes as it stood
-// before (markedBefore, settledBefore), written with the helpers the append is written with and
-// bound at the parameters the statement binds its mark and its sentinel at (appendMark,
-// appendSentinel), so it cannot drift from the code it stands in for. It must plan and run, and
-// the check must fail on it, which is what shows the check can fail. A control is held to failing
-// under the custom plan alone: the generic plan cannot see the arrays and estimates each at ten
-// rows, so for the join as it stood it put the array outside and probed, and the quadratic plan
-// is the custom one, which a prepared statement takes for its first five executions and whenever
-// the generic plan costs more than they did. The control's generic reading is recorded beside it.
-//
-// The move as it stood is a control of the write with its cause in hand alone: for a write held
-// for its cause it also moves every node still at the sentinel, a value the statistics say every
-// seed row holds, so the planner estimated the move at every row of the table and probed by key
-// with no shape holding it to that.
-func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
+func TestTheNodeWritesAppendReadsThePreviousCauseOfEachNodeOnce(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool := database.Pool
+	for _, table := range []string{"graph_nodes", "graph_tuples"} {
+		if _, err := pool.Exec(ctx, `alter table `+table+` set (autovacuum_enabled = false)`); err != nil {
+			t.Fatalf("turn autovacuum off on %s: %v", table, err)
+		}
+	}
 	analyzeNearEmpty(t, ctx, pool)
 	keys := explaintest.NewIndexKeys(pool)
 
@@ -72,12 +44,12 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 	for index := range nodes {
 		id := fmt.Sprintf("%s#b%05d", document, index)
 		nodes[index] = Node{
-			Kind: "block", ID: id, Supertag: "block",
+			Type: TypeBlock, ID: id,
 			Visibility: VisibilityProject, State: StateLive,
 			MadeAt: at, MadeBy: who, SourceEvent: NoEvent, Restates: true,
 		}
 		memberships[index] = Tuple{
-			FromKind: "block", FromID: id, Kind: "in_document", ToKind: "artifact", ToID: document,
+			FromKind: "block", FromID: id, Kind: LinkInDocument, ToKind: "artifact", ToID: document,
 			At: at, Who: who, SourceEvent: NoEvent, Asserted: true,
 		}
 	}
@@ -113,12 +85,28 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 		},
 	} {
 		t.Run(writer.name, func(t *testing.T) {
-			queued := queuedBy(t, writer.write)
-			if len(queued) != 3 {
-				t.Fatalf("the writer queued %d statements, want the node write's two and the append", len(queued))
+			queued := slices.DeleteFunc(queuedBy(t, writer.write), boundsTheAppend)
+			if len(queued) != 4 {
+				t.Fatalf("the writer queued %d statements besides the append's bound, want the supertag check, the node write's two and the append", len(queued))
 			}
-			nodeWrite, appended := queued[:2], queued[2]
-			explaintest.RequireEachRowProbedOnce(t, ctx, pool, keys, storeKeys, "the append", nodeWrite, appended)
+			nodeWrite, appended := queued[:3], queued[3]
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainAfter(t, ctx, pool, nodeWrite, appended, mode, "json")
+				forbidden, _ := explaintest.UnprobedReads(t, keys, plan, storeKeys)
+				if len(forbidden) != 0 {
+					t.Errorf("the append under %s reads its batch or store outside the index probes: %v", mode, forbidden)
+				}
+				var reads float64
+				for _, node := range explaintest.Nodes(t, plan) {
+					if node.Relation == "graph_nodes" && node.Alias == "g" {
+						reads += node.Loops
+					}
+				}
+				if reads != float64(len(nodes)) {
+					t.Errorf("the append under %s read the previous cause %.0f times for %d nodes, want one read per node",
+						mode, reads, len(nodes))
+				}
+			}
 			mark := explaintest.Parameter(t, appended.SQL, appendMark)
 			sentinel := explaintest.Parameter(t, appended.SQL, appendSentinel)
 			for _, control := range writer.controls {
@@ -131,20 +119,79 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 	}
 }
 
-// TestTheClaimArmsProbeEachClaimOfTheirBatchOnce explains the claim arms WriteArms builds for
-// planBatchRoles roles - each role's page part_of the role, and the role held_by a session other
-// than the one the log holds it by, as the publisher's record and the role backfill state them -
-// over a graph_tuples analyzed while it held the migrations' seed rows alone, so the planner
-// estimates the repeat key's rows and each claim's far ends at one row. The log's held_by tuples
-// are appended in the explaining transaction, before the arms, so every held_by claim retracts
-// one far end and asserts another. Under each plan-cache mode the plan must read the batch once
-// and graph_tuples through an index keyed on what it probes, one probe per row
-// (explaintest.RequireEachRowProbedOnce); the control is the arms as they stood before
-// (claimArmsBefore), which joined the claims to the rows they read of themselves and to
-// graph_tuples, and the check must fail on it under both.
-func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
+func TestTheNodeInsertReadsEachDocumentOfItsBlocksOnce(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
+	pool := database.Pool
+	at := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	who := model.Actor{Kind: "user", ID: "alice"}
+	documents := []string{"PLAN-1/spec", "PLAN-1/notes-md"}
+	for _, document := range documents {
+		writeNode(t, ctx, database, ArtifactNode(document, "PLAN", "", who, at))
+	}
+	analyzeNearEmpty(t, ctx, pool)
+	keys := explaintest.NewIndexKeys(pool)
+	nodes := make([]Node, planBatchNodes)
+	each := make([]string, planBatchNodes)
+	for index := range nodes {
+		each[index] = documents[index%len(documents)]
+		nodes[index] = Node{
+			Type: TypeBlock, ID: fmt.Sprintf("%s#b%05d", each[index], index),
+			Visibility: VisibilityProject, State: StateLive, Project: "PLAN",
+			MadeAt: at, MadeBy: who, SourceEvent: NoEvent, Restates: true,
+		}
+	}
+	queued := queuedBy(t, func(b *store.WriteBatch) error {
+		QueueNodes(b, PlanUncaused(nodes, nil))
+		return nil
+	})
+	inserted := slices.IndexFunc(queued, func(statement explaintest.Statement) bool {
+		return strings.Contains(statement.SQL, "insert into graph_nodes")
+	})
+	if inserted < 0 {
+		t.Fatalf("the write queued no insert of nodes in its %d statements", len(queued))
+	}
+	insert := queued[inserted]
+	documentsRead := func(statement explaintest.Statement, mode string) float64 {
+		plan := explaintest.ExplainAfter(t, ctx, pool, queued[:inserted], statement, mode, "json")
+		if forbidden, _ := explaintest.UnprobedReads(t, keys, plan, storeKeys); len(forbidden) != 0 {
+			t.Errorf("the insert under %s reads the store outside the index probes: %v", mode, forbidden)
+		}
+		var reads float64
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation == "graph_nodes" && node.Alias == "g" {
+				reads += node.Loops
+			}
+		}
+		return reads
+	}
+	last := len(insert.Args) - 1
+	if named, ok := insert.Args[last].([]string); !ok || !slices.Equal(named, documents) {
+		t.Fatalf("the insert's last argument is %v, want the documents of its blocks, each once", insert.Args[last])
+	}
+	perBlock := explaintest.Statement{SQL: insert.SQL, Args: append(slices.Clone(insert.Args[:last]), each)}
+	for _, mode := range explaintest.PlanCacheModes {
+		if reads := documentsRead(insert, mode); reads != float64(len(documents)) {
+			t.Errorf("the insert under %s reads a document %.0f times for %d blocks of %d documents, want each document once",
+				mode, reads, len(nodes), len(documents))
+		}
+		if reads := documentsRead(perBlock, mode); reads != float64(len(nodes)) {
+			t.Errorf("handed a document for each block, the insert under %s reads %.0f, want %d: this test counts no reads", mode, reads, len(nodes))
+		}
+	}
+}
+
+func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
+	ctx := context.Background()
+	for _, guard := range repeatGuards {
+		t.Run(guard.name, func(t *testing.T) {
+			requireTheClaimArmsProbeEachClaimOnce(t, ctx, guard.open(t, ctx), guard.indexes)
+		})
+	}
+}
+
+func requireTheClaimArmsProbeEachClaimOnce(t *testing.T, ctx context.Context, database *store.Store, repeatIndexes []string) {
+	t.Helper()
 	pool := database.Pool
 	analyzeNearEmpty(t, ctx, pool)
 	keys := explaintest.NewIndexKeys(pool)
@@ -157,16 +204,16 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 	for index := range planBatchRoles {
 		role := fmt.Sprintf("plan-role-%04d", index)
 		logged = append(logged, Tuple{
-			FromKind: KindRole, FromID: role, Kind: TupleHeldBy, ToKind: KindSession, ToID: "plan-session-before",
+			FromKind: KindRole, FromID: role, Kind: LinkHeldBy, ToKind: KindSession, ToID: "plan-session-before",
 			At: at, Who: who, SourceEvent: before, Asserted: true,
 		})
 		claims = append(claims,
 			Claim{
-				FromKind: KindPage, FromID: RolePageID(role), Kind: TuplePartOf, ToKind: KindRole, ToID: role,
+				FromKind: KindPage, FromID: RolePageID(role), Kind: LinkPartOf, ToKind: KindRole, ToID: role,
 				At: at, Who: who, SourceEvent: cause,
 			},
 			Claim{
-				FromKind: KindRole, FromID: role, Kind: TupleHeldBy, ToKind: KindSession, ToID: "plan-session-now",
+				FromKind: KindRole, FromID: role, Kind: LinkHeldBy, ToKind: KindSession, ToID: "plan-session-now",
 				At: at, Who: who, SourceEvent: cause,
 			})
 	}
@@ -181,47 +228,33 @@ func TestTheClaimArmsProbeEachClaimOfTheirBatchOnce(t *testing.T) {
 	}
 	claimArms := explaintest.Statement{SQL: "with " + arms + "\nselect 1", Args: params}
 	explaintest.RequireEachRowProbedOnce(t, ctx, pool, keys, storeKeys, "the claim arms", prior, claimArms)
+	requireRepeatProbedThrough(t, ctx, database, repeatIndexes, prior, claimArms)
 	explaintest.RequireTheCheckFails(t, ctx, pool, keys, storeKeys, "the claim arms as they stood",
 		explaintest.PlanCacheModes, prior, explaintest.Statement{SQL: "with " + claimArmsBefore(first) + "\nselect 1", Args: params})
 }
 
-// analyzeNearEmpty analyzes the store's two tables as the migrations left them, before the test
-// writes anything: the statistics a production store holds of rows a batch has not reached yet.
 func analyzeNearEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `analyze graph_nodes, graph_tuples`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze graph_nodes, graph_tuples`); err != nil {
 		t.Fatalf("analyze the store's tables: %v", err)
 	}
 }
 
-// storeKeys are the tables a batch of the store's writers is probed against, each with the one
-// index a probe of it must take where it has one: graph_nodes its primary key, graph_tuples any
-// index whose first column the probe keys (explaintest.UnprobedReads).
 var storeKeys = map[string]string{"graph_nodes": "graph_nodes_pkey", "graph_tuples": explaintest.AnyIndex}
 
-// queuedBy is every statement write queues on a write phase's batch, as it queued them, none of
-// them run (explaintest.BatchedBy).
 func queuedBy(t *testing.T, write func(*store.WriteBatch) error) []explaintest.Statement {
 	t.Helper()
 	return explaintest.BatchedBy(t, func(tx pgx.Tx) error { return store.RunWrite(context.Background(), tx, write) })
 }
 
-// appendControl is one part of the append as queueAppend wrote it before its probe, given the
-// parameters the append binds its mark and its sentinel at (appendMark, appendSentinel).
 type appendControl func(mark, sentinel string) explaintest.Part
 
-// appendMark and appendSentinel find the parameters of the mark and of the sentinel in the append
-// a writer queued: the read of the marks and the move test the probed row by markedBy, and the
-// move reads the sentinel as a boolean beside that row's source_event. Read off the statement, a
-// control binds them where the statement does, whatever number of arrays the append binds first.
 var (
 	appendMark = regexp.MustCompile(strings.Replace(regexp.QuoteMeta(markedBy("held", "PARAMETER")),
 		"PARAMETER", `(\$[0-9]+)`, 1))
 	appendSentinel = regexp.MustCompile(`(\$[0-9]+)::boolean and held\.source_event = `)
 )
 
-// markedBefore is the append's read of the marks as queueAppend wrote it before its probe: the
-// batch joined to graph_nodes, written with the helpers the append is written with.
 func markedBefore(mark, _ string) explaintest.Part {
 	return explaintest.Part{Name: "the read of the marks", Opens: "marked as (", Closes: "based as (", Text: `marked as (
 			select written.*, ` + markAttributes("held") + ` & ~written.skip as attributes
@@ -231,8 +264,6 @@ func markedBefore(mark, _ string) explaintest.Part {
 		`}
 }
 
-// settledBefore is the append's move as queueAppend wrote it before its probe: graph_nodes
-// updated from the batch joined to it, written with the helpers the append is written with.
 func settledBefore(mark, sentinel string) explaintest.Part {
 	return explaintest.Part{Name: "the move", Opens: "settled as (", Closes: "insert into graph_tuples", Text: `settled as (
 			update graph_nodes set source_event = ` + causeOf("written.cause") + `
@@ -245,9 +276,6 @@ func settledBefore(mark, sentinel string) explaintest.Part {
 		`}
 }
 
-// claimArmsBefore is claimArms as it stood before its probes, written with the helpers claimArms
-// is written with: the claims joined to the far ends they read, and their stated rows to
-// themselves and to graph_tuples.
 func claimArmsBefore(first int) string {
 	return `graph_claims as (
 	select claim.from_kind, claim.from_id, claim.kind, claim.to_kind, claim.to_id, claim.at, claim.who,
@@ -292,6 +320,6 @@ graph_claims_written as (
 			and once.to_kind <> '` + KindValue + `' and once.source_event <> 0
 		where restated.position = stated.position
 	)
-	order by position, step` + relationRepeatKey + `
+	order by position, step` + repeatKey + `
 )`
 }

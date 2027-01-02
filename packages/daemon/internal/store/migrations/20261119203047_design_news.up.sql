@@ -141,15 +141,47 @@
 -- needs four statements first, run with this release's daemon stopped: that release refuses an
 -- outbox payload member it does not know, keeps this release's news and its carried copy on a
 -- delivery it writes over, and reads a task queued for news alone as its claim's phase task. The
--- statements, and why each is needed, are in docs/kubernetes.md under "Rolling back the release
--- that tells a holder of an approved new version". They clear carried_news, so the credit of a
--- confirmed delivery whose turn's result had not come goes with it, and this release tells that
--- news again after the roll forward; a credit already folded into design_news_told stands, and so
+-- statements are the way back that closes this header (migrations.WayBack). They clear
+-- carried_news, so the credit of a confirmed delivery whose turn's result had not come goes with
+-- it, and this release tells that news again after the roll forward; a credit already folded into
+-- design_news_told stands, and so
 -- does every column the earlier release leaves alone (carried_ran on a row with no copy counts for
 -- nothing). The outbox and pending_task_deliveries hold the rows of every project that shares the
 -- database, so every daemon of one database moves to this release, and back, together.
 --
+-- while this release still runs, take one step where it applies. It applies only
+-- where gates.design gates spec and not criteria: the key is unset, root-issues, or a list such as
+-- [spec]. Under such a setting, this release holds a tree on a criteria row too, once its root
+-- registered its Verification document as criteria (record.JoinsByRegistration). The earlier
+-- release reads only the steps the deployment gates: its TreeGate.Open reads the rows of
+-- RequiredSteps alone, and it ignores a row of a step it does not gate. So a tree that this release
+-- holds on a registered criteria row, whose new Verification version waits for a person's approval,
+-- opens on spec alone after the rollback: its merger starts, and its children are released. Under
+-- such a setting, run this read before the rollback to find those trees:
+--   select issue from design_gates where step = 'criteria' and approved_version is distinct from latest_version;
+-- If the read names a tree, park that tree's root before the rollback. A tree that may merge on its
+-- approved spec alone needs no park. Under a gates.design list that names criteria, the earlier
+-- release holds such a tree on its criteria row too. Under off, neither release holds a tree on a
+-- criteria row. So under either of those two settings, a tree that the read names needs no park.
+-- The four statements below run with this release's daemon stopped.
+--
 -- There is no down file: migrations here are forward-only.
+--
+-- The first statement deletes each news-only start, whose news stays owed in design_news_told. The
+-- second takes holds out of each entry of a design-gates publish and leaves the step and the
+-- document. The third deletes each pending task that was queued for news alone, so no row holds
+-- the news_only mark. The fourth takes the news, and the copy of it a prompt carried, off each task
+-- delivery that is still pending. Stop this release's daemon, run them, and then start the release
+-- before it.
+--
+-- delete from outbox where kind = 'supervise' and payload ? 'news';
+-- update outbox set payload = jsonb_set(payload, '{gates}',
+--     (select coalesce(jsonb_agg(gate - 'holds' order by position), '[]'::jsonb)
+--       from jsonb_array_elements(payload -> 'gates') with ordinality as entry (gate, position)))
+--   where kind = 'design_gates_publish' and jsonb_typeof(payload -> 'gates') = 'array';
+-- delete from pending_task_deliveries where news_only;
+-- update pending_task_deliveries set design_news = null, carried_news = null
+--   where design_news is not null or carried_news is not null;
 create table design_news_told (
   issue text not null references issues (key) on delete cascade,
   audience text not null check (audience in ('holder', 'architect')),

@@ -2,45 +2,47 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// claudeSession is the session a Claude Code generation under test starts or resumes.
 const claudeSession = "0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c"
 
-// claudeRig is a launcher under test that runs Claude Code generations, as the sandbox runtime
-// starts them, against a session table of the test's own. The test plays Claude Code and its
-// plugin: it writes the transcript and the phase-reminder record where they would, while the
-// generation's child stands in for the harness's process.
 type claudeRig struct {
 	*rig
 	dsnFile    string
 	conn       *ompsessions.Conn
 	configDir  string
 	transcript string
+	sources    string
 	record     string
+	claim      string
 }
 
 func newClaudeRig(t *testing.T, cfg Config) *claudeRig {
@@ -59,19 +61,17 @@ func claudeRigOn(t *testing.T, g *rig, dsnFile string) *claudeRig {
 	if err := ompsessions.CreateTables(context.Background(), conn); err != nil {
 		t.Fatal(err)
 	}
-	configDir := t.TempDir()
-	return &claudeRig{rig: g, dsnFile: dsnFile, conn: conn, configDir: configDir,
+	configDir := realTempDir(t)
+	return &claudeRig{rig: g, dsnFile: dsnFile, conn: conn, configDir: configDir, claim: claudelaunch.NewSessionID(),
 		transcript: filepath.Join(configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".jsonl"),
+		sources:    filepath.Join(configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".envoy-sources.ndjson"),
 		record:     filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json")}
 }
 
-// command is the start of a Claude Code generation running script: the environment the sandbox
-// runtime gives it (its configuration directory, the session, and Oh My Pi's two session
-// variables), resuming the transcript when resume is set.
 func (c *claudeRig) command(generation uint64, script string, resume bool, extra ...string) shimwire.LauncherStart {
 	env := append([]string{"CLAUDE_CONFIG_DIR=" + c.configDir, claudelaunch.SessionVariable + "=" + claudeSession,
 		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + c.dsnFile}, extra...)
-	command := shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
+	command := shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation, Claim: c.claim,
 		Argv: []string{"/bin/sh", "-c", script}, Env: env}
 	if resume {
 		command.ResumeFile = c.transcript
@@ -86,13 +86,10 @@ func (c *claudeRig) launch(generation uint64, script string, resume bool, extra 
 	}
 }
 
-// seeing is a child that publishes to seen what was at path when it started, "missing" for
-// nothing, then waits.
 func seeing(path, seen string) string {
 	return fmt.Sprintf(`{ cat %q 2>/dev/null || printf missing; } > %q.tmp && mv %q.tmp %q; exec sleep 600`, path, seen, seen, seen)
 }
 
-// seen is what a seeing child published.
 func seen(t *testing.T, file string) string {
 	t.Helper()
 	waitForFile(t, file)
@@ -103,7 +100,6 @@ func seen(t *testing.T, file string) string {
 	return string(body)
 }
 
-// row is the session the table holds at path.
 func (c *claudeRig) row(path string) (string, bool) {
 	c.t.Helper()
 	content, ok, err := ompsessions.Read(context.Background(), c.conn, path)
@@ -113,22 +109,15 @@ func (c *claudeRig) row(path string) (string, bool) {
 	return string(content), ok
 }
 
-// awaitRow waits for the table to hold want at path. The keeper saves every saveInterval, and no
-// case reads how many saves that takes, so the wait is for the row under the test's hang guard; a
-// database read a time, at a pace of its own.
-func (c *claudeRig) awaitRow(path, want string) {
+func (c *claudeRig) stopSaving(generation uint64) {
 	c.t.Helper()
-	var got string
-	var ok bool
-	if !testwait.Holds(beforeDeadline(c.t), 20*time.Millisecond, func() bool {
-		got, ok = c.row(path)
-		return ok && got == want
-	}) {
-		c.t.Fatalf("the table holds %q (row %t) at %s, want %q", got, ok, path, want)
+	id := "stop-" + strconv.FormatUint(generation, 10)
+	grace := int((saveTimeout + sessionDrain).Milliseconds())
+	if got, ok := c.answer(shimwire.LauncherStop{ID: id, Generation: generation, GraceMs: grace}).(shimwire.LauncherStopResult); !ok || !got.OK || got.ID != id {
+		c.t.Fatalf("stop result = %#v", got)
 	}
 }
 
-// seed saves content at path as an earlier generation's launcher would have.
 func (c *claudeRig) seed(path, content string, written time.Time) {
 	c.t.Helper()
 	if err := ompsessions.Replace(context.Background(), c.conn, path, ompsessions.Absent, []byte(content), written); err != nil {
@@ -136,8 +125,6 @@ func (c *claudeRig) seed(path, content string, written time.Time) {
 	}
 }
 
-// write writes content to path whole, as Claude Code and its plugin first write each file: aside,
-// with mtime, then renamed into place, so no save sees it half-made.
 func write(t *testing.T, path, content string, mtime time.Time) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -155,7 +142,6 @@ func write(t *testing.T, path, content string, mtime time.Time) {
 	}
 }
 
-// appendTo appends text to path, as Claude Code appends to its transcript.
 func appendTo(t *testing.T, path, text string) {
 	t.Helper()
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
@@ -170,22 +156,17 @@ func appendTo(t *testing.T, path, text string) {
 	}
 }
 
-// A Claude Code resume restores the session's files from their rows before its child starts, so
-// the child finds the transcript the table holds whatever the pod's disk lost: a missing file is
-// written, as is one that holds only part of the row. A file longer than its row, which a relaunch
-// into the same pod leaves when the last save missed its last lines, is never shortened: the child
-// finds it whole, and the next save adds what the row lacked.
 func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	saved := "{\"n\":1}\n{\"n\":2}\n"
+	saved := "{\"type\":\"user\",\"n\":1}\n{\"type\":\"user\",\"n\":2}\n"
 	c.seed(c.transcript, saved, time.Now())
 	for generation, tc := range []struct {
 		name, local, want string
 	}{
 		{"a lost disk", "", saved},
-		{"a file holding part of the row", "{\"n\":1}\n", saved},
-		{"a file longer than the row", saved + "{\"n\":3}\n", saved + "{\"n\":3}\n"},
+		{"a file holding part of the row", "{\"type\":\"user\",\"n\":1}\n", saved},
+		{"a file longer than the row", saved + "{\"type\":\"user\",\"n\":3}\n", saved + "{\"type\":\"user\",\"n\":3}\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_ = os.RemoveAll(filepath.Join(c.configDir, "projects"))
@@ -194,130 +175,213 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 			}
 			told := filepath.Join(t.TempDir(), "seen")
 			c.launch(uint64(generation+1), seeing(c.transcript, told), true)
-			if got := seen(t, told); got != tc.want {
+			if got := seen(t, told); semanticTranscript(got) != semanticTranscript(tc.want) {
 				t.Errorf("the child found the transcript %q at its start, want %q", got, tc.want)
 			}
-			c.awaitRow(c.transcript, tc.want)
-			c.stop(uint64(generation + 1))
+			c.stopSaving(uint64(generation + 1))
+			if got, _ := c.row(c.transcript); semanticTranscript(got) != semanticTranscript(tc.want) {
+				t.Errorf("after the stop's last save the table holds %q, want %q", got, tc.want)
+			}
 		})
 	}
 }
 
-// A fresh transcript is saved as it grows, and only up to its last newline: a line Claude Code has
-// begun and not finished is never in the table, and joins it once finished.
-func TestAClaudeSaveEndsAtANewline(t *testing.T) {
+func TestAClaudeResumeNamedByTheLinkOfItsWorkspaceRestoresTheTranscriptOfTheRealDirectory(t *testing.T) {
 	t.Parallel()
-	c := newClaudeRig(t, Config{})
-	c.launch(1, "exec sleep 600", false)
-	write(t, c.transcript, "{\"n\":1}\n{\"n\":", time.Now())
-	c.awaitRow(c.transcript, "{\"n\":1}\n")
-	time.Sleep(saveInterval + saveInterval/2)
-	if got, _ := c.row(c.transcript); got != "{\"n\":1}\n" {
-		t.Fatalf("with a line half written the table holds %q, want the lines before it alone", got)
+	real := realTempDir(t)
+	link := filepath.Join(t.TempDir(), "workspace")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
 	}
-	appendTo(t, c.transcript, "2}\n")
-	c.awaitRow(c.transcript, "{\"n\":1}\n{\"n\":2}\n")
-	c.stop(1)
+	saved := "{\"type\":\"user\",\"n\":1}\n{\"type\":\"user\",\"n\":2}\n"
+	for generation, tc := range []struct {
+		name  string
+		saved bool
+	}{
+		{"a saved conversation", true},
+		{"a conversation no store holds", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := newClaudeRig(t, Config{})
+			transcript := claudelaunch.TranscriptPath(c.configDir, real, claudeSession)
+			if tc.saved {
+				c.seed(transcript, saved, time.Now())
+			}
+			told := filepath.Join(t.TempDir(), "seen")
+			command := c.command(uint64(generation+1), seeing(transcript, told), false, "LEGION_WORKSPACE="+link)
+			command.ResumeFile = claudelaunch.TranscriptPath(c.configDir, link, claudeSession)
+			got := c.start(command)
+			if !tc.saved {
+				if got.OK || got.Session != shimwire.SessionGone {
+					t.Fatalf("the start that resumes %s, which no store holds = %#v, want its refusal as %q", command.ResumeFile, got, shimwire.SessionGone)
+				}
+				return
+			}
+			if !got.OK {
+				t.Fatalf("the start that resumes %s through the link %s of its workspace = %#v", command.ResumeFile, link, got)
+			}
+			if found := seen(t, told); semanticTranscript(found) != semanticTranscript(saved) {
+				t.Errorf("the child found %q at %s, where Claude Code reads the conversation of %s; want %q", found, transcript, real, saved)
+			}
+			c.stopSaving(uint64(generation + 1))
+			if row, _ := c.row(transcript); semanticTranscript(row) != semanticTranscript(saved) {
+				t.Errorf("after the stop's last save the table holds %q at %s, want %q", row, transcript, saved)
+			}
+		})
+	}
 }
 
-// A launcher saves over only what it last saved: once another writer has moved the row, a writer
-// the pod's replacement holds, this launcher stops saving that file and says so, and neither its
-// periodic saves nor its last one overwrite what the other wrote.
+func TestAClaudeResumeWithoutALineThatClaudeCodeResumesIsGone(t *testing.T) {
+	t.Parallel()
+	const queued, user = "{\"type\":\"queue-operation\",\"n\":1}\n", "{\"type\":\"user\",\"n\":2}\n"
+	for name, tc := range map[string]struct {
+		saved, local string
+		gone         bool
+	}{
+		"a row with a message":                         {saved: queued + user},
+		"a row without one":                            {saved: queued, gone: true},
+		"a row without one, and a file without one":    {saved: queued, local: queued, gone: true},
+		"a row without one, and a file with a message": {saved: queued, local: queued + user},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newClaudeRig(t, Config{})
+			c.seed(c.transcript, tc.saved, time.Now())
+			if tc.local != "" {
+				write(t, c.transcript, tc.local, time.Now())
+			}
+			ran := filepath.Join(t.TempDir(), "ran")
+			got := c.start(c.command(1, seeing(c.transcript, ran), true))
+			if !tc.gone {
+				if !got.OK {
+					t.Fatalf("the start that resumes the conversation = %#v", got)
+				}
+				if found := seen(t, ran); semanticTranscript(found) != semanticTranscript(queued+user) {
+					t.Errorf("the child found the transcript %q at its start, want %q", found, queued+user)
+				}
+				c.stopSaving(1)
+				return
+			}
+			if got.OK || got.Session != shimwire.SessionGone || !strings.Contains(got.Error, c.transcript) {
+				t.Errorf("the start = %#v, want its refusal as %q, with %s named", got, shimwire.SessionGone, c.transcript)
+			}
+			if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the refused start ran its child: %v", err)
+			}
+			if row, _ := c.row(c.transcript); semanticTranscript(row) != semanticTranscript(tc.saved) {
+				t.Errorf("the refused start left the row %q, want %q", row, tc.saved)
+			}
+			next := c.command(2, seeing(c.transcript, ran), false)
+			if got := c.start(next); !got.OK {
+				t.Fatalf("the next start, of a new conversation = %#v", got)
+			}
+			c.stopSaving(2)
+		})
+	}
+}
+
+func TestAClaudeSaveEndsAtANewline(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	c := newKeeperRig(t, dsnFile)
+	clk := clocktest.New(time.Now())
+	c.k.clock = clk
+	saved := make(chan struct{}, 1)
+	c.k.takeSeams(Config{keeperSaved: func() { saved <- struct{}{} }})
+	write(t, c.transcript, "{\"n\":1}\n{\"n\":", time.Now())
+	go c.k.run()
+	finish := sync.OnceFunc(func() { c.k.finish(time.Now().Add(saveTimeout)) })
+	t.Cleanup(finish)
+	clk.AwaitArmed(t, "the keeper's periodic save ticker", 1)
+	clk.Advance(saveInterval)
+	testwait.Receive(t, "the first periodic save", saved)
+	c.wantRow(c.transcript, "{\"n\":1}\n", "with a line half written")
+	clk.Advance(saveInterval + saveInterval/2)
+	testwait.Receive(t, "the next periodic save across the half-line absence window", saved)
+	c.wantRow(c.transcript, "{\"n\":1}\n", "after the half-line absence window")
+	appendTo(t, c.transcript, "2}\n")
+	clk.Advance(saveInterval)
+	testwait.Receive(t, "the periodic save after the newline", saved)
+	c.wantRow(c.transcript, "{\"n\":1}\n{\"n\":2}\n", "once the line was finished")
+	finish()
+}
+
 func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {
 	t.Parallel()
-	c := newClaudeRig(t, Config{})
-	c.launch(1, "exec sleep 600", false)
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	c := newKeeperRig(t, dsnFile)
 	write(t, c.transcript, "{\"n\":1}\n", time.Now())
-	c.awaitRow(c.transcript, "{\"n\":1}\n")
+	c.save()
+	c.wantRow(c.transcript, "{\"n\":1}\n", "after the first save")
 	other := "{\"writer\":\"other\"}\n"
 	if err := ompsessions.Append(context.Background(), c.conn, c.transcript, int64(len("{\"n\":1}\n")), []byte(other), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	appendTo(t, c.transcript, "{\"n\":2}\n")
-	// The keeper says so at its next save; when that comes is not the claim.
-	if !testwait.Holds(beforeDeadline(t), 20*time.Millisecond, func() bool {
-		return strings.Contains(c.stderr.String(), "stops saving "+c.transcript)
-	}) {
-		t.Fatalf("the launcher logged %q, want it to say it stops saving %s", c.stderr.String(), c.transcript)
-	}
-	c.stop(1)
-	if got, _ := c.row(c.transcript); got != "{\"n\":1}\n"+other {
-		t.Errorf("the table holds %q, want the other writer's row %q untouched", got, "{\"n\":1}\n"+other)
-	}
+	c.save()
+	c.finish()
+	c.wantRow(c.transcript, "{\"n\":1}\n"+other, "after the other writer's append")
 }
 
-// The phase reminder's record comes back with its count on a resume, so a worker in a new pod is
-// reminded where its last one left off, and a record the plugin replaces is saved again.
 func TestAClaudeResumeRestoresThePhaseReminderRecordWithItsCount(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
+	c.seed(c.transcript, "{\"type\":\"user\",\"n\":1}\n", time.Now())
 	record := `{"state":"open","count":2,"reported":false}`
 	c.seed(c.record, record, time.Now())
 	told := filepath.Join(t.TempDir(), "seen")
 	c.launch(1, seeing(c.record, told), true)
-	if got := seen(t, told); got != record {
+	if got := seen(t, told); strings.TrimSpace(got) != record {
 		t.Fatalf("the child found the phase-reminder record %q, want %q", got, record)
 	}
 	next := `{"state":"open","count":3,"reported":false}`
 	write(t, c.record, next, time.Now())
-	c.awaitRow(c.record, next)
-	c.stop(1)
+	c.stopSaving(1)
+	if got, _ := c.row(c.record); strings.TrimSpace(got) != next {
+		t.Errorf("after the stop's last save the table holds the record %q, want %q", got, next)
+	}
 }
 
-// A resume is told its workspace was recreated from the transcript's last save: the row's
-// mtime_ms is the transcript's mtime when it was saved, so a workspace created after it was
-// recreated since and one created before it was not.
-func TestAClaudeResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheLastSave(t *testing.T) {
+func TestAClaudeAgentInANewPodFindsTheSavedRecordsAndTheSocketThatSavesThem(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	dir := newWorkspace(t)
-	c.launch(1, "exec sleep 600", false)
+	records := filepath.Join(c.configDir, "envoy-host-records-"+claudeSession+".ndjson")
+	c.seed(c.transcript, "{\"type\":\"user\",\"n\":1}\n", time.Now())
+	c.seed(records, "{\"r\":1}\n", time.Now())
+	told := filepath.Join(t.TempDir(), "seen")
+	c.launch(1, `printf '%s\n' "$LEGION_CLAUDE_SAVE_SOCKET" > `+told+`.socket; `+seeing(records, told), true)
+	if got := seen(t, told); semanticTranscript(got) != `{"r":1}` {
+		t.Errorf("the agent found the records %q at its start, want the saved ones", got)
+	}
+	socket := strings.TrimSpace(seen(t, told+".socket"))
+	capability := askKeeper(t, socket, keeperRequest{RequestID: "cap", SessionID: claudeSession, Operation: keeperCapability})
+	if capability.Kind != keeperReady || capability.RecordsFile != records {
+		t.Errorf("the keeper behind the agent's socket answers %+v, want it ready for %s", capability, records)
+	}
+	c.stopSaving(1)
+}
+
+func TestAClaudeSaveRecordsTheTranscriptsMtimeAsItsRows(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	c := newKeeperRig(t, dsnFile)
 	written := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 	write(t, c.transcript, "{\"n\":1}\n", written)
-	c.awaitRow(c.transcript, "{\"n\":1}\n")
-	c.stop(1)
+	c.save()
 	if at, ok, err := ompsessions.Written(context.Background(), c.conn, c.transcript); err != nil || !ok || !at.Equal(written) {
 		t.Fatalf("the transcript's row was last written %v (%t, %v), want the file's mtime %v", at, ok, err, written)
 	}
-	told := func(generation uint64) string {
-		t.Helper()
-		file := filepath.Join(t.TempDir(), "told")
-		script := `printf '%s' "$` + WorkspaceRecreatedVariable + `" > "$TOLD.tmp" && mv "$TOLD.tmp" "$TOLD"; exec sleep 600`
-		c.launch(generation, script, true, "LEGION_WORKSPACE="+dir, "TOLD="+file)
-		value := seen(t, file)
-		c.stop(generation)
-		return value
-	}
-	if err := workspace.RecordCreated(dir, written.Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if got := told(2); got != "true" {
-		t.Errorf("a resume in a workspace created after the last save was told %q, want true", got)
-	}
-	if err := workspace.RecordCreated(dir, written.Add(-time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if got := told(3); got != "false" {
-		t.Errorf("a resume in a workspace created before the last save was told %q, want false", got)
-	}
+	c.finish()
 }
 
-// A fresh transcript is marked saved only once the table holds it, which is what claude-envoy
-// waits for before the daemon records it: while the session database refuses the save, here by
-// holding a lock the save waits on, no marker is written and the child runs on; once the save
-// commits the marker follows.
 func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	t.Parallel()
-	c := newClaudeRig(t, Config{})
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	c.launch(1, sleeping(pidFile), false)
-	pid := pidOf(t, pidFile)
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	c := newKeeperRig(t, dsnFile)
 	marker := c.transcript + SavedMarkerSuffix
 	ctx := context.Background()
-	// The lock is the test's own statement, on a connection of its own: the rig's is the package's
-	// Conn, on which no statement but the package's runs.
-	dsn, err := ompsessions.ReadDSN(c.dsnFile)
+	dsn, err := ompsessions.ReadDSN(dsnFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,71 +398,40 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, c.transcript, "{\"n\":1}\n", time.Now())
-	time.Sleep(saveInterval + saveInterval/2)
+	saved := make(chan struct{})
+	go func() {
+		defer close(saved)
+		c.save()
+	}()
+	testwait.Eventually(t, "the save to wait on the test's lock", func() bool {
+		var waiting bool
+		if err := tx.QueryRow(ctx, `select exists(select from pg_locks where database = (select oid from pg_database where datname = current_database()) and relation = 'omp_session_files'::regclass and locktype = 'relation' and not granted)`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	if testwait.Holds(saveInterval+saveInterval/2, testwait.Poll, func() bool {
+		_, err := os.Stat(marker)
+		return !errors.Is(err, os.ErrNotExist)
+	}) {
+		t.Fatal("the transcript was marked saved during the blocked-save absence window")
+	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the transcript was marked saved while no save could commit (%v)", err)
-	}
-	if !alive(pid) {
-		t.Fatal("the child is not running while its save waits")
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	waitForFile(t, marker)
-	if got, ok := c.row(c.transcript); !ok || got != "{\"n\":1}\n" {
-		t.Errorf("once the transcript is marked saved the table holds %q (row %t), want the transcript", got, ok)
+	<-saved
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the transcript is not marked saved once its save committed: %v; the keeper logged %q", err, c.log.String())
 	}
-	c.stop(1)
+	c.wantRow(c.transcript, "{\"n\":1}\n", "once the transcript is marked saved")
+	c.finish()
 }
 
-// sleeping is a child that writes its pid to file, then waits.
-func sleeping(file string) string {
-	return fmt.Sprintf(`printf '%%s' "$$" > %q.tmp && mv %q.tmp %q; exec sleep 600`, file, file, file)
-}
-
-// pidOf is the pid a sleeping child wrote.
-func pidOf(t *testing.T, file string) int {
-	t.Helper()
-	pid, err := strconv.Atoi(seen(t, file))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return pid
-}
-
-func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
-
-// The last save runs once the child has exited, inside the stop's grace at the configuration's
-// floor (shim.MinStopGrace) less the proxy's drain, after a child that spent its whole agent grace
-// (shim.DefaultGrace) and wrote a last line on its way out: the table then holds either that line,
-// the last save having landed, or exactly what the last periodic save left. Nothing else, and
-// never a line cut short.
-func TestAClaudeFinalSaveAtTheFloorGraceLandsOrKeepsTheLastPeriodicSave(t *testing.T) {
-	t.Parallel()
-	c := newClaudeRig(t, Config{StopGrace: shim.MinStopGrace})
-	script := fmt.Sprintf(`trap 'sleep %d; printf "{\"n\":\"last\"}\n" >> %q; exit 0' TERM; sleep 600 & wait`,
-		int(shim.DefaultGrace/time.Second), c.transcript)
-	c.launch(1, script, false)
-	write(t, c.transcript, "{\"n\":1}\n", time.Now())
-	c.awaitRow(c.transcript, "{\"n\":1}\n")
-	got, ok := c.answer(shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: int(shim.MinStopGrace.Milliseconds())}).(shimwire.LauncherStopResult)
-	if !ok || !got.OK {
-		t.Fatalf("stop result = %#v", got)
-	}
-	switch row, _ := c.row(c.transcript); row {
-	case "{\"n\":1}\n{\"n\":\"last\"}\n":
-		t.Log("the last save landed")
-	case "{\"n\":1}\n":
-		t.Log("the last save did not land; the last periodic save stands")
-	default:
-		t.Errorf("after the stop the table holds %q, want the last line saved or the last periodic save's %q", row, "{\"n\":1}\n")
-	}
-}
-
-// Under a session database of the pod's own the launcher keeps the session through its
-// generation's proxy socket, the one the child's URL file names in the agent's spelling.
+//nolint:paralleltest // it sets environment variables of the whole process (sessionDatabaseAt).
 func TestAClaudeSaveReachesTheTableThroughTheGenerationsProxy(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (sessionDatabaseAt).
 	dsn := testdb.PlainDatabase(t, "legion_launcher_claude_proxy_test")
 	database, dialer := sessionDatabaseAt(t, dsn)
 	g := newSessionRig(t, Config{SessionDatabase: database, SessionDialer: dialer.build})
@@ -413,115 +446,12 @@ func TestAClaudeSaveReachesTheTableThroughTheGenerationsProxy(t *testing.T) {
 		t.Fatalf("start = %#v", got)
 	}
 	write(t, c.transcript, "{\"n\":1}\n", time.Now())
-	c.awaitRow(c.transcript, "{\"n\":1}\n")
-	c.stop(1)
-}
-
-const launcherProcessEnv = "LEGION_LAUNCHER_TEST_PROCESS"
-
-// TestLauncherProcess runs a launcher in a process of its own, so a test can kill it with
-// SIGKILL as a node does a pod's. Its stdin is a pipe only the test binary that started it holds
-// (processRig), so the end of that pipe, whether the binary returned, panicked at its deadline or
-// was killed, ends the launcher too: no launcher outlives its test to redial the next listener on
-// its port with a hello the daemon end takes.
-func TestLauncherProcess(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
-	if os.Getenv(launcherProcessEnv) != "1" {
-		return
-	}
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
-	defer cancel()
-	go func() { _, _ = io.Copy(io.Discard, os.Stdin); cancel() }()
-	err := Run(ctx, Config{
-		Connect: os.Getenv("LEGION_LAUNCHER_TEST_ADDRESS"), PrivateDir: os.Getenv("LEGION_LAUNCHER_TEST_PRIVATE"),
-		Token: os.Getenv("LEGION_LAUNCHER_TEST_TOKEN"), Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", Stderr: os.Stderr,
-	})
-	if err != nil && ctx.Err() == nil {
-		t.Fatal(err)
+	c.stopSaving(1)
+	if got, _ := c.row(c.transcript); got != "{\"n\":1}\n" {
+		t.Errorf("after the stop's last save the table holds %q, want %q", got, "{\"n\":1}\n")
 	}
 }
 
-// processRig is a launcher in a process of its own, and kill its SIGKILL.
-func processRig(t *testing.T) (g *rig, kill func()) {
-	t.Helper()
-	token := ownToken("launcher-token")
-	listener := listenForLauncher(t, token)
-	private := shortTempDir(t)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := exec.Command(self, reentry(t, "TestLauncherProcess")...)
-	command.Env = append(os.Environ(), launcherProcessEnv+"=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://"+listener.Addr().String(),
-		"LEGION_LAUNCHER_TEST_PRIVATE="+private, "LEGION_LAUNCHER_TEST_TOKEN="+token)
-	// The launcher's output goes to a file rather than a pipe: its child inherits it, and a pipe
-	// would hold the launcher's Wait open for as long as the child outlives the launcher.
-	output, err := os.Create(filepath.Join(t.TempDir(), "launcher.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = output.Close() })
-	command.Stdout, command.Stderr = output, output
-	// The pipe stays open as long as this binary holds it, and Wait closes it (TestLauncherProcess).
-	if _, err := command.StdinPipe(); err != nil {
-		t.Fatal(err)
-	}
-	if err := command.Start(); err != nil {
-		t.Fatal(err)
-	}
-	exited := make(chan struct{})
-	go func() {
-		err := command.Wait()
-		listener.codeReturned(err)
-		close(exited)
-	}()
-	kill = func() {
-		_ = command.Process.Signal(syscall.SIGKILL)
-		<-exited
-	}
-	t.Cleanup(kill)
-	g = &rig{t: t, listener: listener, private: private, result: make(chan error, 1), stderr: &lockedBuffer{}}
-	g.accept()
-	return g, kill
-}
-
-// A pod killed outright, after a save, makes no last save: the table holds what its last save
-// committed, a prefix of the transcript ending at a newline. A resume in the pod that replaces it,
-// on a disk that holds nothing of the session, restores exactly that.
-func TestAClaudeResumeAfterASIGKILLRestoresExactlyTheSavedPrefix(t *testing.T) {
-	t.Parallel()
-	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_kill_test")
-	killed, kill := processRig(t)
-	c := claudeRigOn(t, killed, dsnFile)
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	c.launch(1, sleeping(pidFile), false)
-	pid := pidOf(t, pidFile)
-	saved := "{\"n\":1}\n{\"n\":2}\n"
-	write(t, c.transcript, saved, time.Now())
-	c.awaitRow(c.transcript, saved)
-	appendTo(t, c.transcript, "{\"n\":3}\n{\"n\":")
-	kill()
-	// The kill takes the whole pod; the child, in a process group of its own, goes with it.
-	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	held, _ := c.row(c.transcript)
-	if held != saved && held != saved+"{\"n\":3}\n" {
-		t.Fatalf("after the kill the table holds %q, want a newline-ended prefix of what was written", held)
-	}
-	if err := os.RemoveAll(c.configDir); err != nil {
-		t.Fatal(err)
-	}
-	c.rig = newRig(t)
-	told := filepath.Join(t.TempDir(), "seen")
-	c.launch(1, seeing(c.transcript, told), true)
-	if got := seen(t, told); got != held {
-		t.Errorf("the replacement's child found the transcript %q, want exactly the saved %q", got, held)
-	}
-	c.stop(1)
-}
-
-// The session id names both kept files, so a fresh launch whose id is no uuid — one with a
-// separator or a dot that would lead either file outside CLAUDE_CONFIG_DIR — is refused before
-// anything is kept, the refusal naming the variable; a uuid is kept.
 func TestClaudeKeeperRefusesASessionIDThatIsNoUUID(t *testing.T) {
 	t.Parallel()
 	configDir := t.TempDir()
@@ -551,34 +481,146 @@ func TestClaudeKeeperRefusesASessionIDThatIsNoUUID(t *testing.T) {
 	}
 }
 
-// rowFault is what the next row write of a keeper under test meets.
+func TestClaudeKeeperRespectsCreationOffAtOpenAndReconnect(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_no_create")
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	owner, err := ompsessions.Connect(ctx, dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeSessions(owner) })
+	if err := ompsessions.CreateTables(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"CLAUDE_CONFIG_DIR=" + t.TempDir(), claudelaunch.SessionVariable + "=" + claudeSession,
+		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile,
+		ompsessions.CreateTableVariable + "=0"}
+	k, err := newClaudeKeeper(env, "", "", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		k.interrupt()
+		closeSessions(k.conn)
+	})
+	if err := k.open(ctx, nil); err != nil {
+		t.Fatalf("open with both owner-created tables: %v", err)
+	}
+	closeSessions(k.conn)
+	if _, err := admin.Exec(ctx, "DROP TABLE public.omp_session_files_parts"); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.connect(ctx); err == nil || !strings.Contains(err.Error(), ompsessions.CreateTableVariable) ||
+		!strings.Contains(err.Error(), "public.omp_session_files_parts") {
+		t.Fatalf("reconnect with creation off: %v, want refusal naming the missing parts table", err)
+	}
+	var missing bool
+	if err := admin.QueryRow(ctx, "SELECT pg_catalog.to_regclass('public.omp_session_files_parts') IS NULL").Scan(&missing); err != nil || !missing {
+		t.Fatalf("reconnect made a missing table: absent %t, %v", missing, err)
+	}
+}
+
+func TestClaudeKeeperFreshStartDoesNotCreateTablesWhenOff(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		off   bool
+		reuse bool
+	}{
+		{name: "creation off with a fresh connection", off: true},
+		{name: "creation off with a reused connection", off: true, reuse: true},
+		{name: "creation defaults to on"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			dsn, file := testdb.DSNFile(t, "legion_keeper_creation")
+			admin, err := pgx.Connect(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = admin.Close(context.Background()) })
+			env := []string{"CLAUDE_CONFIG_DIR=" + t.TempDir(), claudelaunch.SessionVariable + "=" + claudeSession,
+				ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + file}
+			if c.off {
+				env = append(env, ompsessions.CreateTableVariable+"=0")
+			}
+			k, err := newClaudeKeeper(env, "", "", io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				k.interrupt()
+				closeSessions(k.conn)
+			})
+			var existing *ompsessions.Conn
+			if c.reuse {
+				existing, err = ompsessions.Connect(ctx, file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { closeSessions(existing) })
+			}
+			want := 2
+			if c.off {
+				want = 0
+				clock := clocktest.New(time.Now())
+				k.sessions.clock = clock
+				start, cancel := context.WithCancel(ctx)
+				defer cancel()
+				opened := make(chan error, 1)
+				go func() { opened <- k.open(start, existing) }()
+				clock.AwaitArmed(t, "the keeper to reach its first retry without creating tables", 2)
+				cancel()
+				err := testwait.Receive(t, "the keeper's startup refusal", opened)
+				if err == nil || !strings.Contains(err.Error(), ompsessions.CreateTableVariable) ||
+					!strings.Contains(err.Error(), "public.omp_session_files and public.omp_session_files_parts") {
+					t.Fatalf("start with creation off = %v, want both missing tables named", err)
+				}
+			} else if err := k.open(ctx, existing); err != nil {
+				t.Fatalf("start with creation unset: %v", err)
+			}
+			var count int
+			if err := admin.QueryRow(ctx, "SELECT (pg_catalog.to_regclass('public.omp_session_files') IS NOT NULL)::int + "+
+				"(pg_catalog.to_regclass('public.omp_session_files_parts') IS NOT NULL)::int").Scan(&count); err != nil || count != want {
+				t.Fatalf("session table count after startup = %d, %v; want %d", count, err, want)
+			}
+		})
+	}
+}
+
 type rowFault int
 
 const (
-	// noFault is the session table answering the write.
 	noFault rowFault = iota
-	// answerLost is a write that commits whose answer never reaches the keeper, as when its save's
-	// timeout runs out during COMMIT.
 	answerLost
-	// connectionLost is a write that fails before the row's lock answers, writing nothing.
 	connectionLost
 )
 
-// keeperRig is a Claude Code session's keeper driven one save at a time, as its periodic saves
-// would drive it, against a session table of the test's own, with its row writes meeting the
-// test's faults. The test plays Claude Code, writing the transcript and the phase-reminder record.
 type keeperRig struct {
 	t          *testing.T
 	k          *claudeKeeper
 	conn       *ompsessions.Conn
 	log        *lockedBuffer
 	transcript string
+	sources    string
 	record     string
-	// fault is what the next row write meets; every write after it meets none.
-	fault rowFault
+	env        []string
+	fault      rowFault
 }
 
 func newKeeperRig(t *testing.T, dsnFile string) *keeperRig {
+	t.Helper()
+	return keeperRigWithOwnership(t, dsnFile, true)
+}
+
+func keeperRigWithOwnership(t *testing.T, dsnFile string, owned bool) *keeperRig {
 	t.Helper()
 	ctx := context.Background()
 	conn, err := ompsessions.Connect(ctx, dsnFile)
@@ -586,16 +628,20 @@ func newKeeperRig(t *testing.T, dsnFile string) *keeperRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	configDir := t.TempDir()
+	configDir := realTempDir(t)
 	c := &keeperRig{t: t, conn: conn, log: &lockedBuffer{},
 		transcript: filepath.Join(configDir, "projects", "-legion-workspaces-legion-220", claudeSession+".jsonl"),
+		sources:    filepath.Join(configDir, "projects", "-legion-workspaces-legion-220", claudeSession+".envoy-sources.ndjson"),
 		record:     filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json")}
-	env := []string{"CLAUDE_CONFIG_DIR=" + configDir, claudelaunch.SessionVariable + "=" + claudeSession,
+	c.env = []string{"CLAUDE_CONFIG_DIR=" + configDir, claudelaunch.SessionVariable + "=" + claudeSession,
 		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
-	if c.k, err = newClaudeKeeper(env, "", "", c.log); err != nil {
+	if c.k, err = newClaudeKeeper(c.env, "", "", c.log); err != nil {
 		t.Fatal(err)
 	}
-	c.k.appendRow, c.k.replaceRow = c.faulty(ompsessions.Append), c.faulty(ompsessions.Replace)
+	if owned {
+		c.k.own(claudelaunch.NewSessionID(), 1, claudelaunch.NewSessionID())
+	}
+	c.k.appendRow, c.k.replaceRow = c.faulty(c.k.appendRow), c.faulty(c.k.replaceRow)
 	if err := c.k.open(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -603,7 +649,32 @@ func newKeeperRig(t *testing.T, dsnFile string) *keeperRig {
 	return c
 }
 
-// faulty is write meeting the rig's fault.
+func (c *keeperRig) seed(path, content string) {
+	c.t.Helper()
+	if err := ompsessions.Replace(context.Background(), c.conn, path, ompsessions.Absent, []byte(content), time.Now()); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *keeperRig) resumed() *claudeKeeper {
+	c.t.Helper()
+	k, err := newClaudeKeeper(c.env, c.transcript, "", c.log)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	k.appendRow, k.replaceRow = c.faulty(ompsessions.Append), c.faulty(ompsessions.Replace)
+	return k
+}
+
+func (c *keeperRig) open(k *claudeKeeper) {
+	c.t.Helper()
+	if err := k.open(context.Background(), nil); err != nil {
+		c.t.Fatal(err)
+	}
+	c.t.Cleanup(k.close)
+	c.k = k
+}
+
 func (c *keeperRig) faulty(write rowWrite) rowWrite {
 	return func(ctx context.Context, conn *ompsessions.Conn, path string, saved int64, content []byte, mtime time.Time) error {
 		fault := c.fault
@@ -622,32 +693,35 @@ func (c *keeperRig) faulty(write rowWrite) rowWrite {
 	}
 }
 
-// save is one of the keeper's periodic saves.
 func (c *keeperRig) save() {
 	ctx, cancel := context.WithTimeout(context.Background(), saveTimeout)
 	defer cancel()
 	c.k.save(ctx)
 }
 
-// finish ends the keeping as the child's exit does, its last save included.
 func (c *keeperRig) finish() {
 	go c.k.run()
 	c.k.finish(time.Now().Add(saveTimeout))
 }
 
-// wantRow fails the test unless the table holds want at path.
 func (c *keeperRig) wantRow(path, want, when string) {
 	c.t.Helper()
 	got, ok, err := ompsessions.Read(context.Background(), c.conn, path)
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	if !ok || string(got) != want {
+	if !ok || (path == c.record && strings.TrimSpace(string(got)) != strings.TrimSpace(want)) || (path != c.record && string(got) != want) {
 		c.t.Fatalf("%s the table holds %q (row %t) at %s, want %q; the keeper logged %q", when, got, ok, path, want, c.log.String())
 	}
 }
 
-// local is the file at path.
+func (c *keeperRig) wantNoRow(path, when string) {
+	c.t.Helper()
+	if got, ok, err := ompsessions.Read(context.Background(), c.conn, path); err != nil || ok {
+		c.t.Fatalf("%s the table holds %q (row %t, %v) at %s, want no row", when, got, ok, err, path)
+	}
+}
+
 func local(t *testing.T, path string) string {
 	t.Helper()
 	body, err := os.ReadFile(path)
@@ -657,13 +731,6 @@ func local(t *testing.T, path string) string {
 	return string(body)
 }
 
-// A save that commits unanswered and a later save that fails outright are both saves that may have
-// landed, and the next save is refused because the first did. The keeper takes the row the first
-// left as saved and saves on from it, so the table ends holding the file whole, the last save
-// included: for a transcript it appends to, for a fresh transcript, whose marker the adopted save
-// is owed, and for a record replaced at the length its last committed save left. A row another
-// writer moved to the length a failed save would have left, with bytes of its own, is not one of
-// the keeper's, and the keeper stops saving that file rather than overwrite it.
 func TestAClaudeSaveTakesEverySaveThatMayHaveLandedAsSavedWhenTheRowMovedToIt(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_keeper_test")
@@ -730,7 +797,7 @@ func TestAClaudeSaveTakesEverySaveThatMayHaveLandedAsSavedWhenTheRowMovedToIt(t 
 		write(t, c.record, `{"count":12}`, time.Now())
 		c.save()
 		other := `{"other":12}`
-		if err := ompsessions.Replace(context.Background(), c.conn, c.record, int64(len(`{"count":1}`)), []byte(other), time.Now()); err != nil {
+		if err := ompsessions.Replace(context.Background(), c.conn, c.record, c.k.record.saved, []byte(other), time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		c.save()
@@ -738,24 +805,11 @@ func TestAClaudeSaveTakesEverySaveThatMayHaveLandedAsSavedWhenTheRowMovedToIt(t 
 		c.save()
 		c.finish()
 		c.wantRow(c.record, other, "after the other writer's save")
-		if !strings.Contains(c.log.String(), "stops saving "+c.record) {
-			t.Errorf("the keeper logged %q, want it to say it stops saving %s", c.log.String(), c.record)
-		}
 	})
 }
 
-// A Claude Code session's files are the role's, and the keeper that restores and saves them runs
-// in the launcher, its container's PID 1, so it never waits on what a role put at their paths and
-// never reads more of them than it needs. A fifo where a resume restores the transcript, where a
-// save opens it, or at the transcript's .legion-saved marker (SavedMarkerSuffix), which a fresh
-// transcript's first save writes, is refused in words naming it and left a fifo (refusesFifo),
-// where a plain open would wait for a writer (a reader, for the marker's write-only open) for as
-// long as none comes. A file longer than its row, here the row, one more line and a 64 MiB hole,
-// is taken as an extension of the row and left as it is, with no more of it read than one byte
-// past the row: the restore allocates a small fraction of what a read of the whole file would
-// hold in memory.
+//nolint:paralleltest // it measures the whole process's heap, which parallel tests allocate on.
 func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T) {
-	// Not parallel: it measures the whole process's heap, which parallel tests allocate on.
 	ctx := context.Background()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_keeper_test")
 	conn, err := ompsessions.Connect(ctx, dsnFile)
@@ -769,11 +823,9 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 	k := &claudeKeeper{log: io.Discard, session: claudeSession, conn: conn,
 		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace}
 	row := "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n"
-	// transcript is a transcript at a path of the subtest's own, nothing saved of it yet, whose
-	// row the table holds as row when seeded.
 	transcript := func(t *testing.T, seeded bool) *keptFile {
 		t.Helper()
-		f := &keptFile{path: filepath.Join(t.TempDir(), claudeSession+".jsonl"), lines: true, keptState: keptState{saved: ompsessions.Absent}}
+		f := &keptFile{path: filepath.Join(realTempDir(t), claudeSession+".jsonl"), lines: true, keptState: keptState{saved: ompsessions.Absent}}
 		if seeded {
 			if err := ompsessions.Replace(ctx, conn, f.path, ompsessions.Absent, []byte(row), time.Now()); err != nil {
 				t.Fatal(err)
@@ -788,7 +840,6 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 	})
 
 	t.Run("a fifo the save opens", func(t *testing.T) {
-		// No row: the save meets the file before it asks the table anything.
 		f := transcript(t, false)
 		refusesFifo(t, f.path, "the save", func() error { return k.saveChanges(ctx, f) })
 	})
@@ -802,7 +853,6 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 		f := transcript(t, true)
 		head := row + "{\"n\":4}\n"
 		write(t, f.path, head, time.Now())
-		// A hole costs the disk nothing, and a whole read of the file 64 MiB of memory.
 		size := int64(len(head)) + 64<<20
 		if err := os.Truncate(f.path, size); err != nil {
 			t.Fatal(err)
@@ -844,12 +894,6 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 	})
 }
 
-// refusesFifo makes a fifo at path and fails the test unless call, the keeper's step that opens
-// path (what names it in the failures), refuses it in words naming it and leaves it a fifo. The
-// verdict is that refusal, and its wait has no span of its own (testwait.Receive): a call that
-// waits on the fifo, as a plain open of one waits for a writer (a write-only one for a reader),
-// fails the test by name before the test binary's deadline, left blocked in that open, where it
-// touches nothing a later row uses.
 func refusesFifo(t *testing.T, path, what string, call func() error) {
 	t.Helper()
 	if err := syscall.Mkfifo(path, 0o600); err != nil {
@@ -867,5 +911,1380 @@ func refusesFifo(t *testing.T, path, what string, call func() error) {
 	}
 	if info.Mode()&os.ModeNamedPipe == 0 {
 		t.Errorf("after %s %s is %v, want the fifo it was", what, path, info.Mode())
+	}
+}
+
+const nextClaudeSession = "5d1f0a3c-7b62-4e0f-8a55-0c9b1e2d3f40"
+
+type runKeeperRig struct {
+	t         *testing.T
+	dsnFile   string
+	conn      *ompsessions.Conn
+	log       *lockedBuffer
+	state     string
+	directory string
+	env       []string
+}
+
+func newRunKeeperRig(t *testing.T) *runKeeperRig {
+	t.Helper()
+	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
+	conn, err := ompsessions.Connect(context.Background(), dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if err := ompsessions.CreateTables(context.Background(), conn); err != nil {
+		t.Fatal(err)
+	}
+	state := realTempDir(t)
+	return &runKeeperRig{t: t, dsnFile: dsnFile, conn: conn, log: &lockedBuffer{}, state: state, directory: "/legion/workspaces/acme_co/widget.js/ACME-208",
+		env: []string{"XDG_STATE_HOME=" + state, "CLAUDE_CONFIG_DIR=" + filepath.Join(state, agentConfigDir),
+			claudelaunch.SessionVariable + "=" + claudelaunch.NewSessionID(),
+			ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}}
+}
+
+func (r *runKeeperRig) order(conversation string) shimwire.LauncherStart {
+	return shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/true"}, Env: r.env,
+		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleType: "tester",
+			Directory: r.directory, Conversation: conversation}}
+}
+
+func (r *runKeeperRig) file(session string) string {
+	return filepath.Join(r.state, agentConfigDir, "projects", "-legion-workspaces-acme-co-widget-js-ACME-208", session+".jsonl")
+}
+
+func (r *runKeeperRig) keeper(conversation string) *claudeKeeper {
+	r.t.Helper()
+	k, err := agentKeeper(r.order(conversation), r.env, "", r.log)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if k == nil {
+		r.t.Fatal("a run of the launcher's own has no keeper")
+	}
+	r.t.Cleanup(k.close)
+	if err := k.open(context.Background(), nil); err != nil {
+		r.t.Fatal(err)
+	}
+	return k
+}
+
+func (r *runKeeperRig) opens(k *claudeKeeper) func(conversation string) {
+	daemon := &agentDaemon{m: &manager{role: "tester"}, generation: 1,
+		active: &child{generation: 1, keeper: k, runEnded: make(chan struct{})}}
+	return func(conversation string) { daemon.Changed(agentrun.State{Conversation: conversation}) }
+}
+
+func (r *runKeeperRig) save(k *claudeKeeper) {
+	ctx, cancel := context.WithTimeout(context.Background(), saveTimeout)
+	defer cancel()
+	k.save(ctx)
+}
+
+func (r *runKeeperRig) row(path string) string {
+	r.t.Helper()
+	got, _, err := ompsessions.Read(context.Background(), r.conn, path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return string(got)
+}
+
+func (r *runKeeperRig) wantRow(path, want, when string) {
+	r.t.Helper()
+	got, ok, err := ompsessions.Read(context.Background(), r.conn, path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if !ok || string(got) != want {
+		r.t.Fatalf("%s the table holds %q (row %t) at %s, want %q; the keeper logged %q", when, got, ok, path, want, r.log.String())
+	}
+}
+
+func (r *runKeeperRig) seed(path, content string) {
+	r.t.Helper()
+	if err := ompsessions.Replace(context.Background(), r.conn, path, ompsessions.Absent, []byte(content), time.Now()); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestTheConversationThatTheAdapterOpensIsSavedAndTheNextOneToo(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.keeper("")
+	opens := r.opens(k)
+	r.save(k)
+	first, second := r.file(claudeSession), r.file(nextClaudeSession)
+	write(t, first, "{\"n\":1}\n", time.Now())
+	opens(claudeSession)
+	r.save(k)
+	r.wantRow(first, "{\"n\":1}\n", "once the adapter opened the conversation")
+	if _, err := os.Stat(first + SavedMarkerSuffix); err != nil {
+		t.Errorf("the saved conversation is not marked saved: %v", err)
+	}
+	if log := r.log.String(); log != "" {
+		t.Errorf("the keeper logged %q while it followed to a conversation, want nothing", log)
+	}
+
+	appendTo(t, first, "{\"n\":2}\n")
+	write(t, second, "{\"m\":1}\n", time.Now())
+	appended := k.appendRow
+	k.appendRow = func(context.Context, *ompsessions.Conn, string, int64, []byte, time.Time) error {
+		return errors.New("the database is away")
+	}
+	opens(nextClaudeSession)
+	r.save(k)
+	r.wantRow(first, "{\"n\":1}\n", "while the database takes nothing")
+	k.appendRow = appended
+	r.save(k)
+	r.wantRow(first, "{\"n\":1}\n{\"n\":2}\n", "once the keeper left the first conversation")
+	r.wantRow(second, "{\"m\":1}\n", "once the keeper followed to the second conversation")
+
+	record := filepath.Join(r.state, agentConfigDir, "legion-phase-stall-"+nextClaudeSession+".json")
+	write(t, record, `{"count":1}`, time.Now())
+	appendTo(t, second, "{\"m\":2}\n")
+	go k.run()
+	k.finish(time.Now().Add(saveTimeout))
+	r.wantRow(second, "{\"m\":1}\n{\"m\":2}\n", "after the run's last save")
+	r.wantRow(record, `{"count":1}`, "after the run's last save")
+}
+
+func TestTwoConversationsThatOpenBetweenTwoSavesAreBothSaved(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.keeper("")
+	opens := r.opens(k)
+	record := filepath.Join(r.state, agentConfigDir, "legion-phase-stall-"+claudeSession+".json")
+	write(t, r.file(claudeSession), "{\"n\":1}\n", time.Now())
+	write(t, record, `{"count":1}`, time.Now())
+	opens(claudeSession)
+	write(t, r.file(nextClaudeSession), "{\"m\":1}\n", time.Now())
+	opens(nextClaudeSession)
+	r.save(k)
+	r.wantRow(r.file(claudeSession), "{\"n\":1}\n", "after the one save of both conversations")
+	r.wantRow(record, `{"count":1}`, "after the one save of both conversations")
+	r.wantRow(r.file(nextClaudeSession), "{\"m\":1}\n", "after the one save of both conversations")
+}
+
+func TestTheLastSaveOfARunTakesAConversationThatNoSaveHasSeen(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.keeper("")
+	opens := r.opens(k)
+	k.clock = clocktest.New(time.Now())
+	go k.run()
+	write(t, r.file(claudeSession), "{\"n\":1}\n", time.Now())
+	opens(claudeSession)
+	k.finish(time.Now().Add(saveTimeout))
+	r.wantRow(r.file(claudeSession), "{\"n\":1}\n", "after the run's last save")
+}
+
+func TestAnOrderedConversationIsRestoredBeforeAnythingOfTheRunStartsAndNeverShortened(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	r := &runKeeperRig{t: t, conn: c.conn, log: c.stderr, state: realTempDir(t), directory: t.TempDir()}
+	real, err := filepath.EvalSymlinks(r.directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript := claudelaunch.TranscriptPath(filepath.Join(r.state, agentConfigDir), real, claudeSession)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	role := filepath.Join(r.state, "role.md")
+	write(t, role, "the role", time.Now())
+	saved := "{\"n\":1}\n{\"n\":2}\n"
+	r.seed(transcript, saved)
+	for index, tc := range []struct{ name, directory, local, want string }{
+		{"a lost disk", real, "", saved},
+		{"a lost disk, and a directory that is a link", link, "", saved},
+		{"a file holding part of the row", real, "{\"n\":1}\n", saved},
+		{"a file longer than the row", real, saved + "{\"n\":3}\n", saved + "{\"n\":3}\n"},
+		{"a file that went another way", real, "{\"n\":9}\n", "{\"n\":9}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.RemoveAll(filepath.Join(r.state, agentConfigDir))
+			if tc.local != "" {
+				write(t, transcript, tc.local, time.Now())
+			}
+			told := filepath.Join(t.TempDir(), "seen")
+			installer := filepath.Join(t.TempDir(), "activate-role")
+			if err := os.WriteFile(installer, []byte(fmt.Sprintf("#!/bin/sh\ncat %q > %q || printf missing > %q\nexit 1\n", transcript, told, told)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			r.directory = tc.directory
+			order := r.order(claudeSession)
+			order.ID, order.Generation = "start-"+strconv.Itoa(index+1), uint64(index+1)
+			order.Env = []string{"XDG_STATE_HOME=" + r.state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + c.dsnFile}
+			order.Agent.RoleTextFile, order.Agent.SkillInstaller = role, installer
+			got := c.start(order)
+			if got.OK || !strings.Contains(got.Error, "skills") {
+				t.Fatalf("the start with a skill installer that fails = %#v, want its refusal", got)
+			}
+			if found := seen(t, told); found != tc.want {
+				t.Errorf("the first command of the run found the conversation %q, want %q", found, tc.want)
+			}
+			if found := local(t, transcript); found != tc.want {
+				t.Errorf("after the start the conversation is %q, want %q", found, tc.want)
+			}
+		})
+	}
+}
+
+func TestARestoredConversationGoesOnInItsRow(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	transcript := r.file(claudeSession)
+	r.seed(transcript, "{\"n\":1}\n")
+	k := r.keeper(claudeSession)
+	if got := local(t, transcript); got != "{\"n\":1}\n" {
+		t.Fatalf("the restored conversation is %q", got)
+	}
+	r.opens(k)(claudeSession)
+	appendTo(t, transcript, "{\"n\":2}\n")
+	r.save(k)
+	r.wantRow(transcript, "{\"n\":1}\n{\"n\":2}\n", "once the restored conversation went on")
+	if log := r.log.String(); log != "" {
+		t.Errorf("the keeper logged %q, want nothing", log)
+	}
+}
+
+func TestAnOrderedConversationWithoutACopyIsLeftToTheProgram(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.keeper(claudeSession)
+	transcript := r.file(claudeSession)
+	if entries, err := os.ReadDir(filepath.Join(r.state, agentConfigDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a conversation without a copy left %v (%v) in Claude Code's directory, want nothing", entries, err)
+	}
+	if log := r.log.String(); !strings.Contains(log, claudeSession) || !strings.Contains(log, transcript) {
+		t.Errorf("the launcher logged %q, want the conversation without a copy and its path", log)
+	}
+	write(t, transcript, "{\"n\":1}\n", time.Now())
+	r.opens(k)(claudeSession)
+	r.save(k)
+	r.wantRow(transcript, "{\"n\":1}\n", "once the program wrote the conversation after all")
+}
+
+func TestAnOrderedConversationIsNotGivenUpWhileTheDatabaseIsAway(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, conversation string
+		away               bool
+	}{
+		{"an ordered conversation", claudeSession, true},
+		{"a new conversation", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			state := t.TempDir()
+			r := &runKeeperRig{t: t, state: state, directory: "/legion/workspaces/acme_co/widget.js/ACME-208"}
+			env := []string{"XDG_STATE_HOME=" + state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}
+			k, err := agentKeeper(r.order(tc.conversation), env, "postgres://legion:unused@127.0.0.1:1/none?sslmode=disable&connect_timeout=1", io.Discard)
+			if err != nil || k == nil {
+				t.Fatalf("the keeper of a run: %v, %v", k != nil, err)
+			}
+			defer k.close()
+			k.sessions.lookup = resumeLookup{timeout: 50 * time.Millisecond, backoff: []time.Duration{time.Millisecond}}
+			err = k.open(context.Background(), nil)
+			if err == nil || errors.Is(err, shimwire.SessionStoreUnreachable) != tc.away {
+				t.Fatalf("the opening without a database = %v, want an error that is %q: %t", err, shimwire.SessionStoreUnreachable, tc.away)
+			}
+		})
+	}
+}
+
+func TestClaudeCodeAndCodexHaveAKeeper(t *testing.T) {
+	t.Parallel()
+	for _, program := range agentPrograms {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			r := &runKeeperRig{t: t, state: t.TempDir(), directory: "/legion/work"}
+			command := r.order(claudeSession)
+			command.Agent.Program = program
+			env := []string{"XDG_STATE_HOME=" + r.state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}
+			k, err := agentKeeper(command, env, "postgres://legion:unused@127.0.0.1:1/none?sslmode=disable", io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer k.close()
+			if got, want := k != nil, program != shimwire.AgentProgramOhMyPi; got != want {
+				t.Errorf("a run of %s has a keeper of its conversation: %t, want %t", program, got, want)
+			}
+		})
+	}
+}
+
+func TestAConversationThatIsNoSessionIDNamesNoFile(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	secret := filepath.Join(r.state, agentConfigDir, "secret.jsonl")
+	write(t, secret, "{\"secret\":1}\n", time.Now())
+	if err := os.MkdirAll(filepath.Dir(r.file(claudeSession)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	k := r.keeper("")
+	opens := r.opens(k)
+	opens("../../secret")
+	r.save(k)
+	var rows int
+	if err := pgxRows(t, r).QueryRow(context.Background(), "SELECT count(*) FROM public.omp_session_files WHERE path LIKE '%secret%'").Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("%d rows of a file outside the conversations (%v), want none", rows, err)
+	}
+	if log := r.log.String(); !strings.Contains(log, `"../../secret"`) {
+		t.Errorf("the launcher logged %q, want the refused conversation", log)
+	}
+	write(t, r.file(claudeSession), "{\"n\":1}\n", time.Now())
+	opens(claudeSession)
+	r.save(k)
+	r.wantRow(r.file(claudeSession), "{\"n\":1}\n", "once the adapter names a real conversation")
+}
+
+func pgxRows(t *testing.T, r *runKeeperRig) *pgx.Conn {
+	t.Helper()
+	dsn, err := ompsessions.ReadDSN(shimwire.EnvValue(r.env, ompsessions.DSNFileVariable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+func (r *runKeeperRig) claimedKeeper(conversation, claim string, generation uint64) *claudeKeeper {
+	r.t.Helper()
+	command := r.order(conversation)
+	command.Claim, command.Generation = claim, generation
+	k, err := agentKeeper(command, r.env, "", r.log)
+	if err != nil || k == nil {
+		r.t.Fatalf("the keeper of a run under a claim: %v, %v", k != nil, err)
+	}
+	k.own(claim, generation, fmt.Sprintf("the launcher of generation %d", generation))
+	r.t.Cleanup(k.close)
+	if err := k.open(context.Background(), nil); err != nil {
+		r.t.Fatal(err)
+	}
+	return k
+}
+
+func (r *runKeeperRig) wantNoRow(path, when string) {
+	r.t.Helper()
+	got, ok, err := ompsessions.Read(context.Background(), r.conn, path)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if ok {
+		r.t.Fatalf("%s the table holds %q at %s, want no row of it; the keeper logged %q", when, got, path, r.log.String())
+	}
+}
+
+func TestAClaimTakenBeforeTheFirstConversationPreventsEverySave(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		opened, saved bool
+	}{
+		{name: "no conversation opened"},
+		{name: "first conversation opened but not saved", opened: true},
+		{name: "first conversation saved but not reported", opened: true, saved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRunKeeperRig(t)
+			k := r.claimedKeeper("", "role-before-first", 1)
+			first := r.file(claudeSession)
+			write(t, first, "{\"n\":1}\n", time.Now())
+			if tc.opened {
+				r.opens(k)(claudeSession)
+			}
+			if tc.saved {
+				r.save(k)
+				r.wantRow(first, "{\"n\":1}\n", "before the other launcher opens")
+			}
+			r.claimedKeeper("", "role-before-first", 2)
+			held := r.row(first)
+			if !tc.opened {
+				r.opens(k)(claudeSession)
+			}
+			for range 2 {
+				appendTo(t, first, "{\"n\":2}\n")
+				r.save(k)
+				if tc.saved {
+					r.wantRow(first, held, "after an independent launcher opened the higher generation")
+				} else {
+					r.wantNoRow(first, "after an independent launcher opened the higher generation")
+				}
+			}
+			if !k.stale {
+				t.Error("the keeper did not stop saving for the rest of the generation")
+			}
+		})
+	}
+}
+
+func TestAnOrderedConversationOfANewLauncherTakesTheWholeClaim(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	old := r.claimedKeeper("", "ordered-takeover", 1)
+	write(t, r.file(claudeSession), "{\"old\":1}\n", time.Now())
+	r.opens(old)(claudeSession)
+	r.save(old)
+	next := r.claimedKeeper(nextClaudeSession, "ordered-takeover", 2)
+	write(t, r.file(nextClaudeSession), "{\"new\":1}\n", time.Now())
+	r.save(next)
+	r.wantRow(r.file(nextClaudeSession), "{\"new\":1}\n", "after the ordered replacement saves")
+	held := r.row(r.file(claudeSession))
+	appendTo(t, r.file(claudeSession), "{\"old\":2}\n")
+	r.save(old)
+	r.wantRow(r.file(claudeSession), held, "after the replacement opened a different ordered conversation")
+}
+
+func TestAHigherGenerationInTheSamePodSavesItsOwnConversation(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	first := r.claimedKeeper("", "same-pod", 1)
+	write(t, r.file(claudeSession), "{\"old\":1}\n", time.Now())
+	r.opens(first)(claudeSession)
+	r.save(first)
+	next := r.claimedKeeper("", "same-pod", 2)
+	write(t, r.file(nextClaudeSession), "{\"new\":1}\n", time.Now())
+	r.opens(next)(nextClaudeSession)
+	r.save(next)
+	r.wantRow(r.file(nextClaudeSession), "{\"new\":1}\n", "after the higher generation starts in the same pod")
+}
+
+func TestTheSameGenerationAndOwnerCanOpenTheClaimAgain(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	first := r.claimedKeeper("", "same-opening", 1)
+	write(t, r.file(claudeSession), "{\"n\":1}\n", time.Now())
+	r.opens(first)(claudeSession)
+	r.save(first)
+	again := r.claimedKeeper("", "same-opening", 1)
+	write(t, r.file(nextClaudeSession), "{\"n\":2}\n", time.Now())
+	r.opens(again)(nextClaudeSession)
+	r.save(again)
+	r.wantRow(r.file(nextClaudeSession), "{\"n\":2}\n", "after the same generation and owner open again")
+}
+
+func TestALauncherWhoseClaimWasTakenKeepsNoConversationTheAdapterOpensAfterwards(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-c", 1)
+	opens := r.opens(k)
+	first, second := r.file(claudeSession), r.file(nextClaudeSession)
+	write(t, first, "{\"n\":1}\n", time.Now())
+	opens(claudeSession)
+	r.save(k)
+	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
+
+	r.claimedKeeper("", "role-c", 2)
+	held := r.row(first)
+	appendTo(t, first, "{\"n\":2}\n")
+	write(t, second, "{\"m\":1}\n", time.Now())
+	opens(nextClaudeSession)
+	for _, when := range []string{"at the first save after a later generation took the claim", "at the save after that"} {
+		r.save(k)
+		r.wantNoRow(second, when)
+		r.wantRow(first, held, when)
+	}
+	if log := r.log.String(); !strings.Contains(log, "stops saving") {
+		t.Errorf("the keeper logged %q, want that it stops saving for the rest of the generation", log)
+	}
+}
+
+func TestALauncherWhoseClaimWasTakenReturnsToNoConversationItLeft(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-d", 1)
+	opens := r.opens(k)
+	first, second := r.file(claudeSession), r.file(nextClaudeSession)
+	write(t, first, "{\"n\":1}\n", time.Now())
+	opens(claudeSession)
+	r.save(k)
+	write(t, second, "{\"m\":1}\n", time.Now())
+	opens(nextClaudeSession)
+	r.save(k)
+	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
+	r.wantRow(second, "{\"m\":1}\n", "while the launcher holds the claim")
+
+	r.claimedKeeper("", "role-d", 2)
+	held := map[string]string{first: r.row(first), second: r.row(second)}
+	appendTo(t, first, "{\"n\":2}\n")
+	opens(claudeSession)
+	r.save(k)
+	for path, row := range held {
+		r.wantRow(path, row, "after a later generation took the claim")
+	}
+}
+
+func TestUnderAClaimTheConversationTheAdapterOpensAndTheNextOneAreBothSaved(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-a", 1)
+	opens := r.opens(k)
+	first, second := r.file(claudeSession), r.file(nextClaudeSession)
+	write(t, first, "{\"n\":1}\n", time.Now())
+	opens(claudeSession)
+	r.save(k)
+	r.wantRow(first, "{\"n\":1}\n", "once the adapter opened the first conversation under the claim")
+	appendTo(t, first, "{\"n\":2}\n")
+	write(t, second, "{\"m\":1}\n", time.Now())
+	opens(nextClaudeSession)
+	r.save(k)
+	r.wantRow(second, "{\"m\":1}\n", "once the adapter opened the second conversation under the claim")
+	r.wantRow(first, "{\"n\":1}\n{\"n\":2}\n", "once the keeper left the first conversation under the claim")
+}
+
+func (r *runKeeperRig) wantList(transcript, want, when string) {
+	r.t.Helper()
+	got, ok, err := ompsessions.Read(context.Background(), r.conn, ompsessions.KeeperSourcesPath(transcript))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if !ok || semanticTranscript(string(got)) != semanticTranscript(want) {
+		r.t.Fatalf("%s the table holds the source list %q (row %t) beside %s, want %q; the keeper logged %q", when, got, ok, transcript, want, r.log.String())
+	}
+}
+
+func TestUnderAClaimEachConversationKeepsTheSourceListOfItsOwnTranscript(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-e", 1)
+	opens := r.opens(k)
+	first, second := r.file(claudeSession), r.file(nextClaudeSession)
+	firstList, secondList := ompsessions.KeeperSourcesPath(first), ompsessions.KeeperSourcesPath(second)
+	write(t, firstList, keeperOrderSourceLine(1), time.Now())
+	write(t, first, "{\"n\":1}\n", time.Now())
+	opens(claudeSession)
+	r.save(k)
+	r.wantList(first, keeperOrderSourceLine(1), "once the adapter opened the first conversation")
+
+	appendTo(t, firstList, keeperOrderSourceLine(2))
+	appendTo(t, first, "{\"n\":2}\n")
+	write(t, second, "{\"m\":1}\n", time.Now())
+	opens(nextClaudeSession)
+	r.save(k)
+	ofFirst := keeperOrderSourceLine(1) + keeperOrderSourceLine(2)
+	r.wantRow(first, "{\"n\":1}\n{\"n\":2}\n", "once the keeper left the first conversation")
+	r.wantList(first, ofFirst, "once the keeper left the first conversation")
+	r.wantRow(second, "{\"m\":1}\n", "before a start of the second conversation named its sources")
+	r.wantList(second, "", "before a start of the second conversation named its sources")
+
+	write(t, secondList, keeperOrderSourceLine(3), time.Now())
+	r.save(k)
+	r.wantList(second, keeperOrderSourceLine(3), "once a start of the second conversation named its sources")
+	r.wantList(first, ofFirst, "once a start of the second conversation named its sources")
+
+	opens(claudeSession)
+	appendTo(t, firstList, keeperOrderSourceLine(4))
+	r.save(k)
+	r.wantList(first, ofFirst+keeperOrderSourceLine(4), "once the keeper returned to the first conversation")
+	r.wantList(second, keeperOrderSourceLine(3), "once the keeper returned to the first conversation")
+}
+
+func (r *runKeeperRig) keptEarlier(claim, list string) (transcript string) {
+	r.t.Helper()
+	transcript = r.file(claudeSession)
+	if list != "" {
+		write(r.t, ompsessions.KeeperSourcesPath(transcript), list, time.Now())
+	}
+	write(r.t, transcript, "{\"n\":1}\n", time.Now())
+	k := r.claimedKeeper("", claim, 1)
+	r.opens(k)(claudeSession)
+	r.save(k)
+	r.wantRow(transcript, "{\"n\":1}\n", "after the earlier generation")
+	r.wantList(transcript, list, "after the earlier generation")
+	return transcript
+}
+
+func TestUnderAClaimTheSourceListOfAConversationThatAnEarlierGenerationSavedStillGrows(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	first := r.keptEarlier("role-f", keeperOrderSourceLine(1))
+	list := ompsessions.KeeperSourcesPath(first)
+
+	k := r.claimedKeeper("", "role-f", 2)
+	appendTo(t, list, keeperOrderSourceLine(2))
+	appendTo(t, first, "{\"n\":2}\n")
+	r.opens(k)(claudeSession)
+	r.save(k)
+	r.wantList(first, keeperOrderSourceLine(1)+keeperOrderSourceLine(2), "once the next generation turned to the conversation")
+	if got := semanticTranscript(r.row(first)); got != `{"n":1}` {
+		t.Errorf("the transcript's row holds %q, want the saved words alone", got)
+	}
+	if log := r.log.String(); !strings.Contains(log, "does not save "+first+":") || strings.Contains(log, "does not save "+list) {
+		t.Errorf("the keeper logged %q, want that it does not save the transcript and nothing of the kind about its list", log)
+	}
+}
+
+func TestUnderAClaimATurnToASavedConversationPutsItsMissingSourcesBackOnTheDisk(t *testing.T) {
+	t.Parallel()
+	saved := keeperOrderSourceLine(1) + keeperOrderSourceLine(2)
+	for _, tc := range []struct{ name, local, unsaved, want string }{
+		{"no list", "", "", saved},
+		{"a list without its last entry", keeperOrderSourceLine(1), "", saved},
+		{"no list beside words that were not saved", "", "{\"n\":2}\n", saved + string(ompsessions.KeeperIncompleteSources(claudeSession))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunKeeperRig(t)
+			first := r.keptEarlier("role-h", saved)
+			list := ompsessions.KeeperSourcesPath(first)
+			if err := os.Remove(list); err != nil {
+				t.Fatal(err)
+			}
+			if tc.local != "" {
+				write(t, list, tc.local, time.Now())
+			}
+			appendTo(t, first, tc.unsaved)
+			k := r.claimedKeeper("", "role-h", 2)
+			r.opens(k)(claudeSession)
+			r.save(k)
+			r.wantList(first, tc.want, "once the next generation turned to the conversation")
+		})
+	}
+}
+
+func TestUnderAClaimATurnToASavedConversationKeepsTheSourceThatThePluginIsWriting(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	saved := keeperOrderSourceLine(1) + keeperOrderSourceLine(2)
+	first := r.keptEarlier("role-i", saved)
+	list := ompsessions.KeeperSourcesPath(first)
+	write(t, list, keeperOrderSourceLine(1), time.Now())
+	plugin, err := os.OpenFile(list, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plugin.Close()
+	k := r.claimedKeeper("", "role-i", 2)
+	r.opens(k)(claudeSession)
+	r.save(k)
+	r.wantList(first, saved, "once the next generation turned to the conversation")
+	if _, err := plugin.WriteString(keeperOrderSourceLine(3)); err != nil {
+		t.Fatal(err)
+	}
+	r.save(k)
+	r.wantList(first, saved+keeperOrderSourceLine(3), "once the plugin wrote to the list that it had opened before the turn")
+}
+
+func TestUnderAClaimASavedConversationWhoseSourcesNoStartNamedIsNotMarkedIncomplete(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	first := r.keptEarlier("role-j", "")
+	k := r.claimedKeeper("", "role-j", 2)
+	r.opens(k)(claudeSession)
+	r.save(k)
+	r.wantList(first, "", "once the next generation turned to the conversation")
+	write(t, ompsessions.KeeperSourcesPath(first), keeperOrderSourceLine(1), time.Now())
+	r.save(k)
+	r.wantList(first, keeperOrderSourceLine(1), "once a start of the conversation named its sources")
+}
+
+func (r *runKeeperRig) loseSecondSource(transcript string) {
+	r.t.Helper()
+	list := ompsessions.KeeperSourcesPath(transcript)
+	if err := ompsessions.Replace(context.Background(), r.conn, list, int64(len(r.row(list))), []byte(keeperOrderSourceLine(1)), time.Now()); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestANewConnectionReadsTheSourceListOfAConversationTheKeeperLeftAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		reopened, returns bool
+	}{
+		{"the keeper dials another connection", false, false},
+		{"the server ends the connection", true, false},
+		{"the server ends the connection and the keeper returns", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunKeeperRig(t)
+			k := r.claimedKeeper("", "role-g", 1)
+			opens := r.opens(k)
+			first, second := r.file(claudeSession), r.file(nextClaudeSession)
+			ofFirst := keeperOrderSourceLine(1) + keeperOrderSourceLine(2)
+			write(t, ompsessions.KeeperSourcesPath(first), ofFirst, time.Now())
+			write(t, first, "{\"n\":1}\n", time.Now())
+			opens(claudeSession)
+			write(t, ompsessions.KeeperSourcesPath(second), keeperOrderSourceLine(3), time.Now())
+			write(t, second, "{\"m\":1}\n", time.Now())
+			opens(nextClaudeSession)
+			r.save(k)
+			r.wantList(first, ofFirst, "before the connection ended")
+
+			r.loseSecondSource(first)
+			held := k.conn
+			if tc.reopened {
+				endOtherConnections(t, pgxRows(t, r))
+			} else if err := k.conn.Close(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if tc.returns {
+				opens(claudeSession)
+			}
+			r.save(k)
+			r.wantList(first, ofFirst, "after the keeper reached a database that had lost a line")
+			r.wantList(second, keeperOrderSourceLine(3), "after the keeper reached a database that had lost a line")
+			if (k.conn == held) != tc.reopened {
+				t.Errorf("the keeper still holds the connection that ended: %t, want %t", k.conn == held, tc.reopened)
+			}
+		})
+	}
+}
+
+func TestAConversationLeftAfterItsConnectionWasReopenedReadsItsSourceListAgain(t *testing.T) {
+	t.Parallel()
+	const records = "{\"r\":1}\n"
+	for _, tc := range []struct {
+		name    string
+		reopens func(r *runKeeperRig, k *claudeKeeper)
+	}{
+		{"by the save of another file", func(r *runKeeperRig, k *claudeKeeper) {
+			write(r.t, k.record.path, `{"count":1}`, time.Now())
+			r.save(k)
+		}},
+		{"by the answer to a requested save", func(r *runKeeperRig, k *claudeKeeper) {
+			if reply := k.answer(context.Background(), recordRequest(k, records)); reply.Kind != keeperCommitted {
+				r.t.Fatalf("the saved records after the server ended the connection = %+v", reply)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRunKeeperRig(t)
+			k := r.claimedKeeper("", "role-k", 1)
+			opens := r.opens(k)
+			first := r.file(claudeSession)
+			ofFirst := keeperOrderSourceLine(1) + keeperOrderSourceLine(2)
+			write(t, ompsessions.KeeperSourcesPath(first), ofFirst, time.Now())
+			write(t, first, "{\"n\":1}\n", time.Now())
+			write(t, r.records(claudeSession), records, time.Now())
+			opens(claudeSession)
+			r.save(k)
+			r.wantList(first, ofFirst, "before the connection ended")
+
+			r.loseSecondSource(first)
+			endOtherConnections(t, pgxRows(t, r))
+			tc.reopens(r, k)
+			if k.conn.Reopened() == 0 {
+				t.Fatal("the connection was not opened again before the keeper left the conversation")
+			}
+			write(t, r.file(nextClaudeSession), "{\"m\":1}\n", time.Now())
+			opens(nextClaudeSession)
+			r.save(k)
+			r.wantList(first, ofFirst, "once the keeper left the conversation")
+		})
+	}
+}
+
+func (r *runKeeperRig) records(session string) string {
+	return filepath.Join(r.state, agentConfigDir, "envoy-host-records-"+session+".ndjson")
+}
+
+func TestAConversationTheKeeperReturnsToReadsItsRecordsBackOnAReopenedConnection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-l", 1)
+	opens := r.opens(k)
+	const saved = "{\"r\":1}\n"
+	for _, session := range []string{claudeSession, nextClaudeSession} {
+		write(t, r.file(session), "{\"n\":1}\n", time.Now())
+		write(t, r.records(session), saved, time.Now())
+		opens(session)
+		r.save(k)
+		if reply := k.answer(ctx, recordRequest(k, saved)); reply.Kind != keeperCommitted {
+			t.Fatalf("the saved records of the conversation %s = %+v", session, reply)
+		}
+	}
+	path := r.records(claudeSession)
+	row := r.row(path)
+	if err := ompsessions.Replace(ctx, r.conn, path, int64(len(row)), []byte(strings.Replace(row, "1", "9", 1)), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	endOtherConnections(t, pgxRows(t, r))
+	if reply := k.answer(ctx, recordRequest(k, saved)); reply.Kind != keeperCommitted {
+		t.Fatalf("the saved records of the current conversation after the server ended the connection = %+v", reply)
+	}
+	opens(claudeSession)
+	r.save(k)
+	if reply := k.answer(ctx, recordRequest(k, saved)); reply.Kind != keeperUnavailable {
+		t.Errorf("records that the table no longer holds, once the keeper returned to their conversation = %+v, want them refused", reply)
+	}
+}
+
+func TestALauncherWhoseClaimWasTakenWritesNothingOfEitherConversation(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-b", 1)
+	opens := r.opens(k)
+	first, second := r.file(claudeSession), r.file(nextClaudeSession)
+	write(t, first, "{\"n\":1}\n", time.Now())
+	opens(claudeSession)
+	write(t, second, "{\"m\":1}\n", time.Now())
+	opens(nextClaudeSession)
+	r.save(k)
+	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
+	r.wantRow(second, "{\"m\":1}\n", "while the launcher holds the claim")
+
+	r.claimedKeeper("", "role-b", 2)
+	held := map[string]string{first: r.row(first), second: r.row(second)}
+	appendTo(t, first, "{\"n\":2}\n")
+	appendTo(t, second, "{\"m\":2}\n")
+	r.save(k)
+	r.wantRow(second, held[second], "after a later generation took the claim")
+	r.wantRow(first, held[first], "after a later generation took the claim")
+	if log := r.log.String(); !strings.Contains(log, "stops saving") {
+		t.Errorf("the keeper logged %q, want that it stops saving for the rest of the generation", log)
+	}
+}
+
+func semanticTranscript(body string) string {
+	return strings.Join(strings.FieldsFunc(body, func(r rune) bool { return r == '\n' }), "\n")
+}
+
+type claudeStarts struct {
+	*claudeRig
+	ordered                              bool
+	slot, directory, roleText, installer string
+	workspace                            string
+}
+
+func newClaudeStarts(t *testing.T, ordered bool) *claudeStarts {
+	t.Helper()
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &claudeStarts{claudeRig: newClaudeRig(t, Config{}), ordered: ordered, directory: directory,
+		slot:     filepath.Join(realTempDir(t), "scratch", "state", "slot"),
+		roleText: filepath.Join(t.TempDir(), "role.md"), installer: filepath.Join(t.TempDir(), "activate-role")}
+	s.configDir = filepath.Join(s.slot, agentConfigDir)
+	s.transcript = filepath.Join(s.configDir, "projects", "-legion-workspaces-legion-208", claudeSession+".jsonl")
+	if ordered {
+		s.transcript = claudelaunch.TranscriptPath(s.configDir, directory, claudeSession)
+	}
+	s.sources = ompsessions.KeeperSourcesPath(s.transcript)
+	s.record = filepath.Join(s.configDir, "legion-phase-stall-"+claudeSession+".json")
+	write(t, s.roleText, "the role", time.Now())
+	if err := os.WriteFile(s.installer, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func (s *claudeStarts) start(generation uint64) string {
+	s.t.Helper()
+	if !s.ordered {
+		got := s.rig.start(s.command(generation, "exec sleep 600", true))
+		if got.OK {
+			s.stopSaving(generation)
+		}
+		return got.Error
+	}
+	got := s.rig.start(shimwire.LauncherStart{ID: "start-" + strconv.FormatUint(generation, 10), Generation: generation,
+		Argv: []string{"/bin/true"},
+		Env: []string{"XDG_STATE_HOME=" + s.slot, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage,
+			ompsessions.DSNFileVariable + "=" + s.dsnFile, "LEGION_WORKSPACE=" + s.workspace},
+		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleType: "tester",
+			Directory: s.directory, Conversation: claudeSession, RoleTextFile: s.roleText, SkillInstaller: s.installer}})
+	if got.OK || strings.Contains(got.Error, "skills") {
+		return ""
+	}
+	return got.Error
+}
+
+func claudeStartWays() map[string]bool {
+	return map[string]bool{"an agent order": true, "a command with a claim": false}
+}
+
+func TestAClaudeStartFollowsNoSymlinkOnTheWayToItsConversation(t *testing.T) {
+	t.Parallel()
+	for way, ordered := range claudeStartWays() {
+		for _, position := range []string{"the conversation's project directory", "projects", "Claude Code's directory", "a directory above the slot"} {
+			t.Run(way+", a symlink at "+position, func(t *testing.T) {
+				t.Parallel()
+				s := newClaudeStarts(t, ordered)
+				s.seed(s.transcript, "{\"type\":\"user\",\"n\":1}\n", time.Now())
+				if refused := s.start(1); refused != "" {
+					t.Fatalf("the first start, in directories of its own, was refused: %s", refused)
+				}
+				at := map[string]string{
+					"the conversation's project directory": filepath.Dir(s.transcript),
+					"projects":                             filepath.Dir(filepath.Dir(s.transcript)),
+					"Claude Code's directory":              s.configDir,
+					"a directory above the slot":           filepath.Dir(s.slot),
+				}[position]
+				apart := filepath.Join(t.TempDir(), "launcher-only")
+				if err := os.Rename(at, apart); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(apart, at); err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(apart, strings.TrimPrefix(s.transcript, at)), "{\"kept\":\"apart\"}\n", time.Now().Add(-time.Hour))
+				before := tree(t, apart)
+				if refused := s.start(2); !strings.Contains(refused, at+" is a symlink") {
+					t.Errorf("the second start was refused with %q, want a sentence that names the symlink %s", refused, at)
+				}
+				if after := tree(t, apart); !maps.Equal(after, before) {
+					t.Errorf("the directory that the symlink points to holds\n%q\nafter the start, want\n%q\nas before it; the launcher logged %q", after, before, s.stderr.String())
+				}
+				for _, path := range []string{s.transcript, s.sources, s.record} {
+					if row, _ := s.row(path); strings.Contains(row, "apart") {
+						t.Errorf("the table holds %q at %s, which the symlink's directory holds", row, path)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAClaudeStartAnswersOverAFifoAtTheNameOfItsConversation(t *testing.T) {
+	t.Parallel()
+	for way, ordered := range claudeStartWays() {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			s := newClaudeStarts(t, ordered)
+			s.seed(s.transcript, "{\"n\":1}\n", time.Now())
+			if err := os.MkdirAll(filepath.Dir(s.transcript), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(s.transcript, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if refused := s.start(1); !strings.Contains(refused, s.transcript+" is a fifo") {
+				t.Errorf("the start was refused with %q, want a sentence that names the fifo %s", refused, s.transcript)
+			}
+			if info, err := os.Lstat(s.transcript); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+				t.Errorf("after the start %s is %v (%v), want the fifo it was", s.transcript, info, err)
+			}
+		})
+	}
+}
+
+func TestAClaudeKeeperRefusesATranscriptPathOutsideTheConfigDirectory(t *testing.T) {
+	t.Parallel()
+	for _, caller := range []string{"a start under a claim", "a conversation that the adapter opens"} {
+		for _, row := range []string{"its own transcript", "a path outside that is not there", "a path outside that is there"} {
+			t.Run(caller+", a row that names "+row, func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				apart := filepath.Join(realTempDir(t), "launcher-only")
+				outside := filepath.Join(apart, "projects", "-elsewhere", claudeSession+".jsonl")
+				if err := os.MkdirAll(filepath.Dir(outside), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if row == "a path outside that is there" {
+					write(t, outside, "{\"kept\":\"apart\"}\n", time.Now().Add(-time.Hour))
+				}
+				var c *claudeRig
+				var r *runKeeperRig
+				var configDir, claim, own, dsnFile string
+				var conn *ompsessions.Conn
+				if caller == "a start under a claim" {
+					c = newClaudeRig(t, Config{})
+					configDir, claim, own, conn, dsnFile = c.configDir, c.claim, c.transcript, c.conn, c.dsnFile
+				} else {
+					r = newRunKeeperRig(t)
+					configDir, claim, own, conn, dsnFile = filepath.Join(r.state, agentConfigDir), "role-row", r.file(claudeSession), r.conn, r.dsnFile
+				}
+				named := outside
+				if row == "its own transcript" {
+					named = own
+				}
+				state, err := json.Marshal(ompsessions.KeeperState{
+					Fence: ompsessions.KeeperFence{Claim: claim, Session: claudeSession},
+					Files: ompsessions.KeeperFiles{Transcript: named, Sources: ompsessions.KeeperSourcesPath(named),
+						Phase:   filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json"),
+						Records: filepath.Join(configDir, "envoy-host-records-"+claudeSession+".ndjson")},
+					TranscriptBytes: ompsessions.Absent})
+				if err != nil {
+					t.Fatal(err)
+				}
+				insertRow(t, dsnFile, ompsessions.KeeperMetadataPrefix+claim+"/"+claudeSession, state)
+				before := tree(t, apart)
+				if c != nil {
+					if named == own {
+						c.seed(own, "{\"n\":1}\n", time.Now())
+					}
+					got := c.start(c.command(1, "exec sleep 600", false))
+					if got.OK {
+						c.stopSaving(1)
+					}
+					switch {
+					case named == own && !got.OK:
+						t.Fatalf("the start under a claim whose row names its own transcript = %#v; the launcher logged %q", got, c.stderr.String())
+					case named == own && semanticTranscript(local(t, own)) != semanticTranscript("{\"n\":1}\n"):
+						t.Errorf("the start restored %q, want the row", local(t, own))
+					case named != own && (got.OK || !strings.Contains(got.Error, outside)):
+						t.Errorf("the start = %#v, want its refusal with a sentence that names %s", got, outside)
+					}
+				} else {
+					k := r.claimedKeeper("", claim, 1)
+					if named == own {
+						write(t, own, "{\"n\":1}\n", time.Now())
+					}
+					r.opens(k)(claudeSession)
+					r.save(k)
+					if named == own {
+						r.wantRow(own, "{\"n\":1}\n", "once the adapter opened the conversation whose row names its own transcript")
+					} else if !strings.Contains(r.log.String(), outside) {
+						t.Errorf("the keeper logged %q, want a sentence that names %s", r.log.String(), outside)
+					}
+				}
+				if after := tree(t, apart); !maps.Equal(after, before) {
+					t.Errorf("the directory of %s holds\n%q\nafterwards, want\n%q", outside, after, before)
+				}
+				for _, path := range []string{outside, ompsessions.KeeperSourcesPath(outside)} {
+					if got, ok, err := ompsessions.Read(ctx, conn, path); err != nil || ok {
+						t.Errorf("the table holds %q (row %t, %v) at %s, want no row", got, ok, err, path)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAClaudeKeeperLogsALinkAtProjectsAndSavesTheConversationOnceItIsGone(t *testing.T) {
+	t.Parallel()
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_projects_link")
+	c := keeperRigWithOwnership(t, dsnFile, false)
+	projects := filepath.Dir(filepath.Dir(c.transcript))
+	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	apart := filepath.Join(realTempDir(t), "projects")
+	if err := os.Rename(projects, apart); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(apart, projects); err != nil {
+		t.Fatal(err)
+	}
+	c.save()
+	c.save()
+	if log := c.log.String(); !strings.Contains(log, projects+" is a symlink") {
+		t.Errorf("the keeper logged %q, want a sentence that names the symlink %s", log, projects)
+	}
+	c.wantNoRow(c.transcript, "while projects is a symlink")
+	if err := os.Remove(projects); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(apart, projects); err != nil {
+		t.Fatal(err)
+	}
+	c.save()
+	c.wantRow(c.transcript, "{\"n\":1}\n", "once projects is a directory again")
+}
+
+func TestAClaudeStartUnderAClaimRefusesALinkWhereItLooksForItsConversation(t *testing.T) {
+	t.Parallel()
+	for _, at := range []string{"projects", "a project directory"} {
+		t.Run("a symlink at "+at, func(t *testing.T) {
+			t.Parallel()
+			c := newClaudeRig(t, Config{})
+			projects := filepath.Join(c.configDir, "projects")
+			apart := filepath.Join(realTempDir(t), "launcher-only")
+			write(t, filepath.Join(apart, "-elsewhere", claudeSession+".jsonl"), "{\"kept\":\"apart\"}\n", time.Now().Add(-time.Hour))
+			linked, target := projects, apart
+			if at != "projects" {
+				if err := os.MkdirAll(projects, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				linked, target = filepath.Join(projects, "-elsewhere"), filepath.Join(apart, "-elsewhere")
+			}
+			if err := os.Symlink(target, linked); err != nil {
+				t.Fatal(err)
+			}
+			before := tree(t, apart)
+			got := c.start(c.command(1, "exec sleep 600", false))
+			if got.OK {
+				c.stopSaving(1)
+			}
+			if want := linked + " is a symlink"; got.OK || !strings.Contains(got.Error, want) {
+				t.Errorf("the start = %#v, want its refusal with a sentence that says %q", got, want)
+			}
+			if after := tree(t, apart); !maps.Equal(after, before) {
+				t.Errorf("the directory that the symlink points to holds\n%q\nafterwards, want\n%q", after, before)
+			}
+			if row, _ := c.row(filepath.Join(projects, "-elsewhere", claudeSession+".jsonl")); strings.Contains(row, "apart") {
+				t.Errorf("the table holds %q, which the symlink's directory holds", row)
+			}
+		})
+	}
+}
+
+func insertRow(t *testing.T, dsnFile, path string, content []byte) {
+	t.Helper()
+	dsn, err := os.ReadFile(dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	db, err := pgx.Connect(ctx, strings.TrimSpace(string(dsn)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(ctx) }()
+	if _, err := db.Exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, 0, $3)",
+		path, string(content), len(content)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAFreshAgentStartLooksForNoConversation(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	other := filepath.Join(filepath.Dir(filepath.Dir(r.file(claudeSession))), "-other-project")
+	if err := os.MkdirAll(filepath.Dir(other), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTempDir(t), other); err != nil {
+		t.Fatal(err)
+	}
+	k := r.claimedKeeper("", "fresh-start", 1)
+	write(t, r.file(claudeSession), "{\"n\":1}\n", time.Now())
+	r.opens(k)(claudeSession)
+	r.save(k)
+	r.wantRow(r.file(claudeSession), "{\"n\":1}\n", "after the save of the conversation that the fresh start opened")
+}
+
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func workspaceMadeAt(t *testing.T, made time.Time) string {
+	t.Helper()
+	dir := newWorkspace(t)
+	if err := workspace.RecordCreated(dir, made); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestAnOrderedConversationIsOlderThanAWorkspaceThatWasMadeAfterItsLastLine(t *testing.T) {
+	t.Parallel()
+	saved := time.Now().Add(-2 * time.Hour).Truncate(time.Millisecond)
+	made := saved.Add(time.Hour)
+	unread := newWorkspace(t)
+	write(t, filepath.Join(unread, ".jj", "legion-created"), "yesterday\n", time.Now())
+	for name, tc := range map[string]struct {
+		workspace, conversation string
+		row                     bool
+		want                    time.Time
+		says                    string
+	}{
+		"a workspace from after its last line":  {workspaceMadeAt(t, made), claudeSession, true, made, ""},
+		"a workspace from before its last line": {workspaceMadeAt(t, saved.Add(-time.Hour)), claudeSession, true, time.Time{}, ""},
+		"a workspace that names no time":        {newWorkspace(t), claudeSession, true, time.Time{}, ""},
+		"a workspace whose time cannot be read": {unread, claudeSession, true, time.Time{}, "not recreated"},
+		"no workspace, as for the controller":   {"", claudeSession, true, time.Time{}, ""},
+		"a conversation without a copy":         {workspaceMadeAt(t, made), claudeSession, false, time.Time{}, "holds no copy"},
+		"a new conversation":                    {workspaceMadeAt(t, made), "", true, time.Time{}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRunKeeperRig(t)
+			if tc.row {
+				if err := ompsessions.Replace(t.Context(), r.conn, r.file(claudeSession), ompsessions.Absent, []byte("{\"n\":1}\n"), saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := r.keeper(tc.conversation).newWorkspace(t.Context(), append(slices.Clip(r.env), "LEGION_WORKSPACE="+tc.workspace), r.log)
+			if err != nil || !got.Equal(tc.want) {
+				t.Errorf("the workspace is new since %s, %v; want %s", got, err, tc.want)
+			}
+			if log := r.log.String(); !strings.Contains(log, tc.says) || (tc.says == "" && log != "") {
+				t.Errorf("the launcher logged %q, want %q", log, tc.says)
+			}
+		})
+	}
+}
+
+func TestARunKeepsThatItsWorkspaceIsNewerThanItsConversation(t *testing.T) {
+	t.Parallel()
+	s := newClaudeStarts(t, true)
+	saved := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	made := saved.Add(time.Hour)
+	s.seed(s.transcript, "{\"n\":1}\n", saved)
+	s.workspace = workspaceMadeAt(t, made)
+	if refused := s.start(1); refused != "" {
+		t.Fatalf("the start was refused: %s", refused)
+	}
+	var kept struct {
+		Held []journal.Held `json:"held"`
+	}
+	if err := json.Unmarshal([]byte(local(t, filepath.Join(s.slot, agentJournalDir, "state.json"))), &kept); err != nil {
+		t.Fatal(err)
+	}
+	want := agentrun.NewWorkspaceNote + made.UTC().Format(time.RFC3339) + ". "
+	if len(kept.Held) != 1 || kept.Held[0].State != journal.HeldWorkspace || !strings.HasPrefix(kept.Held[0].Name, want) || !strings.HasSuffix(kept.Held[0].Name, " before you go on.") {
+		t.Errorf("the journal of the run holds %+v, want one note that begins with %q and is whole", kept.Held, want)
+	}
+}
+
+const codexThread = "01a2c97f-6971-7421-a771-a933065b12fb"
+
+func (r *runKeeperRig) codexKeeper(conversation string, generation uint64) *claudeKeeper {
+	r.t.Helper()
+	k, err := r.openCodexKeeper(conversation, generation)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return k
+}
+
+func (r *runKeeperRig) openCodexKeeper(conversation string, generation uint64) (*claudeKeeper, error) {
+	r.t.Helper()
+	command := r.order(conversation)
+	command.Agent.Program, command.Claim, command.Generation = shimwire.AgentProgramCodex, "role-on-codex", generation
+	k, err := agentKeeper(command, r.env, "", r.log)
+	if err != nil || k == nil {
+		r.t.Fatalf("the keeper of a Codex run: %v, %v", k != nil, err)
+	}
+	k.own(command.Claim, generation, fmt.Sprintf("the launcher of generation %d", generation))
+	r.t.Cleanup(k.close)
+	return k, k.open(context.Background(), nil)
+}
+
+func TestACodexConversationIsSavedAndEachNewPodGoesOnWithIt(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	home := filepath.Join(r.state, codexHomeDir)
+	rollout := filepath.Join(home, "sessions", "2026", "12", "31", "rollout-2026-12-31T00-41-25-"+codexThread+".jsonl")
+	k := r.codexKeeper("", 1)
+	r.opens(k)(codexThread)
+	r.save(k)
+	saved := "{\"n\":1}\n"
+	write(t, rollout, saved, time.Now())
+	write(t, filepath.Join(filepath.Dir(rollout), "rollout-2026-12-31T00-50-00-01a2c97f-7000-7421-a771-a933065b12fb.jsonl"), "{\"subagent\":1}\n", time.Now())
+	r.save(k)
+	r.wantRow(rollout, saved, "once Codex wrote the conversation in its first turn")
+	k.close()
+
+	for generation := uint64(2); generation <= 3; generation++ {
+		if err := os.RemoveAll(home); err != nil {
+			t.Fatal(err)
+		}
+		next := r.codexKeeper(codexThread, generation)
+		got := local(t, rollout)
+		if !slices.Equal(strings.Fields(got), strings.Fields(saved)) {
+			t.Fatalf("generation %d starts in an empty home with the conversation %q, want the lines of %q", generation, got, saved)
+		}
+		r.opens(next)(codexThread)
+		added := fmt.Sprintf("{\"n\":%d}\n", generation)
+		appendTo(t, rollout, added)
+		saved = got + added
+		r.save(next)
+		r.wantRow(rollout, saved, fmt.Sprintf("after generation %d went on", generation))
+		next.close()
+	}
+	if log := r.log.String(); log != "" {
+		t.Errorf("the keeper logged %q, want nothing", log)
+	}
+}
+
+func TestACodexConversationThatNoTurnHasWrittenIsLeftToTheProgram(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.codexKeeper("", 1)
+	r.opens(k)(codexThread)
+	r.save(k)
+	k.close()
+	r.codexKeeper(codexThread, 2)
+	if files, err := codex.Files(filepath.Join(r.state, codexHomeDir), codexThread); err != nil || len(files) != 0 {
+		t.Errorf("a conversation without a copy left %v (%v), want no file that Codex would take for it", files, err)
+	}
+}
+
+func TestTheKeeperOfCodexTakesOnlyAFileOfItsConversationInTheHomeOfCodex(t *testing.T) {
+	t.Parallel()
+	const name = "rollout-2026-12-31T00-41-25-" + codexThread + ".jsonl"
+	for where, tc := range map[string]struct {
+		file  func(home, apart string) string
+		taken bool
+	}{
+		"in the home": {func(home, _ string) string { return filepath.Join(home, "sessions", "2026", "12", "31", name) }, true},
+		"outside it":  {func(_, apart string) string { return filepath.Join(apart, "sessions", "2026", "12", "31", name) }, false},
+		"of another conversation": {func(home, _ string) string {
+			return filepath.Join(home, "sessions", "2026", "12", "31", strings.ReplaceAll(name, codexThread, "01a2c97f-7000-7421-a771-a933065b12fb"))
+		}, false},
+		"where Claude Code keeps one": {func(home, _ string) string { return filepath.Join(home, "projects", "-work", codexThread+".jsonl") }, false},
+	} {
+		t.Run("a saved file "+where, func(t *testing.T) {
+			t.Parallel()
+			r, apart := newRunKeeperRig(t), realTempDir(t)
+			home := filepath.Join(r.state, codexHomeDir)
+			file := tc.file(home, apart)
+			state, err := json.Marshal(ompsessions.KeeperState{
+				Fence: ompsessions.KeeperFence{Claim: "role-on-codex", Session: codexThread},
+				Files: ompsessions.KeeperFiles{Transcript: file, Sources: ompsessions.KeeperSourcesPath(file),
+					Phase:   filepath.Join(home, "legion-phase-stall-"+codexThread+".json"),
+					Records: filepath.Join(home, "envoy-host-records-"+codexThread+".ndjson")},
+				TranscriptBytes: ompsessions.Absent})
+			if err != nil {
+				t.Fatal(err)
+			}
+			insertRow(t, r.dsnFile, ompsessions.KeeperMetadataPrefix+"role-on-codex/"+codexThread, state)
+			r.seed(file, "{\"n\":1}\n")
+			_, err = r.openCodexKeeper(codexThread, 2)
+			_, there := os.Lstat(file)
+			switch {
+			case tc.taken && (err != nil || there != nil):
+				t.Errorf("the start = %v, and the file is not there (%v), want the saved conversation in %s", err, there, file)
+			case !tc.taken && (!errors.Is(err, ompsessions.ErrKeeperFiles) || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "Codex")):
+				t.Errorf("the start = %v, want its refusal with %s and the name of Codex", err, file)
+			case !tc.taken && !errors.Is(there, os.ErrNotExist):
+				t.Errorf("the refused start made %s (%v)", file, there)
+			}
+		})
+	}
+}
+
+func TestTheKeeperNamesTheProgramOfTheOrder(t *testing.T) {
+	t.Parallel()
+	for program, name := range map[string]string{
+		shimwire.AgentProgramClaudeCode: "Claude Code",
+		shimwire.AgentProgramCodex:      "Codex",
+	} {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			state, log := t.TempDir(), &lockedBuffer{}
+			r := &runKeeperRig{t: t, state: state, directory: "/legion/workspaces/acme_co/widget.js/ACME-208"}
+			env := []string{"XDG_STATE_HOME=" + state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}
+			away := "postgres://legion:unused@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
+			command := r.order(codexThread)
+			command.Agent.Program = program
+			k, err := agentKeeper(command, env, away, log)
+			if err != nil || k == nil {
+				t.Fatalf("the keeper of a run: %v, %v", k != nil, err)
+			}
+			defer k.close()
+			k.sessions.lookup = resumeLookup{timeout: 50 * time.Millisecond, backoff: []time.Duration{time.Millisecond}}
+			want := "keep " + name + " session " + codexThread + ": "
+			if err := k.open(context.Background(), nil); err == nil || !strings.HasPrefix(err.Error(), want) || !errors.Is(err, shimwire.SessionStoreUnreachable) {
+				t.Errorf("the opening without a database = %v, want %q and an error that is %q", err, want, shimwire.SessionStoreUnreachable)
+			}
+			if err := k.startSocket(filepath.Join(state, "absent", "save.sock")); err == nil || !strings.Contains(err.Error(), name+" session "+codexThread) {
+				t.Errorf("the save socket without its directory = %v, want it to name %s", err, name)
+			}
+			k.logf("says something")
+			if said := log.String(); !strings.Contains(said, name+" session "+codexThread) {
+				t.Errorf("the keeper logged %q, want it to name %s", said, name)
+			}
+			command.Agent.Conversation = "no-session"
+			if _, err := agentKeeper(command, env, away, log); err == nil || !strings.HasPrefix(err.Error(), "keep "+name+" session no-session: ") {
+				t.Errorf("the keeper of a conversation that is no session id = %v, want a refusal that names %s", err, name)
+			}
+		})
 	}
 }

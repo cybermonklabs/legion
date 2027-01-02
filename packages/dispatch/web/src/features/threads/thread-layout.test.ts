@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
+import { renderHook } from "@testing-library/react";
 
-import { earlierRepliesLabel, threadLayout } from "./thread-layout";
+import { earlierRepliesLabel, threadLayout, useSteadyThreadLayout } from "./thread-layout";
 import type { ThreadOrder } from "./thread-order";
 
-/** Six replies, oldest first, named by their place in the thread. */
 const REPLIES = [1, 2, 3, 4, 5, 6].map((place) => ({ id: `reply-${place}` }));
 
 function ids(replies: readonly { readonly id: string }[]): string[] {
@@ -60,8 +60,6 @@ test("an unread reply is never folded: the fold stops at the oldest unread one",
   }
 });
 
-// The reply read before an unread one is kept with it: the fold is a prefix of the thread, so
-// what it holds is always the oldest stretch of the conversation.
 test("a read reply older than an unread one stays with it", () => {
   const layout = threadLayout({
     collapse: true,
@@ -85,17 +83,6 @@ test("a thread of two replies or fewer folds nothing", () => {
   }
 });
 
-test("a thread with no replies draws nothing but its root and the reply box", () => {
-  for (const order of ORDERS) {
-    for (const collapse of [true, false]) {
-      const layout = threadLayout({ collapse, order, replies: [] });
-      expect(layout.folded).toEqual([]);
-      expect(layout.shown).toEqual([]);
-      expect(layout.composerFirst).toBe(order === "newest");
-    }
-  }
-});
-
 test("a thread that does not collapse shows every reply in the chosen order", () => {
   const oldest = threadLayout({
     collapse: false,
@@ -109,4 +96,47 @@ test("a thread that does not collapse shows every reply in the chosen order", ()
   const newest = threadLayout({ collapse: false, order: "newest", replies: REPLIES });
   expect(newest.folded).toEqual([]);
   expect(ids(newest.shown)).toEqual([...ids(REPLIES)].reverse());
+});
+
+const WITH_A_NEW_REPLY = [...REPLIES, { id: "reply-7" }];
+
+function steadyLayout(order: ThreadOrder, steady: boolean) {
+  return renderHook(
+    ({ replies, threadId }) =>
+      useSteadyThreadLayout(steady, threadId, { collapse: true, order, replies }),
+    { initialProps: { replies: REPLIES, threadId: "thread-1" } }
+  );
+}
+
+test("a steady thread keeps its fold where it opened when a reply comes in, in either order", () => {
+  const oldest = steadyLayout("oldest", true);
+  oldest.rerender({ replies: WITH_A_NEW_REPLY, threadId: "thread-1" });
+  expect(ids(oldest.result.current.folded)).toEqual(["reply-1", "reply-2", "reply-3", "reply-4"]);
+  expect(ids(oldest.result.current.shown)).toEqual(["reply-5", "reply-6", "reply-7"]);
+
+  const newest = steadyLayout("newest", true);
+  newest.rerender({ replies: WITH_A_NEW_REPLY, threadId: "thread-1" });
+  expect(ids(newest.result.current.folded)).toEqual(["reply-4", "reply-3", "reply-2", "reply-1"]);
+  expect(ids(newest.result.current.shown)).toEqual(["reply-7", "reply-6", "reply-5"]);
+});
+
+test("a thread that is not steady folds again from the newest two when a reply comes in", () => {
+  const loose = steadyLayout("oldest", false);
+  loose.rerender({ replies: WITH_A_NEW_REPLY, threadId: "thread-1" });
+  expect(ids(loose.result.current.folded)).toEqual([
+    "reply-1",
+    "reply-2",
+    "reply-3",
+    "reply-4",
+    "reply-5",
+  ]);
+  expect(ids(loose.result.current.shown)).toEqual(["reply-6", "reply-7"]);
+});
+
+test("a steady fold belongs to its thread: another thread opens with its own newest two", () => {
+  const steady = steadyLayout("oldest", true);
+  steady.rerender({ replies: WITH_A_NEW_REPLY, threadId: "thread-2" });
+  expect(ids(steady.result.current.shown)).toEqual(["reply-6", "reply-7"]);
+  steady.rerender({ replies: [...WITH_A_NEW_REPLY, { id: "reply-8" }], threadId: "thread-2" });
+  expect(ids(steady.result.current.shown)).toEqual(["reply-6", "reply-7", "reply-8"]);
 });

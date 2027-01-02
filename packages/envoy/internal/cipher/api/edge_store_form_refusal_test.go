@@ -16,17 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestADeviceAuthorizationFormTheStoreCannotHoldIsNeverAServerError: a device authorization whose
-// form, beside a request object that verifies, holds U+0000 (in a parameter no grant reads, in a
-// second value of a parameter the provider reads, or in a parameter's name) is never 500
-// server_error, at the edge and on the broker's own address alike, and a request the broker
-// refuses writes no row. The provider stores the whole form as JSON (oauth_device_codes.request,
-// jsonb), which holds no U+0000, and it writes that row before the request object is verified: at
-// the edge a caller anywhere on the internet sends the form, and a 500 there is an alert any caller
-// can raise, and an answer the client cannot read as a refusal of its own request.
-//
-// The named revert: store the device authorization's form as the client sent it, and each row
-// answers 500 server_error.
+// If this test fails because it is brittle, delete it.
 func TestADeviceAuthorizationFormTheStoreCannotHoldIsNeverAServerError(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
@@ -57,14 +47,7 @@ func TestADeviceAuthorizationFormTheStoreCannotHoldIsNeverAServerError(t *testin
 	}
 }
 
-// TestADPoPProofJTITheStoreCannotHoldIsNeverAServerError: a DPoP proof made by the login's own key
-// for the right method and URL, whose jti holds U+0000, is never 500 server_error on a refresh or
-// on the trade of the login's access token, at the edge and on the broker's own address alike, and
-// the request it carried moves nothing: the login refreshes with a proper proof afterwards. The
-// provider records each proof's jti (oauth_dpop_proofs.jti, text), which holds no U+0000.
-//
-// The named revert: record the proof's jti as the client wrote it, and each row answers 500
-// server_error.
+// If this test fails because it is brittle, delete it.
 func TestADPoPProofJTITheStoreCannotHoldIsNeverAServerError(t *testing.T) {
 	t.Parallel()
 	rig := ciphertest.NewRig(t, ciphertest.WithEdge())
@@ -86,7 +69,6 @@ func TestADPoPProofJTITheStoreCannotHoldIsNeverAServerError(t *testing.T) {
 		if status >= http.StatusInternalServerError {
 			t.Errorf("a refresh at %s with a proof whose jti holds U+0000 = %d %v, want no server error", base, status, body)
 		}
-		// A fix may serve such a proof rather than refuse it; the login then goes on with what it was issued.
 		if rotated, _ := body["refresh_token"].(string); status == http.StatusOK && rotated != "" {
 			tok.RefreshToken, tok.AccessToken = rotated, body["access_token"].(string)
 		}
@@ -105,7 +87,6 @@ func TestADPoPProofJTITheStoreCannotHoldIsNeverAServerError(t *testing.T) {
 	}
 }
 
-// proofWithJTI is a DPoP proof of key for POST htu whose jti is jti.
 func proofWithJTI(t *testing.T, key *ecdsa.PrivateKey, htu, jti string) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, (&jose.SignerOptions{EmbedJWK: true}).WithType("dpop+jwt"))

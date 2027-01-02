@@ -1,0 +1,48 @@
+[
+  [
+    {
+      "method": "GET",
+      "path": "/api/v1/issues/BRK-2?referenced_by_count=none",
+      "body": null
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/issues/BRK-2",
+      "body": {
+        "status": "backlog",
+        "actor": {
+          "kind": "session",
+          "id": "ses-current-managing-architect",
+          "origin": {
+            "cwd": "/home/legion",
+            "machine": "legion-pod",
+            "host": "omp"
+          }
+        }
+      }
+    }
+  ],
+  [
+    {
+      "method": "GET",
+      "path": "/api/v1/issues/BRK-2?referenced_by_count=none",
+      "body": null
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/issues/BRK-2",
+      "body": {
+        "status": "todo",
+        "actor": {
+          "kind": "session",
+          "id": "ses-current-managing-architect",
+          "origin": {
+            "cwd": "/home/legion",
+            "machine": "legion-pod",
+            "host": "omp"
+          }
+        }
+      }
+    }
+  ]
+]

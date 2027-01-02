@@ -1,144 +1,129 @@
 package store
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/internal/routing"
 )
 
-// ErrMalformedInterest is an interest record the bucket holds and this build cannot decode. The bus
-// answered it, so it is not a read that failed, and reading it again returns the same record; the
-// error wrapping it carries the decode failure.
 var ErrMalformedInterest = errors.New("malformed interest record")
 
-// ErrInterestUnbound is an interest record that is no session's row of the key it is stored
-// under: one naming another session (Interest.SessionID), no machine or no update time. The server
-// itself stores such a record when a request names the key's subject as its reply subject: a copy
-// of another session's row, or a JetStream answer naming none. No reader takes its topics: the
-// cache keeps no such row (decodeStoredLocked), and a bucket read answers it as ErrMalformedInterest
-// wrapping this error, so every writer replaces it with the session's own row, under the
-// session's own key, as it replaces a record it cannot decode.
 var ErrInterestUnbound = errors.New("the interest record is no row of its key")
 
-// boundInterest decodes value, the record stored under key, as key's interest row: a value that
-// does not decode is the decode error, and one naming another session, no machine or no update
-// time is ErrInterestUnbound.
+// ErrInterestRefusedUnread is a bucket read whose direct get answered a value that is no row of
+// its key this build can take (rowOf), and whose read of the key again from the stream's leader
+// (bus.KeyValue.ReadStored) did not answer; the error wrapping it carries that read's failure, so a
+// lost connection still reads as one. It is never ErrMalformedInterest: the leader may hold a row
+// this build decodes, and a removal of every topic deletes a record it reads as malformed
+// (removeInterestTopics). A caller that holds a read of the row missing as its own case, as the
+// listener's relay restart does, can read this as one.
+var ErrInterestRefusedUnread = errors.New("the direct get answered a value that is no row of the key, and its read again from the leader did not answer")
+
 func boundInterest(key string, value []byte) (Interest, error) {
-	var item Interest
-	if err := json.Unmarshal(value, &item); err != nil {
+	item, err := decodeInterestValue(value)
+	if err != nil {
 		return Interest{}, err
 	}
 	switch {
 	case item.SessionID != key:
 		return Interest{}, fmt.Errorf("%w: stored under %s, it names session %q", ErrInterestUnbound, key, item.SessionID)
-	case item.MachineID == "":
+	case item.MachineID == "" && !item.Stopped:
 		return Interest{}, fmt.Errorf("%w: stored under %s, it names no machine", ErrInterestUnbound, key)
+	case item.Stopped && item.MachineID != "":
+		return Interest{}, fmt.Errorf("%w: stored under %s, it is marked stopped but names machine %q", ErrInterestUnbound, key, item.MachineID)
 	case item.UpdatedAt <= 0:
 		return Interest{}, fmt.Errorf("%w: stored under %s, it names no update time", ErrInterestUnbound, key)
 	}
 	return item, nil
 }
 
-// Get returns the Interest for a session. Cache first, direct KV read on miss.
-// The KV fallback also repopulates the cache, bridging the warm-up window after
-// Open() before watch() has fully populated the cache. A cache hit answers in the
-// caller's goroutine; only the bucket read on a miss waits on ctx (bus.Bounded). The cache holds
-// only records it decoded (interestCache.Apply evicts the rest), so only the bucket read can meet
-// a record this build cannot decode: that is ErrMalformedInterest, logged at WARN with the session
-// it belongs to. A record stored in chunks reads whole or not at all (decodeEntry). A read of a
-// bucket since recreated, or one the revision fence drops, is answered but not cached: the new
-// bucket's read delivers what it holds.
+// ReadInterestRow reads a session's whole row from the leader of kv's stream, for a reader that keeps no
+// Registry and so opens no watch. It answers nats.ErrKeyNotFound for a session without a row, and
+// ErrInterestUnbound or a decoding error for what is no row of the session.
+func ReadInterestRow(ctx context.Context, kv bus.KeyValue, sessionID string) (Interest, error) {
+	head, err := kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		return Interest{}, err
+	}
+	switch head.Kind {
+	case bus.LeaderAbsent, bus.LeaderMarker:
+		return Interest{}, nats.ErrKeyNotFound
+	case bus.LeaderServerWritten:
+		return Interest{}, fmt.Errorf("%w: stored under %s, it is a message the server wrote", ErrInterestUnbound, sessionID)
+	}
+	whole, _, _, err := kvchunk.Read(ctx, kv, sessionID, head.Value, head.Revision)
+	if err != nil {
+		return Interest{}, err
+	}
+	return boundInterest(sessionID, whole)
+}
+
 func (r *Registry) Get(ctx context.Context, sessionID string) (Interest, error) {
 	item, _, err := r.getWithRevision(ctx, sessionID, readCache)
 	return item, err
 }
 
-// RefreshAt is Get read from the bucket and never from the cache, with the bucket revision the
-// row it answers was read at, for a caller whose answer must hold a write its own cache need not
-// hold yet: the listener's repair of a session's consumer, which filters it on the row of a
-// registration made on another listener (cmd/listener's registeredTarget, which reads that
-// session's record beside this row through session.SessionRegistry.Refresh). The row read is
-// cached as Get's own bucket read is, and a row this build cannot decode is ErrMalformedInterest
-// here too. The read of the session's key is a direct get: bus.KeyValue.Get states that limit and
-// why this build leaves it standing, and registeredTarget what it costs the repair reading this.
-// The chunks of a record stored in chunks are read from the stream's leader (decodeEntry).
-//
-// The revision is what a write of the filter built from this row is fenced on (cmd/listener's
-// fenceFilterWrite): a row the bucket answers at a higher revision afterwards moved under that
-// write, so the filter it carries may be an older row's, over a newer registration's. A session
-// the bucket holds no row for answers revision 0 with nats.ErrKeyNotFound, and a row this build
-// cannot decode answers the revision a write of it is fenced on with ErrMalformedInterest.
 func (r *Registry) RefreshAt(ctx context.Context, sessionID string) (Interest, uint64, error) {
 	return r.getWithRevision(ctx, sessionID, readBucket)
 }
 
-// interestRead is where readRow reads a session's row from.
+// RefreshAtLeader is RefreshAt read from the bucket stream's leader (bus.KeyValue.ReadFromLeader)
+// rather than whichever copy a direct get reaches: for a caller that acts on a missing row, which a
+// copy one write behind the leader can answer for a row the leader holds (cmd/listener's
+// holdForMissingRow). A session the stream holds no row for answers nats.ErrKeyNotFound, a delete
+// or purge marker included, and a row this build cannot decode answers ErrMalformedInterest, each
+// with the revision RefreshAt would fence a write of it on.
+func (r *Registry) RefreshAtLeader(ctx context.Context, sessionID string) (Interest, uint64, error) {
+	interest, revision, err := r.getWithRevision(ctx, sessionID, readLeader)
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return interest, 0, err
+	}
+	return interest, revision, err
+}
+
+func (r *Registry) FromLeader(ctx context.Context, sessionID string) (Interest, uint64, error) {
+	return r.getWithRevision(ctx, sessionID, readLeader)
+}
+
+func (r *Registry) ReadInterestFromLeader(ctx context.Context, sessionID string) (Interest, error) {
+	item, _, err := r.getWithRevision(ctx, sessionID, readLeader)
+	return item, err
+}
+
 type interestRead uint8
 
 const (
-	// readCache answers from the cache, and reads the bucket as readBucket does on a miss.
 	readCache interestRead = iota
-	// readBucket reads the bucket by a direct get, whatever the cache holds.
 	readBucket
-	// readLeader reads the key's newest message from the stream's leader, markers and the headers
-	// the stream stored with it included (bus.KeyValue.NewestFromLeader): the read a write makes
-	// again after the bucket refused it at the revision a direct get reported (UpsertWithin,
-	// PlanInterestAfterConflict, removeInterestTopics).
 	readLeader
+	readCompensation
 )
 
-// getWithRevision is readRow with the row alone, for a caller that writes nothing over it.
 func (r *Registry) getWithRevision(ctx context.Context, sessionID string, read interestRead) (Interest, uint64, error) {
 	stored, revision, err := r.readRow(ctx, sessionID, read)
 	return stored.Interest, revision, err
 }
 
-// readRow is Get with the bucket revision the record it answers was read at and the layout it
-// is stored in, which a write over it or a delete of it reads to remove the chunks it leaves
-// unnamed: the revision the copy's fence holds on a cache hit, the entry's own on a bucket read,
-// and 0 for a session the bucket holds no record for. A record this build cannot decode, a record
-// naming another session among them (ErrInterestUnbound), carries its revision too, since the
-// write that replaces it is conditional on it (putInterestAt); which reads carry a layout is
-// decodeEntry's to say. A cache hit whose fence belongs to another epoch answers 0 as well
-// (kvwatch.Copy.FenceFor): the write that names it then creates the record, the bucket refuses it
-// for a record it holds (ErrInterestPlanConflict), and the plan made again over the bucket's own
-// row carries the revision that write needs. No record is stored under a chunk's key
-// (kvchunk.Prefix), so a session id under it is answered nats.ErrKeyNotFound with no read.
-//
-// read says where the row is read from (interestRead). readBucket reads the bucket even when the
-// cache holds the record, for a caller whose cache may be behind a write its answer must hold: one
-// reading the topics a registration on another listener has just stored (RefreshAt), and the
-// planned write's own read of the row it is fenced on (UpsertPlanned).
-//
-// A record the direct get answers that is no row of the session's is read again from the stream's
-// leader (bus.KeyValue.GetFromLeader), and that read is what this answers, its revision included.
-// The direct get reports the first Nats-Sequence header of the message it answers, and a record
-// the server stored as its answer to a direct get of another key carries that key's header ahead
-// of its own: the read reports the source record's revision, not the one the copy is stored at.
-// A write replacing the copy at the revision the direct get reported is refused with wrong last
-// sequence on every attempt, and the session's every registration answers 503 for as long as the
-// copy stands; the leader's stream message get reports the sequence the message is stored at.
-// Only such a record costs the second read, so a session's own row is read once, as before. A
-// manifest is such a row when the view it carries for an earlier build names the session
-// (ChunkedRecordView), as every manifest this build writes does.
-//
-// A record that does read as the session's row can still be one the server wrote: a RePublish of
-// another stream naming the key's subject stores whatever body that stream was given, with that
-// stream's Nats-Sequence header, so a direct get reports it at that stream's sequence and a write
-// fenced there is refused at every attempt. readLeader, the read a write makes after such a
-// refusal, reads it from the leader with the headers it is stored with, and answers a record the
-// server wrote (bus.LeaderServerWritten) as no row of the session's (ErrInterestUnbound, wrapped in
-// ErrMalformedInterest) at the sequence it is stored at, with no layout, which the write then
-// replaces with the session's own row; and a delete or purge marker as no row (nats.ErrKeyNotFound)
-// at its own sequence, which the write replaces the same way. A writer's put the leader answers is
-// decoded as a bucket read's entry is (decodeEntry), its chunks joined.
 func (r *Registry) readRow(ctx context.Context, sessionID string, read interestRead) (storedRow, uint64, error) {
+	return r.readInterest(ctx, sessionID, read, false)
+}
+
+func (r *Registry) getLatest(ctx context.Context, sessionID string, read interestRead) (storedRow, uint64, error) {
+	return r.readInterest(ctx, sessionID, read, true)
+}
+
+func (r *Registry) readInterest(ctx context.Context, sessionID string, read interestRead, latest bool) (storedRow, uint64, error) {
 	if kvchunk.IsChunkKey(sessionID) {
 		return storedRow{}, 0, nats.ErrKeyNotFound
 	}
@@ -152,12 +137,18 @@ func (r *Registry) readRow(ctx context.Context, sessionID string, read interestR
 			return item, revision, nil
 		}
 	}
+	readKV := r.interestReadKV.Load()
 	kv, epoch := r.watcher.Handle()
+	if readKV != nil {
+		kv = *readKV
+	}
 	var value []byte
 	var revision uint64
-	if read == readLeader {
-		leader, err := kv.ReadFromLeader(ctx, sessionID)
+	if read == readLeader || read == readCompensation {
+		leader, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.ReadFromLeader(ctx, sessionID) })
 		switch {
+		case !answered:
+			return storedRow{}, 0, fmt.Errorf("read %s's interest record from the stream's leader: %w", sessionID, err)
 		case err != nil:
 			return storedRow{}, 0, err
 		case leader.Kind == bus.LeaderAbsent:
@@ -170,32 +161,119 @@ func (r *Registry) readRow(ctx context.Context, sessionID string, read interestR
 		}
 		value, revision = leader.Value, leader.Revision
 	} else {
-		entry, answered, err := bus.Bounded(ctx, kv.Conn(), func() (nats.KeyValueEntry, error) {
-			return kv.ReadStored(ctx, sessionID, rowOf(sessionID))
+		var refused atomic.Bool
+		stored, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LatestEntry, error) {
+			if latest {
+				return latestStored(ctx, kv, sessionID)
+			}
+			row := rowOf(sessionID)
+			entry, err := kv.ReadStored(ctx, sessionID, func(value []byte) bool {
+				taken := row(value)
+				refused.Store(!taken)
+				return taken
+			})
+			return bus.LatestEntry{Entry: entry}, err
 		})
+		if (!answered || err != nil) && refused.Load() && !errors.Is(err, nats.ErrKeyNotFound) {
+			err = fmt.Errorf("%w: %w", ErrInterestRefusedUnread, err)
+		}
 		if !answered {
 			return storedRow{}, 0, fmt.Errorf("read %s's interest record: %w", sessionID, err)
 		}
 		if err != nil {
-			return storedRow{}, 0, err
+			return storedRow{}, stored.Revision, err
 		}
-		value, revision = entry.Value(), entry.Revision()
+		value, revision = stored.Entry.Value(), stored.Entry.Revision()
+	}
+	if read == readCompensation {
+		kv = bus.NewKeyValue(compensationInterestReads{KeyValue: kv.Legacy(), base: kv, key: sessionID}, kv.WatchHandle(), kv.Streams())
 	}
 	fresh, revision, err := r.decodeEntry(ctx, kv, sessionID, value, revision)
 	if err != nil {
+		var unproved *compensationInterestHeadError
+		if errors.As(err, &unproved) {
+			return storedRow{}, unproved.revision, r.malformedRecordAs("registry read an interest record the server wrote", sessionID, unproved.revision,
+				fmt.Errorf("%w: stored under %s, it is a message the server wrote", ErrInterestUnbound, sessionID))
+		}
 		if !errors.Is(err, ErrMalformedInterest) {
 			return storedRow{}, 0, err
 		}
 		return fresh, revision, err
 	}
-	r.mu.Lock()
-	r.cache.Put(r.watcher, epoch, sessionID, fresh, revision)
-	r.mu.Unlock()
+	if readKV == nil {
+		r.mu.Lock()
+		r.cache.Put(r.watcher, epoch, sessionID, fresh, revision)
+		r.mu.Unlock()
+	}
 	return fresh, revision, nil
 }
 
-// Cached returns sessionID's interest from the cache alone, with no bucket read on a miss, for a
-// caller that must make no per-key read, such as one joining a whole list with its interests.
+type compensationInterestReads struct {
+	nats.KeyValue
+	base bus.KeyValue
+	key  string
+}
+
+func (kv compensationInterestReads) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if key != kv.key {
+		return kv.base.NewestFromLeader(ctx, key)
+	}
+	head, err := kv.base.ReadFromLeader(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	switch head.Kind {
+	case bus.LeaderAbsent, bus.LeaderMarker:
+		return nil, nats.ErrKeyNotFound
+	case bus.LeaderServerWritten:
+		return nil, &compensationInterestHeadError{revision: head.Revision}
+	}
+	return compensationInterestEntry{head: head, bucket: kv.Bucket(), key: key}, nil
+}
+
+type compensationInterestHeadError struct{ revision uint64 }
+
+func (e *compensationInterestHeadError) Error() string {
+	return "the replacement interest head is a message the server wrote"
+}
+
+type compensationInterestEntry struct {
+	head        bus.LeaderEntry
+	bucket, key string
+}
+
+func (e compensationInterestEntry) Bucket() string             { return e.bucket }
+func (e compensationInterestEntry) Key() string                { return e.key }
+func (e compensationInterestEntry) Value() []byte              { return e.head.Value }
+func (e compensationInterestEntry) Revision() uint64           { return e.head.Revision }
+func (e compensationInterestEntry) Created() time.Time         { return time.Time{} }
+func (e compensationInterestEntry) Delta() uint64              { return 0 }
+func (e compensationInterestEntry) Operation() nats.KeyValueOp { return nats.KeyValuePut }
+
+func latestStored(ctx context.Context, kv bus.KeyValue, sessionID string) (bus.LatestEntry, error) {
+	read, err := kv.GetLatest(sessionID)
+	if err != nil {
+		return read, err
+	}
+	if _, unbound := boundInterest(sessionID, read.Entry.Value()); unbound == nil {
+		return read, nil
+	}
+	entry, err := kv.GetFromLeader(ctx, sessionID)
+	if err != nil {
+		return bus.LatestEntry{}, err
+	}
+	return bus.LatestEntry{Entry: entry, Revision: entry.Revision()}, nil
+}
+
+// InterestUnreadable reports whether the stream's leader lists sessionID's interest record and cannot read it.
+// A registration of such a session finds no row to plan on, and each of its writes is refused as an
+// ErrInterestPlanConflict.
+func (r *Registry) InterestUnreadable(ctx context.Context, sessionID string) bool {
+	kv, _ := r.watcher.Handle()
+	_, err := kv.GetListedFromLeader(ctx, sessionID)
+	return errors.Is(err, bus.ErrUnreadableSubject)
+}
+
 func (r *Registry) Cached(sessionID string) (Interest, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -203,28 +281,53 @@ func (r *Registry) Cached(sessionID string) (Interest, bool) {
 	return item.Interest, ok
 }
 
-// Match returns the cached interests registered on machineID whose topics match topic, looked up
-// in the subject index: a listener delivers live only to the sessions of its own machine.
+func (r *Registry) CachedWithRevision(sessionID string) (Interest, uint64, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	item, ok := r.cache.Get(sessionID)
+	if !ok {
+		return Interest{}, 0, false
+	}
+	_, epoch := r.watcher.Handle()
+	return item.Interest, r.cache.FenceFor(epoch, sessionID), true
+}
+
 func (r *Registry) Match(machineID string, topic string) []Interest {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.matchLocked(func(visit func(string)) { r.index.match(machineID, topic, visit) })
 }
 
-// MatchAllMachines returns the cached interests whose topics match topic on every machine, each
-// session once however many of its topics match: the sessions a publish to topic is for, wherever
-// they registered, which a publish's recipient count reads (cmd/listener). Delivery reads Match,
-// a machine's own sessions; nothing delivers by this walk.
 func (r *Registry) MatchAllMachines(topic string) []Interest {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.matchLocked(func(visit func(string)) { r.index.matchAllMachines(topic, visit) })
 }
 
-// matchLocked collects the cached interests walk visits, once each (oncePerKey): a session's
-// interest can hold several patterns that match one subject, and the index visits its key once
-// per matching pattern. A registry with no index yet, which a test can build as a literal,
-// matches nothing. Callers hold r.mu.
+func (r *Registry) MatchStopped(topic string) []Interest {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.DeleteFunc(r.matchLocked(func(visit func(string)) { r.index.match("", topic, visit) }),
+		func(item Interest) bool { return !item.Stopped })
+}
+
+func (r *Registry) AnyStopped(topic string, match func(sessionID string) bool) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.index == nil {
+		return false
+	}
+	found := false
+	r.index.match("", topic, func(key string) {
+		if !found {
+			if row, ok := r.cache.Get(key); ok && row.Stopped {
+				found = match(row.SessionID)
+			}
+		}
+	})
+	return found
+}
+
 func (r *Registry) matchLocked(walk func(visit func(key string))) []Interest {
 	out := []Interest{}
 	if r.index == nil {
@@ -238,21 +341,91 @@ func (r *Registry) matchLocked(walk func(visit func(key string))) []Interest {
 	return out
 }
 
-// List returns all cached interests sorted by SessionID for deterministic output, or
-// kvwatch.ErrRefilling while the copy cannot be served (Servable): before its first complete read
-// of the bucket, and once it has not followed the bucket for longer than the stale bound.
+// CaughtUpInterest answers whether a row of a copy that has caught up follows one of subjects. A row whose
+// record the stream's leader cannot read may follow any of them, so beside one the answer is true.
+func (r *Registry) CaughtUpInterest(ctx context.Context, subjects ...string) (bool, error) {
+	progress, err := r.watcher.WaitCaughtUp(ctx, time.Second)
+	if err != nil {
+		return false, err
+	}
+	if !progress.CaughtUp {
+		return false, fmt.Errorf("interest view at revision %d has not caught up through revision %d", progress.Applied, progress.LastSeq)
+	}
+	if err := r.Servable(); err != nil {
+		return false, err
+	}
+	if len(r.watcher.Unread()) > 0 {
+		return true, nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, subject := range subjects {
+		if subject == "" {
+			continue
+		}
+		matched := false
+		r.index.matchAllMachines(subject, func(string) { matched = true })
+		if matched {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (r *Registry) List() ([]Interest, error) {
+	return r.ListMatching("")
+}
+
+func (r *Registry) ListMatching(subject string) ([]Interest, error) {
 	if err := r.Servable(); err != nil {
 		return nil, err
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make([]Interest, 0, r.cache.Len())
-	for _, item := range r.cache.All() {
-		out = append(out, item.Interest)
+	var out []Interest
+	if subject == "" {
+		out = make([]Interest, 0, r.cache.Len())
+		for _, item := range r.cache.All() {
+			out = append(out, item.Interest)
+		}
+	} else {
+		out = r.matchLocked(func(visit func(string)) {
+			for _, form := range contracts.TopicForms(subject) {
+				r.index.matchAllMachines(form, visit)
+			}
+		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].SessionID < out[j].SessionID
+	r.mu.RUnlock()
+	slices.SortFunc(out, func(a, b Interest) int {
+		return cmp.Compare(a.SessionID, b.SessionID)
 	})
 	return out, nil
+}
+
+func MatchingTopics(topics []string, subject string) []string {
+	matched := []string{}
+	if len(topics) == 0 {
+		return matched
+	}
+	tokens := strings.Split(subject, ".")
+	for _, topic := range topics {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.MatchTokens(form, tokens) }) {
+			matched = append(matched, topic)
+		}
+	}
+	return matched
+}
+
+func (r *Registry) CountInterests(stopped bool) (int, error) {
+	if err := r.Servable(); err != nil {
+		return 0, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	count := 0
+	for _, row := range r.cache.All() {
+		if row.Stopped == stopped {
+			count++
+		}
+	}
+	return count, nil
 }

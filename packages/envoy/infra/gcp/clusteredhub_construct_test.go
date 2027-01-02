@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	p "github.com/pulumi/pulumi-go-provider"
+	"github.com/pulumi/pulumi-go-provider/integration/fake"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -16,14 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// clusteredResolvedSeedInputs are gcp:ClusteredNatsHub's string Inputs, which may come from
-// another resource and so are checked for a seed once they resolve
-// (TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves), not by the resolver.
 var clusteredResolvedSeedInputs = []string{"kubeconfig", "tailnetAuthKey"}
 
-// constructClustered serves the plugin in process with the mocks behind it and constructs a
-// clustered hub named example-clustered-hub from inputs, as a consumer's program does. The
-// component takes no provider of the consumer's: it builds its own Kubernetes provider.
 func constructClustered(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := newMocks()
@@ -31,7 +26,19 @@ func constructClustered(t *testing.T, inputs map[string]property.Value, dryRun b
 	return m, resp, err
 }
 
-// stringArray is values as a property array.
+// A Pulumi CLI that cannot say its version is older than the first one that the hub takes. Some of those run no hook
+// that a transform sets, so the hub refuses them all, and before it registers anything.
+func TestConstructRefusesAPulumiCLIThatCannotSayItsVersion(t *testing.T) {
+	t.Parallel()
+	m, inputs := newMocks(), clusteredPlainInputs()
+	for _, name := range clusteredResolvedSeedInputs {
+		inputs[name] = property.New("example")
+	}
+	_, err := pulumitest.ConstructOn(t, fake.NewEngineServer(), fake.NewResourceMonitorServer(m), clusteredHubType, "example-clustered-hub", inputs, false, nil)
+	require.ErrorContains(t, err, "needs version 3.217.0 or later of the Pulumi CLI")
+	require.Empty(t, m.Types())
+}
+
 func stringArray(values ...string) property.Value {
 	array := make([]property.Value, len(values))
 	for i, v := range values {
@@ -40,19 +47,18 @@ func stringArray(values ...string) property.Value {
 	return property.New(property.NewArray(array))
 }
 
-// clusteredPlainInputs are clusteredArgs' plain fields, as a consumer sends them, the users
-// plainInputs sends to gcp:NatsHub among them.
 func clusteredPlainInputs() map[string]property.Value {
 	return map[string]property.Value{
-		"namespace":        property.New("envoy"),
-		"name":             property.New("envoy-nats"),
-		"serviceName":      property.New("envoy-nats"),
-		"natsImage":        property.New(natsImage),
-		"reloaderImage":    property.New(reloaderImage),
-		"exporterImage":    property.New(exporterImage),
-		"clientNamespaces": stringArray("envoy", "dispatch"),
-		"users":            plainInputs()["users"],
-		"sessionUser":      plainInputs()["sessionUser"],
+		"namespace":          property.New("envoy"),
+		"name":               property.New("envoy-nats"),
+		"serviceName":        property.New("example-nats"),
+		"natsImage":          property.New(natsImage),
+		"reloaderImage":      property.New(reloaderImage),
+		"exporterImage":      property.New(exporterImage),
+		"clientNamespaces":   stringArray("envoy", "dispatch"),
+		"users":              plainInputs()["users"],
+		"protectedConsumers": plainInputs()["protectedConsumers"],
+		"sessionUser":        plainInputs()["sessionUser"],
 		"tailnet": property.New(property.NewMap(map[string]property.Value{
 			"serviceName":    property.New("envoy-hub"),
 			"tailnetDnsName": property.New("example-tailnet.ts.net"),
@@ -68,13 +74,13 @@ func clusteredPlainInputs() map[string]property.Value {
 	}
 }
 
-// requireClusteredOutputs requires Construct's state to hold the hub's outputs, known and plain,
-// the tailnet URLs only with tailnet.
 func requireClusteredOutputs(t *testing.T, resp p.ConstructResponse, tailnet bool) {
 	t.Helper()
 	want := map[string]string{
-		"serviceUrl":      "nats://envoy-nats.envoy.svc.cluster.local:4222",
-		"statefulSetName": "envoy-nats",
+		"serviceUrl":        "nats://example-nats.envoy.svc.cluster.local:4222",
+		"statefulSetName":   "envoy-nats",
+		"accounts":          "none",
+		"fileConfigMapName": "envoy-nats-config",
 	}
 	if tailnet {
 		want["tailnetNatsUrl"] = "nats://envoy-hub.example-tailnet.ts.net:4222"
@@ -105,10 +111,9 @@ func requireClusteredOutputs(t *testing.T, resp p.ConstructResponse, tailnet boo
 	}, labels)
 }
 
-// The plugin's Construct copies a consumer's inputs into ClusteredNatsHubArgs. kubeconfig and
-// tailnetAuthKey are the inputs a consumer takes from its own resources (the cluster's
-// kubeconfig, a generated key), so they arrive as another resource's secret outputs.
+// If this test fails because it is brittle, delete it.
 func TestConstructTakesTheKubeconfigAndAuthKeyFromAnotherResource(t *testing.T) {
+	t.Parallel()
 	inputs := clusteredPlainInputs()
 	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true).WithDependencies([]resource.URN{upstream})
 	inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true).WithDependencies([]resource.URN{upstream})
@@ -121,9 +126,177 @@ func TestConstructTakesTheKubeconfigAndAuthKeyFromAnotherResource(t *testing.T) 
 	requireClusteredOutputs(t, resp, true)
 }
 
-// A consumer can send the federated identity through Construct with no tailnetAuthKey. The
-// tailnet Deployment registers and the tailscale container receives the supplied identifiers.
+func TestConstructGivesTheHubsProviderACallersKubeconfigAsASecret(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		value property.Value
+		want  string
+	}{
+		{"a plain kubeconfig holding a token", property.New(tokenKubeconfig).WithDependencies([]resource.URN{upstream}), tokenKubeconfig},
+		{"a plain kubeconfig holding a client key", property.New(clientKeyKubeconfig), clientKeyKubeconfig},
+		{"a kubeconfig the caller marks secret", property.New(tokenKubeconfig).WithSecret(true).WithDependencies([]resource.URN{upstream}), tokenKubeconfig},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := clusteredPlainInputs()
+			inputs["kubeconfig"] = row.value
+			inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
+			m, _, err := constructClustered(t, inputs, false)
+			require.NoError(t, err)
+			value, secret := hubProviderKubeconfig(t, m)
+			require.True(t, secret, "the caller's kubeconfig reaches the hub's provider as a secret")
+			require.Equal(t, row.want, value)
+		})
+	}
+}
+
+func gkeClusterInput(endpoint, ca, name property.Value) property.Value {
+	return property.New(property.NewMap(map[string]property.Value{"endpoint": endpoint, "clusterCaCertificate": ca, "name": name}))
+}
+
+func TestConstructRendersAPlainKubeconfigFromGkeCluster(t *testing.T) {
+	t.Parallel()
+	ca := pemBase64(newGkeCA(t).cert)
+	deps := []resource.URN{upstream}
+	for _, row := range []struct {
+		name  string
+		input property.Value
+	}{
+		{"plain values", gkeClusterInput(property.New(exampleGkeEndpoint), property.New(ca), property.New(exampleGkeName))},
+		{"a secret CA certificate from another resource", gkeClusterInput(property.New(exampleGkeEndpoint).WithDependencies(deps),
+			property.New(ca).WithSecret(true).WithDependencies(deps), property.New(exampleGkeName).WithDependencies(deps))},
+		{"every value secret", gkeClusterInput(property.New(exampleGkeEndpoint).WithSecret(true), property.New(ca).WithSecret(true), property.New(exampleGkeName).WithSecret(true))},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := clusteredPlainInputs()
+			inputs["gkeCluster"] = row.input
+			inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
+			m, resp, err := constructClustered(t, inputs, false)
+			require.NoError(t, err)
+			require.ElementsMatch(t, clusteredHubTypes, m.Types())
+			value, secret := hubProviderKubeconfig(t, m)
+			require.False(t, secret, "the kubeconfig the hub renders from gkeCluster reaches its provider plain")
+			require.Equal(t, gcp.DispatchKubeconfig(exampleGkeEndpoint, ca, exampleGkeName), value)
+			requireClusteredOutputs(t, resp, true)
+		})
+	}
+}
+
+func TestConstructTakesUnknownGkeClusterDataUnderPreview(t *testing.T) {
+	t.Parallel()
+	unknown := property.New(property.Computed).WithDependencies([]resource.URN{upstream})
+	inputs := clusteredPlainInputs()
+	inputs["gkeCluster"] = gkeClusterInput(unknown, unknown.WithSecret(true), unknown)
+	inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
+	_, resp, err := constructClustered(t, inputs, true)
+	require.NoError(t, err)
+	requireClusteredOutputs(t, resp, true)
+}
+
+func TestConstructRefusesGkeClusterDataBeforeItRendersAKubeconfig(t *testing.T) {
+	t.Parallel()
+	for _, row := range gkeClusterSeedRefusals(t) {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := clusteredPlainInputs()
+			inputs["gkeCluster"] = gkeClusterInput(property.New(row.endpoint),
+				property.New(row.ca).WithSecret(true).WithDependencies([]resource.URN{upstream}), property.New(row.cluster))
+			inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
+			m, _, err := constructClustered(t, inputs, false)
+			requireGkeClusterRefusal(t, m, err, row)
+		})
+	}
+}
+
+func TestConstructTakesGkeClusterAsAnOutputForEachFieldAndNotAsOneOutput(t *testing.T) {
+	t.Parallel()
+	deps := []resource.URN{upstream}
+	ca := pemBase64(newGkeCA(t).cert)
+	fields := func(wrap func(property.Value) property.Value) property.Value {
+		return gkeClusterInput(wrap(property.New(exampleGkeEndpoint)), wrap(property.New(ca)), wrap(property.New(exampleGkeName)))
+	}
+	plain := func(v property.Value) property.Value { return v }
+	fromUpstream := func(v property.Value) property.Value { return v.WithDependencies(deps) }
+	const refused = "expected destination type to implement pulumi.Input"
+	for _, row := range []struct {
+		name, input string
+		value       property.Value
+		want        string
+	}{
+		{"an output for each field", "gkeCluster", fields(fromUpstream), ""},
+		{"one output of another resource", "gkeCluster", fields(plain).WithDependencies(deps), refused},
+		{"one secret output", "gkeCluster", fields(plain).WithSecret(true), refused},
+		{"tailnet as one output of another resource", "tailnet", clusteredPlainInputs()["tailnet"].WithDependencies(deps), refused},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := clusteredPlainInputs()
+			inputs["gkeCluster"] = fields(plain)
+			inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
+			inputs[row.input] = row.value
+			m, _, err := constructClustered(t, inputs, false)
+			if row.want == "" {
+				require.NoError(t, err)
+				require.ElementsMatch(t, clusteredHubTypes, m.Types())
+				return
+			}
+			require.ErrorContains(t, err, row.want)
+			require.NotContains(t, m.Types(), kubernetesProviderType, "the hub builds no provider")
+		})
+	}
+}
+
+func TestConstructRefusesBothOrNeitherOfKubeconfigAndGkeCluster(t *testing.T) {
+	t.Parallel()
+	gke := gkeClusterInput(property.New(exampleGkeEndpoint), property.New(pemBase64(newGkeCA(t).cert)), property.New(exampleGkeName))
+	for _, row := range []struct {
+		name string
+		edit func(map[string]property.Value)
+		want string
+	}{
+		{"both", func(inputs map[string]property.Value) {
+			inputs["kubeconfig"] = property.New(tokenKubeconfig).WithSecret(true)
+			inputs["gkeCluster"] = gke
+		}, "kubeconfig and gkeCluster are both set"},
+		{"neither", func(map[string]property.Value) {}, "kubeconfig or gkeCluster is required"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			inputs := clusteredPlainInputs()
+			inputs["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
+			row.edit(inputs)
+			m, _, err := constructClustered(t, inputs, false)
+			require.ErrorContains(t, err, clusteredHubType+" example-clustered-hub: "+row.want)
+			require.NotContains(t, err.Error(), "explicit-kube-token")
+			require.Empty(t, m.Types())
+		})
+	}
+}
+
+func TestConstructTakesClusteredHubWebsocketInputs(t *testing.T) {
+	t.Parallel()
+	inputs := clusteredPlainInputs()
+	delete(inputs, "tailnet")
+	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
+	inputs["authCallout"] = property.New(property.NewMap(map[string]property.Value{
+		"issuer": property.New(calloutIssuer), "xkey": property.New(calloutXKey), "serviceUser": property.New("example-host-a"),
+	}))
+	inputs["websocket"] = property.New(property.NewMap(map[string]property.Value{
+		"hostname": property.New("nats.internal.example"), "tlsSecretName": property.New("nats-websocket-tls"),
+	}))
+	m, resp, err := constructClustered(t, inputs, false)
+	require.NoError(t, err)
+	requireClusteredOutputs(t, resp, false)
+	config := chartValues(t, m)["config"].(map[string]any)
+	ws := config["websocket"].(map[string]any)
+	require.Equal(t, "nats-websocket-tls", ws["tls"].(map[string]any)["secretName"])
+	require.Equal(t, "nats.internal.example:443", ws["merge"].(map[string]any)["advertise"])
+}
+
 func TestConstructTakesAClusteredHubTailnetIdentity(t *testing.T) {
+	t.Parallel()
 	inputs := clusteredPlainInputs()
 	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
 	inputs["tailnetIdentity"] = property.New(property.NewMap(map[string]property.Value{
@@ -142,9 +315,8 @@ func TestConstructTakesAClusteredHubTailnetIdentity(t *testing.T) {
 	requireClusteredOutputs(t, resp, true)
 }
 
-// At preview the kubeconfig and the key may be unknown (the cluster and the key are created in
-// the same update): the resolver judges them by being set, and the outputs stay known.
 func TestConstructTakesAnUnknownKubeconfigAndAuthKeyUnderPreview(t *testing.T) {
+	t.Parallel()
 	inputs := clusteredPlainInputs()
 	inputs["kubeconfig"] = property.New(property.Computed).WithSecret(true).WithDependencies([]resource.URN{upstream})
 	inputs["tailnetAuthKey"] = property.New(property.Computed).WithSecret(true).WithDependencies([]resource.URN{upstream})
@@ -153,8 +325,8 @@ func TestConstructTakesAnUnknownKubeconfigAndAuthKeyUnderPreview(t *testing.T) {
 	requireClusteredOutputs(t, resp, true)
 }
 
-// Without tailnet the hub takes no tailnetAuthKey and outputs no tailnet URL.
 func TestConstructTakesAHubWithoutTailnet(t *testing.T) {
+	t.Parallel()
 	inputs := clusteredPlainInputs()
 	delete(inputs, "tailnet")
 	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true).WithDependencies([]resource.URN{upstream})
@@ -168,9 +340,8 @@ func TestConstructTakesAHubWithoutTailnet(t *testing.T) {
 	require.Empty(t, m.Types())
 }
 
-// A plain field is for a literal: Construct refuses one whose input carries a dependency, before
-// the hub registers anything, the integer and nested ones too.
 func TestConstructRefusesAClusteredHubPlainFieldFromAnotherResource(t *testing.T) {
+	t.Parallel()
 	for input, value := range map[string]property.Value{
 		"name":         property.New("envoy-nats"),
 		"natsReplicas": property.New(3.0),
@@ -188,10 +359,9 @@ func TestConstructRefusesAClusteredHubPlainFieldFromAnotherResource(t *testing.T
 	}
 }
 
-// tailnet.replicas is an integer inside an object input, which provider's fraction test, walking
-// the top-level inputs, does not send: the plugin refuses a fraction there too, naming its path,
-// before the component registers anything, and takes a whole number sent as a float.
+// If this test fails because it is brittle, delete it.
 func TestConstructRefusesAFractionalTailnetReplicaCount(t *testing.T) {
+	t.Parallel()
 	for value, want := range map[float64]string{2.5: "tailnet.replicas 2.5 must be a whole number", 3.0: ""} {
 		inputs := clusteredPlainInputs()
 		inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
@@ -207,12 +377,8 @@ func TestConstructRefusesAFractionalTailnetReplicaCount(t *testing.T) {
 	}
 }
 
-// kubeconfig and tailnetAuthKey are secret Inputs, which the hub reads only once they resolve,
-// through the one rule gcp:Dispatch's credentials run: a blank or whitespace-only value, which no
-// credential is, and a value holding an nkey seed are refused then, naming the input and never
-// the value, and the value stays secret. Each arrives as another resource's output under the
-// mocks, as a consumer's does.
 func TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves(t *testing.T) {
+	t.Parallel()
 	seed, _ := testnats.User(t)
 	for _, input := range clusteredResolvedSeedInputs {
 		for _, row := range []struct{ name, value, want string }{
@@ -247,10 +413,8 @@ func TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves(t *testing.T)
 	}
 }
 
-// The hub builds its provider from kubeconfig only through that check: a blank kubeconfig and
-// one holding an nkey seed, each another resource's secret output sent through Construct, fail
-// the update naming kubeconfig and never the value, and no registration carries the value.
 func TestConstructRefusesABlankOrSeededKubeconfig(t *testing.T) {
+	t.Parallel()
 	seed, _ := testnats.User(t)
 	for _, row := range []struct{ name, value, want string }{
 		{"blank", " \n\t", "kubeconfig is blank, which no credential is"},

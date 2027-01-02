@@ -1,3 +1,5 @@
+/** @stack real a failed pin's retry, one comment from a double Submit, and a pin removed from
+ *  Pinned */
 import {
   createComment,
   createIssue,
@@ -7,6 +9,7 @@ import {
   putIssueState,
 } from "./api";
 import { barAction, selectEditorText } from "./editor";
+import { openView } from "./issue-views";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -15,8 +18,7 @@ const session = {
   as: "agent" as const,
 };
 
-// @pr: A write the server refuses: a failed pin offers a Retry, tells the sidebar nothing untrue, and recovers on that Retry.
-test("a failed pin shows a retryable error, never lies to the sidebar, and recovers on retry @pr", async ({
+test("a failed pin shows a retryable error, never lies to the sidebar, and recovers on retry", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "WR", name: "Writes" });
@@ -33,8 +35,6 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
     }
     putAttempts += 1;
     if (putAttempts === 1) {
-      // Dispatch's own verdict: a dropped request, a 5xx or a 429 is tried again under the
-      // write's key rather than handed back as a refusal, so only this ends the write.
       await route.fulfill({
         body: JSON.stringify({ code: "STATE_INPUT", error: "Dispatch refused the pin" }),
         contentType: "application/json",
@@ -48,19 +48,16 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
 
   await page.goto(`/issues/${issue.key}`);
   const header = page.locator("header");
-  await expect(page.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
 
   await header.getByRole("button", { name: "Pin issue" }).click();
   await expect(header.getByRole("alert")).toContainText("Could not save pin status.");
   const retry = header.getByRole("button", { name: "Retry" });
   await expect(retry).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("pin-error-retry.png"), fullPage: true });
-  // The failed write must never be reflected anywhere: still "Pin issue", still no Pinned group.
   await expect(header.getByRole("button", { name: "Pin issue" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Pinned" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toHaveCount(0);
 
-  // Two synthetic clicks in the same task exercise the retry guard before React can render
-  // the button disabled.
   const retryResponse = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" &&
@@ -78,14 +75,13 @@ test("a failed pin shows a retryable error, never lies to the sidebar, and recov
 
   await page.goto("/");
   await page.goto(`/issues/${issue.key}`);
-  await expect(page.getByRole("heading", { name: "Pinned" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Pinned", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Unpin issue" })).toBeVisible();
 
   await context.close();
 });
 
-// @pr: An idempotent repeat: a double-clicked Submit posts exactly one comment.
-test("double-clicking Submit posts exactly one comment @pr", async ({ browser }) => {
+test("double-clicking Submit posts exactly one comment", async ({ browser }) => {
   await createProject({ key: "WR", name: "Writes" });
   const issue = await createIssue({
     project: "WR",
@@ -96,15 +92,13 @@ test("double-clicking Submit posts exactly one comment @pr", async ({ browser })
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await selectEditorText(page, "brown");
   await barAction(page, "Comment");
   const composer = page.getByRole("form", { name: "Comment composer" });
   await composer.getByLabel("Comment").fill("dup check");
   const submit = composer.getByRole("button", { exact: true, name: "Send" });
 
-  // Two synthetic clicks in the same task reproduce the sub-millisecond double click the
-  // audit observed; Playwright's own click() serializes actionability checks and cannot.
   await submit.evaluate((button: HTMLButtonElement) => {
     button.click();
     button.click();

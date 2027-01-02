@@ -8,23 +8,14 @@ import (
 	"testing"
 )
 
-// A Lean project's README holds its copy's coverage as table rows. A row whose first cell is a Go
-// function in backquotes is one function: `| `MovesBy` | decisions.go | `movesBy` | |`, its file,
-// the Lean definitions that copy it in backquotes (or the word gap) and a note, which a gap must
-// fill with its reason. A row whose first cell is a Go file name is a file outside the copy:
-// `| hash_gate.go | what it holds | why it is outside |`. CheckCoverage holds the README to the
-// functions and files a test computed from the Go sources, so a function or a file added to the
-// package, or a row taken out of the README, fails the test that calls it, naming what is missing.
-
 var (
 	rowCell   = regexp.MustCompile(`\s*\|\s*`)
 	backquote = regexp.MustCompile("`([^`]+)`")
 	leanDecl  = regexp.MustCompile(`(?m)^(?:@\[[^\]]*\]\s*)?(?:private\s+|partial\s+|noncomputable\s+)*(?:def|structure|inductive|abbrev|theorem)\s+([^\s(:{\[]+)`)
 )
 
-// coverage is a README's rows: each function's row by its Go name, and every Go file a row names.
 type coverage struct {
-	functions map[string][3]string // Go name -> file, Lean cell, note
+	functions map[string][3]string
 	files     map[string]bool
 }
 
@@ -55,7 +46,6 @@ func readCoverage(t testing.TB, readme string) coverage {
 	return c
 }
 
-// leanDefinitions is every name a Lean source file under dir defines, outside .lake.
 func leanDefinitions(t testing.TB, dir string) map[string]bool {
 	t.Helper()
 	defs := map[string]bool{}

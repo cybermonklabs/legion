@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-
+import type { Comment } from "@legion/contracts";
+import { useMemo, useRef, useState } from "react";
 import {
   api,
   apiErrorCodeIn,
@@ -9,7 +9,8 @@ import {
 } from "../../api/client";
 import type { ReadHold } from "../../api/query-client";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
@@ -18,50 +19,72 @@ export interface CommentActionInput {
   kind: CommentAction;
 }
 
-/** The comment action that last failed, as the card that offered it shows it. */
 export interface CommentActionFailure {
   id: string;
+  kind: CommentAction;
   message: string;
-  /** False for a refusal of what the action would write, which the same request never gets past. */
   retryable: boolean;
+  decided?: true;
 }
 
-/** Refusals of the document an accept would write: the suggestion itself has to change. */
-const permanentRefusals = new Set([
-  "CAP_EXCEEDED",
-  "INVALID_ASK_BLOCK",
-  "INVALID_MARKDOWN",
-  "INVALID_OP",
-]);
+const decidedRefusals = new Set(["ALREADY_ACTIONED"]);
 
-/** What the card says of `action`'s failed press, of the comment `id`. One the reader stopped may
- *  have been saved, and the card's Retry makes it again under its key (`retryItem`). */
 function actionFailure(
-  id: string,
+  { id, kind }: CommentActionInput,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
 ): CommentActionFailure {
-  return {
-    id,
-    message:
-      stoppedNote(action, "this action", "saved") ??
-      apiErrorMessage(action.error, "Could not save this action."),
-    retryable: !apiErrorCodeIn(action.error, permanentRefusals),
-  };
+  const fail = (reason: string, final?: string) =>
+    writeFailure(action, "this action", "saved", reason, final);
+  if (apiErrorCodeIn(action.error, decidedRefusals)) {
+    const words = "This suggestion was already decided.";
+    return { decided: true, id, kind, ...fail(words, words) };
+  }
+  return { id, kind, ...fail(apiErrorMessage(action.error, "Could not save this action.")) };
 }
 
+const NO_ACTIONS: readonly CommentAction[] = [];
+
+export function offeredActions(
+  { anchor, resolved, suggestion }: Pick<Comment, "anchor" | "resolved" | "suggestion">,
+  failure: CommentActionFailure | undefined
+): readonly CommentAction[] {
+  if (suggestion?.accepted === null) {
+    if (failure?.decided === true) return NO_ACTIONS;
+    if (!resolved && anchor?.orphaned !== true) {
+      return anchor === null ? ["reject"] : ["accept", "reject"];
+    }
+  }
+  if (!resolved) return ["resolve"];
+  return typeof suggestion?.accepted === "boolean" ? NO_ACTIONS : ["reopen"];
+}
+
+type ActedComment = Pick<Comment, "id" | "resolved" | "suggestion">;
+
+const decided = ({ suggestion }: ActedComment) => typeof suggestion?.accepted === "boolean";
+
+const SETTLED: Record<CommentAction, (comment: ActedComment) => boolean> = {
+  accept: decided,
+  reject: decided,
+  reopen: ({ resolved }) => !resolved,
+  resolve: ({ resolved }) => resolved,
+};
+
 interface CommentActionQueueOptions<TContext> {
-  /** The issue whose comments these are, which the actions' requests do not name. */
+  comments: readonly ActedComment[] | undefined;
   issue?: string;
-  /** The queries `onMutate`'s optimistic value stands in, whose reads wait until Dispatch has
-   *  taken the action (`KeyedWriteOptions.holds`). */
   holds?(input: CommentActionInput): ReadHold;
   onError?(error: Error, input: CommentActionInput, context: TContext | undefined): void;
   onMutate?(input: CommentActionInput): TContext | Promise<TContext>;
-  /** The server took `input`; the next queued action starts after this. */
-  onSuccess?(input: CommentActionInput): void;
+  onSuccess?(input: CommentActionInput): void | Promise<void>;
 }
 
-/** What the card that offered `kind` calls it, for the shell's indicator. */
+export const LOST_ACCEPT_WORDS =
+  "Accepted, but another edit removed the new text from the document.";
+
+function lostAccept(answer: unknown): boolean {
+  return typeof answer === "object" && answer !== null && "lost" in answer && answer.lost === true;
+}
+
 const ACTION_LABELS: Record<CommentAction, string> = {
   accept: "Suggestion accepted",
   reject: "Suggestion rejected",
@@ -76,12 +99,8 @@ function submitCommentAction({ id, kind }: CommentActionInput, bounds: WriteBoun
   return api.resolveComment(id, bounds);
 }
 
-/**
- * Serializes comment state changes everywhere comments render. A second click on the same action
- * is ignored; a click on another thread is retained until the current request settles. A failure
- * clears that pending work so the reader can correct or retry the failed action explicitly.
- */
 export function useCommentActionQueue<TContext = undefined>({
+  comments,
   holds,
   issue,
   onError,
@@ -92,27 +111,31 @@ export function useCommentActionQueue<TContext = undefined>({
   const inFlight = useRef<CommentActionInput | undefined>(undefined);
   const queued = useRef(new Map<string, CommentAction>());
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [lostIds, setLostIds] = useState<ReadonlySet<string>>(() => new Set());
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
-    // The card that offered the action shows its refusal (`CommentActionFailure`).
     inline: true,
     issue,
     label: ({ kind }) => ACTION_LABELS[kind],
     holds,
-    // Every action is a `POST` of its own route (`submitCommentAction`).
     method: "POST",
     write: submitCommentAction,
     onError,
     onMutate,
-    onSettled: (_data, error, input) => {
-      actionGuard.release();
-      inFlight.current = undefined;
+    onSettled: async (answer, error, input) => {
+      if (error === null && input.kind === "accept" && lostAccept(answer))
+        setLostIds((ids) => new Set(ids).add(input.id));
       if (error !== null) {
+        actionGuard.release();
+        inFlight.current = undefined;
         queued.current.clear();
         syncQueuedIds();
         return;
       }
-      onSuccess?.(input);
+      const reading = onSuccess?.(input);
+      if (reading !== undefined) await reading;
+      actionGuard.release();
+      inFlight.current = undefined;
       const next = queued.current.entries().next();
       if (next.done) return;
       const [id, kind] = next.value;
@@ -121,9 +144,6 @@ export function useCommentActionQueue<TContext = undefined>({
       start({ id, kind });
     },
   });
-  /** Makes `press` under the guard, with `input` the action in flight: a new press of `input`, or
-   *  the card's Retry of the newest press (`retry`), which goes under that press's key where the
-   *  reader stopped it. */
   function start(input: CommentActionInput, press = () => action.mutate(input)): boolean {
     return actionGuard.guard(() => {
       inFlight.current = input;
@@ -134,13 +154,29 @@ export function useCommentActionQueue<TContext = undefined>({
   const activeId = action.isPending ? action.variables?.id : undefined;
   const pendingActionIds =
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
+  const stands = useRefusalOfSubject(action, ({ id, kind }) => {
+    if (apiErrorCodeIn(action.error, decidedRefusals)) return true;
+    const comment = comments?.find((one) => one.id === id);
+    return comment === undefined || !SETTLED[kind](comment);
+  });
+  const failedInput = stands ? action.variables : undefined;
+  const { error, method } = action;
+  const actionFailures = useMemo(() => {
+    const failures = new Map<string, CommentActionFailure>();
+    for (const id of lostIds)
+      failures.set(id, { id, kind: "accept", message: LOST_ACCEPT_WORDS, retryable: false });
+    if (failedInput !== undefined && error !== null)
+      failures.set(failedInput.id, actionFailure(failedInput, { error, method }));
+    return failures;
+  }, [error, failedInput, lostIds, method]);
+  const clearLost = () => {
+    if (lostIds.size > 0) setLostIds(new Set());
+  };
 
   return {
-    actionFailure:
-      action.isError && action.variables !== undefined
-        ? actionFailure(action.variables.id, action)
-        : undefined,
+    actionFailures,
     mutateItem: (input: CommentActionInput) => {
+      clearLost();
       if (start(input)) return;
       const current = inFlight.current;
       if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
@@ -149,6 +185,7 @@ export function useCommentActionQueue<TContext = undefined>({
     },
     pendingActionIds,
     retryItem: () => {
+      clearLost();
       if (action.variables !== undefined) start(action.variables, action.retry);
     },
   };

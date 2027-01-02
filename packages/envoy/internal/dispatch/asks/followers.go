@@ -1,6 +1,3 @@
-// Package asks holds the ask_followers relation shared by every path that writes an
-// ask: the API handlers, document ask blocks, and the outbox that routes to followers.
-// It sits below api and docs (docs cannot import api) so no insert site can miss it.
 package asks
 
 import (
@@ -9,187 +6,278 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Execer is the pgx surface shared by *pgxpool.Pool and pgx.Tx for writes.
-type Execer interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+// Following is a change of who follows an ask.
+type Following struct {
+	// Changed says that the session did not follow the ask before, or that it did before an
+	// Unfollow.
+	Changed bool
+
+	unsent  *Unsent
+	ask     Ask
+	scope   string
+	session string
+	who     model.Actor
+	follows bool
+	facts   *graphstore.Uncaused
 }
 
-// Queryer is the pgx surface shared by *pgxpool.Pool and pgx.Tx for reads.
-type Queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+// Event returns the event of the change, for a caller that appends none which causes it.
+func (f Following) Event() *Event {
+	kind := model.AskFollowerAdded
+	if !f.follows {
+		kind = model.AskFollowerRemoved
+	}
+	return handOut(f.unsent, f.ask, kind, f.who, model.AskFollowerEventPayload{
+		AskID: f.ask.ID, SessionID: f.session, By: f.who, ScopeArtifactID: f.scope,
+	}, Event{facts: []*graphstore.Uncaused{f.facts}})
 }
 
-// Followed is what one follow wrote: whether the follower row is new, and the session's node,
-// held for the event its caller appends after the follow (graphstore.Uncaused). A caller that
-// follows before its event exists passes graphstore.NoEvent and hands Uncaused to
-// graphstore.QueueCaused once it has queued the event, in the same transaction, as a comment's
-// node learns the event that stored it. Only a node this follow made moves, so a session another
-// write recorded keeps that write's cause. A caller that appends no event hands Uncaused to
-// graphstore.QueueCaused with graphstore.NoEvent all the same, which appends those two at the
-// sentinel, where the node row stands: dropping it would leave a node row no appended fact
-// describes.
-type Followed struct {
-	// Added is whether the session did not follow the ask before; following twice changes
-	// nothing. A follow queued on a write phase learns it only once that phase has run.
-	Added bool
-	// Uncaused holds the session's node, which this follow makes at the sentinel where the store
-	// does not hold it, and whose base attributes the follow's own statement does not state. It
-	// is the zero write for a follow given its cause, whose statement states them.
-	Uncaused graphstore.Uncaused
+// QueueCaused names event as the cause of the change. It goes after the event in the queue.
+func (f Following) QueueCaused(b *store.WriteBatch, event int64) {
+	if f.facts != nil {
+		graphstore.QueueCaused(b, *f.facts, event)
+	}
 }
 
-// Follow records that sessionID follows askID, in the caller's transaction, at once, and writes
-// the session's node there. An ask a session opened or follows is one of the writes R14 records
-// a session from, so a follower that never wrote a comment and was never reached by a delivery
-// is still a node of the store, and the ask's followed_by edge to it has a far end every read
-// resolves: refs' loadStoreNodes answers a session from graph_nodes alone. Every server path that
-// adds a follower reaches this insert: QueueFollowAuthor at each site that writes an ask or a
-// reply to one, and PUT /api/v1/asks/{id}/followers/{session_id}.
-//
-// The node is made by who, the actor of the write, at at, and caused by event. A caller whose
-// event is appended after the follow passes graphstore.NoEvent and moves the node onto that event
-// once it is appended (graphstore.QueueCaused over Followed.Uncaused). The node is written whether
-// or not the follower row is new, because a row written before the store existed carries no node,
-// and the first follow of this build that names the session is then the first write that records
-// it in the store.
-func Follow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.Actor, at time.Time, event int64) (Followed, error) {
-	var followed Followed
-	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+// Follow makes the session a follower of the ask.
+func Follow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session string, who model.Actor, at time.Time) (Following, error) {
+	row, err := u.follower(ctx, lock, id, session)
+	if err != nil {
+		return Following{}, err
+	}
+	plan := plannedFollow{askID: id, sessionID: session, who: who, at: at}
+	if row.named && graphstore.AddressFits(session) {
+		switch {
+		case !row.held:
+			plan.marks, plan.since = true, row.now
+		// kept for one release: follower-row-mark
+		case !row.marked && row.since != nil:
+			plan.marks, plan.since = true, *row.since
+		}
+	}
+	following := row.following(u, session, who, true)
+	following.Changed = !row.held
+	return following, u.queue(ctx, func(b *store.WriteBatch) error {
 		var err error
-		followed.Uncaused, err = queueFollow(b, askID, sessionID, who, at, event, &followed.Added)
+		*following.facts, err = plan.queue(b)
 		return err
 	})
-	if err != nil {
-		return Followed{}, err
-	}
-	return followed, nil
 }
 
-// queueFollow queues the follow on b and answers the node it holds for the follow's cause;
-// added, when it is not nil, learns whether the follower row is new once the statement has run.
-//
-// The follower row and the node are one statement: the store's node arm (graphstore.WriteArms)
-// spliced into the follower insert, so a follow costs the statement it cost before the store
-// existed. The node arm upserts `do nothing`, which locks no row that is already there, and
-// ask_followers carries no key into the store, so which of the two arms Postgres runs first moves
-// no lock of the store's order. A session id past the store's address bound is no node the store
-// can key, and the follow then writes the follower row alone, as graphstore.QueueSessionRecorded
-// writes nothing for such a session.
-//
-// A follow whose cause comes later states no base attribute in that statement and holds the
-// node for the caller to cause under its event (graphstore.WriteArmsUncaused): no tuple may be
-// updated to learn its cause, and graphstore.QueueCaused moves the node row onto that event, so
-// stating them here would leave the row naming one event and its own base tuples naming another.
-func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, at time.Time, event int64, added *bool) (graphstore.Uncaused, error) {
-	var nodes []graphstore.Node
-	if sessionID != "" && graphstore.AddressFits(sessionID) {
-		nodes = []graphstore.Node{graphstore.SessionNode(sessionID, who, at, event)}
+// FollowAuthor makes the session that wrote in an ask's thread its follower, and changes nothing
+// for a person.
+func FollowAuthor(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, author model.Actor, at time.Time) (Following, error) {
+	if author.Kind != "session" || author.ID == "" {
+		return Following{}, nil
 	}
-	var (
-		arms   string
-		params []any
-		held   graphstore.Uncaused
-		err    error
-	)
-	if event == graphstore.NoEvent {
-		arms, params, held, err = graphstore.WriteArmsUncaused(3, nodes, nil, nil)
-	} else {
-		arms, params, err = graphstore.WriteArms(3, nodes, nil, nil)
+	return Follow(ctx, u, lock, id, author.ID, author, at)
+}
+
+// Unfollow ends that the session follows the ask.
+func Unfollow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session string, who model.Actor, at time.Time) (Following, error) {
+	row, err := u.follower(ctx, lock, id, session)
+	if err != nil || !row.held {
+		return Following{}, err
 	}
-	if err != nil {
-		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q as %q: %w", askID, sessionID, err)
+	following := row.following(u, session, who, false)
+	if row.marked {
+		following.facts.Tuples = []graphstore.UncausedTuple{{Tuple: followChange(id, session, false, who, at, graphstore.NoEvent)}}
 	}
-	if arms != "" {
-		arms = ",\n" + arms
+	return following, u.queue(ctx, func(b *store.WriteBatch) error {
+		b.Queue(fmt.Sprintf("unfollow ask %q", id), `delete from ask_followers where ask_id = $1 and session_id = $2`, id, session)
+		return nil
+	})
+}
+
+type followerRow struct {
+	ask                 Ask
+	scope               *string
+	named, held, marked bool
+	since               *time.Time
+	now                 time.Time
+}
+
+func (r followerRow) following(u *Unsent, session string, who model.Actor, follows bool) Following {
+	following := Following{Changed: true, unsent: u, ask: r.ask, session: session, who: who, follows: follows, facts: new(graphstore.Uncaused)}
+	if r.scope != nil {
+		following.scope = *r.scope
 	}
-	b.Queue(fmt.Sprintf("follow ask %q as %q", askID, sessionID), `
+	return following
+}
+
+func (u *Unsent) follower(ctx context.Context, lock store.OwnerLock, id, session string) (followerRow, error) {
+	if err := u.refusal(); err != nil {
+		return followerRow{}, err
+	}
+	var row followerRow
+	if err := u.writes.Tx().QueryRow(ctx, `
+		select a.id::text, a.issue_key, a.artifact_id::text, `+refs.AskScopeColumn("a", "sp")+`::text,
+		       exists (select 1 from graph_nodes node where node.kind = $3 and node.id = a.id::text),
+		       f.ask_id is not null, coalesce(f.node_kind is not null, false), f.since, now()
+		from asks a
+		`+refs.AskScopeJoin("a", "sp")+`
+		left join ask_followers f on f.ask_id = a.id and f.session_id = $2
+		where a.id = $1::uuid
+	`, id, session, graphstore.KindAsk).Scan(&row.ask.ID, &row.ask.IssueKey, &row.ask.ArtifactID, &row.scope, &row.named, &row.held, &row.marked, &row.since, &row.now); err != nil {
+		return followerRow{}, fmt.Errorf("read the follow of ask %q: %w", id, err)
+	}
+	if err := lock.Covers(u.writes.Tx(), ownerOf(row.ask)); err != nil {
+		return followerRow{}, notLocked(id, err)
+	}
+	return row, nil
+}
+
+type plannedFollow struct {
+	askID, sessionID string
+	who              model.Actor
+	at               time.Time
+	marks            bool
+	since            time.Time
+	dated            bool
+}
+
+func planFollowNewAsk(askID string, author model.Actor, at time.Time) plannedFollow {
+	if author.Kind != "session" || author.ID == "" {
+		return plannedFollow{}
+	}
+	return plannedFollow{
+		askID: askID, sessionID: author.ID, who: author, at: at,
+		marks: graphstore.AddressFits(author.ID), since: at, dated: true,
+	}
+}
+
+func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
+	if p.sessionID == "" {
+		return graphstore.Uncaused{}, nil
+	}
+	var facts graphstore.Uncaused
+	fits := graphstore.AddressFits(p.sessionID)
+	if fits {
+		session := []graphstore.Node{graphstore.SessionNode(p.sessionID, p.who, p.at, graphstore.NoEvent)}
+		arms, params, stated, err := graphstore.WriteArmsUncaused(1, session)
+		if err != nil {
+			return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", p.askID, err)
+		}
+		facts = stated
+		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+			b.Queue(fmt.Sprintf("record the session that follows ask %q", p.askID), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+		})
+	}
+	var since *time.Time
+	if p.dated {
+		since = &p.since
+	}
+	b.Queue(fmt.Sprintf("follow ask %q", p.askID), `
 		with followed as (
-			insert into ask_followers (ask_id, session_id)
-			values ($1, $2)
-			on conflict do nothing
-			returning 1
-		)`+arms+`
-		select count(*) from followed`,
-		append([]any{askID, sessionID}, params...)...).QueryRow(func(row pgx.Row) error {
-		var count int
-		if err := row.Scan(&count); err != nil {
+			insert into ask_followers (ask_id, session_id, node_kind, node_address, since)
+			values ($1, $2,
+				(select node.kind from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
+				(select node.id from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
+				coalesce($5::timestamptz, now()))
+			on conflict (ask_id, session_id) do update -- kept for one release: follower-row-mark
+				set node_kind = excluded.node_kind, node_address = excluded.node_address
+				where ask_followers.node_kind is null and excluded.node_kind is not null
+			returning node_kind is not null as marked, since
+		)
+		select coalesce((select marked from followed), false), (select since from followed)`,
+		p.askID, p.sessionID, graphstore.KindAsk, fits, since).QueryRow(func(row pgx.Row) error {
+		var marked bool
+		var stored *time.Time
+		if err := row.Scan(&marked, &stored); err != nil {
 			return err
 		}
-		if added != nil {
-			*added = count == 1
+		if marked != p.marks || marked && !stored.Equal(p.since) {
+			return fmt.Errorf("follow ask %q: the statement marked the follower row %t at %v, the plan read %t at %s",
+				p.askID, marked, stored, p.marks, p.since)
 		}
 		return nil
 	})
-	return held, nil
-}
-
-// QueueFollowAuthor queues on a write phase's batch the follow of askID for a session author, and
-// does nothing for a human, so every insert site can call it with the actor it already has. The
-// session's node is made by the author at at, as Follow makes it, for a write whose event that
-// phase appends: before it, with graphstore.NoEvent, whose node it holds for QueueCaused, or right
-// after it, with graphstore.LatestEvent, whose node it states under that event.
-func QueueFollowAuthor(b *store.WriteBatch, askID string, author model.Actor, at time.Time, event int64) (graphstore.Uncaused, error) {
-	if author.Kind != "session" || author.ID == "" {
-		return graphstore.Uncaused{}, nil
+	if p.marks {
+		facts.Tuples = append(facts.Tuples, graphstore.UncausedTuple{
+			Tuple: followChange(p.askID, p.sessionID, true, p.who, p.since, graphstore.NoEvent),
+		})
 	}
-	return queueFollow(b, askID, author.ID, author, at, event, nil)
+	return facts, nil
 }
 
-// Follows reports whether sessionID already follows askID: the read a route that queues its follow
-// (QueueFollowAuthor) makes in its read phase, since no statement's result is read before the
-// write phase sends the next.
-func Follows(ctx context.Context, db Queryer, askID, sessionID string) (bool, error) {
-	rows, err := db.Query(ctx, `select 1 from ask_followers where ask_id = $1 and session_id = $2`, askID, sessionID)
+func FollowedBy(askID, sessionID string, asserted bool, who model.Actor, at time.Time, event int64) graphstore.Tuple {
+	return graphstore.Tuple{
+		FromKind: graphstore.KindAsk, FromID: askID, Kind: graphstore.LinkFollowedBy,
+		ToKind: graphstore.KindSession, ToID: sessionID,
+		At: at, Who: who, SourceEvent: event, Asserted: asserted,
+	}
+}
+
+func followChange(askID, sessionID string, asserted bool, who model.Actor, at time.Time, event int64) graphstore.Tuple {
+	relation := FollowedBy(askID, sessionID, asserted, who, at, event)
+	relation.Changes = true
+	return relation
+}
+
+// FollowersUnchecked are the sessions that follow the ask, the first to follow first.
+func FollowersUnchecked(ctx context.Context, db store.Queryer, askID string) ([]model.AskFollower, error) {
+	found, err := db.Query(ctx, followersOfEachStatement, []string{askID})
 	if err != nil {
-		return false, fmt.Errorf("read whether %q follows ask %q: %w", sessionID, askID, err)
+		return nil, fmt.Errorf("load ask followers: %w", err)
 	}
-	defer rows.Close()
-	follows := rows.Next()
-	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("read whether %q follows ask %q: %w", sessionID, askID, err)
-	}
-	return follows, nil
+	return collectFollowers(found)
 }
 
-// Unfollow removes sessionID from askID's followers and reports whether a row went.
-func Unfollow(ctx context.Context, db Execer, askID, sessionID string) (bool, error) {
-	tag, err := db.Exec(ctx, `
-		delete from ask_followers where ask_id = $1 and session_id = $2
-	`, askID, sessionID)
+func collectFollowers(found pgx.Rows) ([]model.AskFollower, error) {
+	followers, err := pgx.CollectRows(found, func(row pgx.CollectableRow) (model.AskFollower, error) {
+		_, follower, err := ScanFollower(row)
+		return follower, err
+	})
 	if err != nil {
-		return false, fmt.Errorf("unfollow ask %q as %q: %w", askID, sessionID, err)
-	}
-	return tag.RowsAffected() == 1, nil
-}
-
-// Followers lists askID's followers in the order they joined.
-func Followers(ctx context.Context, db Queryer, askID string) ([]model.AskFollower, error) {
-	rows, err := db.Query(ctx, `
-		select session_id, since from ask_followers
-		where ask_id = $1
-		order by since, session_id
-	`, askID)
-	if err != nil {
-		return nil, fmt.Errorf("load followers of ask %q: %w", askID, err)
-	}
-	defer rows.Close()
-	followers := []model.AskFollower{}
-	for rows.Next() {
-		var follower model.AskFollower
-		if err := rows.Scan(&follower.SessionID, &follower.Since); err != nil {
-			return nil, fmt.Errorf("scan follower of ask %q: %w", askID, err)
-		}
-		followers = append(followers, follower)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate followers of ask %q: %w", askID, err)
+		return nil, fmt.Errorf("load ask followers: %w", err)
 	}
 	return followers, nil
 }
+
+// FollowersUnchecked is the function of that name on what the reads run on.
+func (r *Reads) FollowersUnchecked(ctx context.Context, askID string) ([]model.AskFollower, error) {
+	return FollowersUnchecked(ctx, r.db, askID)
+}
+
+// FollowersOfHeldUnchecked is FollowersUnchecked for an ask that may not be there. It fails with
+// ErrNone then.
+func (r *Reads) FollowersOfHeldUnchecked(ctx context.Context, askID string) ([]model.AskFollower, error) {
+	if _, err := FactsUnchecked(ctx, r.db, askID); err != nil {
+		return nil, err
+	}
+	return r.FollowersUnchecked(ctx, askID)
+}
+
+// QueueFollowersUnchecked is FollowersUnchecked in a batch.
+func QueueFollowersUnchecked(b *pgx.Batch, askID string, followers *[]model.AskFollower) {
+	b.Queue(followersOfEachStatement, []string{askID}).Query(func(found pgx.Rows) (err error) {
+		*followers, err = collectFollowers(found)
+		return err
+	})
+}
+
+// FollowsUnchecked says whether the session follows the ask.
+func FollowsUnchecked(ctx context.Context, q store.Queryer, askID, session string) (follows bool, err error) {
+	err = q.QueryRow(ctx, `select exists(select from ask_followers where ask_id = $1::uuid and session_id = $2)`, askID, session).Scan(&follows)
+	return follows, err
+}
+
+// ScanFollower reads the id of an ask and a session that follows it.
+func ScanFollower(row pgx.Row) (string, model.AskFollower, error) {
+	var askID string
+	var follower model.AskFollower
+	if err := row.Scan(&askID, &follower.SessionID, &follower.Since); err != nil {
+		return "", model.AskFollower{}, fmt.Errorf("scan ask follower: %w", err)
+	}
+	return askID, follower, nil
+}
+
+var followersOfEachStatement = rows.FollowersOfUnchecked(`$1::text[]::uuid[]`)

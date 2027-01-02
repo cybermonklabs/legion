@@ -11,26 +11,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// capabilityReportDocument is the claim_capabilities.report column: what a session measured beyond
-// the columns the daemon reads by name. Its shape is the store's, not the wire's, so a change to
-// what the plugin sends never rewrites what an earlier daemon kept.
 type capabilityReportDocument struct {
 	ElapsedMs int                     `json:"elapsedMs"`
 	Rows      []capabilityRowDocument `json:"rows"`
 }
 
-// capabilityRowDocument is one row of capabilityReportDocument.
 type capabilityRowDocument struct {
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail"`
 }
 
-// PutCapabilityReport keeps report as its claim's latest, replacing the one the claim had: a claim
-// has at most one, since a relaunched claim reports anew and the earlier report said nothing of the
-// process now running. A report of a claim the store does not hold is refused by the foreign key.
 func (s *Store) PutCapabilityReport(ctx context.Context, report capabilities.Report) error {
 	var wrote error
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -43,7 +37,6 @@ func (s *Store) PutCapabilityReport(ctx context.Context, report capabilities.Rep
 	return err
 }
 
-// putCapabilityReport writes a report inside the caller's transaction.
 func putCapabilityReport(ctx context.Context, tx pgx.Tx, report capabilities.Report) error {
 	if report.Generation > math.MaxInt64 {
 		return fmt.Errorf("put capability report of %s: generation %d does not fit a bigint", report.Claim, report.Generation)
@@ -74,15 +67,12 @@ func putCapabilityReport(ctx context.Context, tx pgx.Tx, report capabilities.Rep
 	return nil
 }
 
-// CapabilityReports reads every claim's latest report, in claim token order, each row built by
-// capabilities.NewRow, so a detail an earlier daemon kept before it cleaned something is cleaned as
-// it is read. A stored locator that names a process and does not validate refuses the whole read,
-// naming the claim, as Claims does: a daemon that loaded it would fence live sessions against a
-// process it has no way to recognise. A locator naming the claim alone — what a ready records for a
-// claim whose machine holds no process — names none, and is read as it is.
 func (s *Store) CapabilityReports(ctx context.Context) ([]capabilities.Report, error) {
 	var reports []capabilities.Report
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select claim_token, generation, locator, measured_at, reported_at, report
 			from claim_capabilities order by claim_token`)
 		if err != nil {

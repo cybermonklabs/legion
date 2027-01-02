@@ -54,27 +54,16 @@ RAW = HERE / "raw"
 NARRATION = HERE / "narration"
 BUILD = HERE / "build"
 BUILT = BUILD / "walkthrough.mp4"
-# The video's captions and poster frame, as the site's other videos have them; each is published
-# beside OUT with the video.
 CAPTIONS, POSTER = BUILT.with_suffix(".vtt"), BUILT.with_suffix(".jpg")
 OUT = HERE.parents[2] / "public" / "media" / "broker" / "walkthrough.mp4"
 W, H, FPS = 1280, 720, 30
-BACKGROUND = "0x272822"  # agg's monokai background, so a terminal's padding is invisible
+BACKGROUND = "0x272822"
 AGG = ["agg", "--font-size", "30", "--theme", "monokai", "--idle-time-limit", "3600", "--last-frame-duration", "0"]
-CAPTURE_TOLERANCE = 0.05  # how far a browser recording may fall outside its wall-clock bounds
-CAST_SLACK = 3.0  # how much shorter a cast may be than its section, which ends at the detach that
-# ends the cast: the recorder's start alone, which a loaded machine stretches to a second and a
-# half.
-# How far before a cast's farewell its `end` mark falls: a clip that ends at the farewell can show
-# its cleared screen on its last frame or two (0.067 s).
+CAPTURE_TOLERANCE = 0.05
+CAST_SLACK = 3.0
 FAREWELL_GUARD = 0.2
-DEAD_AIR = 2.0  # seconds of silence over a frozen frame the video may not hold
-# Silence is below SILENCE_DB; a sound shorter than BLIP (a breath, a click) does not end a silence.
+DEAD_AIR = 2.0
 SILENCE_DB, BLIP = -45, 0.3
-# Every docs video's narration loudness, as docs/site/media/walkthrough.ts sets it
-# (`loudnorm=I=-16:TP=-1.5`): -16 LUFS integrated, with a true peak of at most -1.5 dBTP. loudnorm
-# aims the peak AAC_HEADROOM dB lower, since encoding the AAC raises it again. A built video more
-# than LOUDNESS_SLACK LU off LUFS, or peaking over TRUE_PEAK, fails the build.
 LUFS, TRUE_PEAK, LOUDNESS_SLACK, AAC_HEADROOM = -16.0, -1.5, 0.5, 0.5
 LOUDNORM = f"loudnorm=I={LUFS}:TP={TRUE_PEAK - AAC_HEADROOM}:LRA=11"
 
@@ -89,7 +78,6 @@ def duration(path: Path) -> float:
 
 
 def video_start(path: Path) -> float:
-    """When the file's first frame shows, in its own seconds."""
     return float(run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=start_time", "-of", "csv=p=0", str(path)).strip())
 
 
@@ -97,14 +85,13 @@ def video_start(path: Path) -> float:
 def cast_duration(path: Path) -> float:
     last = 0.0
     with path.open() as cast:
-        next(cast)  # header
+        next(cast)
         for line in cast:
             last = json.loads(line)[0]
     return last
 
 
 def source_duration(path: Path) -> float:
-    """A footage file's length: a cast's last event time, a recording's container duration."""
     return cast_duration(path) if path.suffix == ".cast" else duration(path)
 
 
@@ -127,8 +114,6 @@ def seconds(source: str, at: At) -> float:
 
 
 class Resolved:
-    """A clip with its marks resolved: its window in source seconds, and each narration part's
-    offset from the clip's start."""
 
     def __init__(self, clip: Clip):
         self.clip = clip
@@ -141,14 +126,11 @@ class Resolved:
         return self.end - self.start
 
     def captions(self) -> list[tuple[float, float, str]]:
-        """Each narration part's caption, in the clip's own seconds: the part's text in
-        narration.json, from the part's start until the next part starts or the clip ends."""
         ends = [offset for _, offset in self.narration[1:]] + [self.span]
         return [(offset, end, TEXT[part]) for (part, offset), end in zip(self.narration, ends)]
 
 
 def normalized(source: str) -> Path:
-    """The source as a 1280x720, 30 fps, silent H.264 file, rendered once into build/."""
     src = RAW / source
     out = BUILD / f"{Path(source).stem}.norm.mp4"
     if out.exists() and out.stat().st_mtime >= src.stat().st_mtime:
@@ -246,8 +228,6 @@ def render(r: Resolved, index: int) -> Path:
 
 
 def intervals(log: str, kind: str, total: float) -> list[tuple[float, float]]:
-    """The (start, end) spans ffmpeg's silencedetect or freezedetect logged, `kind` being
-    `silence` or `freeze`; a span still open at the end runs to `total`."""
     starts = [float(s) for s in re.findall(rf"{kind}_start: ([0-9.]+)", log)]
     ends = [float(e) for e in re.findall(rf"{kind}_end: ([0-9.]+)", log)]
     return list(zip(starts, ends + [total] * (len(starts) - len(ends))))
@@ -296,7 +276,6 @@ def vtt_time(seconds: float) -> str:
 
 
 def vtt(resolved: list[Resolved], starts: list[float]) -> str:
-    """WebVTT of every clip's captions, each clip's moved to where it starts in the video."""
     lines = ["WEBVTT", ""]
     for r, start in zip(resolved, starts):
         for begin, end, text in r.captions():
@@ -330,9 +309,6 @@ def main() -> int:
     rendered = [render(r, i) for i, r in enumerate(resolved)]
     listing = BUILD / "concat.txt"
     listing.write_text("".join(f"file '{path}'\n" for path in rendered))
-    # The video is copied. The audio is decoded and encoded once more, so no clip's encoder priming
-    # accumulates into drift across the joins, and brought to LOUDNORM on the way in loudnorm's two
-    # passes: the first measures the joined narration, the second normalizes it from that.
     concat = ("-f", "concat", "-safe", "0", "-i", str(listing))
     measured = loudness(*concat)
     second = (f"{LOUDNORM}:measured_I={measured['input_i']}:measured_TP={measured['input_tp']}"
@@ -356,13 +332,9 @@ def main() -> int:
               f" it must be {LUFS} LUFS within {LOUDNESS_SLACK} LU, peaking at {TRUE_PEAK} dBTP or under", file=sys.stderr)
         print(unchanged, file=sys.stderr)
         return 1
-    # The concat starts each clip where the one before it ends, at the clips' rendered lengths (which
-    # a frame or an audio packet can take past their spans), and moves the whole video later by the
-    # first clip's AAC priming, a packet before its zero: its first frame moves by as much.
     shift = video_start(BUILT) - video_start(rendered[0])
     starts = [shift + start for start in itertools.accumulate(map(duration, rendered[:-1]), initial=0.0)]
     CAPTIONS.write_text(vtt(resolved, starts))
-    # The poster is the first frame: the opening payoff, the command's line once the key reached it.
     run("ffmpeg", "-y", "-v", "error", "-i", str(BUILT), "-frames:v", "1", "-q:v", "3", str(POSTER))
     for built in (BUILT, CAPTIONS, POSTER):
         shutil.copyfile(built, OUT.with_suffix(built.suffix))

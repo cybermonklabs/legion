@@ -1,99 +1,59 @@
-// Package core holds the logic Envoy's infrastructure components share that touches no cloud.
 package core
 
 import (
 	"fmt"
 	"net"
+	"net/url"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
-// DefaultListenerPort is the port the listener serves on when PORT is unset (cmd/listener/main.go,
-// `config.Load(9020)`), and so a component's default for its port.
 const DefaultListenerPort = 9020
 
-// EnvNATSSeed names the variable holding the nkey seed of the NATS user the listener connects as,
-// the one its bus client reads the seed from. Its value is a secret, so Env never renders it: the
-// component appends it.
 const EnvNATSSeed = bus.NkeySeedEnvVar
 
-// ListenerConfig is the part of a listener's environment a component knows when it is constructed.
-// NATS_URLS is not in it: the URLs may come from another resource or stack and so be known only
-// later. A component checks the config once, before it registers anything, and Env adds the URLs
-// when they are known.
+const EnvNATSServiceTokenFile = bus.ServiceTokenFileEnvVar
+
 type ListenerConfig struct {
-	MachineID   string // ENVOY_MACHINE_ID
-	Port        int    // PORT, 1-65535: a component resolves its default, DefaultListenerPort
-	ListenHost  string // "" leaves ENVOY_LISTEN_HOST unset, so the listener binds 127.0.0.1
-	SOCKS5Proxy string // "" leaves ENVOY_NATS_SOCKS5_PROXY unset
-	// AllowedHosts are the names a client may reach the listener's /v1 interface by,
-	// ENVOY_ALLOWED_HOSTS. An empty list leaves the variable unset, and a listener that requires
-	// no bearer then answers 421 to every request whose Host is not loopback
-	// (cmd/listener/apiauth.go, servesHost); an entry is rendered as written, since the listener
-	// normalizes what it reads.
-	AllowedHosts []string
-	// NATSReplicas is the copies JetStream keeps of every stream and bucket the listener creates,
-	// ENVOY_NATS_REPLICAS, at most bus.MaxReplicas. 0 leaves the variable unset, and the listener
-	// then keeps one copy (internal/config/config.go).
-	NATSReplicas int
-	// StreamMaxBytes is the byte limit of the notification stream the listener owns
-	// (bus.ConnectOwningStream), ENVOY_STREAM_MAX_BYTES. 0 leaves the variable unset, and the
-	// listener keeps its own default.
-	StreamMaxBytes int
-	// SenderMessagesPerMinute and SenderMessageBurst are the listener's limit on the messages
-	// each agent session sends through it, bus.SenderMessagesPerMinuteEnvVar and
-	// bus.SenderMessageBurstEnvVar: how many a minute, at most bus.MaxSenderMessagesPerMinute, and
-	// how many at once. 0 leaves a variable unset: with no rate the listener limits nothing, and
-	// with a rate and no burst it takes the rate as the burst.
-	SenderMessagesPerMinute int
-	SenderMessageBurst      int
-	// AgentSecretsURL, AgentSecretsAudience and PublicURL are the listener's broker check,
-	// which the listener reads as one all-or-nothing set (cmd/listener/brokerauth.go,
-	// resolveListenerBrokerConfig): the secrets broker a caller's broker access token is
-	// introspected at, ENVOY_AGENT_SECRETS_URL; the audience this listener's own Google
-	// identity token is minted for, ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE, which is the
-	// identity each introspection presents; and this listener's own origin,
-	// ENVOY_PUBLIC_URL, which a DPoP proof's target URI is checked against. Set all three or
-	// none: CheckBroker holds that rule. All three empty leaves every variable unset, and the
-	// listener then takes no broker token at all.
-	//
-	// The audience is a VM's identity. A listener in a pod presents a projected
-	// ServiceAccount token instead, through a variable of its own, and the listener refuses
-	// that file beside the audience, so a component renders one identity and never both.
-	AgentSecretsURL      string
-	AgentSecretsAudience string
-	PublicURL            string
-	// ConsumerNames is how the listener names the JetStream consumers it creates,
-	// EnvConsumerNames: "fixed" or "fresh". "" leaves the variable unset, and the listener then
-	// runs fixed. CheckConsumerNames holds the rule.
-	ConsumerNames string
+	MachineID                    string
+	Port                         int
+	ListenHost                   string
+	SOCKS5Proxy                  string
+	AllowedHosts                 []string
+	NATSReplicas                 int
+	NATSServiceTokenFile         string
+	StreamMaxBytes               int
+	NotificationsRetention       string
+	NotificationsAllowMsgTTL     bool
+	SenderMessagesPerMinute      int
+	SenderMessageBurst           int
+	AgentSecretsURL              string
+	AgentSecretsAudience         string
+	AgentSecretsAccountTokenFile string
+	PublicURL                    string
+	ProofOrigins                 []string
+	StreamsOperatorMade          bool
+	HostListener                 bool
+	ConsumerNames                string
+	SourceCheck                  bool
 }
 
-// TailnetHostName is the address a client reaches the listener of the tailnet machine hostname by,
-// a tailnet's MagicDNS giving every machine a name under its tailnet's DNS name, and so the entry
-// that machine's listener must serve for a client to be answered at all.
 func TailnetHostName(hostname, tailnetDNSName string) string {
 	return hostname + "." + tailnetDNSName
 }
 
-// hostEntry is an allowed host's shape: a name or an IPv4 address, or an IPv6 address with or
-// without its brackets, and never a port, a scheme or a path. dnsName is a host name
-// allowedHostName has normalized: dot-separated labels of letters, digits and inner hyphens.
-// Both mirror packages/envoy/internal/config, whose parseAllowedHosts refuses at boot what Check
-// refuses here, and which core may not import, since the plugin's release is cut from what
-// `go list -deps ./cmd/...` names; core/allowed_hosts_agreement_test.go holds the two to one rule.
 var (
 	hostEntry = regexp.MustCompile(`^(\[[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*\]|[0-9A-Fa-f:.]+|[A-Za-z0-9.-]+)$`)
 	dnsName   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$`)
 )
 
-// allowedHostName is an entry as the listener compares it, config.HostName's normalization: the
-// port stripped, the brackets taken off an IPv6 address, ASCII letters lower-cased, and one
-// trailing dot dropped. Only ASCII is folded, as DNS folds it.
 func allowedHostName(entry string) string {
 	if name, _, err := net.SplitHostPort(entry); err == nil {
 		entry = name
@@ -110,24 +70,6 @@ func asciiLower(r rune) rune {
 	return r
 }
 
-// CheckAllowedHosts refuses every entry of hosts the listener would refuse in its own
-// ENVOY_ALLOWED_HOSTS at boot, so a component that renders one is refused before it registers
-// anything rather than deploying a listener that will not start. It is the one rule, and input is
-// the caller's own path for the list — "allowedHosts" for a listener's config, and the
-// component's spelling, such as "listener.allowedHosts", where the component renders entries of
-// its own beside the operator's: each refusal names input and the entry's index within hosts, so
-// an operator reads the index of the entry they wrote. A seed is refused first, naming the entry
-// and never its value, since the refusal below quotes it.
-//
-// This mirrors parseAllowedHosts in packages/envoy/internal/config, by hand: core may not import
-// that package, since a non-test import would put it in `go list -deps ./cmd/...`, the path list
-// a plugin release is cut from (packages/envoy/infra/README.md, "Changing the module"), so an
-// edit to the listener's config would cut a plugin release. core/allowed_hosts_agreement_test.go
-// runs the same entries through both rules and keeps the copy honest, the asymmetry included: the
-// rule here runs one way, since parseAllowedHosts trims an entry and skips an empty one before it
-// applies the shape rule, while this applies it to the entry as written. That extra strictness is
-// deliberate — Env renders the list comma-joined into the unit's docker run argument, where a
-// space would split the argument and an empty entry would render a stray comma.
 func CheckAllowedHosts(input string, hosts []string) error {
 	for i, entry := range hosts {
 		if bus.HoldsSeed(entry) {
@@ -142,73 +84,86 @@ func CheckAllowedHosts(input string, hosts []string) error {
 	return nil
 }
 
-// brokerVars are the three variables of the listener's broker check, in the order Env renders
-// them, each with the schema input a refusal names it by. The names are copied from
-// packages/envoy/cmd/listener/brokerauth.go by hand, as the allowed-host rule above copies its
-// own: core may not import that package, since it is a main package and since a non-test import
-// would put it in `go list -deps ./cmd/...`, the path list a plugin release is cut from
-// (packages/envoy/infra/README.md, "Changing the module").
-var brokerVars = [3]struct{ input, variable string }{
-	{"agentSecretsUrl", "ENVOY_AGENT_SECRETS_URL"},
-	{"agentSecretsAudience", "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE"},
-	{"publicUrl", "ENVOY_PUBLIC_URL"},
+type listenerBrokerSetting struct{ input, variable, value string }
+
+func (c ListenerConfig) brokerSettings() [3]listenerBrokerSetting {
+	auth := listenerBrokerSetting{"agentSecretsAudience", "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE", c.AgentSecretsAudience}
+	if c.AgentSecretsAccountTokenFile != "" {
+		auth = listenerBrokerSetting{"agentSecretsAccountTokenFile", "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", c.AgentSecretsAccountTokenFile}
+	}
+	return [3]listenerBrokerSetting{
+		{"agentSecretsUrl", "ENVOY_AGENT_SECRETS_URL", c.AgentSecretsURL},
+		auth,
+		{"publicUrl", "ENVOY_PUBLIC_URL", c.PublicURL},
+	}
 }
 
-// CheckBroker refuses a broker check the listener would refuse at boot. prefix is the caller's
-// own path for the three inputs — "" for a listener's config, and a component's spelling, such
-// as "listener.", where it carries them under one input — so each refusal names the input as the
-// operator wrote it, as CheckAllowedHosts names the list.
-//
-// The listener reads the three as one all-or-nothing set (cmd/listener/brokerauth.go,
-// resolveListenerBrokerConfig), so a partial set is refused here, naming the missing input and
-// the one that asks for it, rather than deploying a listener that refuses its own environment at
-// boot. A value holding an nkey seed is refused first, naming the input and never the value, for
-// Check's reason; and one holding whitespace or a control character is refused because a
-// component renders each as one KEY=value argument of the unit's docker run command, where a
-// space splits the argument and a line break ends the heredoc a watchdog writes it into, and
-// because the listener trims what it reads, so a blank value is no value there at all.
 func CheckBroker(prefix, brokerURL, audience, origin string) error {
-	values := [3]string{brokerURL, audience, origin}
-	for i, v := range brokerVars {
-		input := prefix + v.input
-		if bus.HoldsSeed(values[i]) {
+	return (ListenerConfig{AgentSecretsURL: brokerURL, AgentSecretsAudience: audience, PublicURL: origin}).checkBroker(prefix)
+}
+
+func (c ListenerConfig) checkBroker(prefix string) error {
+	if c.AgentSecretsAccountTokenFile != "" && c.AgentSecretsAudience != "" {
+		return InputErrorf(prefix+"agentSecretsAccountTokenFile", "%sagentSecretsAccountTokenFile and %sagentSecretsAudience both configure the listener's identity at the broker", prefix, prefix)
+	}
+	if err := checkListenerTokenPath(prefix+"agentSecretsAccountTokenFile", c.AgentSecretsAccountTokenFile); err != nil {
+		return err
+	}
+	settings := c.brokerSettings()
+	for _, setting := range settings {
+		input := prefix + setting.input
+		if bus.HoldsSeed(setting.value) {
 			return InputErrorf(input, "%w", SeedRefusal(input))
 		}
-		if strings.ContainsFunc(values[i], unicode.IsSpace) || strings.ContainsFunc(values[i], unicode.IsControl) {
-			return InputErrorf(input, "%s holds whitespace or a control character, which %s cannot carry (not echoed)", input, v.variable)
+		if strings.ContainsFunc(setting.value, unicode.IsSpace) || strings.ContainsFunc(setting.value, unicode.IsControl) {
+			return InputErrorf(input, "%s holds whitespace or a control character, which %s cannot carry (not echoed)", input, setting.variable)
 		}
 	}
 	set := -1
-	for i, value := range values {
-		if value != "" {
+	for i, setting := range settings {
+		if setting.value != "" {
 			set = i
 			break
 		}
 	}
 	if set < 0 {
+		if len(c.ProofOrigins) != 0 {
+			return InputErrorf(prefix+"proofOrigins", "%sproofOrigins requires broker access-token verification", prefix)
+		}
 		return nil
 	}
-	for i, value := range values {
-		if value == "" {
-			return InputErrorf(prefix+brokerVars[i].input,
+	for _, setting := range settings {
+		if setting.value == "" {
+			return InputErrorf(prefix+setting.input,
 				"%s is required when %s is set: the listener takes a broker access token only with %s, %s and %s together, and refuses a partial set when it boots",
-				prefix+brokerVars[i].input, prefix+brokerVars[set].input,
-				brokerVars[0].variable, brokerVars[1].variable, brokerVars[2].variable)
+				prefix+setting.input, prefix+settings[set].input,
+				settings[0].variable, settings[1].variable, settings[2].variable)
+		}
+	}
+	for i, raw := range c.ProofOrigins {
+		input := fmt.Sprintf("%sproofOrigins[%d]", prefix, i)
+		if bus.HoldsSeed(raw) {
+			return InputErrorf(prefix+"proofOrigins", "%w", SeedRefusal(input))
+		}
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+			u.Path != "" || strings.ContainsAny(raw, ",?#") || strings.ContainsFunc(raw, unicode.IsSpace) || strings.ContainsFunc(raw, unicode.IsControl) {
+			return InputErrorf(prefix+"proofOrigins", "%s must be an HTTP(S) origin without credentials, path, query or fragment", input)
 		}
 	}
 	return nil
 }
 
-// CheckSenderLimit refuses a sender limit a component's operator gave that the listener would
-// refuse at boot or that limits nothing, and answers the two values for ListenerConfig, 0 for an
-// input left unset. prefix is the caller's own path for the two inputs, as CheckBroker's is, so
-// each refusal is an InputError naming prefix+"senderMessagesPerMinute" or
-// prefix+"senderMessageBurst" as the operator wrote it.
-//
-// An unset rate is how an operator sets no limit, so a rate of 0 is refused as one above
-// bus.MaxSenderMessagesPerMinute is, which the listener refuses. A burst below 1 is refused, and
-// so is a burst with no rate, which the listener refuses when it boots; a rate with no burst
-// leaves the listener to take the rate as the burst.
+func checkListenerTokenPath(input, file string) error {
+	if bus.HoldsSeed(file) {
+		return InputErrorf(input, "%w", SeedRefusal(input))
+	}
+	if file != "" && (!path.IsAbs(file) || strings.ContainsFunc(file, unicode.IsControl)) {
+		return InputErrorf(input, "%s must be an absolute file path without control characters", input)
+	}
+	return nil
+}
+
 func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 	rateInput, burstInput := prefix+"senderMessagesPerMinute", prefix+"senderMessageBurst"
 	var rate, size int
@@ -224,7 +179,7 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 			return 0, 0, InputErrorf(burstInput, "%s %d is below 1; leave it unset for a burst of the rate", burstInput, *burst)
 		}
 		if perMinute == nil {
-			return 0, 0, InputErrorf(burstInput, "%s is given without %s, and the listener refuses a burst with no rate when it boots",
+			return 0, 0, InputErrorf(burstInput, "%s is given without %s, and the service refuses a burst with no rate when it starts",
 				burstInput, rateInput)
 		}
 		size = *burst
@@ -232,23 +187,18 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 	return rate, size, nil
 }
 
-// Check refuses a config the listener cannot run on. Each refusal is an InputError.
-//
-// CheckMachineID owns the machine-id rule and CheckAllowedHosts the allowed-host rule.
-// Port is always given, since a health check calls it. No value may hold a control
-// character: a watchdog writes the environment, one variable per line, into a heredoc of a script
-// that runs as root on the host, where a line break would end the heredoc and run what follows it.
-// Nor may one hold an nkey seed (bus.HoldsSeed), which the environment would carry, in the
-// container's inputs and the watchdog's env file; that refusal names the field and never quotes
-// the value, and comes before any other refusal of that field. NATSReplicas and StreamMaxBytes
-// are refused below 0, which is no count, and NATSReplicas above bus.MaxReplicas, which NATS
-// refuses when the listener creates its stream. SenderMessagesPerMinute is refused below 0 and
-// above bus.MaxSenderMessagesPerMinute, and SenderMessageBurst below 0 and above 0 with a rate of
-// 0, each of which the listener refuses when it boots; CheckSenderLimit holds a component's own
-// rule for the two inputs, which also refuses a 0 an operator gave. CheckBroker owns the broker
-// check's rule, under core's own input names, so a component that renders those three under an
-// input of its own calls it with its own prefix first. CheckConsumerNames owns the consumer-name
-// rule, under core's own name, consumerNames, which a component checks under its own path first.
+func CheckNotificationsRetention(input, value string) error {
+	if bus.HoldsSeed(value) {
+		return InputErrorf(input, "%w", SeedRefusal(input))
+	}
+	if value == bus.NotificationsRetentionLimits || value == bus.NotificationsRetentionInterest {
+		return nil
+	}
+	return InputErrorf(input, "%s %q must be %q or %q (%s); leave it unset for %s",
+		input, value, bus.NotificationsRetentionLimits, bus.NotificationsRetentionInterest, bus.NotificationsRetentionEnvVar,
+		bus.NotificationsRetentionLimits)
+}
+
 func (c ListenerConfig) Check() error {
 	if bus.HoldsSeed(c.MachineID) {
 		return InputErrorf("machineId", "%w", SeedRefusal("machineId"))
@@ -276,8 +226,19 @@ func (c ListenerConfig) Check() error {
 	if c.NATSReplicas < 0 || c.NATSReplicas > bus.MaxReplicas {
 		return InputErrorf("natsReplicas", "natsReplicas %d is outside 0-%d", c.NATSReplicas, bus.MaxReplicas)
 	}
+	if err := checkListenerTokenPath("natsServiceTokenFile", c.NATSServiceTokenFile); err != nil {
+		return err
+	}
 	if c.StreamMaxBytes < 0 {
 		return InputErrorf("streamMaxBytes", "streamMaxBytes %d is below 0", c.StreamMaxBytes)
+	}
+	if c.NotificationsRetention != "" {
+		if err := CheckNotificationsRetention("notificationsRetention", c.NotificationsRetention); err != nil {
+			return err
+		}
+	}
+	if c.NotificationsAllowMsgTTL && (c.HostListener || c.NotificationsRetention == bus.NotificationsRetentionInterest) {
+		return InputErrorf("notificationsAllowMsgTtl", "notificationsAllowMsgTtl requires a stream-owning listener with Limits retention")
 	}
 	if c.SenderMessagesPerMinute < 0 || c.SenderMessagesPerMinute > bus.MaxSenderMessagesPerMinute {
 		return InputErrorf("senderMessagesPerMinute", "senderMessagesPerMinute %d is outside 0-%d",
@@ -291,33 +252,49 @@ func (c ListenerConfig) Check() error {
 			"senderMessageBurst %d is set with no senderMessagesPerMinute, and the listener refuses a burst with no rate when it boots",
 			c.SenderMessageBurst)
 	}
-	if err := CheckBroker("", c.AgentSecretsURL, c.AgentSecretsAudience, c.PublicURL); err != nil {
+	if err := c.checkBroker(""); err != nil {
 		return err
 	}
 	return CheckConsumerNames("consumerNames", c.ConsumerNames)
 }
 
-// Env returns the listener's non-secret environment, KEY=value, in a fixed order, for the config
-// and the NATS servers natsURLs. It runs Check first, so no caller renders a config Check refuses;
-// a component still runs Check before it registers anything, since Env runs only once the URLs
-// are known.
-//
-// It then checks natsURLs: the listener refuses NATS_URLS blank (internal/config/config.go) and
-// splits it on commas, so a URL holding a comma or nothing is refused here, by its index, and so is
-// one holding a control character, for Check's reason, or an nkey seed anywhere in it, as a
-// password in its userinfo would be. Each refusal is an InputError naming natsUrls, and none quotes
-// the URL. ENVOY_ALLOW_REMOTE_NATS=1 is set exactly when a URL names a server bus.LocalNATSURL
-// does not vouch for, since the listener refuses such a server without it. ENVOY_ALLOWED_HOSTS
-// follows the ENVOY_LISTEN_HOST block, and only when the config lists a host, so a listener
-// without one renders what it always rendered. ENVOY_NATS_REPLICAS then ENVOY_STREAM_MAX_BYTES
-// follow, each only when its field is above 0, for that reason too, and then the sender limit,
-// bus.SenderMessagesPerMinuteEnvVar then bus.SenderMessageBurstEnvVar, each only when its field
-// is above 0 too. aws/rendering's ListenerEnv sets no NATSReplicas here and writes its own
-// ENVOY_NATS_REPLICAS after all of Env's variables, the sender limit's included. The broker check
-// follows, in brokerVars's order — ENVOY_AGENT_SECRETS_URL,
-// ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE, ENVOY_PUBLIC_URL — and only on a config that sets it, and
-// EnvConsumerNames comes last, only on a config that sets it too, so a listener without either
-// renders what it always rendered, byte for byte.
+func checkNATSURLs(input, setting string, urls []string) error {
+	for i, u := range urls {
+		if bus.HoldsSeed(u) {
+			return InputErrorf(input, "%w", SeedRefusal(fmt.Sprintf("%s[%d]", input, i)))
+		}
+		if strings.TrimSpace(u) == "" {
+			return InputErrorf(input, "%s[%d] is empty", input, i)
+		}
+		if strings.Contains(u, ",") {
+			return InputErrorf(input, "%s[%d] contains a comma, which separates URLs in %s", input, i, setting)
+		}
+		if strings.ContainsFunc(u, unicode.IsControl) {
+			return InputErrorf(input, "%s[%d] contains a control character", input, i)
+		}
+	}
+	return nil
+}
+
+// DispatchNativeNATSURLs is the value of EnvDispatchNativeNATSURLs for a component's nativeNatsUrls, and empty
+// where that input is. It refuses a list that Dispatch would refuse at its start, and a server of the
+// container's own.
+func DispatchNativeNATSURLs(urls []string) (string, error) {
+	const input = "nativeNatsUrls"
+	if err := checkNATSURLs(input, EnvDispatchNativeNATSURLs, urls); err != nil {
+		return "", err
+	}
+	for i, u := range urls {
+		if bus.LocalNATSURL(u) {
+			return "", InputErrorf(input, "%s[%d] names a local NATS server, which Dispatch's container would look for in itself", input, i)
+		}
+	}
+	if _, position, why := natsurl.Check(urls); why != "" {
+		return "", InputErrorf(input, "%s[%d] cannot be read: %s", input, position-1, why)
+	}
+	return strings.Join(urls, ","), nil
+}
+
 func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	if err := c.Check(); err != nil {
 		return nil, err
@@ -325,24 +302,22 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	if len(natsURLs) == 0 {
 		return nil, InputErrorf("natsUrls", "natsUrls needs at least one URL")
 	}
-	remote := false
+	if err := checkNATSURLs("natsUrls", EnvNATSURLs, natsURLs); err != nil {
+		return nil, err
+	}
 	for i, u := range natsURLs {
-		if bus.HoldsSeed(u) {
-			return nil, InputErrorf("natsUrls", "%w", SeedRefusal(fmt.Sprintf("natsUrls[%d]", i)))
-		}
-		if strings.TrimSpace(u) == "" {
-			return nil, InputErrorf("natsUrls", "natsUrls[%d] is empty", i)
-		}
-		if strings.Contains(u, ",") {
-			return nil, InputErrorf("natsUrls", "natsUrls[%d] contains a comma, which separates URLs in NATS_URLS", i)
-		}
-		if strings.ContainsFunc(u, unicode.IsControl) {
-			return nil, InputErrorf("natsUrls", "natsUrls[%d] contains a control character", i)
-		}
-		if !bus.LocalNATSURL(u) {
-			remote = true
+		if c.NATSServiceTokenFile != "" {
+			address := u
+			if !strings.Contains(address, "://") {
+				address = "nats://" + address
+			}
+			parsed, err := url.Parse(address)
+			if err != nil || parsed.Hostname() == "" || parsed.User != nil {
+				return nil, InputErrorf("natsUrls", "natsUrls[%d] must name a NATS server without URL credentials when a service token file is set", i)
+			}
 		}
 	}
+	remote := slices.ContainsFunc(natsURLs, func(u string) bool { return !bus.LocalNATSURL(u) })
 	env := []string{"PORT=" + strconv.Itoa(c.Port)}
 	if c.ListenHost != "" {
 		env = append(env, "ENVOY_LISTEN_HOST="+c.ListenHost)
@@ -364,10 +339,19 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 		env = append(env, bus.SOCKS5ProxyEnvVar+"="+c.SOCKS5Proxy)
 	}
 	if c.NATSReplicas > 0 {
-		env = append(env, "ENVOY_NATS_REPLICAS="+strconv.Itoa(c.NATSReplicas))
+		env = append(env, bus.ReplicasEnvVar+"="+strconv.Itoa(c.NATSReplicas))
+	}
+	if c.NATSServiceTokenFile != "" {
+		env = append(env, EnvNATSServiceTokenFile+"="+c.NATSServiceTokenFile)
 	}
 	if c.StreamMaxBytes > 0 {
-		env = append(env, "ENVOY_STREAM_MAX_BYTES="+strconv.Itoa(c.StreamMaxBytes))
+		env = append(env, bus.StreamMaxBytesEnvVar+"="+strconv.Itoa(c.StreamMaxBytes))
+	}
+	if c.NotificationsRetention != "" {
+		env = append(env, bus.NotificationsRetentionEnvVar+"="+c.NotificationsRetention)
+	}
+	if c.NotificationsAllowMsgTTL {
+		env = append(env, bus.NotificationsAllowMsgTTLEnvVar+"=true")
 	}
 	if c.SenderMessagesPerMinute > 0 {
 		env = append(env, bus.SenderMessagesPerMinuteEnvVar+"="+strconv.Itoa(c.SenderMessagesPerMinute))
@@ -375,13 +359,25 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	if c.SenderMessageBurst > 0 {
 		env = append(env, bus.SenderMessageBurstEnvVar+"="+strconv.Itoa(c.SenderMessageBurst))
 	}
-	for i, value := range [3]string{c.AgentSecretsURL, c.AgentSecretsAudience, c.PublicURL} {
-		if value != "" {
-			env = append(env, brokerVars[i].variable+"="+value)
+	for _, setting := range c.brokerSettings() {
+		if setting.value != "" {
+			env = append(env, setting.variable+"="+setting.value)
 		}
+	}
+	if len(c.ProofOrigins) != 0 {
+		env = append(env, "ENVOY_PROOF_ORIGINS="+strings.Join(c.ProofOrigins, ","))
+	}
+	if c.StreamsOperatorMade {
+		env = append(env, bus.StreamsOperatorMadeEnvVar+"=1")
+	}
+	if c.HostListener {
+		env = append(env, bus.ListenerRoleEnvVar+"="+bus.ListenerRoleHost)
 	}
 	if c.ConsumerNames != "" {
 		env = append(env, EnvConsumerNames+"="+c.ConsumerNames)
+	}
+	if c.SourceCheck {
+		env = append(env, "ENVOY_LISTENER_SOURCE_CHECK=true")
 	}
 	return env, nil
 }

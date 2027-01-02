@@ -1,0 +1,15 @@
+# nats-session-path-client-try-again-kept-a-minute: a token to try again is presented for a minute before the client trades for another.
+# package: ./natscred/
+# must fail: TestTheRefusalCasesOfBothClients/a_token_to_try_again_is_kept_for_its_half_minute/redials
+# must fail: TestTheRefusalCasesOfBothClients/a_token_to_try_again_is_kept_for_its_half_minute/first-connection
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -528,7 +528,7 @@
+ 
+ func (c *Client) renewalAt(token *Token, now time.Time) time.Time {
+ 	at := halfLeft(token.Expiry, now)
+-	if again := now.Add(PathAskEvery); token.PathProblem == PathTryAgain && again.Before(at) {
++	if again := now.Add(2 * PathAskEvery); token.PathProblem == PathTryAgain && again.Before(at) {
+ 		at = again
+ 	}
+ 	if due, named := credentialDueAt(token); named && token.CredentialExpiresAt.After(now) {

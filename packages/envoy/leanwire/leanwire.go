@@ -30,11 +30,7 @@ import (
 
 // Probe is one call of the line protocol and the Go function's own answer to it.
 type Probe struct {
-	// Call is the function's name under "fn" and its arguments under the names the copy's
-	// dispatch reads.
-	Call map[string]any
-	// Answer is the Go function's result in the shape the protocol writes the copy's: the
-	// copy's answer must decode to the same value.
+	Call   map[string]any
 	Answer any
 }
 

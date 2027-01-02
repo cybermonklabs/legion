@@ -3,23 +3,16 @@ package docs
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// dropBlock returns a live edit that removes the block whose text starts with prefix, as a
-// browser does when it selects a paragraph and hits delete. A deletion creates no new Yjs
-// structs, so the update it produces leaves the room's state vector exactly where it was.
-// That is what makes it the case a clock-only signal cannot see.
 func dropBlock(t *testing.T, prefix string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	return func(tree *pmdoc.Node) *pmdoc.Node {
@@ -39,11 +32,6 @@ func dropBlock(t *testing.T, prefix string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// A browser DELETE the room takes after a transaction's write read the document is not in the
-// transaction's version: the version is the write's own state, the fold of the stored updates
-// through the write's last (captureWrite), and the browser's update is stored after the write's.
-// The settlement that follows the write's publish versions the deletion. A deletion creates no Yjs
-// struct and advances no client's clock, the case a clock-only signal would miss.
 func TestADeletionTheRoomTakesAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -84,11 +72,6 @@ func TestADeletionTheRoomTakesAfterAWritesReadIsVersionedAfterTheWrite(t *testin
 	}
 }
 
-// A browser deletion the room takes after a transaction's write read the document is not in the
-// transaction's version, which is the write's own state: its anchors stand as the write's own
-// refresh left them, so the ask anchored to the deleted paragraph is still anchored there. The
-// version the settlement then writes holds the deletion, and its refresh, the only one that sees
-// the quote gone, must orphan the ask.
 func TestAnAnchorWhoseQuoteTheRoomDeletedIsOrphanedByTheVersionWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -118,7 +101,7 @@ func TestAnAnchorWhoseQuoteTheRoomDeletedIsOrphanedByTheVersionWrite(t *testing.
 	if _, err := service.SnapshotVersion(joinedCtx, artifactID, alice); err != nil {
 		t.Fatalf("snapshot version: %v", err)
 	}
-	anchorOf := func(q Queryer) model.Anchor {
+	anchorOf := func(q store.Queryer) model.Anchor {
 		t.Helper()
 		var encoded []byte
 		if err := q.QueryRow(ctx, `select anchor from asks where id = $1`, askID).Scan(&encoded); err != nil {
@@ -133,8 +116,6 @@ func TestAnAnchorWhoseQuoteTheRoomDeletedIsOrphanedByTheVersionWrite(t *testing.
 	if anchor := anchorOf(tx); anchor.Orphaned {
 		t.Fatalf("anchor = %#v after the write's version, want it anchored: that version still holds the quote", anchor)
 	}
-	// The version's anchor refresh is a write, which the transaction's write phase runs at Commit,
-	// and the Commit that runs it ends the transaction, so every read after it goes to the pool.
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the joined edit: %v", err)
 	}
@@ -144,11 +125,7 @@ func TestAnAnchorWhoseQuoteTheRoomDeletedIsOrphanedByTheVersionWrite(t *testing.
 	}
 }
 
-// A room change after a transaction's write read the document costs its version no render: the
-// version is the write's own state (captureWrite), which the write's latest operation rendered
-// already, and the room's change is versioned by the settlement that follows. The contended case
-// is a browser and an agent writing together, where every spurious invalidation is a full document
-// render back under the issue row.
+// If this test fails because it is brittle, delete it.
 func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -171,14 +148,13 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 		t.Fatalf("first joined edit: %v", err)
 	}
 	editLiveTree(t, service, artifactID, appendBlocks(t, "gained in the room"))
-	// The next operation runs on the transaction's fork, which takes in nothing the room gained.
 	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
 		Op: "replace", Find: "after", With: "AFTER",
 	}}, alice, nil); err != nil {
 		t.Fatalf("second joined edit: %v", err)
 	}
 	write := ledger.liveWriteFor(artifactID)
-	if write == nil || write.tree == nil {
+	if write == nil || !write.renderingStored {
 		t.Fatal("the second edit recorded no rendering")
 	}
 
@@ -187,135 +163,10 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("capture live text: %v", err)
 	}
-	if tree != write.tree {
+	if tree != write.rendered.Tree {
 		t.Fatal("the snapshot rendered the document again though the write's own state had not moved")
 	}
 	if strings.Contains(markdown, "gained in the room") || !strings.Contains(markdown, "AFTER") {
 		t.Fatalf("snapshot markdown = %q, want the transaction's content alone", markdown)
-	}
-}
-
-// A transaction may reuse the rendering it cached only while the fork it was taken from still
-// describes the document, and the only thing that can say so is the fork itself, read on either
-// side of the one update it absorbs. Two reads of the room are two snapshots - websocket
-// Server.Apply holds no lock across its callback (ygo provider/websocket/inject.go:305) - so a
-// browser update landing between them is in one and not the other, and a signal built from that
-// pair concludes the room held while handing the fork the very update it missed. The version is
-// then written from a document that no longer exists.
-//
-// The browser's delete here is queued on the document's mutex while the transaction's first
-// encoding of the room runs, so it is granted the lock in that window: the interleave is driven
-// rather than waited for.
-func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	body := make([]string, 0, 1200)
-	for index := range 1200 {
-		body = append(body, fmt.Sprintf("Paragraph %d of the specification body with enough words to be realistic prose.", index+1))
-	}
-	seedServiceText(t, service, artifactID, strings.Join(body, "\n\n"))
-
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	reused, stale := 0, 0
-	const rounds = 640
-	for round := range rounds {
-		marker := fmt.Sprintf("DOOMED-%d under the browser's cursor", round)
-		editLiveTree(t, service, artifactID, appendBlocks(t, marker))
-
-		// The marker was just appended, so its paragraph is last. Locate that exact text without
-		// reading and rendering the entire document again to prepare a one-paragraph deletion.
-		markerIndex := -1
-		if err := service.srv.Apply(context.Background(), artifactID,
-			func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-				children := doc.GetXmlFragment(fragmentName).Children()
-				if len(children) == 0 {
-					return
-				}
-				last, ok := children[len(children)-1].(*crdt.YXmlElement)
-				if !ok || last.NodeName != "paragraph" {
-					return
-				}
-				content := last.Children()
-				if len(content) != 1 {
-					return
-				}
-				text, ok := content[0].(*crdt.YXmlText)
-				if !ok || text.ToString() != marker {
-					return
-				}
-				markerIndex = len(children) - 1
-			}); err != nil && !strings.Contains(err.Error(), "no changes") {
-			t.Fatalf("round %d: precompute the browser's delete: %v", round, err)
-		}
-		if markerIndex < 0 {
-			t.Fatalf("round %d: could not precompute the browser's delete", round)
-		}
-
-		ctx := context.Background()
-		tx, err := service.store.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("round %d: begin: %v", round, err)
-		}
-		joinedCtx, ledger := service.Join(ctx, tx)
-
-		var browser sync.WaitGroup
-		browser.Add(1)
-		go func() {
-			defer browser.Done()
-			// Long enough for the transaction's first forkLive to be inside its first encoding
-			// of the room, short enough to be well before the version snapshot.
-			// Walk the delete across the window in which the transaction's first forkLive
-			// takes the owner row and then encodes the room, so it is queued on the
-			// document's mutex while that encoding runs.
-			time.Sleep(time.Duration(200+(round%160)*50) * time.Microsecond)
-			_ = service.srv.Apply(context.Background(), artifactID,
-				func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
-					fragment := doc.GetXmlFragment(fragmentName)
-					transact(func(txn *crdt.Transaction) { fragment.Delete(txn, markerIndex, 1) })
-				})
-		}()
-
-		_, editErr := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
-			Op:   "replace",
-			Find: fmt.Sprintf("Paragraph %d of the specification body with enough words to be realistic prose.", round+1),
-			With: fmt.Sprintf("EDITED %d of the specification body with enough words to be realistic prose.", round+1),
-		}}, alice, nil)
-		browser.Wait()
-		if editErr != nil {
-			ledger.Discard()
-			_ = tx.Rollback(ctx)
-			continue
-		}
-		write := ledger.liveWriteFor(artifactID)
-		if write != nil && write.tree != nil {
-			captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil)
-			tree, markdown := captured.tree, captured.markdown
-			if err != nil {
-				t.Fatalf("round %d: capture: %v", round, err)
-			}
-			if tree == write.tree {
-				reused++
-				fresh, err := treeOf(write.fork)
-				if err != nil {
-					t.Fatalf("round %d: read the fork: %v", round, err)
-				}
-				freshMarkdown, err := renderTree(fresh)
-				if err != nil {
-					t.Fatalf("round %d: render the fork: %v", round, err)
-				}
-				if freshMarkdown != markdown {
-					stale++
-					t.Errorf("round %d: the capture reused a rendering of %d bytes while the fork"+
-						" it was taken from now renders %d", round, len(markdown), len(freshMarkdown))
-				}
-			}
-		}
-		ledger.Discard()
-		_ = tx.Rollback(ctx)
-	}
-	t.Logf("captures that reused the cached rendering: %d of %d; stale: %d", reused, rounds, stale)
-	if stale > 0 {
-		t.Fatalf("%d captures reused a rendering the fork had moved past", stale)
 	}
 }

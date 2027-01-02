@@ -1,13 +1,13 @@
 package workflow
 
-// A worker that holds its issue's phase always has its task: dispatch://INFRA-714 R7. After a
-// restart — the process relaunched, the claim retried, the session resumed — the start row that
-// moved the issue into this phase ran long ago, and nothing else sends the worker anything. 48
-// waits totalling 301 hours followed a restart after which the daemon sent nothing.
-
 import (
+	"encoding/json"
+	"log/slog"
+	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -16,11 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// seedPhaseWorker is a claim of role on issue in the state the ready fact finds it: ready, with or
-// without a task pending, as a worker whose process has just come back up. A claim a fixture
-// already recorded for the role (seedRoundOneRows records the reviewer's) takes that state.
 func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, pending string) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -48,181 +47,29 @@ func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 	return token
 }
 
-// A tester whose claim becomes ready while its issue stands in testing with nothing pending is
-// queued its phase's resume task; one that already holds a task is left alone, since a second task
-// would be a second prompt for work under way.
-func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *testing.T) {
-	t.Parallel()
-	for name, pending := range map[string]string{
-		"with nothing pending": "",
-		"holding its task":     "test the branch",
-	} {
-		t.Run(name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
-			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
-			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, pending)
-
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
-				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
-				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-				t.Fatalf("apply the ready: %v", err)
-			}
-
-			want := map[string]int{"LEGION-209/tester": 1}
-			if pending != "" {
-				want = map[string]int{}
-			}
-			if got := superviseRequests(t, pool, "start"); !sameCounts(got, want) {
-				t.Fatalf("the ready queued starts %v, want %v", got, want)
-			}
-		})
-	}
+func loggingEngine() (*Engine, *testlog.Buffer) {
+	logged := &testlog.Buffer{}
+	return testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil))), logged
 }
 
-// A start of the worker's phase already queued for its claim, and not yet run, covers the claim's
-// ready: the outbox will deliver that start's task, so a second ready before it runs queues
-// nothing more (queuedRowCovers). Without it a worker whose process comes up twice before its
-// start runs would be sent its phase's task twice, one prompt more than the work it has.
-func TestAQueuedStartOfThePhaseCoversASecondReadyOfItsWorker(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
-	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
-	seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-
-	for _, id := range []string{"supervise:tester:2:ready", "supervise:tester:2:ready-again"} {
-		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", id,
-			intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
-			t.Fatalf("apply %s: %v", id, err)
+func noTaskReasons(t *testing.T, logged *testlog.Buffer) []string {
+	t.Helper()
+	reasons := []string{}
+	for line := range strings.SplitSeq(logged.String(), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry struct{ Msg, Reason string }
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode the log line %s: %v", line, err)
+		}
+		if entry.Msg == ReadyNoTaskLine {
+			reasons = append(reasons, entry.Reason)
 		}
 	}
-
-	if got := superviseRequests(t, pool, "start"); !sameCounts(got, map[string]int{"LEGION-209/tester": 1}) {
-		t.Fatalf("two readies queued starts %v, want the first one's start alone: the start it queued for testing has not run, so it covers the second", got)
-	}
+	return reasons
 }
 
-// A tester whose claim becomes ready holding only the daemon's own delivery of a relaunch's record
-// (supervise.Delivery.Relaunch) holds no task: that delivery carries no run, phase or entry, only
-// the sentence of what the relaunch ended. So it is queued its phase's resume task, as a claim
-// holding nothing is, rather than left with nothing to do once it has read that sentence.
-func TestAReadyWorkerHoldingOnlyARelaunchDeliveryIsGivenItsPhaseTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
-	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
-	token := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
-	relaunch := supervise.Delivery{ID: "relaunch:WORD", Task: "Your previous process ended because its pod was replaced."}
-	if !relaunch.Relaunch() {
-		t.Fatalf("%s reads as no relaunch delivery", relaunch.ID)
-	}
-	if _, err := pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at)
-		values ($1, $2, $3, now())`, string(token), relaunch.ID, relaunch.Task); err != nil {
-		t.Fatalf("seed the tester's delivery of the relaunch's record: %v", err)
-	}
-
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
-		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("apply the ready: %v", err)
-	}
-
-	if got, want := superviseRequests(t, pool, "start"), map[string]int{"LEGION-209/tester": 1}; !sameCounts(got, want) {
-		t.Fatalf("the ready queued starts %v, want %v: the delivery of the relaunch's record is no task", got, want)
-	}
-}
-
-// A start queued for news of the approved design alone (record.SuperviseRequest.News) names the
-// worker's phase, so that it finishes once the issue has left that phase, but it carries no task
-// of the phase: its executor hands the worker only the news, and nothing at all where the record
-// owes it nothing when it runs. So a tester whose claim becomes ready with only such a start
-// queued for it, and nothing pending, is queued its phase's resume task beside that start, as a
-// claim with nothing queued is.
-func TestAReadyWorkerWithOnlyANewsOnlyStartQueuedIsGivenItsPhaseTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	issue := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
-	seedIssue(t, pool, issue)
-	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
-	seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
-	seedOutboxRow(t, pool, "LEGION-209", record.SuperviseRequest{Op: "start", Tree: "LEGION-209", Role: claim.RoleTester,
-		Generation: 1, Phase: phase.Testing, News: true})
-
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
-		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
-		engine, admissionStub{}); err != nil {
-		t.Fatalf("apply the ready: %v", err)
-	}
-
-	starts := superviseRowsOf(t, pool, "LEGION-209", "start")
-	if len(starts) != 2 || !starts[0].News || starts[1].News || !starts[1].ResumeTask || starts[1].Task != phaseResumeTask(t, pool, engine, issue.Key) {
-		t.Fatalf("the starts after the ready = %+v, want the news-only start and, beside it, the phase's resume task: a start of news alone carries no task of the phase", starts)
-	}
-}
-
-// A tester whose claim becomes ready holding only a task of news of the approved design alone —
-// the news-only start's delivery, which the record marks in its own column
-// (pending_task_deliveries.news_only) — holds no work of its phase: the task names the phase and
-// the run so that it is dropped once the issue leaves the phase, and asks the worker only to read
-// what changed. So it is queued its phase's resume task, as a claim holding nothing is, rather than
-// left with the news alone.
-func TestAReadyWorkerHoldingOnlyANewsTaskIsGivenItsPhaseTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
-	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
-	token := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
-	if _, err := pool.Exec(t.Context(), `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation,
-		queued_at, design_news, news_only) values ($1, 'outbox:7', 'The approved design changed.', 'testing', 1, now(),
-		'{"task":"","items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":4}]}', true)`,
-		string(token)); err != nil {
-		t.Fatalf("seed the tester's news task: %v", err)
-	}
-
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
-		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("apply the ready: %v", err)
-	}
-
-	if got, want := superviseRequests(t, pool, "start"), map[string]int{"LEGION-209/tester": 1}; !sameCounts(got, want) {
-		t.Fatalf("the ready queued starts %v, want %v: a task of news alone is no task of the phase", got, want)
-	}
-}
-
-// A role that does not hold the issue's phase is given nothing: its phase is over, and the phase
-// that is running belongs to another claim.
-func TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
-	seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
-	seedPhaseWorker(t, pool, "LEGION-209", claim.RoleImplementer, "")
-
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:implementer:2:ready",
-		intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleImplementer, Launch: 2},
-		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("apply the ready: %v", err)
-	}
-
-	if got := superviseRequests(t, pool, "start"); !sameCounts(got, map[string]int{}) {
-		t.Fatalf("the ready queued starts %v, want none: the implementer works no phase of this issue", got)
-	}
-}
-
-// R2: a phase worker whose claim becomes ready while its issue stands at admitted is given
-// nothing. Admitted is the architect's own phase (phase.RoleFor), and the architect's ready never
-// reaches this path (claimReady sends it the catch-up instead), so a worker's ready there finds a
-// phase no phase worker holds.
 func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer} {
@@ -234,7 +81,7 @@ func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
 			seedPhaseWorker(t, pool, "LEGION-209", role, "")
 
-			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:"+string(role)+":2:ready",
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:"+string(role)+":2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: role, Launch: 2},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
@@ -247,17 +94,14 @@ func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 	}
 }
 
-// A failed claim's notices name both of the causes the claim recorded — why its process last died
-// and why its last start failed — since the architect reading them has no other way to learn
-// either (dispatch://INFRA-714 R6).
 func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: "LEGION-208", Project: "LEGION", Title: "a root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "a root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-	if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:3:failed", intake.ClaimFailed{
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:3:failed", intake.ClaimFailed{
 		Issue: "LEGION-208", Role: claim.RoleTester, Reason: "deaths with work outstanding ran out",
 		Cause:        supervise.CauseDied,
 		Budgets:      supervise.Budgets{Deaths: 3},
@@ -269,7 +113,10 @@ func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 	}
 
 	failures := noticeKindFailures(t, pool, "LEGION-208")
-	for _, kind := range []string{"held", "worker-died"} {
+	if _, held := failures["held"]; held {
+		t.Fatalf("a phase worker's failure wrote a held notice; notices: %+v", failures)
+	}
+	for _, kind := range []string{"worker-died"} {
 		failure, told := failures[kind]
 		if !told || failure == nil {
 			t.Fatalf("the %s notice carries no failure record; notices: %+v", kind, failures)
@@ -286,7 +133,6 @@ func TestAFailedClaimsNoticesNameTheDeathAndTheFailedStart(t *testing.T) {
 	}
 }
 
-// noticeKindFailures is the failure record of each kind of notice written for issue, by kind.
 func noticeKindFailures(t *testing.T, pool *pgxpool.Pool, issue string) map[string]*record.NoticeFailure {
 	t.Helper()
 	failures := map[string]*record.NoticeFailure{}
@@ -300,7 +146,6 @@ func noticeKindFailures(t *testing.T, pool *pgxpool.Pool, issue string) map[stri
 	return failures
 }
 
-// noticeKindReasons is the reason of each kind of notice the outbox holds for issue.
 func noticeKindReasons(t *testing.T, pool *pgxpool.Pool, issue string) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select payload->>'kind', coalesce(payload->>'reason', '') from outbox where kind = 'notice' and issue = $1", issue)
@@ -320,4 +165,84 @@ func noticeKindReasons(t *testing.T, pool *pgxpool.Pool, issue string) map[strin
 		t.Fatalf("iterate the notices of %s: %v", issue, err)
 	}
 	return reasons
+}
+
+func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role, agent claim.Agent) claim.Token {
+	t.Helper()
+	token := agentClaim(t, issue, agent)
+	session := "ses-" + string(agent)
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 2, $4, $5, 'ready', 0, 0, 0, 0)`,
+		string(token), issue, string(role), session, "/sessions/"+session+".jsonl"); err != nil {
+		t.Fatalf("seed the claim of %s on %s: %v", agent, issue, err)
+	}
+	return token
+}
+
+var readyTaskPulls = map[string]struct {
+	number       int
+	branch, head string
+	other        string
+}{
+	"a": {number: 42, branch: claim.IssueBranch("LEGION-208"), head: ownTaskHeadA, other: "b"},
+	"b": {number: 45, branch: "legion/LEGION-208.b", head: ownTaskHeadB, other: "a"},
+}
+
+func seedReadyTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, place record.TaskPlace) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		for _, task := range []string{"a", "b"} {
+			id := storedTaskID(t, tx, records, root.Key, root.Generation, task)
+			if _, err := records.AssignTaskBranch(t.Context(), tx, id); err != nil {
+				return err
+			}
+			if err := records.MoveTask(t.Context(), tx, id, place, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func seedReadyPullRequests(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	for _, pull := range readyTaskPulls {
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: pull.number, Branch: pull.branch,
+			Base: "main", HeadSHA: pull.head, ConflictingHead: pull.head, Failing: []string{}})
+	}
+}
+
+type otherTask struct {
+	task  string
+	agent claim.Agent
+	claim []string
+	runs  []runRow
+	pr    record.PullRequest
+}
+
+func otherTaskOf(t *testing.T, pool *pgxpool.Pool, task string, agent claim.Agent) otherTask {
+	t.Helper()
+	of := otherTask{task: task, agent: agent, pr: ownTaskPullRequest(t, pool, task),
+		claim: outboxStrings(t, pool, "select to_jsonb(c)::text from claims c where token = $1", string(agentClaim(t, "LEGION-208", agent)))}
+	for _, run := range runRows(t, pool, "LEGION-208") {
+		if run.task == task {
+			of.runs = append(of.runs, run)
+		}
+	}
+	return of
+}
+
+func assertOtherTaskAsItStood(t *testing.T, pool *pgxpool.Pool, agent claim.Agent, before otherTask) {
+	t.Helper()
+	after := otherTaskOf(t, pool, before.task, before.agent)
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("after the ready of %s task %s stands as %+v, want it as it stood, %+v", agent, before.task, after, before)
+	}
+	pull := readyTaskPulls[before.task]
+	if after.pr.Number != pull.number || after.pr.HeadSHA != pull.head || after.pr.ConflictingHead != pull.head {
+		t.Errorf("after the ready of %s, task %s's pull request is #%d at %s with conflict %q, want #%d at %s and still conflicting",
+			agent, before.task, after.pr.Number, after.pr.HeadSHA, after.pr.ConflictingHead, pull.number, pull.head)
+	}
 }

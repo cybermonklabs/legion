@@ -19,6 +19,8 @@
 -- compare and accepts; the first start each role is given after the upgrade stamps both sides at
 -- once, in one transaction, so no live worker's completion is refused for a value only one side
 -- has. record.ClearGeneration clears the column with the rest of the run's record.
+--
+-- It carries no way back.
 alter table phases add column assignment text not null default '';
 alter table pending_task_deliveries add column assignment text not null default '';
 alter table claims add column serving_assignment text not null default '';

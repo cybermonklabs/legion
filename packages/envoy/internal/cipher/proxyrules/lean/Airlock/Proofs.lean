@@ -281,7 +281,7 @@ theorem T4 {rules : Rules} (hv : validate rules = true) :
   | none =>
     have hdecl := hnames b hm
     simp only [hin, List.contains_iff_mem, List.mem_map] at hdecl
-    obtain ⟨k0, hk0, hname⟩ := hdecl
+    obtain ⟨k0, hk0, hname⟩ := hdecl.2
     have hsome : (rules.kinds.find? (·.name == b.kind)).isSome := by
       rw [List.find?_isSome]
       exact ⟨k0, hk0, by simp [hname]⟩
@@ -361,8 +361,48 @@ theorem covers_sound {kindAllow : Option (List Allow)} {rows : List Allow}
     obtain ⟨row, hrow, hok⟩ := ha
     have := hc row hrow
     simp only [covers, List.any_eq_true, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at this
-    obtain ⟨o, ho, ⟨hm, hh⟩, hp⟩ := this
+    obtain ⟨o, ho, ⟨⟨hm, hh⟩, hp⟩, _⟩ := this
     exact ⟨o, ho, covers_row hm hh hp hok⟩
+
+def operationAllows (bodyOK : String → Prop) (operation : String) : Prop :=
+  operation = "" ∨ bodyOK operation
+
+def allowWithBody (bodyOK : String → Prop) (rows : Option (List Allow)) (r : Request) : Prop :=
+  match rows with
+  | none => True
+  | some rows => ∃ row ∈ rows, rowOK row r = true ∧ operationAllows bodyOK row.operation
+
+theorem covers_body_sound (bodyOK : String → Prop) {kindAllow : Option (List Allow)}
+    {rows : List Allow} (hc : ∀ row ∈ rows, covers kindAllow row = true) {r : Request}
+    (ha : allowWithBody bodyOK (some rows) r) : allowWithBody bodyOK kindAllow r := by
+  cases kindAllow with
+  | none => trivial
+  | some os =>
+    obtain ⟨row, hrow, hr, hb⟩ := ha
+    have h := hc row hrow
+    simp only [covers, List.any_eq_true, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+    obtain ⟨o, ho, ⟨⟨hm, hh⟩, hp⟩, hop⟩ := h
+    refine ⟨o, ho, covers_row hm hh hp hr, ?_⟩
+    rcases hop with hempty | heq
+    · exact Or.inl (String.isEmpty_iff.mp hempty)
+    · simpa only [heq] using hb
+
+theorem selected_operation_preserves_kind {rules : Rules} {g : Grant} {r : Request}
+    {b : Binding} {k : Kind} (hl : lookup rules g.secret = some b)
+    (hk : kindOf rules b = some k) (bodyClassifies : String → Prop)
+    (passesBodyCheck : String → Bool)
+    (bodyCheckerContract : ∀ op, passesBodyCheck op = true → operationAllows bodyClassifies op)
+    (accepted : passesBodyCheck (operationFor rules g r) = true) :
+    operationAllows bodyClassifies (listOperation r (k.allow.getD []) "") := by
+  let kindOp := listOperation r (k.allow.getD []) ""
+  change operationAllows bodyClassifies kindOp
+  by_cases h : kindOp.isEmpty = true
+  · exact Or.inl (String.isEmpty_iff.mp h)
+  · have hselected : operationFor rules g r = kindOp := by
+      have hkind : (listOperation r (k.allow.getD []) "").isEmpty ≠ true := h
+      simp [operationFor, hl, hk, hkind, kindOp]
+    rw [← hselected]
+    exact bodyCheckerContract _ accepted
 
 /-- `outside` answers nothing exactly when `covers` accepts every row. -/
 theorem outside_eq_none_iff (old : Option (List Allow)) (rows : List Allow) :

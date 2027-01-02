@@ -14,6 +14,8 @@ import Airlock
 #print axioms Airlock.prefixOK_trans
 #print axioms Airlock.covers_row
 #print axioms Airlock.covers_sound
+#print axioms Airlock.covers_body_sound
+#print axioms Airlock.selected_operation_preserves_kind
 #print axioms Airlock.outside_eq_none_iff
 #print axioms Airlock.hostsOKError_eq_none
 #print axioms Airlock.namesUnique_cons

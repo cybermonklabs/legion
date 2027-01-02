@@ -14,19 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-// TestTheBackfillGivesEveryRowItsNodeAndProject is the backfill of the project of every node,
-// which walks only the rows its marker does not mark. A database holds the rows a build
-// before the node writers wrote: an issue, its document, a project's document, a conversation's
-// file, an ask, a message on the issue, a direct message and its session's reply, with no node;
-// and a comment whose node the comment writer stored with no project. Before the run the census
-// names every one of them and ProjectComplete answers each; after it, every node is written in
-// its row's project or between its thread's parties, dated at its row's own created_at, the census
-// reads zero in every class and kind, and a second run writes nothing. Deleting one node is the
-// control: the census and ProjectComplete name exactly that row again.
 func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	seeded := seedRowsWithoutNodes(t, ctx, database)
 
@@ -37,12 +30,16 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	for _, want := range []string{
 		"issue BACK-1: missing" + backfillCure, "artifact BACK-1/notes-md: missing" + backfillCure,
 		"artifact BACK/runbook-md: missing" + backfillCure,
-		"artifact agent/" + seeded.session + "/photo-png: missing" + backfillCure, "ask " + seeded.ask + ": missing" + backfillCure,
-		"message " + seeded.issueMessage + ": missing" + backfillCure, "message " + seeded.direct + ": missing" + backfillCure,
-		"message " + seeded.reply + ": missing" + backfillCure, "comment " + seeded.comment + ": unscoped" + backfillCure,
+		"comment " + seeded.comment + ": unscoped" + backfillCure,
 	} {
 		if !slices.Contains(before, want) {
 			t.Errorf("before the run ProjectComplete answers %v, which lacks %q", before, want)
+		}
+	}
+	requireMovedCommentCount(t, ctx, database, 3, "before the run")
+	for _, id := range []string{seeded.issueMessage, seeded.direct, seeded.reply} {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, id); err != nil || held {
+			t.Errorf("before the run comment %s holds a node (held %t, %v), want none", id, held, err)
 		}
 	}
 
@@ -51,6 +48,7 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		t.Fatalf("run the backfill: %v\n%s", err, out.String())
 	}
 	requireComplete(t, ctx, database, "after the run")
+	requireMovedCommentCount(t, ctx, database, 0, "after the run")
 
 	direct := []string{"person:alice", "session:" + seeded.session}
 	for _, want := range []struct {
@@ -63,12 +61,12 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		{graphstore.KindArtifact, "BACK/runbook-md", "BACK", nil, seeded.at},
 		{graphstore.KindArtifact, "agent/" + seeded.session + "/photo-png", "", []string{"session:" + seeded.session}, seeded.at},
 		{graphstore.KindAsk, seeded.ask, "BACK", nil, seeded.at},
-		{graphstore.KindMessage, seeded.issueMessage, "BACK", nil, seeded.at},
-		{graphstore.KindMessage, seeded.direct, "", direct, seeded.at},
-		{graphstore.KindMessage, seeded.reply, "", direct, seeded.at.Add(time.Minute)},
+		{graphstore.KindComment, seeded.issueMessage, "BACK", nil, seeded.at},
+		{graphstore.KindComment, seeded.direct, "", direct, seeded.at},
+		{graphstore.KindComment, seeded.reply, "", direct, seeded.at.Add(time.Minute)},
 		{graphstore.KindComment, seeded.comment, "BACK", nil, seeded.at},
 	} {
-		node, held, err := graphstore.ReadNode(ctx, database.Pool, want.kind, want.id)
+		node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, want.kind, want.id)
 		if err != nil || !held {
 			t.Fatalf("the store holds no node %s/%s after the run (held %t, %v)", want.kind, want.id, held, err)
 		}
@@ -78,7 +76,6 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		}
 	}
 
-	// A second run reads no row the first marked: it writes no node and states nothing.
 	var tuplesBefore int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_tuples`).Scan(&tuplesBefore); err != nil {
 		t.Fatalf("count the tuples: %v", err)
@@ -100,10 +97,13 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 		t.Errorf("the second run appended %d tuples, want none", tuplesAfter-tuplesBefore)
 	}
 
-	// The control: a row whose node is taken away is named again, by its kind and its id. No path
-	// of the tree deletes a node, so the control takes the ask's node and every tuple on either side
-	// of it out of the store itself.
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		for _, table := range []string{"asks", "ask_followers"} {
+			if _, err := tx.Exec(ctx, `update `+table+` set node_kind = null, node_address = null
+				where node_kind = $1 and node_address = $2`, graphstore.KindAsk, seeded.ask); err != nil {
+				return err
+			}
+		}
 		_, err := tx.Exec(ctx, `
 			with tuples as (delete from graph_tuples where (from_kind = $1 and from_id = $2) or (to_kind = $1 and to_id = $2))
 			delete from graph_nodes where kind = $1 and id = $2
@@ -135,8 +135,19 @@ func TestTheBackfillGivesEveryRowItsNodeAndProject(t *testing.T) {
 	}
 }
 
-// requireComplete fails unless the project census reads zero in every class of every kind, and
-// ProjectComplete answers nothing.
+func requireMovedCommentCount(t *testing.T, ctx context.Context, database *store.Store, want int64, when string) {
+	t.Helper()
+	census, err := ProjectCensus(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("take the project census %s: %v", when, err)
+	}
+	for _, kind := range census {
+		if kind.Kind == graphstore.KindComment && kind.Moved != want {
+			t.Errorf("%s the project census reads %+v for comments, want moved=%d", when, kind, want)
+		}
+	}
+}
+
 func requireComplete(t *testing.T, ctx context.Context, database *store.Store, when string) {
 	t.Helper()
 	census, err := ProjectCensus(ctx, database.Pool)
@@ -160,7 +171,6 @@ func requireComplete(t *testing.T, ctx context.Context, database *store.Store, w
 	}
 }
 
-// seededRows is what seedRowsWithoutNodes wrote.
 type seededRows struct {
 	at                               time.Time
 	session                          string
@@ -168,8 +178,6 @@ type seededRows struct {
 	comment                          string
 }
 
-// seedRowsWithoutNodes writes, by SQL alone, the rows a build before the node writers wrote, and a
-// comment whose node a build before a node named its project stored with none.
 func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Store) seededRows {
 	t.Helper()
 	seeded := seededRows{
@@ -201,25 +209,17 @@ func seedRowsWithoutNodes(t *testing.T, ctx context.Context, database *store.Sto
 		t.Fatalf("seed the ask: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, created_at)
-		values ($1, 'BACK-1', $2, 'On the issue.', $3)
-	`, seeded.issueMessage, alice, seeded.at); err != nil {
-		t.Fatalf("seed the issue message: %v", err)
+		select set_config('dispatch.mirroring', 'on', true);
+		insert into comments (id, issue_key, author, body, created_at, moved)
+		values ('`+seeded.issueMessage+`', 'BACK-1', '`+alice+`', 'On the issue.', '2026-11-01 12:00:00+00', true);
+		insert into comments (id, author, body, direct_session_id, created_at, moved)
+		values ('`+seeded.direct+`', '`+alice+`', 'Directly.', '`+seeded.session+`', '2026-11-01 12:00:00+00', true);
+		insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at, moved)
+		values ('`+seeded.reply+`', jsonb_build_object('kind', 'session', 'id', '`+seeded.session+`'), 'Answered.',
+		        '`+seeded.session+`', '`+seeded.direct+`', '`+seeded.direct+`', '2026-11-01 12:01:00+00', true);
+	`); err != nil {
+		t.Fatalf("seed the comments the copy carried from the messages: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, target, created_at)
-		values ($1, null, $2, 'Directly.', 'session:' || $3, $4)
-	`, seeded.direct, alice, seeded.session, seeded.at); err != nil {
-		t.Fatalf("seed the direct message: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at)
-		values ($1, null, jsonb_build_object('kind', 'session', 'id', $2::text), 'Answered.', 'session:' || $2, $3, $4)
-	`, seeded.reply, seeded.session, seeded.direct, seeded.at.Add(time.Minute)); err != nil {
-		t.Fatalf("seed the session's reply: %v", err)
-	}
-	// The comment writer of the build before stored the node with no project, then the row that
-	// names it.
 	node, tuples := graphstore.CommentFacts(nil, seeded.comment, model.Actor{Kind: "user", ID: "alice"}, seeded.at,
 		graphstore.NoEvent, "", "", "", nil)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {

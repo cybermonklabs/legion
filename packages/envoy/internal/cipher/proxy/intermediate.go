@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxy/intermediate.go
-// The intermediate a broker pod signs its leaves with when its settings name a pool of
-// Certificate Authority Service (BROKER_PROXY_CA_POOL): the pod makes an ECDSA P-256 key in its
-// own memory, sends a CSR for it to projects.locations.caPools.certificates.create with its own
-// Workload Identity token, and signs with the answer. The key is never written anywhere. The
-// pool's issuance policy fixes what the certificate may be - 7 days at most, an authority of path
-// length 0, the names of the profiles file's hosts - and the CSR asks for exactly that. The pod
-// asks for the next one when the one it holds has less than 2 days left, and goes on asking,
-// with a backoff, until it gets one.
 package proxy
 
 import (
@@ -123,8 +114,9 @@ func (a *Authority) Intermediates(ctx context.Context, pool Pool, renewBefore ti
 			if ctx.Err() != nil {
 				return
 			}
+			retryAt := a.clock.Now().Add(wait)
 			a.log.Warn("proxy intermediate request failed", "pool", pool.Name, "error", err.Error(), "retry_in", wait.String())
-			if !a.clock.SleepUntil(ctx, a.clock.Now().Add(wait)) {
+			if !a.clock.SleepUntil(ctx, retryAt) {
 				return
 			}
 			wait = min(2*wait, intermediateRetryMax)

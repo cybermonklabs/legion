@@ -5,17 +5,25 @@ package legion
 // answered fails all the same (ReadReason, ReadRetryAfter, the Err values); the read as it is
 // fetched and judged (wholeRead, fetchWhole); its record and its log line (finishWhole,
 // recordWhole, wholeReadLine); and the read made on a project's runner (Intake.readWhole,
-// Intake.makeRead, Intake.reads) and made for a caller outside the intake (ReadWhole). What a
-// read's record leaves on the cursor is in cursor.go (cursor.afterRead, owedSince).
+// Intake.makeRead, Intake.reads). What a read's record leaves on the cursor is in cursor.go
+// (cursor.afterRead, owedSince).
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // ReadRetryAfter is how long a project's whole read waits after the one before it began, for
@@ -35,13 +43,13 @@ const (
 	// follows another daemon than the setting names, or none at all, as a write of the setting
 	// leaves it (settingWritten). It is read at the intake's take-over (which covers the durable's
 	// first creation), on a settings change, and at the project's next message that calls for it
-	// (judge) if neither has read it yet, at none of them while startBlocked blocks it. Where a
-	// message holds it, the redelivery of that message makes it, and neither a take-over nor a
-	// settings change does (cursor.readFor). It is due ReadRetryAfter after the project's newest
-	// whole read began, as every read is.
+	// (judge) if neither has read it yet. Where a message holds it, the redelivery of that message
+	// makes it, and neither a take-over nor a settings change does (cursor.readFor). It is due
+	// ReadRetryAfter after the project's newest whole read began, as every read is.
 	ReadReasonStart = "start"
 	// ReadReasonBoot is a boot event that does not follow the cursor: its sequence is not the next
 	// one, or it is at or below the cursor under another run (a daemon whose counter went back).
+	// It also rechecks an earlier run's generation observations on a new boot with the same schema.
 	ReadReasonBoot = "boot"
 	// ReadReasonSchema is a boot event above the cursor whose schemaVersion is not the one the
 	// cursor holds: the boot moved the store's schema, and a migration may have rewritten what
@@ -137,11 +145,28 @@ type wholeRead struct {
 // (ErrNoDispatchURL, ErrNoStateSeq, ErrStateSeqZero, ErrNoStateID, judged in that order), is a
 // failed read. A daemon that runs no workflow is judged by its settings first, whatever stateSeq it
 // serves: it commits no state event, so it serves stateSeq 0 too. The read's start is started, the
-// intake's clock before the call, and its time now's once the daemon has answered. A call presents
-// no credential: `GET /legion/v1/state` authenticates nobody. Every Client shares the default
-// transport, so a client per read still reuses the connection the last read left; options are the
-// Client's (Intake.stateOptions), none in a program.
-func fetchWhole(ctx context.Context, setting Settings, started time.Time, now func() time.Time, options ...Option) *wholeRead {
+// intake's clock before the call, and its time now's once the daemon has answered. The call
+// presents the read-only bearer Dispatch holds for the setting's project (readers.TokenDir,
+// DISPATCH_LEGION_STATE_TOKEN_DIR, stateToken), which a daemon requires of every state read
+// (daemon API contract entry 20261130025255), and presents it only to the daemon URL bound to that
+// project's bearer (readers.URLs, DISPATCH_LEGION_STATE_TOKEN_URLS): the setting's URL can be
+// written by callers who may not hold the bearer, so a setting naming another URL, or a bearer
+// bound to no URL, fails the read before any request (tokenNotBound): its stored failure names the
+// project and no URL, its log line both URLs, and neither the bearer. A token the read cannot use
+// fails it before the daemon is called too. Every Client shares the default transport, so a
+// client per read still reuses the connection the last read left; options are the Client's
+// (Intake.stateOptions), none in a program.
+func fetchWhole(ctx context.Context, setting Settings, readers StateReaders, started time.Time, now func() time.Time, options ...Option) *wholeRead {
+	token, err := stateToken(readers.TokenDir, setting.Project)
+	if err == nil && token != "" {
+		err = boundTo(readers.URLs, setting)
+	}
+	if err != nil {
+		return &wholeRead{stateURL: setting.StateURL, started: started, at: now().UTC(), failure: err}
+	}
+	if token != "" {
+		options = append(slices.Clone(options), WithBearer(token))
+	}
 	call := time.Now()
 	state, bytes, err := New(setting.StateURL, options...).State(ctx)
 	read := &wholeRead{stateURL: setting.StateURL, bytes: bytes, started: started, at: now().UTC(), took: time.Since(call)}
@@ -180,25 +205,73 @@ func fetchWhole(ctx context.Context, setting Settings, started time.Time, now fu
 	return read
 }
 
-// ReadWhole is the intake's whole read (Intake.readWhole) of setting's daemon for reason, made once
-// and on Dispatch's wall clock, for a caller that is not on the project's runner. It is the test
-// seam of the read's record: the record's tests outside this package (api/legion_board_test.go,
-// api/legion_issue_capture_test.go) and this package's own tests drive the intake's own read
-// through it, and the intake itself calls readWhole. Its intake is built as NewIntake builds one,
-// with every map, but for the durable (newIntake). Its record clears every reason the project's
-// cursor owes as it begins, as the record of a read the read rule makes does (owedRead.clears). It
-// answers readWhole's error, or the error of the cursor it could not read (position).
-func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason string) error {
-	in := newIntake(pool, nil)
-	_, current, _, err := in.position(ctx, setting.Project)
-	if err != nil {
-		return err
+// StateTokenDirVariable names the directory that holds, for each project whose daemon Dispatch
+// reads, the read-only bearer that daemon's state_token_file holds, in a file named by the
+// project's key.
+const StateTokenDirVariable = "DISPATCH_LEGION_STATE_TOKEN_DIR"
+
+// StateReaders is what Dispatch's whole reads present to each project's daemon (fetchWhole).
+// TokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, the directory of the read-only bearers, "" for none.
+// URLs is DISPATCH_LEGION_STATE_TOKEN_URLS read (statetoken.Parse): the daemon URL each project's
+// bearer is bound to, the only URL a read presents that bearer to.
+type StateReaders struct {
+	TokenDir string
+	URLs     map[string]string
+}
+
+// boundTo is nil where urls binds setting's project's bearer to the URL setting names, and
+// otherwise the failure of a read that does not present the bearer (tokenNotBound).
+func boundTo(urls map[string]string, setting Settings) error {
+	if bound, found := urls[setting.Project]; !found || bound != setting.StateURL {
+		return &tokenNotBound{project: setting.Project, bound: bound, setting: setting.StateURL}
 	}
-	owed := readOf(setting, reason)
-	owed.clears = current.readReasons
-	var pending *wholeRead
-	_, err = in.readWhole(ctx, owed, &pending)
-	return err
+	return nil
+}
+
+// tokenNotBound is the failure of a read whose project's token is bound to no URL ("" bound) by
+// DISPATCH_LEGION_STATE_TOKEN_URLS, or to another URL than the setting names. Its text is the read's
+// stored failure, which legion_reads.error keeps and the board serves as read_error to a reader of
+// every project, so it names the project and the setting and no URL, as client.go keeps
+// daemon addresses out of a read's stored failure; the read's log line adds both URLs
+// (wholeReadAttributes). It is ErrUnavailable, and it never names the bearer.
+type tokenNotBound struct {
+	project, bound, setting string
+}
+
+func (e *tokenNotBound) Error() string {
+	if e.bound == "" {
+		return fmt.Sprintf("%v: %s binds no daemon URL to %s's state reader token, so the read does not present it",
+			ErrUnavailable, statetoken.URLsVariable, e.project)
+	}
+	return fmt.Sprintf("%v: %s binds %s's state reader token to another URL than the setting names, so the read does not present it",
+		ErrUnavailable, statetoken.URLsVariable, e.project)
+}
+
+func (e *tokenNotBound) Unwrap() error { return ErrUnavailable }
+
+// stateToken is the read-only bearer a whole read of project's daemon presents: the trimmed
+// contents of the file of project's key in dir, read at each read. A Secret Manager mount that is
+// not rotated in place, as the envoy-infra component's is not, holds the version of its pod's
+// start, so a rotation needs a Dispatch restart. It is "" for no directory and for a directory
+// that holds no file for the project, and the read then presents nothing, which a daemon from
+// before daemon API contract entry 20261130025255 still answers. A file that cannot be read, or
+// holds nothing, is an error naming the setting and the project, never the file's contents.
+func stateToken(dir, project string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	contents, err := os.ReadFile(filepath.Join(dir, project))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: %s holds no readable state reader token for %s: %v", ErrUnavailable, StateTokenDirVariable, project, errors.Unwrap(err))
+	}
+	token := strings.TrimSpace(string(contents))
+	if token == "" {
+		return "", fmt.Errorf("%w: %s holds an empty state reader token for %s", ErrUnavailable, StateTokenDirVariable, project)
+	}
+	return token, nil
 }
 
 // readWhole reads the daemon of owed's setting whole and records it (D9's whole read, made for a
@@ -223,18 +296,19 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 // refused record records that read rather than reading the daemon again. It answers the read as it
 // was recorded, failed or good, and nil where it was not recorded: when the setting moved or went
 // meanwhile (recordWhole). It answers an error only for a write the database refused, the record
-// or the write of the read's start, which empties the skipped sequences, and for a stop that cut
-// the read short.
+// or the write of the read's start, which empties the skipped sequences, for either write refused
+// because the hold's generation has moved past this subscription's (duty.ErrFenced), and for a stop
+// that cut the read short.
 func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeRead) (*wholeRead, error) {
 	read := *pending
 	if read == nil || read.stateURL != owed.setting.StateURL {
-		started := in.now().UTC()
+		started := in.clock.Now().UTC()
 		if err := writeReadStart(ctx, in.pool, owed.setting.Project, started); err != nil {
 			return nil, err
 		}
 		in.reads(owed.setting.Project, &started)
 		defer in.reads(owed.setting.Project, nil)
-		read = fetchWhole(ctx, owed.setting, started, in.now, in.stateOptions...)
+		read = fetchWhole(ctx, owed.setting, in.stateReaders, started, in.clock.Now, in.stateOptions...)
 		if err := ctx.Err(); err != nil {
 			// The read was cut short by the stop, not by the daemon: nothing is recorded but its
 			// start, written above, which the next read waits ReadRetryAfter after (row 7.6).
@@ -262,15 +336,6 @@ func (in *Intake) reads(project string, started *time.Time) {
 	in.reading[project] = readInFlight{started: *started}
 }
 
-// finishWhole records read, made for owed (recordWhole, which announces it on StateChannel), then
-// logs it on the intake's logger (wholeReadLine), naming owed's recorded reason as its reason and
-// every reason it joined as its reasons, comma-separated, and answers the read as it was recorded.
-// A read it does not record, its setting moved or gone, it logs with a line of its own and answers
-// as nil. A record Postgres refused is recorded as a failed read instead, its failure
-// `record: <why>` and none of its observations, so the last good observations stand and the read
-// is owed rather than its project's runner held on a value the database will never take. An error
-// is answered only when that record is refused too: the database itself is failing, and the caller
-// tries the record again in place.
 func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRead) (*wholeRead, error) {
 	project := owed.setting.Project
 	recorded, written, err := recordWhole(ctx, in.pool, owed, read)
@@ -288,14 +353,25 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 		}
 		return nil, err
 	}
-	attributes := []any{"project", project, "reason", owed.reason, "reasons", strings.Join(owed.joined, ","),
+	in.logger().Info(wholeReadLine, wholeReadAttributes(owed, read, written)...)
+	return read, nil
+}
+
+// wholeReadAttributes are the attributes of the whole read line (wholeReadLine) of read, made for
+// owed, which wrote written rows. A read whose bearer is not bound to the URL its setting names
+// (tokenNotBound) also carries both URLs, through redact.URL: the line is the one place they are
+// written, since the read's stored failure, which the board serves, names none.
+func wholeReadAttributes(owed owedRead, read *wholeRead, written int64) []any {
+	attributes := []any{"project", owed.setting.Project, "reason", owed.reason, "reasons", strings.Join(owed.joined, ","),
 		"stateSeq", logValue(read.stateSeq), "stateId", logValue(read.stateID), "stateRun", logValue(read.stateRun),
 		"bytes", read.bytes, "duration", read.took, "started", read.started, "ok", read.failure == nil, "rows", written}
 	if read.failure != nil {
 		attributes = append(attributes, "error", read.failure.Error())
 	}
-	in.logger().Info(wholeReadLine, attributes...)
-	return read, nil
+	if unbound := (*tokenNotBound)(nil); errors.As(read.failure, &unbound) {
+		attributes = append(attributes, "stateUrl", redact.URL(unbound.setting), "boundUrl", redact.URL(unbound.bound))
+	}
+	return attributes
 }
 
 // recordWhole writes read, made for owed, in one transaction that holds the project's position
@@ -321,7 +397,7 @@ func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRea
 // ReadRetryAfter after it.
 func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead) (recorded bool, written int64, err error) {
 	project := owed.setting.Project
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, 0, fmt.Errorf("open the transaction of the Legion state read of %s: %w", project, err)
 	}
@@ -348,7 +424,7 @@ func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *who
 		return false, 0, fmt.Errorf("set where the Legion events of %s stand: %w", project, err)
 	}
 	if read.failure == nil || !current.follows(stateURL) {
-		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
+		if _, err := tx.Exec(ctx, deleteEventPartsQuery, project); err != nil {
 			return false, 0, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
 	}

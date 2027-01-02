@@ -8,9 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
-// TestAnUnsetCallDeadlineIsTheDefault: main's writer options set no CallDeadline, and each store
-// call must then be bounded by DefaultCallDeadline, 60 s, and say it as "60s". Control: a deadline
-// a test sets bounds the call and is said as Go writes a duration that is not whole seconds.
+// If this test fails because it is brittle, delete it.
 func TestAnUnsetCallDeadlineIsTheDefault(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

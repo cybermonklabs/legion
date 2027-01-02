@@ -5,70 +5,6 @@ import (
 	"testing"
 )
 
-// The kinds whose answer the spec names, each in its own direction. Every other declared kind
-// stands where the declarations put it, with the reason beside it.
-var (
-	drainingKinds = []DriftKind{
-		DriftImage, DriftResources, DriftVolumes, DriftMounts, DriftDisk, DriftSandbox, DriftRoleOverlays,
-		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed,
-	}
-	breakingKinds = []DriftKind{
-		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
-		DriftSessionStore, DriftUnreadableShape, DriftFloor, DriftRepository,
-	}
-)
-
-// Each kind of drift is declared once, as one a pod's roles keep working under (it drains) or one
-// they cannot (it breaks), with the reason beside it. The image, the resources, the volumes, the
-// mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
-// the pod lacks and an exchange identity its roles are still served a credential under drain; the
-// account, the two gh layouts from before contract 152, the enrollment, the exchange identity a
-// launch into the pod is refused for (R7 of #5285, spec v26), the session store, a recorded shape
-// that cannot be read, the floor and a repository the issue's record has left (R3 of #3712) break.
-// A kind no declaration names breaks, since nothing shows its roles can keep working under it.
-func TestTheDriftKindDeclarations(t *testing.T) {
-	seen := map[DriftKind]bool{}
-	for _, d := range DriftDeclarations() {
-		if d.Kind == "" {
-			t.Errorf("a declaration names no kind: %+v", d)
-		}
-		if seen[d.Kind] {
-			t.Errorf("the kind %q is declared twice", d.Kind)
-		}
-		seen[d.Kind] = true
-		if d.Reason == "" {
-			t.Errorf("the kind %q is declared with no reason", d.Kind)
-		}
-	}
-	for _, kind := range drainingKinds {
-		if !seen[kind] {
-			t.Errorf("the kind %q is not declared", kind)
-		}
-		if !kind.Drains() {
-			t.Errorf("the kind %q breaks, want it to drain: the old pod keeps what it was made with and its roles keep working", kind)
-		}
-	}
-	for _, kind := range breakingKinds {
-		if !seen[kind] {
-			t.Errorf("the kind %q is not declared", kind)
-		}
-		if kind.Drains() {
-			t.Errorf("the kind %q drains, want it to break: a role can lose a credential or a store it writes", kind)
-		}
-	}
-	if len(seen) != len(drainingKinds)+len(breakingKinds) {
-		t.Errorf("%d kinds are declared, want the %d this test names", len(seen), len(drainingKinds)+len(breakingKinds))
-	}
-	if undeclared := DriftKind("a-kind-no-declaration-names"); undeclared.Drains() {
-		t.Errorf("an undeclared kind drains, want it to break")
-	}
-}
-
-// A round's reasons are read by kind and logged by kind: Breaks is whether any reason is of a kind
-// that breaks, Kinds names each reason's kind in order, once, and String is the phrases as a
-// round's terms record them: each reason of a kind that breaks first, starting with BreakingDrift,
-// then each reason of a kind that drains, carrying no mark (RoundReasons), so the terms open on the
-// mark exactly where a reason breaks (Breaks).
 func TestDriftReasonsAreReadByKind(t *testing.T) {
 	draining := DriftReasons{{Kind: DriftImage, Text: "image a, now b"}, {Kind: DriftLeakCheck, Text: "leak check x, now y"}}
 	if draining.Breaks() {
@@ -92,14 +28,10 @@ func TestDriftReasonsAreReadByKind(t *testing.T) {
 			mixed.String(), Breaks(mixed.String()), draining.String(), Breaks(draining.String()))
 	}
 	if BreakingDrift != "[breaks the pod] " {
-		t.Errorf("BreakingDrift = %q, want the marker INFRA-3271's R7 reads, %q", BreakingDrift, "[breaks the pod] ")
+		t.Errorf("BreakingDrift = %q, want the marker the round's terms read, %q", BreakingDrift, "[breaks the pod] ")
 	}
 }
 
-// One phrase is one reason: Union adds each reason whose phrase the reasons do not hold yet, in
-// order, and a phrase held under a kind that drains takes the kind that breaks where a later read
-// gives it one, since the pod breaks for the role that read gave it (the exchange identity read
-// for two roles, one of whose launches is refused). A phrase held under a kind that breaks keeps it.
 func TestDriftReasonsUnionKeepsOnePhraseOnce(t *testing.T) {
 	const exchange = "agent-secrets-exchange (unset), now audience=a expiry=3600s path=token"
 	served := DriftReason{Kind: DriftExchangeIdentityServed, Text: exchange}

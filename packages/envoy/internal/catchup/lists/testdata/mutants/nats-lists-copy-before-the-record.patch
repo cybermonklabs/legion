@@ -1,0 +1,20 @@
+# nats-lists-copy-before-the-record: a sign-in between the two readings leaves the old list beside the new record
+# package: ./internal/catchup/lists/
+# must fail: TestASessionIsReadByItsRecordFirst
+--- a/packages/envoy/internal/catchup/lists/finished.go
++++ b/packages/envoy/internal/catchup/lists/finished.go
+@@ -37,11 +37,11 @@
+ 	c := &call{store: store}
+ 	r := &reading{State: State{Session: session}}
+ 	var err error
++	if r.CopyAt, r.Copy, err = store.ReadListCopy(ctx, session); err != nil {
++		return Reading{}, k.failed(session, "the copy of the list was not read", err)
++	}
+ 	if r.RecordAt, r.Record, err = store.ReadSession(ctx, session); err != nil {
+ 		return Reading{}, k.failed(session, "the session's record was not read", err)
+-	}
+-	if r.CopyAt, r.Copy, err = store.ReadListCopy(ctx, session); err != nil {
+-		return Reading{}, k.failed(session, "the copy of the list was not read", err)
+ 	}
+ 	fanout, err := k.readFanout(ctx, store, r)
+ 	if err != nil {

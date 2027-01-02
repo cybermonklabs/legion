@@ -1,16 +1,5 @@
 package proxyrules
 
-// FuzzKindProfiles drives the functions the policy load and the approval page read against
-// the Lean copy: CheckKind on a kind with ways, variables, a max_grant and an allow; Covers and
-// Outside on a profile's rows against that kind's allow; AllowHosts on both; time.ParseDuration
-// and fmt's %q, which CheckKind and Validate read; and Validate, the lookups and the decision on
-// rules that bind the profile to the kind, with a request drawn toward the profile's rows.
-// FuzzAirlock's cases hold none of a kind's ways, variables or max_grant, so CheckKind there
-// refuses every kind for its ways; these cases are drawn to reach each of its rules.
-//
-// TestAirlockAgreesOnFixedSeeds runs both generators on byte strings drawn from fixed seeds, so a
-// run of a fixed length compares the same cases on every machine.
-
 import (
 	"testing"
 
@@ -157,6 +146,41 @@ func genProfileCase(data []byte) profileCase {
 	return c
 }
 
+func withProfileOperations(c profileCase, data []byte) profileCase {
+	if len(data) == 0 {
+		return c
+	}
+	s := &src{b: data}
+	operations := []string{"", OperationQuery, OperationLegionFullSuiteStatus, "other"}
+	for i := range c.Kind.Allow {
+		c.Kind.Allow[i].Operation = s.pick(operations)
+	}
+	for i := range c.Profile {
+		c.Profile[i].Operation = s.pick(operations)
+	}
+	return c
+}
+
+func operationProbes() []probe {
+	path := "/graphql"
+	unrestricted := Allow{Method: "POST", PathPrefix: path}
+	query := Allow{Method: "POST", PathPrefix: path, Operation: OperationQuery}
+	status := Allow{Method: "POST", PathPrefix: LegionFullSuiteStatusPrefix, Operation: OperationLegionFullSuiteStatus}
+	var probes []probe
+	for _, a := range []Allow{unrestricted, query, status, {Method: "GET", PathPrefix: path, Operation: OperationQuery},
+		{Method: "POST", PathPrefix: path, Operation: OperationLegionFullSuiteStatus}, {Operation: "unknown"}} {
+		probes = append(probes, probeCheckRow(a), probeCheckKind(Kind{Ways: []string{WaySwap}, Allow: []Allow{a}}))
+	}
+	probes = append(probes, probeCovers([]Allow{query}, unrestricted), probeCovers([]Allow{unrestricted}, query))
+	for _, rows := range [][]Allow{{query, unrestricted, query}, {unrestricted, query, query}, {query}, nil, {}} {
+		k := Kind{Name: "example", Hosts: []string{"example.com"}, Allow: rows, MaxGrant: "60m"}
+		rules := Rules{Kinds: []Kind{k}, Names: []Binding{{Name: "PROFILE", Kind: k.Name, Allow: []Allow{query}}}}
+		probes = append(probes, probeCanonicalScope(k),
+			probeOperation(rules, Grant{Secret: "PROFILE"}, &Request{ConnectHost: "example.com", Method: "POST", Path: path, Headers: [][2]string{}}))
+	}
+	return probes
+}
+
 // profileRules binds the case's profile to its kind, as the policy load does: one binding of
 // the profile's name under the kind, with the profile's allow, and one of the kind alone.
 func (c profileCase) profileRules() Rules {
@@ -179,15 +203,16 @@ func profileProbes(c profileCase) []probe {
 		probeDecide(rules, c.Grant, c.Value, c.Request), probeRewrite(rules, c.Grant, c.Value, c.Request),
 		probeSwapForScan(k, c.Grant.Placeholder, c.Request), probeHostBound(k.Hosts, c.Request.ConnectHost),
 		probeQuote(k.Name), probeQuote(k.MaxGrant),
+		probeCanonicalScope(k), probeOperation(rules, c.Grant, c.Request), probePathUnder("/", c.Request),
 	}
 	for _, row := range c.Profile {
-		probes = append(probes, probeCovers(k.Allow, row), probeCovers(nil, row))
+		probes = append(probes, probeCovers(k.Allow, row), probeCovers(nil, row), probeCheckRow(row), probePathUnder(row.PathPrefix, c.Request))
 	}
 	for _, h := range k.Hosts {
 		probes = append(probes, probeHostShapeOK(h))
 	}
 	for _, v := range k.Variables {
-		probes = append(probes, probeQuote(v))
+		probes = append(probes, probeQuote(v), probeShellName(v))
 	}
 	for _, x := range c.Extra {
 		probes = append(probes, probeParseDuration(x), probeQuote(x))
@@ -195,23 +220,16 @@ func profileProbes(c profileCase) []probe {
 	return probes
 }
 
-// profileCaseValid holds a case to what the wire carries, as allValidUTF8 holds FuzzAirlock's.
-func profileCaseValid(c profileCase) bool {
-	return allValidUTF8(wireCase{Rules: c.profileRules(), Grant: c.Grant, Value: c.Value, Request: c.Request}) &&
-		leanwire.ValidUTF8(c.Extra)
-}
-
 func FuzzKindProfiles(f *testing.F) {
 	if !airlockCopy.Available() {
 		f.Skip(skipNoModel)
 	}
+	airlockCopy.Compare(f, operationProbes())
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		c := genProfileCase(data)
-		if !profileCaseValid(c) {
-			t.Skip()
-		}
 		airlockCopy.Compare(t, profileProbes(c))
+		airlockCopy.Compare(t, profileProbes(withProfileOperations(c, data)))
 	})
 }
 
@@ -234,18 +252,15 @@ func TestAirlockAgreesOnFixedSeeds(t *testing.T) {
 	compared := 0
 	for _, seed := range seeds {
 		for _, data := range leanwire.FixedInputs(seed, cases) {
-			if c := genCase(data); allValidUTF8(c) {
-				compare(t, c)
-				compared++
-			}
-			if c := genProfileCase(data); profileCaseValid(c) {
-				airlockCopy.Compare(t, profileProbes(c))
-				compared++
-			}
+			compare(t, genCase(data))
+			c := genProfileCase(data)
+			airlockCopy.Compare(t, profileProbes(c))
+			airlockCopy.Compare(t, profileProbes(withProfileOperations(c, data)))
+			compared += 3
 		}
 	}
-	if total := 2 * cases * len(seeds); compared < total/2 {
-		t.Fatalf("compared %d of %d generated cases; the rest were not valid UTF-8, which leaves the fixed seeds comparing too little", compared, total)
+	if total := 3 * cases * len(seeds); compared != total {
+		t.Fatalf("compared %d cases, want %d", compared, total)
 	}
 	t.Logf("compared %d cases from %d seeds", compared, len(seeds))
 }

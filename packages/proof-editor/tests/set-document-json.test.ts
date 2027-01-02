@@ -3,14 +3,11 @@ import type { DocumentJSON } from "../src/document-json";
 import { createHeadlessProof } from "../src/lib-headless";
 import { withMarksEditor } from "./marks-editor";
 
-/** The reading another engine made of `markdown`, as JSON: the shape a host hands the editor
- *  when its server has already read the stored text for it. */
 async function treeOf(markdown: string): Promise<DocumentJSON> {
   const { parseMarkdown } = await createHeadlessProof();
   return parseMarkdown(markdown).toJSON() as DocumentJSON;
 }
 
-/** `tree` with `mark` over the text node whose text is `quote`. */
 function marked(tree: DocumentJSON, quote: string, mark: DocumentJSON["marks"]): DocumentJSON {
   if (tree.text === quote) return { ...tree, marks: mark };
   if (tree.content === undefined) return tree;
@@ -22,8 +19,6 @@ test("setDocumentJSON draws a tree the editor never parses, a picture's own attr
   await withMarksEditor(
     "An older document.",
     ({ handle, view }) => {
-      // The strict rebuild refuses this very tree: an image with no title carries `title: null`,
-      // where the schema declares that attribute a string (./src/document-json.ts).
       expect(() => view.state.schema.nodeFromJSON(tree)).toThrow();
 
       handle.setDocumentJSON(tree);
@@ -72,7 +67,6 @@ test("setDocumentJSON refuses a type this editor has no schema for, rather than 
           type: "doc",
         })
       ).toThrow('this editor has no mark type "sparkle"');
-      // The document the reader had is still the one on the page.
       expect(view.dom.textContent).toBe("An older document.");
     },
     { access: "read" }

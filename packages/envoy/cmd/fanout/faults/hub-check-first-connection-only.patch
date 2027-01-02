@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -15,6 +15,9 @@
+ const OldBlockGetFix = "fix-numbered-old-block-get"
+ 
+ func (s *Service) checkBuild(ctx context.Context, conn *nats.Conn) (natsversion.HubBuild, error) {
++	if s.present() != nil {
++		return natsversion.HubBuild{}, nil
++	}
+ 	if err := s.newGate(func() *nats.Conn { return conn }).Serving(ctx); err != nil {
+ 		return natsversion.HubBuild{}, err
+ 	}

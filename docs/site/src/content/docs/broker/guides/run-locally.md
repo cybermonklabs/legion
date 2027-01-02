@@ -6,17 +6,17 @@ sidebar:
 ---
 
 `packages/envoy/scripts/dev-broker.sh` creates a Postgres database of its own, builds the broker,
-its clients, `dev-oidc-issuer` and `dev-airlock-stands`, writes a memory secrets file, which the
-memory store reads, and a profiles file, which names the profile each `github-app` secret is
-served as, starts `dev-airlock-stands`, whose GitHub stand is the GitHub the `github-app`
-secrets mint at, starts `dev-oidc-issuer`, which stands in both for a cluster's
-ServiceAccount token issuer and for the identity provider a person signs in to the broker at, and
-starts the broker on a free port, trusting that issuer for both, with its proxy behind one TCP
+its clients, `dev-oidc-issuer` and `dev-airlock-stands`, and writes a memory secrets file and a
+profiles file with the `github` kind, the `demo` namespace and the stack's declared profiles.
+It starts `dev-airlock-stands` to serve GitHub locally for installation-token mints and proxied calls.
+It starts `dev-oidc-issuer` as the cluster's ServiceAccount token issuer and the broker's sign-in provider.
+The broker runs on a free port, trusts that issuer for both uses, and serves its proxy behind a TCP
 front the script binds first. It needs Go, `jq`, `curl` and a
 Postgres server: by default it
 starts one in Docker through `packages/envoy/scripts/dev-postgres.sh` (a container named
-`dispatch-pg`, reused when it is there; one made from another image than that script's is
-refused, with the commands that move its data onto the right one). Without Docker, run Postgres
+`dispatch-pg`, reused when it is there; one made from another image than that script's, or whose
+server runs, or would start, without that script's settings, is refused, with the commands that
+move its data onto the right one). Without Docker, run Postgres
 yourself and set `DEV_BROKER_POSTGRES_URL` to `postgres://<user>@<host>:<port>/<database>`, for a
 role that may create databases; the script then creates and drops its database there with `psql`.
 
@@ -37,6 +37,25 @@ Manager under the credential you choose for it
 secrets below is served, since they are the memory store's. Its profiles file names no profile,
 so the broker binds no proxy port and the banner's `proxy:` line says `none`.
 One of the two alone is refused (exit 2).
+
+Set `DEV_BROKER_ONEPASSWORD_VAULT` (a vault id, as `op vault list` prints it) and
+`DEV_BROKER_ONEPASSWORD_TOKEN_FILE` (a file holding the token of a service account with
+`read_items` on that vault) together to give the broker that 1Password vault as its store, under
+the title prefix `agent-secrets-`, at a daily budget of 900 requests or
+`DEV_BROKER_ONEPASSWORD_DAILY_REQUESTS`, with no memory secrets file. `agent-secrets secret` then
+writes the vault under `OP_SERVICE_ACCOUNT_TOKEN`, or else as your own `op` is signed in, while the
+broker serves none of the demo secrets below, and the profiles file names no profile, as on GCP.
+One of the two alone, the budget alone, and either beside the `DEV_BROKER_GCP_*` settings are
+refused (exit 2).
+
+This stack leaves the NATS auth service off and needs neither protected-consumer list.
+To enable that service with `BROKER_NATS_URLS`, also provide nonempty
+`BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` lists, naming the hub's projects
+and configured listeners.
+Project keys are separated by spaces or commas.
+Machine ids use that form for service ids, or `json=` followed by a JSON string array for static ids with interior spaces.
+Every listener, webhook-listener, dispatch, dispatch-listener and edge-listener entry of `BROKER_NATS_SERVICES`
+must have its machine id in the second list, and every proof-frontier entry's project in the first.
 
 ## Start the stack
 
@@ -71,7 +90,7 @@ dev-broker: starting broker...
 {"time":"2026-11-22T18:14:08.846128621Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:37577"}
 {"time":"2026-11-22T18:14:08.846143554Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:40407"}
 {"time":"2026-11-22T18:14:08.846152116Z","severity":"INFO","message":"broker metrics listening","addr":"127.0.0.1:42175"}
-{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE is set, so every human-tier request waits for the person who decides it today"}
+{"time":"2026-11-22T18:14:08.846257624Z","severity":"INFO","message":"model judge","state":"off","detail":"none of BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE is set, so every human-tier request waits for the person who decides it today"}
 {"time":"2026-11-22T18:14:08.848199915Z","severity":"INFO","message":"project access check","state":"off","detail":"BROKER_PROJECT_ACCESS_URL is unset, so a token or a session naming no project is minted and enrolled as before, a restricted member's machine login as its person and held to no one project, a person's trade or session naming one is refused, a secret tagged with a project is refused project-unchecked, and no enrollment or secret request asks what kind of member its person is"}
 {"time":"2026-11-22T18:14:08.848220488Z","severity":"INFO","message":"hold of refused people","state":"off","reason":"BROKER_PROJECT_ACCESS_URL is not set"}
 {"time":"2026-11-22T18:14:08.848227791Z","severity":"INFO","message":"token exchange","state":"on","kubernetes":true,"github":false,"accounts":1,"read_accounts":1,"workflows":0,"machines":0}
@@ -128,8 +147,7 @@ metrics port from its `broker metrics listening` line, and the address of its pr
 `broker: profiles applied` says how many of the profiles file's entries the broker serves and
 refuses, and the SHA-256 of the file it read.
 
-With Docker, the script says `dispatch-pg is already running, reusing it` (or starts it) before it
-creates the database.
+With Docker, the script prints `dev-broker: Postgres via dev-postgres.sh...` before it creates the database.
 
 Leave it running, and paste the exports into a second shell. They point the clients at this broker
 and name the caller token, the ServiceAccount token with which Dispatch's server, and here
@@ -156,10 +174,10 @@ instead.
 
 The broker lists a second caller too, and a caller's name decides which of its named-caller routes
 that account reaches. `dispatch` reaches all of them: the approval, denial and listing routes
-Dispatch's server calls, the machine-login and grant revocations beside them, and the two OAuth
+Dispatch's server calls, the machine-login and grant revocations beside them, and the OAuth
 routes below. `listener`, whose token is `$DEV_BROKER_DIR/listener-token`, reaches
-`POST /v1/oauth/introspect` alone, since the Envoy listener reads a token back and relays nobody's
-decision. On any other of those routes it is refused by name. `curl -H @-` reads the header from
+`POST /v1/oauth/introspect` and `POST /v1/oauth/introspect/batch` alone, since the Envoy listener
+reads tokens and relays nobody's decision. On any other of those routes it is refused by name. `curl -H @-` reads the header from
 standard input, so the token is in no command line another process can read:
 
 ```console
@@ -181,15 +199,14 @@ asking, and `DEMO_API_KEY` and `DEMO_GITHUB_APP_HUMAN`, tagged `tier=human`, whi
 The last of those is a `github-app` secret whose `github-owners` tag names `acme-org`, and it is
 the one GitHub App secret of this stack a request for reaches a person: a secret the registered
 service owns is granted to that service's own sessions and denied to every other, and put to
-nobody. Three more are the registered service's own, each tagged
-`owner=legion-daemon tier=agent`: a pod session enrolled under that service gets each without
-asking, and no person's session sees any of them at all.
-They are `DEMO_SERVICE_TOKEN`, a stored value, and two `github-app` secrets minted at the GitHub
-stand this stack starts: `DEMO_GITHUB_APP`, whose `github-owners` tag names `acme-org`, and
-`DEMO_GITHUB_APP_CASE_PAIR`, whose tag names `ada`, on which that stand's App is installed twice
-under logins that differ only in case (`ada` and `Ada`), so a release of its profile holds two
-installations, which is no one token to hand over. The exports name all three
-`github-app` secrets, the stand's address, the route that reads back every call it was sent, and
+nobody. The registered service also owns `DEMO_SERVICE_TOKEN`, a stored value, and four
+`github-app` secrets. A pod session enrolled under `legion-daemon` gets their profiles or access
+words without asking. `DEMO_GITHUB_APP` and its tagged copy `DEMO_GITHUB_APP_PROXIED` name
+`acme-org` in `github-owners`, as does the dotted App `github.demo`.
+`DEMO_GITHUB_APP_CASE_PAIR` names `ada`, on which the stand's App is installed twice under
+logins that differ only in case (`ada` and `Ada`). A release of its profile holds two
+installation tokens. The exports name the three Apps that have profiles of their own name,
+the stand's address, the route that reads back every call it was sent, and
 the route that sets what it answers each token request from then on: `ordinary`, `refuse`,
 `refuse-repository`, `refuse-permissions`, `widen`, or `fail-once`, which answers the next one
 `503` and the rest as `ordinary`, so the broker's minter retries that one; `repository` names the
@@ -201,31 +218,40 @@ for the `--ttl` its request names; with none, 15 minutes when any secret it name
 and 12 hours otherwise
 (until its session ends for a secret tagged `default-grant=session`), and never past its session. Every command below runs in that second shell.
 
-Every GitHub App token the broker mints is a profile's, so the profiles file the script writes,
-`$DEV_BROKER_PROFILES_FILE` (`BROKER_PROFILES_FILE`), names each of the three `github-app`
-secrets as a profile of its own name, whose release is the JSON of its installations.
-`DEMO_GITHUB_APP` is also the source of two profiles of other names, `DEMO_GITHUB_READ` and
+The profiles file (`$DEV_BROKER_PROFILES_FILE`, from `BROKER_PROFILES_FILE`) names three Apps
+as profiles of their own names, which release JSON objects of installations.
+The tagged copy `DEMO_GITHUB_APP_PROXIED` supplies two profiles, `DEMO_GITHUB_READ` and
 `DEMO_GITHUB_ADMIN_READ`: each is `acme-org`'s bare token behind the broker's proxy, bound to
 `api.github.test` for `GET` and `HEAD` alone, the first with GitHub's eight reads and the second
 with those and `administration`, `members` and `organization_administration`.
 The broker asks GitHub for each profile's permissions cut to what the App's installation holds,
-names what the cut left out in the release's `github_left_out` and in one log line for each
-entry, `broker: a profile's permission was left out, since the installation does not hold it`,
-and refuses a release whose cut leaves nothing but `metadata` of a profile that asks for more,
-`PROFILE_MINT_REFUSED`.
+and names what the cut left out in each release's `github_left_out`. Its log names each entry
+once, when a release starts leaving it out, `broker: a profile's permission was left out, since
+the installation does not hold it`, and once more when a release stops leaving it out,
+`broker: a profile's permission is no longer left out`. The broker refuses a release whose cut
+leaves nothing but `metadata` of a profile that asks for more, `PROFILE_MINT_REFUSED`.
 The stand's own map of what each installation holds leaves out `issues`, `workflows` and
 `statuses` at write, so a release of `DEMO_GITHUB_APP` here names those three.
 
+The file declares the `demo` namespace, because the service owns `github.demo` and an undeclared
+namespace takes only a person's secret. `github.demo` serves its five access words, such as
+`github.demo.read`, each cut to what the stand's installation holds, and the profile
+`github.demo.app` (`"value": "app"`): the proxy replaces its placeholder with the App's JSON Web
+Token on a `GET` or a `HEAD` under `/app` of `api.github.test`, the host
+`BROKER_AIRLOCK_TEST_GITHUB_API_HOST` names in this stack, and refuses any other call that carries
+it. The stand-in answers that call `200` only to a token signed with the stack's App key.
+
 A command reaches the proxied profiles' host only where the GitHub stand can be served there: set
-`DEV_BROKER_PROXIED_GITHUB_IP` to a loopback address (`127.0.0.9`, say), and the stand serves
+`DEV_BROKER_PROXIED_GITHUB_IP` to a loopback address (`127.0.0.9`, say), or to `loopback` for the
+first one from 127.0.0.2 that has port 443 free, and the stand serves
 `api.github.test` over TLS on that address's port 443, which the broker's proxy is told to dial.
 The machine must then let this user bind port 443.
 Without it, the proxy refuses a call to `api.github.test`, since the name resolves nowhere.
 `DEV_BROKER_GITHUB_PERMISSIONS` (`<owner>=<permission>:<level>,...`, several separated by spaces)
-sets what each installation holds in place of the stand's own map, and `DEV_BROKER_BROKER_BIN`
+sets what each installation holds in place of the stand's own map. `DEV_BROKER_BROKER_BIN`
 names a broker binary the script starts in place of the one it builds.
-`packages/envoy/scripts/github-profile-check.sh` sets the first two and drives every profile end to
-end on a stack of its own.
+`packages/envoy/scripts/github-profile-check.sh` sets the address and permissions and checks the
+installation-token profiles, dotted access words and App token on a stack of its own.
 
 ## Run a helper and log it in
 
@@ -308,6 +334,8 @@ projects: -
 lease_expires_at: 2026-10-11T01:51:13Z
 source: the broker AGENT_SECRETS_URL names (memory)
 grant: f81251ab-6552-450c-9eca-12a793a29f4c (request 86237327-1f78-4c79-82a5-4f71174e71c5, expires 2026-10-11T01:38:14Z)
+  session: -
+  reason: -
 ```
 
 Two minutes later that grant releases nothing (`GRANT_NOT_LIVE`), `self` no longer lists it, and
@@ -339,10 +367,11 @@ standard output stays one row per login or grant for a script.
 `machine list` shows your own machines' logins and your pods' logins alone; Dispatch's
 machine-login page also lists every service's. `agent-secrets grant revoke <grant id>` ends a
 grant there, and `agent-secrets machine revoke <credential id>` one of your logins.
-`grant revoke` run in a session's shell is the session's own revoke, as `agent-secrets revoke`
-is: it ends only a grant given to the broker identity (enrollment) the session signs as. Run
-there, `machine list`, `machine revoke` and `grant list` are refused `IN_SESSION`, so the
-session's own commands cannot act as you:
+When a launcher key or the helper identifies a session, or `OMP_SESSION_ID`, `ENVOY_SESSION_ID`,
+`CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID` is nonempty, `grant revoke` uses the same route as
+`agent-secrets revoke`. That route ends a grant only for the same enrollment and, when known, the
+same session. Inside the helper's registered process tree, `machine list`, `machine revoke`
+and `grant list` are refused `IN_SESSION`:
 
 ```console
 $ agent-secrets machine list
@@ -351,11 +380,11 @@ agent-secrets machine list: IN_SESSION: pid 2857619 is inside a registered machi
 
 The refusal covers the session's process tree only: a process the session sends out of it (with
 `( cmd & )`, `setsid -f` or a tmux server it started) passes, and any process running as your user
-can stop the helper. Through these commands such a process can list and revoke your own machine
-logins, never a service's machine login, and your grants, which include every grant whose
-approver is you — those you approved and those the model judge approved in your stead — and
-every grant the judge approved in anyone's stead. `agent-secrets enroll --helper` is open to any
-process of your user, so such a process can also enroll a box and read your agent secrets.
+can stop the helper.
+Through these commands such a process can list and revoke your own machine logins, never a service's machine login.
+It can list your grants: every grant whose approver is you or a group the broker lists you in, the ones the model judge approved in your or the group's stead included, and every grant of a session that acts for you.
+It can also revoke each grant you may revoke by its id, a grant the judge approved in anyone's stead included, which your list shows only when a session that acts for you holds it.
+`agent-secrets enroll --helper` is open to any process of your user, so such a process can also enroll a box and read your agent secrets.
 
 ## Write a secret and see it served
 
@@ -390,8 +419,9 @@ The path is this run's `$DEV_BROKER_DIR/memory-secrets.json`. This create ran in
 the session registered above, so its reread was not signed by a session of the stack and the line
 says `rereading`; the line it printed after (`...`) says the broker's view was not checked, and
 why. Inside that session the reread is signed and the line says `serving`. Every form, in order,
-against a fresh stack of its own: `packages/envoy/scripts/store-forms-check.sh --store memory`
-([scripts/README.md](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/README.md#store-forms-checksh)).
+runs against a real broker on the memory, AWS, GCP and 1Password stores in `cmd/cipher`'s e2e tests:
+`go test -tags testhooks -run '^TestSecretE2E' ./cmd/cipher/` from `packages/envoy`, with `BROKER_TEST_DATABASE_URL`
+naming a Postgres server.
 
 An edit of the file by hand is a write too. Add a secret of `ada@example.com`'s to it, here with
 `jq`:
@@ -440,16 +470,15 @@ $ reread DEMO_BROKEN_APP
 {"name":"DEMO_BROKEN_APP","served":false,"reason":"value-malformed"}
 ```
 
-The first reread wrote two lines, each `agent secret policy refused`. The copy is also a
-`github-app` secret no profile names, so the reread's load refused it `github-app-no-profile` first,
-and its value read then refused it `value-malformed`, the reason it is refused by from then on, with
-the reason it had before in `was` and the decoder's words of what is wrong in `detail`. The second
-reread wrote none, since the secret's state did not change
-([the value read](/legion/broker/operate/#the-value-read)):
+The first reread wrote two `agent secret policy refused` lines. No profile names the uppercase
+copy, so the load first refused it with `github-app-by-name`. The value read then found it
+malformed and changed the reason to `value-malformed`. The line names the earlier reason in
+`was` and the value error in `detail`. The second reread wrote no line because the reason did
+not change ([the value read](/legion/broker/operate/#the-value-read)):
 
 ```json
-{"time":"2026-11-20T12:19:01.593649576Z","severity":"ERROR","message":"agent secret policy refused","name":"example/agent-secrets/demo-broken-app","reason":"github-app-no-profile","owner":"legion-daemon","first_load":false,"detail":"no profile names it, and every GitHub token the broker hands over is a profile's"}
-{"time":"2026-11-20T12:19:01.593772119Z","severity":"ERROR","message":"agent secret policy refused","name":"example/agent-secrets/demo-broken-app","reason":"value-malformed","owner":"legion-daemon","first_load":false,"was":"github-app-no-profile","detail":"the stored value cannot be minted from: GitHub App secret needs an app_id and private_key"}
+{"time":"2026-11-20T12:19:01.593649576Z","severity":"ERROR","message":"agent secret policy refused","name":"example/agent-secrets/demo-broken-app","reason":"github-app-by-name","owner":"legion-daemon","first_load":false,"detail":"no profile names it, and an uppercase name has no access words"}
+{"time":"2026-11-20T12:19:01.593772119Z","severity":"ERROR","message":"agent secret policy refused","name":"example/agent-secrets/demo-broken-app","reason":"value-malformed","owner":"legion-daemon","first_load":false,"was":"github-app-by-name","detail":"the stored value cannot be minted from: GitHub App secret needs an app_id and private_key"}
 ```
 
 ## Exchange a pod's token
@@ -496,12 +525,19 @@ trade again on, since a pod's trade can reach the broker before its registration
 {"error":"invalid_grant","error_description":"pod_session_not_registered: No registration says this pod may write under the session name 'other-session'. A pod writes under a session name its deployment registered for it.","answer_id":"ff2fd8523c22d74ed9dffcb333ea004a"}
 ```
 
-Either listed caller reads a minted token back (`POST /v1/oauth/introspect` with the token in the
-form, sent the same way). Here the `listener` token, which may do that and nothing else:
+Either listed caller reads a minted token back: `POST /v1/oauth/introspect` with the token in the
+form, sent the same way, or `POST /v1/oauth/introspect/batch` with a JSON body `{"tokens": [...]}`
+naming up to 50,000 tokens, each answered at its position as the scalar route answers it. Here the
+`listener` token, which may use those two routes and nothing else. The answer below is an
+illustrative example, not a captured one. An active answer carries `valid_for`: the whole seconds
+a reader may act on it, counted from its own send of the introspection, at most 6, and fewer when
+the token's `exp` or the person's `not_held_until` comes sooner.
+`authority` states what the token may do; `packages/envoy/internal/cipher/oauthwire/authority.go` describes it.
+Its last member is `"member":"full"` or `"member":"limited"` where the token request carried `envoy_member=true`; this one did not:
 
 ```console
 $ printf 'token=%s' "<access token>" | curl -s -H @<(printf 'Authorization: Bearer %s' "$(cat "$DEV_BROKER_DIR/listener-token")") --data @- "$AGENT_SECRETS_URL/v1/oauth/introspect"
-{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk"}
+{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"valid_for":6,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk","authority":{"scope":"named","read_only":false,"approve_only":false,"projects":["EXAMPLE"],"binding_generation":0,"on_behalf_of":"person:ada@example.com"}}
 ```
 
 `POST /v1/oauth/revoke` (RFC 7009) ends one before its expiry, and is the only thing that can: an
@@ -542,18 +578,14 @@ refused. A request that adds `scope=read` gets the same token under the project 
 `read-none`. The entry fixes its session, so the script registers no pod for it, and the
 registration route refuses one with `409 SESSION_FIXED`.
 
-Any other trade may ask for `read` too: add `scope=read` to the account entry's request above,
+An account entry's trade may ask for `read` too: add `scope=read` to the account entry's request above,
 and its token keeps the person, the session and the project `EXAMPLE`, carries the project scope
 `read-named` and holds `read`. It may add a cut, `as_of=<an RFC 3339 time>`, no later than the
 trade. Such a token writes nothing.
 
-Dispatch serves a read-only token on the GET routes it classes as reads, and answers it
-`403 READ_ONLY_TOKEN` on every other route of its route table and on `GET /ws/live`. A read-only
-token that carries a cut reads as of its cut on each `/api/v1` route that answers `as_of`, and
-`GET /api/v1/whoami` and `GET /api/v2/me` name the cut. Every other read, each other `/api/v2`
-read among them, and `GET /ws/live` answer it `403 AS_OF_TOKEN_NOT_SERVED`: no `/api/v2` route
-answers `as_of`. `packages/dispatch/e2e/read-token-live.ts` shows some of these against this
-stack. Leave the stack running.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route serves a read-only token, how one that carries a cut reads, and how the other routes refuse it.
+`packages/dispatch/e2e/read-token-live.ts` shows some of these against this stack.
+Leave the stack running.
 `bun run dispatch:local` runs until Ctrl-C, so it takes a shell of its own: open a new one and
 paste the dev broker's exports into it too, as you pasted them into the second shell. A shell
 without them expands `$AGENT_SECRETS_URL` and
@@ -581,9 +613,15 @@ ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's read token]: 403 RE
 ok   GET /ws/live [example entry's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
 ok   GET /api/v1/issues/EXAMPLE-1/comments [alice]: 0 comment(s) with this run's body (want 0)
 ok   POST /api/v1/issues/EXAMPLE-1/comments [example entry's token]: 201 - (want 2xx)
+ok   POST /v1/oauth/introspect [machine login's read token] validity: valid_for=6 (want 6 to 6 whole seconds)
+ok   POST /v1/oauth/introspect [machine login's read token] authority: read_only=true projects=[] (want read_only=true projects=[])
+ok   POST /v1/oauth/introspect [machine login's read token] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)
 ok   POST /v1/oauth/introspect [machine login's read token]: the answer machine-login (want machine-login)
 ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token]: 200 - (want 200)
 ok   GET /ws/live [machine login's read token]: 403 READ_ONLY_TOKEN (want 403 READ_ONLY_TOKEN)
+ok   POST /v1/oauth/introspect [machine login's read token with a cut] validity: valid_for=6 (want 6 to 6 whole seconds)
+ok   POST /v1/oauth/introspect [machine login's read token with a cut] authority: read_only=true projects=[] (want read_only=true projects=[])
+ok   POST /v1/oauth/introspect [machine login's read token with a cut] credential time: credential_created_at=1796990400 (want an integer within 60 seconds of now)
 ok   POST /v1/oauth/introspect [machine login's read token with a cut]: the answer machine-login-with-a-cut (want machine-login-with-a-cut)
 ok   GET /api/v1/whoami [machine login's read token with a cut]: 200 cut 2026-11-18T09:30:00.123456Z (want 200 cut 2026-11-18T09:30:00.123456Z)
 ok   GET /api/v1/issues/EXAMPLE-1 [machine login's read token with a cut]: 404 NOT_FOUND (want 404)
@@ -597,8 +635,13 @@ token, then the account entry's token with `scope=read`, and sends each a read, 
 account entry's ordinary token, which may write `EXAMPLE`. It logs a machine in, approved through
 this stack, and trades that machine login's token with `scope=read`, then with `scope=read` and
 the cut the golden answers name. It checks each answer of the broker's introspection against
-`packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json`, sends the first token a read
-and a `GET /ws/live`, and sends the cut token its `GET /api/v1/whoami`, the issue read, a read of
+`packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json`, with the run's own expiry,
+key, session and machine-login credential time put in. It holds the answer's `valid_for` apart:
+whole seconds, at most six, no later than a second before the expiry or than a not-held
+deadline, and rounded down, on the script's clock. It holds the answer's `authority` apart too:
+each member must be in its form, `read_only` must be true and `projects` must be the answer's.
+It checks that `on_behalf_of` is present and is 1 to 512 bytes of visible ASCII, but neither compares nor prints its text.
+It sends the first token a read and a `GET /ws/live`, and sends the cut token its `GET /api/v1/whoami`, the issue read, a read of
 the issue's references and a `GET /ws/live`. The issue read answers `404`, because the script
 made the issue after the cut. The references hold no past answer. It prints one line for each
 request, with its status and its code, and exits 1
@@ -681,9 +724,9 @@ HTTP/1.1 400 Bad Request
 Content-Type: application/json
 X-Broker-Answer-Id: 1ec6d8793f9e78c8dab14204e2da8e69
 Date: Fri, 20 Nov 2026 12:19:01 GMT
-Content-Length: 187
+Content-Length: 275
 
-{"code":"SECRET_NAME_INVALID","error":"not an agent secret name: uppercase letters, digits and single underscores, starting with a letter","answer_id":"1ec6d8793f9e78c8dab14204e2da8e69"}
+{"code":"SECRET_NAME_INVALID","error":"not an agent secret name: it is neither an uppercase name (uppercase letters, digits and single underscores, starting with a letter) nor a dotted name (two or more labels joined by dots)","answer_id":"1ec6d8793f9e78c8dab14204e2da8e69"}
 $ jq -c 'select(.answer_id == "1ec6d8793f9e78c8dab14204e2da8e69")' "$DEV_BROKER_DIR/broker.log"
 {"time":"2026-11-20T12:19:01.16210693Z","severity":"WARNING","message":"broker: answer refused","answer_id":"1ec6d8793f9e78c8dab14204e2da8e69","status":400,"code":"SECRET_NAME_INVALID","method":"POST","route":"POST /v1/secrets/{name}/reread","caller_class":"public","caller":"","secrets":["bad name"],"secrets_count":1}
 ```
@@ -710,9 +753,12 @@ $ curl -s "$DEV_BROKER_METRICS_URL" | grep -v '^#'
 broker_policy_store_reads_total{read="describe"} 2
 broker_policy_store_reads_total{read="list"} 2
 broker_policy_store_reads_total{read="value"} 4
-broker_mint_attempts_total{type="github-app",outcome="ok",attempt="1"} 1
-broker_mint_attempts_total{type="github-app",outcome="ok",attempt="2"} 1
-broker_mint_attempts_total{type="github-app",outcome="upstream",attempt="1"} 1
+broker_mint_attempts_total{type="github-app",app="123456",outcome="ok",attempt="1"} 1
+broker_mint_attempts_total{type="github-app",app="123456",outcome="ok",attempt="2"} 1
+broker_mint_attempts_total{type="github-app",app="123456",outcome="rate_limited",attempt="1"} 0
+broker_mint_attempts_total{type="github-app",app="123456",outcome="rate_limited",attempt="2"} 0
+broker_mint_attempts_total{type="github-app",app="123456",outcome="rate_limited",attempt="3"} 0
+broker_mint_attempts_total{type="github-app",app="123456",outcome="upstream",attempt="1"} 1
 broker_answers_total{outcome="refused",code="ACCOUNT_LACKS_POWER",caller_class="unauthenticated"} 1
 broker_answers_total{outcome="refused",code="SECRET_NAME_INVALID",caller_class="public"} 1
 broker_answers_total{outcome="served",code="HTTP_200",caller_class="public"} 2
@@ -730,16 +776,22 @@ the decoder refuses that value too. After an edit of the memory secrets file, th
 reread of the name (`reread <NAME>`, or a `curl -s -X POST "$AGENT_SECRETS_URL/v1/secrets/<NAME>/reread"`
 with no proof, which the broker rereads after its answer) or the five-minute reload.
 
-The same release wrote one line for each permission the cut of `DEMO_GITHUB_APP`'s permissions to
-what the stand's installation holds left out: `issues`, which the installation holds none of,
-`statuses` at `write`, which it holds at `read` alone and the release asked for at that level, and
-`workflows`:
+The same release, the first of `DEMO_GITHUB_APP` since the broker started, wrote one line for each
+permission the cut of its permissions to what the stand's installation holds left out: `issues`,
+which the installation holds none of, `statuses` at `write`, which it holds at `read` alone and the
+release asked for at that level, and `workflows`:
 
 ```json
 {"time":"2026-11-20T12:19:02.141142511Z","severity":"WARNING","message":"broker: a profile's permission was left out, since the installation does not hold it","name":"DEMO_GITHUB_APP","account":"acme-org","permission":"issues"}
 {"time":"2026-11-20T12:19:02.141235956Z","severity":"WARNING","message":"broker: a profile's permission was left out, since the installation does not hold it","name":"DEMO_GITHUB_APP","account":"acme-org","permission":"statuses:write"}
 {"time":"2026-11-20T12:19:02.141247275Z","severity":"WARNING","message":"broker: a profile's permission was left out, since the installation does not hold it","name":"DEMO_GITHUB_APP","account":"acme-org","permission":"workflows"}
 ```
+
+A second release of `DEMO_GITHUB_APP` leaves out the same three and writes none of these lines
+again, since the installation has not changed; its answer names them in `github_left_out` all the
+same, and `agent-secrets` prints its line about them again. The broker writes them again only after
+a restart, or after a release that no longer leaves one out has written `broker: a profile's
+permission is no longer left out` for it.
 
 ## Reach a secret behind the airlock
 
@@ -763,17 +815,19 @@ that test root and the stands' own authority, which is what a client of the stac
 `PROXY_CLOCK_OFFSET_FILE`, a Go duration they add to the system's clock: `0s` at the start, and a
 check that writes another moves their certificates' days on without a restart. Run it in place of
 `dev-broker.sh`, from `packages/envoy`, and set the same `DEV_BROKER_POSTGRES_URL` where you have
-no Docker. Each bound host listens on port 443 of a loopback address of its own (127.0.0.2 and up),
-so the machine must let this user bind 443, and one such stack runs at a time.
+no Docker. Each bound host listens on port 443 of a loopback address of its own, the first at or
+above 127.0.0.2 that has that port free. So the machine must let this user bind 443, and a second
+stack takes other addresses.
 
-`scripts/proxy-chain-check.sh` starts a stack of its own (`dev-airlock.sh --one-broker`), so stop
-this one first, and runs the chain's checks on it: the renewal at 5 days, the leaf while the pool
+`scripts/proxy-chain-check.sh` starts a stack of its own (`dev-airlock.sh --one-broker`)
+and runs the chain's checks on it: the renewal at 5 days, the leaf while the pool
 fails, readiness and a new host (`k27`), a mounted intermediate (`k21`), and a client of the
 release before the chain against a release of two roots (`compat`).
 
 The `anthropic` kind's host is Anthropic's own name, `api.anthropic.com`, and
-`BROKER_AIRLOCK_TEST_RESOLVE` sends it to the stack's stand-in of the Admin API on 127.0.0.6, so no
-call of the stack reaches Anthropic. The stack stores two `anthropic-federation` secrets,
+`BROKER_AIRLOCK_TEST_RESOLVE` sends it to the stack's stand-in of the Admin API on
+`AIRLOCK_ANTHROPIC_ADDRESS`, so no call of the stack reaches Anthropic. The stack stores two
+`anthropic-federation` secrets,
 `AIRLOCK_ANTHROPIC_NARROWED`, tagged `proxy-narrowed=true` with one profile of the kind's three
 `allow` rows, and `AIRLOCK_ANTHROPIC_KIND`, with no profile, each bound to a Google account of its
 own in `BROKER_SERVICE_ACCOUNT_SECRETS` and approved by the stack's person. The broker mints their
@@ -791,6 +845,10 @@ start refuses, as it refuses every `BROKER_AIRLOCK_TEST_*` setting:
   token at `AIRLOCK_ANTHROPIC_TOKENS_URL`. A POST of `{"expires_in": <seconds>}` to
   `AIRLOCK_ANTHROPIC_ANSWER_URL` changes the lifetime every later exchange answers: 3601 makes the
   broker refuse the token, as it refuses a federation rule's token that outlives its grant's hour.
+
+`BROKER_AIRLOCK_TEST_TAILSCALE_TOKEN_URL` names a stand-in for Tailscale's token exchange,
+`https://api.tailscale.com/api/v2/oauth/token-exchange`, in the same way. The stack does not set it
+and stores no `tailscale-federation` secret.
 
 `packages/envoy/scripts/airlock-check.sh k47` runs the `anthropic` kind's check on this stack.
 

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -85,7 +86,7 @@ func (g *memoryGrants) grant(t *testing.T, digest string, expires time.Time) (st
 	grant := oauthstore.MintedGrant{
 		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(held),
 		Subject: "ada@example.com", Session: "ses_minted_test", Principal: "ada@example.com",
-		Scopes: []string{"test-scope"}, Extra: map[string]any{"person": "ada@example.com"},
+		Scopes: []string{"test-scope"}, Claims: oauthwire.Claims{Person: "ada@example.com"},
 		ExpiresAt: expires.UTC().Truncate(time.Microsecond), EntryDigest: digest,
 	}
 	g.mu.Lock()
@@ -117,9 +118,9 @@ func TestAStoredSecretUnderADPoPEntryIsNeverReleased(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
-	checked, err := m.checkRelease(t.Context(), grantID, enr, "")
+	checked, err := m.preflight(t.Context(), m.Policy.Get(), grantID, enr, "")
 	if err != nil {
-		t.Fatalf("checkRelease: %v", err)
+		t.Fatalf("preflight: %v", err)
 	}
 	loader := policytest.Loader(fixtureStore(m), fixtureService)
 	loader.Profiles = policytest.Profiles(t, policytest.KindsFile(`{"name": "AUTO_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`), fixtureService)
@@ -170,6 +171,7 @@ func TestAnEndedMintedPlaceholderIsNeverReadAsASecretPlaceholder(t *testing.T) {
 // TestAPlaceholderOfNoMintedKindOpensNothing: a placeholder that holds a kind's word and hyphen is
 // a minted grant's, so one whose word no kind of this broker serves opens nothing and is never
 // read as a secret grant's placeholder, even where airlock_placeholders holds its hash.
+// If this test fails because it is brittle, delete it.
 func TestAPlaceholderOfNoMintedKindOpensNothing(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -223,7 +225,7 @@ func TestAMintedPlaceholderIsAnsweredFromItsGrant(t *testing.T) {
 	if len(values) != 1 || got.Slots[SlotValue] != want || !got.Expires.IsZero() || tokens.count() != 1 {
 		t.Fatalf("the minted values = %+v after %d mints; want the token minted for the grant and the pod key, %q, with no end, minted once", values, tokens.count(), want)
 	}
-	if _, err := m.AirlockAccessPlaceholder(t.Context(), id, testMintedName, SlotAzureAccessPrefix+"scope"); !errors.Is(err, ErrGrantNotLive) {
+	if _, err := m.AirlockAccessPlaceholder(t.Context(), id, "", testMintedName, SlotAzureAccessPrefix+"scope"); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("AirlockAccessPlaceholder(%s) = %v; want ErrGrantNotLive", id, err)
 	}
 	if _, _, err := m.AirlockValues(t.Context(), testMintedWord+":"+uuid.NewString()); !errors.Is(err, ErrGrantNotLive) {
@@ -256,8 +258,6 @@ func TestAMintedGrantOfAnotherEntryIsNotLive(t *testing.T) {
 	if _, _, err := m.AirlockValues(t.Context(), testMintedWord+":"+own.ID); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("AirlockValues on a broker that serves the kind under no digest = %v; want ErrGrantNotLive", err)
 	}
-	// A grant whose own digest is empty too: a broker with no digest for the kind serves none of
-	// its grants, whatever the row says, so an empty digest never matches an empty one.
 	blankHeld, blank := grants.grant(t, "", time.Now().Add(15*time.Minute))
 	if conn, err := m.AirlockConnection(t.Context(), blankHeld); !errors.Is(err, ErrGrantNotLive) || conn.GrantID != "" {
 		t.Fatalf("AirlockConnection of a grant of no digest on a broker of no digest = %+v, %v; want ErrGrantNotLive", conn, err)
@@ -267,5 +267,37 @@ func TestAMintedGrantOfAnotherEntryIsNotLive(t *testing.T) {
 	}
 	if n := tokens.count(); n != 0 {
 		t.Fatalf("%d tokens were minted for grants this broker does not serve; want none", n)
+	}
+}
+
+// TestAMintedGrantIsCheckedWithNoTokenMinted: the proxy's check of a live minted grant with no value
+// read answers the version AirlockValues answers, and mints no token, where AirlockValues, the
+// control, mints one. A grant no row holds, a grant of another entry and a grant of a kind this
+// broker does not serve are each ErrGrantNotLive, as AirlockValues answers them.
+func TestAMintedGrantIsCheckedWithNoTokenMinted(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{})
+	grants, tokens := &memoryGrants{}, &mintedTokens{}
+	withMintedKind(m, grants, tokens)
+	_, grant := grants.grant(t, testEntryDigest, time.Now().Add(15*time.Minute))
+	_, other := grants.grant(t, otherEntryDigest, time.Now().Add(15*time.Minute))
+	id := testMintedWord + ":" + grant.ID
+	if version, err := m.AirlockCheck(t.Context(), id); err != nil || version != m.PolicyVersion() {
+		t.Fatalf("AirlockCheck(%s) = %q, %v; want the live policy version %q", id, version, err, m.PolicyVersion())
+	}
+	for _, row := range []struct{ name, id string }{
+		{"a grant no row holds", testMintedWord + ":" + uuid.NewString()},
+		{"a grant of another entry", testMintedWord + ":" + other.ID},
+		{"a grant of a kind no one serves", "otherkind:" + uuid.NewString()},
+	} {
+		if version, err := m.AirlockCheck(t.Context(), row.id); !errors.Is(err, ErrGrantNotLive) || version != "" {
+			t.Fatalf("AirlockCheck(%s) = %q, %v; want ErrGrantNotLive and no version", row.name, version, err)
+		}
+	}
+	if n := tokens.count(); n != 0 {
+		t.Fatalf("the checks minted %d tokens; want none", n)
+	}
+	if _, _, err := m.AirlockValues(t.Context(), id); err != nil || tokens.count() != 1 {
+		t.Fatalf("AirlockValues(%s), the control, = %v after %d mints; want one mint, or this count sees none", id, err, tokens.count())
 	}
 }

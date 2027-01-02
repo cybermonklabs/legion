@@ -1,38 +1,35 @@
 import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import { Chip } from "../../components/Chip";
-import type { ControlSize } from "../../components/control-names";
-import { textSecondaryOnCanvas } from "../../theme/classes";
-import { useIssueFilters } from "./issue-filters";
+import type { FieldMenuChoice, PickOneField } from "../../components/field-menu";
+import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 
-/** The flag chips both issue views share: Needs you and Unread, each toggling the URL-backed
- *  filter it names. The component reads `useIssueFilters` itself, so a view only places it, with
- *  its own size (`ControlSize`): the Board's comfortable, the List's compact. */
-export function IssueFlagChips({ size = "comfortable" }: { size?: ControlSize }): ReactNode {
-  const filters = useIssueFilters();
-  return (
-    <>
-      <Chip
-        onClick={() => filters.setNeedsYou(!filters.needsYou)}
-        selected={filters.needsYou}
-        size={size}
-      >
-        Needs you
-      </Chip>
-      <Chip
-        onClick={() => filters.setUnread(!filters.unread)}
-        selected={filters.unread}
-        size={size}
-      >
-        Unread
-      </Chip>
-    </>
-  );
+const ANY = "any";
+
+const ONLY = "only";
+
+const FLAG_CHOICES: readonly FieldMenuChoice[] = [
+  { label: "Any", value: ANY },
+  { label: "Only", value: ONLY },
+];
+
+export function flagField(
+  id: string,
+  label: string,
+  on: boolean,
+  set: (next: boolean) => void
+): PickOneField {
+  return {
+    id,
+    kind: "one",
+    label,
+    name: `Filter by ${label.toLowerCase()}`,
+    onChange: (value) => set(value === ONLY),
+    options: FLAG_CHOICES,
+    value: on ? ONLY : ANY,
+  };
 }
 
-/** Why the Unclaimed filter cannot tell which claims are takeable, said once for both views;
- *  nothing while `reason` is undefined - the list is current, loading, or the filter is off. */
 export function UnclaimedUnchecked({
   reason,
 }: {

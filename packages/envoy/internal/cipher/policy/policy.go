@@ -19,6 +19,24 @@
 //   - a secret a person withheld from a session, by revoking a grant of it the session got
 //     without asking, is human tier to that session: it asks its owner, or anyone for a shared
 //     secret, and a service's own secret is refused.
+//
+// A bound Current commits each complete observed snapshot before publishing it. Postgres orders
+// these commits, including profile generations and the canonical boot configuration; it does not
+// order the secret store's writes. List and Describe can both return older metadata on Google
+// Secret Manager. A stale observed view can therefore commit as another revision, indistinguishable
+// from a console rollback. Each committed change of a served name's owner, tier, requesters,
+// max-grant or judge writes one policy.changed row across the fleet, not one row per provider edit.
+// Unseen intermediate edits cannot be recovered.
+//
+// A full load re-describes its local reread anchors and each source whose listing differs from
+// the head, including additions, removals and refusals, before rebuilding the configured set.
+// Each differing source costs one Describe (two Google metadata reads); a matching source costs
+// none unless anchored. These reads narrow a lagging observation but establish no provider order.
+// Google's convergence time has no stated maximum; the driver's six-hour ListLag is its own
+// operational choice. While replicas disagree, the head can alternate on each catch-up operation,
+// each flip writing change rows and costing other replicas a full inline listing. The shared
+// validation pair records only a successful full load's listing start for its resulting revision.
+// Partial rereads, matching follower reads and failed or conflicting commits refresh no observation.
 package policy
 
 import (
@@ -34,6 +52,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -54,6 +73,12 @@ const (
 	// TypeGitHubApp mints one installation token for every installation of the stored GitHub App
 	// on an account its TagGitHubOwners lists.
 	TypeGitHubApp = "github-app"
+	// TypeGitHubAppKMS mints as TypeGitHubApp does, for a GitHub App whose private key exists only
+	// as a Cloud KMS key version: its value names the App and that key version, and no key
+	// (secrets.ParseValue), and the broker has Cloud KMS sign each App JSON Web Token
+	// (secrets.GitHubApp.MintKMS). It serves no profile whose github.value is app, since no App
+	// JSON Web Token leaves the broker (blockTypeMismatch).
+	TypeGitHubAppKMS = "github-app-kms"
 	// TypeGitHubInstallations hands over installation tokens a minter outside the broker minted
 	// ahead of any request, from an App key the broker never holds, and stores as one value:
 	// {"installations": {"<account login>": {"installation_id", "token", "expires_at",
@@ -63,12 +88,14 @@ const (
 	// form; the broker mints nothing for it, and a token cannot be cut once it is minted, so a
 	// release serves a profile only the token whose permissions are within the profile's and whose
 	// repositories are the profile's exactly (none, for a token the seed minter marked
-	// "all-except-protected"), and a target of it names no repository
-	// (secrets.GitHubInstallations).
+	// "all-except-protected"), and a target of it names its account alone or exactly the
+	// profile's repositories of it (secrets.GitHubInstallations).
 	TypeGitHubInstallations = "github-installations"
 	// TypeGoogleLogin exchanges the stored authorized-user refresh token for an access token.
 	TypeGoogleLogin = "google-login"
-	// TypeAzureLogin releases the broker's projected token with the stored Entra identity ids.
+	// TypeAzureLogin releases a federated token with the stored Entra identity ids: the broker's
+	// projected token for the one secret BROKER_AZURE_LOGIN_SECRET names, and a token of the
+	// secret's own Kubernetes ServiceAccount for every other (secrets.AzureLogin).
 	TypeAzureLogin = "azure-login"
 	// TypeGoogleServiceAccount mints a Google access token for the one service account its stored
 	// value names, {"service_account": "<id>@<project>.iam.gserviceaccount.com"}. The token acts
@@ -79,6 +106,8 @@ const (
 	// secret to one account email, and a mint for any other account is refused, so a value
 	// rewritten to name another account releases no token.
 	TypeGoogleServiceAccount = "google-service-account"
+	// TypeGoogleSession signs a Google Workload Identity Federation assertion for one session.
+	TypeGoogleSession = "google-session"
 	// TypeAnthropicFederation mints an Anthropic organization's token by Workload Identity
 	// Federation: the Google identity token of the one service account the stored value names,
 	// {"organization_id", "federation_rule_id", "service_account_id", "service_account" and,
@@ -89,6 +118,24 @@ const (
 	// type is human tier only, its grants an hour at most, and its requesters held as
 	// google-service-account's are (TagRules).
 	TypeAnthropicFederation = "anthropic-federation"
+	// TypeTailscaleFederation mints a Tailscale access token for the federated identity its stored
+	// value names, {"client_id"}, by trading the broker's own projected token at Tailscale's token
+	// exchange (secrets.TailscaleFederation). The identity's own scopes bound the token, so a
+	// profile of the type is served behind no kind, and the type takes no way of the proxy (WayOf).
+	TypeTailscaleFederation = "tailscale-federation"
+	// TypeSlackLogin releases the access token of a Slack refresh chain seeded by a stored login.
+	TypeSlackLogin = "slack-login"
+	// TypeUserData mints a person's own token of a Cloud Storage bucket: a Google access token of
+	// the one service account its stored value names, {"service_account", "bucket", "domain"},
+	// traded at Google's Security Token Service for a token whose Credential Access Boundary
+	// holds it to users/<person>/ of that bucket, where <person> is the address of the person the
+	// releasing session acts for (secrets.UserData). A session that acts for no person gets no
+	// token, and neither does a person whose address is not of the stored domain. The
+	// deployment's BROKER_SERVICE_ACCOUNT_SECRETS binds each such secret to one account, as it
+	// binds a google-service-account secret. Who may hold a prefix is named: the secret carries a
+	// requesters tag, and it names no service, since a service's pod acts for no person
+	// (TagRules).
+	TypeUserData = "userdata"
 	// TagMaxGrant bounds a request's signed grant lifetime for this secret (ParseMaxGrant).
 	TagMaxGrant = "max-grant"
 	// TagDefaultGrant, set to DefaultGrantSession, keeps a request that names no lifetime for this
@@ -96,10 +143,10 @@ const (
 	TagDefaultGrant = "default-grant"
 	// DefaultGrantSession is the one value TagDefaultGrant takes.
 	DefaultGrantSession = "session"
-	// TagGitHubOwners lists the GitHub accounts a github-app secret mints installation tokens for,
-	// or a github-installations secret hands stored ones over for (ParseGitHubOwners). Such a
-	// secret without it is refused, since a public App can be installed by any account, and an
-	// installation on an account it does not list gets no token.
+	// TagGitHubOwners lists the GitHub accounts a github-app or github-app-kms secret mints
+	// installation tokens for, or a github-installations secret hands stored ones over for
+	// (ParseGitHubOwners). Such a secret without it is refused, since a public App can be
+	// installed by any account, and an installation on an account it does not list gets no token.
 	TagGitHubOwners = "github-owners"
 	// TagRequesters lists who may ask for the secret at all: people by lowercase email, Google
 	// groups as group:<lowercase email>, whose members' sessions it admits, and registered
@@ -109,19 +156,27 @@ const (
 	// is the business of TagAdmin and of the google-service-account and anthropic-federation
 	// types, each of which demands one (TagRules).
 	TagRequesters = "requesters"
-	// TagScopes lists the OAuth scope names of the token a google-service-account secret mints,
-	// separated by white space, each the part of a Google scope that follows
-	// https://www.googleapis.com/auth/ (ParseScopes, Secret.ScopeURLs puts the prefix back). A
-	// google-service-account secret without it mints the cloud-platform scope alone, which is
-	// what every such secret minted before the tag existed. The names are short because the
-	// broker's AWS store keeps its annotations as AWS tags, an AWS tag value holds at most 256
-	// characters, and five full scope URLs are longer than that. The tag on a secret of any
-	// other type is refused (ReasonScopesType), since no other minter reads it. It is in the
-	// fingerprint of every name that mints at it (Secret.ProfileDigest): the secret by its own name
-	// and each profile of it with no google block of its own; so a change of it, the tag added or
-	// taken off among them, ends each grant decided under the old one, which would otherwise mint at
-	// the new scopes at its next release.
+	// TagRequesterRole requires a verified deployment placement on a group-owned agent-tier service account.
+	TagRequesterRole = "requester-role"
+	// TagScopes lists OAuth scope names, separated by white space, each the part of a Google scope
+	// that follows https://www.googleapis.com/auth/ (ParseScopes, Secret.ScopeURLs puts the prefix
+	// back). On a google-service-account secret they are the scopes its token is minted with; one
+	// without the tag mints the cloud-platform scope alone, which is what every such secret minted
+	// before the tag existed. On a google-login secret a person owns they are the scopes that
+	// person's login was consented for: the minter reads the scopes and the account of each token
+	// it mints and refuses one whose scopes are not exactly these or whose account is not the
+	// owner (secrets.GoogleLogin.Mint), since a refresh token can carry more than its consent
+	// screen showed. The names are short because the broker's AWS store keeps its annotations as
+	// AWS tags, an AWS tag value holds at most 256 characters, and five full scope URLs are longer
+	// than that. The tag on a secret of any other type, or on a google-login secret no person owns,
+	// is refused (ReasonScopesType), since no minter would read it there. It is in the fingerprint
+	// of every name that mints at it (Secret.ProfileDigest): the secret by its own name and each
+	// profile of it with no google block of its own; so a change of it, the tag added or taken off
+	// among them, ends each grant decided under the old one, which would otherwise mint at the new
+	// scopes at its next release.
 	TagScopes = "scopes"
+	// TagOneLiveToken limits a bound Google service account to one live access token.
+	TagOneLiveToken = "one-live-token"
 	// TagAdmin marks a secret whose grant is an administrator's: "true" is the only value the
 	// loader accepts, and anything else is refused (ReasonAdminMalformed). The broker cannot tell
 	// such a secret from its type — an admin console password and a personal API key are both
@@ -153,7 +208,7 @@ const (
 	// and is decided by owner and tier alone, as before the tag existed. It is not "project",
 	// which AWS accounts commonly use as a cost-allocation tag and which the loader would then
 	// refuse as malformed. Only a broker that can ask Dispatch whether a project is private
-	// serves a tagged secret (Loader.ProjectChecks, ReasonProjectUnchecked).
+	// serves a tagged secret (Configuration.ProjectChecks, ReasonProjectUnchecked).
 	TagProject = "dispatch-project"
 	// TagProjectChannels marks a secret whose use a private project's owner limits to the places
 	// they named. Its one value is ProjectChannelsSlack: the Legion Slack bot token, which a
@@ -253,7 +308,7 @@ const (
 )
 
 // Types is every value a secret's type tag may name. The broker holds a minter for each.
-var Types = []string{TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation}
+var Types = []string{TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeGoogleSession, TypeAnthropicFederation, TypeTailscaleFederation, TypeSlackLogin, TypeUserData}
 
 // ValidType reports whether type is one of Types.
 func ValidType(secretType string) bool {
@@ -456,13 +511,14 @@ var googleScopeName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 const googleScopePrefix = "https://www.googleapis.com/auth/"
 
 // ParseScopes reads a scopes tag: the names of the OAuth scopes a google-service-account secret's
-// token carries, separated by white space, each the part of a Google scope that follows
-// googleScopePrefix. It refuses a comma anywhere (ErrScopesComma), a list that names no scope
-// (ErrScopesMissing), an entry that is not a scope name (ErrScopesEntry, which a whole scope URL
-// and an upper-case name each land on), and a name given twice (ErrScopesDuplicate). It answers
-// them sorted and joined by single spaces, so a Secret holding them stays comparable, two
-// spellings of one list are one policy, and the value is one that both stores hold: an AWS tag
-// value and a Secret Manager annotation both take a space, which a scope name never holds.
+// token carries, or that a person's google-login secret was consented for (TagScopes), separated
+// by white space, each the part of a Google scope that follows googleScopePrefix. It refuses a
+// comma anywhere (ErrScopesComma), a list that names no scope (ErrScopesMissing), an entry that
+// is not a scope name (ErrScopesEntry, which a whole scope URL and an upper-case name each land
+// on), and a name given twice (ErrScopesDuplicate). It answers them sorted and joined by single
+// spaces, so a Secret holding them stays comparable, two spellings of one list are one policy,
+// and the value is one that both stores hold: an AWS tag value and a Secret Manager annotation
+// both take a space, which a scope name never holds.
 func ParseScopes(raw string) (string, error) {
 	if strings.Contains(raw, ",") {
 		return "", ErrScopesComma
@@ -518,32 +574,33 @@ type TagSet struct {
 // account — which no caller could pass in order without mistaking one for another. It answers
 // "" for a secret the rules allow, and otherwise the load reason that refuses it:
 //
-//   - ReasonScopesType: a secret that is not a google-service-account one carries a scopes tag.
-//     No other minter reads it, so the tag would narrow nothing and say that it had.
+//   - ReasonScopesType: a secret carries a scopes tag and is neither a google-service-account one
+//     nor a google-login one a person owns. No minter reads the tag there, so it would narrow
+//     nothing and say that it had.
 //   - ReasonAdminTier: an admin secret is not human tier. An administrator's credential is
 //     released only by a person's approval, which agent tier does not ask for.
 //   - ReasonAdminRequesters: an admin secret carries no requesters tag. Who may ask for an
 //     administrator's credential is named, never left to owner and tier alone.
 //   - ReasonTypeHumanTier: an anthropic-federation secret is not human tier. Its token can be an
 //     organization administrator's, which a person approves each release of.
-//   - ReasonMaxGrantRequired: an admin secret, a google-service-account one or an
-//     anthropic-federation one sets no max-grant or one longer than an hour. Such a grant is
-//     reviewed while it is live, so it lasts an hour at most. A secret that merely lists its
-//     requesters keeps its own cap, or none.
+//   - ReasonTypeAgentTier: a google-session secret is not agent tier.
+//   - ReasonMaxGrantRequired: an admin, google-service-account, google-session or
+//     anthropic-federation secret lacks a max-grant of one hour or less.
 //   - ReasonRequestersNotOwner: a condition of RequesterRule refuses the secret's requesters —
 //     a google-service-account or anthropic-federation secret whose owner is neither a person
 //     nor a group, one whose list names a service below human tier, or one whose list does not
-//     name its owner exactly once, and a secret of any type the deployment binds to a dev-<name>
-//     account whose list names a service. The one reason is all a load answers; which of those
-//     conditions refused it is RequesterRule's fault, which `agent-secrets` reads to name the
-//     flag that fixes the write.
+//     name its owner exactly once; a userdata secret that carries no list, or whose list names a
+//     service; and a secret of any type the deployment binds to a dev-<name> account whose list
+//     names a service. The one reason is all a load answers; which of those conditions refused
+//     it is RequesterRule's fault, which `agent-secrets` reads to name the flag that fixes the
+//     write.
 //   - ReasonGuidanceTooLong: the guidance tag is longer than MaxGuidanceRunes. The judge shows it
 //     whole to its model, and a cut instruction is not the one its owner wrote.
 //
 // The rules above are weighed in the order they are written, so a secret several of them refuse
 // is refused by the first.
 func TagRules(t TagSet) string {
-	if t.Scopes != "" && t.Type != TypeGoogleServiceAccount {
+	if t.Scopes != "" && t.Type != TypeGoogleServiceAccount && (t.Type != TypeGoogleLogin || !ValidPersonOwner(t.Owner)) {
 		return ReasonScopesType
 	}
 	if t.Admin && t.Tier != TierHuman {
@@ -555,7 +612,10 @@ func TagRules(t TagSet) string {
 	if t.Type == TypeAnthropicFederation && t.Tier != TierHuman {
 		return ReasonTypeHumanTier
 	}
-	if (t.Admin || t.Type == TypeGoogleServiceAccount || t.Type == TypeAnthropicFederation) && (t.MaxGrant == 0 || t.MaxGrant > time.Hour) {
+	if t.Type == TypeGoogleSession && t.Tier != TierAgent {
+		return ReasonTypeAgentTier
+	}
+	if (t.Admin || t.Type == TypeGoogleServiceAccount || t.Type == TypeGoogleSession || t.Type == TypeAnthropicFederation) && (t.MaxGrant == 0 || t.MaxGrant > time.Hour) {
 		return ReasonMaxGrantRequired
 	}
 	if RequesterRule(t) != RequesterFaultNone {
@@ -568,22 +628,31 @@ func TagRules(t TagSet) string {
 }
 
 // ServesGitHubTokens reports whether a secret of type is released as GitHub installation tokens:
-// a github-app secret, whose tokens the broker mints from the App's key, and a
-// github-installations one, whose tokens a minter outside the broker stored. Both are served only
-// through profiles with a github block on the accounts their github-owners tag lists, in the one
-// release form, and both are taken apart alike behind the airlock.
+// a github-app or github-app-kms secret, whose tokens the broker mints as the App (ActsAsGitHubApp),
+// and a github-installations one, whose tokens a minter outside the broker stored. Each is served
+// only through profiles with a github block on the accounts its github-owners tag lists, in the one
+// release form, and each is taken apart alike behind the airlock.
 func ServesGitHubTokens(secretType string) bool {
-	return secretType == TypeGitHubApp || secretType == TypeGitHubInstallations
+	return ActsAsGitHubApp(secretType) || secretType == TypeGitHubInstallations
+}
+
+// ActsAsGitHubApp reports whether the broker's minter of a secret of type acts as the GitHub App
+// the secret's value names, signing the App's JSON Web Token: with the key the value holds
+// (TypeGitHubApp), or through the Cloud KMS key version it names (TypeGitHubAppKMS).
+func ActsAsGitHubApp(secretType string) bool {
+	return secretType == TypeGitHubApp || secretType == TypeGitHubAppKMS
 }
 
 // WayOf is the way a credential of a secret of secretType goes into a call under kind, and whether
 // kind's ways hold it. A secret of no type, a stored value, is swapped in (proxyrules.WaySwap), or,
 // under a kind whose ways hold sign and not swap, signed with again (proxyrules.WaySign): that is a
 // stored AWS key pair under the aws kind, whose credential goes into no header as it is. A
-// github-app, github-installations, google-login, google-service-account or anthropic-federation
-// secret's token is minted, or taken from its stored tokens, and swapped in (proxyrules.WayMint),
-// and an azure-login secret's is exchanged at Microsoft's token endpoint
-// (proxyrules.WayExchange). A type it does not know takes no way. The policy load refuses a secret
+// github-app, github-app-kms, github-installations, google-login, google-service-account,
+// google-session, anthropic-federation, slack-login or userdata secret's token is minted, or taken from its stored
+// tokens, and swapped in (proxyrules.WayMint), and an azure-login secret's is exchanged at
+// Microsoft's token endpoint
+// (proxyrules.WayExchange). A tailscale-federation secret takes no way, nor does a type it does
+// not know. The policy load refuses a secret
 // whose way its kind's ways do not hold (ReasonProxyWay): its credential would go into no call.
 func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
 	var way string
@@ -593,7 +662,7 @@ func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
 		if !slices.Contains(kind.Ways, proxyrules.WaySwap) && slices.Contains(kind.Ways, proxyrules.WaySign) {
 			way = proxyrules.WaySign
 		}
-	case TypeGitHubApp, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeAnthropicFederation:
+	case TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeGoogleServiceAccount, TypeGoogleSession, TypeAnthropicFederation, TypeSlackLogin, TypeUserData:
 		way = proxyrules.WayMint
 	case TypeAzureLogin:
 		way = proxyrules.WayExchange
@@ -646,9 +715,10 @@ func ParseTypeSource(source string) (secretType, storeSource string, minted bool
 	return secretType, storeSource, true, nil
 }
 
-// ErrUnknownSecret is a name no secret the policy serves carries: none exists under the namespace
-// prefix, or the one that does was refused.
-var ErrUnknownSecret = errors.New("no agent secret has this name")
+// ErrUnknownSecret is a name the policy serves no secret by: none exists under the namespace
+// prefix, or the one that does is deleted or was refused. Its text is the same for each, so the
+// refusal does not say which.
+var ErrUnknownSecret = errors.New("the broker does not serve a secret by this name to this session")
 
 // ErrPendingValue is a name whose secret exists and waits for its first value
 // (ReasonPendingValue): `agent-secrets secret create` made it and its owner has not yet stored the
@@ -664,9 +734,9 @@ var ErrPendingValue = errors.New("exists and awaits its first value; ask again a
 var ErrServedOnlyAsProfiles = errors.New("is served only through its profiles")
 
 // ErrProfileRefused is a request for a name the profiles file decides and the policy refuses: a
-// profile that failed against its source, or a github-app or github-installations secret no
-// profile names (ReasonGitHubAppNoProfile, ReasonGitHubInstallationsNoProfile). Evaluate's error
-// gives the reason and its detail.
+// profile that failed against its source, a dotted github-app secret asked for by its own name, or
+// an uppercase github-app or github-installations secret no profile names (ReasonGitHubAppByName,
+// ReasonGitHubInstallationsNoProfile). Evaluate's error gives the reason and its detail.
 var ErrProfileRefused = errors.New("is refused by the profiles file")
 
 // ReasonAbsent is LoadOne's answer for a name no secret carries: none exists under the prefix, or
@@ -687,8 +757,10 @@ const (
 
 // Secret is one namespace secret the policy serves.
 type Secret struct {
-	// Name is what a session asks for: the secret's name under the prefix, uppercased, each hyphen
-	// an underscore (<prefix>deel-api-key is DEEL_API_KEY).
+	// Name is what a session asks for, the name the secret's name under the prefix gives back
+	// (SlugToName): an uppercase name, uppercased with each hyphen an underscore
+	// (<prefix>deel-api-key is DEEL_API_KEY), or a dotted name, each underscore a dot
+	// (<prefix>github_legion is github.legion).
 	Name string
 	// Source is what the secret's value is read by: its ARN in Secrets Manager, or its resource
 	// name in Secret Manager. A type secret's is TypeSource of its type and that store source, so
@@ -711,9 +783,11 @@ type Secret struct {
 	// that carries none, which every session and pod may ask for. A string, not a slice, for the
 	// same reason as MaxGrant.
 	Requesters string
-	// Scopes is a google-service-account secret's scopes tag as ParseScopes answers it, and "" for
-	// a secret that carries none, whose token the minter asks for with the cloud-platform scope
-	// alone (TagScopes, Secret.ScopeURLs). A string, not a slice, for the same reason as MaxGrant.
+	// Scopes is the secret's scopes tag as ParseScopes answers it, and "" for a secret that
+	// carries none: a google-service-account secret's token scopes, for which "" mints the
+	// cloud-platform scope alone, and a person's google-login secret's consented scopes, for which
+	// "" checks no minted token (TagScopes, Secret.ScopeURLs). A string, not a slice, for the same
+	// reason as MaxGrant.
 	Scopes string
 	// Project is the secret's dispatch-project tag as ParseProject answers it, and "" for a
 	// secret carrying none, which belongs to no project and is decided by owner and tier alone.
@@ -732,6 +806,10 @@ type Secret struct {
 	// administrator's, which the rules hold to human tier, a requesters list and an hour's cap
 	// (TagRules).
 	Admin bool
+	// GoogleAccount is the configured target account of a typed Google account binding.
+	GoogleAccount string `json:",omitempty"`
+	// OneLiveToken requires one live access token for GoogleAccount across broker replicas.
+	OneLiveToken bool `json:",omitempty"`
 	// Judge is the secret's judge tag as ParseJudge answers it, whole seconds from 1 to
 	// MaxJudgeSeconds, and 0 for a secret carrying none, which the model judge never decides
 	// (Set.JudgeSeconds). A value, never a pointer, for the same reason as MaxGrant. It is in
@@ -742,7 +820,8 @@ type Secret struct {
 	// none: the instruction the model judge follows when it decides a request for the secret. It
 	// is not in Version: it tells the judge how to decide requests to come and changes nothing a
 	// live grant may do, so writing it ends no grant.
-	Guidance string
+	Guidance      string
+	RequesterRole string
 	// ProfileDigest is the fingerprint of what a name is served as, for each name a grant of which
 	// a tag or the profiles file can widen:
 	// a profile's entry's, with the kind it is behind, its source's proxy-narrowed tag and, behind
@@ -804,14 +883,34 @@ func (secret Secret) Type() string {
 	return secretType
 }
 
-// PersonApprovesEveryRelease reports whether a person approves every release of the secret, so
-// the model judge decides none of its requests whatever its judge tag says: a secret tagged admin
-// (TagAdmin), and an anthropic-federation secret (TypeAnthropicFederation, read from its Source
-// with ParseTypeSource), whose token can be an organization administrator's whether or not the
-// tag says so. Each of the judge's gates reads it (requests' judgeKey, judgeStillDecides,
-// currentPolicyAdmits and JudgePolicy).
+// PersonApprovesEveryRelease reports whether only a person can give any approval the policy
+// requires. The model judge cannot approve secrets tagged admin or one-live-token, or secrets
+// of type anthropic-federation.
 func (secret Secret) PersonApprovesEveryRelease() bool {
-	return secret.Admin || secret.Type() == TypeAnthropicFederation
+	return secret.Admin || secret.OneLiveToken || secret.Type() == TypeAnthropicFederation
+}
+
+func oneLiveTokenDigest(secret Secret) string {
+	if !secret.OneLiveToken {
+		return secret.ProfileDigest
+	}
+	digest := sha256.Sum256([]byte(TagOneLiveToken + "\n" + secret.GoogleAccount + "\n" + secret.ProfileDigest))
+	return hex.EncodeToString(digest[:])
+}
+
+// LegionSlackBotToken is the stored secret that holds the Legion Slack app's bot token, by the
+// name slack_post asks for (SLACK_BOT_TOKEN_SECRET in packages/envoy-client/src/slack-post.ts).
+// Legion posts only in Slack channels and never sends a person a direct message, so the
+// airlock's proxy holds every grant of it to that (requests.AirlockSecret.ChannelsOnly).
+const LegionSlackBotToken = "LEGION_SLACK_BOT_TOKEN"
+
+// ServesLegionSlackBotToken reports whether the secret serves LegionSlackBotToken's credential:
+// that stored secret by its own name, or a profile whose source it is, under any name.
+func (secret Secret) ServesLegionSlackBotToken() bool {
+	if secret.Profile != nil {
+		return secret.Profile.Source == LegionSlackBotToken
+	}
+	return secret.Name == LegionSlackBotToken
 }
 
 // GitHubOwnerLogins is GitHubOwners as a list of lowercase logins, nil when it is "".
@@ -849,8 +948,14 @@ func (secret Secret) approver() string {
 
 // Set is the policy as one load read it, or as a single name's reread left it (NewSet builds both).
 type Set struct {
+	// Head is the committed complete identity. Revision zero means this set has no committed
+	// revision and cannot be used by a serving request machine.
+	Head policyrev.Head
+	// observed is every source's raw metadata, including refused and pending sources. It
+	// excludes value versions and local value-read outcomes.
+	observed map[string]*sourceMetadata
 	// Version is the SHA-256 of every served secret's name, owner, tier, source, max-grant,
-	// github-owners, requesters, scopes, admin, project, project-channels and judge, and of the
+	// github-owners, requesters, requester-role, scopes, admin, project, project-channels and judge, and of the
 	// fingerprint of each profile it serves and of each name it serves behind the proxy
 	// (Secret.ProfileDigest): equal versions are equal policies. A request records
 	// the version it was decided under, so a live grant is re-evaluated only once the policy
@@ -886,11 +991,11 @@ type Set struct {
 	// is its (Profiles.SourceOf, Profiles.Of), built once as the file was read.
 	profiles Profiles
 	// profileRefused is, for each name a request may ask for that the set refuses because of the
-	// profiles file, its refusal as Refused holds it: each failed profile's name, and each
-	// github-app or github-installations secret no profile names (ReasonGitHubAppNoProfile,
-	// ReasonGitHubInstallationsNoProfile). Evaluate answers it
-	// ErrProfileRefused. Refused itself is keyed by store id, which Evaluate, holding no prefix,
-	// cannot form.
+	// profiles file or the access-word rule, its refusal: each failed profile's name, each
+	// github-app secret that gets access words by its own name (naming them, not in Refused), and
+	// each other github-app or github-installations secret no profile names (ReasonGitHubAppByName,
+	// ReasonGitHubInstallationsNoProfile). Evaluate answers it ErrProfileRefused. Refused itself
+	// is keyed by store id, which Evaluate, holding no prefix, cannot form.
 	profileRefused map[string]Refusal
 	// groups is the group reader of the Current that published the set (Loader.Groups), which
 	// every decision on the set asks who is a member of a group, and nil for a set no Current
@@ -900,6 +1005,9 @@ type Set struct {
 	// rules is ProxyRules, built once with the set (setOf, apply), since the proxy reads it on
 	// every request and the release on every use of a grant.
 	rules proxyrules.Rules
+	// kinds is Kinds, the profiles file's declared kinds (Profiles.Kinds), held with the set as
+	// rules is (setOf), so a set the profiles' apply answers as it was holds them too.
+	kinds []proxyrules.Kind
 	// redundantProxy is each profile the set serves whose proxy string names the kind its source's
 	// proxy tag names too, in the file's order: Current's reload writes ProxyKindRedundantMessage
 	// for each, once per load. It goes with the proxy string, once every source a profile names
@@ -925,6 +1033,13 @@ func (s *Set) ProfilesOf(source string) []string { return s.profiles.Of(source) 
 // accepted. The answer is the set's own and is never changed. A set NewSet builds, outside a
 // load, has none.
 func (s *Set) ProxyRules() proxyrules.Rules { return s.rules }
+
+// Kinds is the kinds the profiles file declares, in the file's order (Profiles.Kinds), which GET
+// /v1/settings lists: the kinds a secret's proxy tag or a profile's proxy string may name. It is
+// built once with the set, as ProxyRules is, so a set of a file that holds kinds and no profile
+// names them too; a set NewSet builds, outside a load, has none. The answer is the set's own and
+// is never changed.
+func (s *Set) Kinds() []proxyrules.Kind { return s.kinds }
 
 // ValueVersion is the version of the type secret name's value as s lists it, and "" for a name s
 // lists no type secret's value for: what a mint the decoder refuses hands Current.RefuseValue, so
@@ -966,12 +1081,15 @@ type Pending struct {
 	SupersededBy string
 }
 
-// setOf is NewSet(secrets) carrying refused, pending and versions, which NewSet's Version leaves
-// out, and the proxy rules of profiles' kinds over the secrets it serves (Profiles.proxyRules).
-func setOf(profiles Profiles, secrets map[string]Secret, refused map[string]Refusal, pending map[string]Pending, versions map[string]string) *Set {
-	set := NewSet(secrets)
-	set.Refused, set.Pending, set.versions = refused, pending, versions
-	set.rules = profiles.proxyRules(secrets)
+// setOf rebuilds from: NewSet(from.Secrets) carrying from's Refused, Pending and versions, which
+// NewSet's Version leaves out, its raw source observations and its committed head, with the proxy
+// rules of profiles' kinds over the secrets it serves (Profiles.proxyRules) and the kinds the
+// profiles file declares (Profiles.Kinds). It reads no other field of from.
+func setOf(profiles Profiles, from *Set) *Set {
+	set := NewSet(from.Secrets)
+	set.Head, set.observed = from.Head, from.observed
+	set.Refused, set.Pending, set.versions = from.Refused, from.Pending, from.versions
+	set.rules, set.kinds = profiles.proxyRules(from.Secrets), profiles.Kinds()
 	return set
 }
 
@@ -1019,8 +1137,6 @@ func NewSet(secrets map[string]Secret) *Set {
 		if s.secret.Admin {
 			admin = "\tadmin=true"
 		}
-		// The project and project-channels fields: both are written only by a secret that
-		// carries the tag, project first.
 		projectTags := ""
 		if s.secret.Project != "" {
 			projectTags = "\tproject=" + s.secret.Project
@@ -1040,11 +1156,27 @@ func NewSet(secrets map[string]Secret) *Set {
 		default:
 			fmt.Fprintf(digest, "%s\t%s\t%s\t%s\t%s\t%s%s%s%s%s%s\n", s.secret.Name, s.secret.Owner, s.secret.Tier, s.secret.Source, s.secret.MaxGrant, s.secret.GitHubOwners, requesters, scopes, admin, projectTags, judge)
 		}
-		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "") {
+		if s.secret.RequesterRole != "" {
+			fmt.Fprintf(digest, "%s\trequester-role=%s\n", s.secret.Name, s.secret.RequesterRole)
+		}
+		if s.secret.ProfileDigest != "" && (s.secret.Profile != nil || s.secret.Proxy != "" || s.secret.OneLiveToken) {
 			fmt.Fprintf(digest, "%s\tprofile=%s\n", s.secret.Name, s.secret.ProfileDigest)
 		}
 	}
 	return &Set{Version: hex.EncodeToString(digest.Sum(nil)), Secrets: secrets}
+}
+
+// ValidRequesterRole reports whether role is one placement label in a source tag or broker setting.
+func ValidRequesterRole(role string) bool {
+	return record.ValidService(role) && role[0] != '-' && role[len(role)-1] != '-'
+}
+
+func requesterRoleDigest(digest, role string) string {
+	if role == "" {
+		return digest
+	}
+	sum := sha256.Sum256([]byte(digest + "\trequester-role=" + role))
+	return hex.EncodeToString(sum[:])
 }
 
 // ServiceOwned reports whether the set serves name as a registered service's secret. Who is a

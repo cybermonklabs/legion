@@ -1,83 +1,82 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "@legion/contracts";
+import type { IssueTimeline, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
+import { SegmentedControl } from "@legion/design/ui";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, type RefObject, Suspense } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { displayTree } from "../../../__tests__/display-trees";
+import { onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
+import { lostConnectionReads } from "../../../api/event-refresh";
 import {
   artifactBlocksQuery,
+  issueAsksQuery,
   issueCoverageQuery,
+  issueMilestonesQuery,
   issueResultsQuery,
+  issueStepsQuery,
+  issueTimelineQuery,
   whoAmIQuery,
 } from "../../../api/queries";
-import type { Artifact, ArtifactBlock, IssueDetails } from "../../../api/types";
+import { refreshQueries } from "../../../api/query-refresh";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { abortOnReaderAct } from "../../../components/reader-acts";
+import { useKeymapScope } from "../../../hooks/keymap";
+import { focusPageMain } from "../../../lib/roving";
 import { pageFocusedRow } from "../../../theme/classes";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import type { IssueRoute } from "../../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { useKeymapScope } from "../../shell/keymap";
+import { stepRecord } from "../../steps/step-record-fixture";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
+import { conversationPath } from "../decisions-filter/decisions-parts";
 import { firstLineOf } from "../first-line";
 import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
-import { FirstLine } from "../node-line";
-import { NO_FAILED_READS } from "../outline-reads";
+import { NoTooltips } from "../NoTooltips";
 import {
+  ANSWER_LINES,
   BLOCK_ATTRIBUTE_LABELS,
   CONTROL_LABELS,
   EMPTY_STATE_LINES,
   NODE_TYPE_NAMES,
   type NodeType,
+  nodeFactLabel,
   PLAN_WORDS,
+  PRESET_NAMES,
   STATE_LINES,
 } from "../page-words";
-import {
-  blockReads,
-  Publisher,
-  publishedChips,
-  publishedNames,
-  publishingNames,
-} from "../projection-fixture";
+import { blockReads, Publisher, publishedChips, publishedNames } from "../projection-fixture";
 import { ProvidersSlot } from "../slots/providers";
 import { ViewStage } from "../slots/stage";
 import { ViewPlanSlot } from "../slots/view-plan";
 import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
-import { issueAsksQuery } from "../useIssueTree";
+import {
+  childIssue,
+  pullRequest,
+  timelineDocument,
+  timelineRead,
+  timelineRun,
+  timelineTask,
+} from "../timeline/timeline-fixture";
+import { TIMELINE_WORDS } from "../timeline/timeline-words";
+import { NO_FAILED_READS } from "../tree-read-state";
+import { useIssueKeymap } from "../useIssueKeymap";
+import { axisFor, axisTicksFor } from "./GanttChart";
+import { type GanttTick, wallClock } from "./gantt-time";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
-
-/**
- * What the Plan filter's body draws: it opens on the chart of time - one bar per step, after
- * every step it needs, each row saying what it needs, that it holds no size and what it serves
- * - and one control switches to the ordered steps, which are the outline's own rows; a cycle is
- * one line that lists its tasks.
- *
- * The nodes are built as `presets.ts`'s `filterView` leaves them for the Plan filter: each task
- * a row of its own, the statement it serves its parent line, and any further statement a chip
- * naming what it is also under; and each chip carries the reading the tree names its target by,
- * made by the page's own rule (`tree-drafts.ts`'s `treeContext`) from the reads the page names
- * the tasks and the statements from (`planReads`). The body is drawn under the names store, with
- * what the page publishes for those tasks, their statements and their chips, by that rule too
- * (`publishedPlan`): the view draws the names the store projects from it and names no edge
- * itself.
- *
- * Two cases draw the Plan view's slot itself (`slots/view-plan.tsx`), over a query client that
- * holds the reads the issue's tree is built from, for what the slot hands the body as the reads
- * change: the body kept mounted, and a refused read's line and Retry.
- */
 
 const KEY = "CORE-1";
 const PLAN = "plan-md";
 const SPEC = "spec-md";
 
-/** happy-dom answers every media query against its own window; the tree reads one to tell the
- *  width it is read at (`IssueTree.tsx`'s `ZOOMED_TREE_QUERY`), so a test sets it. */
 function setViewport(width: number): void {
   window.matchMedia = ((query: string) => {
     const max = /max-width:\s*([\d.]+)px/.exec(query)?.[1];
@@ -102,9 +101,6 @@ afterEach(() => {
   window.matchMedia = originalMatchMedia;
 });
 
-// The steps are the outline's rows, whose chips draw nothing until the markdown engine has
-// answered (`NodeRow.tsx`'s `Chip`): loaded once before the tests, as the row's own tests load
-// it, so a reading of a chip under Steps reads the chip and not the engine's first load.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -113,20 +109,16 @@ function taskRef(blockId: string): string {
   return `dispatch://${KEY}/artifact/${PLAN}#b-${blockId}`;
 }
 
-/** The chip the tree draws for one `needs` pointer of a task's block (`tree-drafts.ts`'s
- *  `placeBlocks`), under the attribute's own word; `issue` names it as the tree names the task it
- *  points at, once a test has built every task. */
 function need(blockId: string): NodeChip {
   return {
     answered: true,
     gone: false,
     label: BLOCK_ATTRIBUTE_LABELS.needs,
+    localNeedId: blockNodeId(PLAN, blockId),
     ref: taskRef(blockId),
   };
 }
 
-/** One statement, as a task's row holds the parent the filter draws as no row: its words, and
- *  the server's reading of them, which a line under Steps is projected from. */
 function serves(blockId: string, words: string): ParentLine {
   const tree = displayTree(words);
   return {
@@ -138,11 +130,6 @@ function serves(blockId: string, words: string): ParentLine {
   };
 }
 
-/** The reads the page names `nodes` from (`blockReads`): the issue's read, which holds the spec
- *  and the plan (`issueRead`); the server's reading of each node's words, the node's own where
- *  it holds one, as a statement does (`serves`), and that of its text where it holds none, since
- *  the server sends one for every block it answers for; and each of `gone` answered as gone, as
- *  the read answers for a block a write removed. */
 function planReads(
   nodes: readonly (ParentLine | TreeNode)[],
   gone: readonly string[] = []
@@ -160,9 +147,6 @@ function planReads(
   };
 }
 
-/** The reads the page names a plan's `tasks` from (`planReads`): each task, each statement a
- *  task serves as its parent, and each task a chip of theirs points at that none of them is,
- *  which the read answers gone. */
 function tasksReads(tasks: readonly TreeNode[]): IssueTreeReads {
   const held = new Set(tasks.map((one) => one.reference));
   return planReads(
@@ -171,14 +155,6 @@ function tasksReads(tasks: readonly TreeNode[]): IssueTreeReads {
   );
 }
 
-/** The chip of `statement` on a task that is also under it, as the tree names the statement
- *  (`treeContext`'s `chipOf`) from the reads the page names it from (`planReads`). */
-function alsoUnder(statement: ParentLine): NodeChip {
-  return treeContext(planReads([statement])).chipOf(statement.reference ?? "");
-}
-
-/** One plan task, by its block id: what it needs, by their block ids, and the statement it
- *  serves, where the plan gives it one. */
 function task(
   blockId: string,
   {
@@ -206,17 +182,12 @@ function task(
   };
 }
 
-/** The issue's root over a test's tasks, each `needs` chip named as the tree names it, from the
- *  reads the page names the tasks from (`tasksReads`, `treeContext`'s `chipOf`), with its label
- *  spread into a chip of its own, as the filter's view hands the tree over. */
 function issue(tasks: readonly TreeNode[]): TreeNode {
   const { chipOf } = treeContext(tasksReads(tasks));
   const children = tasks.map((one) => ({
     ...one,
     chips: one.chips.map((chip) =>
-      chip.label === BLOCK_ATTRIBUTE_LABELS.needs
-        ? { ...chipOf(chip.ref), label: chip.label }
-        : chip
+      chip.label === BLOCK_ATTRIBUTE_LABELS.needs ? { ...chip, ...chipOf(chip.ref) } : chip
     ),
   }));
   return {
@@ -236,26 +207,22 @@ function issue(tasks: readonly TreeNode[]): TreeNode {
   };
 }
 
-/** The page's own `issue` scope, which every key of the body is registered in. */
 function IssueScope(): ReactNode {
   useKeymapScope("issue");
   return null;
 }
 
-/** What the page would hold of the reader's place: the address, and the node Details draws. */
+function IssueKeys(): ReactNode {
+  useIssueKeymap(KEY);
+  return null;
+}
+
 function Place(): ReactNode {
   const { hash, pathname } = useLocation();
   const focused = useFocusedNode();
   return <output data-focused={focused?.id ?? ""} data-path={`${pathname}${hash}`} data-place="" />;
 }
 
-/** What the page publishes for `tasks`, by its own rule (`issue-tree.ts`'s `chipNaming`, as
- *  `targetNaming` names the read's targets): each task, and each statement a task serves as its
- *  parent, by the chip the tree names it by from the reads the page names them from
- *  (`tasksReads`, `treeContext`'s `chipOf`), whose reading the names store projects the line a
- *  chip of the chart names it by from (`KnownReferences.lines`); each chip the tasks hold, a
- *  `needs` chip and one of a statement a task is also under, by the reading it carries; and every
- *  one of their addresses as one the page asks for. */
 function publishedPlan(tasks: readonly TreeNode[]): PublishedReferences {
   const { chipOf } = treeContext(tasksReads(tasks));
   return publishedChips(
@@ -268,51 +235,54 @@ function publishedPlan(tasks: readonly TreeNode[]): PublishedReferences {
   );
 }
 
-/** The plan document, as the issue's read names it. */
 const PLAN_ARTIFACT = "artifact-plan";
 
-/** Both reads answered, which every case draws under unless it gives another. */
 const ANSWERED: PlanReads = { state: "answered" };
 
-/** A body `renderBody` drew, with `redraw`, which draws it again over another `root` and `reads`,
- *  and where a case gives it, another `published`. */
+interface BodyGiven {
+  readonly filtered?: boolean;
+}
+
 type DrawnBody = RenderResult & {
-  readonly redraw: (root: TreeNode, reads: PlanReads, published?: PublishedReferences) => void;
+  readonly redraw: (
+    root: TreeNode,
+    reads: PlanReads,
+    published?: PublishedReferences,
+    given?: BodyGiven
+  ) => void;
 };
 
-/** Draws the body over `root`, the view's tasks, in the stage the page draws a view in
- *  (`slots/stage.tsx`), which keeps the focus in the view. `plan` is the whole plan's tasks, which the
- *  order and the chart's places are worked out from (`slots/view-plan.tsx`): the view's own
- *  tasks unless a case draws the view a words filter leaves. `reveal` is the chain down to the
- *  node the address names. `written` is the block ids of the plan document in the order they
- *  are written, as the page's own blocks read holds them (`useIssueTree.ts`); where a case gives
- *  none the page holds no document, as on a tree drawn before that read answered. `reads` is
- *  how the plan's and the spec's blocks reads stand, as the slot hands them on
- *  (`slots/view-plan.tsx`): answered unless a case gives another. `published` is what the page
- *  publishes of its batched names read, which is published to the names store the body is drawn
- *  under and handed to the body, as the slot hands it: what it publishes for the whole plan
- *  (`publishedPlan`) where a case gives nothing else, one value for as long as the tree it is
- *  drawn over is the same, as the page's is. `client` is the query client, by default one whose
- *  reads never go stale. `container` is the element the body is drawn in, by default one the
- *  test adds to the page. `redraw` draws the same body again where it is mounted, over another
- *  `root` and `reads`, as the slot does when the issue's reads change. */
 function renderBody(
   root: TreeNode,
   {
+    addressActs,
     client: given,
     container,
+    keys = false,
+    milestones = [],
     plan,
     published,
     reads = ANSWERED,
     reveal,
+    sizes,
+    timeline = timelineRead(),
+    wrap,
     written,
-  }: {
+    ...beside
+  }: BodyGiven & {
+    addressActs?: RefObject<AbortController | undefined>;
     client?: QueryClient;
     container?: HTMLElement;
+    keys?: boolean;
+    milestones?: readonly MilestoneRead[] | null;
     plan?: readonly TreeNode[];
     published?: PublishedReferences;
     reads?: PlanReads;
     reveal?: readonly TreeNode[];
+    sizes?: Readonly<Record<string, number>>;
+    timeline?: IssueTimeline;
+    /** What the body is drawn inside, for a case that needs a Suspense boundary over it. */
+    wrap?: (drawn: ReactNode) => ReactNode;
     written?: readonly string[];
   } = {}
 ): DrawnBody {
@@ -321,12 +291,19 @@ function renderBody(
     new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
+  client.setQueryData(issueTimelineQuery(KEY).queryKey, timeline);
+  if (milestones !== null) client.setQueryData(issueMilestonesQuery(KEY).queryKey, [...milestones]);
   const artifacts = new Map<string, Artifact>();
-  if (written !== undefined) {
+  const blockIds =
+    written ??
+    (sizes === undefined
+      ? undefined
+      : (plan ?? root.children).map((one) => one.id.slice(`${PLAN}#b-`.length)));
+  if (blockIds !== undefined) {
     artifacts.set(PLAN, { id: PLAN_ARTIFACT, slug: PLAN } as Artifact);
     client.setQueryData(
-      ["artifact", PLAN_ARTIFACT, "blocks"],
-      written.map((id) => ({ id }))
+      artifactBlocksQuery(PLAN_ARTIFACT).queryKey,
+      blockIds.map((id) => taskBlock(id, sizes?.[id]))
     );
   }
   const publications = new WeakMap<TreeNode, PublishedReferences>();
@@ -335,7 +312,13 @@ function renderBody(
     publications.set(shown, held);
     return held;
   };
-  const draw = (shown: TreeNode, held: PlanReads, names: PublishedReferences): ReactNode => (
+  const theIssue = issueRead();
+  const draw = (
+    shown: TreeNode,
+    held: PlanReads,
+    names: PublishedReferences,
+    { filtered = false }: BodyGiven
+  ): ReactNode => (
     <ReferenceNamesProvider>
       <MemoryRouter>
         <QueryClientProvider client={client}>
@@ -343,17 +326,21 @@ function renderBody(
             <MarginProvider>
               <FocusedNodeProvider>
                 <IssueScope />
+                {keys ? <IssueKeys /> : null}
                 <Place />
                 <Publisher published={names} />
-                <ViewStage>
+                <ViewStage {...(addressActs === undefined ? {} : { acts: addressActs })}>
                   <PlanFilterBody
+                    {...(addressActs === undefined ? {} : { addressActs })}
                     artifacts={artifacts}
                     context={new Set()}
                     emptyLine={EMPTY_STATE_LINES.plan}
+                    filtered={filtered}
                     filtering
                     focusReveal
                     holdsEscape={false}
                     isClosed={false}
+                    issue={theIssue}
                     namesLine={NO_FAILED_READS}
                     onEditing={() => {}}
                     plan={plan ?? shown.children}
@@ -371,20 +358,28 @@ function renderBody(
       </MemoryRouter>
     </ReferenceNamesProvider>
   );
+  const drawn = (
+    shown: TreeNode,
+    held: PlanReads,
+    names: PublishedReferences,
+    given: BodyGiven
+  ): ReactNode => {
+    const body = draw(shown, held, names, given);
+    return wrap === undefined ? body : wrap(body);
+  };
   const view = render(
-    draw(root, reads, published ?? publishedFor(root)),
-    container === undefined ? {} : { container }
+    drawn(root, reads, published ?? publishedFor(root), beside),
+    container === undefined ? { wrapper: NoTooltips } : { container, wrapper: NoTooltips }
   );
   return {
     ...view,
-    redraw: (shown, held, names) => view.rerender(draw(shown, held, names ?? publishedFor(shown))),
+    redraw: (shown, held, names, given) =>
+      view.rerender(drawn(shown, held, names ?? publishedFor(shown), given ?? beside)),
   };
 }
 
 const D = (blockId: string): string => blockNodeId(PLAN, blockId);
 
-/** The ids of the rows the body drew, in the order it drew them: in the chart a cycle's row too,
- *  by the task it stands for. */
 function rowIds(container: HTMLElement): (string | null)[] {
   return [...container.querySelectorAll("[data-node-row]")].map((row) =>
     row.getAttribute("data-node-id")
@@ -399,155 +394,168 @@ function rowOf(view: RenderResult, blockId: string): HTMLElement {
   return row;
 }
 
-/** Which row holds the focus, by its node's id: for a cycle's row, the task it stands for. */
 function focusedRow(): string | null {
   return document.activeElement?.getAttribute("data-node-id") ?? null;
 }
 
 async function showSteps(view: RenderResult): Promise<void> {
-  await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.steps }));
+  await userEvent.click(view.getByRole("button", { name: "Tasks" }));
 }
 
-// The Plan filter opens on the chart, and its one control switches to the ordered steps: one bar
-// per task, starting after every task it needs has ended, each bar labelled with the task's
-// first line, and a task with no size a short bar marked No size.
-test("the plan opens on the chart: one bar per step, each after every step it needs", () => {
+function timelineRows(container: HTMLElement): (string | null)[] {
+  return [...container.querySelectorAll("[data-timeline-task]")].map((row) =>
+    row.getAttribute("data-timeline-task")
+  );
+}
+
+function focusedTimelineRow(): string | null {
+  return document.activeElement?.getAttribute("data-timeline-task") ?? null;
+}
+
+const RUNS_CARD = '[data-testid="plan-runs"]';
+
+/** Whether a task's card of steps and runs is open, or undefined when the view draws none. */
+function runsOpen(container: HTMLElement, task: string): boolean | undefined {
+  const card = container.querySelector(`${RUNS_CARD}[data-plan-task="${task}"]`);
+  return card === null ? undefined : cardOpen(card);
+}
+
+function cardOpen(card: Element): boolean {
+  return card.querySelector("button[aria-expanded]")?.getAttribute("aria-expanded") === "true";
+}
+
+function openRunsCard(inside: Element | null | undefined): Element | undefined {
+  const card = inside?.closest(RUNS_CARD);
+  return card !== null && card !== undefined && cardOpen(card) ? card : undefined;
+}
+
+function anyRunsOpen(container: HTMLElement): boolean {
+  return [...container.querySelectorAll(RUNS_CARD)].some(cardOpen);
+}
+
+const WRITTEN = ["t1", "t2", "t3"] as const;
+
+const TIMELINE = timelineRead([
+  timelineTask("t1", { estimate_minutes: 30 }),
+  timelineTask("t3", { estimate_minutes: 30, needs: ["t1"] }),
+  timelineTask("t2", { estimate_minutes: 30, needs: ["t3"] }),
+]);
+
+const TWO_TASKS = timelineRead([timelineTask("t1"), timelineTask("t2", { needs: ["t1"] })]);
+
+const MINUTE = 60_000;
+
+/** Every task of the three-task plans below holds a size of 30 minutes. */
+const HALF_HOURS = { t1: 30, t2: 30, t3: 30 } as const;
+
+test("the plan opens on the timeline in the order of its steps, and under Tasks its steps stand after every step they need", async () => {
   setViewport(1440);
-  // The plan writes the third task first: the third needs the first, and the second the third.
   const whole = issue([
     task("t3", { needs: ["t1"], parentLine: serves("r2", "The outline draws one body") }),
     task("t1", { parentLine: serves("r1", "The page draws the conversation") }),
     task("t2", { needs: ["t3"], parentLine: serves("r1", "The page draws the conversation") }),
   ]);
-  const view = renderBody(whole);
-  let start: string | null = null;
+  const written = ["t2", "t1", "t3"].map((key) => TIMELINE.tasks.find((one) => one.key === key));
+  const view = renderBody(whole, {
+    sizes: HALF_HOURS,
+    timeline: { ...TIMELINE, tasks: written.filter((one) => one !== undefined) },
+  });
   try {
-    expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(1);
+    expect(view.container.querySelectorAll("[data-timeline]")).toHaveLength(1);
     expect(view.getByRole("button", { name: PLAN_WORDS.chart }).getAttribute("aria-pressed")).toBe(
       "true"
     );
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
-      "false"
-    );
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("false");
+    expect(timelineRows(view.container)).toEqual(["t1", "t3", "t2"]);
+    await showSteps(view);
+    expect(view.container.querySelectorAll("[data-timeline]")).toHaveLength(0);
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
-    // One bar per step, and each starts one unit after the step it needs: today's model holds
-    // no size, so a bar is one unit long and its row says so.
-    expect(
-      ["t1", "t3", "t2"].map((id) => [
-        rowOf(view, id).getAttribute("data-plan-start"),
-        rowOf(view, id).querySelectorAll("[data-plan-bar]").length,
-        rowOf(view, id).querySelector("[data-plan-no-size]")?.textContent,
-        rowOf(view, id).querySelector("[data-plan-bar]")?.getAttribute("style"),
-      ])
-    ).toEqual([
-      ["0", 1, PLAN_WORDS.no_size, expect.stringContaining("left: 0%")],
-      ["1", 1, PLAN_WORDS.no_size, expect.stringContaining("left: 33.3")],
-      ["2", 1, PLAN_WORDS.no_size, expect.stringContaining("left: 66.6")],
-    ]);
-    // The row is named by what it draws, which begins with the task's first line, and says
-    // what the step needs and the statement it serves, as a chip holding a link to that
-    // statement.
-    const step = rowOf(view, "t3");
-    expect(step.querySelector("[data-node-words]")?.textContent).toBe("Task t3");
-    expect(
-      [...step.querySelectorAll("[data-plan-need]")].map((one) => [
-        one.getAttribute("data-plan-need"),
-        one.textContent,
-      ])
-    ).toEqual([[D("t1"), "Task t1"]]);
-    expect(
-      [...step.querySelectorAll("[data-plan-serve]")].map((one) => [
-        one.textContent,
-        one.querySelector("a")?.getAttribute("href"),
-      ])
-    ).toEqual([["The outline draws one body", `/issues/${KEY}/spec#b-r2`]]);
-    expect(rowOf(view, "t1").querySelectorAll("[data-plan-need]")).toHaveLength(0);
-    // The chart is the one tree of the page, and one row of it is in the tab order.
-    expect(view.container.querySelectorAll('[role="tree"]')).toHaveLength(1);
-    expect(
-      [...view.container.querySelectorAll('[role="treeitem"][tabindex="0"]')].map((row) =>
-        row.getAttribute("data-node-id")
-      )
-    ).toEqual([D("t1")]);
-    // A curve for each need between two bars.
-    expect(view.container.querySelectorAll("[data-plan-link]")).toHaveLength(2);
-    start = rowOf(view, "t2").getAttribute("data-plan-start");
+    expect(rowOf(view, "t3").querySelector("[data-node-words]")?.textContent).toStartWith(
+      "Task t3"
+    );
   } finally {
     view.unmount();
   }
-  // The words filter leaves the view the last step alone: the chart draws that step alone, where
-  // it stands on the whole plan, and names after "needs" the step it needs, which it does not
-  // draw; no curve joins it to a bar that is not drawn.
-  const filtered = renderBody(
-    { ...whole, children: whole.children.filter((one) => one.id === D("t2")), held: 1 },
-    { plan: whole.children }
-  );
-  try {
-    expect(rowIds(filtered.container)).toEqual([D("t2")]);
-    const last = rowOf(filtered, "t2");
-    expect(last.getAttribute("data-plan-start")).toBe(start);
-    expect(last.querySelector("[data-plan-bar]")?.getAttribute("style")).toContain("left: 66.6");
-    expect(
-      [...last.querySelectorAll("[data-plan-need]")].map((one) => [
-        one.getAttribute("data-plan-need"),
-        one.textContent,
-      ])
-    ).toEqual([[D("t3"), "Task t3"]]);
-    expect(filtered.container.querySelectorAll("[data-plan-link]")).toHaveLength(0);
-  } finally {
-    filtered.unmount();
-  }
-  // A need whose chip the tree's names read has not answered yet (`answered: false`, no
-  // reading): the row names no need and draws no "needs" with nothing after it, and the curves
-  // still join the bars, whatever the names.
-  const unanswered = renderBody({
-    ...whole,
-    children: whole.children.map((one) => ({
-      ...one,
-      chips: one.chips.map((chip) => ({ ...chip, answered: false, reading: undefined })),
-    })),
-  });
-  try {
-    for (const blockId of ["t3", "t2"]) {
-      const row = rowOf(unanswered, blockId);
-      expect(row.querySelectorAll("[data-plan-need]")).toHaveLength(0);
-      expect(row.querySelector("[data-plan-facts]")?.textContent).not.toContain(PLAN_WORDS.needs);
-    }
-    expect(unanswered.container.querySelectorAll("[data-plan-link]")).toHaveLength(2);
-  } finally {
-    unanswered.unmount();
-  }
-  // A first line `firstLineOf` cuts inside its sentence is drawn with an ellipsis, on the bar's
-  // row and in a cycle's line, as the outline's row draws the same task under "Steps"
-  // (`drawnLine`).
   const long = (blockId: string): string =>
     `Task ${blockId} ${"carries its one sentence on ".repeat(5)}to its end`;
-  const cut = (blockId: string): string => {
+  const cutLine = (blockId: string): string => {
     const first = firstLineOf(long(blockId));
     expect(first.cut).toBe(true);
     return `${first.line}…`;
   };
   const cutView = renderBody(
     issue([
-      { ...task("t1"), text: long("t1") },
+      task("t1"),
       { ...task("t2", { needs: ["t3"] }), text: long("t2") },
       task("t3", { needs: ["t2"] }),
     ])
   );
   try {
-    expect(rowOf(cutView, "t1").querySelector("[data-node-words]")?.textContent).toBe(cut("t1"));
+    await showSteps(cutView);
     expect(
       [...cutView.container.querySelectorAll("[data-plan-cycle] a")].map((one) => one.textContent)
-    ).toEqual([cut("t2"), "Task t3"]);
+    ).toEqual([cutLine("t2"), "Task t3"]);
   } finally {
     cutView.unmount();
   }
 });
 
-// A task is named by its own one line, projected from its words as the outline projects its
-// folded line (`useTaskLine`), not by its stored text: the cycle line names a task whose words
-// hold markdown by those words as they read, with no syntax of the source. Every other row's
-// tasks have plain words, which read the same either way.
+test("a words filter draws on the timeline the rows of the view's tasks alone", () => {
+  setViewport(1440);
+  const whole = issue([task("t1"), task("t3", { needs: ["t1"] }), task("t2", { needs: ["t3"] })]);
+  const view = renderBody(
+    { ...whole, children: whole.children.filter((one) => one.id === D("t2")), held: 1 },
+    {
+      filtered: true,
+      plan: whole.children,
+      sizes: HALF_HOURS,
+      timeline: timelineRead([
+        ...TIMELINE.tasks,
+        timelineTask("x", { estimate_minutes: null, in_plan: false, label: "Other" }),
+      ]),
+    }
+  );
+  try {
+    expect(timelineRows(view.container)).toEqual(["t2"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Chart or Tasks is the package's SegmentedControl, named Plan, in the page's colours", () => {
+  setViewport(1440);
+  const probe = render(
+    <SegmentedControl
+      label="Probe"
+      onChange={() => {}}
+      parts={[
+        { label: "Chart", value: "chart" },
+        { label: "Tasks", value: "steps" },
+      ]}
+      size="page"
+      value="chart"
+    />
+  );
+  const look = [probe.getByRole("group"), ...probe.getAllByRole("button")].map(
+    (part) => part.className
+  );
+  probe.unmount();
+  const view = renderBody(issue([task("t1", { parentLine: serves("r1", "The page draws") })]));
+  try {
+    const plan = view.getByRole("group", { name: PRESET_NAMES.plan });
+    expect(
+      [plan, ...within(plan).getAllByRole("button")].map((part) => part.className),
+      "the switch and its two parts draw as the package's SegmentedControl"
+    ).toEqual(look);
+    expect(
+      [plan, ...within(plan).getAllByRole("button")].map((part) => part.dataset.palette),
+      "the switch and its two parts draw in the page's palette"
+    ).toEqual(["page", "page", "page"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a cycle names a task by its projected line, not its stored marks", async () => {
   setViewport(1440);
   const view = renderBody(
@@ -557,6 +565,7 @@ test("a cycle names a task by its projected line, not its stored marks", async (
     ])
   );
   try {
+    await showSteps(view);
     await waitFor(() =>
       expect(
         [...view.container.querySelectorAll("[data-plan-cycle] a")].map((one) => one.textContent)
@@ -567,207 +576,266 @@ test("a cycle names a task by its projected line, not its stored marks", async (
   }
 });
 
-// A step's line is the task's own one line, read as the outline reads the same task's folded
-// line (`useTaskLine`, `node-line.tsx`'s `useNodeLine`), and no title over one record: an
-// address of another node in it reads by the name the page published for that node from its
-// batched read, an issue's key and then its title, and not as its short form, as the line the
-// names store projects beside the task's name reads it (`KnownReferences.lines`).
-test("a step's line reads a reference by its target's name, as the task's folded line does", async () => {
-  setViewport(1440);
-  const cited = "dispatch://CORE-2";
-  const names = new Map([[cited, "Ship the release"]]);
-  const words = `Wait for ${cited} to land.`;
-  const tree = displayTree(words);
-  const waiting: TreeNode = { ...task("t1"), text: words, ...(tree === undefined ? {} : { tree }) };
-  const root = issue([waiting]);
-  // What the page publishes for the plan, and the name its batched read gave the issue the task
-  // cites, as one value, as the page's one read publishes both.
-  const plan = publishedPlan(root.children);
-  const issueName = publishedNames(names);
-  const published: PublishedReferences = {
-    ...plan,
-    asked: new Set([...plan.asked, ...issueName.asked]),
-    readings: new Map([...plan.readings, ...issueName.readings]),
-  };
-  const line = "Wait for CORE-2 Ship the release to land.";
-  const view = renderBody(root, { published });
-  try {
-    await waitFor(() =>
-      expect(rowOf(view, "t1").querySelector("[data-node-words]")?.textContent).toBe(line)
-    );
-  } finally {
-    view.unmount();
-  }
-  const folded = render(<FirstLine node={waiting} />, { wrapper: publishingNames(names) });
-  try {
-    await waitFor(() =>
-      expect(folded.container.querySelector("[data-node-first-line]")?.textContent).toBe(line)
-    );
-  } finally {
-    folded.unmount();
-  }
-});
-
-// A task's serves chips can repeat: two chips of one task can carry the same words, or the same
-// reference, since the server refuses a pointer named twice only by its raw value. The row draws
-// each of them, and React is never handed two chips under one key, which would drop or reorder
-// one of them as the row is drawn again. A chip's words are the line the names store projects
-// for its statement (`KnownReferences.lines`), so two chips carry the same words where two
-// statements read the same.
-test("a bar draws every serves chip, two with the same words or the same reference included", () => {
-  setViewport(1440);
-  // A chip of a statement the task is also under, carrying the reading the tree names the
-  // statement by (`alsoUnder`), which the page publishes for it (`publishedPlan`).
-  const same = serves("r3", "The same statement");
-  const errors = spyOn(console, "error");
-  const view = renderBody(
-    issue([
-      {
-        ...task("t1"),
-        alsoUnder: [
-          alsoUnder(serves("r4", "Same words")),
-          alsoUnder(serves("r5", "Same words")),
-          alsoUnder(same),
-          alsoUnder(same),
-        ],
-      },
-    ])
-  );
-  try {
-    expect(
-      [...rowOf(view, "t1").querySelectorAll("[data-plan-serve]")].map((one) => [
-        one.textContent,
-        one.querySelector("a")?.getAttribute("href"),
-      ])
-    ).toEqual([
-      ["Same words", `/issues/${KEY}/spec#b-r4`],
-      ["Same words", `/issues/${KEY}/spec#b-r5`],
-      ["The same statement", `/issues/${KEY}/spec#b-r3`],
-      ["The same statement", `/issues/${KEY}/spec#b-r3`],
-    ]);
-    expect(
-      errors.mock.calls
-        .map((call) => call.map(String).join(" "))
-        .filter((said) => said.includes("same key")),
-      "React was handed two serves chips of one task under one key"
-    ).toEqual([]);
-  } finally {
-    view.unmount();
-    errors.mockRestore();
-  }
-});
-
-// The chart's bars are reached in order with the keyboard, by the outline's keys.
-test("the keys reach the bars in order, and the focused step's facts go to Details", async () => {
+test("a plan task's row puts its task in Details by a key or a press, Enter shuts and opens its details with a link to its text, and a row out of the plan does neither", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const view = renderBody(
-    issue([
-      task("t1", { parentLine: serves("r1", "The page draws the conversation") }),
-      task("t2", { needs: ["t1"] }),
-      task("t3", { needs: ["t2"] }),
-    ])
-  );
+  const second = task("t2", { needs: ["t1"] });
+  const view = renderBody(issue([task("t1"), second]), {
+    timeline: timelineRead([
+      timelineTask("t1", { outputs: [pullRequest(4)] }),
+      timelineTask("t2", { needs: ["t1"] }),
+      timelineTask("x", { estimate_minutes: null, in_plan: false, label: "Other work" }),
+    ]),
+    written: ["t1", "t2"],
+  });
   try {
     const place = view.container.querySelector("[data-place]");
-    act(() => rowOf(view, "t1").focus());
-    expect(place?.getAttribute("data-focused")).toBe(D("t1"));
-    await user.keyboard("{ArrowDown}");
-    expect(focusedRow()).toBe(D("t2"));
-    expect(place?.getAttribute("data-focused")).toBe(D("t2"));
+    const facts = () => [place?.getAttribute("data-focused"), place?.getAttribute("data-path")];
+    const row = (key: string): HTMLElement => {
+      const drawn = view.container.querySelector<HTMLElement>(`[data-timeline-task="${key}"]`);
+      if (drawn === null) throw new Error(`the timeline draws no row for ${key}`);
+      return drawn;
+    };
+    const start = place?.getAttribute("data-path");
+    act(() => row("t1").focus());
+    expect(facts()).toEqual([D("t1"), start]);
     await user.keyboard("j");
-    expect(focusedRow()).toBe(D("t3"));
-    await user.keyboard("j");
-    expect(focusedRow()).toBe(D("t3"));
-    await user.keyboard("k");
-    expect(focusedRow()).toBe(D("t2"));
-    await user.keyboard("{Home}");
-    expect(focusedRow()).toBe(D("t1"));
-    await user.keyboard("{End}");
-    expect(focusedRow()).toBe(D("t3"));
-    // The tab stop follows the reader, so Tab back into the chart lands where they stood.
-    expect(
-      [...view.container.querySelectorAll('[role="treeitem"][tabindex="0"]')].map((row) =>
-        row.getAttribute("data-node-id")
-      )
-    ).toEqual([D("t3")]);
-    // `f` reaches the statement a step serves, which is in no tab order of its own.
-    await user.keyboard("{Home}f");
-    expect(document.activeElement?.getAttribute("href")).toBe(`/issues/${KEY}/spec#b-r1`);
-    // Escape gives the row back from its link, and leaves the chart from the row, as the
-    // outline's Escape does.
-    await user.keyboard("{Escape}");
-    expect(focusedRow()).toBe(D("t1"));
-    await user.keyboard("{Escape}");
-    expect(document.activeElement).toBe(document.body);
-    // Tab from the page itself enters the chart at its one tab stop, the row the reader last
-    // stood on, as Tab enters the outline (`useTreeKeymap.ts`'s `tree-enter`): after Escape the
-    // same Tab goes back to the row under either drawing.
-    await user.keyboard("{Tab}");
-    expect(focusedRow()).toBe(D("t1"));
-    await user.keyboard("{End}{Escape}");
-    expect(document.activeElement).toBe(document.body);
-    await user.keyboard("{Tab}");
-    expect(focusedRow()).toBe(D("t3"));
-    // A focus inside a row takes that row, as a pointer going down on a statement's link does
-    // while another row holds the focus: Details and the one tab stop go with it.
-    act(() => rowOf(view, "t2").focus());
-    expect(place?.getAttribute("data-focused")).toBe(D("t2"));
-    const link = rowOf(view, "t1").querySelector<HTMLElement>("a[href]");
-    expect(link?.getAttribute("href")).toBe(`/issues/${KEY}/spec#b-r1`);
-    act(() => link?.focus());
-    expect(document.activeElement).toBe(link);
-    expect(place?.getAttribute("data-focused")).toBe(D("t1"));
-    expect(
-      [...view.container.querySelectorAll('[role="treeitem"][tabindex="0"]')].map((row) =>
-        row.getAttribute("data-node-id")
-      )
-    ).toEqual([D("t1")]);
-    // Enter on a step goes to it in the conversation, where it is edited.
-    act(() => rowOf(view, "t2").focus());
+    expect([focusedTimelineRow(), ...facts()]).toEqual(["t2", D("t2"), start]);
+    const opened = (key: string) => row(key).querySelector("[data-timeline-open]") !== null;
+    expect(opened("t2")).toBe(true);
     await user.keyboard("{Enter}");
-    expect(place?.getAttribute("data-path")).toBe(`/issues/${KEY}/conversation#b-t2`);
+    expect([opened("t2"), ...facts()]).toEqual([false, D("t2"), start]);
+    await user.keyboard("{Enter}");
+    expect([opened("t2"), ...facts()]).toEqual([true, D("t2"), start]);
+    expect(row("t2").querySelector("[data-timeline-text]")?.getAttribute("href")).toBe(
+      conversationPath(second)
+    );
+    await user.click(row("x"));
+    expect([focusedTimelineRow(), ...facts()]).toEqual(["x", "", start]);
+    await user.keyboard("{Enter}");
+    expect([opened("x"), ...facts()]).toEqual([false, "", start]);
+    act(() => row("t1").querySelector<HTMLElement>("a[href]")?.focus());
+    expect(facts()).toEqual([D("t1"), start]);
+    await user.click(row("x"));
+    expect(facts()[0]).toBe("");
+    await user.click(row("t1"));
+    expect([focusedTimelineRow(), ...facts()]).toEqual(["t1", D("t1"), start]);
   } finally {
     view.unmount();
   }
 });
 
-// An address that names a step lands on it, in the view the filter opens on. The landing focuses
-// the row in the frame after the commit that draws it (`IssueTree.tsx`'s `landOnRow`).
-test("an address naming a step puts the focus on its bar's row", async () => {
+test("each row of the Plan chart carries the marks the page's row readers use, so t then p lands on the chart's first row, a milestone too, and a plan task's row names its node", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const part: Partial<MilestoneRead> = {
+    done_at: null,
+    due_date: null,
+    due_date_by: null,
+    due_date_set_at: null,
+    id: "m1",
+    missing_tasks: [],
+    name: "First part",
+    order: 0,
+    tasks: ["t2"],
+    updated_at: "2026-11-24T12:00:00.000Z",
+    updated_by: { id: "architect", kind: "session" },
+  };
+  const view = renderBody(issue([task("t1"), task("t2", { needs: ["t1"] })]), {
+    keys: true,
+    milestones: [part as MilestoneRead],
+    timeline: timelineRead([
+      timelineTask("t1"),
+      timelineTask("t2", { needs: ["t1"] }),
+      timelineTask("x", { estimate_minutes: null, in_plan: false, label: "Other work" }),
+    ]),
+    written: ["t1", "t2"],
+  });
+  try {
+    const marks = (key: string) => {
+      const row = view.container.querySelector(`[data-timeline-task="${key}"]`);
+      return [
+        row?.hasAttribute("data-node-row"),
+        row?.getAttribute("data-node-id"),
+        row?.getAttribute("data-node-type"),
+      ];
+    };
+    await waitFor(() => expect(marks("t1")).toEqual([true, D("t1"), "plan_task"]));
+    expect(marks("x")).toEqual([true, "x", null]);
+    const first = timelineRows(view.container)[0] ?? "";
+    expect(first).toStartWith("milestone:");
+    expect(marks(first)).toEqual([true, first, null]);
+    await user.keyboard("tp");
+    await waitFor(() => expect(focusedTimelineRow()).toBe(first));
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(focusedTimelineRow()).not.toBe(first));
+    const moved = focusedTimelineRow() ?? "";
+    expect(document.activeElement?.getAttribute("data-node-id")).toBe(
+      view.container.querySelector(`[data-timeline-task="${moved}"]`)?.getAttribute("data-node-id")
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row of the timeline under the empty line puts the issue's own facts back in Details", async () => {
+  setViewport(1440);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const outOfPlan = timelineTask("default", {
+    estimate_minutes: null,
+    in_plan: false,
+    label: "Run",
+    runs: [timelineRun("implement", -1, null)],
+  });
+  const view = renderBody(issue([task("t1")]), {
+    client,
+    timeline: timelineRead([timelineTask("t1"), outOfPlan]),
+    written: ["t1"],
+  });
+  try {
+    const focused = () =>
+      view.container.querySelector("[data-place]")?.getAttribute("data-focused");
+    const row = (key: string) =>
+      view.container.querySelector<HTMLElement>(`[data-timeline-task="${key}"]`);
+    act(() => row("t1")?.focus());
+    expect(focused()).toBe(D("t1"));
+    act(() => client.setQueryData(issueTimelineQuery(KEY).queryKey, timelineRead([outOfPlan])));
+    view.redraw(issue([]), ANSWERED);
+    await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+    act(() => row("default")?.focus());
+    expect(focused()).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
+const OWN_SPEC = { ...timelineDocument("spec.md", -3), ref: `dispatch://${KEY}/spec` };
+
+test.each([
+  {
+    charts: false,
+    children: [],
+    label: "only the issue's own spec and plan",
+    outputs: [OWN_SPEC, timelineDocument(PLAN, -2)],
+  },
+  {
+    charts: true,
+    children: [],
+    label: "a document beside them",
+    outputs: [OWN_SPEC, timelineDocument("notes-md", -1)],
+  },
+  {
+    charts: true,
+    children: [childIssue("CORE-2", "in_progress")],
+    label: "a child issue beside them",
+    outputs: [OWN_SPEC, timelineDocument(PLAN, -2)],
+  },
+])(
+  "an empty plan whose timeline holds $label draws a chart under the empty line: $charts",
+  async ({ charts, children, outputs }) => {
+    setViewport(1440);
+    const read = timelineRead([], { child_issues: [...children], outputs: [...outputs] });
+    const view = renderBody(issue([]), { timeline: read });
+    try {
+      await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+      expect(view.container.querySelector("section[data-timeline]") !== null).toBe(charts);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("an address naming a step puts the focus on its row of the timeline", async () => {
   setViewport(1440);
   const named = task("t2", { needs: ["t1"] });
   const root = issue([task("t1"), named]);
-  const view = renderBody(root, { reveal: [root, named] });
+  const view = renderBody(root, { reveal: [root, named], timeline: TIMELINE, written: WRITTEN });
   try {
-    await waitFor(() => expect(focusedRow()).toBe(D("t2")));
+    await waitFor(() => expect(focusedTimelineRow()).toBe("t2"));
   } finally {
     view.unmount();
   }
 });
 
-// An address opened before the view's reads answer - a fresh load, or a link - and one under a
-// refused read that a Retry asks again: once the reads answer, the focus lands on the step the
-// address names and not on the first bar, which the stage gives a focus nobody holds to where the
-// address's row is not the tree's tab stop (`slots/stage.tsx`).
+test("the timeline drawn again after the shell's fallback lands the address's step again", async () => {
+  setViewport(1440);
+  const named = task("t2", { needs: ["t1"] });
+  const root = issue([task("t1"), named]);
+  const code = Promise.withResolvers<void>();
+  const held: { loading?: Promise<void> } = {};
+  const Hold = (): null => {
+    if (held.loading !== undefined) throw held.loading;
+    return null;
+  };
+  const view = renderBody(root, {
+    reveal: [root, named],
+    timeline: TIMELINE,
+    written: WRITTEN,
+    wrap: (drawn) => (
+      <Suspense fallback={<p>A page is loading</p>}>
+        <Hold />
+        {drawn}
+      </Suspense>
+    ),
+  });
+  try {
+    await waitFor(() => expect(focusedTimelineRow()).toBe("t2"));
+
+    held.loading = code.promise;
+    await act(async () => {
+      view.redraw(root, ANSWERED);
+    });
+    expect(
+      view.queryByText("A page is loading"),
+      "the page was taken away instead of hidden under the fallback"
+    ).not.toBeNull();
+    // The browser drops the focus of an element it no longer draws.
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+
+    held.loading = undefined;
+    await act(async () => {
+      code.resolve();
+      view.redraw(root, ANSWERED);
+    });
+    await waitFor(
+      () => expect(focusedTimelineRow(), "the timeline drawn again landed on no step").toBe("t2"),
+      { timeout: 5_000 }
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("an address opened before the reads answer lands on its step once they answer", async () => {
   setViewport(1440);
   const named = task("t2", { needs: ["t1"] });
   const root = issue([task("t1"), named]);
-  const opened = renderBody(root, { reads: { state: "waiting" }, reveal: [root, named] });
+  const opened = renderBody(root, {
+    reads: { state: "waiting" },
+    reveal: [root, named],
+    timeline: TIMELINE,
+    written: WRITTEN,
+  });
   try {
     opened.redraw(root, ANSWERED);
     await settled();
     await aFrame();
     expect(
-      focusedRow(),
-      "an address opened before the reads answer lands on the first bar once they answer"
-    ).toBe(D("t2"));
+      focusedTimelineRow(),
+      "an address opened before the reads answer lands on its step once they answer"
+    ).toBe("t2");
   } finally {
     opened.unmount();
   }
   const asked: PlanRead[] = [];
-  const refused = renderBody(root, { reads: failed(asked, "plan"), reveal: [root, named] });
+  const refused = renderBody(root, {
+    reads: failed(asked, "plan"),
+    reveal: [root, named],
+    timeline: TIMELINE,
+    written: WRITTEN,
+  });
   try {
     await settled();
     expect(document.activeElement).toBe(retryOf(refused, "plan"));
@@ -778,35 +846,64 @@ test("an address opened before the reads answer lands on its step once they answ
     await settled();
     await aFrame();
     expect(
-      focusedRow(),
-      "an address under a refused read lands on the first bar once a Retry has it answer"
-    ).toBe(D("t2"));
+      focusedTimelineRow(),
+      "an address under a refused read lands on its step once a Retry has it answer"
+    ).toBe("t2");
   } finally {
     refused.unmount();
   }
 });
 
+test("a Plan address whose timeline row arrives after the reader's act and a live loss leaves focus on the body", async () => {
+  setViewport(1440);
+  const named = task("t2", { needs: ["t1"] });
+  const root = issue([task("t1"), named]);
+  const acts = abortOnReaderAct();
+  const view = renderBody(root, {
+    addressActs: { current: acts },
+    reads: { state: "waiting" },
+    reveal: [root, named],
+    timeline: TIMELINE,
+    written: WRITTEN,
+  });
+  const control = document.createElement("button");
+  document.body.append(control);
+  try {
+    expect(timelineRows(view.container)).toEqual([]);
+    act(() => {
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => view.redraw(root, ANSWERED));
+    await settled();
+    await aFrame();
+    expect(timelineRows(view.container)).toEqual(["t1", "t2", "t3"]);
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    view.unmount();
+    acts.abort();
+    control.remove();
+  }
+});
+
 test("the control switches to the ordered steps, which are the outline's own rows", async () => {
   setViewport(1440);
-  // The address names the first task's step.
   const named = task("t1", { parentLine: serves("r1", "The page draws the conversation") });
   const root = issue([
     task("t3", { needs: ["t1"], parentLine: serves("r2", "The outline draws one body") }),
     named,
     task("t2", { needs: ["t3"], parentLine: serves("r1", "The page draws the conversation") }),
   ]);
-  const view = renderBody(root, { reveal: [root, named] });
+  const view = renderBody(root, { reveal: [root, named], timeline: TIMELINE, written: WRITTEN });
   try {
-    // The address's step takes the focus once for the whole view: a press on the switch is the
-    // reader's, and leaves the focus on the button pressed, since neither drawing takes the
-    // address's step again.
-    await waitFor(() => expect(focusedRow()).toBe(D("t1")));
+    await waitFor(() => expect(focusedTimelineRow()).toBe("t1"));
     await showSteps(view);
-    expect(document.activeElement).toBe(view.getByRole("button", { name: PLAN_WORDS.steps }));
-    expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(0);
-    expect(view.getByRole("button", { name: PLAN_WORDS.steps }).getAttribute("aria-pressed")).toBe(
-      "true"
-    );
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Tasks" }));
+    expect(view.container.querySelectorAll("[data-timeline]")).toHaveLength(0);
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("true");
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
     const step = rowOf(view, "t3");
     expect(step.textContent).toContain("Task t1");
@@ -814,46 +911,51 @@ test("the control switches to the ordered steps, which are the outline's own row
     expect(line?.getAttribute("data-parent-id")).toBe(blockNodeId(SPEC, "r2"));
     expect(line?.textContent).toContain("The outline draws one body");
     expect(view.container.querySelectorAll('[role="tree"]')).toHaveLength(1);
-    // And back to the chart.
     await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.chart }));
-    expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(1);
+    expect(view.container.querySelectorAll("[data-timeline]")).toHaveLength(1);
     expect(document.activeElement).toBe(view.getByRole("button", { name: PLAN_WORDS.chart }));
   } finally {
     view.unmount();
   }
 });
 
-// A step's serves chips name each statement it serves as every chip of the page names a block
-// (`chipLine`, `chipName`), the statement its parent is (`parentLine`) as the statements it is
-// also under: by the line the names store projects from the reading the page published for it,
-// its first block that holds words (`KnownReferences.lines`), with no mark the author typed and
-// no markdown pass over the words, so words that open on "1." keep it. A statement the store
-// holds no line for yet is named by nothing, and draws no chip, until it does.
-test("a step's serves chips name each statement by the line the store projects for it, and nothing before", async () => {
+function alsoUnder(statement: ParentLine): NodeChip {
+  return treeContext(planReads([statement])).chipOf(statement.reference ?? "");
+}
+
+test("under Tasks a step names the statement it serves and, as Also under, every other one by its projected line", async () => {
   setViewport(1440);
-  const other = `dispatch://${KEY}/spec#b-r2`;
-  const root = issue([
-    {
-      ...task("t1", { parentLine: serves("r1", "**Stand** the page up first.\n\nThen the rest.") }),
-      alsoUnder: [alsoUnder(serves("r2", "1\\. Number the steps."))],
-    },
-  ]);
-  const asked = [taskRef("t1"), `dispatch://${KEY}/spec#b-r1`, other];
-  const view = renderBody(root, { published: publishedNames(new Map(), { asked }) });
-  const chips = () =>
-    [...rowOf(view, "t1").querySelectorAll("[data-plan-serve]")].map((one) => [
-      one.textContent,
-      one.querySelector("a")?.getAttribute("href"),
-    ]);
+  const view = renderBody(
+    issue([
+      {
+        ...task("t1", {
+          parentLine: serves("r1", "**Stand** the page up first.\n\nThen the rest."),
+        }),
+        alsoUnder: [
+          alsoUnder(serves("r2", "1\\. Number the steps.")),
+          alsoUnder(serves("r3", "Same words")),
+          alsoUnder(serves("r4", "Same words")),
+        ],
+      },
+    ])
+  );
   try {
-    expect(chips(), "a serves chip was drawn before the store held its statement's line").toEqual(
-      []
-    );
-    view.redraw(root, ANSWERED);
+    await showSteps(view);
+    const row = rowOf(view, "t1");
+    const line = row.querySelector("[data-node-parent-line]");
+    expect([line?.getAttribute("data-parent-id"), line?.querySelector("a")?.textContent]).toEqual([
+      blockNodeId(SPEC, "r1"),
+      "Stand the page up first.",
+    ]);
     await waitFor(() =>
-      expect(chips()).toEqual([
-        ["Stand the page up first.", `/issues/${KEY}/spec#b-r1`],
-        ["1. Number the steps.", `/issues/${KEY}/spec#b-r2`],
+      expect(
+        [...row.querySelectorAll("[data-node-chip]")]
+          .filter((chip) => chip.textContent?.startsWith(CONTROL_LABELS.also_under))
+          .map((chip) => [chip.textContent, chip.querySelector("a")?.getAttribute("href")])
+      ).toEqual([
+        [`${CONTROL_LABELS.also_under} 1. Number the steps.`, `/issues/${KEY}/spec#b-r2`],
+        [`${CONTROL_LABELS.also_under} Same words`, `/issues/${KEY}/spec#b-r3`],
+        [`${CONTROL_LABELS.also_under} Same words`, `/issues/${KEY}/spec#b-r4`],
       ])
     );
   } finally {
@@ -861,28 +963,22 @@ test("a step's serves chips name each statement by the line the store projects f
   }
 });
 
-// A statement whose words hold no block of words is named by the page's word for its kind, as the
-// tree names it (`tree-drafts.ts`'s `treeContext`) and a tie's chip draws it (`NodeRow.tsx`'s
-// `Chip`): the names store holds that word as the statement's name and projects no line for it.
-// A step's serves chip names it by that word, as the row's needs are named (`chipLine`), the
-// statement its parent is (`parentLine`) as one it is also under, and draws no chip of it short.
-test("a task that serves a statement with no worded block draws a serves chip named by the statement's kind word", async () => {
+test("under Tasks a step that serves statements with no worded block names each by its kind word", async () => {
   setViewport(1440);
   const view = renderBody(
     issue([
-      {
-        ...task("t1", { parentLine: serves("r1", "") }),
-        alsoUnder: [alsoUnder(serves("r2", ""))],
-      },
+      { ...task("t1", { parentLine: serves("r1", "") }), alsoUnder: [alsoUnder(serves("r2", ""))] },
     ])
   );
   try {
+    await showSteps(view);
+    const row = rowOf(view, "t1");
     await waitFor(() =>
       expect(
-        [...rowOf(view, "t1").querySelectorAll("[data-plan-serve]")].map((one) => [
-          one.textContent,
-          one.querySelector("a")?.getAttribute("href"),
-        ])
+        [
+          row.querySelector("[data-node-parent-line] a"),
+          row.querySelector("[data-node-trail] [data-node-chip] a"),
+        ].map((link) => [link?.textContent, link?.getAttribute("href")])
       ).toEqual([
         [NODE_TYPE_NAMES.requirement, `/issues/${KEY}/spec#b-r1`],
         [NODE_TYPE_NAMES.requirement, `/issues/${KEY}/spec#b-r2`],
@@ -893,57 +989,6 @@ test("a task that serves a statement with no worded block draws a serves chip na
   }
 });
 
-// The chart's chips, a step's needs and the statements it serves, each name a block as a tie's
-// chip names one (`chipLine`, the reading list's `node-row-chip`): by the line the names store
-// projects for it, the first block of its words that holds any, so a heading is never run into
-// the paragraph after it and no mark the author typed is drawn, cut at a word to a chip's room
-// with an ellipsis (`chipName`). A need is words alone, and a serves chip a link to its statement.
-test("a step's needs and serves chips name each block by its first worded block, cut to a chip's room", async () => {
-  setViewport(1440);
-  const root = issue([
-    { ...task("t1"), text: "# Stand the **harness** up\n\nThen read the rows." },
-    { ...task("t2"), text: "Read every row of the harness and say which one failed." },
-    {
-      ...task("t3", {
-        needs: ["t1", "t2"],
-        parentLine: serves("r1", "# Draw the **chart**\n\nThen the rest."),
-      }),
-      alsoUnder: [alsoUnder(serves("r2", "Draw each bar of the chart after every bar it needs."))],
-    },
-  ]);
-  const view = renderBody(root);
-  try {
-    await waitFor(() => {
-      expect(
-        [...rowOf(view, "t3").querySelectorAll("[data-plan-need]")].map((one) => [
-          one.getAttribute("data-plan-need"),
-          one.textContent,
-        ])
-      ).toEqual([
-        [D("t1"), "Stand the harness up"],
-        [D("t2"), "Read every row of the harness…"],
-      ]);
-      expect(
-        [...rowOf(view, "t3").querySelectorAll("[data-plan-serve]")].map((one) => [
-          one.textContent,
-          one.querySelector("a")?.getAttribute("href"),
-        ])
-      ).toEqual([
-        ["Draw the chart", `/issues/${KEY}/spec#b-r1`],
-        ["Draw each bar of the chart…", `/issues/${KEY}/spec#b-r2`],
-      ]);
-    });
-  } finally {
-    view.unmount();
-  }
-});
-
-// The body hands its rows what the page publishes of its batched names read in the render that
-// draws them (`published`), the steps' rows through the outline's tree (`IssueTree`'s
-// `published`), and the page publishes to the names store only after the rows have rendered
-// (`Publisher`): so a reference the page asks for waits on the page's answer from a row's first
-// render, drawn as its author wrote it meanwhile, and is never read by the row; a row that read
-// the store alone read it itself first.
 test("a step's row waits on the page's read for a reference the page asks for", async () => {
   setViewport(1440);
   const address = "dispatch://CORE-2/spec#b-r1";
@@ -955,7 +1000,7 @@ test("a step's row waits on the page's read for a reference the page asks for", 
   const rowWords = () => rowOf(view, "t1").querySelector("[data-node-words]")?.textContent ?? "";
   try {
     await showSteps(view);
-    await waitFor(() => expect(rowWords()).toContain(words));
+    await waitFor(() => expect(rowWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`));
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.redraw(root, ANSWERED, publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords()).toContain(`See ${name} first.`));
@@ -966,13 +1011,9 @@ test("a step's row waits on the page's read for a reference the page asks for", 
   }
 });
 
-/** The spec and the Verification document, by the ids the issue read names them by. */
 const SPEC_ARTIFACT = "artifact-spec";
 const VERIFICATION_ARTIFACT = "artifact-verification";
 
-/** The issue as its read hands it to the slot (`decisions-fixtures.ts`'s `issueDetails`, with
- *  this file's documents): its spec and its plan, and the Verification document where a case
- *  gives one. */
 function issueRead(verification?: Artifact): IssueDetails {
   return {
     ...issueDetails(),
@@ -988,10 +1029,11 @@ function issueRead(verification?: Artifact): IssueDetails {
   };
 }
 
-/** A plan task's block, as the plan document's blocks read holds it. */
-function taskBlock(id: string): ArtifactBlock {
+/** A plan task's block, as the plan document's blocks read holds it, with its `size` item, of kind
+ *  `minutes`, as the server answers it, a JSON number of minutes, where a case gives one. */
+function taskBlock(id: string, size?: number): ArtifactBlock {
   return {
-    attributes: [],
+    attributes: size === undefined ? [] : [{ kind: "minutes", name: "size", value: size }],
     from: 0,
     id,
     references: { asks: 0, comments: 0 },
@@ -1001,15 +1043,21 @@ function taskBlock(id: string): ArtifactBlock {
   };
 }
 
-/** A query client holding every read the issue's tree is built from (`useIssueTree.ts`), each
- *  answered and never stale, so none is sent: the plan's two tasks, and the spec's blocks, either
- *  of which a case may leave unheld for its read to go to `api.getArtifactBlocks`. */
+/** The issue's steps read with no Legion task, as the read answers an issue Legion never ran. */
+const NO_STEPS: IssueSteps = { issue: KEY, tasks: [] };
+
 function slotClient({
+  planBlocks = [taskBlock("t1"), taskBlock("t2")],
   planHeld = true,
   specHeld = true,
+  steps = NO_STEPS,
+  timeline = timelineRead(),
 }: {
+  planBlocks?: readonly ArtifactBlock[];
   planHeld?: boolean;
   specHeld?: boolean;
+  steps?: IssueSteps | null;
+  timeline?: IssueTimeline;
 } = {}): QueryClient {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -1034,33 +1082,48 @@ function slotClient({
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   for (const read of ["comments", "issue-messages"]) client.setQueryData([read, KEY], []);
-  if (planHeld) {
-    client.setQueryData(artifactBlocksQuery(PLAN_ARTIFACT).queryKey, [
-      taskBlock("t1"),
-      taskBlock("t2"),
-    ]);
-  }
+  if (planHeld) client.setQueryData(artifactBlocksQuery(PLAN_ARTIFACT).queryKey, [...planBlocks]);
   if (specHeld) client.setQueryData(artifactBlocksQuery(SPEC_ARTIFACT).queryKey, []);
+  if (steps !== null) client.setQueryData(issueStepsQuery(KEY).queryKey, steps);
+  client.setQueryData(issueTimelineQuery(KEY).queryKey, timeline);
+  client.setQueryData(issueMilestonesQuery(KEY).queryKey, []);
   return client;
 }
 
-/** A slot `renderSlot` drew, with `redraw`, which draws it again for another read of the issue. */
 type DrawnSlot = RenderResult & { readonly redraw: (issue: IssueDetails) => void };
 
-/** Draws the Plan view's slot (`slots/view-plan.tsx`) for `shown` over `client`, in the stage the
- *  page draws a view in (`slots/stage.tsx`), with the providers the page draws every slot under
- *  (`slots/providers.tsx`). */
-function renderSlot(client: QueryClient, shown: IssueDetails): DrawnSlot {
-  const route = { key: KEY, kind: "issue" } as const;
+function renderSlot(
+  client: QueryClient,
+  shown: IssueDetails,
+  at?: {
+    readonly acts?: RefObject<AbortController | undefined>;
+    readonly path: string;
+    readonly route: IssueRoute;
+    readonly state?: unknown;
+  },
+  onAddressDrawn?: (drawn: boolean) => void
+): DrawnSlot {
+  const route = at?.route ?? ({ key: KEY, kind: "issue" } as const);
+  const entry =
+    at === undefined
+      ? undefined
+      : at.state === undefined
+        ? at.path
+        : { pathname: at.path, state: at.state };
   const draw = (issue: IssueDetails): ReactNode => (
-    <MemoryRouter>
+    <MemoryRouter {...(entry === undefined ? {} : { initialEntries: [entry] })}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
             <ProvidersSlot issue={issue} route={route}>
               <IssueScope />
               <ViewStage>
-                <ViewPlanSlot issue={issue} route={route} />
+                <ViewPlanSlot
+                  {...(at?.acts === undefined ? {} : { acts: at.acts })}
+                  issue={issue}
+                  route={route}
+                  {...(onAddressDrawn === undefined ? {} : { onAddressDrawn })}
+                />
               </ViewStage>
             </ProvidersSlot>
           </MarginProvider>
@@ -1072,10 +1135,6 @@ function renderSlot(client: QueryClient, shown: IssueDetails): DrawnSlot {
   return { ...view, redraw: (issue) => view.rerender(draw(issue)) };
 }
 
-// A Verification or decisions document made while the reader is on Plan rebuilds the issue's
-// tree and opens a read of its blocks that holds nothing yet, and the slot draws the same body
-// again over the same tasks, still mounted (`slots/view-plan.tsx`): the reader's press of
-// "Steps", the focused row and its mark stay.
 test("the body drawn again over the same tasks keeps Steps pressed and the focused row marked", async () => {
   setViewport(1440);
   const held = Promise.withResolvers<never>();
@@ -1083,7 +1142,7 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
   const view = renderSlot(slotClient(), issueRead());
   try {
-    const steps = () => view.getByRole("button", { name: PLAN_WORDS.steps });
+    const steps = () => view.getByRole("button", { name: "Tasks" });
     const card = () => rowOf(view, "t2").querySelector("[data-node-card]")?.className;
     await showSteps(view);
     act(() => rowOf(view, "t2").focus());
@@ -1106,8 +1165,6 @@ test("the body drawn again over the same tasks keeps Steps pressed and the focus
   }
 });
 
-// The spec's blocks read refused before it first answered: the view says, in the page's words,
-// that it could not load the spec, with a Retry that asks the spec's blocks again.
 test("a refused read of the spec's blocks says so, with a Retry that reads them again", async () => {
   setViewport(1440);
   const blocks = spyOn(api, "getArtifactBlocks").mockRejectedValue(new Error("refused"));
@@ -1137,10 +1194,6 @@ test("a refused read of the spec's blocks says so, with a Retry that reads them 
   }
 });
 
-// A read asked again that holds no answer is out again rather than failed while it runs, and its
-// line stays drawn through that run, its Retry busy and still holding the focus, so a second
-// press asks nothing and the focus never leaves the line (`slots/view-plan.tsx`'s
-// `standsFailed`, `FailedReadLine`).
 test("a refused read's line stays drawn while its Retry reads again, its Retry busy and focused", async () => {
   setViewport(1440);
   const again = Promise.withResolvers<never>();
@@ -1186,11 +1239,6 @@ test("a refused read's line stays drawn while its Retry reads again, its Retry b
   }
 });
 
-// A refused read asked again while the browser is offline is held, not sent: TanStack Query
-// pauses its fetch until the network is back, and the read, which holds no answer, goes to
-// `pending` with its error cleared and its fetch `paused`, so it is neither in error nor running,
-// and keeps its error count. It still stands failed (`refs/reference-target.ts`'s `standsFailed`),
-// so its line stays drawn with its Retry.
 test("a refused read's line stays drawn while its Retry waits for the network", async () => {
   setViewport(1440);
   const again = Promise.withResolvers<never>();
@@ -1244,17 +1292,12 @@ test("a refused read's line stays drawn while its Retry waits for the network", 
     ).toBe("false");
   } finally {
     view.unmount();
-    // Back online once the view is gone: its query client no longer listens for the network
-    // then, so the held read is never sent.
     onlineManager.setOnline(true);
     blocks.mockRestore();
     names.mockRestore();
   }
 });
 
-/** The reads as the slot hands them on where `reads` failed before they first answered, in the
- *  order given, each after its first failure and not running again, with no read out, each Retry
- *  noting its read in `asked`. */
 function failed(asked: PlanRead[], ...reads: PlanRead[]): PlanReads {
   return failedAs(
     asked,
@@ -1263,9 +1306,6 @@ function failed(asked: PlanRead[], ...reads: PlanRead[]): PlanReads {
   );
 }
 
-/** The reads as the slot hands them on where each of `lines` failed before it first answered:
- *  which failure it is, and whether it runs again, as a read asked again does; and whether a
- *  read is still out (`out`), as a line that runs again is. */
 function failedAs(
   asked: PlanRead[],
   lines: readonly { failure: number; read: PlanRead; retrying: boolean }[],
@@ -1273,40 +1313,32 @@ function failedAs(
 ): PlanReads {
   return {
     failed: lines.map((line) => ({ ...line, retry: () => asked.push(line.read) })),
+    held: false,
     out,
     state: "failed",
   };
 }
 
-/** Lets the stage place the focus after a render: it looks again once the page's elements
- *  change, and once a failed line has left with the focus in it, each in a microtask after the
- *  render (`slots/stage.tsx`). */
 async function settled(): Promise<void> {
   await act(async () => {
     await Promise.resolve();
   });
 }
 
-/** Lets one frame pass, in which the address's landing focuses its row (`landOnRow`). */
 async function aFrame(): Promise<void> {
   await act(async () => {
     await nextFrame();
   });
 }
 
-// The view waits on the plan's and the spec's blocks reads (`slots/view-plan.tsx`): while one is
-// out its tree holds nothing, and a read refused before it first answered is one line over the
-// tree, in the page's words, with a Retry that asks that read again. Neither draws a row, the
-// switch or the empty line, and the tree itself stays. With the focus on nothing, the first Retry
-// takes it, and Enter on it, once the reads answer, leaves the focus on the chart's first row.
 test("while a read is out the view draws nothing, and a read that failed says so with a Retry that takes the focus", async () => {
   setViewport(1440);
   const root = issue([task("t1"), task("t2", { needs: ["t1"] })]);
   const asked: PlanRead[] = [];
-  const view = renderBody(root, { reads: { state: "waiting" } });
+  const view = renderBody(root, { reads: { state: "waiting" }, timeline: TWO_TASKS });
   try {
     const drawn = () => ({
-      charts: view.container.querySelectorAll("[data-plan-chart]").length,
+      charts: view.container.querySelectorAll("[data-timeline]").length,
       empty: view.container.textContent?.includes(EMPTY_STATE_LINES.plan),
       rows: rowIds(view.container),
       switches: view.container.querySelectorAll("[data-plan-switch]").length,
@@ -1339,34 +1371,28 @@ test("while a read is out the view draws nothing, and a read that failed says so
     view.redraw(root, ANSWERED);
     await settled();
     expect(lines()).toHaveLength(0);
-    expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
+    expect(timelineRows(view.container)).toEqual(["t1", "t2"]);
     expect(view.container.querySelectorAll("[data-plan-switch]")).toHaveLength(1);
-    expect(focusedRow(), "Enter on Retry does not leave the focus on the first row").toBe(D("t1"));
+    expect(focusedTimelineRow(), "Enter on Retry does not leave the focus on the first row").toBe(
+      "t1"
+    );
   } finally {
     view.unmount();
   }
 });
 
-// A read asked again that holds no answer runs again with its line still drawn
-// (`slots/view-plan.tsx`), and its Retry reads busy and keeps the focus: after a press of that
-// Retry, and after the page asked the read again with no press, on the window's focus or on an
-// event. The focus stays in the view all the while, and goes on to the Retry of a read refused
-// again, to the first row once the reads answer, or to the view's tree where they answer with no
-// task; with both reads refused, the second line's Retry gives it to the first's once its read
-// answers. The stage the view is drawn in moves it (`slots/stage.tsx`).
 test("the focus stays in the view while a retried read is out, and goes on to a Retry or the first row", async () => {
   setViewport(1440);
   const root = issue([task("t1"), task("t2", { needs: ["t1"] })]);
-  /** The plan's read, after its first failure, running again. */
   const planRunsAgain = failedAs([], [{ failure: 1, read: "plan", retrying: true }], true);
-  /** Draws the view with `reads` refused and the focus on the Retry of `on`, then runs `steps`. */
   const from = async (
     reads: readonly PlanRead[],
     on: PlanRead,
-    steps: (view: DrawnBody, asked: readonly PlanRead[]) => Promise<void>
+    steps: (view: DrawnBody, asked: readonly PlanRead[]) => Promise<void>,
+    timeline = TWO_TASKS
   ): Promise<void> => {
     const asked: PlanRead[] = [];
-    const view = renderBody(root, { reads: failed(asked, ...reads) });
+    const view = renderBody(root, { reads: failed(asked, ...reads), timeline });
     try {
       act(() => retryOf(view, on).focus());
       expect(document.activeElement).toBe(retryOf(view, on));
@@ -1375,7 +1401,6 @@ test("the focus stays in the view while a retried read is out, and goes on to a 
       view.unmount();
     }
   };
-  /** Fails the case where the focus is on the page's body, or anywhere outside the view. */
   const inTheView = (view: RenderResult, step: string): void => {
     expect(document.activeElement, `${step}: the focus fell to the page's body`).not.toBe(
       document.body
@@ -1385,8 +1410,6 @@ test("the focus stays in the view while a retried read is out, and goes on to a 
       `${step}: the focus left the view`
     ).toBe(true);
   };
-  /** Fails the case where the line of `read`, running again, is not drawn, its Retry does not
-   *  read busy, or the focus is off that Retry. */
   const runningAgain = (view: RenderResult, read: PlanRead): void => {
     const retry = retryOf(view, read);
     expect(retry.getAttribute("aria-busy"), `the ${read} read's Retry does not read busy`).toBe(
@@ -1395,7 +1418,6 @@ test("the focus stays in the view while a retried read is out, and goes on to a 
     expect(document.activeElement, `the ${read} read running again moved the focus`).toBe(retry);
   };
 
-  // Failed, then running again once its Retry is pressed, then answered.
   await from(["plan"], "plan", async (view, asked) => {
     await userEvent.keyboard("{Enter}");
     expect(asked).toEqual(["plan"]);
@@ -1406,12 +1428,10 @@ test("the focus stays in the view while a retried read is out, and goes on to a 
     await settled();
     inTheView(view, "the read Retry asked again has answered");
     expect(
-      focusedRow(),
+      focusedTimelineRow(),
       "the read Retry asked again answered leaves the focus off the first row"
-    ).toBe(D("t1"));
+    ).toBe("t1");
   });
-  // Failed, then running again once its Retry is pressed, then refused again: the Retry, the same
-  // control all the while, keeps the focus.
   await from(["plan"], "plan", async (view) => {
     await userEvent.keyboard("{Enter}");
     view.redraw(root, planRunsAgain);
@@ -1423,34 +1443,35 @@ test("the focus stays in the view while a retried read is out, and goes on to a 
       retryOf(view, "plan")
     );
   });
-  // Failed, then running again once its Retry is pressed, then answered with no task: the view
-  // draws the issue's empty line, and the focus goes to its tree, which is all the view holds.
-  await from(["plan"], "plan", async (view) => {
-    await userEvent.keyboard("{Enter}");
-    view.redraw(root, planRunsAgain);
-    inTheView(view, "the read Retry asked again is out");
-    runningAgain(view, "plan");
-    view.redraw(issue([]), ANSWERED);
-    await settled();
-    inTheView(view, "the read Retry asked again has answered with no task");
-    expect(
-      document.activeElement,
-      "the read Retry asked again answered with no task leaves the focus off the view's tree"
-    ).toBe(view.container.querySelector(`[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`));
-    expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
-    // The tree the focus rests on is described by the empty line, so a screen reader says it.
-    const tree = document.activeElement;
-    const described = tree?.getAttribute("aria-describedby") ?? "";
-    expect(
-      described === "" ? undefined : document.getElementById(described)?.textContent,
-      "the view's tree is not described by the empty line"
-    ).toBe(EMPTY_STATE_LINES.plan);
-    expect(tree?.getAttribute("aria-busy"), "the tree of a view whose reads answered is busy").toBe(
-      "false"
-    );
-  });
-  // Both refused, and the statements line's Retry pressed: that read runs again with its line
-  // drawn, and once it answers its line goes, and the plan's line stays.
+  await from(
+    ["plan"],
+    "plan",
+    async (view) => {
+      await userEvent.keyboard("{Enter}");
+      view.redraw(root, planRunsAgain);
+      inTheView(view, "the read Retry asked again is out");
+      runningAgain(view, "plan");
+      view.redraw(issue([]), ANSWERED);
+      await settled();
+      inTheView(view, "the read Retry asked again has answered with no task");
+      expect(
+        document.activeElement,
+        "the read Retry asked again answered with no task leaves the focus off the view's tree"
+      ).toBe(view.container.querySelector(`[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`));
+      expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+      const tree = document.activeElement;
+      const described = tree?.getAttribute("aria-describedby") ?? "";
+      expect(
+        described === "" ? undefined : document.getElementById(described)?.textContent,
+        "the view's tree is not described by the empty line"
+      ).toBe(EMPTY_STATE_LINES.plan);
+      expect(
+        tree?.getAttribute("aria-busy"),
+        "the tree of a view whose reads answered is busy"
+      ).toBe("false");
+    },
+    timelineRead()
+  );
   await from(["plan", "statements"], "statements", async (view, asked) => {
     await userEvent.keyboard("{Enter}");
     expect(asked).toEqual(["statements"]);
@@ -1474,8 +1495,6 @@ test("the focus stays in the view while a retried read is out, and goes on to a 
       "the statements line's Retry pressed leaves the focus off the plan's Retry"
     ).toBe(retryOf(view, "plan"));
   });
-  // Asked again with no press, with the focus on its Retry - on the window's focus, or on an
-  // event - and answered.
   await from(["plan"], "plan", async (view, asked) => {
     view.redraw(root, planRunsAgain);
     inTheView(view, "the read the page asked again is out");
@@ -1485,17 +1504,12 @@ test("the focus stays in the view while a retried read is out, and goes on to a 
     inTheView(view, "the read the page asked again has answered");
     expect(asked).toEqual([]);
     expect(
-      focusedRow(),
+      focusedTimelineRow(),
       "the read the page asked again answered leaves the focus off the first row"
-    ).toBe(D("t1"));
+    ).toBe("t1");
   });
 });
 
-// A failed line says its failure in an alert, which a screen reader reads each time the alert is
-// drawn anew. A refused read running again that stops with no new refusal - its run paused,
-// waiting for the network - keeps the line's alert as it was, so nothing is said again; a new
-// refusal draws the alert anew, so the new failure is said. The line counts by the read's own
-// failures (`failure`), not by the runs it saw end.
 test("a failed line says its failure again only on a new refusal, not when a run stops without one", () => {
   setViewport(1440);
   const root = issue([task("t1")]);
@@ -1518,7 +1532,6 @@ test("a failed line says its failure again only on a new refusal, not when a run
   }
 });
 
-/** The Retry of the line that says `read` failed. */
 function retryOf(view: RenderResult, read: PlanRead): HTMLElement {
   const retry = view.container.querySelector<HTMLElement>(
     `[data-plan-unreadable="${read}"] button`
@@ -1527,9 +1540,6 @@ function retryOf(view: RenderResult, read: PlanRead): HTMLElement {
   return retry;
 }
 
-// `t p` with a read refused: the page's chord focuses the view's tree (`useIssueKeymap.ts`'s
-// `reachPart`), which holds nothing while the reads have not answered, and the stage hands the
-// focus on to the first Retry, from wherever the reader stood: here a control outside the view.
 test("the view's tree focused with a read refused hands the focus to its Retry", () => {
   setViewport(1440);
   const control = document.createElement("button");
@@ -1551,9 +1561,6 @@ test("the view's tree focused with a read refused hands the focus to its Retry",
   }
 });
 
-// A focus that moves onto the view's tree from inside the view - a reader moving on from the
-// Retry, or a screen reader's cursor, which moves the focus onto what it reads - is the reader's
-// own, and stays on the tree: only a focus from outside the view is handed on to the Retry.
 test("a focus moved onto the view's tree from its Retry stays on the tree", async () => {
   setViewport(1440);
   const view = renderBody(issue([task("t1")]), { reads: failed([], "plan") });
@@ -1562,9 +1569,6 @@ test("a focus moved onto the view's tree from its Retry stays on the tree", asyn
       `[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`
     );
     if (tree === null) throw new Error("the view draws no tree");
-    // The stage gives the Retry the focus as the view is drawn, and counts a focus moved off it
-    // onto the tree in that same frame as the chord's (`slots/stage.tsx`'s `placed`): a reader
-    // moves a frame later at the soonest.
     await aFrame();
     act(() => retryOf(view, "plan").focus());
     expect(document.activeElement).toBe(retryOf(view, "plan"));
@@ -1573,8 +1577,6 @@ test("a focus moved onto the view's tree from its Retry stays on the tree", asyn
       document.activeElement,
       "a focus moved from the Retry onto the tree is sent back to the Retry"
     ).toBe(tree);
-    // The tree holds nothing while its reads have not answered, and reads busy only while a read
-    // is out: a refused read that is not running again leaves it not busy.
     expect(
       tree.getAttribute("aria-busy"),
       "the tree of a view whose refused read is not running reads busy"
@@ -1584,10 +1586,6 @@ test("a focus moved onto the view's tree from its Retry stays on the tree", asyn
   }
 });
 
-// A read still out beside one that was refused - here the spec's blocks not yet answered, and
-// the plan's refused - leaves the view's tree busy: it holds nothing because a read has not
-// answered yet. Once the spec's answer is in, only the refused read is left, waiting for its
-// Retry, and the tree is not busy.
 test("the view's tree reads busy while a read is out beside a refused one, and not once it answers", async () => {
   setViewport(1440);
   const spec = Promise.withResolvers<ArtifactBlock[]>();
@@ -1628,19 +1626,15 @@ test("the view's tree reads busy while a read is out beside a refused one, and n
   }
 });
 
-// A reader who moved the focus from the Retry onto the view's tree keeps it there, and the tree
-// leaves the page once the reads answer with tasks: the focus goes on to the first row, as it
-// does from a failed line that leaves with the focus in it (`slots/stage.tsx`).
 test("the view's tree leaving the page with the focus on it gives the focus to the first row", async () => {
   setViewport(1440);
   const root = issue([task("t1"), task("t2", { needs: ["t1"] })]);
-  const view = renderBody(root, { reads: failed([], "plan") });
+  const view = renderBody(root, { reads: failed([], "plan"), timeline: TWO_TASKS });
   try {
     const tree = view.container.querySelector<HTMLElement>(
       `[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`
     );
     if (tree === null) throw new Error("the view draws no tree");
-    // A reader moves a frame after the stage gave the Retry the focus at the soonest, as above.
     await aFrame();
     act(() => retryOf(view, "plan").focus());
     act(() => tree.focus({ preventScroll: true }));
@@ -1652,17 +1646,14 @@ test("the view's tree leaving the page with the focus on it gives the focus to t
       "the view's tree leaving the page with the focus on it drops the focus to the page's body"
     ).not.toBe(document.body);
     expect(
-      focusedRow(),
+      focusedTimelineRow(),
       "the view's tree leaving the page with the focus on it leaves the focus off the first row"
-    ).toBe(D("t1"));
+    ).toBe("t1");
   } finally {
     view.unmount();
   }
 });
 
-// A page opened at the view's address from another issue starts with the focus on the app's main
-// element (`app.tsx`), which holds the view: nothing holds that focus, so a Retry drawn then
-// takes it, as it takes a focus on the page itself.
 test("a Retry drawn while the element around the view holds the focus takes it", async () => {
   setViewport(1440);
   const main = document.createElement("div");
@@ -1671,7 +1662,7 @@ test("a Retry drawn while the element around the view holds the focus takes it",
   const root = issue([task("t1")]);
   const view = renderBody(root, { container: main, reads: { state: "waiting" } });
   try {
-    act(() => main.focus());
+    act(() => focusPageMain(main));
     expect(document.activeElement).toBe(main);
     view.redraw(root, failed([], "plan"));
     await settled();
@@ -1685,75 +1676,21 @@ test("a Retry drawn while the element around the view holds the focus takes it",
   }
 });
 
-// The focus leaving the chart lets go of its row by the outline's own rule (`IssueTree.tsx`'s
-// `useReleaseFocus`): with no press under way, the row's mark and its heavier curves go at once,
-// and Details goes back to the issue's facts with them; a press that takes the focus elsewhere
-// keeps the row while it is under way, and lets go of it once it has ended, in the task after
-// its release, where its click has landed.
-test("a row lets go of its mark when the focus leaves the chart for another control, at once or once the press has ended", async () => {
-  setViewport(1440);
-  const view = renderBody(
-    issue([task("t3", { needs: ["t1"] }), task("t1"), task("t2", { needs: ["t3"] })])
-  );
-  try {
-    const chart = view.getByRole("button", { name: PLAN_WORDS.chart });
-    const place = view.container.querySelector("[data-place]");
-    const marked = () => rowOf(view, "t2").classList.contains("bg-page-step-tint");
-    const curve = () =>
-      view.container
-        .querySelector(`[data-plan-link="${D("t3")} ${D("t2")}"]`)
-        ?.getAttribute("stroke-width");
-    act(() => rowOf(view, "t2").focus());
-    expect([marked(), curve(), place?.getAttribute("data-focused")]).toEqual([true, "2", D("t2")]);
-    act(() => chart.focus());
-    expect([marked(), curve(), place?.getAttribute("data-focused")]).toEqual([false, "1.4", ""]);
-
-    const user = userEvent.setup();
-    act(() => rowOf(view, "t2").focus());
-    await user.pointer({ keys: "[MouseLeft>]", target: chart });
-    expect(document.activeElement).toBe(chart);
-    expect([marked(), curve()]).toEqual([true, "2"]);
-    await user.pointer({ keys: "[/MouseLeft]", target: chart });
-    await act(async () => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 0);
-      await promise;
-    });
-    expect([marked(), curve(), place?.getAttribute("data-focused")]).toEqual([false, "1.4", ""]);
-  } finally {
-    view.unmount();
-  }
-});
-
-// A cycle is one line that lists the tasks in it. It stands where the order puts it, after the
-// step its tasks need and before the step that waits on one of them, and an address naming one
-// of its tasks lands on a row.
 test("tasks that need each other are one line at their place, and rows at that place as steps", async () => {
   setViewport(1440);
-  const user = userEvent.setup();
-  const second = task("t5", { needs: ["t4"] });
   const root = issue([
     task("t6", { needs: ["t5"] }),
     task("t4", { needs: ["t5", "t1"] }),
-    second,
+    task("t5", { needs: ["t4"] }),
     task("t1", { parentLine: serves("r1", "The page draws the conversation") }),
   ]);
-  // The address names the cycle's second task.
-  const view = renderBody(root, { reveal: [root, second] });
+  const view = renderBody(root, { sizes: { t1: 30, t4: 30, t5: 30, t6: 30 } });
   try {
-    // The chart: the step the cycle needs, the cycle's line, and two units in the step after it.
-    const drawn = [
-      ...view.container.querySelectorAll(
-        "[data-plan-chart] :is([data-plan-bar-row], [data-plan-cycle])"
-      ),
-    ].map((row) => row.getAttribute("data-node-id") ?? "cycle");
-    expect(drawn).toEqual([D("t1"), "cycle", D("t6")]);
-    expect(rowOf(view, "t6").getAttribute("data-plan-start")).toBe("2");
-    expect(rowOf(view, "t6").querySelector("[data-plan-need]")?.textContent).toBe("Task t5");
+    await showSteps(view);
+    expect(rowIds(view.container)).toEqual([D("t1"), D("t4"), D("t5"), D("t6")]);
     const lines = [...view.container.querySelectorAll("[data-plan-cycle]")];
     expect(lines).toHaveLength(1);
     expect(lines[0]?.textContent).toContain(PLAN_WORDS.cycle);
-    // Each task in the line is the link a reader follows to that task.
     expect(
       [...(lines[0]?.querySelectorAll("a") ?? [])].map((link) => [
         link.textContent,
@@ -1763,41 +1700,6 @@ test("tasks that need each other are one line at their place, and rows at that p
       ["Task t4", `/issues/${KEY}/artifacts/${PLAN}#b-t4`],
       ["Task t5", `/issues/${KEY}/artifacts/${PLAN}#b-t5`],
     ]);
-    // The address puts the focus on the cycle's row, which stands for the task it names in
-    // Details, and the arrows go from it to the steps on either side of it, as they pass over it.
-    const cycle = view.container.querySelector<HTMLElement>("[data-plan-cycle-row]");
-    await waitFor(() => expect(document.activeElement).toBe(cycle));
-    expect(cycle?.getAttribute("data-plan-cycle-row")).toBe(`${D("t4")} ${D("t5")}`);
-    expect(focusedRow()).toBe(D("t5"));
-    expect(view.container.querySelector("[data-place]")?.getAttribute("data-focused")).toBe(
-      D("t5")
-    );
-    await user.keyboard("j");
-    expect(focusedRow()).toBe(D("t6"));
-    act(() => cycle?.focus());
-    await user.keyboard("k");
-    expect(focusedRow()).toBe(D("t1"));
-    // A focus inside the cycle's row, on one of its task links, takes the focus for the row from
-    // the step that held it, as a focus inside a step's row does: the row is the one tab stop and
-    // Details draws the task the row stands for, the one the address names, not the link's
-    // (`CycleRow`).
-    const place = view.container.querySelector("[data-place]");
-    expect(place?.getAttribute("data-focused")).toBe(D("t1"));
-    const link = cycle?.querySelector<HTMLElement>("a[href]") ?? null;
-    expect(link?.getAttribute("href")).toBe(`/issues/${KEY}/artifacts/${PLAN}#b-t4`);
-    act(() => link?.focus());
-    expect(document.activeElement).toBe(link);
-    expect(
-      [...view.container.querySelectorAll('[role="treeitem"][tabindex="0"]')].map((row) =>
-        row.getAttribute("data-plan-cycle-row")
-      )
-    ).toEqual([`${D("t4")} ${D("t5")}`]);
-    expect(place?.getAttribute("data-focused")).toBe(D("t5"));
-
-    // The steps: the same line, and the cycle's tasks as rows where the order puts the cycle.
-    await showSteps(view);
-    expect(rowIds(view.container)).toEqual([D("t1"), D("t4"), D("t5"), D("t6")]);
-    expect(view.container.querySelectorAll("[data-plan-cycle]")).toHaveLength(1);
   } finally {
     view.unmount();
   }
@@ -1807,17 +1709,10 @@ test("a plan whose every task is in a cycle draws the line, and its tasks as ste
   setViewport(1440);
   const view = renderBody(issue([task("t1", { needs: ["t2"] }), task("t2", { needs: ["t1"] })]));
   try {
-    expect(view.container.querySelectorAll("[data-plan-bar-row]")).toHaveLength(0);
-    expect(view.container.querySelectorAll("[data-plan-cycle]")).toHaveLength(1);
-    expect(view.container.querySelectorAll('[role="tree"]')).toHaveLength(1);
-    // The chart draws no bar, so the cycle's row is its one Tab stop.
-    expect(
-      [...view.container.querySelectorAll('[role="treeitem"][tabindex="0"]')].map((row) =>
-        row.getAttribute("data-plan-cycle-row")
-      )
-    ).toEqual([`${D("t1")} ${D("t2")}`]);
+    expect(view.container.querySelectorAll("[data-plan-switch]")).toHaveLength(1);
     expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
     await showSteps(view);
+    expect(view.container.querySelectorAll("[data-plan-cycle]")).toHaveLength(1);
     expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
     expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
   } finally {
@@ -1830,87 +1725,73 @@ test("a plan with no tasks says so in the one line the page has for it, and draw
   const view = renderBody(issue([]));
   try {
     expect(view.container.querySelectorAll("[data-plan-switch]")).toHaveLength(0);
-    expect(view.container.querySelectorAll("[data-plan-chart]")).toHaveLength(0);
+    expect(view.container.querySelectorAll("[data-timeline]")).toHaveLength(0);
     expect(view.container.querySelectorAll("[data-plan-cycle]")).toHaveLength(0);
     expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
   } finally {
     view.unmount();
   }
-  // While its reads are out (`slots/view-plan.tsx`) a view with no task is one whose tasks have
-  // not arrived, and it draws nothing - no line, no switch and no chart.
   const held = renderBody(issue([]), { reads: { state: "waiting" } });
   try {
     expect(held.container.querySelectorAll("[data-plan-switch]")).toHaveLength(0);
-    expect(held.container.querySelectorAll("[data-plan-chart]")).toHaveLength(0);
+    expect(held.container.querySelectorAll("[data-timeline]")).toHaveLength(0);
     expect(held.container.querySelector("[data-plan-body]")?.textContent).toBe("");
   } finally {
     held.unmount();
   }
 });
 
-test("a task whose needs names a task the plan does not hold keeps the plan's own order", () => {
+test("a task whose needs names a task the plan does not hold keeps the plan's own order", async () => {
   setViewport(1440);
   const view = renderBody(
     issue([
       task("t2", { needs: ["t9"], parentLine: serves("r1", "The page draws the conversation") }),
       task("t1"),
-    ])
+    ]),
+    { sizes: { t1: 30, t2: 30 } }
   );
   try {
+    await showSteps(view);
     expect(rowIds(view.container)).toEqual([D("t2"), D("t1")]);
-    expect(["t2", "t1"].map((id) => rowOf(view, id).getAttribute("data-plan-start"))).toEqual([
-      "0",
-      "0",
-    ]);
-    expect(view.container.querySelectorAll("[data-plan-need]")).toHaveLength(0);
     expect(view.container.querySelectorAll("[data-plan-cycle]")).toHaveLength(0);
   } finally {
     view.unmount();
   }
 });
 
-// The filter's view hands the tasks over grouped by the statement each one serves, which is the
-// spec's order. The walk starts from each task nothing needs, in the order the plan is written
-// in, and places the tasks one needs above it, so a task that needs nothing stands just above the
-// first task that needs it, not at the top. Each task is drawn once.
-test("a task stands just above the first task that needs it, not at the top", () => {
+test("a task stands just above the first task that needs it, not at the top", async () => {
   setViewport(1440);
-  // The view hands the third task over first and the first twice, by the statements they serve;
-  // the plan writes the three in their numbers' order, and the third needs the first. Nothing
-  // needs the second or the third, so the walk starts from the second, then from the third,
-  // which places the first just above it.
   const view = renderBody(
     issue([task("t3", { needs: ["t1"] }), task("t1"), task("t2"), task("t1")]),
-    { written: ["t1", "t2", "t3"] }
+    { sizes: HALF_HOURS, written: ["t1", "t2", "t3"] }
   );
   try {
+    await showSteps(view);
     expect(rowIds(view.container)).toEqual([D("t2"), D("t1"), D("t3")]);
-    expect(["t2", "t1", "t3"].map((id) => rowOf(view, id).getAttribute("data-plan-start"))).toEqual(
-      ["0", "0", "1"]
-    );
   } finally {
     view.unmount();
   }
 });
 
-// The written order reads the plan's blocks under the key `useIssueTree` fills, and sends no
-// read of its own: on a client that counts every read stale at once, an enabled observer would
-// fetch them again on mount. The order follows those blocks when the tree's read changes them.
 test("the written order reads the cached blocks and sends no blocks read of its own", async () => {
   setViewport(1440);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } });
+  client.setQueryDefaults(issueTimelineQuery(KEY).queryKey, {
+    staleTime: Number.POSITIVE_INFINITY,
+  });
   const read = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const view = renderBody(issue([task("t3", { needs: ["t1"] }), task("t1"), task("t2")]), {
     client,
     written: ["t1", "t2", "t3"],
   });
   try {
+    await showSteps(view);
     expect(read, "the body sends a read of the plan's blocks of its own").not.toHaveBeenCalled();
     expect(rowIds(view.container)).toEqual([D("t2"), D("t1"), D("t3")]);
     await act(async () => {
       client.setQueryData(
-        ["artifact", PLAN_ARTIFACT, "blocks"],
-        ["t3", "t1", "t2"].map((id) => ({ id }))
+        artifactBlocksQuery(PLAN_ARTIFACT).queryKey,
+        ["t3", "t1", "t2"].map((id) => taskBlock(id))
       );
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, 0);
@@ -1924,9 +1805,6 @@ test("the written order reads the cached blocks and sends no blocks read of its 
   }
 });
 
-// A task that holds no words is named by the page's word for its kind wherever the view names it
-// - its own row, the line of a cycle it is in and the needs of a task that waits on it - and
-// never by its id, which is nobody's word.
 test("a task with no words is named by its kind, never by its id", async () => {
   setViewport(1440);
   const blank = (blockId: string, needs: readonly string[] = []): TreeNode => ({
@@ -1943,19 +1821,13 @@ test("a task with no words is named by its kind, never by its id", async () => {
   );
   try {
     const kind = NODE_TYPE_NAMES.plan_task;
-    expect(rowOf(view, "t1").querySelector("[data-node-words]")?.textContent).toBe(kind);
-    expect(rowOf(view, "t2").querySelector("[data-plan-need]")?.textContent).toBe(kind);
+    await showSteps(view);
     const cycles = [...view.container.querySelectorAll("[data-plan-cycle]")];
     expect(cycles).toHaveLength(1);
     expect([...(cycles[0]?.querySelectorAll("a") ?? [])].map((link) => link.textContent)).toEqual([
       kind,
       "Task t4",
     ]);
-    for (const id of ["t1", "t3"]) expect(view.container.textContent).not.toContain(D(id));
-    // Under "Steps" the row that waits on it names it after "needs" by the same word: the tree's
-    // name of its needs chip, read on the chip, since the outline's row draws the kind's tag
-    // "plan task" on every task row.
-    await showSteps(view);
     expect(rowOf(view, "t2").textContent).toContain(kind);
     expect(rowOf(view, "t2").querySelector("[data-node-chip] [data-chip-name]")?.textContent).toBe(
       kind
@@ -1966,44 +1838,1067 @@ test("a task with no words is named by its kind, never by its id", async () => {
   }
 });
 
-// The view names no need from its own node. The tree hands a `needs` chip over with no reading
-// while the names read is out, and where the server's name of the target ends inside its
-// directive's opening line, as for a task whose `needs` holds eleven pointers on one line. While
-// a chip has no reading the row draws no need for it, whatever the names store holds for the
-// task it points at, and "· needs" only when it draws a need: an empty need after "· needs"
-// names no task at all.
-test("a need the tree has not named draws no empty need and no '· needs' with nothing after it", () => {
-  setViewport(1440);
-  // The third task needs the first two, the fourth the first alone; the tree names the second
-  // and not the first.
-  const root = issue([
-    task("t1"),
-    task("t2"),
-    task("t3", { needs: ["t1", "t2"] }),
-    task("t4", { needs: ["t1"] }),
+/** Each fact a row's body draws under Steps (`NodeFacts`), as its label and its value. */
+function stepFactsOf(row: HTMLElement): [string, string][] {
+  return [...row.querySelectorAll("[data-node-body] dt")].map((term) => [
+    term.textContent ?? "",
+    term.nextElementSibling?.textContent ?? "",
   ]);
-  const unnamed: TreeNode = {
-    ...root,
-    children: root.children.map((one) => ({
-      ...one,
-      chips: one.chips.map((chip) =>
-        chip.ref.endsWith("#b-t1") ? { ...chip, reading: undefined } : chip
-      ),
-    })),
-  };
-  const view = renderBody(unnamed);
+}
+
+// Under Steps a task's row says its estimate as its row in the chart does, and a task that holds
+// no size says "No estimate": a fact of the row's body, which the focused row draws.
+test("under Steps a task says its estimate, and a task with no size says No estimate", async () => {
+  setViewport(1440);
+  const view = renderBody(issue([task("t1"), task("t2")]), { sizes: { t1: 45 } });
   try {
-    const [both, alone] = ["t3", "t4"].map((blockId) => rowOf(view, blockId));
-    expect(
-      [...(both?.querySelectorAll("[data-plan-need]") ?? [])].map((one) => [
-        one.getAttribute("data-plan-need"),
-        one.textContent,
-      ])
-    ).toEqual([[D("t2"), "Task t2"]]);
-    expect(both?.querySelector("[data-plan-facts]")?.textContent).toContain(PLAN_WORDS.needs);
-    expect(alone?.querySelectorAll("[data-plan-need]")).toHaveLength(0);
-    expect(alone?.querySelector("[data-plan-facts]")?.textContent).not.toContain(PLAN_WORDS.needs);
+    await showSteps(view);
+    act(() => rowOf(view, "t1").focus());
+    expect(stepFactsOf(rowOf(view, "t1"))).toEqual([[nodeFactLabel("size"), "45m"]]);
+    act(() => rowOf(view, "t2").focus());
+    expect(stepFactsOf(rowOf(view, "t2"))).toEqual([
+      [nodeFactLabel("size"), PLAN_WORDS.no_estimate],
+    ]);
   } finally {
     view.unmount();
+  }
+});
+
+/** The page's names read, answered with no name, which every case through the slot sends. */
+function spyNames() {
+  return spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+}
+
+test("while the plan's blocks read is out no row says No estimate, and once it answers each size reads as `estimateWords` writes it", async () => {
+  setViewport(1440);
+  const planAnswer = Promise.withResolvers<ArtifactBlock[]>();
+  const blocks = spyOn(api, "getArtifactBlocks").mockImplementation(((id: string) =>
+    id === PLAN_ARTIFACT ? planAnswer.promise : Promise.resolve([])) as never);
+  const names = spyNames();
+  const view = renderSlot(slotClient({ planHeld: false }), issueRead());
+  try {
+    await waitFor(() => expect(blocks).toHaveBeenCalledWith(PLAN_ARTIFACT));
+    await settled();
+    expect(rowIds(view.container)).toEqual([]);
+    expect(view.container.textContent).not.toContain(PLAN_WORDS.no_estimate);
+    await act(async () =>
+      planAnswer.resolve([
+        taskBlock("t1", 45),
+        taskBlock("t2", 120),
+        taskBlock("t3", 90),
+        taskBlock("t4", 0),
+        taskBlock("t5", 10_001),
+        taskBlock("t6"),
+      ])
+    );
+    const ids = ["t1", "t2", "t3", "t4", "t5", "t6"];
+    await waitFor(() => expect(view.container.querySelector("[data-plan-switch]")).not.toBeNull());
+    await showSteps(view);
+    expect(
+      ids.map((id) => {
+        act(() => rowOf(view, id).focus());
+        return stepFactsOf(rowOf(view, id));
+      })
+    ).toEqual(
+      ["45m", "2h", "1h30m", ...Array<string>(3).fill(PLAN_WORDS.no_estimate)].map((words) => [
+        [nodeFactLabel("size"), words],
+      ])
+    );
+  } finally {
+    view.unmount();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// With both documents' blocks answered and the steps read out, the view draws no row - no task
+// drawn as one Legion never ran before Legion's runs are in - and its tree reads busy.
+test("with the blocks answered and the steps read out, the timeline draws its rows and waits for nothing", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(new Promise<never>(() => {}));
+  const names = spyNames();
+  const view = renderSlot(slotClient({ steps: null, timeline: TWO_TASKS }), issueRead());
+  try {
+    await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    expect(planBody(view)?.getAttribute("aria-busy")).toBeNull();
+    expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+/** The steps read of Legion's run and of t1, each still running for the last hour. */
+function runningSteps(): IssueSteps {
+  const started = new Date(Date.now() - 60 * MINUTE).toISOString();
+  return {
+    issue: KEY,
+    tasks: [
+      {
+        document: null,
+        needs: null,
+        steps: [stepRecord({ ended_at: null, id: "default-run", result: "", started_at: started })],
+        task: "default",
+      },
+      {
+        document: null,
+        needs: null,
+        steps: [
+          stepRecord({ ended_at: null, id: "t1-run", result: "", started_at: started, task: "t1" }),
+        ],
+        task: "t1",
+      },
+    ],
+  };
+}
+
+test("a refused steps read draws no line over the timeline, and under Tasks draws its own line, whose Retry asks the steps read alone again", async () => {
+  setViewport(1440);
+  const again = Promise.withResolvers<IssueSteps>();
+  let stepsReads = 0;
+  const listSteps = spyOn(api, "listSteps").mockImplementation((() => {
+    stepsReads += 1;
+    return stepsReads === 1 ? Promise.reject(new Error("refused")) : again.promise;
+  }) as never);
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const names = spyNames();
+  const view = renderSlot(slotClient({ steps: null, timeline: TWO_TASKS }), issueRead());
+  try {
+    await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    await settled();
+    expect(
+      view.container.querySelector("[data-plan-unreadable]"),
+      "the timeline says the steps read it does not draw from was refused"
+    ).toBeNull();
+    await showSteps(view);
+    const line = await waitFor(() => {
+      const found = view.container.querySelector('[data-plan-unreadable="steps"]');
+      if (found === null) throw new Error("the Tasks side says nothing of the refused steps read");
+      return found;
+    });
+    expect([line.querySelector("p")?.textContent, retryOf(view, "steps").textContent]).toEqual([
+      STATE_LINES.steps_unreadable,
+      CONTROL_LABELS.retry,
+    ]);
+    expect(view.container.querySelectorAll("[data-plan-unreadable]")).toHaveLength(1);
+
+    await userEvent.click(retryOf(view, "steps"));
+    await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(2));
+    await settled();
+    expect(listSteps.mock.calls).toEqual([[KEY], [KEY]]);
+    expect(blocks, "the Retry of the steps read read a document's blocks").not.toHaveBeenCalled();
+    expect(retryOf(view, "steps").getAttribute("aria-busy")).toBe("true");
+
+    await act(async () => again.resolve(runningSteps()));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull()
+    );
+    expect(view.container.contains(document.activeElement), "the focus left the view").toBe(true);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+function planBody(view: RenderResult): Element | null {
+  return view.container.querySelector("[data-plan-body]");
+}
+
+function runsDrawn(view: RenderResult): number {
+  return view.container.querySelectorAll("[data-plan-actual], [data-plan-task]").length;
+}
+
+test.each(["tasks"] as const)(
+  "after the connection is lost, the Plan view's %s keeps its rows, its switch and the focused row while Legion's runs are read again, says that they load, and draws nothing of the runs read before",
+  async (shown) => {
+    setViewport(1440);
+    const again = Promise.withResolvers<IssueSteps>();
+    const listSteps = spyOn(api, "listSteps").mockReturnValue(again.promise);
+    const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+    const names = spyNames();
+    const client = slotClient({ steps: runningSteps() });
+    const view = renderSlot(client, issueRead());
+    try {
+      await settled();
+      if (shown === "tasks") await showSteps(view);
+      const rows = rowIds(view.container);
+      expect(runsDrawn(view)).toBeGreaterThan(0);
+      act(() => rowOf(view, "t2").focus());
+      expect(focusedRow()).toBe(D("t2"));
+
+      act(() => refreshQueries(client, lostConnectionReads));
+      await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
+      await settled();
+      expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
+      expect(focusedRow(), "the focused row lost the focus").toBe(D("t2"));
+      expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe(
+        String(shown === "tasks")
+      );
+      expect(runsDrawn(view), "a run read before the connection was lost is still drawn").toBe(0);
+      expect(planBody(view)?.getAttribute("aria-busy")).toBe("true");
+      expect(view.getByText(ANSWER_LINES.steps_loading)).toHaveAttribute("role", "status");
+
+      await act(async () => again.resolve(runningSteps()));
+      await waitFor(() =>
+        expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading)
+      );
+      await settled();
+      expect(rowIds(view.container)).toEqual(rows);
+      expect(runsDrawn(view)).toBeGreaterThan(0);
+      expect(planBody(view)?.getAttribute("aria-busy")).not.toBe("true");
+      expect(focusedRow()).toBe(D("t2"));
+    } finally {
+      view.unmount();
+      listSteps.mockRestore();
+      blocks.mockRestore();
+      names.mockRestore();
+    }
+  }
+);
+
+test("after the connection is lost, a steps read that is refused says so with its Retry, keeps the rows and the focus, and draws nothing of the runs read before", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
+  );
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const names = spyNames();
+  const client = slotClient({ steps: runningSteps() });
+  const view = renderSlot(client, issueRead());
+  try {
+    await settled();
+    await showSteps(view);
+    expect(runsDrawn(view)).toBeGreaterThan(0);
+    act(() => rowOf(view, "t2").focus());
+
+    act(() => refreshQueries(client, lostConnectionReads));
+    const line = await waitFor(() => {
+      const found = view.container.querySelector('[data-plan-unreadable="steps"]');
+      if (found === null) throw new Error("the view says nothing of the refused steps read");
+      return found;
+    });
+    expect([line.querySelector("p")?.textContent, retryOf(view, "steps").textContent]).toEqual([
+      STATE_LINES.steps_unreadable,
+      CONTROL_LABELS.retry,
+    ]);
+    expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
+    expect(runsDrawn(view), "a run read before the connection was lost is still drawn").toBe(0);
+    expect(focusedRow(), "the focused row lost the focus").toBe(D("t2"));
+    expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("after the connection is lost, the Plan view's timeline draws none of the rows read before while it is read again, the focus waits on the timeline and goes back to its row, and the switch stays", async () => {
+  setViewport(1440);
+  const steps = Promise.withResolvers<IssueSteps>();
+  const timeline = Promise.withResolvers<IssueTimeline>();
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(steps.promise);
+  const reads = spyOn(api, "getIssueTimeline").mockReturnValue(timeline.promise);
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const names = spyNames();
+  const client = slotClient({ steps: runningSteps(), timeline: TWO_TASKS });
+  const view = renderSlot(client, issueRead());
+  try {
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    act(() => view.container.querySelector<HTMLElement>('[data-timeline-task="t2"]')?.focus());
+    expect(focusedTimelineRow()).toBe("t2");
+
+    act(() => refreshQueries(client, lostConnectionReads));
+    await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
+    await settled();
+    expect(
+      timelineRows(view.container),
+      "a row read before the connection was lost is drawn"
+    ).toEqual([]);
+    expect(document.activeElement, "the focus does not wait on the timeline").toBe(
+      view.container.querySelector("[data-timeline]")
+    );
+    expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("false");
+    expect(view.getByText(TIMELINE_WORDS.loading)).toHaveAttribute("role", "status");
+
+    await act(async () => {
+      steps.resolve(runningSteps());
+      timeline.resolve(TWO_TASKS);
+    });
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    expect(focusedTimelineRow(), "the focus did not go back to its row").toBe("t2");
+    expect(view.container.textContent).not.toContain(TIMELINE_WORDS.loading);
+    expect(listSteps).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    reads.mockRestore();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("after the connection is lost, a refused steps read draws nothing over the timeline, which keeps its rows and the focus", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
+  );
+  const reads = spyOn(api, "getIssueTimeline").mockResolvedValue(TWO_TASKS);
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const names = spyNames();
+  const client = slotClient({ steps: runningSteps(), timeline: TWO_TASKS });
+  const view = renderSlot(client, issueRead());
+  try {
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    act(() => view.container.querySelector<HTMLElement>('[data-timeline-task="t2"]')?.focus());
+
+    act(() => refreshQueries(client, lostConnectionReads));
+    await waitFor(() => expect(listSteps).toHaveBeenCalled());
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    await settled();
+    expect(view.container.querySelector("[data-plan-unreadable]")).toBeNull();
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(focusedTimelineRow(), "the focus did not go back to its row").toBe("t2");
+    expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    reads.mockRestore();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// R6: a refused plan read draws its line with its Retry. The steps read, which the timeline does
+// not draw from, draws no line beside it.
+test("a refused plan read draws its line with its Retry, and a steps read refused with it draws none", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockRejectedValue(new Error("refused"));
+  const blocks = spyOn(api, "getArtifactBlocks").mockRejectedValue(new Error("refused"));
+  const names = spyNames();
+  const view = renderSlot(slotClient({ planHeld: false, steps: null }), issueRead());
+  const reads: PlanRead[] = ["plan"];
+  try {
+    await waitFor(() =>
+      expect(
+        [...view.container.querySelectorAll("[data-plan-unreadable]")].map((line) =>
+          line.getAttribute("data-plan-unreadable")
+        )
+      ).toEqual(reads)
+    );
+    expect(
+      reads.map((read) => [
+        view.container.querySelector(`[data-plan-unreadable="${read}"] p`)?.textContent,
+        retryOf(view, read).textContent,
+      ])
+    ).toEqual([[STATE_LINES.plan_unreadable, CONTROL_LABELS.retry]]);
+    await waitFor(() => expect(listSteps).toHaveBeenCalled());
+    await settled();
+    expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull();
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("an issue with no plan task draws the empty line, and under it the timeline's work out of the plan", async () => {
+  setViewport(1440);
+  const names = spyNames();
+  const view = renderSlot(
+    slotClient({
+      planBlocks: [],
+      timeline: timelineRead([
+        timelineTask("default", {
+          estimate_minutes: null,
+          in_plan: false,
+          label: "Run",
+          runs: [timelineRun("implement", -1, null)],
+        }),
+      ]),
+    }),
+    issueRead()
+  );
+  try {
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["default"]));
+    expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+    expect(view.container.querySelectorAll("[data-plan-switch]")).toHaveLength(0);
+    expect(view.container.querySelector("[data-timeline-hours]")?.textContent).toContain(
+      TIMELINE_WORDS.not_in_plan
+    );
+  } finally {
+    view.unmount();
+    names.mockRestore();
+  }
+});
+
+test("an issue whose one task Legion made is in the plan draws its row and no empty line", async () => {
+  setViewport(1440);
+  const names = spyNames();
+  const view = renderSlot(
+    slotClient({
+      planBlocks: [],
+      timeline: timelineRead([
+        timelineTask("legion", {
+          label: "Ship the launch notes",
+          runs: [timelineRun("implement", -1, null)],
+        }),
+      ]),
+    }),
+    issueRead()
+  );
+  try {
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["legion"]));
+    expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+  } finally {
+    view.unmount();
+    names.mockRestore();
+  }
+});
+
+test("an issue with no plan task draws the empty line only once the timeline read answers with no task in the plan", async () => {
+  setViewport(1440);
+  const answer = Promise.withResolvers<IssueTimeline>();
+  const read = spyOn(api, "getIssueTimeline").mockReturnValue(answer.promise as never);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderBody(issue([]), { client });
+  try {
+    act(() => client.removeQueries({ queryKey: issueTimelineQuery(KEY).queryKey }));
+    view.redraw(issue([]), ANSWERED);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+    await act(async () => answer.resolve(timelineRead()));
+    await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+// An issue with no plan task and a steps read with no task draws the empty line and no switch,
+// after the one steps read the view sends.
+test("an issue with no plan task and no Legion task draws the empty line and no switch, after one steps read", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const view = renderSlot(slotClient({ planBlocks: [], steps: null }), issueRead());
+  try {
+    await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+    expect(view.container.querySelectorAll("[data-plan-switch]")).toHaveLength(0);
+    expect(listSteps.mock.calls).toEqual([[KEY]]);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("an open issue past its due day with no plan task, output or issue under it says the red Late above the empty line and draws no chart; one due today, closed or with no due day says the empty line alone", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const dueYesterday = yesterday.toLocaleDateString("en-CA");
+  const lateWords = TIMELINE_WORDS.finish_late(
+    new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" }).format(yesterday)
+  );
+  const seen = async (
+    extra: Partial<IssueTimeline>,
+    shown = issueRead()
+  ): Promise<{ chart: boolean; late: string | null; lateFirst: boolean | null; lates: number }> => {
+    const view = renderSlot(
+      slotClient({ planBlocks: [], steps: null, timeline: timelineRead([], extra) }),
+      shown
+    );
+    try {
+      await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+      const body = view.container.querySelector("[data-plan-body]");
+      const words = body?.textContent ?? "";
+      const lates = [...(body?.querySelectorAll(".text-page-failed") ?? [])].map(
+        (mark) => mark.textContent
+      );
+      const late = lates[0] ?? null;
+      return {
+        chart: body?.querySelector("section[data-timeline]") !== null,
+        late,
+        lateFirst:
+          late === null ? null : words.indexOf(late) < words.indexOf(EMPTY_STATE_LINES.plan),
+        lates: lates.length,
+      };
+    } finally {
+      view.unmount();
+    }
+  };
+  try {
+    expect(await seen({ due_date: dueYesterday })).toEqual({
+      chart: false,
+      late: lateWords,
+      lateFirst: true,
+      lates: 1,
+    });
+    const planless = issueRead();
+    expect(
+      await seen(
+        { due_date: dueYesterday },
+        {
+          ...planless,
+          artifacts: (planless.artifacts ?? []).filter((one) => one.role !== "plan"),
+          plan_artifact_id: "",
+        }
+      ),
+      "an issue with no plan document says Late above the empty line too"
+    ).toEqual({ chart: false, late: lateWords, lateFirst: true, lates: 1 });
+    const alone = { chart: false, late: null, lateFirst: null, lates: 0 };
+    expect(await seen({ due_date: new Date().toLocaleDateString("en-CA") })).toEqual(alone);
+    expect(
+      await seen({
+        closed_at: new Date(Date.now() - 3_600_000).toISOString(),
+        due_date: dueYesterday,
+      })
+    ).toEqual(alone);
+    expect(await seen({})).toEqual(alone);
+    expect(
+      await seen({ child_issues: [childIssue("CORE-2", "in_progress")], due_date: dueYesterday }),
+      "an issue whose timeline draws a chart says Late once, on the chart's line"
+    ).toEqual({ chart: true, late: lateWords, lateFirst: false, lates: 1 });
+  } finally {
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// An address that names a task, with the steps read out: the timeline draws its rows, the task's
+// row takes the focus, and the view tells the stage it draws the task only with that row drawn.
+test("an address naming a task lands on its row while the steps read is out, and the view tells the stage only with its row drawn", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockReturnValue(new Promise<never>(() => {}));
+  const names = spyNames();
+  const told: [boolean, boolean][] = [];
+  const view = renderSlot(
+    slotClient({ steps: null, timeline: TWO_TASKS }),
+    issueRead(),
+    { path: `/issues/${KEY}/plan#b-t2`, route: { key: KEY, kind: "plan" } },
+    (drawn) => told.push([drawn, document.querySelector("[data-timeline-task]") !== null])
+  );
+  try {
+    await waitFor(() => expect(focusedTimelineRow()).toBe("t2"));
+    expect(listSteps).toHaveBeenCalledTimes(1);
+    expect(told.length).toBeGreaterThan(0);
+    expect(told, "the view told the stage before its rows were drawn").toEqual(
+      told.map(() => [true, true])
+    );
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("an address naming a plan task opens its row on the chart with no box under it, and the Tasks side keeps the task's runs", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const view = renderSlot(slotClient({ timeline: TWO_TASKS }), issueRead(), {
+    path: `/issues/${KEY}/plan?task=t2`,
+    route: { key: KEY, kind: "plan" },
+  });
+  try {
+    await waitFor(() => expect(focusedTimelineRow()).toBe("t2"));
+    await settled();
+    expect(view.queryByText("Steps and runs", { exact: true })).toBeNull();
+    expect(view.container.querySelector(RUNS_CARD)).toBeNull();
+    await showSteps(view);
+    await waitFor(() => expect(view.getByText("Steps and runs", { exact: true })).toBeDefined());
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("an address naming a plan task the timeline leaves out opens that task's steps and runs under the chart, and so does one whose timeline read failed", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const reads = spyOn(api, "getIssueTimeline").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "the timeline read failed" })
+  );
+  const names = spyNames();
+  const opened = async (client: QueryClient) => {
+    const view = renderSlot(client, issueRead(), {
+      path: `/issues/${KEY}/plan?task=t2`,
+      route: { key: KEY, kind: "plan" },
+    });
+    try {
+      await waitFor(() => expect(view.getByText("Steps and runs", { exact: true })).toBeDefined());
+      return runsOpen(view.container, "t2");
+    } finally {
+      view.unmount();
+    }
+  };
+  try {
+    expect(
+      await opened(
+        slotClient({ timeline: timelineRead([timelineTask("t1")], { omitted_tasks: 1 }) })
+      )
+    ).toBe(true);
+    const failed = slotClient();
+    failed.removeQueries({ queryKey: issueTimelineQuery(KEY).queryKey });
+    expect(await opened(failed)).toBe(true);
+    expect(reads).toHaveBeenCalled();
+  } finally {
+    listSteps.mockRestore();
+    reads.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("a block address of a plan task the timeline leaves out opens that task's steps and runs, and one whose row the timeline draws lands on the row with no box", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const visit = async (timeline: IssueTimeline) => {
+    const view = renderSlot(slotClient({ timeline }), issueRead(), {
+      path: `/issues/${KEY}/plan#b-t2`,
+      route: { key: KEY, kind: "plan" },
+    });
+    try {
+      await waitFor(() =>
+        expect(
+          focusedTimelineRow() === "t2" || view.queryByText("Steps and runs", { exact: true })
+        ).toBeTruthy()
+      );
+      await settled();
+      return {
+        card: runsOpen(view.container, "t2") ?? null,
+        row: focusedTimelineRow(),
+      };
+    } finally {
+      view.unmount();
+    }
+  };
+  try {
+    expect(await visit(TWO_TASKS)).toEqual({ card: null, row: "t2" });
+    expect(await visit(timelineRead([timelineTask("t1")], { omitted_tasks: 1 }))).toEqual({
+      card: true,
+      row: null,
+    });
+  } finally {
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("a failed read again of a timeline that holds the addressed row keeps the reader on the row and opens no box", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const reads = spyOn(api, "getIssueTimeline").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "the timeline read failed" })
+  );
+  const names = spyNames();
+  const client = slotClient({ timeline: TWO_TASKS });
+  const view = renderSlot(client, issueRead(), {
+    path: `/issues/${KEY}/plan?task=t2`,
+    route: { key: KEY, kind: "plan" },
+  });
+  try {
+    await waitFor(() => expect(focusedTimelineRow()).toBe("t2"));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: issueTimelineQuery(KEY).queryKey });
+    });
+    await settled();
+    expect(client.getQueryState(issueTimelineQuery(KEY).queryKey)?.status).toBe("error");
+    expect(reads).toHaveBeenCalled();
+    expect(timelineRows(view.container)).toEqual(["t1", "t2"]);
+    expect(view.queryByText("Steps and runs", { exact: true })).toBeNull();
+    expect(focusedTimelineRow()).toBe("t2");
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    reads.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// A refresh that reaches the steps read - here one that names it exactly, as an event of the
+// issue that comes with a phase moving does (`changesSteps`) - starts the Steps tab's catch-up: a
+// read at once and again at 2 s. The view mounted over a steps read its cache holds sent none.
+test("a refresh that reaches the steps read asks it again at once, and again at the catch-up's 2 s", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const client = slotClient({ timeline: TWO_TASKS });
+  const view = renderSlot(client, issueRead());
+  try {
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["t1", "t2"]));
+    expect(listSteps, "the view read the steps its cache held").not.toHaveBeenCalled();
+    await onFakeClock(async () => {
+      act(() => refreshQueries(client, [{ exact: true, queryKey: issueStepsQuery(KEY).queryKey }]));
+      await tick(0);
+      expect(listSteps).toHaveBeenCalledTimes(1);
+      await tick(2_000);
+      expect(listSteps).toHaveBeenCalledTimes(2);
+    });
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// The view's reads follow events, never the age of an answer: mounted again past the steps
+// read's 30 s of freshness with no event between, it sends no steps read and draws its rows as
+// before; nor does it read at 2, 5 or 15 s after the mount.
+test("the view mounted again past 30 s with no event between sends no steps read", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const client = slotClient({ steps: null, timeline: TWO_TASKS });
+  client.setQueryDefaults(issueStepsQuery(KEY).queryKey, { staleTime: 30_000 });
+  try {
+    const first = renderSlot(client, issueRead());
+    try {
+      await waitFor(() => expect(timelineRows(first.container)).toEqual(["t1", "t2"]));
+      expect(listSteps).toHaveBeenCalledTimes(1);
+    } finally {
+      first.unmount();
+    }
+    await onFakeClock(async () => {
+      setSystemTime(new Date(Date.now() + 31_000));
+      const again = renderSlot(client, issueRead());
+      try {
+        await tick(0);
+        expect(timelineRows(again.container)).toEqual(["t1", "t2"]);
+        await tick(15_000);
+        expect(
+          listSteps,
+          "the view mounted again read the steps by their age"
+        ).toHaveBeenCalledTimes(1);
+      } finally {
+        again.unmount();
+      }
+    });
+  } finally {
+    setSystemTime();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// A refresh marked the steps read stale while the view was not mounted; the view mounted reads it
+// once, and starts no catch-up: no read at 2, 5 or 15 s after it.
+test("a steps read a refresh marked stale while the view was not mounted is read once as it mounts, with no catch-up", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const client = slotClient();
+  refreshQueries(client, [{ exact: true, queryKey: issueStepsQuery(KEY).queryKey }]);
+  expect(client.getQueryState(issueStepsQuery(KEY).queryKey)?.isInvalidated).toBe(true);
+  try {
+    await onFakeClock(async () => {
+      const view = renderSlot(client, issueRead());
+      try {
+        await tick(0);
+        expect(listSteps).toHaveBeenCalledTimes(1);
+        await tick(15_000);
+        expect(
+          listSteps,
+          "the view mounted over a stale read started a catch-up"
+        ).toHaveBeenCalledTimes(1);
+      } finally {
+        view.unmount();
+      }
+    });
+  } finally {
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+// R4: the chart allows one tick for each 3 rem of its axis column, 48 px in a font of 16 px, and
+// never more than 12: no tick on a column too narrow for one label, one tick below 96 px and two
+// from 96 px, and 12 from 576 px up.
+test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px, and one for each 96 px in a font of 32 px", () => {
+  const widths = [47, 95, 96, 228, 624, 700];
+  expect(widths.map((width) => axisTicksFor(width, 16))).toEqual([0, 1, 2, 4, 12, 12]);
+  expect(widths.map((width) => axisTicksFor(width, 32))).toEqual([0, 0, 1, 2, 6, 7]);
+});
+
+const DATE_WIDTHS = { "en-US": 42, "pt-BR": 61 } as const;
+
+function axisWords(
+  locale: keyof typeof DATE_WIDTHS,
+  [from, to]: readonly [string, string],
+  width: number
+): readonly string[] {
+  const date = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" });
+  const wordsOf = ({ at, day }: GanttTick) =>
+    day ? date.format(at) : new Date(at).toISOString().slice(11, 16);
+  const widthOf = (words: string) => (words.includes(":") ? 31 : DATE_WIDTHS[locale]);
+  const axis = axisFor(
+    { from: Date.parse(from), step: 0, ticks: [], to: Date.parse(to) },
+    { family: "", rem: 16, width, widthOf },
+    wordsOf,
+    wallClock("UTC")
+  );
+  return axis.ticks.map(wordsOf);
+}
+
+test("where only hours are drawn, the length of a date takes none of them away", () => {
+  const plan = ["2026-11-25T00:05:00Z", "2026-11-25T02:55:00Z"] as const;
+  expect(axisWords("pt-BR", plan, 184), "65 px apart").toEqual(["01:00", "02:00"]);
+});
+
+test("a date that fits after an hour keeps the step of the hours", () => {
+  const plan = ["2026-11-25T00:10:00Z", "2026-11-26T00:20:00Z"] as const;
+  const kept = ["06:00", "12:00", "18:00", "Nov 26"];
+  expect(axisWords("en-US", plan, 194), "48.2 px apart").toEqual(kept);
+  expect(axisWords("pt-BR", plan, 270), "67 px apart").toEqual([
+    "06:00",
+    "12:00",
+    "18:00",
+    "26 de nov.",
+  ]);
+});
+
+test("a date that would stand on the hour before it takes the next step", () => {
+  const plan = ["2026-11-25T00:10:00Z", "2026-11-26T00:20:00Z"] as const;
+  expect(axisWords("pt-BR", plan, 194), "48.2 px apart").toEqual(["12:00", "26 de nov."]);
+});
+
+test("dates of months that would touch take the multiple of 28 days that gives them room", () => {
+  const years = ["2025-01-01T12:00:00Z", "2026-11-24T19:00:00Z"] as const;
+  expect(axisWords("en-US", years, 228), "196 days").toEqual([
+    "Jan 2",
+    "Jul 17",
+    "Jan 29",
+    "Aug 13",
+  ]);
+  expect(axisWords("pt-BR", years, 228), "224 days").toEqual([
+    "2 de jan.",
+    "14 de ago.",
+    "26 de mar.",
+    "5 de nov.",
+  ]);
+});
+
+test("an address of a plan task the timeline leaves out says a refused steps read failed with its Retry, whose read again opens the task's steps and runs with the focus in them", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps")
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }))
+    .mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const following = new AbortController();
+  const view = renderSlot(
+    slotClient({ steps: null, timeline: timelineRead([timelineTask("t1")], { omitted_tasks: 1 }) }),
+    issueRead(),
+    {
+      acts: { current: following },
+      path: `/issues/${KEY}/plan?task=t2`,
+      route: { key: KEY, kind: "plan" },
+    }
+  );
+  try {
+    await waitFor(() => expect(retryOf(view, "steps").textContent).toBe(CONTROL_LABELS.retry));
+    expect(view.container.querySelector('[data-plan-unreadable="steps"] p')?.textContent).toBe(
+      STATE_LINES.steps_unreadable
+    );
+    expect(timelineRows(view.container)).toEqual(["t1"]);
+    following.abort();
+    await userEvent.setup().click(retryOf(view, "steps"));
+    await waitFor(() => expect(runsOpen(view.container, "t2")).toBe(true));
+    expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull();
+    await waitFor(() =>
+      expect(
+        openRunsCard(document.activeElement)?.getAttribute("data-plan-task"),
+        "the focus is not in the task's steps and runs"
+      ).toBe("t2")
+    );
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test.each([
+  ["with plan tasks", [taskBlock("t1"), taskBlock("t2")]],
+  ["with no plan task", []],
+] as const)(
+  "a Steps address %s says a refused steps read failed with its Retry, whose read again opens its runs with the focus in them",
+  async (_, planBlocks) => {
+    setViewport(1440);
+    const listSteps = spyOn(api, "listSteps")
+      .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }))
+      .mockResolvedValue(NO_STEPS);
+    const names = spyNames();
+    const following = new AbortController();
+    const view = renderSlot(slotClient({ planBlocks, steps: null }), issueRead(), {
+      acts: { current: following },
+      path: `/issues/${KEY}/plan`,
+      route: { key: KEY, kind: "plan" },
+      state: { fromSteps: true },
+    });
+    try {
+      await waitFor(() => expect(retryOf(view, "steps").textContent).toBe(CONTROL_LABELS.retry));
+      expect(anyRunsOpen(view.container)).toBe(false);
+      following.abort();
+      await userEvent.setup().click(retryOf(view, "steps"));
+      await waitFor(() => expect(anyRunsOpen(view.container)).toBe(true));
+      expect(view.container.querySelector('[data-plan-unreadable="steps"]')).toBeNull();
+      await waitFor(() =>
+        expect(openRunsCard(document.activeElement), "the focus is not in the runs").toBeDefined()
+      );
+    } finally {
+      view.unmount();
+      listSteps.mockRestore();
+      names.mockRestore();
+    }
+  }
+);
+
+test("under Tasks a step draws no Also under chip before the store holds the statement's line, and draws it by that line once it does", async () => {
+  setViewport(1440);
+  const root = issue([
+    {
+      ...task("t1", { parentLine: serves("r1", "**Stand** the page up first.\n\nThen the rest.") }),
+      alsoUnder: [alsoUnder(serves("r2", "1\\. Number the steps."))],
+    },
+  ]);
+  const asked = [taskRef("t1"), `dispatch://${KEY}/spec#b-r1`, `dispatch://${KEY}/spec#b-r2`];
+  const view = renderBody(root, { published: publishedNames(new Map(), { asked }) });
+  const chips = () =>
+    [...rowOf(view, "t1").querySelectorAll("[data-node-chip]")]
+      .filter((chip) => chip.textContent?.startsWith(CONTROL_LABELS.also_under))
+      .map((chip) => chip.textContent);
+  try {
+    await showSteps(view);
+    expect(chips(), "an Also under chip was drawn before the store held its line").toEqual([]);
+    view.redraw(root, ANSWERED);
+    await waitFor(() =>
+      expect(chips()).toEqual([`${CONTROL_LABELS.also_under} 1. Number the steps.`])
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a focus moved while the steps Retry waits stays where it went when the read answers", async () => {
+  setViewport(1440);
+  let answer: (steps: typeof NO_STEPS) => void = () => undefined;
+  const listSteps = spyOn(api, "listSteps")
+    .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "forbidden" }))
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        })
+    )
+    .mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const following = new AbortController();
+  const elsewhere = document.createElement("button");
+  document.body.append(elsewhere);
+  const view = renderSlot(
+    slotClient({ steps: null, timeline: timelineRead([timelineTask("t1")], { omitted_tasks: 1 }) }),
+    issueRead(),
+    {
+      acts: { current: following },
+      path: `/issues/${KEY}/plan?task=t2`,
+      route: { key: KEY, kind: "plan" },
+    }
+  );
+  try {
+    await waitFor(() => expect(retryOf(view, "steps").textContent).toBe(CONTROL_LABELS.retry));
+    following.abort();
+    await userEvent.setup().click(retryOf(view, "steps"));
+    await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(2));
+    act(() => elsewhere.focus());
+    await act(async () => answer(NO_STEPS));
+    await waitFor(() => expect(runsOpen(view.container, "t2")).toBe(true));
+    await new Promise((settle) => requestAnimationFrame(() => settle(undefined)));
+    await new Promise((settle) => setTimeout(settle, 50));
+    expect(document.activeElement, "the answer took the focus back").toBe(elsewhere);
+  } finally {
+    view.unmount();
+    elsewhere.remove();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+const RELEASE = {
+  done_at: null,
+  due_date: null,
+  due_date_by: null,
+  due_date_set_at: null,
+  id: "m1",
+  missing_tasks: [],
+  name: "Release",
+  order: 0,
+  tasks: [],
+  updated_at: "2026-11-20T00:00:00Z",
+  updated_by: { id: "architect", kind: "session" },
+} as unknown as MilestoneRead;
+
+test("an empty plan whose issue has a milestone draws the timeline with the milestone's row and no empty line", async () => {
+  setViewport(1440);
+  const view = renderBody(issue([]), { milestones: [RELEASE], timeline: timelineRead([]) });
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-timeline-task="milestone:m1"]')).not.toBeNull()
+    );
+    expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an empty plan says its empty line only once its milestones are read and there are none, and says nothing empty while they are out", async () => {
+  setViewport(1440);
+  const out = Promise.withResolvers<MilestoneRead[]>();
+  const read = spyOn(api, "getIssueMilestones").mockReturnValue(out.promise);
+  const view = renderBody(issue([]), { milestones: null, timeline: timelineRead([]) });
+  try {
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+    await act(async () => out.resolve([]));
+    await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
+test("an empty plan whose milestones could not be read says so with a Retry that reads them again, and not the empty line", async () => {
+  setViewport(1440);
+  const read = spyOn(api, "getIssueMilestones").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "down" })
+  );
+  const view = renderBody(issue([]), { milestones: null, timeline: timelineRead([]) });
+  try {
+    const line = await waitFor(() => {
+      const found = view.container.querySelector('[data-plan-unreadable="milestones"]');
+      if (found === null) throw new Error("the view says nothing of the refused milestones read");
+      return found;
+    });
+    expect(line.textContent).toContain(TIMELINE_WORDS.milestones_unreadable);
+    expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+    const before = read.mock.calls.length;
+    const retry = line.querySelector<HTMLElement>("button");
+    if (retry === null) throw new Error("no Retry");
+    await userEvent.click(retry);
+    await waitFor(() => expect(read.mock.calls.length).toBe(before + 1));
+  } finally {
+    view.unmount();
+    read.mockRestore();
   }
 });

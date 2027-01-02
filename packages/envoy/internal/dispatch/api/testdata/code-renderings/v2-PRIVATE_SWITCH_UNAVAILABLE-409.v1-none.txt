@@ -1,0 +1,2 @@
+v2 problem v2 PRIVATE_SWITCH_UNAVAILABLE 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#private_switch_unavailable","title":"Conflict","status":409,"detail":"m","code":"PRIVATE_SWITCH_UNAVAILABLE","error":"m"}
+v2 v2 PRIVATE_SWITCH_UNAVAILABLE 409, v1 none	409	application/json	{}	{"code":"PRIVATE_SWITCH_UNAVAILABLE","error":"m"}

@@ -10,29 +10,34 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// foreignProject is the Dispatch project of the blocker these tests wait on, which is not the
-// daemon's own ("CAPTURE"): a key names its project (`<PROJECT>-<number>`), as the daemon reads
-// it everywhere (workflowRuntime.ownDispatchKey).
 const (
 	foreignProject = "OTHER"
 	foreignBlocker = "OTHER-7"
 	foreignOther   = "OTHER-9"
 )
 
-// The turn is the one way the daemon learns what Dispatch says of a blocker outside its own
-// project: no event of another project reaches it (intake.decodeDispatchFact drops it undecoded)
-// and the listing it reads is of its own project alone. So the turn reads such a key one at a
-// time, in both of its branches, and the mirror row it writes carries the project the key names
-// rather than the daemon's, which is what keeps the row readable by the daemon of that other
-// project on a shared database.
+type refusingOwnerTokens struct{}
+
+func (refusingOwnerTokens) Token(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+	return appauth.Lease{}, errors.New("GitHub is down")
+}
+
+func (refusingOwnerTokens) ReadToken(context.Context, appauth.AppRole, string) (appauth.Lease, error) {
+	return appauth.Lease{}, errors.New("GitHub is down")
+}
+
 func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 	t.Parallel()
 	t.Run("above the fan-out, beside the one project listing", func(t *testing.T) {
@@ -41,17 +46,12 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 			foreignBlocker: {Key: foreignBlocker, Project: foreignProject, Status: "in_progress", LastSeq: 5},
 		}}
 		w := tickRuntime(t, pool, client)
-		// The project's own waiting set, far enough above the bound that the turn lists the
-		// project instead of reading each of those keys, and the listing says they are all open
-		// so that nothing of this project competes for the one slot.
-		seedBlockedRoots(t, pool, blockerReadFanout)
-		for i := 1; i <= blockerReadFanout; i++ {
+		seedBlockedRoots(t, pool, blockers.ReadFanout)
+		for i := 1; i <= blockers.ReadFanout; i++ {
 			client.summaries = append(client.summaries,
 				dispatch.IssueSummary{Key: ownBlocker(i), Status: "in_progress", LastSeq: 1})
 		}
 		seedStartedWaiter(t, pool, "CAPTURE-50", foreignBlocker)
-		// A row of the other project's own daemon, written before the turn: nothing this turn
-		// does may touch it.
 		seedForeignMirror(t, pool, foreignOther, "todo", 3)
 
 		w.applyControllerTick(context.Background(), time.Now())
@@ -72,15 +72,21 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		if row := foreignMirrored(t, pool)[foreignOther]; row.Status != "todo" || row.Seq != 3 {
 			t.Fatalf("the row of %s stands at %q seq %d, want the other project's own (todo, 3) untouched", foreignOther, row.Status, row.Seq)
 		}
+		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 
-		// The foreign issue closes. Its close reaches this daemon on the next turn and nowhere
-		// else, and the issue that waited takes a slot in that same pass.
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
 		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
 
+		if unread := tickRankUnread(t, pool); unread != "" {
+			t.Fatalf("the closing turn's rank state is unread %q, want none: the decision read before still ranks the waiting issue", unread)
+		}
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
-			t.Fatalf("slots = %v, want the waiting issue admitted once the turn saw the foreign blocker is done", slotted)
+			t.Fatalf("slots = %v, want the waiting issue admitted on the turn that saw the foreign blocker is done", slotted)
+		}
+		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
+		if _, decision := w.admission.RankDecision(); decision == nil || len(decision.Holders) != 1 || decision.Holders[0].Issue != "CAPTURE-50" {
+			t.Fatalf("the decision after the closing turn is %+v, want the fresh read the turn asked for, with CAPTURE-50 holding", decision)
 		}
 		if row := foreignMirrored(t, pool)[foreignBlocker]; row.Project != foreignProject || row.Status != "done" || row.Seq != 6 {
 			t.Fatalf("the mirror holds %s as project %q at %q seq %d, want (%s, done, 6)",
@@ -104,19 +110,18 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		if asked, want := client.asked(), []string{foreignBlocker}; !slices.Equal(asked, want) {
 			t.Fatalf("the turn read %v one at a time, want exactly %v", asked, want)
 		}
-		// The one listing is the read of CAPTURE-50's children, which the turn makes for every
-		// issue whose phases have started (readObserved), and which takes only the summaries of
-		// this project: the waited-on key is another project's, so it is read singly all the same.
 		if listings := client.listings(); listings != 1 {
 			t.Fatalf("the turn listed the project %d times, want one, for the children of CAPTURE-50, an issue in implementing", listings)
 		}
 		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 			t.Fatalf("slots = %v, want none while the foreign blocker is open", slotted)
 		}
+		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
 		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
+		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
 			t.Fatalf("slots = %v, want the waiting issue admitted once the turn saw the foreign blocker is done", slotted)
@@ -142,10 +147,6 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 	})
 }
 
-// seedStartedWaiter records key as an issue the daemon has started that waits on blocker: it took
-// a slot, gave it back for the wait, and so stands in the project's waiting line
-// (record.Issue.ReleasedForWaitAt), which is where the turn finds the key it waits on
-// (workflowRuntime.waitedOn).
 func seedStartedWaiter(t *testing.T, pool *store.Pool, key, blocker string) {
 	t.Helper()
 	seedTickIssue(t, pool, record.Issue{
@@ -159,10 +160,12 @@ func seedStartedWaiter(t *testing.T, pool *store.Pool, key, blocker string) {
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		at := time.Now().UTC()
-		// The tree runs: the slot rule counts an issue of a live tree alone (record.NeedsSlot).
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
@@ -175,9 +178,6 @@ func seedStartedWaiter(t *testing.T, pool *store.Pool, key, blocker string) {
 	}
 }
 
-// seedForeignMirror writes a mirror row of the other project, as that project's own daemon
-// writes one: the table is keyed by the issue alone, so a row of either project stands in the
-// same table.
 func seedForeignMirror(t *testing.T, pool *store.Pool, key, status string, seq int64) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -188,9 +188,6 @@ func seedForeignMirror(t *testing.T, pool *store.Pool, key, status string, seq i
 	}
 }
 
-// foreignMirrored is the mirror rows of the other project, by key: tickMirrored reads this
-// daemon's own project, and a row the turn wrote for a foreign key is in neither that listing nor
-// that project.
 func foreignMirrored(t *testing.T, pool *store.Pool) map[string]record.DispatchIssueRow {
 	t.Helper()
 	var mirrored []record.DispatchIssueRow
@@ -208,5 +205,4 @@ func foreignMirrored(t *testing.T, pool *store.Pool) map[string]record.DispatchI
 	return rows
 }
 
-// ownBlocker is the key seedBlockedRoots gives the i-th root to wait on.
 func ownBlocker(i int) string { return fmt.Sprintf("CAPTURE-B%d", i) }

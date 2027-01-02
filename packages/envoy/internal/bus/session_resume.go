@@ -1,15 +1,3 @@
-// The session resume lane: where the listener records how far a session's consumer had read
-// before it deleted that consumer, and where a consumer created again for the session reads that
-// position back (SessionConsumers.Delete, SessionConsumers.Ensure). One message per session, on
-// the session's own subject under SessionResumeSubjectPrefix, and the newest stands.
-//
-// The lane is the listener's own, which is why it lives beside the session consumers rather than
-// among the notification subjects (stream.go): the stream carries the prefix
-// (listenerOwnStreamLanes, streamCarriedSubjects) where no consumer filter takes it
-// (StreamSubjects), no session may register a topic reaching it (ReachesPrivateStreamSubject,
-// privateStreamSubjects) and no replay hands one out, and a record is no envelope at all, so a
-// consumer handed one would have nothing to deliver. The listener alone writes it and reads it.
-
 package bus
 
 import (
@@ -18,100 +6,60 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/id"
 )
 
-// SessionResumeSubjectPrefix begins the listener's resume lane (SessionResumeSubject).
 const SessionResumeSubjectPrefix = NotificationTopicPrefix + "envoy.resume."
 
-// SessionResumeSubject is the lane the listener records session sessionID's consumer resume floor
-// on before it deletes that consumer (SessionConsumers.Delete), one message per session, read back
-// when the consumer is created again, both for a create with no start and for one from a caller's
-// start (SessionConsumers.Ensure, SessionConsumers.create): a create with no start of its own
-// starts at the record's floor plus one, and a caller's start above that is lowered to it. A
-// create at a pending start a restart left reads none. Without it a session that comes back with
-// no resume point of its own would start at the stream's end and lose what was published while
-// it was away; and one that comes back with a resume point past the stream's end, which a
-// consumer created at a clamped start leaves its client holding, would be clamped again, to the
-// stream's first sequence, and handed again every message the stream holds on its filters, the
-// ones it acked included.
-//
-// The record expires with the stream's own MaxAge (streamDuplicateWindow, 72 hours), which is the
-// stream's retention, so a floor older than that named a sequence the stream no longer holds.
-//
-// The listener alone publishes under the prefix and reads it, no session may register a topic
-// reaching it (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers
-// one: the stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
 func SessionResumeSubject(sessionID string) string {
 	return SessionResumeSubjectPrefix + sessionID
 }
 
-// SessionResumeRecord is the body of a session's resume record (SessionResumeSubject): the stream
-// sequence up to which the session's consumer had every message acked when that consumer was
-// deleted (ackFloor), or the sequence before the stream's first where that floor was past the
-// stream's end (recordResumeFloorAt), and the identity of the stream those sequences belong to
-// (StreamIDMetadataKey). A consumer created again for the session with no start of its own starts
-// at Floor + 1, one created from a caller's start above Floor + 1 starts at Floor + 1 instead
-// (SessionConsumers.create), and a record naming another stream's identity is ignored by both,
-// since its sequences name messages of a stream this one is not.
+// SessionResumeRecord is what the delete of a session's consumer leaves for the next one. HandedOut is the last sequence
+// that the deleted one can have handed out, where that is past its floor. Stay is the number of the stay that the
+// deleted one served (SetReturns).
 type SessionResumeRecord struct {
-	Floor    uint64 `json:"floor"`
-	StreamID string `json:"stream_id"`
+	Floor     uint64    `json:"floor"`
+	StreamID  string    `json:"stream_id"`
+	HandedOut uint64    `json:"handed_out,omitempty"`
+	Since     time.Time `json:"since,omitzero"`
+	Restart   string    `json:"restart,omitempty"`
+	Created   time.Time `json:"consumer_created,omitzero"`
+	Stay      uint64    `json:"stay,omitempty"`
+
+	ofReturn bool
 }
 
-// recordResumeFloorAt publishes session sessionID's resume record, a floor and the stream's own
-// identity, on the session's resume lane (SessionResumeSubject), and returns the floor it
-// recorded. The newest record stands, so the write takes no precondition
-// (Client.publishStoredRaw).
-//
-// The floor recorded is floor itself unless floor is past the stream's end: above the stream's last
-// sequence, as the stream read this call makes reads it (streamState, whose read begins after this
-// call, and so after the read of the consumer the caller took floor from). A floor past the end is
-// recorded as the sequence before the stream's first (firstStart minus one, the stream's first
-// sequence minus one: 0 for a stream that has stored nothing or whose first sequence is still 1,
-// and the stream's last sequence for a stream that age or a purge has emptied, whose first sequence
-// is then its last plus one). Such a floor is the ack floor of a consumer the
-// stream's sequences went back under (ackFloor reads no lower than the floor the server reports,
-// and at least the sequence before the start of a consumer that has acked nothing): one an earlier
-// build created past the end, before create reset every start past the end, or one a one-copy
-// stream's loss of every message left unreconciled (RestartAtFloor); or it is the sequence before
-// the pending start a restart of such a consumer left when its create failed (recordDroppedStart).
-// Every message the stream holds is then at a sequence below that consumer's next one, so none of
-// them was ever handed to it, the ones stored after its start was fixed among them. From the
-// sequence before the stream's first, the next create of the session starts at the stream's first
-// sequence, whether its start is 0, which starts at the record's floor plus one, or a caller's
-// start, which the record rule lowers to that floor plus one (SessionConsumers.create), as create's
-// reset of a start past the end and the relay's restart of a consumer past the end do
-// (RestartAtFloor), and it skips none of those messages. Where the stream holds messages, a record
-// of its last sequence would start that create after them and skip every one. The cost is the
-// reset's own: the session is handed again what it was handed before at the sequences the stream
-// holds, which its plugin's ledger drops within 72 hours (DELIVERY_DUPLICATE_WINDOW_MS) and 20,000
-// frames (DELIVERY_LEDGER_LIMIT, packages/envoy-client/src/delivery-ledger.ts).
-//
-// So a record this call writes never holds a floor past the stream's end, and a loss that later
-// cuts the stream below a floor it recorded removes the record too, since the stream stored the
-// record after the floor. Once the record's publish succeeded, and only then, a floor past the
-// end is logged as a WARN line naming the session (session_id), the floor asked (floor), the floor
-// recorded (recorded_floor), the stream's last sequence (stream_last_seq) and the stream's
-// identity (stream_id). A call that fails, its stream read or its publish, records nothing, logs
-// nothing and returns 0 with its error.
-func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID string, floor uint64) (uint64, error) {
+// Counts reports whether a consumer that is made at now in the stream named streamID starts from r.
+func (r SessionResumeRecord) Counts(streamID string, now time.Time) bool {
+	return r.StreamID == streamID && (r.Since.IsZero() || now.Sub(r.Since) < streamDuplicateWindow)
+}
+
+func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID string, floor uint64, created time.Time) (uint64, error) {
+	s.forgetFormerEnd(sessionID, created)
+	return s.recordDeregisteredFloor(ctx, sessionID, floor, handedOut{stay: s.stayHeld(sessionID)}, created, false)
+}
+
+func (s *SessionConsumers) recordDeregisteredFloor(ctx context.Context, sessionID string, floor uint64, handed handedOut, created time.Time, pastEnd bool) (uint64, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
 		return 0, err
 	}
-	recorded, pastTheEnd := floor, floor > state.lastSeq
-	if pastTheEnd {
-		recorded = state.firstStart() - 1
+	pastTheEnd := pastEnd
+	if !pastTheEnd {
+		if state, pastTheEnd, err = s.pastStreamEnd(ctx, sessionID, state, floor+1); err != nil {
+			return 0, err
+		}
 	}
-	record, err := json.Marshal(SessionResumeRecord{Floor: recorded, StreamID: state.id})
+	record := SessionResumeRecord{Floor: floor, HandedOut: handed.through(state.lastSeq), Created: created, Stay: handed.stay}
+	recorded, err := s.writeResumeFloor(ctx, sessionID, record, state, pastTheEnd, 0)
 	if err != nil {
 		return 0, err
-	}
-	if _, err := s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), record, nil); err != nil {
-		return 0, fmt.Errorf("bus: record the resume floor of session %q: %w", sessionID, err)
 	}
 	if pastTheEnd {
 		s.logger.Warn("session resume floor past the stream's end, recorded at the sequence before the stream's first",
@@ -124,32 +72,205 @@ func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID st
 	return recorded, nil
 }
 
+func (s *SessionConsumers) writeResumeFloor(ctx context.Context, sessionID string, record SessionResumeRecord, state sessionStreamState, pastTheEnd bool, over uint64) (uint64, error) {
+	record.StreamID = state.id
+	if pastTheEnd {
+		record.Floor = state.firstStart() - 1
+	}
+	if pastTheEnd || record.HandedOut <= record.Floor {
+		record.HandedOut = 0
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return 0, err
+	}
+	header := msgIDHeader(physicalMessageID(id.New()))
+	if record.Restart != "" {
+		maps.Copy(header, expectLastSubjectSequence(over))
+	}
+	publish := s.aroundResumeRecordForTest(sessionID, func() (StoredAck, error) {
+		return s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), data, header)
+	})
+	if _, err := publish(); err != nil {
+		return 0, fmt.Errorf("bus: record the resume floor of session %q: %w", sessionID, err)
+	}
+	return record.Floor, nil
+}
+
+var errResumeRecordMoved = errors.New("bus: the session's resume record was written by another since the restart read it")
+
+type restartRecord struct {
+	mark  string
+	prior *SessionResumeRecord
+}
+
+// replacedConsumer is what a restart keeps of the consumer that it replaces: the floor that the next one
+// starts after, when the consumer with that floor was created, and what was handed out before the next one.
+type replacedConsumer struct {
+	floor   uint64
+	created time.Time
+	handed  handedOut
+}
+
+func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, name string, replaced replacedConsumer, start consumerStart) (bool, error) {
+	last, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))
+	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+		return false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+	}
+	var covered SessionResumeRecord
+	if last.Sequence > 0 {
+		if err := json.Unmarshal(last.Data, &covered); err != nil {
+			return false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+		}
+	}
+	record := restartRecord{mark: id.New()}
+	s.pendingMu.Lock()
+	held, ok := s.restartRecords[name]
+	s.pendingMu.Unlock()
+	switch {
+	case ok && covered.Restart == held.mark:
+		record.prior = held.prior
+	case last.Sequence > 0 && covered.Restart == "":
+		if covered.Since.IsZero() {
+			covered.Since = last.Time
+		}
+		record.prior = &covered
+	}
+	var state sessionStreamState
+	pastTheEnd := start.judged != nil || start.pastEnd
+	if start.judged != nil {
+		state = start.judged.read
+	} else {
+		if state, err = s.streamState(ctx); err != nil {
+			return false, err
+		}
+		pastTheEnd = pastTheEnd || start.streamID != "" && state.id != "" && state.id != start.streamID
+		if !pastTheEnd {
+			if state, pastTheEnd, err = s.pastStreamEnd(ctx, sessionID, state, replaced.floor+1); err != nil {
+				return false, err
+			}
+		}
+	}
+	written := SessionResumeRecord{Floor: replaced.floor, HandedOut: replaced.handed.through(state.lastSeq), Restart: record.mark, Created: replaced.created, Stay: replaced.handed.stay}
+	if _, err = s.writeResumeFloor(ctx, sessionID, written, state, pastTheEnd, last.Sequence); err != nil {
+		if preconditionLost(err) {
+			err = fmt.Errorf("%w: %w", errResumeRecordMoved, err)
+		}
+		return pastTheEnd, err
+	}
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.restartRecords == nil {
+		s.restartRecords = map[string]restartRecord{}
+	}
+	s.restartRecords[name] = record
+	return pastTheEnd, nil
+}
+
+func (s *SessionConsumers) takeBackRestartRecord(ctx context.Context, sessionID, name string) {
+	s.pendingMu.Lock()
+	record, ok := s.restartRecords[name]
+	delete(s.restartRecords, name)
+	s.pendingMu.Unlock()
+	if !ok {
+		return
+	}
+	if err := s.putBackResumeRecord(ctx, sessionID, record); err != nil {
+		s.logger.Warn("session resume record of a finished restart not taken back; a later create of the consumer can repeat messages",
+			slog.String("session_id", sessionID), slog.Any("error", err))
+	}
+}
+
+func (s *SessionConsumers) putBackResumeRecord(ctx context.Context, sessionID string, record restartRecord) error {
+	subject := SessionResumeSubject(sessionID)
+	last, err := s.client.LastStoredMessage(ctx, subject)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var current SessionResumeRecord
+	if err := json.Unmarshal(last.Data, &current); err != nil {
+		return err
+	}
+	if current.Restart != record.mark {
+		return nil
+	}
+	var back SessionResumeRecord
+	if record.prior != nil {
+		back = *record.prior
+	}
+	data, err := json.Marshal(back)
+	if err != nil {
+		return err
+	}
+	if _, err := s.client.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(last.Sequence)); !preconditionLost(err) {
+		return err
+	}
+	return nil
+}
+
+func (s *SessionConsumers) forgetRestartRecord(name string) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	delete(s.restartRecords, name)
+}
+
 // resumeFloor is the floor session sessionID's resume record holds (SessionResumeSubject), and
 // whether the stream holds one that counts: a record naming an identity other than streamID, the
 // stream's own, names sequences of a stream this one is not and is ignored, as is a session with
 // no record at all, which is the ordinary answer (nats.ErrMsgNotFound) for a session whose
 // consumer was never deleted. Any other failure of the read is returned, and the create that read
 // it fails rather than create a consumer that could skip every message stored since the floor:
-// both creates that read the record, one at start 0 and one at a caller's start (a pending start
-// reads none), fail when the read fails (SessionConsumers.create). A registration is then refused
+// both creates that read the record, one at start 0 and one at a caller's start, fail when the read
+// fails (SessionConsumers.create), and so does a registration's create that a pending start is held
+// against the record for (latestPendingStart). So does a fresh mode's create that meets an old end
+// this listener remembers: it reads the record only to learn whether another listener's consumer,
+// made since, already settled that end (forgetFormerEnd). A registration is then refused
 // 503 (cmd/listener sessionDelivery.refused): consumer_error, no_grant where the server refused
-// the read for want of a grant, or the bus-unavailable 503 naming the reconnect where the read
-// failed as ErrReconnecting. Its next heartbeat tries again; a repair logs the failure
+// the read for want of a grant, or the bus-unavailable 503 where the read failed as
+// ErrReconnecting or ErrRequestLostWithConnection. Its next heartbeat tries again; a repair logs the failure
 // (cmd/listener repairRegistered).
 func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID string) (uint64, bool, error) {
-	stored, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))
+	record, recorded, err := s.resumeRecordBy(ctx, sessionID, streamID, s.client.LastStoredMessage, s.returnOf(sessionID))
+	return record.Floor, recorded, err
+}
+
+// RecordedStart is the start that sessionID's resume record gives a consumer that is made now in the
+// stream named streamID: the sequence after the record's floor, and 0 where no record counts. The place
+// at which the session came back (SetReturns) is no record here: its consumer can have gone on since.
+// In the fresh naming mode it is always 0, since the session's selection record holds its place there.
+func (s *SessionConsumers) RecordedStart(ctx context.Context, sessionID, streamID string) (uint64, error) {
+	if s.fresh != nil {
+		return 0, nil
+	}
+	record, recorded, err := s.resumeRecordBy(ctx, sessionID, streamID, s.client.LastStoredMessage, s.returnOf(sessionID))
+	if err != nil || !recorded || record.ofReturn {
+		return 0, err
+	}
+	return record.Floor + 1, nil
+}
+
+type lastStoredRead func(ctx context.Context, subject string) (StoredMessage, error)
+
+func (s *SessionConsumers) resumeRecordBy(ctx context.Context, sessionID, streamID string, last lastStoredRead, back SessionReturn) (SessionResumeRecord, bool, error) {
+	stored, err := last(ctx, SessionResumeSubject(sessionID))
 	if errors.Is(err, nats.ErrMsgNotFound) {
-		return 0, false, nil
+		record, recorded := back.record(streamID)
+		return record, recorded, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+		return SessionResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
 	}
 	var record SessionResumeRecord
 	if err := json.Unmarshal(stored.Data, &record); err != nil {
-		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+		return SessionResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
 	}
-	if record.StreamID != streamID {
-		return 0, false, nil
+	s.forgetFormerEnd(sessionID, record.Created)
+	if !back.IsOf(record.Stay) || !record.Counts(streamID, s.client.ownClock().Now()) {
+		record, recorded := back.record(streamID)
+		return record, recorded, nil
 	}
-	return record.Floor, true, nil
+	return record, true, nil
 }

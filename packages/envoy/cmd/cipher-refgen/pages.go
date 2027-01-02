@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/token"
+	"io"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,7 +17,6 @@ import (
 const (
 	helperDir = envoyDir + "/internal/cipher/helper"
 	cliDir    = envoyDir + "/cmd/cipher"
-	// storesDir holds the secret stores' packages, each of which checkExitCodes holds to no os.Exit.
 	storesDir = envoyDir + "/internal/cipher/secretstore"
 )
 
@@ -24,13 +25,11 @@ func frontMatter(title, description, from string) string {
 		strconv.Quote(title), strconv.Quote(description), from)
 }
 
-// api is the broker's HTTP package, read once for the two pages that document it: its functions,
-// its routes, the credential each route's adapter needs, and what each route can answer.
 type api struct {
 	g        *graph
 	routes   []route
 	classes  []authClass
-	outcomes [][]outcome // outcomes[i] is everything routes[i]'s handler can answer
+	outcomes [][]outcome
 }
 
 func readAPI(root string) (*api, error) {
@@ -55,13 +54,64 @@ func readAPI(root string) (*api, error) {
 	return &api{g: g, routes: routes, classes: classes, outcomes: outcomes}, nil
 }
 
-// apiPage is the HTTP API reference: the credentials routes take, then every route with its
-// request body, response body and refusals.
+func writeRefusals(w io.Writer, a *api) error {
+	auth := make(map[string][]outcome, len(a.classes))
+	for _, class := range a.classes {
+		auth[class.Wrapper] = class.Refusals
+	}
+	routes := make(map[string][]string, len(a.routes))
+	bodies := map[string]map[string][]string{}
+	for i, r := range a.routes {
+		codes := map[string]struct{}{}
+		fieldsByCode := map[string]map[string]struct{}{}
+		for _, outcomes := range [2][]outcome{auth[r.Wrapper], a.outcomes[i]} {
+			for _, o := range outcomes {
+				if o.Code == "" {
+					continue
+				}
+				codes[strconv.Itoa(o.Status)+" "+o.Code] = struct{}{}
+				if o.RespType == "" {
+					continue
+				}
+				ref, err := a.g.localStruct(o.RespType)
+				if err != nil {
+					return err
+				}
+				fields, err := a.g.fields(ref)
+				if err != nil {
+					return err
+				}
+				if fieldsByCode[o.Code] == nil {
+					fieldsByCode[o.Code] = make(map[string]struct{}, len(fields))
+				}
+				for _, field := range fields {
+					fieldsByCode[o.Code][field.Name] = struct{}{}
+				}
+			}
+		}
+		name := r.Method + " " + r.Pattern
+		routes[name] = sortedKeys(codes)
+		if len(fieldsByCode) == 0 {
+			continue
+		}
+		bodies[name] = make(map[string][]string, len(fieldsByCode))
+		for code, fields := range fieldsByCode {
+			bodies[name][code] = sortedKeys(fields)
+		}
+	}
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	return encoder.Encode(struct {
+		Routes map[string][]string            `json:"routes"`
+		Bodies map[string]map[string][]string `json:"bodies"`
+	}{Routes: routes, Bodies: bodies})
+}
+
 func apiPage(a *api) (string, error) {
 	g, routes, classes := a.g, a.routes, a.classes
 	var b strings.Builder
 	b.WriteString(frontMatter("HTTP API", "Every route the secrets broker serves, the credential each needs, and what each answers.", apiDir))
-	b.WriteString("The broker's API answers JSON. An error is `{\"code\": \"…\", \"error\": \"…\"}` with the HTTP status below, and one that carries more lists its body under its route. A 4xx refusal's body adds `\"answer_id\": \"…\"`, the answer's own id, and every answer the broker's code writes, refused or not, carries that id in its `X-Broker-Answer-Id` header. The answers Go's HTTP server writes itself before that code runs, such as a `400` for a malformed request, a `431` for headers over its limit and a `417` for an `Expect` header it does not know, carry none. The [error reference](/legion/broker/reference/errors/) lists every code. The broker's own approval page, whose routes take a broker sign-in session, answers a person's browser with HTML pages and redirects instead, listed by status.\n\n")
+	b.WriteString("The broker's API usually answers JSON. A broker refusal is `{\"code\": \"…\", \"error\": \"…\"}` with the HTTP status below, and one that carries more lists its body under its route. A 4xx refusal's body adds `\"answer_id\": \"…\"`, the answer's own id, and every answer the broker's code writes, refused or not, carries that id in its `X-Broker-Answer-Id` header. The answers Go's HTTP server writes itself before that code runs, such as a `400` for a malformed request, a `431` for headers over its limit and a `417` for an `Expect` header it does not know, carry none. The [error reference](/legion/broker/reference/errors/) lists every code. The broker's own approval page, whose routes take a broker sign-in session, answers a person's browser with HTML pages and redirects instead, listed by status.\n\n")
 
 	b.WriteString("## Authentication\n\nEach route takes one kind of credential, or none. These are the refusals the broker answers for the credential itself, before the route runs.\n\n")
 	b.WriteString("| Credential | Description | Refusals |\n| --- | --- | --- |\n")
@@ -70,8 +120,6 @@ func apiPage(a *api) (string, error) {
 		for _, o := range refusals(c.Refusals) {
 			refused = append(refused, fmt.Sprintf("%d `%s`", o.Status, o.Code))
 		}
-		// An HTML page past 400 refuses the class as much as a coded JSON answer does, so it
-		// belongs in this column; it carries no code, so the words say what it is instead.
 		var pageRefusals []string
 		for _, o := range c.Refusals {
 			if o.Page && o.Status >= 400 {
@@ -148,26 +196,33 @@ func apiPage(a *api) (string, error) {
 		switch len(answers) {
 		case 0:
 		case 1:
-			ref, err := g.localStruct(answers[0])
+			ref, many, err := g.responseStruct(answers[0])
 			if err != nil {
 				return "", err
 			}
-			b.WriteString("\nResponse body (JSON):\n\n")
+			if many {
+				b.WriteString("\nResponse body (JSON array of objects):\n\n")
+			} else {
+				b.WriteString("\nResponse body (JSON):\n\n")
+			}
 			if err := g.writeFields(&b, ref, ""); err != nil {
 				return "", err
 			}
 		default:
 			b.WriteString("\nResponse body (JSON), one of:\n")
 			for _, typeName := range answers {
-				ref, err := g.localStruct(typeName)
+				ref, many, err := g.responseStruct(typeName)
 				if err != nil {
 					return "", err
 				}
 				doc := ref.doc()
 				if doc == "" {
-					return "", fmt.Errorf("%s: %s is one of several answers of %s %s, so it needs a doc comment saying when", g.src.at(ref.spec), typeName, r.Method, r.Pattern)
+					return "", fmt.Errorf("%s: %s is one of several answers of %s %s, so it needs a doc comment saying when", ref.src.at(ref.spec), typeName, r.Method, r.Pattern)
 				}
 				fmt.Fprintf(&b, "\n%s:\n\n", strings.TrimSuffix(lead(typeName, doc), "."))
+				if many {
+					b.WriteString("Each object in the JSON array has these fields:\n\n")
+				}
 				if err := g.writeFields(&b, ref, ""); err != nil {
 					return "", err
 				}
@@ -196,7 +251,6 @@ func apiPage(a *api) (string, error) {
 	return b.String(), nil
 }
 
-// localStruct is the struct type the API package declares as name.
 func (g *graph) localStruct(name string) (structRef, error) {
 	ref, ok, err := g.structOf(g.src, nil, ast.NewIdent(name))
 	if err != nil {
@@ -208,9 +262,22 @@ func (g *graph) localStruct(name string) (structRef, error) {
 	return ref, nil
 }
 
-var pathParams = regexp.MustCompile(`\{([a-z_]+)\}`)
+func (g *graph) responseStruct(name string) (structRef, bool, error) {
+	if ts, _ := g.src.typeSpec(name); ts != nil {
+		if array, ok := ts.Type.(*ast.ArrayType); ok && array.Len == nil {
+			ref, found, err := g.structOf(g.src, g.src.fileOf(ts), array.Elt)
+			if !found && err == nil {
+				err = fmt.Errorf("%s: response array %s has no named struct element", g.src.at(ts), name)
+			}
+			return ref, true, err
+		}
+	}
+	ref, err := g.localStruct(name)
+	return ref, false, err
+}
 
-// configPage is the configuration reference.
+var pathParams = regexp.MustCompile(`\{([a-z_]+)(\.\.\.)?\}`)
+
 func configPage(root string) (string, error) {
 	vars, err := readConfig(root)
 	if err != nil {
@@ -220,8 +287,6 @@ func configPage(root string) (string, error) {
 	b.WriteString(frontMatter("Configuration", "Every environment variable the secrets broker reads, with its default and accepted values.", configDir+" and "+brokerMain))
 	b.WriteString("The broker reads its configuration from the environment and refuses to start, naming the variable, when one is missing, malformed or out of range.\n\n")
 	b.WriteString("## Variables the broker reads\n\n| Variable | Default | Accepted values | What it sets |\n| --- | --- | --- | --- |\n")
-	// Variables one comment documents together (a value and its _FILE, a URL and the password it
-	// names) share a row.
 	type row struct {
 		names              []string
 		def, accepted, doc string
@@ -229,7 +294,7 @@ func configPage(root string) (string, error) {
 	var rows []*row
 	byDoc := map[string]*row{}
 	for _, v := range vars {
-		if v.Removed {
+		if v.Removed || v.Ignored {
 			continue
 		}
 		r, ok := byDoc[v.Group]
@@ -264,13 +329,15 @@ func configPage(root string) (string, error) {
 			fmt.Fprintf(&b, "| `%s` | %s |\n", v.Name, cell(capitalize(v.Doc)))
 		}
 	}
+	b.WriteString("\n## Variables the broker ignores\n\nThe broker no longer reads these, and starts while one is set, logging a WARN line that names it, because a deployment may still set one while the release that stopped reading it rolls out. A later release refuses each.\n\n| Variable | Why |\n| --- | --- |\n")
+	for _, v := range vars {
+		if v.Ignored {
+			fmt.Fprintf(&b, "| `%s` | %s |\n", v.Name, cell(capitalize(v.Doc)))
+		}
+	}
 	return b.String(), nil
 }
 
-// errorsPage is every code a caller can meet: the HTTP API's, the host helper's, and the
-// agent-secrets CLI's exit codes. It refuses a code the page cannot list where that code is
-// produced: a helper refusal, a CLI exit code, and a refusal of the API or the airlock's proxy
-// port written outside the writers that name its code to its recorder (checkRefusalWrites).
 func errorsPage(root string, a *api) (string, error) {
 	type entry struct {
 		statuses, messages, where []string
@@ -337,9 +404,6 @@ func errorsPage(root string, a *api) (string, error) {
 
 type docConst struct{ name, value, doc string }
 
-// docConsts reads every package-level constant in dir whose name starts with prefix, with its
-// doc or line comment, refusing one that has neither, in the order of their values (numbers by
-// size).
 func docConsts(root, dir, prefix string) ([]docConst, error) {
 	src, err := parseDir(root, dir)
 	if err != nil {
@@ -378,8 +442,6 @@ func docConsts(root, dir, prefix string) ([]docConst, error) {
 	return out, nil
 }
 
-// cell is text for a Markdown table cell: one line, its pipes escaped, and every "<" outside a
-// code span escaped so the renderer cannot read it as an HTML tag.
 func cell(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	parts := strings.Split(s, "`")
@@ -392,7 +454,6 @@ func cell(s string) string {
 	return strings.Join(parts, "`")
 }
 
-// cellCode is text for a code span inside a table cell.
 func cellCode(s string) string { return strings.ReplaceAll(s, "|", `\|`) }
 
 func messages(ms []string) string {
@@ -403,8 +464,6 @@ func messages(ms []string) string {
 	return strings.Join(out, "<br>")
 }
 
-// lead turns a Go doc comment into a table cell's sentence: it drops the opening "name is " or
-// "name " the comment names its subject with, and capitalizes what is left.
 func lead(name, doc string) string {
 	for _, prefix := range []string{name + " is ", name + " "} {
 		if rest, ok := strings.CutPrefix(doc, prefix); ok {

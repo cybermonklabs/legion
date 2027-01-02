@@ -1,10 +1,8 @@
 import { beforeAll, expect, test } from "bun:test";
-import { Schema } from "prosemirror-model";
+import { Schema } from "@legion/proof-editor/display";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { blockPlacements, composerKindFor, markPlacements } from "./marks";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });

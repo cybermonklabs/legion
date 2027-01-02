@@ -1,18 +1,33 @@
-/** How a row shows both floats of the foot of the screen (`web/src/hooks/useFootInset.ts`):
- *  Pending changes, which a refused change leaves open, and the update banner, which shows once
- *  every live process serves a build the page does not run. The rows of
- *  `e2e/issues-table.e2e.ts` and `e2e/foot-sweep.e2e.ts` that read the foot show them this way. */
-import { createIssue, createProject, patchIssue } from "./api";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
+
+import { createIssue, createProject, seedQueued } from "./api";
+import { untilTheShellListens } from "./keyboard";
 import { pendingWrites } from "./keyed-writes";
 import { expect, type Locator, type Page } from "./test";
 
-/** The update banner (`DeploymentResilience`), gone while no update shows. */
 export function updateBanner(page: Page): Locator {
   return page.getByRole("status", { name: "A new version is available" });
 }
 
-/** Routes `page` so that every `PATCH` of the issue `refusedKey` is refused, which leaves the
- *  change pending. */
+export async function serveNextBuild(page: Page): Promise<void> {
+  await page.route("**/api/v2/dashboard-builds", (route) =>
+    route.fulfill({
+      json: {
+        items: [{ entry: "/assets/index-next.js", serving: true }],
+        limit: 50,
+        offset: 0,
+        total: 1,
+      } satisfies PageOfDashboardBuildV2,
+    })
+  );
+}
+
+export async function offerReload(page: Page): Promise<void> {
+  await untilTheShellListens(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(updateBanner(page)).toBeVisible();
+}
+
 export async function refuseChanges(page: Page, refusedKey: string): Promise<void> {
   await page.route(`**/api/v1/issues/${refusedKey}`, async (route) => {
     if (route.request().method() === "PATCH")
@@ -21,71 +36,87 @@ export async function refuseChanges(page: Page, refusedKey: string): Promise<voi
   });
 }
 
-/** Routes `page` so that both floats can show: every `PATCH` of the issue `refusedKey` is
- *  refused (`refuseChanges`), which leaves the change pending, and every live process serves one
- *  build the page does not run (`deploymentChanged`), which shows the update banner. */
 export async function routeFloats(page: Page, refusedKey: string): Promise<void> {
   await refuseChanges(page, refusedKey);
-  await page.route("**/api/v1/dashboard/builds", (route) =>
-    route.fulfill({
-      json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
-    })
-  );
+  await serveNextBuild(page);
 }
 
-/** Opens `path` on `page`, routed by `routeFloats`, with both floats shown: a change to
- *  `refusedKey` refused on the issues table, which Pending changes keeps across the load, and
- *  the banner, which the page shows from the builds the route answers. */
-export async function openWithFloats(page: Page, refusedKey: string, path: string): Promise<void> {
-  await page.goto("/projects/CORE/issues");
-  await page.getByRole("checkbox", { name: `Select ${refusedKey}`, exact: true }).check();
+export async function refuseStartNext(page: Page, refusedKey: string): Promise<void> {
+  const mark = page.getByRole("checkbox", { name: `Select ${refusedKey}`, exact: true });
+  await mark.check();
   await page
-    .getByRole("toolbar")
-    .getByRole("button", { name: "Take out of epic" })
+    .getByRole("toolbar", { name: "Selected issues" })
+    .getByRole("button", { name: "Start next" })
     .click({ timeout: 5_000 });
   await expect(pendingWrites(page)).toContainText(refusedKey);
+  const interrupted = page.getByRole("region", { name: "Interrupted table action" });
+  await interrupted.getByRole("button", { name: "Dismiss" }).click({ timeout: 5_000 });
+  await expect(interrupted).toHaveCount(0);
+}
+
+export async function openWithFloats(page: Page, refusedKey: string, path: string): Promise<void> {
+  await page.goto("/projects/CORE/issues");
+  await refuseStartNext(page, refusedKey);
   await reloadWithBanner(page, refusedKey, path);
 }
 
-/** Loads `path` on `page` again with the update banner shown, as a load of the page shows it
- *  from the builds `routeFloats` answers; Pending changes keeps the change to `refusedKey`
- *  across the load. */
 export async function reloadWithBanner(
   page: Page,
   refusedKey: string,
   path: string
 ): Promise<void> {
   await page.goto(path);
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(updateBanner(page)).toBeVisible();
+  await offerReload(page);
   await expect(pendingWrites(page)).toContainText(refusedKey);
 }
 
-/** Dismisses the update banner, which stays dismissed for the page's life. */
 export async function dismissBanner(page: Page): Promise<void> {
   const banner = updateBanner(page);
   await banner.getByRole("button", { name: "Dismiss update notice" }).click({ timeout: 5_000 });
   await expect(banner).toHaveCount(0);
 }
 
-/** Discards the refused change, which closes Pending changes. */
 export async function discardPending(page: Page): Promise<void> {
   const pending = pendingWrites(page);
   await pending.getByRole("button", { name: "Discard", exact: true }).click({ timeout: 5_000 });
   await expect(pending).toHaveCount(0);
 }
 
-/** The project CORE with an epic and an issue in it, whose move out of the epic `routeFloats`
- *  refuses. Answers that issue. */
 export async function seedRefusedMove() {
   await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  return createIssue({ project: "CORE", parent: epic.key, title: "Refused move" });
+  await seedQueued("CORE", "First in the queue");
+  return seedQueued("CORE", "Refused move");
 }
 
-/** Issues enough to run the issues table's box, and the Board's Triage column, past the window
- *  at every size. Nothing reads their order among themselves, so they go out side by side. */
+export async function seedRefusedMoves(count: number) {
+  await createProject({ key: "CORE", name: "Core" });
+  await seedQueued("CORE", "First in the queue");
+  const moves = [];
+  for (let index = 1; index <= count; index += 1) {
+    moves.push(await seedQueued("CORE", `Refused move ${index}`));
+  }
+  return moves;
+}
+
+export async function openWithRefusedMoves(
+  page: Page,
+  refusedKeys: readonly string[],
+  path: string
+): Promise<Locator> {
+  for (const key of refusedKeys) await refuseChanges(page, key);
+  await page.goto("/projects/CORE/issues");
+  for (const key of refusedKeys) {
+    await refuseStartNext(page, key);
+    await page.getByRole("checkbox", { name: `Select ${key}`, exact: true }).uncheck();
+  }
+  const rows = pendingWrites(page).locator("[data-pending-write]");
+  await expect(rows).toHaveCount(refusedKeys.length);
+  await page.goto(path);
+  await expect(rows).toHaveCount(refusedKeys.length);
+  for (const key of refusedKeys) await expect(pendingWrites(page)).toContainText(key);
+  return rows;
+}
+
 export async function seedFillers(): Promise<void> {
   await Promise.all(
     Array.from({ length: 40 }, (_, index) =>

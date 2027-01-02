@@ -4,15 +4,16 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// live is a stored paragraph at position, holding text.
 func live(id, text string, position int) Stored {
 	return Stored{ID: id, Type: "paragraph", Hash: Hash(text), Position: position}
 }
 
-// removed is a stored paragraph removed while it held text.
 func removed(id, text string) Stored {
 	return Stored{ID: id, Type: "paragraph", Hash: Hash(text), Position: -1}
 }
@@ -25,8 +26,6 @@ func paragraphs(texts ...string) []Block {
 	return blocks
 }
 
-// storedAfter is what an item holds once ids name next's blocks: each block of next live at its
-// position, and every other block of stored removed with the hash it last held.
 func storedAfter(stored []Stored, next []Block, ids []string) []Stored {
 	var out []Stored
 	for index, block := range next {
@@ -72,9 +71,6 @@ func TestAlign(t *testing.T) {
 	}
 }
 
-// A body the parser refuses splits at blank lines, and the blocks whose text is unchanged keep
-// their ids by text. A loose list splits into one piece per item in the fallback: the pieces take
-// new ids and the list's is removed, and an edit back to the parsed body restores it by rule 2.
 func TestAlignKeepsIdsAcrossASwitchToTheFallback(t *testing.T) {
 	align := func(stored []Stored, body string, counter int) ([]Stored, []string, int) {
 		t.Helper()
@@ -110,7 +106,6 @@ func TestAlignKeepsIdsAcrossASwitchToTheFallback(t *testing.T) {
 }
 
 func TestCarry(t *testing.T) {
-	// carry splits body, carries each id at the offset of its text in body, and aligns.
 	carry := func(stored []Stored, body string, counter int, spans ...Carried) ([]string, int) {
 		t.Helper()
 		carried, err := ReadCarried(stored, body, spans)
@@ -141,7 +136,6 @@ func TestCarry(t *testing.T) {
 			[]Carried{{"b1", 0}, {"b2", 7}, {"b3", 14}}, []string{"b1", "b3"}, 4,
 		},
 		{
-			// Align would mint an id for the reworded block; the carried span keeps it.
 			"a carried id whose block moved keeps it", abc, "Gamma moved.\n\nAlpha.\n\nBeta.",
 			[]Carried{{"b3", 0}, {"b1", 14}, {"b2", 22}}, []string{"b3", "b1", "b2"}, 4,
 		},
@@ -159,8 +153,6 @@ func TestCarry(t *testing.T) {
 			[]Carried{{"b1", 8}}, []string{"b3", "b1"}, 4,
 		},
 		{
-			// A span starting in the blank lines after Beta. belongs to Beta.'s range, where b2
-			// already stands: a join. Nothing takes b3 back by its text.
 			"a span starting in the blank lines belongs to the block before them", abc, "Alpha.\n\nBeta.\n\nGamma.",
 			[]Carried{{"b1", 0}, {"b2", 8}, {"b3", 13}}, []string{"b1", "b2", "b4"}, 5,
 		},
@@ -212,5 +204,154 @@ func TestReadCarriedNamesTheBadField(t *testing.T) {
 	}
 	if _, err := ReadCarried(stored, body, []Carried{{"b1", 11}, {"b2", 11}}); err != nil {
 		t.Errorf("two spans at one offset, a join, refused: %v", err)
+	}
+}
+
+func TestAlignRewordsNoBlockPastTheOrdinaryCount(t *testing.T) {
+	t.Parallel()
+	const limit = contracts.DispatchItemBlocks
+	build := func(liveCount, removedCount, nextCount int, reviveAt int, changeAt ...int) ([]Stored, []Block) {
+		stored := make([]Stored, 0, liveCount+removedCount+1)
+		removedBefore := removedCount / 2
+		for i := range removedBefore {
+			stored = append(stored, Stored{
+				ID:       "r" + strconv.Itoa(i+1),
+				Type:     "paragraph",
+				Hash:     "d" + strconv.Itoa(i),
+				Position: -1,
+			})
+		}
+		for i := range liveCount {
+			stored = append(stored, Stored{
+				ID:       "b" + strconv.Itoa(i+1),
+				Type:     "paragraph",
+				Hash:     "h" + strconv.Itoa(i),
+				Position: i,
+			})
+		}
+		stored = append(stored, Stored{ID: "b-removed", Type: "paragraph", Hash: "h-revive", Position: -1})
+		for i := removedBefore; i < removedCount; i++ {
+			stored = append(stored, Stored{
+				ID:       "r" + strconv.Itoa(i+1),
+				Type:     "paragraph",
+				Hash:     "d" + strconv.Itoa(i),
+				Position: -1,
+			})
+		}
+		next := make([]Block, nextCount)
+		for i := range nextCount {
+			next[i] = Block{Type: "paragraph", Hash: "h" + strconv.Itoa(i)}
+		}
+		if reviveAt >= 0 {
+			next[reviveAt].Hash = "h-revive"
+		}
+		for _, at := range changeAt {
+			next[at].Hash = "h-changed-" + strconv.Itoa(at)
+		}
+		return stored, next
+	}
+
+	for _, tc := range []struct {
+		name         string
+		liveCount    int
+		removedCount int
+		nextCount    int
+		reviveAt     int
+		changeAt     []int
+		wantReworded bool
+		wantMinted   int
+	}{
+		{
+			name:         "at the ordinary limit with 300000 removed blocks",
+			liveCount:    limit,
+			removedCount: 300000,
+			nextCount:    limit,
+			reviveAt:     -1,
+			changeAt:     []int{1, limit - 2},
+			wantReworded: true,
+			wantMinted:   0,
+		},
+		{
+			name:         "stored live blocks past the ordinary limit",
+			liveCount:    limit + 1,
+			removedCount: 1,
+			nextCount:    limit,
+			reviveAt:     2,
+			changeAt:     []int{1, limit - 2},
+			wantReworded: false,
+			wantMinted:   2,
+		},
+		{
+			name:         "next blocks past the ordinary limit",
+			liveCount:    limit,
+			removedCount: 1,
+			nextCount:    limit + 1,
+			reviveAt:     -1,
+			changeAt:     []int{1, limit - 2},
+			wantReworded: false,
+			wantMinted:   3,
+		},
+		{
+			name:         "both sides past the ordinary limit",
+			liveCount:    limit + 1,
+			removedCount: 1,
+			nextCount:    limit + 1,
+			reviveAt:     2,
+			changeAt:     []int{1, limit - 2},
+			wantReworded: false,
+			wantMinted:   2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stored, next := build(tc.liveCount, tc.removedCount, tc.nextCount, tc.reviveAt, tc.changeAt...)
+			liveBlocks := liveStored(stored)
+			if len(liveBlocks) != tc.liveCount {
+				t.Fatalf("liveStored returned %d blocks, want only the %d live blocks", len(liveBlocks), tc.liveCount)
+			}
+			for _, block := range liveBlocks {
+				if block.position < 0 {
+					t.Fatalf("liveStored included removed block %+v", block)
+				}
+			}
+			startCounter := limit + 100
+			ids, counter := Align(stored, next, startCounter, nil)
+			if tc.removedCount > 1 {
+				withoutRemoved, _ := build(tc.liveCount, 0, tc.nextCount, tc.reviveAt, tc.changeAt...)
+				plainIDs, plainCounter := Align(withoutRemoved, next, startCounter, nil)
+				if !slices.Equal(ids, plainIDs) || counter != plainCounter {
+					t.Fatalf("removed blocks changed Align ids or counter (%d vs %d)", counter, plainCounter)
+				}
+			}
+			if len(ids) != tc.nextCount {
+				t.Fatalf("Align returned %d ids, want %d", len(ids), tc.nextCount)
+			}
+			if counter != startCounter+tc.wantMinted {
+				t.Errorf("counter = %d, want %d", counter, startCounter+tc.wantMinted)
+			}
+			if tc.reviveAt >= 0 && ids[tc.reviveAt] != "b-removed" {
+				t.Errorf("revived block at %d = %q, want b-removed", tc.reviveAt, ids[tc.reviveAt])
+			}
+			for _, at := range tc.changeAt {
+				oldID := "b" + strconv.Itoa(at+1)
+				if tc.wantReworded && ids[at] != oldID {
+					t.Errorf("changed block at %d = %q, want reworded %q", at, ids[at], oldID)
+				}
+				if !tc.wantReworded && ids[at] == oldID {
+					t.Errorf("changed block at %d kept %q, want a newly minted id past %d live blocks", at, ids[at], limit)
+				}
+			}
+			changed := map[int]bool{}
+			for _, at := range tc.changeAt {
+				changed[at] = true
+			}
+			for i := range min(tc.liveCount, tc.nextCount) {
+				if changed[i] || i == tc.reviveAt {
+					continue
+				}
+				if want := "b" + strconv.Itoa(i+1); ids[i] != want {
+					t.Fatalf("equal block at %d = %q, want %q", i, ids[i], want)
+				}
+			}
+		})
 	}
 }

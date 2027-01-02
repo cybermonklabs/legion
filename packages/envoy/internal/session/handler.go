@@ -7,45 +7,30 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// AgentOutcome is what a listener does with a message on a session's agent subject
-// (HandleAgentMessage). The session's own consumer delivers every such message, so no outcome
-// delivers it, and none tries it again or gives it up. Each outcome says only whether the
-// listener acknowledges the message or waits for the session.
 type AgentOutcome uint8
 
 const (
-	// AgentHasRecord is a session with a record, live or unresponsive, whatever its consumer
-	// holds. Its consumer delivers the message, or the consumer its next registration starts
-	// does. The listener acknowledges the message and reports no wake.
+	// AgentHasRecord is a session with a record, live or unresponsive. Its consumer delivers the
+	// message, or the consumer its next registration starts does. Where the record says its
+	// consumer holds the message (SessionEntry.ConsumerHoldsStored), a listener whose user may
+	// read session consumers holds it until that consumer takes it and reports the session's
+	// wake when it did not (cmd/listener's decideConsumerCopy); otherwise it acknowledges the
+	// message and reports no wake.
 	AgentHasRecord AgentOutcome = iota
-	// AgentOwnedElsewhere is a session whose stored interest row names another listener. That
-	// listener reads the same message from its own durable and decides it, so this one
-	// acknowledges it and reports nothing.
+	// AgentOwnedElsewhere is a session whose interest row names another listener, which decides
+	// the message. A listener that reads session consumers leaves it only while the session has a
+	// record.
 	AgentOwnedElsewhere
-	// AgentNoRecord is a session with no record, or with a record past the gone horizon. The
-	// listener waits once, and then it reports one wake, so that a released Legion pod comes
-	// back. A row that names this listener does not change that: a released role's plugin
-	// deletes its record, and its row stands until the reaper deletes it, 10 to 20 minutes
-	// later.
 	AgentNoRecord
-	// AgentRecordUnread is a record read that did not answer: an error or a timeout. It is not a
-	// record, and it is not the lack of one. The listener sends the message back for the wait and
-	// decides again at its next delivery.
 	AgentRecordUnread
 )
 
-// HandleAgentMessage decides a message on the agent subject of a session from the two reads its
-// caller made. interest is the session's stored interest row, nil when there is none. readErr is
-// the answer of the read of the session's record: nil for a record, live or unresponsive, and
-// nats.ErrKeyNotFound for no record or a record past the gone horizon. Any other error is a read
-// that did not answer.
-//
-// A row that names another listener makes the message that listener's, whatever the record says:
-// the row names the listener the session registered through most recently (store's
-// mergeForUpsert), and that listener reads this message from its own durable too. A row that
-// names this listener, or no row, leaves the decision to the record.
-func HandleAgentMessage(machineID string, interest *store.Interest, readErr error) AgentOutcome {
-	if interest != nil && interest.MachineID != "" && interest.MachineID != machineID {
+// HandleAgentMessage decides a message on a session's agent subject, or on one of its per-session
+// forms, for the listener machineID from interest, the session's row, and readErr, the answer of
+// the read of its record. LeavesAgentMessage says whether that listener leaves the message to the
+// one in the row. A read that got no answer found no record, so it asks readsConsumers too.
+func HandleAgentMessage(machineID string, interest *store.Interest, readErr error, readsConsumers func() bool) AgentOutcome {
+	if LeavesAgentMessage(machineID, interest, readErr == nil, readsConsumers) {
 		return AgentOwnedElsewhere
 	}
 	switch {
@@ -56,4 +41,28 @@ func HandleAgentMessage(machineID string, interest *store.Interest, readErr erro
 	default:
 		return AgentRecordUnread
 	}
+}
+
+// LeavesAgentMessage says whether the listener machineID leaves a message on a session's agent
+// subject, or on one of its per-session forms, to the listener that interest, the session's row,
+// names. While the session has a record (recorded), the listener in the row alone decides the
+// message. Without one, each listener that reads session consumers decides it, since the one in
+// the row can be an edge listener, which reports no wake, or one that is down. A listener that
+// cannot read them cannot tell a message that the session took before it stopped, so it leaves the
+// message to the others. readsConsumers answers whether machineID reads them, and is asked only
+// where the row names another listener and no record was found.
+//
+// While the record stands, the send route reports no wake, and only the listener that the interest
+// row names holds a message for the session's consumer. So where that listener is an edge listener,
+// which holds none, a message that arrives while the record stands and that the consumer never takes
+// wakes nobody. Where that listener is down, such a message wakes nobody until the listener runs
+// again: its durable keeps the message, and the listener decides it then. Each listener that decides
+// the messages of sessions with no record waits on those of sessions that stopped behind another
+// listener too, so they take slots of its 64 (unplaceableDeferralCap in cmd/listener).
+func LeavesAgentMessage(machineID string, interest *store.Interest, recorded bool, readsConsumers func() bool) bool {
+	if interest == nil {
+		return false
+	}
+	owner := interest.Owner()
+	return owner != "" && owner != machineID && (recorded || !readsConsumers())
 }

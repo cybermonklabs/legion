@@ -1,9 +1,18 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  Ask,
+  IssueDetails,
+  IssueReferenceSummary,
+  ReferenceTarget,
+  Version,
+} from "@legion/contracts";
+import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { type Node as ProseMirrorNode, Schema } from "prosemirror-model";
-
+import { Link } from "react-router-dom";
+import { fileVersion } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
@@ -14,27 +23,22 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, Ask, IssueDetails, IssueReferenceSummary, Version } from "../../api/types";
+import { appKeymap } from "../../hooks/keymap";
 import { heldSends } from "../conversation/held-sends";
 import { marginComposeSendKey } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { appKeymap } from "../shell/keymap";
 import { colorForLogin } from "./connection";
+import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./ProofDocument";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 answerTextReadsWithTheSeededText();
 
-/**
- * The document surface's own shared reads (`documentSurfaceHandlers`), and the read this file
- * adds to them: a reference link the pointer rests on opens a preview card, which reads the
- * issue the reference names and the documents it holds.
- */
 beforeEach(() => {
   answerRequests(
     http.get("/api/v1/issues/:key/summary", ({ params }) =>
@@ -54,6 +58,13 @@ beforeEach(() => {
         status: "todo",
         title: "Review the spec",
       } satisfies IssueReferenceSummary)
+    ),
+    http.get("/api/v1/reference-targets", ({ request }) =>
+      Response.json({
+        targets: new URL(request.url).searchParams
+          .getAll("ref")
+          .map((ref): ReferenceTarget => ({ gone: true, kind: "artifact", name: "", ref })),
+      })
     ),
     ...documentSurfaceHandlers()
   );
@@ -79,6 +90,173 @@ test("ProofDocument creates the editor on the synced document as the signed-in u
     expect(editors[0]?.root.getAttribute("aria-multiline")).toBe("true");
     expect(editors[0]?.root.getAttribute("role")).toBe("textbox");
   } finally {
+    view.unmount();
+  }
+});
+
+test("ProofDocument reveals the editor once bound even when the live document holds no block", async () => {
+  const { connections, editors, sync, view } = renderProofDocument({
+    fake: fakeDocumentRuntime(),
+  });
+
+  try {
+    await sync();
+    expect(connections[0]?.doc.getXmlFragment("prosemirror").length).toBe(0);
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await act(async () => {
+      await settle();
+    });
+    expect(editors[0]?.revealed).toBe(true);
+    expect(editors[0]?.root.style.display).not.toBe("none");
+  } finally {
+    view.unmount();
+  }
+});
+
+function withParagraphs(doc: Y.Doc, count: number): void {
+  doc.getXmlFragment("prosemirror").insert(
+    0,
+    Array.from({ length: count }, (_, index) => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.setAttribute("blockId", `block-${index}`);
+      paragraph.insert(0, [new Y.XmlText(`Paragraph ${index}.`)]);
+      return paragraph;
+    })
+  );
+}
+
+test("ProofDocument builds its editor once its connection has the whole document, not while the document still arrives", async () => {
+  const fake = fakeDocumentRuntime();
+  let builds = 0;
+  const counted: CreateEditor = (root, options) => {
+    builds += 1;
+    return createEditor(root, options);
+  };
+  const { callbacks, connections, view } = renderProofDocument({
+    fake: { ...fake, runtime: { ...fake.runtime, createEditor: counted } },
+  });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    const arriving = connections[0];
+    if (arriving === undefined) throw new Error("the document opened no connection");
+    withParagraphs(arriving.doc, 3);
+    await act(async () => {
+      callbacks[0]?.onAdmission(false);
+      callbacks[0]?.onStatus("connected");
+      await settle();
+    });
+    const article = within(view.container).getByRole("article");
+    expect(builds, "the editors built before the whole document is there").toBe(0);
+    expect(article.querySelectorAll(".ProseMirror")).toHaveLength(0);
+
+    act(() => callbacks[0]?.onSynced());
+    await waitFor(() => expect(article.getAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe("true"));
+    expect(builds, "the editors built once it is there").toBe(1);
+    expect(article.querySelectorAll(".ProseMirror")).toHaveLength(1);
+    expect(article.textContent).toContain("Paragraph 2.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("ProofDocument tears down an editor still building: the parent holds one editor, and the torn-down document takes no edit", async () => {
+  const fake = fakeDocumentRuntime();
+  const firstBatch = Promise.withResolvers<void>();
+  const lastBatches = Promise.withResolvers<void>();
+  const views: EditorView[] = [];
+  const builds: Promise<EditorHandle>[] = [];
+  const holdingTheFirstBuild: CreateEditor = (root, options) => {
+    const first = builds.length === 0;
+    const building = createEditor(root, {
+      ...options,
+      betweenBatches: first
+        ? async (batchesDone) => {
+            if (batchesDone === 1) {
+              firstBatch.resolve();
+              await lastBatches.promise;
+            }
+          }
+        : undefined,
+      onConstructed: (construction) => {
+        views.push(construction.view);
+        options.onConstructed?.(construction);
+      },
+    });
+    builds.push(building);
+    return building;
+  };
+  const { callbacks, connections, refuse, view } = renderProofDocument({
+    fake: { ...fake, runtime: { ...fake.runtime, createEditor: holdingTheFirstBuild } },
+  });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    const torn = connections[0];
+    if (torn === undefined) throw new Error("the document opened no connection");
+    withParagraphs(torn.doc, 40);
+    await act(async () => {
+      callbacks[0]?.onSynced();
+      await firstBatch.promise;
+    });
+    const article = within(view.container).getByRole("article");
+    expect(article.querySelectorAll(".ProseMirror")).toHaveLength(1);
+
+    act(() => refuse());
+    let lateWrites = 0;
+    torn.doc.on("update", () => {
+      lateWrites += 1;
+    });
+    await waitFor(() => expect(connections).toHaveLength(2));
+    const next = connections[1];
+    if (next === undefined) throw new Error("the document was never admitted again");
+    withParagraphs(next.doc, 3);
+    await act(async () => {
+      callbacks[1]?.onSynced();
+      await builds[1];
+    });
+    expect(article.getAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe("true");
+
+    const shown = [...article.querySelectorAll(".ProseMirror")];
+    expect(shown).toHaveLength(1);
+    await act(async () => {
+      for (const editable of shown) {
+        const typedInto = views.find((candidate) => candidate.dom === editable);
+        if (typedInto === undefined) throw new Error("the parent holds an editor no build made");
+        typedInto.dispatch(typedInto.state.tr.insertText("Typed. ", 1));
+      }
+      lastBatches.resolve();
+      await builds[0];
+    });
+
+    expect(lateWrites).toBe(0);
+    expect(torn.awareness.getLocalState()?.user).toBeUndefined();
+    expect(next.awareness.getLocalState()?.user).toMatchObject({ name: "alice" });
+    expect(next.doc.getXmlFragment("prosemirror").toString()).toContain("Typed. Paragraph 0.");
+  } finally {
+    lastBatches.resolve();
+    view.unmount();
+  }
+});
+
+test("ProofDocument gives an admission and a close that land during the build to the editor being built", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const letGo = fake.holdBuilds();
+  const { admit, editors, rerender, sync, view } = renderProofDocument({ fake });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    expect(editors[0]?.access).toBe("edit");
+
+    act(() => admit(true));
+    expect(editors[0]?.access).toBe("read");
+    rerender({ isClosed: true });
+    expect(editors[0]?.access).toBe("comment");
+    const article = within(view.container).getByRole("article");
+    expect(article.hasAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe(false);
+  } finally {
+    letGo();
     view.unmount();
   }
 });
@@ -128,9 +306,6 @@ test("ProofDocument clears the parent's toolbar bag on unmount", () => {
   expect(toolbar.current).toBeUndefined();
 });
 
-// Dispatch named the version and lost its answer (`409 KEY_COMMITTED`): a landing, not a refusal.
-// The dialog closes with no refusal, so a second press names nothing twice, and the document says
-// what was made.
 test("a version named with its answer lost closes the dialog and says it was made", async () => {
   const user = userEvent.setup();
   const createArtifactVersion = spyOn(api, "createArtifactVersion").mockRejectedValue(
@@ -156,13 +331,11 @@ test("a version named with its answer lost closes the dialog and says it was mad
   }
 });
 
-// A read of the document asked before a version is named answers the versions from before it.
-// Landing after the version's answer, it would take the new version back off the toolbar's list.
 test("a read of the document asked before a version is named does not take the version back off the list", async () => {
   const user = userEvent.setup();
   const queryClient = createQueryClient();
   const before = Promise.withResolvers<Artifact>();
-  const getArtifact = spyOn(api, "getArtifact")
+  const getArtifact = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(artifact)
     .mockReturnValueOnce(before.promise);
   const named: Version = {
@@ -179,7 +352,6 @@ test("a read of the document asked before a version is named does not take the v
     await waitFor(() =>
       expect(queryClient.getQueryState(["artifact", artifact.id])?.status).toBe("success")
     );
-    // A refresh of the document, asked before the version is named and still out.
     await act(async () => {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["artifact", artifact.id] });
       await settle();
@@ -192,8 +364,6 @@ test("a read of the document asked before a version is named does not take the v
     await user.paste("Settled the rollout");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(createArtifactVersion).toHaveBeenCalledTimes(1));
-    // The answer gives up the read still out and asks for the document again, after the version
-    // is named: Dispatch lists the version then.
     getArtifact.mockResolvedValueOnce({ ...artifact, versions: [named] });
     await act(async () => {
       answer.resolve(named);
@@ -201,7 +371,6 @@ test("a read of the document asked before a version is named does not take the v
     });
     await waitFor(() => expect(toolbar.current?.versions).toEqual([named]));
 
-    // The read answers the document as the server held it before the version was named.
     await act(async () => {
       before.resolve(artifact);
       await settle();
@@ -250,6 +419,19 @@ test("ProofDocument highlights a routed search term again after route and docume
       expect(highlight?.ranges.map((range) => range.toString())).toEqual(["astrolabe"]);
     });
 
+    rerender({ highlightTerm: "astrolabe reads" });
+    const tokenized = document.createElement("template");
+    tokenized.innerHTML =
+      "<p>The <span>astro</span><span>labe</span> reads altitude.</p>" +
+      "<p>The astro<br>labe reads altitude.</p>" +
+      "<p>The astro</p><p>labe reads altitude.</p>";
+    act(() => editors[0]?.root.replaceChildren(tokenized.content));
+    await waitFor(() => {
+      const highlight = highlights.get("dispatch-search");
+      expect(highlight?.ranges.map((range) => range.toString())).toEqual(["astrolabe reads"]);
+      expect(highlight?.ranges[0]?.startContainer.isConnected).toBe(true);
+    });
+
     editors[0]?.root.replaceChildren(document.createTextNode("The sextant reads altitude."));
     rerender({ highlightTerm: "sextant" });
     await waitFor(() => {
@@ -281,7 +463,6 @@ test("ProofDocument highlights a routed search term again after route and docume
 });
 
 test("ProofDocument opens a hover card for a dispatch:// link in the live editor and navigates in-app", async () => {
-  const user = userEvent.setup();
   const issue: IssueDetails = {
     route_status: null,
     route_holder: null,
@@ -297,6 +478,7 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     created_at: "2026-09-09T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
     design_gates: [],
+    due_date: null,
     external_links: [],
     key: "CORE-1",
     labels: [],
@@ -304,6 +486,7 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     number: 1,
     parent: null,
     blocked_by: [],
+    needs: [],
     assignee: null,
     claim: null,
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -312,7 +495,7 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     primary_artifact_id: "artifact-1",
     verification_artifact_id: "",
     project: "CORE",
-    referenced_by_count: 0,
+    referenced_by_count: null,
     route: null,
     repo: null,
     resolved_repo: null,
@@ -334,19 +517,12 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     await waitFor(() => expect(editors).toHaveLength(1));
     const root = editors[0]?.root;
     if (root === undefined) throw new Error("editor root missing");
-    // The fake runtime never runs Markdown through the real proof-editor serializer (its
-    // createEditor stub just dumps a debug string), so this stands in for what that serializer
-    // now actually emits for a dispatch:// link mark: href sanitized to "", the real target
-    // carried in data-dispatch-href. `doc.e2e.ts` proves the real serializer produces this shape
-    // and that clicking it navigates in a genuinely live document.
     act(() => {
       root.innerHTML =
         '<p><a href="" data-dispatch-href="dispatch://CORE-1">dispatch://CORE-1</a></p>';
     });
     const anchor = root.querySelector("a");
     if (anchor === null) throw new Error("anchor missing");
-    // Triggers are delegated document-wide, so an anchor inserted after mount is one too:
-    // keyboard focus opens the card at once, with the target's title once fetched.
     act(() => {
       anchor.focus();
     });
@@ -358,7 +534,9 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
     });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
-    await user.click(anchor);
+    const openLink = editors[0]?.options.openLink;
+    if (openLink === undefined) throw new Error("editor received no link opener");
+    act(() => openLink("dispatch://CORE-1", { newTab: false, source: anchor }));
     expect(within(view.container).getByTestId("current-route").textContent).toBe("/issues/CORE-1");
   } finally {
     getIssue.mockRestore();
@@ -366,28 +544,16 @@ test("ProofDocument opens a hover card for a dispatch:// link in the live editor
   }
 });
 
-// A link's target is a node its author named, so a click on a link to a document whose name is
-// past the bound text is held to (2683 characters, which a new upload's reference key still
-// holds) opens that document in-app, rather than leaving the browser to follow the sanitized
-// mark's empty href.
 test("ProofDocument opens an explicit link to a long-named document in-app", async () => {
-  const user = userEvent.setup();
   const slug = "a".repeat(2683);
   const { editors, sync, view } = renderProofDocument();
 
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    const root = editors[0]?.root;
-    if (root === undefined) throw new Error("editor root missing");
-    // What the proof-editor serializer emits for a dispatch:// link mark (the test above says why).
-    act(() => {
-      root.innerHTML = `<p><a href="" data-dispatch-href="dispatch://CORE-1/artifact/${slug}">design</a></p>`;
-    });
-    const anchor = root.querySelector("a");
-    if (anchor === null) throw new Error("anchor missing");
-
-    await user.click(anchor);
+    const openLink = editors[0]?.options.openLink;
+    if (openLink === undefined) throw new Error("editor received no link opener");
+    act(() => openLink(`dispatch://CORE-1/artifact/${slug}`, { newTab: false }));
     expect(within(view.container).getByTestId("current-route").textContent).toBe(
       `/issues/CORE-1/artifacts/${slug}`
     );
@@ -408,7 +574,7 @@ test("ProofDocument reports connection status and pending edits through the tool
       pending({
         count: 2,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       });
       status("offline");
@@ -417,7 +583,7 @@ test("ProofDocument reports connection status and pending edits through the tool
       expect(toolbar.current?.pending).toEqual({
         count: 2,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -434,24 +600,19 @@ test("ProofDocument reports connection status and pending edits through the tool
 });
 
 test("the margin's wait for this browser's edits is answered by a report taken after it, and by its bound", async () => {
-  const { margin, pending, sync, view } = renderProofDocument();
+  const { margin, pending, placed, sync, view } = renderProofDocument();
 
   try {
     await sync();
-    await waitFor(() => expect(margin.current?.documentBridge).toBeDefined());
+    await placed();
     const bridge = margin.current?.documentBridge;
     if (bridge === undefined) throw new Error("expected a registered document");
 
-    // The mark the margin has just written is an update of its own, and the store counts a local
-    // update only once its IndexedDB write is through. So the report that says this browser holds
-    // nothing has to be one taken after the wait began: the last report before it was taken
-    // without that mark in it, and on a quiet document it says nothing pending, which would send
-    // the retry straight back into the refusal it is recovering from.
     act(() =>
       pending({
         count: 0,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -466,7 +627,7 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 1,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
@@ -477,25 +638,22 @@ test("the margin's wait for this browser's edits is answered by a report taken a
       pending({
         count: 0,
         readOnly: false,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
-    await waiting;
+    await act(() => waiting);
     expect(answered).toBe(true);
 
-    // A read-only admission cannot send the row it holds, and a row another tab holds is not
-    // this page's to send either: the bound is what ends the wait, and the margin sends again
-    // whatever it answers.
     act(() =>
       pending({
         count: 1,
         readOnly: true,
-        rebuiltAt: undefined,
+        kept: 0,
         stored: true,
       })
     );
-    await bridge.whenSent(0);
+    await act(() => bridge.whenSent(0));
   } finally {
     view.unmount();
   }
@@ -589,6 +747,44 @@ test("ProofDocument compares a selected version with the current settled text wh
   }
 });
 
+test("ProofDocument shows the version failure, not a diff, when showDiff is true and the version is a stored file", async () => {
+  const document = {
+    ...artifact,
+    versions: [
+      {
+        authors: [{ id: "alice", kind: "user" as const }],
+        created_at: "2026-09-09T00:00:00Z",
+        named: false,
+        number: 1,
+        summary: null,
+      },
+    ],
+  };
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["artifact", artifact.id, "text"], {
+    markdown: "Use Postgres",
+    version: 2,
+    unsettled: false,
+  });
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(fileVersion(1));
+  const { sync, view } = renderProofDocument({ document, queryClient, showDiff: true, version: 1 });
+
+  try {
+    await sync();
+    const version = await within(view.container).findByTestId("version-view");
+    expect(
+      await within(version).findByText("Could not load this document version.")
+    ).toBeInTheDocument();
+    expect(within(view.container).queryByText("Loading version…")).not.toBeInTheDocument();
+    expect(within(view.container).queryByTestId("change-view")).not.toBeInTheDocument();
+    expect(getArtifactVersion).toHaveBeenCalledWith(artifact.id, 1);
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
+  }
+});
+
 test("ProofDocument shows the current document when Version changes back to Current", async () => {
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -653,10 +849,68 @@ test("a margin block focus request focuses and pulses the block once", async () 
     await waitFor(() => expect(editors).toHaveLength(1));
     act(() => margin.current?.focusBlock("block-1"));
     await waitFor(() => expect(editors[0]?.focusedBlocks).toContain("block-1"));
-    // The editor is reached on the next frame; one frame more lets any later request through.
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     expect(editors[0]?.focusedBlocks).toEqual(["block-1"]);
   } finally {
+    view.unmount();
+  }
+});
+
+test("a focus in the editor reveals its target until a run has found it, and its re-runs after that do not", async () => {
+  const { editors, margin, sync, view } = renderProofDocument();
+  const sizes = installResizeObserver();
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    if (editor === undefined) throw new Error("expected an editor");
+    let height = 100;
+    editor.root.getBoundingClientRect = () => ({ height, top: 0 }) as DOMRect;
+    const grow = async () => {
+      height += 50;
+      sizes.resize(editor.root);
+      const frame = Promise.withResolvers<void>();
+      requestAnimationFrame(() => frame.resolve());
+      await act(() => frame.promise);
+    };
+    const mark = document.createElement("span");
+    mark.dataset.id = "m-9";
+    const block = document.createElement("p");
+    block.dataset.blockId = "block-1";
+    editor.root.append(mark, block);
+
+    act(() => margin.current?.documentBridge?.focusMark("m-9"));
+    await grow();
+    expect(editor.focuses).toEqual([
+      { id: "m-9", reveal: true },
+      { id: "m-9", reveal: false },
+    ]);
+
+    act(() => margin.current?.focusBlock("block-1"));
+    await waitFor(() => expect(editor.focuses).toHaveLength(3));
+    await grow();
+    expect(editor.focuses.slice(2)).toEqual([
+      { id: "block-1", reveal: true },
+      { id: "block-1", reveal: false },
+    ]);
+
+    act(() => margin.current?.focusBlock("block-late"));
+    await waitFor(() => expect(editor.focuses).toHaveLength(5));
+    await grow();
+    const late = document.createElement("p");
+    late.dataset.blockId = "block-late";
+    editor.root.append(late);
+    await grow();
+    await grow();
+    expect(editor.focuses.slice(4)).toEqual([
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: true },
+      { id: "block-late", reveal: false },
+    ]);
+  } finally {
+    sizes.restore();
     view.unmount();
   }
 });
@@ -684,11 +938,9 @@ test("a selection-bar action opens the margin composer for the mark and settles 
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   const openCompose = () => {
     const compose = margin.current?.composes.get(artifact.id);
-    if (compose?.open === undefined) throw new Error("expected an open compose");
-    return { ...compose.open, seq: compose.seq };
+    if (compose?.open?.anchor === undefined) throw new Error("expected an open anchored compose");
+    return { anchor: compose.open.anchor, kind: compose.open.kind, seq: compose.seq };
   };
-  /** Sends the compose the margin has open, as its composer's Send does: from then on the
-   *  compose is its send's, and the library's promise resolves. */
   const sendOpenCompose = () => {
     const { anchor, kind } = openCompose();
     heldSends(queryClient).send(marginComposeSendKey(anchor.artifact), {
@@ -740,7 +992,6 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     });
     act(() => sendOpenCompose());
     await expect(comment).resolves.toBeUndefined();
-    // The send lands before the next selection-bar action, which would otherwise wait on it.
     await waitFor(() => expect(queryClient.isMutating()).toBe(0));
 
     let suggest: Promise<void> | undefined;
@@ -772,8 +1023,8 @@ test("a selection-bar action opens the margin composer for the mark and settles 
           from: 11,
           kind: "ask",
           markId: "m-11",
-          placement: null,
-          quote: "brown",
+          placement: "apart",
+          quote: "brown\nfox",
           to: 16,
         })
       );
@@ -782,30 +1033,47 @@ test("a selection-bar action opens the margin composer for the mark and settles 
     if (ask === undefined) {
       throw new Error("The ask action did not return a promise.");
     }
-    expect(margin.current?.composes.get(artifact.id)?.open?.kind).toBe("ask");
+    const asked = margin.current?.composes.get(artifact.id)?.open;
+    expect(asked?.kind).toBe("ask");
+    expect(asked?.anchor).toEqual({
+      apart: true,
+      artifact: artifact.id,
+      mark_id: "m-11",
+      quote: "brown\nfox",
+    });
     act(() => margin.current?.cancelCompose(artifact.id, openCompose().seq));
     await expect(ask).rejects.toThrow("composer closed");
-
-    let unsupported: unknown;
-    try {
-      const outcome = onMarkAction({ kind: "resolve", markId: "m-9" });
-      if (outcome instanceof Promise) {
-        void outcome.catch(() => {});
-      }
-    } catch (error) {
-      unsupported = error;
-    }
-    expect(unsupported).toEqual(
-      new Error("Dispatch renders mark threads in the margin; popover action resolve cannot fire")
-    );
   } finally {
     view.unmount();
     createComment.mockRestore();
   }
 });
 
-// A closed issue's document takes no mark, so the bar's Comment there reports the selection, and
-// the margin's composer names the text by quote and occurrence, which the server anchors.
+test("the caret of a comment on several cells goes back by its mark alone, and that of another comment by its place", async () => {
+  const fake = fakeDocumentRuntime({ text: "brown fox" });
+  const createEditor = fake.runtime.createEditor;
+  const placements: unknown[] = [];
+  fake.runtime.createEditor = async (root, options) => {
+    const handle = await createEditor(root, options);
+    handle.focusComment = ({ placement }) => void placements.push(placement);
+    return handle;
+  };
+  const { editors, margin, sync, view } = renderProofDocument({ fake });
+  const placement = { blockId: "b-1", prefix: "", readings: 1, suffix: " fox" };
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const bridge = margin.current?.documentBridge;
+    const at = { artifact: artifact.id, mark_id: "m-9", quote: "brown" };
+    bridge?.focusComment?.({ ...at, apart: true });
+    bridge?.focusComment?.({ ...at, placement });
+    expect(placements).toEqual(["apart", placement]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a closed document's Comment opens a quote composer with no mark, which posts the quote and its occurrence", async () => {
   const schema = new Schema({
     nodes: {
@@ -814,7 +1082,6 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
       text: {},
     },
   });
-  // "brown" twice: the reader selects the second (positions 11 to 16).
   const document = schema.node("doc", undefined, [
     schema.node("paragraph", undefined, [schema.text("brown fox brown")]),
   ]);
@@ -823,7 +1090,6 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
   const createEditor = fake.runtime.createEditor;
   fake.runtime.createEditor = async (root, options) => {
     const handle = await createEditor(root, options);
-    // The fake view's state is a plain object whose `doc` the test supplies.
     const state = handle.view.state as unknown as { doc: ProseMirrorNode };
     state.doc = document;
     handle.removeMark = (markId) => void removed.push(markId);
@@ -856,8 +1122,9 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
       anchor: { artifact: artifact.id, occurrence: 1, quote: "brown" },
       kind: "comment",
     });
-    expect(compose?.open?.anchor.mark_id).toBeUndefined();
-    // Ending it unsent takes nothing out of the document: there is no mark.
+    const cancelledAnchor = compose?.open?.anchor;
+    if (cancelledAnchor === undefined) throw new Error("expected an open anchored compose");
+    expect(cancelledAnchor.mark_id).toBeUndefined();
     act(() => margin.current?.cancelCompose(artifact.id, compose?.seq ?? -1));
     await expect(cancelled).rejects.toThrow("composer closed");
     expect(removed).toEqual([]);
@@ -898,9 +1165,6 @@ test("a closed document's Comment opens a quote composer with no mark, which pos
   }
 });
 
-// The bar offers a closed document's Comment only for a selection that holds text; should the
-// host's own reading of a selection still find none, it tells the reader so, opens no composer and
-// rejects nothing into the bar. The next Comment that opens one takes the notice away.
 test("a closed document's Comment on a selection with no text to quote says so and opens no composer", async () => {
   const schema = new Schema({
     nodes: {
@@ -910,7 +1174,6 @@ test("a closed document's Comment on a selection with no text to quote says so a
       text: { group: "inline" },
     },
   });
-  // "brown " then an image: the image alone is positions 7 to 8.
   const document = schema.node("doc", undefined, [
     schema.node("paragraph", undefined, [schema.text("brown "), schema.node("image")]),
   ]);
@@ -918,7 +1181,6 @@ test("a closed document's Comment on a selection with no text to quote says so a
   const createEditor = fake.runtime.createEditor;
   fake.runtime.createEditor = async (root, options) => {
     const handle = await createEditor(root, options);
-    // The fake view's state is a plain object whose `doc` the test supplies.
     const state = handle.view.state as unknown as { doc: ProseMirrorNode };
     state.doc = document;
     return handle;
@@ -955,8 +1217,14 @@ test("a closed document's Comment on a selection with no text to quote says so a
   }
 });
 
-test("a highlight click focuses its margin item and hover identifies its matching margin item", async () => {
-  const { editors, margin, sync, view } = renderProofDocument();
+test("a highlight click focuses its margin item and hover does not redraw the document", async () => {
+  const queryClient = createQueryClient();
+  const normalise = spyOn(queryClient, "defaultQueryOptions");
+  const documentReads = () =>
+    normalise.mock.calls.filter(
+      ([options]) => options.queryKey[0] === "artifact" && options.queryKey[1] === artifact.id
+    ).length;
+  const { editors, margin, sync, view } = renderProofDocument({ queryClient });
 
   try {
     await sync();
@@ -972,16 +1240,20 @@ test("a highlight click focuses its margin item and hover identifies its matchin
 
     act(() => onMarkClick("m-9"));
     expect(margin.current?.focusRequest?.markId).toBe("m-9");
+    expect(documentReads()).toBeGreaterThan(0);
+    normalise.mockClear();
 
     act(() => onMarkHover("m-9"));
     expect(margin.current?.hoveredMarkId).toBe("m-9");
     act(() => onMarkHover(null));
     expect(margin.current?.hoveredMarkId).toBeUndefined();
+    expect(documentReads()).toBe(0);
 
     act(() => margin.current?.documentBridge?.focusMark("m-9"));
     expect(editors[0]?.focused).toEqual(["m-9"]);
   } finally {
     view.unmount();
+    normalise.mockRestore();
   }
 });
 
@@ -1079,8 +1351,6 @@ test("mark placements are published to the margin after document changes", async
   }
 });
 
-/** Presses Control+Alt+M on `target` through the application's registry, as `KeymapProvider`'s
- *  window listener does, and answers whether a binding claimed it. */
 function pressCommentChord(target: Element): boolean {
   const event = new KeyboardEvent("keydown", {
     altKey: true,
@@ -1111,19 +1381,15 @@ test("Ctrl+Alt+M comments on the selection while the editor has focus, and nowhe
     editor.root.tabIndex = 0;
     editor.root.focus();
 
-    // A caret, not a selection: the bar offers no Comment, so neither does the chord.
     expect(pressCommentChord(editor.root)).toBe(false);
     editor.selectionEmpty = false;
     expect(pressCommentChord(editor.root)).toBe(true);
     expect(editor.commented).toBe(1);
 
-    // Focus in a comment composer: the key is the composer's, and the chord does nothing.
     composer.focus();
     expect(pressCommentChord(composer)).toBe(false);
     expect(editor.commented).toBe(1);
 
-    // A closed issue's document is read-only and cannot hold focus, so the chord stays out of it;
-    // the bar's own Comment is how a reader comments there.
     editor.root.focus();
     rerender({ isClosed: true });
     expect(pressCommentChord(editor.root)).toBe(false);
@@ -1134,11 +1400,6 @@ test("Ctrl+Alt+M comments on the selection while the editor has focus, and nowhe
   }
   expect(appKeymap.describe().some((entry) => entry.id === "comment-on-selection")).toBe(false);
 });
-
-// ---------------------------------------------------------------------------------------------
-// `surface="pane"`: the same live document drawn in a reading column beside a list (the Inbox's).
-// It takes no edits, publishes no presence, and claims none of the page-level singletons.
-// ---------------------------------------------------------------------------------------------
 
 const openDecision: Ask = {
   anchor: null,
@@ -1223,10 +1484,8 @@ test("a pane registers no document with the margin, reports no toolbar and shows
   } finally {
     pane.view.unmount();
   }
-  // Not even the unmount's "there is no toolbar now", which would clear a host's own controls.
   expect(pane.toolbarChanges).toEqual([]);
 
-  // The same document on its own page claims all three.
   const pageClient = createQueryClient();
   pageClient.setQueryData(["asks", "CORE-1"], [openDecision]);
   const page = renderProofDocument({ queryClient: pageClient });
@@ -1272,8 +1531,6 @@ test("a pane writes no dispatch-search highlight, where the page writes one for 
     try {
       await pane.sync();
       await waitFor(() => expect(pane.editors).toHaveLength(1));
-      // Each of the three ways a page writes the registry: the bind, a routed term, a document
-      // change.
       pane.rerender({ highlightTerm: "altitude" });
       act(() => pane.connections[0]?.doc.getXmlFragment("prosemirror").delete(0, 1));
       expect(highlights.has("dispatch-search")).toBe(false);
@@ -1319,15 +1576,10 @@ test("a pane pushes no document keymap scope and registers no binding of its own
   }
 });
 
-/** A block id as the editor mints one, and the first eight characters of it, which is how a
- *  person or an agent writes it short. */
 const WHOLE_BLOCK = "2a7f1c90-7d5e-4a21-9b3c-6f0e5d4c3b2a";
 const OTHER_BLOCK = "2a7f1c90-0000-4000-8000-000000000000";
 const SHORT_BLOCK = "2a7f1c90";
 
-/** The fake editor draws no blocks of its own, so a test that links to one draws them: these
- *  are the `[data-block-id]` elements a short id is resolved against and `focusBlock` looks a
- *  whole one up in. */
 function runtimeWithBlocks(blockIds: readonly string[]): FakeDocumentRuntime {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const createEditor = fake.runtime.createEditor;
@@ -1346,17 +1598,16 @@ function runtimeWithBlocks(blockIds: readonly string[]): FakeDocumentRuntime {
 
 test("ProofDocument focuses the whole block a hash names short and replaces the address with it", async () => {
   const originalHash = window.location.hash;
-  window.history.replaceState(null, "", `#b-${SHORT_BLOCK}`);
+  window.history.replaceState({ idx: 3 }, "", `#b-${SHORT_BLOCK}`);
   const entries = window.history.length;
   const { editors, sync, view } = renderProofDocument({ fake: runtimeWithBlocks([WHOLE_BLOCK]) });
 
   try {
     await sync();
     await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
-    // The address carries the whole id from here on, and it replaced the short one rather than
-    // leaving a second entry in the reader's history.
     expect(window.location.hash).toBe(`#b-${WHOLE_BLOCK}`);
     expect(window.history.length).toBe(entries);
+    expect(window.history.state, "the router's own record of the entry").toEqual({ idx: 3 });
   } finally {
     window.history.replaceState(null, "", originalHash || "/");
     view.unmount();
@@ -1366,8 +1617,6 @@ test("ProofDocument focuses the whole block a hash names short and replaces the 
 test("ProofDocument focuses a whole block id as written, resolving nothing against the document", async () => {
   const originalHash = window.location.hash;
   window.history.replaceState(null, "", `#b-${WHOLE_BLOCK}`);
-  // No block of this document is drawn: a whole id is focused as the hash wrote it, as it was
-  // before a short one could be written.
   const { editors, sync, view } = renderProofDocument();
 
   try {
@@ -1390,7 +1639,6 @@ test("ProofDocument focuses nothing for a short block id two blocks of the docum
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    // Two blocks start with it, so it names neither; the address stays as the reader wrote it.
     expect(editors[0]?.focusedBlocks).toEqual([]);
     expect(window.location.hash).toBe(`#b-${SHORT_BLOCK}`);
   } finally {
@@ -1399,9 +1647,33 @@ test("ProofDocument focuses nothing for a short block id two blocks of the docum
   }
 });
 
-// INFRA-869: a `#id` names a question of the text's own document, so a reader who follows one
-// from the margin stays on the page already open. The editor binds once; the block focus
-// follows the address from then on.
+test("a link that names the whole block brings a document opened by the short one back to it", async () => {
+  const originalHash = window.location.hash;
+  window.history.replaceState(null, "", `#b-${SHORT_BLOCK}`);
+  const { editors, sync, view } = renderProofDocument({
+    fake: runtimeWithBlocks([WHOLE_BLOCK]),
+    wrapPage: (page) => (
+      <>
+        {page}
+        <Link to={`#b-${WHOLE_BLOCK}`}>Source document</Link>
+      </>
+    ),
+  });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
+    const link = within(view.container).getByRole("link", { name: "Source document" });
+    await userEvent.click(link);
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK]);
+    await userEvent.click(link);
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK, WHOLE_BLOCK]);
+  } finally {
+    window.history.replaceState(null, "", originalHash || "/");
+    view.unmount();
+  }
+});
+
 test("a hash change on the page already open focuses the block it names, whole and short", async () => {
   const originalHash = window.location.hash;
   window.history.replaceState(null, "", "/");
@@ -1412,6 +1684,7 @@ test("a hash change on the page already open focuses the block it names, whole a
   const follow = async (fragment: string) => {
     await act(async () => {
       window.history.replaceState(null, "", fragment);
+      window.dispatchEvent(new PopStateEvent("popstate"));
       window.dispatchEvent(new Event("hashchange"));
     });
   };
@@ -1419,19 +1692,15 @@ test("a hash change on the page already open focuses the block it names, whole a
   try {
     await sync();
     await waitFor(() => expect(editors).toHaveLength(1));
-    // The page was opened at no block, so the bind focused none.
     expect(editors[0]?.focusedBlocks).toEqual([]);
 
     await follow(`#b-${WHOLE_BLOCK}`);
     await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
 
-    // A short id names the one block of this document it starts, and the address carries the
-    // whole one from then on.
     await follow(`#b-${SHORT_BLOCK}`);
     await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK]));
     expect(window.location.hash).toBe(`#b-${WHOLE_BLOCK}`);
 
-    // One editor on one connection throughout: following the address binds nothing again.
     expect(editors).toHaveLength(1);
     expect(connections).toHaveLength(1);
   } finally {

@@ -1,9 +1,3 @@
-// kept_member_kind_test.go holds the request machine's half of the rule that while Dispatch cannot
-// be asked a person last answered a full member is served as one: the machine reads its person's
-// member kind through a client that keeps each answer in the machine's own store
-// (projectaccess.Client.Keep), as the broker's does, and each read below is made by a client of a
-// broker process restarted since Dispatch went down, so the kept row, and nothing in memory,
-// decides it.
 package requests
 
 import (
@@ -19,14 +13,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // keptProcess is one broker process's Dispatch client, keeping in a store: the lines it logs and
@@ -39,12 +37,23 @@ type keptProcess struct {
 }
 
 // newKeptProcess is a client of dispatch keeping its answers in st, as cmd/cipherd builds one.
-func newKeptProcess(dispatch *projectaccesstest.Server, st *store.Store) keptProcess {
-	p := keptProcess{client: projectaccess.New(dispatch.URL, dispatch.Account, nil), logs: &logtest.Recorder{}, registry: metrics.New()}
+func newKeptProcess(dispatch *projectaccesstest.Server, st projectaccess.Keeper) keptProcess {
+	return newKeptProcessOver(nil, dispatch, st)
+}
+
+func newKeptProcessOver(way *http.Client, dispatch *projectaccesstest.Server, st projectaccess.Keeper) keptProcess {
+	p := keptProcess{client: projectaccess.New(dispatch.URL, dispatch.Account, way), logs: &logtest.Recorder{}, registry: metrics.New()}
 	now := time.Now()
 	p.client.UseClock(func() time.Time { return now })
 	p.client.Keep(st, slog.New(p.logs), p.registry)
 	return p
+}
+
+func awaitKept(t *testing.T, m *Machine) {
+	t.Helper()
+	if err := m.Projects.(*projectaccess.Client).AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // unchecked is the broker_member_kind_unchecked_total sample labelled kept, 0 when there is none.
@@ -105,6 +114,7 @@ func requireUncheckable(t *testing.T, what string, err error, person string) {
 //
 // Control: a client with no keeper refuses ines's release while Dispatch is down, so the outage is
 // real. The fault: MemberKind not reading the kept kind; ines's release is refused.
+// If this test fails because it is brittle, delete it.
 func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -132,7 +142,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 	}
 	granted := func(t *testing.T, s session, name string) string {
 		t.Helper()
-		req, err := m.Create(ctx, s.id, signRequest(t, m, s.key, "needs "+name, name), "")
+		req, err := m.Create(ctx, fixturePrincipal(t, m, s.id), signRequest(t, m, s.key, "needs "+name, name), "")
 		if err != nil || req.State != "granted" || req.GrantID == nil {
 			t.Fatalf("Create(%s) = %+v, %v; want it granted at once", name, req, err)
 		}
@@ -153,16 +163,15 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 		return n
 	}
 	ines, outside, uma := open(fixtureOperator), open(outsider), open(unasked)
-	// Each holds a grant made before the machine asked Dispatch anything.
 	inesGrant, outsideGrant, umaGrant := granted(t, ines, "SHARED_TOKEN"), granted(t, outside, "SHARED_TOKEN"), granted(t, uma, "SHARED_TOKEN")
 
-	// The process before the outage reads ines and outsider, and keeps what Dispatch answers.
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	released(t, ines, inesGrant, "SHARED_TOKEN", "shared-token-v1", "while Dispatch answers")
-	if req, err := m.Create(ctx, outside.id, signRequest(t, m, outside.key, "needs it", "SHARED_FRESH"), ""); err != nil || req.State != "denied" {
+	if req, err := m.Create(ctx, fixturePrincipal(t, m, outside.id), signRequest(t, m, outside.key, "needs it", "SHARED_FRESH"), ""); err != nil || req.State != "denied" {
 		t.Fatalf("Create(SHARED_FRESH) under %s while Dispatch answers = %+v, %v; want it denied, a restricted member's", outsider, req, err)
 	}
 
+	awaitKept(t, m)
 	dispatch.SetDown(true)
 	t.Cleanup(func() { dispatch.SetDown(false) })
 	m.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
@@ -194,7 +203,7 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 			if len(release.Values) != 0 {
 				t.Fatalf("the refused release under %s released %v; want nothing", refused.person, release.Values)
 			}
-			_, err = m.Create(ctx, refused.s.id, signRequest(t, m, refused.s.key, "needs it while Dispatch is down", "SHARED_OTHER"), "")
+			_, err = m.Create(ctx, fixturePrincipal(t, m, refused.s.id), signRequest(t, m, refused.s.key, "needs it while Dispatch is down", "SHARED_OTHER"), "")
 			requireUncheckable(t, "Create(SHARED_OTHER) under "+refused.person, err, refused.person)
 			if n := requests(refused.s); n != before {
 				t.Fatalf("the refused ask under %s left %d requests, want %d", refused.person, n, before)
@@ -213,12 +222,56 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 		if conn, err := airlocked.AirlockConnection(ctx, placeholder); err != nil || conn.GrantID != grantID {
 			t.Fatalf("AirlockConnection while Dispatch answers = %+v, %v; want grant %s", conn, err, grantID)
 		}
+		awaitKept(t, airlocked)
 		stand.SetDown(true)
 		airlocked.Projects = newKeptProcess(stand, airlocked.Store).client
 		if conn, err := airlocked.AirlockConnection(ctx, placeholder); err != nil || conn.GrantID != grantID {
 			t.Fatalf("AirlockConnection while Dispatch is down, kept full = %+v, %v; want grant %s", conn, err, grantID)
 		}
 	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestWhileDispatchCannotBeAskedAPersonToldLimitedIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	m, _, _, _ := newFixture(t)
+	retag(t, m,
+		policytest.Secret("SHARED_TOKEN", policy.OwnerShared, policy.TierAgent, "shared-token-v1"),
+		policytest.Secret("SHARED_OTHER", policy.OwnerShared, policy.TierAgent, "shared-other-v1"),
+		policytest.Secret("SHARED_FRESH", policy.OwnerShared, policy.TierAgent, "shared-fresh-v1"))
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{fixtureOperator: projectaccess.MemberFull})
+	id, key := newEnrollment(t, m.Store, "session", "box-"+t.Name(), new(fixtureOperator), nil)
+	client := newKeptProcess(dispatch, m.Store).client
+	m.Projects = client
+	now := time.Now()
+	pastTheCache := func() {
+		now = now.Add(projectaccess.CacheTTL + time.Second)
+		then := now
+		client.UseClock(func() time.Time { return then })
+	}
+	asks := func(name string) (Request, error) {
+		return m.Create(ctx, fixturePrincipal(t, m, id), signRequest(t, m, key, "needs "+name, name), "")
+	}
+
+	if req, err := asks("SHARED_TOKEN"); err != nil || req.State != "granted" {
+		t.Fatalf("Create(SHARED_TOKEN) while Dispatch answers = %+v, %v; want it granted", req, err)
+	}
+	awaitKept(t, m)
+	dispatch.SetDown(true)
+	t.Cleanup(func() { dispatch.SetDown(false) })
+	pastTheCache()
+	if req, err := asks("SHARED_OTHER"); err != nil || req.State != "granted" {
+		t.Fatalf("Create(SHARED_OTHER) while Dispatch is down, before the note = %+v, %v; want it granted, since the person is kept full", req, err)
+	}
+
+	note := wire.AccessLoss{ID: uuid.NewString(), Person: fixtureOperator, Limited: true, RecordedAt: time.Now()}
+	if err := oauthstore.New(m.Store.Pool).EndLost(ctx, []wire.AccessLoss{note}); err != nil {
+		t.Fatalf("EndLost: %v", err)
+	}
+	pastTheCache()
+	_, err := asks("SHARED_FRESH")
+	requireUncheckable(t, "Create(SHARED_FRESH) after the note", err, fixtureOperator)
 }
 
 // TestAnApproverReadsTheKeptKindWhileDispatchCannotBeAsked holds the approver's reads, the pending
@@ -234,16 +287,17 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 // Control: the same reads of secondMember on a client with no keeper leave the group's rows off
 // their list, so the outage is real. The fault: MemberKind not reading the kept kind; secondMember's
 // list leaves the group's rows off.
+// If this test fails because it is brittle, delete it.
 func TestAnApproverReadsTheKeptKindWhileDispatchCannotBeAsked(t *testing.T) {
 	t.Parallel()
 	rows := groupApproverRows(t)
 	m := rows.m
 	ctx := context.Background()
-	// The process before the outage reads both members, and keeps what Dispatch answers.
 	m.Projects = newKeptProcess(rows.dispatch, m.Store).client
 	for _, person := range []string{secondMember, guestMember} {
 		listedStates(t, m, person, bothStates)
 	}
+	awaitKept(t, m)
 	rows.dispatch.SetDown(true)
 	t.Cleanup(func() { rows.dispatch.SetDown(false) })
 	groupRows := []string{listing(rows.pending, "pending"), listing(rows.expired, "expired")}

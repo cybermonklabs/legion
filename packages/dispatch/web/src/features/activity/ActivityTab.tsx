@@ -1,41 +1,108 @@
-import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
-
-import { api } from "../../api/client";
-import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import type { UserState } from "../../api/types";
-import { PinButton } from "../../components/PinButton";
+import type { UserState } from "@legion/contracts";
 import {
-  dangerText,
-  linkText,
-  newDividerLine,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+  infiniteQueryOptions,
+  replaceEqualDeep,
+  useInfiniteQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { type ReactNode, useMemo } from "react";
+import { api, isReadRefusal } from "../../api/client";
+import { type EventPages, mergeEventPages } from "../../api/event-feed";
+import { focusableIn } from "../../components/focus-place";
+import { LoadingLine } from "../../components/LoadingLine";
+import { Timestamp } from "../../components/list/age";
+import { PinButton } from "../../components/PinButton";
+import { QueryError } from "../../components/QueryError";
+import { RowWindow, useWindowRow } from "../../components/RowWindow";
+import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
+import { useNextPageFocus } from "../../hooks/useNextPageFocus";
+import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
+import { linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { Timestamp } from "../refs/Timestamp";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
+
 import { ActivityLine } from "./ActivityLine";
-import { buildActivityItems, dateKey } from "./activity-model";
+import { type ActivityItem, buildActivityItems, dateKey } from "./activity-model";
+
+const EVENT_ROW_PX = 44;
+
+const OLDER_ACTIVITY = {
+  loading: "Loading…",
+  more: "Load older",
+  refused: "Could not load older activity.",
+  retry: "Retry",
+};
+
+const DIVIDER_ROW_PX = 32;
 
 interface ActivityTabProps {
   issueKey: string;
   state: UserState | undefined;
 }
 
-/**
- * The issue's whole event history: every event one line, newest first, broken by day and by the
- * reader's unread watermark. It writes no read mark - the Conversation is `last_read_seq`'s only
- * writer, so the watermark this draws has exactly one author - and it offers no composer and no
- * filters: this is the record, not a place to write.
- */
-export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
-  const queryClient = useQueryClient();
-  const log = useInfiniteQuery({
+function ActivityDivider({ children, unread }: { children: string; unread: boolean }): ReactNode {
+  return (
+    <li
+      aria-label={children}
+      className={`flex items-center gap-3 py-2 text-xs font-semibold ${
+        unread ? linkText : textMutedOnCanvas
+      }`}
+      {...useWindowRow()}
+    >
+      <span className={`h-px flex-1 ${newDividerLine}`} />
+      {children}
+      <span className={`h-px flex-1 ${newDividerLine}`} />
+    </li>
+  );
+}
+
+function ActivityRow({
+  author,
+  first,
+  issueKey,
+  item,
+  onPin,
+  pinned,
+}: {
+  author: string;
+  first: boolean;
+  issueKey: string;
+  item: Extract<ActivityItem, { kind: "event" }>;
+  onPin: () => void;
+  pinned: boolean;
+}): ReactNode {
+  return (
+    <li
+      className={`flex flex-wrap items-baseline gap-x-2 px-2 text-xs ${textMutedOnCanvas}`}
+      data-event-seq={item.seq}
+      {...useWindowRow()}
+    >
+      <span className="flex max-w-full min-w-0 shrink-0 items-baseline gap-x-2 whitespace-nowrap">
+        <span className="min-w-0 truncate font-medium" title={author}>
+          <AgentName actor={item.author} inline />
+        </span>
+        <span aria-hidden="true">·</span>
+        <Timestamp at={item.at} />
+      </span>
+      <span
+        className="min-w-48 flex-1 break-words"
+        {...{ elementtiming: first ? "issue-panel-content" : undefined }}
+      >
+        <ActivityLine
+          description={item.description}
+          event={item.event}
+          issueKey={issueKey}
+          oneLine
+        />
+      </span>
+      <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />
+    </li>
+  );
+}
+
+function activityQuery(issueKey: string) {
+  return infiniteQueryOptions({
     initialPageParam: null as number | null,
     queryKey: ["events", issueKey],
     queryFn: ({ pageParam }) =>
@@ -43,25 +110,23 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         issueKey,
         pageParam === null ? { limit: 200, order: "desc" } : { before: pageParam, limit: 200 }
       ),
-    // A page can hold more than the server's 200 once streamed events sit above a full response
-    // (mergeEventPages, prependEventToLog); it is still a full page with older events beneath it.
-    getNextPageParam: (page) => (page.length >= 200 ? page.at(-1)?.seq : undefined),
-    // The feed (api/event-feed.ts) prepends events as they are published; a refetch whose read
-    // predates one of them must not take it back.
+    getNextPageParam: (page): number | null | undefined =>
+      page.length >= 200 ? page.at(-1)?.seq : undefined,
     structuralSharing: (current, incoming) =>
       replaceEqualDeep(
         current,
         mergeEventPages(current as EventPages | undefined, incoming as EventPages)
       ),
   });
+}
+
+export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
+  const queryClient = useQueryClient();
+  const query = activityQuery(issueKey);
+  const log = useInfiniteQuery(query);
   const issueState = stateForIssue(state, issueKey);
   const events = useMemo(() => log.data?.pages.flat() ?? [], [log.data]);
-  // Each row's author is an `AgentName`, which reads the agent registry itself; the text form
-  // here names the author in the row's `title` from what that read has cached.
-  const agentText = useAgentText();
-  // The day the reader is in, recomputed every render so a midnight rollover moves the `Today`
-  // label; the model itself is rebuilt only when one of its inputs changes, since building it
-  // copies, sorts, describes and re-walks the whole history.
+  const agentText = useAgentText(events);
   const today = dateKey(new Date().toISOString());
   const items = useMemo(
     () =>
@@ -72,6 +137,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       }),
     [events, issueState.last_read_seq, today]
   );
+  const after = queryContinuation(queryClient, query, String, log, ONE_POPULATION);
 
   const togglePin = (eventId: number) =>
     writePin(queryClient, issueKey, (dismissed) => ({
@@ -79,96 +145,76 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
     }));
 
+  const { onPagePress, pageControlRef, section } = useNextPageFocus({
+    hasMore: after.cursor !== undefined,
+    last: events.at(-1)?.seq.toString(),
+    rowAttribute: "data-event-seq",
+    stopIn: (row) => focusableIn(row).at(-1),
+  });
+
   if (log.isPending) {
-    return <p className={textMutedOnCanvas}>Loading activity…</p>;
+    return <LoadingLine>Loading activity…</LoadingLine>;
   }
-  if (log.isError) {
-    return <p className={dangerText}>Could not load the activity.</p>;
+  if (log.isError && (log.data === undefined || (log.isRefetchError && isReadRefusal(log.error)))) {
+    return (
+      <QueryError
+        error={log.error}
+        message="Could not load the activity."
+        onRetry={() => log.refetch()}
+        retrying={log.fetchStatus !== "idle"}
+      />
+    );
   }
 
-  // The stream prepends each published event to the front of page 0 (`prependEventToLog`) and
-  // this list is newest first, so an arrival pushes every row below it down. The anchor holds
-  // the row the reader is on - each row carries its own `data-event-seq` - where it was.
+  const firstRow = items.find(
+    (item) => item.kind !== "day-divider" && item.kind !== "unread-divider"
+  )?.id;
+
   return (
-    <ViewportAnchor
-      as="section"
-      className="flex min-h-[60dvh] flex-col gap-3 pb-16"
-      item="data-event-seq"
-      label="Activity"
-    >
-      <ol aria-label="Issue activity" className="flex flex-col gap-1">
-        {items.map((item) => {
-          if (item.kind === "day-divider" || item.kind === "unread-divider") {
-            const label = item.kind === "day-divider" ? item.label : "New since you last read";
-            return (
-              // A labelled list item, not a `role="separator"`: the role took the item out of
-              // the list while it stayed a child of the `<ol>`, which is a list element with a
-              // child that is no list item (axe's `list`, serious). The label is what a reader
-              // hears, and `e2e/activity.e2e.ts` finds the dividers by it.
-              <li
-                aria-label={label}
-                className={`my-2 flex items-center gap-3 text-xs font-semibold tracking-wide uppercase ${
-                  item.kind === "unread-divider" ? linkText : textMutedOnCanvas
-                }`}
-                key={item.id}
-              >
-                <span className={`h-px flex-1 ${newDividerLine}`} />
-                {label}
-                <span className={`h-px flex-1 ${newDividerLine}`} />
-              </li>
-            );
-          }
-
-          const author = agentText.label(item.author);
-          const pinned = isPinnedEvent(issueState.dismissed ?? [], item.event.id);
-          return (
-            <li
-              className={`flex flex-wrap items-baseline gap-x-2 px-2 text-xs ${textMutedOnCanvas}`}
-              data-event-seq={item.seq}
-              key={item.id}
-            >
-              {/* Who and when are one group that never breaks, so the time never wraps alone to
-                  the start of the next row when the author takes most of the line. The author
-                  truncates inside it, with the full label on hover - a live session title can
-                  be a whole sentence - and only the description wraps, with a floor so it
-                  wraps as prose rather than one word per line. */}
-              <span className="flex max-w-full min-w-0 shrink-0 items-baseline gap-x-2 whitespace-nowrap">
-                <span className="min-w-0 truncate font-medium" title={author}>
-                  <AgentName actor={item.author} inline />
-                </span>
-                <span aria-hidden="true">·</span>
-                <Timestamp at={item.at} />
-              </span>
-              <span className="min-w-48 flex-1 break-words">
-                <ActivityLine
-                  description={item.description}
-                  event={item.event}
-                  issueKey={issueKey}
-                />
-              </span>
-              <PinButton
-                label={pinned ? "Unpin" : "Pin"}
-                onClick={() => togglePin(item.event.id)}
-                pinned={pinned}
-                quiet
-              />
-            </li>
-          );
-        })}
-      </ol>
-      {items.length === 0 ? <p className={textMutedOnCanvas}>No activity yet.</p> : null}
-      {log.hasNextPage ? (
-        <div className="flex items-center justify-center">
-          <button
-            className={`min-h-11 rounded-lg px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-            disabled={log.isFetchingNextPage}
-            onClick={() => void log.fetchNextPage()}
-            type="button"
-          >
-            {log.isFetchingNextPage ? "Loading…" : "Load older"}
-          </button>
-        </div>
+    <section aria-label="Activity" className="flex min-h-[60dvh] flex-col gap-3 pb-8" ref={section}>
+      {log.isRefetchError ? (
+        <QueryError
+          error={log.error}
+          message="Could not refresh the activity."
+          onRetry={() => log.refetch()}
+          retryLabel="Retry refresh"
+          retrying={log.fetchStatus !== "idle"}
+        />
       ) : null}
-    </ViewportAnchor>
+      <RowWindow
+        after={after}
+        as="ol"
+        estimate={(item) => (item.kind === "event" ? EVENT_ROW_PX : DIVIDER_ROW_PX)}
+        gap={4}
+        label="Issue activity"
+        onPagePress={onPagePress}
+        pageControlRef={pageControlRef}
+        rowKey={(item) => item.id}
+        rows={items}
+        words={OLDER_ACTIVITY}
+      >
+        {(item) =>
+          item.kind === "event" ? (
+            <ActivityRow
+              author={agentText.label(item.author)}
+              first={item.id === firstRow}
+              issueKey={issueKey}
+              item={item}
+              onPin={() => togglePin(item.event.id)}
+              pinned={isPinnedEvent(issueState.dismissed ?? [], item.event.id)}
+            />
+          ) : (
+            <ActivityDivider unread={item.kind === "unread-divider"}>
+              {item.kind === "day-divider" ? item.label : "New since you last read"}
+            </ActivityDivider>
+          )
+        }
+      </RowWindow>
+      {items.length === 0 ? (
+        <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
+          No activity yet.
+        </p>
+      ) : null}
+    </section>
   );
 }

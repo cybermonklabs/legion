@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  When the own architect of a child fails, or an operator or the controller stops it, the daemon tells each worker for which it answered which role answers now.
+  Until now only the architect above was told of a failure, and nobody of a stop. It is still told of a failure when no such worker runs, and at the child's acceptance.
+  A worker whose report was accepted is not told. For this the column `task_agent_launches.settled` records whether the task of a launch is settled (migration `20261231224926`).
+time: 2026-12-31T22:57:32Z
+custom:
+  Issue: INFRA-8609

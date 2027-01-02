@@ -13,15 +13,14 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The daemon a workflow configuration boots serves the give-up routes over its own intake: a
-// give-up recorded in its store is discarded through the operator's route and answered with its
-// id, rather than the 503 of a daemon that runs no intake, and the replay of another answers how
-// it ended, closing it as the operator's.
 func TestTheBootedDaemonsIntakeRoutesReachItsGiveUps(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -34,11 +33,8 @@ func TestTheBootedDaemonsIntakeRoutesReachItsGiveUps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
-	// Two messages of the daemon's Dispatch durable that did not decode, given up at their first
-	// delivery. The second's subject names an issue of another project, which a replay decodes to
-	// no fact.
 	given := func(seq uint64, key string) record.IntakeFailure {
 		t.Helper()
 		message := record.IntakeMessage{Project: cfg.Project, Consumer: "legion-go-" + cfg.Project + "-dispatch",
@@ -47,14 +43,20 @@ func TestTheBootedDaemonsIntakeRoutesReachItsGiveUps(t *testing.T) {
 		var failure record.IntakeFailure
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			failure, _, err = record.NewStore().RecordUndecodable(ctx, tx, message, 1, "decode Envoy envelope: unexpected end of JSON input", time.Now().UTC())
+			failure, err = recordtest.SeedKeptGiveUp(ctx, tx, message, 1, record.GiveUpUndecodable, "decode Envoy envelope: unexpected end of JSON input", time.Now().UTC())
 			return err
 		}); err != nil {
 			t.Fatalf("record the give-up at %d: %v", seq, err)
 		}
 		return failure
 	}
-	discarded := given(1, cfg.Project+"-1")
+	key := cfg.Project + "-1"
+	seedTickIssue(t, pool, record.Issue{
+		Key: key, Tree: key, Project: cfg.Project, Title: "owner of the give-up", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+	})
+	discarded := given(1, key)
 	replayed := given(2, "OTHER-1")
 
 	status, body := d.request(http.MethodPost, "/legion/v1/operator/intake/discard",

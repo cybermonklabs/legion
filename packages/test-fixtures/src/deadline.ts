@@ -1,41 +1,52 @@
+import { jest } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 
-// The deadline every wait of `./wait` ends by, and the marks `./row-deadline` takes to set it. This
-// module is no export of the package: a test of another package reaches it only through those two
-// and `./fake-clock`.
-
-/** Bun's own `--timeout` when a `bun test` command line sets none (`bun test --help`). */
 const BUN_DEFAULT_GUARD_MS = 5_000;
 
-/** What the process's own command line says about the runner it is. */
+let realm: (() => number) | undefined;
+
+function uptimeMs(): number | undefined {
+  try {
+    const seconds = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
+    return Number.isFinite(seconds) ? seconds * 1_000 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function wallNow(): number {
+  if (!jest.isFakeTimers()) return performance.timeOrigin + performance.now();
+  realm ??= runInNewContext("() => Date.now()") as () => number;
+  return realm();
+}
+
+function offsetFromPerformance(): number | undefined {
+  const uptime = uptimeMs();
+  return uptime === undefined ? undefined : performance.timeOrigin + performance.now() - uptime;
+}
+
+let clockOffset = jest.isFakeTimers() ? undefined : offsetFromPerformance();
+
+function monotonicNow(): number {
+  const uptime = uptimeMs();
+  if (uptime === undefined) return wallNow();
+  clockOffset ??= wallNow() - uptime;
+  return clockOffset + uptime;
+}
+
 export interface Runner {
-  /** Whether the process is `bun test`, or one of the workers `bun test --parallel` starts. */
   readonly inBunTest: boolean;
-  /** That command's `--timeout` in milliseconds, Bun's default when it sets none; 0 is no guard. */
   readonly guardMs: number;
 }
 
-/** When a wait gives up, and the words its failure says that with. */
 export interface Deadline {
-  /** The moment on `performance.now()`'s clock; Infinity under `bun test --timeout 0`. */
   readonly at: number;
+  readonly left: number;
   readonly source: string;
 }
 
-/**
- * The runner a command line names. The command is the first argument after the program that is
- * no flag: `bun test …`, and `bun test --test-worker …` for a `--parallel` worker. The guard the
- * waits of `./wait` end by is the package's declared guard (`declareGuard`, from its test preload)
- * when it declared one, whatever the command line says: the preload also calls `bun:test`'s
- * `setDefaultTimeout(ms)`, which wins over the command line's `--timeout` for Bun's own per-test
- * kill (measured on Bun 1.4.4), so the declared guard is the length Bun enforces and the one these
- * waits must end before. A package that declares none takes the command line's last `--timeout=<ms>`
- * or `--timeout <ms>`, else Bun's default. This matters most under `bun test --parallel`, whose
- * worker command line carries `--timeout=5000` whether or not the person set one (measured on Bun
- * 1.4.4): without the declared guard that 5000 ms, not the preload's `setDefaultTimeout`, would set
- * these waits' deadline.
- */
-export function runnerFrom(args: readonly string[], declaredGuardMs?: number): Runner {
+export function runnerFrom(args: readonly string[], declaredGuardMs: number | undefined): Runner {
   const inBunTest = args.slice(1).find((arg) => !arg.startsWith("-")) === "test";
   if (declaredGuardMs !== undefined) return { inBunTest, guardMs: declaredGuardMs };
   let timeout: string | undefined;
@@ -51,63 +62,32 @@ export function runnerFrom(args: readonly string[], declaredGuardMs?: number): R
   return { inBunTest, guardMs };
 }
 
-/**
- * A process's command line as `ps` prints it, for a host with no `/proc` (macOS). `-ww` asks for
- * the whole line, which a `ps` that sizes its output to a terminal would otherwise cut. `ps` is
- * the program asked: its test hands it a stand-in, since procps-ng's `ps -p` reads every process
- * on the machine (docs/testing.md, "A test that looks for a process it started").
- */
-export function psCommandLine(pid: number, ps = "ps"): string[] {
-  const run = Bun.spawnSync([ps, "-ww", "-o", "args=", "-p", String(pid)]);
+function psCommandLine(pid: number): string[] {
+  const run = Bun.spawnSync(["ps", "-ww", "-o", "args=", "-p", String(pid)]);
   if (run.exitCode !== 0) {
     throw new Error(
-      `could not read the command line of process ${pid}: \`${ps} -ww -o args= -p ${pid}\` ` +
+      `could not read the command line of process ${pid}: \`ps -ww -o args= -p ${pid}\` ` +
         `exited ${run.exitCode}: ${run.stderr.toString().trim()}`
     );
   }
   return run.stdout.toString().trim().split(/\s+/);
 }
 
-/** This process's command line: `/proc/self/cmdline`, or `ps` where the host has no `/proc`. */
 function ownCommandLine(): string[] {
-  // `Bun.argv` and `process.argv` hold neither `test` nor `--timeout` under `bun test`: they name
-  // the test file being run (measured on Bun 1.4.4).
   if (!existsSync("/proc/self/cmdline")) return psCommandLine(process.pid);
   return readFileSync("/proc/self/cmdline", "utf8")
     .split("\0")
     .filter((arg) => arg !== "");
 }
 
-/**
- * Whether this process is a worker of `bun test --parallel`, from `--test-worker` on its command
- * line (Bun 1.4.4). A package's test preload declares its guard only here: a non-parallel `bun test`
- * runs every file in one process, where a preload's `setDefaultTimeout` reaches only the first file
- * (Bun reads no `[test] timeout` from bunfig.toml and resets the default to 5000 ms between files),
- * so declaring there would raise this deadline for every file while Bun kills the later ones at
- * 5000 ms. Under `--parallel`, with more than one file, each file is its own worker process and
- * reloads the preload, so the declaration reaches them all. A `--parallel` run of a single file
- * takes no worker and so keeps the non-parallel behaviour.
- */
-export function isParallelWorker(args: readonly string[] = ownCommandLine()): boolean {
-  return args.includes("--test-worker");
+export function isParallelWorker(): boolean {
+  return ownCommandLine().includes("--test-worker");
 }
 
 let runner: Runner | undefined;
 
-/** The guard a package's test preload declared (`declareGuard`); it wins over the command line, so
- *  the deadline these waits end by follows the preload's `setDefaultTimeout`. Undefined until a
- *  preload declares one. */
 let declaredGuardMs: number | undefined;
 
-/**
- * Declares the per-test guard for this package's `bun test`, from its test preload. The preload
- * calls `bun:test`'s `setDefaultTimeout(ms)` with the same value, which wins over the command
- * line's `--timeout` for Bun's own per-test kill (Bun 1.4.4); this guard wins the same way for the
- * deadline every wait of `./wait` ends by, so Bun's kill and that deadline are one length whatever
- * the command — `bun test`, `bun test --parallel` (whose worker carries `--timeout=5000`), or the
- * package's `bun run test`. It forgets any runner read before the declaration, so the next wait
- * reads the declared guard.
- */
 export function declareGuard(ms: number): void {
   if (!Number.isInteger(ms) || ms < 0) {
     throw new Error(`declareGuard needs whole milliseconds, not ${JSON.stringify(ms)}`);
@@ -116,16 +96,8 @@ export function declareGuard(ms: number): void {
   runner = undefined;
 }
 
-/** The newest mark `./row-deadline` took, on `performance.now()`'s clock. */
 let newestMark: number | undefined;
 
-/**
- * A guard a single row set for its own waits (`useRowGuard`), for a row that needs more than the
- * command's guard by design, such as one that starts a cold role pane (5-6 s). It is forgotten at
- * each mark, so it belongs to the one row that set it. The row also passes the same value as the
- * third argument of `test`/`it`, which Bun honours under `bun test`, `--parallel` and `bun run test`
- * alike, so Bun's per-test kill and this deadline agree.
- */
 let rowGuardMs: number | undefined;
 
 export function useRowGuard(ms: number): void {
@@ -133,36 +105,25 @@ export function useRowGuard(ms: number): void {
     throw new Error(`useRowGuard needs whole milliseconds above zero, not ${JSON.stringify(ms)}`);
   }
   rowGuardMs = ms;
-  // Re-arm the mark's alarm (the fake-clock path of `realTimeDeadline`) at the new guard; the
-  // real-time `deadlineFor` reads the row guard live at each wait.
   if (newestMark !== undefined) {
-    if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
-    const { at } = deadlineFor(newestMark, "the row-deadline preload");
-    markAlarm = Number.isFinite(at) ? alarmAfter(at - performance.now()) : undefined;
+    rearm(rowDeadline(newestMark, "the row-deadline preload"), true);
   }
 }
 
-/**
- * A real-time alarm: `passed` turns true, and `reached` resolves, once its delay has gone by in
- * real time. Bun's fake clock (`jest.useFakeTimers()`) holds every clock a row could read,
- * `performance.now()`, `Date.now()`, `process.hrtime` and `Bun.nanoseconds()` alike, and every
- * timer the row sets (measured on Bun 1.4.4), but not the timeout of `Atomics.waitAsync`, which the
- * alarm waits on. A pending alarm holds no process open. An alarm woken early (a later mark's)
- * never passes, and its `reached` never resolves.
- */
-interface Alarm {
-  readonly cell: Int32Array;
-  passed: boolean;
-  readonly reached: Promise<void>;
+export function restartRowGuard(ms: number): void {
+  if (!Number.isInteger(ms) || ms <= 0) {
+    throw new Error(
+      `restartRowGuard needs whole milliseconds above zero, not ${JSON.stringify(ms)}`
+    );
+  }
+  if (newestMark !== undefined) newestMark = monotonicNow();
+  useRowGuard(ms);
 }
 
-/** `Atomics.waitAsync` (ES2024)'s result: settled at the call, or a promise of how it ended. */
 type WaitAsyncResult =
   | { readonly async: false; readonly value: string }
   | { readonly async: true; readonly value: Promise<string> };
 
-/** `Atomics.waitAsync`, cast because the `lib` of the packages that use this module does not
- *  declare it (ES2024). */
 const atomics = Atomics as unknown as {
   readonly waitAsync: (
     array: Int32Array,
@@ -172,48 +133,74 @@ const atomics = Atomics as unknown as {
   ) => WaitAsyncResult;
 };
 
-/** An alarm that passes once `ms` of real time have gone by. */
-function alarmAfter(ms: number): Alarm {
-  const cell = new Int32Array(new SharedArrayBuffer(4));
-  const reached = Promise.withResolvers<void>();
-  const alarm: Alarm = { cell, passed: false, reached: reached.promise };
-  const waited = atomics.waitAsync(cell, 0, 0, Math.max(0, ms));
-  if (!waited.async) {
-    if (waited.value === "timed-out") {
-      alarm.passed = true;
-      reached.resolve();
-    }
-    return alarm;
+class Alarm {
+  private readonly cell = new Int32Array(new SharedArrayBuffer(4));
+  private readonly done = Promise.withResolvers<void>();
+  private expired = false;
+  readonly reached = this.done.promise;
+
+  constructor(
+    private at: number,
+    private reason: string
+  ) {
+    this.wait();
   }
-  void waited.value.then((outcome) => {
-    if (outcome !== "timed-out") return;
-    alarm.passed = true;
-    reached.resolve();
-  });
-  return alarm;
+
+  get passed(): boolean {
+    return this.expired;
+  }
+
+  get source(): string {
+    return this.reason;
+  }
+
+  move(at: number, source: string): void {
+    this.at = at;
+    this.reason = source;
+    this.wait();
+  }
+
+  stop(): void {
+    const pending = Atomics.notify(this.cell, 0) > 0;
+    if (!pending || monotonicNow() >= this.at) this.reach();
+  }
+
+  private reach(): void {
+    this.expired = true;
+    this.done.resolve();
+  }
+
+  private wait(): void {
+    const waited = atomics.waitAsync(this.cell, 0, 0, Math.max(0, this.at - monotonicNow()));
+    if (!waited.async) {
+      if (waited.value === "timed-out") this.reach();
+      return;
+    }
+    void waited.value.then((outcome) => {
+      if (outcome === "timed-out") this.reach();
+    });
+  }
 }
 
-/** The alarm of the newest mark's deadline, armed when the mark was taken; none under
- *  `bun test --timeout 0`. */
 let markAlarm: Alarm | undefined;
 
-/** Records now as the moment Bun last started the guard that the next wait runs under, and arms
- *  that guard's deadline in real time. The previous mark's alarm is woken, so it ends at once. */
-export function markRow(): void {
-  rowGuardMs = undefined;
-  newestMark = performance.now();
-  if (markAlarm !== undefined) Atomics.notify(markAlarm.cell, 0);
-  const { at } = deadlineFor(newestMark, "the row-deadline preload");
-  markAlarm = Number.isFinite(at) ? alarmAfter(at - newestMark) : undefined;
+function rearm({ at, source }: Deadline, carry: boolean): void {
+  if (markAlarm !== undefined) {
+    markAlarm.stop();
+    if (!markAlarm.passed && carry && Number.isFinite(at)) {
+      markAlarm.move(at, source);
+      return;
+    }
+  }
+  markAlarm = Number.isFinite(at) ? new Alarm(at, source) : undefined;
 }
 
-/**
- * The row's deadline as a wait under Bun's fake clock reads it (`./fake-clock`'s `turnsUntil`):
- * whether it has passed in real time, a promise that resolves when it does, and the words a
- * failure says that with. It is the newest mark's deadline, which the mark armed in real time when
- * it was taken, before the row's fake clock stood still; with no mark it counts from the call.
- * Under `bun test --timeout 0` it never passes. Outside `bun test` no fake clock runs, so it throws.
- */
+export function markRow(): void {
+  rowGuardMs = undefined;
+  newestMark = monotonicNow();
+  rearm(rowDeadline(newestMark, "the row-deadline preload"), false);
+}
+
 export function realTimeDeadline(caller: string): {
   readonly passed: () => boolean;
   readonly reached: Promise<void>;
@@ -223,42 +210,82 @@ export function realTimeDeadline(caller: string): {
   if (!runner.inBunTest) {
     throw new Error(`${caller} waits on Bun's fake clock, which only \`bun test\` runs`);
   }
-  const { at, source } = deadlineFor(newestMark ?? 0, caller);
+  const now = monotonicNow();
+  const { at, source } = rowDeadline(newestMark ?? now, caller);
   const never = new Promise<void>(() => undefined);
   if (!Number.isFinite(at)) return { passed: () => false, reached: never, source };
-  const alarm = newestMark === undefined ? alarmAfter(at) : markAlarm;
-  return { passed: () => alarm?.passed === true, reached: alarm?.reached ?? never, source };
+  const alarm = newestMark === undefined ? new Alarm(at, source) : markAlarm;
+  return {
+    passed: () => alarm?.passed === true,
+    reached: alarm?.reached ?? never,
+    get source() {
+      return alarm?.source ?? source;
+    },
+  };
 }
 
-/**
- * The deadline of a wait that starts at `start` (on `performance.now()`'s clock), `caller` being
- * the wait's name for the refusal.
- *
- * Under `bun test` it is the newest mark plus the command's guard, less a margin of
- * `max(1000 ms, guard / 20)` in which the wait's failure is reported and the row's own cleanups
- * run before Bun's timeout would fire. With no mark (no row-deadline preload) the wait's own start
- * is the mark. Outside `bun test` it is `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds that a
- * proof's script sets for its Bun drivers, and with neither there is no deadline to end by, so it
- * throws.
- */
+export function bazelDeadlineEndMs(caller: string): number | undefined {
+  const end = process.env["LEGION_DEADLINE_END"];
+  if (end === undefined) return undefined;
+  if (!/^[0-9]+$/.test(end) || !Number.isSafeInteger(Number(end) * 1_000)) {
+    throw notWholeSeconds(end, caller);
+  }
+  return Number(end) * 1_000;
+}
+
+function notWholeSeconds(end: string | undefined, caller: string): Error {
+  return new Error(
+    `LEGION_DEADLINE_END is ${JSON.stringify(end)}, not whole epoch seconds, so ${caller} has no deadline`
+  );
+}
+
+export function useBazelDeadline(caller: string, marginMs = 0): void {
+  const end = bazelDeadlineEndMs(caller);
+  if (end === undefined) throw notWholeSeconds(end, caller);
+  process.env["LEGION_PROOF_DEADLINE_MS"] = String(end - marginMs);
+}
+
+export function bazelBudgetLeftMs(start: number, caller: string): number | undefined {
+  const end = bazelDeadlineEndMs(caller);
+  return end === undefined ? undefined : end - (start + monotonicNow() - performance.now());
+}
+
+function rowDeadline(start: number, caller: string): Deadline {
+  runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
+  const end = bazelDeadlineEndMs(caller);
+  const endSource = "at the end of the target's budget (LEGION_DEADLINE_END)";
+  const guard = rowGuardMs ?? runner.guardMs;
+  if (guard === 0) {
+    if (end === undefined) {
+      return {
+        at: Number.POSITIVE_INFINITY,
+        left: Number.POSITIVE_INFINITY,
+        source: "with no deadline (bun test --timeout 0)",
+      };
+    }
+    return { at: end, left: end - start, source: `${endSource} (bun test --timeout 0)` };
+  }
+  const margin = Math.max(1_000, guard / 20);
+  const counted =
+    newestMark === undefined
+      ? ", counted from the wait's own start because no row-deadline preload took a mark"
+      : "";
+  const at = (newestMark ?? start) + guard - margin;
+  const guardSource =
+    `${margin} ms before the row's guard of ${guard} ms ` +
+    `(${rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout"})${counted}`;
+  if (end !== undefined && end < at) {
+    return { at: end, left: end - start, source: `${endSource}, sooner than ${guardSource}` };
+  }
+  return { at, left: at - start, source: guardSource };
+}
+
 export function deadlineFor(start: number, caller: string): Deadline {
   runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
   if (runner.inBunTest) {
-    const guard = rowGuardMs ?? runner.guardMs;
-    if (guard === 0) {
-      return { at: Number.POSITIVE_INFINITY, source: "with no deadline (bun test --timeout 0)" };
-    }
-    const margin = Math.max(1_000, guard / 20);
-    const counted =
-      newestMark === undefined
-        ? ", counted from the wait's own start because no row-deadline preload took a mark"
-        : "";
-    return {
-      at: (newestMark ?? start) + guard - margin,
-      source:
-        `${margin} ms before the row's guard of ${guard} ms ` +
-        `(${rowGuardMs !== undefined ? "useRowGuard" : "bun test --timeout"})${counted}`,
-    };
+    const shift = monotonicNow() - performance.now();
+    const { at, left, source } = rowDeadline(start + shift, caller);
+    return { at: at - shift, left, source };
   }
   const proof = process.env["LEGION_PROOF_DEADLINE_MS"];
   if (proof === undefined || proof === "") {
@@ -272,8 +299,10 @@ export function deadlineFor(start: number, caller: string): Deadline {
   if (Number.isNaN(deadline.getTime())) {
     throw new Error(`LEGION_PROOF_DEADLINE_MS is ${JSON.stringify(proof)}, not epoch milliseconds`);
   }
+  const at = deadline.getTime() - performance.timeOrigin;
   return {
-    at: deadline.getTime() - performance.timeOrigin,
+    at,
+    left: at - start,
     source: `at the proof's deadline ${deadline.toISOString()} (LEGION_PROOF_DEADLINE_MS)`,
   };
 }

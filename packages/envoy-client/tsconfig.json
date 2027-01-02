@@ -3,11 +3,12 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "baseUrl": ".",
     "paths": {
-      "@legion/contracts": ["../contracts/src/index.ts"]
+      "@legion/contracts": ["../contracts/src/index.ts"],
+      "*": ["./*"]
     },
     "strict": true,
+    "noPropertyAccessFromIndexSignature": true,
     "noEmit": true,
     "types": ["bun"],
     "skipLibCheck": true

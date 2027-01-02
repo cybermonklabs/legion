@@ -1,78 +1,70 @@
-import { dispatchWritingBox, ISSUE_TITLE_MAX } from "@legion/contracts";
+import type { CreateIssueInput, Issue } from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button, FIELD_LABEL, Field, Input } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
-import type { CreateIssueInput, Issue } from "../../api/types";
+import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
+import { ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { resetTextareaHistory } from "../../hooks/textarea-history";
+import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import {
-  backdrop50,
-  borderDefault,
-  card,
-  inputClasses,
-  primaryButtonBg,
-  primaryButtonDisabled,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-  textPrimaryOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/classes";
-import { MentionField } from "../conversation/MentionField";
-import { buildIssuePath, routeProjectOf, unknownToShell } from "../refs/routes";
-import { useDialog } from "../shell/useDialog";
+import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { useProjectHere } from "../conversation-tree/tree-here";
+import { buildIssuePath } from "../refs/page-routes";
+import { AppDialogActions } from "../shell/AppDialog";
+import { type EarlyWords, useTakeCaret } from "../shell/early-words";
+import { ModalForm } from "../shell/ModalForm";
+import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { RelatedItems } from "./RelatedItems";
 
 const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issue> =>
   api.createIssue(input, bounds);
 
-/**
- * The `c` shortcut's minimal create-issue dialog: project (preselecting the route's project),
- * title, and an optional first spec line. Mounted only while open, so its draft and error state
- * start fresh each time and `useDialog` restores focus to the caller on close. A server
- * `POSSIBLE_DUPLICATE` answer is shown with its candidate and can be overridden with
- * **Create anyway** (`force`), the same path an agent takes. Success opens the new issue. While
- * a person types a title, the dialog lists the related items the check finds for it, so a
- * duplicate is seen before it is filed.
- */
 export function CreateIssueDialog({
+  early,
   onClose,
   createIssue: create = createIssue,
-  newPage = false,
 }: {
+  early?: EarlyWords;
   onClose: () => void;
-  /** Write seam for tests; defaults to the real API. */
   createIssue?: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>;
-  /** Whether the reader draws the new issue page (`useIssuePageChoice`). Where they do not, an
-   *  address of that page alone preselects no project, as on `main` (`unknownToShell`). */
-  newPage?: boolean;
 }): ReactNode {
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const titleRef = useRef<HTMLInputElement>(null);
-  const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
+  const specRef = useRef<MentionFieldHandle | null>(null);
+  const takeCaret = useTakeCaret(early, titleRef);
   const projects = useQuery(projectsQuery());
-  const routeProject = unknownToShell(location.pathname, newPage)
-    ? undefined
-    : routeProjectOf(location.pathname);
+  const routeProject = useProjectHere(location.pathname, location.search);
   const [project, setProject] = useState<string | undefined>(undefined);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(early?.text ?? "");
   const [spec, setSpec] = useState("");
+  const [forcedDuplicateMessage, setForcedDuplicateMessage] = useState<string>();
   const submitGuard = useSubmitGuard();
-  // The dialog shows a refusal itself, beside the draft it was refused over.
+  const [owedTo, setOwedTo] = useState(early?.sendsTo);
+  const owed = owedTo !== undefined;
+  useCloseOnNavigation(owed, () => setOwedTo(undefined));
+  const refusalId = useId();
   const mutation = useKeyedWrite({
     inline: true,
-    // An issue's title goes in as the characters it is: the reading list's `write-label`
-    // (`DISPATCH_READING_SURFACES`) says why.
     label: (input: CreateIssueInput) => `New issue “${input.title}”`,
     onSettled: () => submitGuard.release(),
     method: "POST",
@@ -85,12 +77,24 @@ export function CreateIssueDialog({
         navigate(buildIssuePath({ key: issue.key, kind: "issue" }));
         return;
       }
-      // Made, with no answer to open: the draft goes, so a second press makes nothing, and the
-      // dialog says what was made (`mutation.unanswered`).
       setTitle("");
+      resetTextareaHistory(specRef.current?.textarea() ?? null, "");
       setSpec("");
     },
   });
+  const sending = useHeldThroughAnswer(mutation.isPending);
+  const held = sending || owed;
+  const duplicate =
+    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
+      ? mutation.error
+      : undefined;
+  const failure = writeFailure(
+    mutation,
+    "the new issue",
+    "made",
+    mutation.error instanceof ApiError ? mutation.error.message : "Could not create the issue.",
+    duplicate?.message
+  );
 
   const available = projects.data ?? [];
   const selectedProject =
@@ -99,150 +103,149 @@ export function CreateIssueDialog({
     available[0]?.key ??
     "";
   const trimmedTitle = title.trim();
-  const trimmedSpec = spec.trim();
-  const canSubmit = selectedProject !== "" && trimmedTitle !== "" && !mutation.isPending;
-  const submit = (force: boolean) =>
-    submitGuard.guard(() =>
-      mutation.mutate({
-        project: selectedProject,
-        title: trimmedTitle,
-        ...(trimmedSpec === "" ? {} : { spec: trimmedSpec }),
-        ...(force ? { force } : {}),
-      })
-    );
+  const refusal =
+    selectedProject === "" || trimmedTitle === "" ? "Pick a project and write a title." : null;
+  const refused = refusal === null ? undefined : { id: refusalId, words: refusal };
+  const forcing = held && mutation.variables?.force === true;
+  const noticedDuplicate = duplicate === undefined ? undefined : failure.message;
+  const duplicateMessage = forcing && !mutation.isError ? forcedDuplicateMessage : noticedDuplicate;
+  const showCreateAnyway = duplicateMessage !== undefined;
+  const send = (force: boolean) => {
+    submitGuard.guard(() => {
+      setForcedDuplicateMessage(force ? noticedDuplicate : undefined);
+      mutation.anew(
+        {
+          project: selectedProject,
+          title: trimmedTitle,
+          ...(spec.trim() === "" ? {} : { spec }),
+          ...(force ? { force } : {}),
+        },
+        force ? mutation.error : undefined
+      );
+    });
+  };
+  const submit = (force: boolean) => {
+    if (!held && refusal === null) send(force);
+  };
+  const sendOwed = useEffectEvent(() => {
+    setOwedTo(undefined);
+    if (selectedProject === owedTo && refusal === null) send(false);
+  });
+  const projectsRead = !projects.isPending;
+  useEffect(() => {
+    if (owed && projectsRead) sendOwed();
+  }, [owed, projectsRead]);
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (canSubmit) {
-      submit(false);
-    }
+    submit(false);
   };
-  const duplicate =
-    mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
-      ? mutation.error
-      : undefined;
 
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        {/* The dialog scrolls: the related section grows with what the check finds, and below
-            `xl` the dialog is a full-bleed sheet, so without this the Create row - and the
-            refusal's Create anyway with it - paints past the bottom edge of a phone window with
-            nothing to scroll. The cap at `xl` leaves the wrapper's own `p-4 pt-20` outside it. */}
-        <form
-          aria-label="Create issue"
-          aria-modal="true"
-          className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
-          onSubmit={handleSubmit}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>Create issue</h2>
-          <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
-            Project
-            <select
-              className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)} ${textPrimaryOnSurface}`}
-              disabled={mutation.isPending || available.length === 0}
-              onChange={(event) => setProject(event.target.value)}
-              value={selectedProject}
-            >
-              {available.map((candidate) => (
-                <option key={candidate.key} value={candidate.key}>
-                  {candidate.key} · {candidate.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          {projects.isSuccess && available.length === 0 ? (
-            <p className={`text-sm ${textMutedOnSurface}`}>
-              No projects yet — create one under Settings first.
-            </p>
-          ) : null}
-          {projects.isError ? (
-            <QueryError
-              message="Could not load projects."
-              onRetry={() => void projects.refetch()}
-              retrying={projects.isFetching}
-            />
-          ) : null}
-          <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
-            Title
-            <input
-              className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)}`}
-              disabled={mutation.isPending}
-              maxLength={ISSUE_TITLE_MAX}
-              onChange={(event) => {
-                mutation.forgetUnanswered();
-                setTitle(event.target.value);
-              }}
-              ref={titleRef}
-              type="text"
-              value={title}
-            />
-          </label>
-          <MentionField
-            body={spec}
-            className="text-sm"
-            disabled={mutation.isPending}
-            label="Spec (optional)"
-            onChange={(change) => setSpec(change.body)}
-            onKeyDown={(event) => submitOnModifiedEnter(event)}
-            project={selectedProject}
-            rows={3}
-            writing={dispatchWritingBox("create-issue-spec", "issue-spec")}
-          />
-          <RelatedItems project={selectedProject} title={title} />
-          {mutation.unanswered === undefined ? null : (
-            <LandedWithoutAnswer what={`The issue “${mutation.unanswered.variables.title}”`} />
-          )}
-          {mutation.isError ? (
-            duplicate === undefined ? (
-              <QueryError
-                message={
-                  // A create the reader stopped may have made the issue, and Retry makes that
-                  // very press again (`retryLast`); Create is a press of its own.
-                  stoppedNote(mutation, "the new issue", "made") ??
-                  (mutation.error instanceof ApiError
-                    ? mutation.error.message
-                    : "Could not create the issue.")
+    <ModalForm
+      initialFocusRef={titleRef}
+      onCancel={onClose}
+      onSubmit={handleSubmit}
+      title="Create issue"
+    >
+      <ProjectSelect
+        disabled={mutation.isPending}
+        error={projects.isError ? "Could not load projects." : null}
+        label="Project"
+        loading={projects.isPending}
+        onChange={setProject}
+        projects={available}
+        value={selectedProject}
+      />
+      {projects.isSuccess && available.length === 0 ? (
+        <p className={`text-sm ${textMutedOnSurface}`}>
+          No projects yet — create one under Settings first.
+        </p>
+      ) : null}
+      {projects.isError ? (
+        <QueryError
+          error={projects.error}
+          message="Could not load projects."
+          onRetry={() => projects.refetch()}
+          retrying={projects.isFetching}
+        />
+      ) : null}
+      <Field label="Title">
+        <Input
+          {...heldField(held)}
+          maxLength={ISSUE_TITLE_MAX}
+          onChange={(event) => {
+            mutation.forgetUnanswered();
+            setTitle(event.target.value);
+          }}
+          ref={takeCaret}
+          value={title}
+        />
+      </Field>
+      <MentionField
+        body={spec}
+        className="text-sm font-normal"
+        fieldRef={specRef}
+        held={held}
+        label="Spec (optional)"
+        labelClassName={`block ${FIELD_LABEL}`}
+        onChange={(change) => setSpec(change.body)}
+        onKeyDown={(event) => submitOnModifiedEnter(event)}
+        project={selectedProject}
+        start="noteThreeByTouch"
+        writing={dispatchWritingBox("create-issue-spec", "issue-spec")}
+      />
+      <RelatedItems project={selectedProject} title={title} />
+      {mutation.unanswered === undefined ? null : (
+        <LandedWithoutAnswer what={`The issue “${mutation.unanswered.variables.title}”`} />
+      )}
+      {showCreateAnyway ? (
+        <p className={`text-sm ${textSecondaryOnSurface}`} role="alert">
+          {duplicateMessage}
+        </p>
+      ) : mutation.isError ? (
+        <QueryError
+          message={failure.message}
+          onRetry={
+            failure.retryable
+              ? () => {
+                  if (!held && submitGuard.retryLast(mutation))
+                    setForcedDuplicateMessage(undefined);
                 }
-                onRetry={() => submitGuard.retryLast(mutation)}
-                retrying={mutation.isPending}
-              />
-            ) : (
-              <p className={`text-sm ${textSecondaryOnSurface}`} role="alert">
-                {duplicate.message}
-              </p>
-            )
-          ) : null}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-              onClick={onClose}
-              type="button"
-            >
-              Cancel
-            </button>
-            {duplicate === undefined ? null : (
-              <button
-                className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-                disabled={!canSubmit}
-                onClick={() => submit(true)}
-                type="button"
-              >
-                Create anyway
-              </button>
-            )}
-            <button
-              className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              disabled={!canSubmit}
-              type="submit"
-            >
-              {mutation.isPending ? "Creating…" : "Create"}
-            </button>
-          </div>
-        </form>
-      </div>
-    </>
+              : undefined
+          }
+          retrying={mutation.isPending}
+        />
+      ) : null}
+      {}
+      {refusal === null ? null : (
+        <p className={`text-right text-xs ${textMutedOnSurface}`} id={refusalId}>
+          {refusal}
+        </p>
+      )}
+      <AppDialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        {showCreateAnyway ? (
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              submit(true);
+            }}
+            pending={held}
+            refused={refused}
+          >
+            {held ? "Creating…" : "Create anyway"}
+          </Button>
+        ) : null}
+        <Button
+          onClick={armHeldClick}
+          pending={held}
+          refused={refused}
+          type="submit"
+          variant="primary"
+        >
+          {held ? "Creating…" : "Create"}
+        </Button>
+      </AppDialogActions>
+    </ModalForm>
   );
 }

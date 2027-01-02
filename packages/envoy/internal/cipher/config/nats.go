@@ -1,84 +1,189 @@
 package config
 
 import (
+	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
-// NATSAccountVariable is the setting ParseNATSAccount reads.
 const NATSAccountVariable = "BROKER_NATS_ACCOUNT"
 
-// GlobalNATSAccount is nats-server's global account, the one a hub whose configuration names no
-// account keeps every user and stream in, and the NATS auth service's account when
-// NATSAccountVariable is unset.
 const GlobalNATSAccount = "$G"
 
-// JetStreamNATSAccount is the account a private render of the hub keeps JetStream in and no client
-// (plan C's t-c-29; cybermonklabs/legion#4851's core.JetStreamAccount in packages/envoy/infra/core,
-// a module this one cannot import). NATSAccountVariable never names it: a client placed there could
-// have JetStream store an answer on a subject a stream captures, which the account split exists to
-// stop.
-const JetStreamNATSAccount = "JETSTREAM"
-
-// maxNATSAccountLength is the longest account NATSAccountVariable may name.
 const maxNATSAccountLength = 64
 
-// natsAccountName is an account NATSAccountVariable may name besides GlobalNATSAccount: one subject
-// token of letters, digits, '_' and '-'.
 var natsAccountName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-// ParseNATSAccount is the account BROKER_NATS_ACCOUNT names, raw: the account every client the NATS
-// auth service admits is placed in, which the user JWT it answers names as its audience, and which
-// a hub in config mode places the client in (nats-server server/auth_callout.go,
-// assignAccountAndPermissions). Unset, it is GlobalNATSAccount, where a hub with no accounts block
-// keeps every user; a hub that keeps JetStream in an account of its own keeps its clients in
-// another, which this names, and never JetStreamNATSAccount, which is refused. Any other value but
-// GlobalNATSAccount or one subject token of [A-Za-z0-9_-], at most maxNATSAccountLength long and
-// holding no nkey seed (bus.HoldsSeed, the module's one seed detector, which finds a seed in any
-// case, behind a prefix or split by '-' or '_', as that token admits), is refused, naming the
-// setting and the rule and never the value: the server writes the account as one token of its own
-// subjects ($SYS.ACCOUNT.<account>.CONNECT), a hub that declares no account of the name refuses
-// every client the service admits, and a credential set here by mistake would otherwise reach the
-// pod's log through the refusal, or through the boot record and the hub's own refusals once
-// accepted. It is the one reader of the setting: the broker's start checks it (loadNATSCallout),
-// and the service reads its account with it (natscallout.Start).
 func ParseNATSAccount(raw string) (string, error) {
 	switch {
 	case raw == "":
 		return GlobalNATSAccount, nil
 	case raw == GlobalNATSAccount:
 		return raw, nil
-	case raw == JetStreamNATSAccount:
-		return "", fmt.Errorf("%s names %s, the account a private render keeps JetStream in, where no client may sit: name the account its clients sit in", NATSAccountVariable, JetStreamNATSAccount)
+	case raw == natslayout.JetStreamAccount:
+		return "", fmt.Errorf("%s names %s, the account a private render keeps JetStream in, where no client may sit: name the account its clients sit in", NATSAccountVariable, natslayout.JetStreamAccount)
 	case len(raw) <= maxNATSAccountLength && natsAccountName.MatchString(raw) && !bus.HoldsSeed(raw):
 		return raw, nil
 	}
 	return "", fmt.Errorf("%s must be %s or one subject token of at most %d letters, digits, '_' and '-' that holds no nkey seed; the value it holds is not printed", NATSAccountVariable, GlobalNATSAccount, maxNATSAccountLength)
 }
 
-// loadNATSCallout reads the NATS auth service's settings (Config.NATS). BROKER_NATS_SERVICES is
-// parsed first (ParseNATSServices), so an entry of no form is refused for its form before any rule
-// here reads its kind or its account, and BROKER_NATS_ACCOUNT next (ParseNATSAccount). None set is
-// no service; BROKER_NATS_SERVICES alone is no service either, when every entry of it is an edge
-// listener's, which the broker reads for GET /v1/project-repositories whether or not it answers a
-// hub; any other set needs BROKER_NATS_URLS and the three seed files, each holding a seed of its
-// own kind; BROKER_NATS_K8S_AUDIENCE needs k8sIssuer, BROKER_K8S_OIDC_ISSUER. A hub URL carrying
-// user info, an "@" after its host, a query or a fragment, or one that is no URL, is refused by its
-// place in the list (hubURLRefusal). A refusal carries no seed, no hub URL and no value of
-// BROKER_NATS_ACCOUNT; one of BROKER_NATS_SERVICES quotes its entry (ParseNATSServices).
-func loadNATSCallout(getenv func(string) string, k8sIssuer string) (NATSCallout, error) {
-	services, err := ParseNATSServices(getenv(NATSServicesVariable))
+const NATSClickHouseIssuerVariable = "BROKER_NATS_CLICKHOUSE_ISSUER"
+
+func ParseNATSClickHouseIssuer(raw string) (string, error) {
+	if raw == "" || nkeys.IsValidPublicAccountKey(raw) {
+		return raw, nil
+	}
+	return "", fmt.Errorf("%s must be the public key of an account key (A and 55 base32 characters with a valid checksum), never its seed; the value it holds is not printed", NATSClickHouseIssuerVariable)
+}
+
+// NATSServerNamesVariable names every server of the hub, each as it reports its server_name. The cut of
+// a connection whose right has ended counts as done only once each of them has answered.
+const NATSServerNamesVariable = "BROKER_NATS_SERVER_NAMES"
+
+func parseNATSServerNames(raw string, services []NATSService) ([]string, error) {
+	cuts := slices.ContainsFunc(services, func(entry NATSService) bool { return entry.Kind == NATSConnectionCut })
+	switch set := strings.TrimSpace(raw) != ""; {
+	case !set && !cuts:
+		return nil, nil
+	case !set:
+		return nil, fmt.Errorf("%s lists a %s entry and %s is not set: the cut of a connection whose right has ended needs both, so name every server of the hub or drop the entry", NATSServicesVariable, NATSConnectionCut, NATSServerNamesVariable)
+	case !cuts:
+		return nil, fmt.Errorf("%s is set and %s lists no %s entry: the cut of a connection whose right has ended needs both, so list the broker's own account in one or unset the names", NATSServerNamesVariable, NATSServicesVariable, NATSConnectionCut)
+	}
+	return splitServerNames(NATSServerNamesVariable, raw)
+}
+
+func splitServerNames(setting, raw string) ([]string, error) {
+	names := strings.Split(raw, ",")
+	for index := range names {
+		names[index] = strings.TrimSpace(names[index])
+		if names[index] == "" || strings.ContainsFunc(names[index], unicode.IsSpace) {
+			return nil, fmt.Errorf("%s entry %d is no server name: part the names by commas, each as the hub's server reports its server_name", setting, index+1)
+		}
+		if slices.Contains(names[:index], names[index]) {
+			return nil, fmt.Errorf("%s entry %d names a server that an earlier entry names", setting, index+1)
+		}
+	}
+	return names, nil
+}
+
+// NATSWakeReadersVariable names the wake readers that the wake-advisories subscriber's grant enrolls
+// (natsgrant.WakeAdvisories), separated by spaces.
+const NATSWakeReadersVariable = "BROKER_NATS_WAKE_READERS"
+
+// ParseNATSWakeReaders reads raw, the value of NATSWakeReadersVariable: the wake readers, separated by
+// spaces, each a wake reader of one of projects, the hub's Legion projects, or the session watch's
+// reader (natsgrant.WakeReaders), and none listed twice. While raw names no reader it refuses a
+// wake-advisories entry of services, whose grant would then enroll none. Like
+// NATSServerNamesVariable's, its refusals name an entry by its place and do not print it.
+func ParseNATSWakeReaders(raw string, projects []string, services []NATSService) ([]string, error) {
+	readers := strings.Fields(raw)
+	if len(readers) == 0 {
+		if index := slices.IndexFunc(services, func(entry NATSService) bool { return entry.Kind == NATSWakeAdvisories }); index >= 0 {
+			return nil, fmt.Errorf("%s lists the %s entry %q and %s is unset or empty: name the wake readers that its grant enrolls", NATSServicesVariable, NATSWakeAdvisories, services[index].Text, NATSWakeReadersVariable)
+		}
+		return nil, nil
+	}
+	enrollable, err := natsgrant.WakeReaders(projects)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", NATSWakeReadersVariable, err)
+	}
+	for index, reader := range readers {
+		if !slices.Contains(enrollable, reader) {
+			return nil, fmt.Errorf("%s entry %d is no wake reader of a project of BROKER_NATS_LEGION_PROJECTS and not the session watch's %s", NATSWakeReadersVariable, index+1, natsgrant.SessionWatchDurable)
+		}
+		if earlier := slices.Index(readers[:index], reader); earlier >= 0 {
+			return nil, fmt.Errorf("%s entry %d names the reader that entry %d names", NATSWakeReadersVariable, index+1, earlier+1)
+		}
+	}
+	return readers, nil
+}
+
+// NativeNATSURLsVariable names the new servers, a set of their own beside those of BROKER_NATS_URLS.
+const NativeNATSURLsVariable = "BROKER_NATIVE_NATS_URLS"
+
+// parseNativeHubURLs refuses an address that today's list names too. The auth service would else refuse a part
+// of today's sign-ins, as those at a server without the new servers' layout.
+func parseNativeHubURLs(raw string, todays []string) ([]string, error) {
+	urls, err := parseHubURLs(NativeNATSURLsVariable, raw, "BROKER_NATS_SEED_FILE")
+	if err != nil {
+		return nil, err
+	}
+	if urls != nil && todays == nil {
+		return nil, fmt.Errorf("%s is set, and BROKER_NATS_URLS is not: the auth service answers the new servers beside today's, so name today's too", NativeNATSURLsVariable)
+	}
+	todays = natsurl.Named(todays)
+	for index, entry := range natsurl.Named(urls) {
+		if slices.ContainsFunc(todays, func(today string) bool { return hubAddress(today) == hubAddress(entry) }) {
+			return nil, fmt.Errorf("%s entry %d is an address of BROKER_NATS_URLS too: name each server in the list of its own set alone", NativeNATSURLsVariable, index+1)
+		}
+	}
+	return urls, nil
+}
+
+// NativeNATSServerNamesVariable names every new server, as NATSServerNamesVariable names today's. While it is
+// unset and there are new servers, nobody asks them, so what today's answer finishes no cut.
+const NativeNATSServerNamesVariable = "BROKER_NATIVE_NATS_SERVER_NAMES"
+
+// parseNativeServerNames refuses a name that today's list holds too. An answer bears no more than the name of its
+// server, so one of today's servers would else answer for a new one that nobody heard.
+func parseNativeServerNames(raw string, urls, todays []string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	if urls == nil {
+		return nil, fmt.Errorf("%s is set, and %s is not: the names are those of the new servers, so name their address too or unset the names", NativeNATSServerNamesVariable, NativeNATSURLsVariable)
+	}
+	if todays == nil {
+		return nil, fmt.Errorf("%s is set, and %s is not: the broker cuts connections on both sets or on none, so name today's servers too or unset the names", NativeNATSServerNamesVariable, NATSServerNamesVariable)
+	}
+	names, err := splitServerNames(NativeNATSServerNamesVariable, raw)
+	if err != nil {
+		return nil, err
+	}
+	for index, name := range names {
+		if slices.Contains(todays, name) {
+			return nil, fmt.Errorf("%s entry %d is a name of %s too: each server of both sets needs a name of its own", NativeNATSServerNamesVariable, index+1, NATSServerNamesVariable)
+		}
+	}
+	return names, nil
+}
+
+func hubAddress(entry string) string {
+	parsed, err := url.Parse(entry)
+	if err != nil {
+		return entry
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = map[string]string{"ws": "80", "wss": "443"}[parsed.Scheme]
+	}
+	return net.JoinHostPort(strings.ToLower(parsed.Hostname()), cmp.Or(port, "4222"))
+}
+
+func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATSCallout, error) {
+	services, err := ParseNATSServices(getenv(NATSServicesVariable), identities)
 	if err != nil {
 		return NATSCallout{}, err
 	}
@@ -87,39 +192,98 @@ func loadNATSCallout(getenv func(string) string, k8sIssuer string) (NATSCallout,
 	if err != nil {
 		return NATSCallout{}, err
 	}
-	settings := NATSCallout{
-		SeedFile:       strings.TrimSpace(getenv("BROKER_NATS_SEED_FILE")),
-		IssuerSeedFile: strings.TrimSpace(getenv("BROKER_NATS_ISSUER_SEED_FILE")),
-		XKeySeedFile:   strings.TrimSpace(getenv("BROKER_NATS_XKEY_SEED_FILE")),
-		Services:       services,
-		K8sAudience:    strings.TrimSpace(getenv("BROKER_NATS_K8S_AUDIENCE")),
-		GoogleAudience: strings.TrimSpace(getenv("BROKER_NATS_GOOGLE_AUDIENCE")),
-		Account:        account,
+	clickHouseIssuer, err := ParseNATSClickHouseIssuer(strings.TrimSpace(getenv(NATSClickHouseIssuerVariable)))
+	if err != nil {
+		return NATSCallout{}, err
 	}
-	for index, entry := range strings.Split(getenv("BROKER_NATS_URLS"), ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		if refusal := hubURLRefusal(entry); refusal != "" {
-			return NATSCallout{}, fmt.Errorf("BROKER_NATS_URLS entry %d %s", index+1, refusal)
-		}
-		settings.URLs = append(settings.URLs, entry)
+	sessionPaths, err := loadNATSSessionPaths(getenv)
+	if err != nil {
+		return NATSCallout{}, err
+	}
+	pathsLetIn, err := loadNATSPathsLetIn(getenv)
+	if err != nil {
+		return NATSCallout{}, err
+	}
+	serverNames, err := parseNATSServerNames(getenv(NATSServerNamesVariable), services)
+	if err != nil {
+		return NATSCallout{}, err
+	}
+	tokenFile := strings.TrimSpace(getenv(natscred.ServiceTokenFileEnvVar))
+	if serverNames != nil && tokenFile == "" {
+		return NATSCallout{}, fmt.Errorf("%s and the %s entry of %s have connections cut, and %s is not set: name the file with the broker's own token for the hub, by which it signs in to cut them", NATSServerNamesVariable, NATSConnectionCut, NATSServicesVariable, natscred.ServiceTokenFileEnvVar)
+	}
+	settings := NATSCallout{
+		SeedFile:         strings.TrimSpace(getenv("BROKER_NATS_SEED_FILE")),
+		IssuerSeedFile:   strings.TrimSpace(getenv("BROKER_NATS_ISSUER_SEED_FILE")),
+		XKeySeedFile:     strings.TrimSpace(getenv("BROKER_NATS_XKEY_SEED_FILE")),
+		Services:         services,
+		Account:          account,
+		ClickHouseIssuer: clickHouseIssuer,
+		ServerNames:      serverNames,
+		ServiceTokenFile: tokenFile,
+		SessionPaths:     sessionPaths,
+		PathsLetIn:       pathsLetIn,
+	}
+	if settings.URLs, err = parseHubURLs("BROKER_NATS_URLS", getenv("BROKER_NATS_URLS"), "BROKER_NATS_SEED_FILE"); err != nil {
+		return NATSCallout{}, err
+	}
+	if settings.NativeURLs, err = parseNativeHubURLs(getenv(NativeNATSURLsVariable), settings.URLs); err != nil {
+		return NATSCallout{}, err
+	}
+	if settings.NativeServerNames, err = parseNativeServerNames(getenv(NativeNATSServerNamesVariable), settings.NativeURLs, serverNames); err != nil {
+		return NATSCallout{}, err
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
-		settings.K8sAudience == "" && settings.GoogleAudience == "" && rawAccount == "" {
-		// No service: only edge listeners' entries are read without one. Any other entry is
-		// the auth service's alone, which this broker would not run, so it is refused rather than
-		// silently admitting nothing.
+		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
 		for _, entry := range services {
 			if entry.Kind != NATSEdgeListener {
-				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS and the three seed files", entry.Text, NATSEdgeListener)
+				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS, the three seed files, BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS", entry.Text, NATSEdgeListener)
 			}
 		}
-		return NATSCallout{Services: services}, nil
+		return NATSCallout{Services: services, SessionPaths: sessionPaths}, nil
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
+	}
+	if err := refuseNativeLetInNowhere(settings); err != nil {
+		return NATSCallout{}, err
+	}
+	list := func(raw string) []string {
+		return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	}
+	projects := getenv("BROKER_NATS_LEGION_PROJECTS")
+	machines := getenv("BROKER_NATS_LISTENER_MACHINE_IDS")
+	var machineIDs []string
+	if rawJSON, ok := strings.CutPrefix(strings.TrimSpace(machines), "json="); ok {
+		if err := json.Unmarshal([]byte(rawJSON), &machineIDs); err != nil {
+			return NATSCallout{}, errors.New("BROKER_NATS_LISTENER_MACHINE_IDS starts with json= and is no JSON array of strings; the value it holds is not printed")
+		}
+	} else {
+		machineIDs = list(machines)
+		if index := slices.IndexFunc(machineIDs, func(id string) bool { return !natsgrant.ServiceMachineID(id) }); index >= 0 {
+			return NATSCallout{}, fmt.Errorf("BROKER_NATS_LISTENER_MACHINE_IDS entry %d is no machine id a BROKER_NATS_SERVICES entry can name; write a static listener's id in json=[...]", index+1)
+		}
+	}
+	settings.Protected, err = natsgrant.NewProtectedConsumers(list(projects), machineIDs)
+	if err != nil {
+		return NATSCallout{}, fmt.Errorf("BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS: %w", err)
+	}
+	listedMachines := settings.Protected.ListenerMachineIDs()
+	listedProjects := settings.Protected.Projects()
+	for index, entry := range services {
+		if entry.MachineID != "" && !slices.Contains(listedMachines, entry.MachineID) {
+			return NATSCallout{}, fmt.Errorf("BROKER_NATS_LISTENER_MACHINE_IDS omits machine id %q of BROKER_NATS_SERVICES entry %d", entry.MachineID, index+1)
+		}
+		if entry.Kind == NATSProofFrontier {
+			for _, project := range entry.Projects {
+				if !slices.Contains(listedProjects, project) {
+					return NATSCallout{}, fmt.Errorf("BROKER_NATS_LEGION_PROJECTS omits project %q of BROKER_NATS_SERVICES entry %d", project, index+1)
+				}
+			}
+		}
+	}
+	if settings.WakeReaders, err = ParseNATSWakeReaders(getenv(NATSWakeReadersVariable), listedProjects, services); err != nil {
+		return NATSCallout{}, err
 	}
 	for _, file := range []struct {
 		setting, path string
@@ -133,28 +297,16 @@ func loadNATSCallout(getenv func(string) string, k8sIssuer string) (NATSCallout,
 			return NATSCallout{}, err
 		}
 	}
-	if settings.K8sAudience != "" && k8sIssuer == "" {
-		return NATSCallout{}, errors.New("BROKER_NATS_K8S_AUDIENCE needs BROKER_K8S_OIDC_ISSUER, whose projected tokens a service presents to the NATS auth service")
-	}
 	return settings, nil
 }
 
-// loadNATSHold reads the writer hold's switch and signing keys (Config.NATS documents both) into
-// settings. BROKER_NATS_HOLD_READ is true, false or unset, which is false, and nothing else: a
-// misspelled value must refuse the start rather than leave the rule off. Each entry of
-// BROKER_NATS_HOLD_SIGNING_KEYS, parted by whitespace or commas, is the unpadded base64url of a
-// 32-byte Ed25519 public key, and one that is not is refused by its place in the list, never by
-// its text, since text pasted there in error may be the private half. Neither setting needs the
-// auth service's others: the hold's routes verify every write against the keys whether or not
-// the auth service reads the row, and the switch is refused without its operator and its keys by
-// the broker's start, which reads the operator from BROKER_NATS_SERVICES (cmd/cipherd).
 func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
-	switch value := strings.TrimSpace(getenv("BROKER_NATS_HOLD_READ")); value {
-	case "", "false":
-	case "true":
-		settings.HoldRead = true
-	default:
-		return fmt.Errorf("BROKER_NATS_HOLD_READ must be true or false, got %q", value)
+	var err error
+	if settings.HoldRead, err = natsSwitch(getenv, "BROKER_NATS_HOLD_READ"); err != nil {
+		return err
+	}
+	if settings.StreamsOperatorMade, err = natsSwitch(getenv, "BROKER_NATS_STREAMS_OPERATOR_MADE"); err != nil {
+		return err
 	}
 	keys, err := signedrecord.ParsePublicKeys("BROKER_NATS_HOLD_SIGNING_KEYS", getenv("BROKER_NATS_HOLD_SIGNING_KEYS"))
 	if err != nil {
@@ -164,34 +316,85 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	return nil
 }
 
-// edgeListenerEntries is the first edge-listener entry of Services that names a Kubernetes
-// account and the first that names a Google one, each "" when there is none: the callers of the
-// broker's API whose identity tokens need the cluster's issuer and Google's audience.
-func (n NATSCallout) edgeListenerEntries() (kubernetes, google string) {
-	for _, entry := range n.Services {
-		switch {
-		case entry.Kind != NATSEdgeListener:
-		case entry.Google:
-			if google == "" {
-				google = entry.Text
-			}
-		case kubernetes == "":
-			kubernetes = entry.Text
-		}
+// NATSLoginDatabaseVariable names the database of the login's own tables (internal/cipher/logindb).
+const NATSLoginDatabaseVariable = "BROKER_NATS_LOGIN_DATABASE_URL"
+
+func loadNATSLoginDatabase(getenv func(string) string, settings *NATSCallout) (err error) {
+	settings.LoginDatabaseURL = strings.TrimSpace(getenv(NATSLoginDatabaseVariable))
+	if err := databasePlaceholderNamed(NATSLoginDatabaseVariable, settings.LoginDatabaseURL); err != nil {
+		return err
 	}
-	return kubernetes, google
+	settings.LoginDatabaseIAM, err = databaseIAM(NATSLoginDatabaseVariable, settings.LoginDatabaseURL)
+	return err
 }
 
-// hubURLRefusal is why entry, one of BROKER_NATS_URLS, cannot name the hub, or "" when it can. The
-// service connects as the user its seed names, so user info in a URL is a credential it never
-// uses, and the broker writes the URLs into its start line and the service's connect error; a
-// query or a fragment is where a person can put a token too, and nats.go needs neither to dial a
-// hub. An entry with no scheme is read as nats.go dials it, as nats://<entry> (nats.go,
-// parseServerURL), and one that does not parse is refused too: nats.go could not dial it, and the
-// parse error quotes it whole. An "@" after the host is refused as user info: a token holding a
-// "/" written as the user parses with its head as the host and the "@" in the path. The reason
-// names neither the entry nor its user info.
-func hubURLRefusal(entry string) string {
+func parseNATSHoldReaders(raw string, identities boot.Settings) ([]identity.Account, error) {
+	const setting = "BROKER_NATS_HOLD_READERS"
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var readers []identity.Account
+	seen := make(map[identity.Account]bool)
+	for _, text := range strings.Split(raw, ",") {
+		text = strings.TrimSpace(text)
+		account, err := boot.ParseAccount(setting, text, text)
+		if err != nil {
+			return nil, fmt.Errorf("%s entry %q: %w", setting, text, err)
+		}
+		if !boot.IsHoldReaderKind(account.Kind) {
+			return nil, fmt.Errorf("%s entry %q must name a Google service account", setting, text)
+		}
+		if seen[account] {
+			return nil, fmt.Errorf("%s names the same account twice, got %q", setting, text)
+		}
+		if err := identities.Serves(account.Kind, identity.UseAPI, identity.Site{Setting: setting, Entry: text}); err != nil {
+			return nil, err
+		}
+		seen[account] = true
+		readers = append(readers, account)
+	}
+	return readers, nil
+}
+
+// natsSwitch reads setting as true, false or unset, which is false, and refuses any other value,
+// naming the setting: a misspelled value must refuse the start rather than leave the switch off.
+func natsSwitch(getenv func(string) string, setting string) (bool, error) {
+	switch value := strings.TrimSpace(getenv(setting)); value {
+	case "", "false":
+		return false, nil
+	case "true":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be true or false, got %q", setting, value)
+	}
+}
+
+func (n NATSCallout) edgeEntries() []NATSService {
+	var edges []NATSService
+	for _, entry := range n.Services {
+		if entry.Kind == NATSEdgeListener {
+			edges = append(edges, entry)
+		}
+	}
+	return edges
+}
+
+func parseHubURLs(setting, raw, credential string) ([]string, error) {
+	var urls []string
+	for index, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if refusal := hubURLRefusal(entry, credential); refusal != "" {
+			return nil, fmt.Errorf("%s entry %d %s", setting, index+1, refusal)
+		}
+		urls = append(urls, entry)
+	}
+	return urls, nil
+}
+
+func hubURLRefusal(entry, credential string) string {
 	if !strings.Contains(entry, "://") {
 		entry = "nats://" + entry
 	}
@@ -200,18 +403,13 @@ func hubURLRefusal(entry string) string {
 	case err != nil:
 		return "is not a URL nats.go can dial"
 	case parsed.User != nil || natsurl.UserinfoPastHost(parsed):
-		return "carries user info: the NATS auth service connects as the user BROKER_NATS_SEED_FILE names, so name the hub by its address alone"
+		return "carries user info: the broker connects with the credential in " + credential + ", so name the hub by its address alone"
 	case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(entry, "#"):
-		return "carries a query or a fragment: the NATS auth service needs neither to dial the hub, so name the hub by its address alone"
+		return "carries a query or a fragment: the broker needs neither to dial the hub, so name the hub by its address alone"
 	}
 	return ""
 }
 
-// ReadSeedFile is the key pair the nkey seed in the file at path makes, refused, naming setting
-// and never the path or the seed, when path is unset or unreadable (fileerr.Class) or its trimmed
-// contents are not a seed of kind: the path can be a seed pasted where it goes. It is the one
-// reader of the NATS auth service's seeds: the broker's start checks each with it
-// (loadNATSCallout), and the service reads its keys with it (natscallout.Start).
 func ReadSeedFile(setting, path string, kind nkeys.PrefixByte) (nkeys.KeyPair, error) {
 	if path == "" {
 		return nil, fmt.Errorf("the NATS auth service needs %s", setting)

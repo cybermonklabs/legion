@@ -17,11 +17,10 @@ func TestADecisionWhoseCommitGotNoAnswerSaysSo(t *testing.T) {
 	m, enr, key := newJudgeFixture(t)
 	req := pendingJudgeable(t, m, enr, key, "INFRA-12: rotate the deploy key", 600, "DEEL_API_KEY")
 	ended := false
-	// The decision's own backend, and no other: every test of every package shares one database.
 	m.testHoldCommit = func(backend uint32) error {
 		return m.Store.Pool.QueryRow(t.Context(), `select pg_terminate_backend($1)`, int64(backend)).Scan(&ended)
 	}
-	_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+	_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	m.testHoldCommit = nil
 	if !ended {
 		t.Fatal("the hook ended no backend, so the COMMIT did not lose its connection and this proves nothing")

@@ -4,32 +4,37 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openReplicatedRegistry opens a registry whose bucket holds three copies on a cluster of three,
-// on a connection to member 0, and has member 0 lead the bucket, so a write the registry sends
-// reaches the leader without a route (testnats.Cluster.RaceKeyValue).
 func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) {
 	t.Helper()
 	cluster := testnats.StartCluster(t, 3)
-	conn := testnats.Connect(t, cluster.Servers[0].URL())
-	t.Cleanup(conn.Close)
-	reg, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(3), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("OpenSessionRegistry: %v", err)
+	client := bustest.Client(t, cluster.Servers[0].URL(), givenUpWallOptions(t)...)
+	conn := bustest.Fixture(client.Conn)
+	open := func() *SessionRegistry {
+		t.Helper()
+		reg, err := OpenSessionRegistry(t.Context(), conn, append(givenUpRegistryOptions(t), WithSessionReplicas(3))...)
+		if err != nil {
+			t.Fatalf("OpenSessionRegistry: %v", err)
+		}
+		t.Cleanup(reg.StopWatch)
+		return reg
 	}
-	t.Cleanup(reg.StopWatch)
-	cluster.MoveStreamLeader(t, "KV_"+bus.SessionBucket, 0)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
-		t.Fatalf("WaitForCacheReady: %v", err)
+	const stream = "KV_" + bus.SessionBucket
+	maker := open()
+	if made := testnats.AwaitSettledStream(t, cluster.JetStream(t), stream); made.Config.Replicas != 3 {
+		t.Fatalf("a registry opened with 3 replicas made its bucket with %d", made.Config.Replicas)
 	}
+	maker.EndWatch(testwait.Context(t))
+	cluster.MoveStreamLeader(t, stream, 0)
+	reg := open()
+	cacheReady(t, "the session cache's first read to end", reg)
 	return cluster, reg
 }
 
@@ -37,13 +42,14 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 // still being replicated, on a bucket of three copies, is read as the lost compare-and-swap it is,
 // as one that loses to a write already stored is: the bucket answers it 10164, which
 // nats.ErrKeyExists does not match. DeleteIf runs its read and its delete once more and deletes the
-// entry, and the gone-session reaper keeps the registration and reports no error. Before, both
-// answered the loss as a failure of the bucket.
+// entry, and the gone-session reaper keeps the registration and reports no error.
+// Another registry makes the bucket, so one that ignores WithSessionReplicas fails before the race.
+// That registry's watcher ends before the leader moves, since a first read that runs during the move
+// can wait for an answer that never comes.
 func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
+	t.Parallel()
 	cluster, reg := openReplicatedRegistry(t)
 	const instanceID = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
-	// Any copy may answer a read, and the leader answers a write once a quorum holds it, so each
-	// read of what a write left waits until every copy holds it.
 	replicated := func(t *testing.T) { cluster.AwaitReplicated(t, "KV_"+bus.SessionBucket) }
 
 	t.Run("a conditional delete", func(t *testing.T) {
@@ -51,7 +57,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		putForInstanceDelete(t, reg, sessionID, instanceID)
 		replicated(t)
 		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
-		useKV(t, reg, race)
+		reg.callThrough(t, race)
 
 		outcome, err := reg.DeleteIf(context.Background(), sessionID, DeleteConditions{ClientInstanceID: instanceID})
 		if err != nil {
@@ -78,9 +84,9 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 			t.Fatalf("read the registration: %v", err)
 		}
 		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
-		useKV(t, reg, race)
+		reg.callThrough(t, race)
 
-		deleted, err := reg.deleteGone(context.Background(), goneCandidate{sessionID: sessionID, revision: entry.Revision()})
+		_, deleted, err := reg.deleteGone(context.Background(), goneCandidate{sessionID: sessionID, revision: entry.Revision()}, nil)
 		if err != nil || deleted {
 			t.Fatalf("deleteGone = %t, %v; want the registration kept and no error", deleted, err)
 		}

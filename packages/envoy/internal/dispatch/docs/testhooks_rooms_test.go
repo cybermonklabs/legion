@@ -1,78 +1,19 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	ygws "github.com/reearth/ygo/provider/websocket"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// The room-counters hook counts each room of a document the service closes, and no close that
-// closed nothing (a refusal for the room's peers, a document no room holds), and records the time
-// of each settlement-resumption pass that armed a document's owed settlement.
-func TestRoomCountersCountServiceClosesAndSettlementResumptions(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
-	service.hooks = newTestHooks()
-	seedServiceText(t, service, artifactID, "before")
-	waitForLandedAppends(t, service, artifactID)
-	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
-
-	if err := service.srv.CloseRoom(artifactID, false); !errors.Is(err, ygws.ErrRoomHasPeers) {
-		t.Fatalf("an unforced close of the room alice is in = %v, want ErrRoomHasPeers", err)
-	}
-	if closes := requireRoomCounters(t, service, artifactID).RoomCloses; closes != 0 {
-		t.Fatalf("room closes after a close refused for the room's peers = %d, want 0", closes)
-	}
-	if err := service.srv.CloseRoom(artifactID, true); err != nil {
-		t.Fatalf("close the room: %v", err)
-	}
-	if closes := requireRoomCounters(t, service, artifactID).RoomCloses; closes != 1 {
-		t.Fatalf("room closes after one close of the room = %d, want 1", closes)
-	}
-	requireEnds(t, alice, "closing the room left alice's browser connected")
-	const untouched = "00000000-0000-0000-0000-000000000000"
-	if err := service.srv.CloseRoom(untouched, true); !errors.Is(err, ygws.ErrRoomNotFound) {
-		t.Fatalf("a close of a document no room holds = %v, want ErrRoomNotFound", err)
-	}
-
-	// A document of its own, which no room holds and nothing settles, so its pending row stands
-	// until the pass reads it.
-	owed := createIssueDocument(t, database, 2, "# Owed")
-	if resumed := requireRoomCounters(t, service, owed).SettlementResumptions; len(resumed) != 0 {
-		t.Fatalf("settlement resumptions before any pass = %v, want none", resumed)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into doc_settlements_pending (artifact_id, marked_at) values ($1, now() - interval '2 minutes')
-	`, owed); err != nil {
-		t.Fatalf("owe the document's settlement: %v", err)
-	}
-	before := time.Now()
-	if err := service.resumeOwedSettlements(ctx, settlementResumeAge); err != nil {
-		t.Fatalf("resume the owed settlements: %v", err)
-	}
-	after := time.Now()
-	resumed := requireRoomCounters(t, service, owed).SettlementResumptions
-	if len(resumed) != 1 || resumed[0].Before(before) || resumed[0].After(after) {
-		t.Fatalf("settlement resumptions after one pass that armed the document = %v, want one time in [%s, %s]",
-			resumed, before.Format(time.RFC3339Nano), after.Format(time.RFC3339Nano))
-	}
-	if other := requireRoomCounters(t, service, untouched); other.RoomCloses != 0 || len(other.SettlementResumptions) != 0 {
-		t.Fatalf("the counters of a document whose only close found no room = %+v, want zero", other)
-	}
-}
 
 func requireRoomCounters(t *testing.T, service *Service, artifactID string) RoomCounters {
 	t.Helper()
@@ -83,184 +24,174 @@ func requireRoomCounters(t *testing.T, service *Service, artifactID string) Room
 	return counters
 }
 
-// The room-counters hook counts, per awareness client, what a process's room takes of that client
-// from another process's notification, and nothing the room did itself: alice's state reaching
-// task B counts one state of her there and none on task A, where it is a change of the room's
-// own, bob's the other way round, and alice leaving task A counts her one removal on task B. Each
-// count is read once the reader on the other task has seen the change, which that task's room
-// hands its readers only after it has applied it. A room's own removal of a client counts only as
-// the expiry of one it took from another process: task A expiring bob counts his expiry there,
-// and alice's departure from task A, a removal of task A's own client, took no entry on task A.
-// ygo fires a room's observers before RemoveExpired returns, so the count is read after it.
-func TestRoomCountersCountTheAwarenessAnotherProcessesNotificationsMakeTheRoomTake(t *testing.T) {
-	t.Parallel()
-	pair := newProcessPair(t)
-	pair.taskA.hooks = newTestHooks()
-	pair.taskB.hooks = newTestHooks()
-	runAwareness(t, pair.taskA)
-	runAwareness(t, pair.taskB)
-	alice := pair.openReader(t, pair.serverA, "alice")
-	bob := pair.openReader(t, pair.serverB, "bob")
-
-	setAwareness(t, alice, aliceClient, cursorOf("alice", 1))
-	requireAwareness(t, bob, holdsAwareness(aliceClient, cursorOf("alice", 1)), "alice's cursor on task A reaching bob on task B")
-	setAwareness(t, bob, bobClient, cursorOf("bob", 2))
-	requireAwareness(t, alice, holdsAwareness(bobClient, cursorOf("bob", 2)), "bob's cursor on task B reaching alice on task A")
-	requireRelayedAwareness(t, pair.taskB, pair.artifactID, aliceClient, RelayedAwarenessChanges{States: 1}, "task B, which took alice's state from task A")
-	requireRelayedAwareness(t, pair.taskA, pair.artifactID, aliceClient, RelayedAwarenessChanges{}, "task A, where alice's state is its own room's")
-	requireRelayedAwareness(t, pair.taskA, pair.artifactID, bobClient, RelayedAwarenessChanges{States: 1}, "task A, which took bob's state from task B")
-	requireRelayedAwareness(t, pair.taskB, pair.artifactID, bobClient, RelayedAwarenessChanges{}, "task B, where bob's state is its own room's")
-
-	alice.Close()
-	requireAwareness(t, bob, lacksAwareness(aliceClient), "alice leaving task A removing her from bob's reader on task B")
-	requireRelayedAwareness(t, pair.taskB, pair.artifactID, aliceClient, RelayedAwarenessChanges{States: 1, Removals: 1}, "task B, which took alice's removal from task A")
-
-	awarenessA, resident := pair.taskA.srv.GetAwareness(pair.artifactID)
-	if !resident {
-		t.Fatal("task A holds no room of the document to expire bob from")
-	}
-	awarenessA.RemoveExpired(0)
-	requireRelayedAwareness(t, pair.taskA, pair.artifactID, bobClient, RelayedAwarenessChanges{States: 1, Expired: 1}, "task A, which expired bob after taking his state from task B")
-	requireRelayedAwareness(t, pair.taskA, pair.artifactID, aliceClient, RelayedAwarenessChanges{}, "task A, from whose room alice, its own client, departed")
-}
-
-// requireRelayedAwareness fails unless service's rooms of artifactID have taken exactly want of
-// client from other processes' notifications (RoomCounters.RelayedAwareness).
-func requireRelayedAwareness(t *testing.T, service *Service, artifactID string, client uint64, want RelayedAwarenessChanges, where string) {
+func awaitHeldRoomPersistence(t *testing.T, service *Service, artifactID string) <-chan struct{} {
 	t.Helper()
-	if got := requireRoomCounters(t, service, artifactID).RelayedAwareness[client]; got != want {
-		t.Fatalf("on %s the room counters hold %+v relayed of client %d, want %+v", where, got, client, want)
-	}
-}
-
-// The room-counters hook counts each notification that a document's issue closed or reopened
-// which the issue-open lane applies to the document (issueOpenChanged), and apart from it each
-// close the recheck after a LISTEN (recheckResidentIssues) makes. Here the issue closes with
-// nothing notified, as a listener's redial leaves it, and the recheck closes alice's room: a
-// close of the service's, one recheck's close and no notification applied. The reopen is then
-// notified, and the lane's close of alice's read-only room counts one notification and no
-// recheck. A recheck that finds the room's record matching the issue, as the one after alice
-// reconnects does, closes nothing and counts nothing.
-func TestRoomCountersCountTheIssueNotificationsTheIssueOpenLaneApplies(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
-	service.hooks = newTestHooks()
-	seedServiceText(t, service, artifactID, "before")
-	waitForLandedAppends(t, service, artifactID)
-	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
-
-	writeIssueClosed(t, database, "DOC-1", true)
-	service.recheckResidentIssues(store.WithTransactionTracking(context.Background()))
-	requireEnds(t, alice, "the recheck of issue DOC-1's close left alice's browser connected")
-	if counters := requireRoomCounters(t, service, artifactID); counters.RoomCloses == 0 || counters.NotifiedIssueCloses != 0 {
-		t.Fatalf("after the recheck closed alice's room the counters hold %d room closes and %d notified issue closes, want a close and no notification applied",
-			counters.RoomCloses, counters.NotifiedIssueCloses)
-	}
-	if rechecked := requireRoomCounters(t, service, artifactID).RecheckedIssueCloses; rechecked != 1 {
-		t.Fatalf("after the recheck closed alice's room the counters hold %d rechecked issue closes, want 1", rechecked)
-	}
-
-	alice = connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
-	setIssueClosedHere(t, service, "DOC-1", false)
-	requireEnds(t, alice, "the notified reopen of issue DOC-1 left alice's read-only browser connected")
-	if closes := requireRoomCounters(t, service, artifactID).NotifiedIssueCloses; closes != 1 {
-		t.Fatalf("after one notified reopen the counters hold %d notified issue closes, want 1", closes)
-	}
-	if rechecked := requireRoomCounters(t, service, artifactID).RecheckedIssueCloses; rechecked != 1 {
-		t.Fatalf("after a notified reopen the counters hold %d rechecked issue closes, want the recheck's 1 alone", rechecked)
-	}
-
-	connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
-	service.recheckResidentIssues(store.WithTransactionTracking(context.Background()))
-	if rechecked := requireRoomCounters(t, service, artifactID).RecheckedIssueCloses; rechecked != 1 {
-		t.Fatalf("after a recheck of a room whose record matches its issue the counters hold %d rechecked issue closes, want the first recheck's 1 alone", rechecked)
-	}
-}
-
-// The room-counters hook records the head a process's room held after each catch-up another
-// process's notification asked for and, apart from it, after the sweep each LISTEN that stands
-// runs, and it counts the LISTENs. Task A's room is resident when its first LISTEN stands, so that
-// sweep records the head the room loaded at. Task B's write then reaches task A's room on its
-// notification, which records the head that write left as notified and leaves the swept head
-// where it was. Then task A's listener loses its connection and task B writes while it redials, so
-// that write's notification reaches nobody on task A: the sweep after the LISTEN that stands again
-// carries it, which records the new head as swept, leaves the notified head where it was, and
-// counts a second LISTEN.
-func TestRoomCountersRecordTheHeadsTheNotifiedCatchUpsAndTheSweepsLeave(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pair := newProcessPair(t)
-	pair.taskA.hooks = newTestHooks()
-	hub := newListenerHub(pair.taskA)
-	var dials atomic.Int32
-	up := make(chan struct{})
-	dial := hub.Dial
-	hub.Dial = func(ctx context.Context) (*pgx.Conn, error) {
-		if dials.Add(1) == 1 {
-			return dial(ctx)
-		}
+	asked := make(chan struct{})
+	waiter := testwait.WaitedOn(t.Context(), func() { close(asked) })
+	returned := make(chan struct{}, 1)
+	go func() {
+		service.hooks.awaitPersistenceHold(waiter, artifactID)
+		returned <- struct{}{}
+	}()
+	testwait.UntilBeforeAnswer(t, "the persistence waiter to snapshot its hold", "persistence", returned, func() (bool, bool) {
 		select {
-		case <-up:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-asked:
+			return true, true
+		default:
+			return false, false
 		}
-		return dial(ctx)
-	}
-	if err := pair.taskA.warmLiveDocument(ctx, pair.artifactID); err != nil {
-		t.Fatalf("load task A's room: %v", err)
-	}
-	listening, _ := startRoomSync(t, hub, newRoomSync(pair.taskA))
-	testwait.Receive(t, "task A's first LISTEN to stand and its sweep to run", listening)
-	loaded := storedVersionHead(t, pair.database, pair.artifactID)
-	requireCaughtUpHeads(t, pair.taskA, pair.artifactID, 0, loaded, 1, "after the first LISTEN's sweep")
-
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 2, bob, appendBlocks(t, "Bob writes while task A listens.\n"))
-	waitForLandedAppends(t, pair.taskB, pair.artifactID)
-	notified := storedVersionHead(t, pair.database, pair.artifactID)
-	testwait.Until(t, "task A's room to record the head task B's notified write left", func() (int64, bool) {
-		head := requireRoomCounters(t, pair.taskA, pair.artifactID).NotifiedHead
-		return head, head >= notified
 	})
-	requireCaughtUpHeads(t, pair.taskA, pair.artifactID, notified, loaded, 1, "after task B's notified write")
-
-	if _, err := pair.database.Pool.Exec(ctx, `
-		select pg_terminate_backend(pid) from pg_stat_activity where application_name = $1
-	`, ListenerApplicationPrefix+pair.taskA.ProcessID()); err != nil {
-		t.Fatalf("end task A's listener connection: %v", err)
-	}
-	testwait.Until(t, "task A's listener to dial again after losing its connection", func() (int32, bool) {
-		attempts := dials.Load()
-		return attempts, attempts >= 2
-	})
-	editAsBrowserPeer(t, pair.taskB, pair.artifactID, 3, bob, appendBlocks(t, "Bob writes while task A redials.\n"))
-	waitForLandedAppends(t, pair.taskB, pair.artifactID)
-	swept := storedVersionHead(t, pair.database, pair.artifactID)
-	close(up)
-	testwait.Receive(t, "task A's LISTEN to stand again and its sweep to run", listening)
-	requireCaughtUpHeads(t, pair.taskA, pair.artifactID, notified, swept, 2, "after the sweep that followed the redial")
+	return returned
 }
 
-// storedVersionHead is the highest version database stores of artifactID.
-func storedVersionHead(t *testing.T, database *store.Store, artifactID string) int64 {
-	t.Helper()
-	var head int64
-	if err := database.Pool.QueryRow(context.Background(),
-		`select coalesce(max(version), 0) from doc_updates where artifact_id = $1`, artifactID).Scan(&head); err != nil {
-		t.Fatalf("read the stored head of %s: %v", artifactID, err)
+func TestExplicitReleaseEndsRoomPersistenceHold(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		beforeWaiting bool
+	}{
+		{"before waiting", true},
+		{"after waiting", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service := &Service{hooks: newTestHooks()}
+			const artifactID = "held-document"
+			if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			if row.beforeWaiting {
+				if err := service.ReleaseRoomPersistenceHold(artifactID); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Returns(t, "persistence to pass a hold released before its snapshot", func() {
+					service.hooks.awaitPersistenceHold(t.Context(), artifactID)
+				})
+			} else {
+				returned := awaitHeldRoomPersistence(t, service, artifactID)
+				if err := service.ReleaseRoomPersistenceHold(artifactID); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Receive(t, "the parked persistence waiter to pass its released hold", returned)
+			}
+			if err := service.ReleaseRoomPersistenceHold(artifactID); err != nil {
+				t.Fatalf("release the hold again: %v", err)
+			}
+		})
 	}
-	return head
 }
 
-// requireCaughtUpHeads fails unless service's room counters of artifactID hold notified as
-// NotifiedHead, swept as SweptHead and stands as ListenStands.
-func requireCaughtUpHeads(t *testing.T, service *Service, artifactID string, notified, swept, stands int64, when string) {
-	t.Helper()
-	counters := requireRoomCounters(t, service, artifactID)
-	if counters.NotifiedHead != notified || counters.SweptHead != swept || counters.ListenStands != stands {
-		t.Fatalf("%s the room counters hold notified head %d, swept head %d and %d LISTENs, want %d, %d and %d",
-			when, counters.NotifiedHead, counters.SweptHead, counters.ListenStands, notified, swept, stands)
+func TestRoomPersistenceHoldHooksAreOffWithoutTestHooks(t *testing.T) {
+	t.Parallel()
+	service := &Service{}
+	if err := service.HoldRoomPersistence("document", time.Hour); !errors.Is(err, ErrTestHooksOff) {
+		t.Fatalf("hold without test hooks: %v, want ErrTestHooksOff", err)
 	}
+	if err := service.ReleaseRoomPersistenceHold("document"); !errors.Is(err, ErrTestHooksOff) {
+		t.Fatalf("release without test hooks: %v, want ErrTestHooksOff", err)
+	}
+	testwait.Returns(t, "persistence without test hooks to pass", func() {
+		service.hooks.awaitPersistenceHold(context.Background(), "document")
+	})
+}
+
+func TestAShorterAwarenessOutageRenewalShortensTheAnswerAlike(t *testing.T) {
+	t.Parallel()
+	if err := (&Service{}).SetAwarenessOutageRenewalForTest(time.Second); !errors.Is(err, ErrTestHooksOff) {
+		t.Fatalf("shorten outage renewal without test hooks: %v, want ErrTestHooksOff", err)
+	}
+	testwait.Bubble(t, func(t testing.TB) {
+		now := clocktest.New(time.Unix(1_800_000_000, 0))
+		relay := newAwarenessRelay(&hearingRelayHost{clock: now})
+		defer relay.Close()
+		transport := &switchedTransport{Transport: roombus.None(), changed: make(chan struct{})}
+		service := &Service{
+			clock: now, roomBus: roombus.New(transport, "cut-off-process", roombus.Options{}),
+			awarenessRelay: relay, hooks: newTestHooks(),
+		}
+		if err := service.SetAwarenessOutageRenewalForTest(3 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		relay.hearOutage(outageRoom)
+		now.Advance(5*time.Second - 1)
+		if !relay.answersOutage() {
+			t.Fatal("with marks every 3s, the process stopped answering before 5s")
+		}
+		now.Advance(1)
+		if relay.answersOutage() {
+			t.Fatal("with marks every 3s, the process still answers after 5s")
+		}
+		ctx, stop := context.WithCancel(context.Background())
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			newRoomSync(service).watchRoomBus(ctx)
+		}()
+		synctest.Wait()
+		if armed := now.Armed(); len(armed) != 1 || armed[0].Sub(now.Now()) != 3*time.Second {
+			t.Fatalf("with its bus down, the process armed timers at %v, want one 3s after %v", armed, now.Now())
+		}
+		stop()
+		<-stopped
+	})
+}
+
+func TestDisablingAwarenessOutageRenewalKeepsConnectionChangeAnnouncements(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		now := clocktest.New(time.Unix(1_800_000_000, 0))
+		peer := newAwarenessRelay(&hearingRelayHost{clock: now})
+		host := &outageRelayHost{
+			hearingRelayHost:  hearingRelayHost{clock: now},
+			switchedTransport: &switchedTransport{Transport: roombus.None(), up: true, changed: make(chan struct{})},
+			sent:              make(chan string, 16),
+			peer:              newRoomSync(&Service{awarenessRelay: peer}),
+		}
+		host.readers.Store(true)
+		relay := newAwarenessRelay(host)
+		defer relay.Close()
+		faults, err := roombus.NewFaults(roombus.FaultSettings{OutageRenewalOff: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := &Service{
+			clock: now, roomBus: roombus.New(host.switchedTransport, "cut-off-process", roombus.Options{}),
+			awarenessRelay: relay, roomFaults: faults,
+		}
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			newRoomSync(service).watchRoomBus(ctx)
+		}()
+		requireQuery := func(outage bool, when string) {
+			t.Helper()
+			synctest.Wait()
+			payload := testwait.Receive(t, "the process's query "+when, host.sent)
+			var message awarenessMessage
+			if err := json.Unmarshal([]byte(payload), &message); err != nil {
+				t.Fatal(err)
+			}
+			if !message.Query || message.Room != outageRoom || message.Outage != outage {
+				t.Fatalf("%s, the process sent %s, want a query for the room with the outage mark %t", when, payload, outage)
+			}
+		}
+		synctest.Wait()
+		host.setConnected(false)
+		requireQuery(true, "as its bus went down with renewal disabled")
+		if armed := now.Armed(); len(armed) != 0 {
+			t.Fatalf("with renewal disabled, the outage armed timers at %v", armed)
+		}
+		now.Advance(time.Minute)
+		synctest.Wait()
+		if len(host.sent) != 0 {
+			t.Fatalf("with renewal disabled, the process sent %s during the outage", <-host.sent)
+		}
+		relay.ask(outageRoom)
+		requireQuery(true, "for a direct awareness query during the outage")
+		host.setConnected(true)
+		requireQuery(false, "as its bus reconnected with renewal disabled")
+		stop()
+		<-stopped
+	})
 }

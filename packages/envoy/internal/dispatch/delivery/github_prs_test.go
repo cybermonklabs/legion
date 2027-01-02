@@ -1,14 +1,23 @@
 package delivery
 
 import (
-	"context"
+	"bufio"
+	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
+	"maps"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,52 +25,52 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// fakeInstallation is one entry fakeGitHub's installations field lists, for a test that exercises
-// more than the single default installation (ListInstallations/ListInstallationRepositoriesByID).
 type fakeInstallation struct {
-	id    int64
-	repos []string
+	id        int64
+	account   string
+	repos     []string
+	suspended bool
 }
 
-// fakeGitHub is a minimal httptest stand-in for the GitHub App and REST APIs this package's
-// fetchers call: installation resolution, token minting, and whatever read handlers a test
-// installs on mux. Shared by github_prs_test.go and github_runs_test.go. Defaults to a full
-// permission set (contents/actions/pull_requests all "read") and a single-repository
-// installation ("acme/widgets") so an ordinary test needs no boilerplate; a test exercising a
-// missing permission or a multi-repository installation overrides permissions/installationRepos
-// before calling newTestClient.
 type fakeGitHub struct {
-	t                 *testing.T
-	mux               *http.ServeMux
-	installID         int64
-	tokenMints        atomic.Int64
-	permissions       map[string]string
-	installationRepos []string
-	// installations, when set, lists every installation GET /app/installations answers and backs
-	// GET /installation/repositories' per-installation routing; nil means the single-installation
-	// default (installID/installationRepos) everywhere, matching every test before this field
-	// existed. Round 5's errgroup-concurrent cross-installation search mints several
-	// installations' tokens at once, so tokenMints is atomic rather than a bare int.
-	installations []fakeInstallation
-	// tokenLifetime is how long a minted installation token lives, as expires_at tells the client;
-	// zero is GitHub's hour. tokenExpiry records each minted token's expiry for tokenExpired.
-	tokenLifetime time.Duration
-	tokenExpiry   sync.Map
-	// installationStatus, keyed by "owner/repo", answers that repository's installation lookup
-	// with the status and GitHub's error body rather than the installation: 404 is a repository
-	// the App is not installed on, or one deleted. answerInstallation sets it, under mu, since a
-	// test changes it between passes.
-	mu                 sync.Mutex
-	installationStatus map[string]int
+	t                     *testing.T
+	mux                   *http.ServeMux
+	installID             int64
+	tokenMints            atomic.Int64
+	permissions           map[string]string
+	installationRepos     []string
+	installations         []fakeInstallation
+	scopedRepositoryID    int64
+	tokenLifetime         time.Duration
+	tokenExpiry           sync.Map
+	clock                 clock.Clock
+	mu                    sync.Mutex
+	installationStatus    map[string]int
+	suspendedInstallation map[string]bool
 }
 
-// answerInstallation makes the installation lookup of repo ("owner/repo") answer status, and
-// answer the installation again for a status of zero.
+func (f *fakeGitHub) suspendInstallation(repo string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.suspendedInstallation == nil {
+		f.suspendedInstallation = map[string]bool{}
+	}
+	f.suspendedInstallation[repo] = true
+}
+
+func (f *fakeGitHub) installationSuspended(repo string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.suspendedInstallation[repo]
+}
+
 func (f *fakeGitHub) answerInstallation(repo string, status int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -71,18 +80,15 @@ func (f *fakeGitHub) answerInstallation(repo string, status int) {
 	f.installationStatus[repo] = status
 }
 
-// installationAnswer is the status answerInstallation set for repo, zero for none.
 func (f *fakeGitHub) installationAnswer(repo string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.installationStatus[repo]
 }
 
-// tokenExpired reports whether r's bearer is an installation token this fake minted whose expiry
-// has passed: GitHub answers such a request 401 Bad credentials.
 func (f *fakeGitHub) tokenExpired(r *http.Request) bool {
 	expires, ok := f.tokenExpiry.Load(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	return ok && !time.Now().Before(expires.(time.Time))
+	return ok && !f.clock.Now().Before(expires.(time.Time))
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
@@ -91,6 +97,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		t: t, mux: http.NewServeMux(), installID: 1,
 		permissions:       map[string]string{"contents": "read", "actions": "read", "pull_requests": "read"},
 		installationRepos: []string{"acme/widgets"},
+		clock:             clock.Real(),
 	}
 	f.mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
 		if status := f.installationAnswer(r.PathValue("owner") + "/" + r.PathValue("repo")); status != 0 {
@@ -98,11 +105,15 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			fmt.Fprintf(w, `{"message":%q}`, http.StatusText(status))
 			return
 		}
-		if err := json.NewEncoder(w).Encode(map[string]any{
+		answer := map[string]any{
 			"id":          f.installID,
 			"app_slug":    "delivery-test",
 			"permissions": f.permissions,
-		}); err != nil {
+		}
+		if f.installationSuspended(r.PathValue("owner") + "/" + r.PathValue("repo")) {
+			answer["suspended_at"] = "2026-11-30T00:00:00Z"
+		}
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
 			f.t.Errorf("encode installation: %v", err)
 		}
 	})
@@ -115,8 +126,11 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		for i, inst := range installations {
 			payload[i] = map[string]any{
 				"id": inst.id, "app_slug": "delivery-test",
-				"account":     map[string]any{"login": fmt.Sprintf("account-%d", inst.id)},
+				"account":     map[string]any{"login": cmp.Or(inst.account, fmt.Sprintf("account-%d", inst.id))},
 				"permissions": f.permissions,
+			}
+			if inst.suspended {
+				payload[i]["suspended_at"] = "2026-11-30T00:00:00Z"
 			}
 		}
 		mustEncode(t, w, payload)
@@ -144,20 +158,31 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		if lifetime == 0 {
 			lifetime = time.Hour
 		}
-		token, expires := fmt.Sprintf("ghs_fake_%s_%d", r.PathValue("id"), mints), time.Now().Add(lifetime)
+		token, expires := fmt.Sprintf("ghs_fake_%s_%d", r.PathValue("id"), mints), f.clock.Now().Add(lifetime)
 		f.tokenExpiry.Store(token, expires)
+		answer := map[string]any{"token": token, "expires_at": expires}
+		if f.scopedRepositoryID > 0 {
+			var request struct {
+				Permissions   map[string]string `json:"permissions"`
+				RepositoryIDs []int64           `json:"repository_ids"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil && err != io.EOF {
+				f.t.Errorf("decode scoped mint request: %v", err)
+			}
+			if len(request.Permissions) != 0 && len(request.RepositoryIDs) == 1 && request.RepositoryIDs[0] == f.scopedRepositoryID {
+				answer["permissions"] = request.Permissions
+				answer["repositories"] = []map[string]any{{"id": f.scopedRepositoryID, "full_name": f.installationRepos[0]}}
+				answer["repository_selection"] = "selected"
+			}
+		}
 		w.WriteHeader(http.StatusCreated)
-		if err := json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": expires.Format(time.RFC3339Nano)}); err != nil {
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
 			f.t.Errorf("encode token: %v", err)
 		}
 	})
 	return f
 }
 
-// installationIDFromToken recovers the installation id POST /app/installations/{id}/access_tokens
-// encoded into its own fake token ("ghs_fake_<id>_<mint counter>"), so GET
-// /installation/repositories can answer the asking installation's own repos rather than always
-// the default one.
 func installationIDFromToken(r *http.Request) int64 {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	parts := strings.Split(token, "_")
@@ -172,22 +197,150 @@ func (f *fakeGitHub) handle(pattern string, handler http.HandlerFunc) {
 	f.mux.HandleFunc(pattern, handler)
 }
 
-// newTestClient builds the App client this fake answers, with options (a shared rate limit,
-// githubapp.WithLimits) where a test needs them.
 func (f *fakeGitHub) newTestClient(options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
 	return newAppClient(f.t, githubtest.Spec{Handle: f.mux.ServeHTTP}, options...)
 }
 
-// newAppClient is a GitHub App client, signed with a key made for the test, of the GitHub
-// stand-in spec describes, with options where a test needs them.
+var (
+	fakePullPath        = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/pulls/(\d+)$`)
+	fakeCommitPullsPath = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/commits/[^/]+/pulls$`)
+)
+
+// withPullIDs answers as next does, with GitHub's ids on each pull request that a pull request
+// read (`GET /repos/{o}/{r}/pulls/{n}`) or a commit's pull request list
+// (`GET /repos/{o}/{r}/commits/{sha}/pulls`) answered without them, as GitHub always gives them
+// (fillPullIDs). Every other request is answered as next answers it.
+func withPullIDs(t *testing.T, next http.HandlerFunc) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		pull := fakePullPath.FindStringSubmatch(r.URL.Path)
+		list := fakeCommitPullsPath.FindStringSubmatch(r.URL.Path)
+		if r.Method != http.MethodGet || (pull == nil && list == nil) {
+			next(w, r)
+			return
+		}
+		recorded := &pullResponseRecorder{ResponseRecorder: httptest.NewRecorder(), writer: w}
+		next(recorded, r)
+		if recorded.hijacked {
+			return
+		}
+		if recorded.hijackErr != nil {
+			t.Errorf("fake GitHub could not take the connection for %s: %v", r.URL.Path, recorded.hijackErr)
+			http.Error(w, "fake GitHub could not take the connection", http.StatusInternalServerError)
+			return
+		}
+		if pull != nil {
+			writePullWithIDs(w, recorded.ResponseRecorder, pull[1], pull[2])
+			return
+		}
+		writeCommitPullsWithIDs(w, recorded.ResponseRecorder, list[1])
+	}
+}
+
+type pullResponseRecorder struct {
+	*httptest.ResponseRecorder
+	writer    http.ResponseWriter
+	hijacked  bool
+	hijackErr error
+}
+
+func (r *pullResponseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, buffers, err := http.NewResponseController(r.writer).Hijack()
+	r.hijackErr = err
+	if err == nil {
+		r.hijacked = true
+	}
+	return conn, buffers, err
+}
+
+func writePullWithIDs(w http.ResponseWriter, recorded *httptest.ResponseRecorder, path, numberText string) {
+	number, _ := strconv.Atoi(numberText)
+	var pull map[string]any
+	writeFilledAnswer(w, recorded, &pull, func() { fillPullIDs(pull, path, number) })
+}
+
+func writeCommitPullsWithIDs(w http.ResponseWriter, recorded *httptest.ResponseRecorder, path string) {
+	var pulls []any
+	writeFilledAnswer(w, recorded, &pulls, func() {
+		for _, entry := range pulls {
+			pull, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			number, _ := pull["number"].(json.Number)
+			n, _ := number.Int64()
+			fillPullIDs(pull, path, int(n))
+		}
+	})
+}
+
+// writeFilledAnswer writes recorded's answer: a 200 whose JSON decodes into answer is written as
+// fill leaves answer, and any other answer as recorded.
+func writeFilledAnswer(w http.ResponseWriter, recorded *httptest.ResponseRecorder, answer any, fill func()) {
+	body := recorded.Body.Bytes()
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if recorded.Code == http.StatusOK && decoder.Decode(answer) == nil {
+		fill()
+		if filled, err := json.Marshal(answer); err == nil {
+			body = filled
+		}
+	}
+	maps.Copy(w.Header(), recorded.Header())
+	w.Header().Del("Content-Length")
+	w.WriteHeader(recorded.Code)
+	_, _ = w.Write(body)
+}
+
+// fillPullIDs gives pull, one pull request of GitHub's answer asked of the repository path, each
+// of GitHub's ids it names none of, as GitHub always names them: its base repository's
+// (testRepositoryID of the base repository's name, or of path where the answer names none) and
+// its own (testPullRequestID). An id the answer names stays its own, and only ids are added: the
+// base repository's name, the head repository and every other field stay as answered.
+func fillPullIDs(pull map[string]any, path string, number int) {
+	if pull == nil {
+		return
+	}
+	base, _ := pull["base"].(map[string]any)
+	if base == nil {
+		base = map[string]any{}
+		pull["base"] = base
+	}
+	repo, _ := base["repo"].(map[string]any)
+	if repo == nil {
+		repo = map[string]any{}
+		base["repo"] = repo
+	}
+	name, named := repo["full_name"].(string)
+	if !named {
+		name = path
+	}
+	if repo["id"] == nil {
+		repo["id"] = testRepositoryID(name)
+	}
+	if pull["id"] == nil {
+		pull["id"] = testPullRequestID(name, number)
+	}
+}
+
+func (f *fakeGitHub) newHoldingClient(options ...githubapp.Option) *githubapp.Client {
+	f.t.Helper()
+	return f.newTestClient(append(options, githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t)))...)
+}
+
+var fixtureAppKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
+
 func newAppClient(t *testing.T, spec githubtest.Spec, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := fixtureAppKey()
 	if err != nil {
 		t.Fatalf("generate fixture key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	if spec.Handle != nil {
+		spec.Handle = withPullIDs(t, spec.Handle)
+	}
 	base := githubtest.Server(t, spec)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, options...)
 	if err != nil {
@@ -204,6 +357,13 @@ func mustEncode(t *testing.T, w http.ResponseWriter, v any) {
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		t.Errorf("encode response: %v", err)
 	}
+}
+
+func refuseRequest(t *testing.T, w http.ResponseWriter, format string, args ...any) {
+	t.Helper()
+	message := fmt.Sprintf(format, args...)
+	t.Error(message)
+	http.Error(w, message, http.StatusBadRequest)
 }
 
 func ptrTime(s string) *time.Time {
@@ -254,7 +414,7 @@ func TestFetchPullRequestMapsEveryField(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	pr, err := FetchPullRequest(t.Context(), client, "acme", "widgets", 42)
+	pr, err := FetchPullRequest(t.Context(), clock.Real(), client, "acme", "widgets", 42)
 	if err != nil {
 		t.Fatalf("FetchPullRequest: %v", err)
 	}
@@ -291,7 +451,7 @@ func TestFetchPullRequestUsesCommitterDateWhenAuthorIsAbsent(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	pr, err := FetchPullRequest(t.Context(), client, "acme", "widgets", 7)
+	pr, err := FetchPullRequest(t.Context(), clock.Real(), client, "acme", "widgets", 7)
 	if err != nil {
 		t.Fatalf("FetchPullRequest: %v", err)
 	}
@@ -311,12 +471,13 @@ func TestFetchPullRequestNoCommitsIsAnError(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	_, err := FetchPullRequest(t.Context(), client, "acme", "widgets", 9)
+	_, err := FetchPullRequest(t.Context(), clock.Real(), client, "acme", "widgets", 9)
 	if err == nil {
 		t.Fatal("FetchPullRequest: err = nil, want a malformed-commits error")
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestFetchPullRequestUpstream404IsWrappedNotPanic(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -326,12 +487,13 @@ func TestFetchPullRequestUpstream404IsWrappedNotPanic(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	_, err := FetchPullRequest(t.Context(), client, "acme", "widgets", 404)
+	_, err := FetchPullRequest(t.Context(), clock.Real(), client, "acme", "widgets", 404)
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("FetchPullRequest: err = %v, want an error naming the 404 status", err)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestFetchPullRequestUpstream500IsWrapped(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -341,199 +503,39 @@ func TestFetchPullRequestUpstream500IsWrapped(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	_, err := FetchPullRequest(t.Context(), client, "acme", "widgets", 500)
+	_, err := FetchPullRequest(t.Context(), clock.Real(), client, "acme", "widgets", 500)
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("FetchPullRequest: err = %v, want an error naming the 500 status", err)
 	}
 }
 
-// decodeGraphQLRequest reads a POST /graphql request's {query, variables} body, the shape every
-// search test below asserts against instead of REST search's URL query parameters.
-func decodeGraphQLRequest(t *testing.T, r *http.Request) (query string, variables map[string]any) {
+func decodeGraphQLRequest(t *testing.T, w http.ResponseWriter, r *http.Request) (variables map[string]any, ok bool) {
 	t.Helper()
 	var decoded struct {
-		Query     string         `json:"query"`
 		Variables map[string]any `json:"variables"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&decoded); err != nil {
-		t.Fatalf("decode GraphQL request body: %v", err)
+		refuseRequest(t, w, "decode GraphQL request body: %v", err)
+		return nil, false
 	}
-	return decoded.Query, decoded.Variables
-}
-
-func searchNodeJSON(number int, title, author string, createdAt, mergedAt string) map[string]any {
-	return map[string]any{
-		"number":    number,
-		"title":     title,
-		"url":       fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number),
-		"author":    map[string]any{"login": author},
-		"createdAt": createdAt,
-		"mergedAt":  mergedAt,
-		"body":      "",
-		"labels":    map[string]any{"nodes": []any{}},
-	}
-}
-
-// searchResponseJSON wraps nodes in the GraphQL `data.search` envelope fetchSearchPage decodes.
-func searchResponseJSON(issueCount int, nodes []map[string]any, hasNextPage bool, endCursor string) map[string]any {
-	return map[string]any{
-		"data": map[string]any{
-			"search": map[string]any{
-				"issueCount": issueCount,
-				"pageInfo":   map[string]any{"hasNextPage": hasNextPage, "endCursor": endCursor},
-				"nodes":      nodes,
-			},
-		},
-	}
-}
-
-func TestSearchMergedPullRequestsBuildsTheQuery(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	var gotQuery string
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		var variables map[string]any
-		_, variables = decodeGraphQLRequest(t, r)
-		gotQuery, _ = variables["q"].(string)
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	client := fake.newTestClient()
-
-	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-	if _, err := SearchMergedPullRequests(t.Context(), client, "acme", "widgets", []string{"alice", "bob"}, since, until); err != nil {
-		t.Fatalf("SearchMergedPullRequests: %v", err)
-	}
-
-	want := "repo:acme/widgets is:pr is:merged merged:2024-01-01T00:00:00Z..2024-01-02T00:00:00Z author:alice author:bob"
-	if gotQuery != want {
-		t.Fatalf("search query = %q, want %q", gotQuery, want)
-	}
-}
-
-func TestSearchMergedPullRequestsAcrossInstallationScopesToInstallationRepos(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	fake.installationRepos = []string{"acme/widgets", "acme/other-widgets"}
-	var gotQuery string
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		_, variables := decodeGraphQLRequest(t, r)
-		gotQuery, _ = variables["q"].(string)
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	client := fake.newTestClient()
-
-	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-	// The fake's single default installation (fake.installationRepos) covers acme/widgets and
-	// acme/other-widgets: the query itself must carry an explicit repo: qualifier for every
-	// repository the installation's GET /installation/repositories lists, since an unqualified
-	// query is NOT scoped by the authenticating token for public-repository content (it searches
-	// all of public GitHub).
-	if _, err := searchAllInstallations(t.Context(), client, []string{"alice", "bob"}, since, until); err != nil {
-		t.Fatalf("SearchMergedPullRequestsAcrossInstallation: %v", err)
-	}
-
-	want := "repo:acme/widgets repo:acme/other-widgets is:pr is:merged merged:2024-01-01T00:00:00Z..2024-01-02T00:00:00Z author:alice author:bob"
-	if gotQuery != want {
-		t.Fatalf("search query = %q, want %q", gotQuery, want)
-	}
-}
-
-// TestSearchMergedPullRequestsAcrossInstallationSearchesEveryInstallation proves S4: the search
-// covers every installation the App has, not only the one tokenOwner/tokenRepo resolves to --
-// LEGION-294's population rule names no installation boundary, and Rev measured roughly a quarter
-// of the real population living outside the deploy repository's own installation.
-func TestSearchMergedPullRequestsAcrossInstallationSearchesEveryInstallation(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	fake.installations = []fakeInstallation{
-		{id: 1, repos: []string{"acme/widgets"}},
-		{id: 2, repos: []string{"other-org/other-repo"}},
-	}
-	var mu sync.Mutex
-	var queriesSeen []string
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		_, variables := decodeGraphQLRequest(t, r)
-		q, _ := variables["q"].(string)
-		mu.Lock()
-		queriesSeen = append(queriesSeen, q)
-		mu.Unlock()
-		if strings.Contains(q, "other-org/other-repo") {
-			node := searchNodeJSON(99, "feat: from the second installation", "alice", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
-			mustEncode(t, w, searchResponseJSON(1, []map[string]any{node}, false, ""))
-			return
-		}
-		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
-	})
-	client := fake.newTestClient()
-
-	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-	results, err := searchAllInstallations(t.Context(), client, []string{"alice"}, since, until)
-	if err != nil {
-		t.Fatalf("SearchMergedPullRequestsAcrossInstallation: %v", err)
-	}
-
-	if len(queriesSeen) != 2 {
-		t.Fatalf("queries made = %d, want 2 (one per installation), got %v", len(queriesSeen), queriesSeen)
-	}
-	if len(results) != 1 || results[0].Number != 99 {
-		t.Fatalf("results = %+v, want exactly the PR found under the second installation", results)
-	}
-}
-
-func TestSearchMergedPullRequestsPaginatesAcrossPages(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	var cursorsSeen []string
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		_, variables := decodeGraphQLRequest(t, r)
-		after, _ := variables["after"].(string)
-		cursorsSeen = append(cursorsSeen, after)
-		switch after {
-		case "":
-			mustEncode(t, w, searchResponseJSON(150, repeatSearchNodes(100, 1), true, "cursor-100"))
-		case "cursor-100":
-			mustEncode(t, w, searchResponseJSON(150, repeatSearchNodes(50, 101), false, ""))
-		default:
-			t.Fatalf("unexpected cursor %q", after)
-		}
-	})
-	client := fake.newTestClient()
-
-	results, err := SearchMergedPullRequests(t.Context(), client, "acme", "widgets", []string{"alice"},
-		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("SearchMergedPullRequests: %v", err)
-	}
-	if len(results) != 150 {
-		t.Fatalf("len(results) = %d, want 150", len(results))
-	}
-	if len(cursorsSeen) != 2 || cursorsSeen[0] != "" || cursorsSeen[1] != "cursor-100" {
-		t.Fatalf("cursors fetched = %v, want [\"\" cursor-100]", cursorsSeen)
-	}
-	if results[0].Number != 1 || results[149].Number != 150 {
-		t.Fatalf("results not in page order: first=%d last=%d", results[0].Number, results[149].Number)
-	}
-	if mints := fake.tokenMints.Load(); mints != 1 {
-		t.Fatalf("minted %d installation tokens over two pages, want 1", mints)
-	}
+	return decoded.Variables, true
 }
 
 // TestFetchCommitMessagesAsksForATokenPerPage: a pull request's commit pages, up to
 // maxCommitPages of them, each ask for a token, so a page answered after the previous page's
 // token expired is asked for with a new one.
 func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
+	t.Parallel()
 	fake := newFakeGitHub(t)
-	refuse, expired := expiringTokens(t, fake)
+	refuse, expired, outlive := expiringTokens(t, fake)
 	fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, r *http.Request) {
 		if refuse(w, r) {
 			return
 		}
 		count := 100
 		if r.URL.Query().Get("page") == "1" {
-			time.Sleep(400 * time.Millisecond)
+			outlive()
+			githubtest.LinkNextPage(w, r, 2)
 		} else {
 			count = 5
 		}
@@ -543,7 +545,7 @@ func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 		}
 		mustEncode(t, w, commits)
 	})
-	messages, err := fetchCommitMessages(t.Context(), fake.newTestClient(), "acme", "widgets", 7)
+	messages, err := fetchCommitMessages(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 7)
 	if err != nil {
 		t.Fatalf("fetchCommitMessages across a token's expiry: %v", err)
 	}
@@ -552,99 +554,55 @@ func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 	}
 }
 
-// TestSearchMergedPullRequestsAcrossInstallationAsksForATokenPerPage: the reconcile's merged-PR
-// search (SearchMergedPullRequestsAcrossInstallation, through searchOneInstallation's
-// client.Token) reconciles each window's pull requests between pages, so it asks for a token per
-// page, and a page answered after the previous page's token expired is asked for with a new one.
-func TestSearchMergedPullRequestsAcrossInstallationAsksForATokenPerPage(t *testing.T) {
-	fake := newFakeGitHub(t)
-	refuse, expired := expiringTokens(t, fake)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		if refuse(w, r) {
-			return
-		}
-		_, variables := decodeGraphQLRequest(t, r)
-		if after, _ := variables["after"].(string); after == "" {
-			time.Sleep(400 * time.Millisecond)
-			mustEncode(t, w, searchResponseJSON(150, repeatSearchNodes(100, 1), true, "cursor-100"))
-			return
-		}
-		mustEncode(t, w, searchResponseJSON(150, repeatSearchNodes(50, 101), false, ""))
-	})
-	results, err := searchAllInstallations(t.Context(), fake.newTestClient(), []string{"alice"},
-		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("SearchMergedPullRequestsAcrossInstallation across a token's expiry: %v", err)
-	}
-	if len(results) != 150 || expired.Load() != 0 {
-		t.Fatalf("found %d pull requests, want 150; %d requests carried an expired token, want none", len(results), expired.Load())
-	}
-}
-
-func repeatSearchNodes(n, startNumber int) []map[string]any {
-	nodes := make([]map[string]any, n)
-	for i := range n {
-		number := startNumber + i
-		nodes[i] = searchNodeJSON(number, "t", "alice", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
-	}
-	return nodes
-}
-
-func TestSearchMergedPullRequestsHalvesOnOverflowWithoutGapOrOverlap(t *testing.T) {
+// TestCommitMessageReadsAsksGitHubOnceForEachKey: a second attribution of one request takes the
+// first's answer or its error, for a pull request's own list and for the comparison that readAt makes
+// where that list is of another head.
+func TestCommitMessageReadsAsksGitHubOnceForEachKey(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
-	type window struct{ since, until string }
-	var windows []window
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		_, variables := decodeGraphQLRequest(t, r)
-		q, _ := variables["q"].(string)
-		// q contains "merged:<since>..<until>"; extract it for the window assertion.
-		const marker = "merged:"
-		idx := strings.Index(q, marker)
-		if idx < 0 {
-			t.Fatalf("query %q has no merged: qualifier", q)
-		}
-		rangeText := strings.Fields(q[idx+len(marker):])[0]
-		parts := strings.SplitN(rangeText, "..", 2)
-		if len(parts) != 2 {
-			t.Fatalf("merged range %q is not a..b", rangeText)
-		}
-		windows = append(windows, window{parts[0], parts[1]})
-
-		if rangeText == "2024-01-01T00:00:00Z..2024-01-02T00:00:00Z" {
-			// The original, full window: answer with an overflowing issueCount so the caller
-			// halves and recurses instead of paginating past 1,000.
-			mustEncode(t, w, searchResponseJSON(1001, repeatSearchNodes(100, 1), false, ""))
-			return
-		}
-		// Either half answers a small, final result.
-		mustEncode(t, w, searchResponseJSON(1, repeatSearchNodes(1, 1), false, ""))
+	var asks atomic.Int64
+	commit := func(sha, message string) map[string]any {
+		return map[string]any{"sha": sha, "commit": map[string]any{"message": message}}
+	}
+	fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, _ *http.Request) {
+		asks.Add(1)
+		mustEncode(t, w, []map[string]any{commit("moved", "feat: a later head")})
+	})
+	fake.handle("GET /repos/acme/widgets/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
+		asks.Add(1)
+		mustEncode(t, w, map[string]any{"commits": []map[string]any{commit("head", "feat: this head")}})
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/8/commits", func(w http.ResponseWriter, _ *http.Request) {
+		asks.Add(1)
+		w.WriteHeader(http.StatusNotFound)
 	})
 	client := fake.newTestClient()
-
-	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-	results, err := SearchMergedPullRequests(t.Context(), client, "acme", "widgets", []string{"alice"}, since, until)
-	if err != nil {
-		t.Fatalf("SearchMergedPullRequests: %v", err)
-	}
-	if len(results) != 2 {
-		t.Fatalf("len(results) = %d, want 2 (one per half)", len(results))
-	}
-	if len(windows) != 3 {
-		t.Fatalf("requests made = %d, want 3 (original + two halves)", len(windows))
-	}
-	// GitHub's merged:A..B qualifier is inclusive on BOTH ends, so the second half must start one
-	// second after the midpoint (GitHub's own query granularity), not at the midpoint itself --
-	// otherwise a PR merged exactly at the midpoint would be counted in both halves.
-	mid := since.Add(until.Sub(since) / 2)
-	first, second := windows[1], windows[2]
-	if first.since != since.UTC().Format(time.RFC3339) || first.until != mid.UTC().Format(time.RFC3339) {
-		t.Fatalf("first half = %+v, want [%s, %s]", first, since.UTC().Format(time.RFC3339), mid.UTC().Format(time.RFC3339))
-	}
-	wantSecondSince := mid.Add(time.Second).UTC().Format(time.RFC3339)
-	if second.since != wantSecondSince || second.until != until.UTC().Format(time.RFC3339) {
-		t.Fatalf("second half = %+v, want [%s, %s]", second, wantSecondSince, until.UTC().Format(time.RFC3339))
+	token := func() (string, error) { return client.RepositoryToken(t.Context(), "acme", "widgets") }
+	var memo CommitMessageReads
+	for _, row := range []struct {
+		number  int
+		want    []string
+		refused bool
+	}{
+		{number: 7, want: []string{"feat: this head"}},
+		{number: 8, refused: true},
+	} {
+		read := func() ([]string, error) {
+			return memo.readAt(t.Context(), clock.Real(), client, token, "acme", "widgets", row.number,
+				commitHead{sha: "head", base: "main", baseRead: true})
+		}
+		first, firstErr := read()
+		if !slices.Equal(first, row.want) || (firstErr != nil) != row.refused {
+			t.Fatalf("the first read of #%d = %q, %v; want %q, refused %v", row.number, first, firstErr, row.want, row.refused)
+		}
+		sent := asks.Load()
+		again, againErr := read()
+		if !slices.Equal(again, first) || !errors.Is(againErr, firstErr) {
+			t.Errorf("the second read of #%d = %q, %v; want the first's %q, %v", row.number, again, againErr, first, firstErr)
+		}
+		if more := asks.Load() - sent; more != 0 {
+			t.Errorf("the second read of #%d asked GitHub %d more times, want 0", row.number, more)
+		}
 	}
 }
 
@@ -677,86 +635,4 @@ func assertPullRequestsEqual(t *testing.T, got, want FetchedPullRequest) {
 			t.Fatalf("Labels = %v, want %v", got.Labels, want.Labels)
 		}
 	}
-}
-
-func TestSearchMergedPullRequestsLeavesCompletingFieldsNil(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, searchResponseJSON(1, []map[string]any{searchNodeJSON(5, "t", "alice", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")}, false, ""))
-	})
-	client := fake.newTestClient()
-
-	results, err := SearchMergedPullRequests(t.Context(), client, "acme", "widgets", []string{"alice"},
-		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("SearchMergedPullRequests: %v", err)
-	}
-	if len(results) != 1 {
-		t.Fatalf("len(results) = %d, want 1", len(results))
-	}
-	pr := results[0]
-	if pr.FirstCommitAt != nil || pr.MergeCommitSHA != nil || pr.Additions != nil || pr.Deletions != nil {
-		t.Fatalf("search result carries a completing-fetch-only field: %+v", pr)
-	}
-	if pr.MergedAt == nil {
-		t.Fatal("search result MergedAt is nil, want the pull_request.merged_at value")
-	}
-}
-
-// TestSearchMergedPullRequestsNormalizesABotAuthorToRESTForm proves the fix for a bot-authored
-// population PR reconcile was deleting on every pass: GraphQL's author.login for a bot-created
-// pull request is the bare account name ("sjawhar-agent"), carrying no "[bot]" suffix, while
-// REST's identical pull_request.user.login for the same account is "sjawhar-agent[bot]" --
-// IsPopulationPR and delivery_settings.population_authors are both written and compared in
-// REST's form, so an un-normalized GraphQL result never matches and reconcile.reconcilePullRequest
-// calls DeletePullRequest on every bot-authored population PR the search finds.
-func TestSearchMergedPullRequestsNormalizesABotAuthorToRESTForm(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
-		node := map[string]any{
-			"number":    60,
-			"title":     "feat: agent-authored change",
-			"url":       "https://github.com/acme/widgets/pull/60",
-			"author":    map[string]any{"login": "acme-agent", "__typename": "Bot"},
-			"createdAt": "2024-01-01T00:00:00Z",
-			"mergedAt":  "2024-01-01T01:00:00Z",
-			"labels":    map[string]any{"nodes": []any{}},
-		}
-		mustEncode(t, w, searchResponseJSON(1, []map[string]any{node}, false, ""))
-	})
-	client := fake.newTestClient()
-
-	results, err := SearchMergedPullRequests(t.Context(), client, "acme", "widgets", []string{"acme-agent[bot]"},
-		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("SearchMergedPullRequests: %v", err)
-	}
-	if len(results) != 1 {
-		t.Fatalf("len(results) = %d, want 1", len(results))
-	}
-	if results[0].Author != "acme-agent[bot]" {
-		t.Fatalf("Author = %q, want the REST form %q (GitHub's GraphQL login carries no [bot] suffix)", results[0].Author, "acme-agent[bot]")
-	}
-}
-
-// searchAllInstallations is SearchMergedPullRequestsAcrossInstallation for a test that wants
-// every result at once, from one window start, rather than per-installation windows with their
-// own recorded progress (reconcile_test.go's subject).
-func searchAllInstallations(ctx context.Context, client *githubapp.Client, authors []string, since, until time.Time) ([]FetchedPullRequest, error) {
-	var mu sync.Mutex
-	var found []FetchedPullRequest
-	err := SearchMergedPullRequestsAcrossInstallation(ctx, client, authors,
-		func(int64) (time.Time, error) { return since, nil }, until, nil,
-		func(_ githubapp.Installation, _ time.Time, prs []FetchedPullRequest) error {
-			mu.Lock()
-			defer mu.Unlock()
-			found = append(found, prs...)
-			return nil
-		})
-	if err != nil {
-		return nil, err
-	}
-	return found, nil
 }

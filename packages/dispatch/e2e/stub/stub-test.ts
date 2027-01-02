@@ -1,133 +1,46 @@
-/** The `test` a stubbed row takes, and the two modes it runs in.
- *
- *  A stubbed row runs in a real browser against a recording: the page and its assets come from
- *  the build under test over e2e/stub/static-server.ts, every `/api/v1/**`, `/api/github/**` and
- *  `/auth/whoami` answer comes from a committed HAR, `/ws/live` answers from the contract fixtures
- *  (e2e/stub/live-frames.ts), and there is no Go server, no Postgres, no fake listener, no
- *  sign-in and no database reset in the run at all.
- *
- *  A file that holds such rows is named `*.stub.e2e.ts`, which is the `testMatch` of both
- *  stubbed projects - `stub` and `stub-phone` - and every other project's `testIgnore`
- *  (e2e/playwright.config.ts). It declares its own `test` with `stubbed(seed)`:
- *
- *      const test = stubbed(async () => {
- *        await createProject({ key: "CORE", name: "Core" });
- *        const issue = await createIssue({ project: "CORE", title: "Review at tablet width" });
- *        return { issue: issue.key };
- *      });
- *
- *      test("tablet keeps the Conversation readable", async ({ page, scene }) => {
- *        await page.goto(`/issues/${scene.issue}/conversation`);
- *        ...
- *      });
- *
- *  `seed` runs in **record mode alone**. In replay the row is handed what that seeding produced,
- *  read from the scene file recorded beside the HAR, so an id the server minted never has to be
- *  written into a spec and a re-recording changes no source. Recording:
- *
- *      bun run e2e:stub:record                      # every stub row
- *      bun run e2e:stub:record -- layout.stub       # one file
- *
- *  which runs the same rows against the real harness, writes each row's HAR normalised
- *  (e2e/stub/recording.ts) and each row's scene beside it under `e2e/__recordings__/`.
- *
- *  What a stubbed row may assert, and what it may not, is `packages/dispatch/README.md`, "The
- *  stubbed layer". The short of it: a row that writes and then reads its own write does not
- *  belong here, because the recording answers the refetch with the state recorded before the
- *  write and the row would pass while proving nothing.
- */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { test as base, type Page } from "@playwright/test";
+import { type BrowserContext, test as base, type Page } from "@playwright/test";
 
-import { answerTo, type LiveClientFrame } from "./live-frames";
-import { type Har, normalise, retargeted, written } from "./recording";
+import { keepTodaysConversation } from "../conversation-option";
+import { answerTheBuildPoll, answerTheLiveSocket } from "./fixtures/browser";
+import { holdsInTheReplay } from "./held-writes";
+import {
+  type KnownMisses,
+  knownMisses,
+  requestKey,
+  type SentRequest,
+  unknownMisses,
+} from "./known-misses";
+import { capturedReads, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
+import { type Replay, replayByFetch, replayByRoute } from "./replay";
 import { stubRecording } from "./selection";
 
-/** Everything a recording answers and nothing else. The document and its assets are the static
- *  server's, so that a pull request's own front-end change is the one under test. The GitHub
- *  proxy (`/api/github/rest/...`, `web/src/api/client.ts`'s `githubRest`) is the server's answer
- *  too: an issue's pull requests draw their titles, states and checks from it. */
-const replayedRoutes = /\/(api\/v1\/|api\/github\/|auth\/whoami)/;
+export { answerTheBuildPoll };
 
-/** Answers `GET /api/v1/dashboard/builds` from the build under test rather than from the
- *  recording.
- *
- *  `web/src/features/shell/DeploymentResilience.tsx` polls that route and compares the entry
- *  chunk every live server process serves with the one this page loaded: where they differ it
- *  offers the reader a reload. A recorded answer names the entry chunk of the build it was
- *  recorded from, so every stubbed row would be told to reload the moment the SPA is rebuilt -
- *  which is every pull request that touches `web/src`. The entry this answers with is the one
- *  the page itself loaded, so the comparison finds no change and no notice is offered. */
-async function answerTheBuildPoll(page: Page): Promise<void> {
-  await page.route("**/api/v1/dashboard/builds", async (route) => {
-    const entry = await page.evaluate(() => {
-      const script = document.querySelector<HTMLScriptElement>('script[src^="/assets/"]');
-      return script === null ? "" : new URL(script.src).pathname;
-    });
-    await route.fulfill({
-      contentType: "application/json",
-      body: JSON.stringify({ live: [entry], serving: entry }),
-    });
-  });
+interface PagesOfARow {
+  answer(page: Page): Promise<void>;
+  settled(): Promise<void>;
 }
 
-/** Answers `/ws/live` from the committed contract fixtures (e2e/stub/live-frames.ts). The socket
- *  is accepted rather than refused: a page whose live socket keeps failing shows its reconnecting
- *  state, which is a state no stubbed row means to assert. */
-async function answerTheLiveSocket(page: Page): Promise<void> {
-  await page.routeWebSocket("**/ws/live", (socket) => {
-    socket.onMessage((sent) => {
-      if (typeof sent !== "string") return;
-      let frame: LiveClientFrame;
-      try {
-        frame = JSON.parse(sent) as LiveClientFrame;
-      } catch {
-        return;
-      }
-      const answer = answerTo(frame);
-      if (answer !== undefined) socket.send(JSON.stringify(answer));
-    });
-  });
-}
-
-/** The `test` of one stubbed spec file, with the `scene` its rows read.
- *
- *  `seed` is the API seeding the rows need, run against the real harness in record mode and never
- *  in replay. What it returns is written beside the recording as JSON and handed back to the row,
- *  so the row names no server-minted id of its own. */
 export function stubbed<Scene>(seed: () => Promise<Scene>) {
-  /** The rows whose `scene` was set up, by Playwright's own id for the row. A row that takes
-   *  no `scene` never runs that fixture, which is half of what the guard below reads. */
   const scened = new Set<string>();
-  return base.extend<{ scene: Scene; deadRecordingGuard: undefined }>({
-    /** Refuses a committed recording that the row it is named for does not write any more.
-     *
-     *  `e2e/tools/row-map.ts` refuses a recording no listed row owns, and a row the listing
-     *  marks skipped owns none. That is the whole of what a listing can see: a row whose body
-     *  calls `test.skip` is still listed as one that runs, and so is a row that has stopped
-     *  taking `scene`, so each of them keeps owning a recording it never writes. The pull
-     *  request stays green and the next re-record run reports the file as written by no row any
-     *  more, with the full lane of that night red beside it.
-     *
-     *  This is the half only the run can see, so it runs on every row of a replay: after the
-     *  row, a recording that exists while the row skipped itself, or while the row passed
-     *  without setting its scene up, is a file to delete. A row that failed is left to its own
-     *  failure: it may have failed before `scene` was reached. A recording run is left alone -
-     *  it is the run that rewrites the set, and its own comparison already names what it wrote
-     *  nothing for. */
+  const rows = new WeakMap<BrowserContext, PagesOfARow>();
+  return base.extend<{
+    abortsUnanswered: KnownMisses;
+    scene: Scene;
+    deadRecordingGuard: undefined;
+    stubPage: () => Promise<Page>;
+  }>({
+    abortsUnanswered: [knownMisses(), { option: true }],
     deadRecordingGuard: [
-      // Playwright refuses a first argument that is not a destructuring pattern.
       // biome-ignore lint/correctness/noEmptyPattern: this fixture takes no other fixture.
       async ({}, use, test) => {
         await use(undefined);
         if (stubRecording()) return;
         const har = recordingPath(test, ".har");
         if (!existsSync(har)) return;
-        // The no-scene branch reads a row that passed and nothing else: a row whose `page` or
-        // `context` failed before `scene` was set up has written no scene either, and telling
-        // it to delete a recording it does write would be wrong.
         const why =
           test.status === "skipped"
             ? "this row skipped itself in this project"
@@ -136,23 +49,16 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
               : "";
         if (why === "") return;
         throw new Error(
-          `${har} is committed and ${why}, so no row writes it any more. Delete it, with the ` +
-            "`.scene.json` beside it. A recording nothing writes passes every check of a pull " +
-            "request and fails the next re-record run of the nightly."
+          `${har} is committed and ${why}. Delete it and the matching \`.scene.json\`.`
         );
       },
       { auto: true },
     ],
-    scene: async ({ page, context, baseURL }, use, test) => {
+    scene: async ({ page, context, baseURL, abortsUnanswered, browserName }, use, test) => {
       scened.add(test.testId);
       if (!stubRecording()) {
         const har = recordingPath(test, ".har");
         if (!existsSync(har)) {
-          // Not a refusal here, because a fixture is set up before the body runs and a row
-          // whose own `test.skip` takes it out of this project - a phone row under `stub` -
-          // would be refused before it could skip, and would have to be given an empty
-          // recording to keep. So the row is let through with nothing routed, and a row that
-          // did run is refused at teardown below, where its status is known.
           await use({} as Scene);
           if (test.status !== "skipped") {
             throw new Error(
@@ -163,65 +69,108 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           }
           return;
         }
-        const retargetedHar = test.outputPath("recording.har");
-        writeFileSync(
-          retargetedHar,
-          retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
-        );
-        await answerTheLiveSocket(page);
-        await page.routeFromHAR(retargetedHar, {
-          notFound: "abort",
-          update: false,
-          url: replayedRoutes,
-        });
-        // After the HAR router, deliberately: Playwright runs the last registered handler
-        // first (`page.route` unshifts, playwright-core 1.64.1 coreBundle.js:63255), and the
-        // HAR router with `notFound: "abort"` never falls through. Registered before it, this
-        // handler would never run and the build poll would be aborted rather than answered.
-        await answerTheBuildPoll(page);
+        const origin = new URL(baseURL ?? "").origin;
+        await keepTodaysConversation(context, "alice");
+        const unanswered: SentRequest[] = [];
+        const replay: Replay = {
+          har: retargeted(readFileSync(har, "utf8"), origin),
+          origin,
+          refuse: (sent) => unanswered.push(sent),
+        };
+        const moves = new Set<() => Promise<void>>();
+        let routed = browserName !== "chromium";
+        if (!routed) {
+          const contextRoute = context.route.bind(context);
+          context.route = (async (...args: Parameters<BrowserContext["route"]>) => {
+            routed = true;
+            for (const move of moves) await move();
+            return contextRoute(...args);
+          }) as BrowserContext["route"];
+        }
+        const replayOn = async (target: Page) => {
+          await answerTheLiveSocket(target);
+          let held = false;
+          const holding = () => held;
+          holdsInTheReplay(target, () => {
+            held = true;
+          });
+          const route = target.route.bind(target);
+          if (routed) return replayByRoute(target, replay, route, holding);
+          const stop = await replayByFetch(target, replay, holding);
+          let moved: Promise<void> | undefined;
+          const move = () => {
+            moved ??= replayByRoute(target, replay, route, holding).then(() => stop());
+            return moved;
+          };
+          moves.add(move);
+          target.once("close", () => moves.delete(move));
+          target.route = (async (...args: Parameters<Page["route"]>) => {
+            await move();
+            return route(...args);
+          }) as Page["route"];
+        };
+        await replayOn(page);
+        rows.set(context, { answer: replayOn, settled: async () => undefined });
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
+        const row = test.titlePath.slice(1).join(" › ");
+        const missed = unknownMisses(unanswered, abortsUnanswered, test.project.name, row);
+        if (missed.length > 0 && test.status !== "skipped") {
+          throw new Error(
+            `${har} answers none of these requests, which ${test.project.name} made and the ` +
+              `replay aborted: record the row again in this project with \`bun run e2e:stub:record\`. ` +
+              "A request whose URL changes from run to run, or that the page sends only at some " +
+              "speeds, has no recording that answers it: make that request the same in every run, " +
+              "or name it in this file's `test.use({ abortsUnanswered })` (e2e/stub/known-misses.ts) " +
+              `under the row ${JSON.stringify(row)}. No recording holds a write that carries a ` +
+              "secret (`capturable` in e2e/stub/recording.ts): keep a row that sends one on the " +
+              "real stack.\n  " +
+              missed.map(({ method, url, body }) => requestKey(method, url, body)).join("\n  ")
+          );
+        }
         return;
       }
 
-      // Record mode alone reaches the harness, so its modules are loaded only here: a replay run
-      // has no server, no database and no fakes, and `e2e/seed.ts` would spawn `psql` against a
-      // database that does not exist.
-      const { resetDatabase } = await import("../seed");
+      const { resetDatabase } = await import("../reset");
       const { signIn } = await import("../users");
       await resetDatabase();
       await signIn(context, "alice");
       const value = await seed();
-      const scene = recordingPath(test, ".scene.json");
-      mkdirSync(dirname(scene), { recursive: true });
-      writeFileSync(scene, `${JSON.stringify(value, null, 2)}\n`);
-      const fresh = test.outputPath("recorded.har");
-      await answerTheLiveSocket(page);
-      await page.routeFromHAR(fresh, {
-        update: true,
-        updateContent: "embed",
-        updateMode: "full",
-        url: replayedRoutes,
-      });
+      const seeded = `${JSON.stringify(value, null, 2)}\n`;
+      const recorded = capturedReads();
+      const recordOn = async (target: Page) => {
+        await answerTheLiveSocket(target);
+        await recorded.capture(target);
+      };
+      await recordOn(page);
+      rows.set(context, { answer: recordOn, settled: recorded.settled });
       await use(value);
-      // Playwright writes the HAR when the context closes, and a fixture's teardown runs before
-      // the context it depends on is destroyed, so the close is made here rather than waited for.
+      await recorded.settled();
       await context.close();
-      // A row this project's own `test.skip` took out wrote nothing worth keeping: its scene
-      // was seeded before the body ran, and its recording would hold the page's first requests
-      // or nothing at all. Both go, and so does a `.har` already at that path (the committed one
-      // in a local re-record; in the nightly the path is the fresh directory, which holds none),
-      // so the set is exactly the rows that run - a `.har` left without its scene would fail the
-      // next replay on the scene's own ENOENT, which names neither the row nor the cause.
+      const scene = recordingPath(test, ".scene.json");
+      const har = recordingPath(test, ".har");
       if (test.status === "skipped") {
         rmSync(scene, { force: true });
-        rmSync(recordingPath(test, ".har"), { force: true });
+        rmSync(har, { force: true });
         return;
       }
-      const recorded = JSON.parse(readFileSync(fresh, "utf8")) as Har;
-      writeFileSync(
-        recordingPath(test, ".har"),
-        written(normalise(recorded, new URL(baseURL ?? "").origin))
-      );
+      const recording = written(normalise(recorded.har, new URL(baseURL ?? "").origin));
+      mkdirSync(dirname(scene), { recursive: true });
+      writeFileSync(scene, seeded);
+      writeFileSync(har, recording);
+    },
+    stubPage: async ({ context, scene }, use) => {
+      void scene;
+      const opened: Page[] = [];
+      await use(async () => {
+        const row = rows.get(context);
+        if (row === undefined) throw new Error("`stubPage` needs the row's `scene` to answer it");
+        const another = await context.newPage();
+        opened.push(another);
+        await row.answer(another);
+        return another;
+      });
+      if (opened.length > 0) await rows.get(context)?.settled();
+      for (const another of opened) await another.close();
     },
   });
 }

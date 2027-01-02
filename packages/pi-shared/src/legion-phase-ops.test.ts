@@ -1,30 +1,32 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contracts/legion-api";
-import { namesMissing, namesWhole } from "@legion/test-fixtures/names-whole";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
 import { createLegionDaemonClient } from "./daemon-client";
-import type { HandoffReport } from "./handoff-record";
+import { findHandoffReport, type HandoffReport, type JjRunner } from "./handoff-record";
 import {
   type ClaimCapability,
   executePhaseOp,
   legionToolDescription,
-  PHASE_OP_SENTENCES,
   PHASE_OPS,
   PhaseOpArguments,
-  type PhaseOpField,
   type PhaseOpRuntime,
   phaseOpParameters,
-  STALE_ENTRY_INSTRUCTION,
+  replayPendingTaskReports,
 } from "./legion-phase-ops";
 
-/** A contract the test's client states on every request, and the build's package names. */
 const CONTRACT = 60;
+const reportState = temporaryDirectories("legion-task-report");
 
-/** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
 function daemonFixture(name: string): Record<string, unknown> {
   return JSON.parse(
     readFileSync(path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", name), "utf8")
@@ -41,83 +43,93 @@ const implementer: ClaimCapability = {
   generation: 5,
 };
 
-/** What the implementer's round reports in the pane: its record and its pushed tip. */
-const REPORT = {
-  commit: "a".repeat(40),
-  handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-  handoffVersion: 2,
-};
+const IMPLEMENTED = JSON.stringify({ head: "a".repeat(40), note: "The change and its tests." });
 
-/** This build's own package, as a host passes it in (`PhaseOpRuntime.build`). */
+const REPORT = { commit: "a".repeat(40), report: IMPLEMENTED };
+
 const BUILD = { name: "@sjawhar/pi-legion", version: "18.14.1", pluginContract: CONTRACT } as const;
 
-/** `/legion/v1/issues/<key>/record`, and the key it names. */
 const RECORD_ROUTE = /^\/legion\/v1\/issues\/([^/]+)\/record$/;
 
-/** The daemon's answer to the record route, over the issues of `state`: the issue's record, or
- * the 404 the daemon refuses an issue it records nothing of with. */
-function recordAnswer(key: string, state: Record<string, unknown>): Response {
-  const issues = state.issues as Record<string, unknown> | undefined;
+function recordAnswer(
+  key: string,
+  state: Record<string, unknown>,
+  metadata: {
+    readonly completionPhase?: LegionPhase;
+    readonly completionRetroReport?: boolean;
+  } = {}
+): Response {
+  const issues = state.issues as Record<string, object> | undefined;
   const record = issues?.[key];
-  return record === undefined
-    ? Response.json(
-        { code: "RECORD_NOT_FOUND", error: `The daemon has no record for ${key}` },
-        { status: 404 }
-      )
-    : Response.json(record);
+  if (record === undefined) {
+    return Response.json(
+      { code: "RECORD_NOT_FOUND", error: `The daemon has no record for ${key}` },
+      { status: 404 }
+    );
+  }
+  return Response.json({ ...record, ...metadata });
 }
 
-/** What the implementer's retro reports in the pane: the commit alone, since a retro ends with no
- * handoff record and the daemon refuses a retro's completion that names one
- * (`HANDOFF_RECORD_MISMATCH`). */
 const RETRO_REPORT = { commit: "c".repeat(40) };
 
-/** A daemon refusal as its route answers it: the status, the code and the sentence. */
 type DaemonRefusal = { readonly status: number; readonly code: string; readonly error: string };
 
-/** A runtime over a stub daemon answering the golden fixtures, recording each route it is sent,
- * the bytes it answered each read with, and each body it is posted. `state` is what
- * `GET /legion/v1/state` answers, and the record route answers that state's issues;
- * `ratingRefusal`, when given, is what the daemon answers a completion that carries
- * `planRating`, and `report` what the pane reports for the phase it finds: `REPORT`, or the
- * commit alone that a phase with no handoff record reports (handoff-record's standingReport). */
 function runtime(
   claim: ClaimCapability = implementer,
   state: Record<string, unknown> = daemonFixture("state.json"),
-  ratingRefusal?: DaemonRefusal,
-  report: HandoffReport = REPORT
+  {
+    report = REPORT,
+    completionPhases = {},
+    retroReports = {},
+    daemonContract = CONTRACT,
+  }: {
+    report?: HandoffReport;
+    completionPhases?: Readonly<Record<string, LegionPhase>>;
+    retroReports?: Readonly<Record<string, boolean>>;
+    daemonContract?: number | null;
+  } = {}
 ) {
   const routes: string[] = [];
+  const requested: string[] = [];
   const bytes: { readonly route: string; readonly bytes: number }[] = [];
   const posted: Record<string, unknown>[] = [];
   const lookups: string[] = [];
+  const claims: (string | null)[] = [];
   const answers: Record<string, Record<string, unknown>> = {
     "/legion/v1/state": state,
     "/legion/v1/grants": daemonFixture("grant.json"),
     "/legion/v1/handoff/complete": daemonFixture("handoff-complete.json"),
   };
   const stub = (async (input, init) => {
-    const route = new URL(input.toString()).pathname;
+    const url = new URL(input.toString());
+    const route = url.pathname;
     routes.push(route);
+    requested.push(`${route}${url.search}`);
+    if (route === "/healthz") {
+      return Response.json(
+        {},
+        daemonContract === null
+          ? undefined
+          : { headers: { "Legion-Daemon-Contract": String(daemonContract) } }
+      );
+    }
     const body: Record<string, unknown> | undefined =
       typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     if (body !== undefined) posted.push(body);
-    if (
-      route === "/legion/v1/handoff/complete" &&
-      ratingRefusal !== undefined &&
-      body !== undefined &&
-      "planRating" in body
-    ) {
-      return Response.json(
-        { code: ratingRefusal.code, error: ratingRefusal.error },
-        { status: ratingRefusal.status }
-      );
-    }
     const named = RECORD_ROUTE.exec(route);
-    const answer =
-      named === null
-        ? Response.json(answers[route] ?? {})
-        : recordAnswer(decodeURIComponent(named[1] ?? ""), state);
+    let answer: Response;
+    if (named === null) {
+      answer = Response.json(answers[route] ?? {});
+    } else {
+      const asking = url.searchParams.get("claim");
+      claims.push(asking);
+      const completionPhase = asking === null ? undefined : completionPhases[asking];
+      const completionRetroReport = asking === null ? undefined : retroReports[asking];
+      answer = recordAnswer(decodeURIComponent(named[1] ?? ""), state, {
+        ...(completionPhase === undefined ? {} : { completionPhase }),
+        ...(completionRetroReport === undefined ? {} : { completionRetroReport }),
+      });
+    }
     bytes.push({ route, bytes: Buffer.byteLength(await answer.clone().text()) });
     return answer;
   }) as typeof fetch;
@@ -128,20 +140,1320 @@ function runtime(
     }),
     claim,
     build: BUILD,
-    handoffReport: async (phase, role) => {
-      lookups.push(`${phase} ${role}`);
+    env: {
+      LEGION_ISSUE: claim.issue,
+      LEGION_WORKSPACE: `/state/workspaces/acme/widgets/${claim.issue.toLowerCase()}`,
+      LEGION_REVIEW_HEAD: "b".repeat(40),
+    },
+    handoffReport: async (issue, role, given) => {
+      const of =
+        issue.completionPhase === undefined
+          ? `${issue.phase} ${role}`
+          : `${issue.phase} ${role} of ${issue.completionPhase}`;
+      lookups.push(given === undefined ? of : `${of} with a report`);
       return report;
     },
     branchHead: async () => {
       throw new Error("no branch-head lookup expected");
     },
   };
-  return { ops, routes, bytes, posted, lookups };
+  return { ops, routes, requested, bytes, posted, lookups, claims };
 }
+
+test("a reused session reports local and outside runs to their original issues while its daemon is unavailable", async () => {
+  const claim = { ...implementer, role: "tester" as const, sessionID: "ses_reused" };
+  const { ops } = runtime(claim);
+  const daemonCalls: string[] = [];
+  const dispatchCalls: unknown[] = [];
+  const firstRun = "00000000-0000-4000-8000-000000000001";
+  const secondRun = "00000000-0000-4000-8000-000000000002";
+  const firstBinding = "00000000-0000-4000-8000-000000000003";
+  const secondBinding = "00000000-0000-4000-8000-000000000004";
+  const receipts = [
+    {
+      id: "00000000-0000-4000-8000-000000000005",
+      issue: "LEGION-208",
+      run: firstRun,
+      launch: 2,
+      session: "ses_reused",
+      summary: "Tests passed",
+      body: IMPLEMENTED,
+      status: "accepted",
+    },
+    {
+      id: "00000000-0000-4000-8000-000000000006",
+      issue: "CORE-311",
+      run: secondRun,
+      launch: 5,
+      session: "ses_reused",
+      summary: "Tests failed",
+      body: IMPLEMENTED,
+      status: "accepted",
+    },
+  ];
+  const dispatchFetch = (async (input, init) => {
+    const receipt = receipts[dispatchCalls.length];
+    dispatchCalls.push({
+      method: init?.method,
+      path: new URL(input.toString()).pathname,
+      authorization: new Headers(init?.headers).get("authorization"),
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    });
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const daemonFetch = Object.assign(
+    async (input: Parameters<typeof fetch>[0]) => {
+      daemonCalls.push(new URL(input.toString()).pathname);
+      throw new Error("daemon unavailable");
+    },
+    { preconnect: () => {} }
+  );
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: daemonFetch,
+    }),
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), dispatchFetch),
+    handoffReport: (issue, role, report) =>
+      findHandoffReport({
+        ...issue,
+        role,
+        ...(report === undefined ? {} : { report }),
+        env: ops.env ?? {},
+      }),
+  } satisfies PhaseOpRuntime;
+  const inputs = [
+    {
+      op: "handoff_complete",
+      summary: "Tests passed",
+      verdict: "pass",
+      report: IMPLEMENTED,
+      task_report: {
+        run: firstRun,
+        launch: 2,
+        binding_id: firstBinding,
+        phase: "testing",
+        report_write_route: "reports",
+      },
+    },
+    {
+      op: "handoff_complete",
+      summary: "Tests failed",
+      verdict: "fail",
+      report: IMPLEMENTED,
+      return_to: 1,
+      failed_tasks: ["input-a"],
+      task_report: {
+        issue: "CORE-311",
+        run: secondRun,
+        launch: 5,
+        binding_id: secondBinding,
+        report_write_route: "reports",
+        phase: "testing",
+      },
+    },
+  ];
+  const results = await Promise.allSettled(inputs.map((input) => executePhaseOp(bound, input)));
+  expect(daemonCalls).toEqual([]);
+  expect(results).toEqual(receipts.map((value) => ({ status: "fulfilled", value })));
+  expect(dispatchCalls).toEqual([
+    {
+      method: "PUT",
+      path: `/api/v2/issues/LEGION-208/runs/${firstRun}/reports`,
+      authorization: "Bearer session-token",
+      body: {
+        launch: 2,
+        binding_id: firstBinding,
+        summary: "Tests passed",
+        verdict: "pass",
+        commit: "a".repeat(40),
+        body: IMPLEMENTED,
+      },
+    },
+    {
+      method: "PUT",
+      path: `/api/v2/issues/CORE-311/runs/${secondRun}/reports`,
+      authorization: "Bearer session-token",
+      body: {
+        launch: 5,
+        binding_id: secondBinding,
+        summary: "Tests failed",
+        verdict: "fail",
+        commit: "a".repeat(40),
+        body: IMPLEMENTED,
+        return_to: 1,
+        failed_tasks: ["input-a"],
+      },
+    },
+  ]);
+});
+
+test("a bound producer submits the pull request it opened as a report fact", async () => {
+  const run = "00000000-0000-4000-8000-000000000111";
+  const binding = "00000000-0000-4000-8000-000000000112";
+  const pull = { repository: "acme/widgets", number: 91, repository_id: 282, pull_id: 723 };
+  const body = JSON.stringify({ head: REPORT.commit, pull_request: pull, note: "Implemented." });
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000113",
+    issue: "LEGION-208",
+    run,
+    launch: 4,
+    session: implementer.sessionID,
+    summary: "Implemented.",
+    body,
+    pull_request: pull,
+    status: "accepted",
+  };
+  const { ops, routes } = runtime(implementer, undefined, {
+    report: { commit: REPORT.commit, report: body },
+  });
+  const requests: unknown[] = [];
+  const dispatchFetch = (async (input, init) => {
+    requests.push({
+      method: init?.method,
+      path: new URL(input.toString()).pathname,
+      credential: new Headers(init?.headers).get("authorization"),
+      submission: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    });
+    return Response.json(receipt);
+  }) as typeof fetch;
+  await expect(
+    executePhaseOp(
+      {
+        ...ops,
+        env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+        dispatch: async () =>
+          new DispatchClient(
+            "http://dispatch.test",
+            bearerCredential("session-token"),
+            dispatchFetch
+          ),
+      },
+      {
+        op: "handoff_complete",
+        summary: "Implemented.",
+        report: body,
+        task_report: {
+          run,
+          launch: 4,
+          binding_id: binding,
+          phase: "implementing",
+          report_write_route: "reports",
+        },
+      }
+    )
+  ).resolves.toEqual(receipt);
+  expect(requests).toEqual([
+    {
+      method: "PUT",
+      path: `/api/v2/issues/LEGION-208/runs/${run}/reports`,
+      credential: "Bearer session-token",
+      submission: {
+        launch: 4,
+        binding_id: binding,
+        summary: "Implemented.",
+        commit: REPORT.commit,
+        body,
+        pull_request: pull,
+      },
+    },
+  ]);
+  expect(routes).toEqual([]);
+});
+
+const queuedRun = "00000000-0000-4000-8000-000000000191";
+const queuedBinding = "00000000-0000-4000-8000-000000000192";
+const queuedInput = {
+  op: "handoff_complete",
+  summary: "Tested before restart.",
+  verdict: "pass",
+  report: IMPLEMENTED,
+  task_report: { run: queuedRun, launch: 3, binding_id: queuedBinding, phase: "testing" },
+};
+
+function queuedReportFixture(legacy = false, status: "accepted" | "historical" = "accepted") {
+  const { ops, routes, lookups } = runtime({ ...implementer, role: "tester" });
+  const env = { ...ops.env, DISPATCH_STATE_DIR: reportState() };
+  const session = ops.claim.sessionID;
+  const directory = sessionDirectory(env, session);
+  const database = path.join(directory, "legion-task-reports.sqlite");
+  const row = {
+    identity: JSON.stringify([session, ops.claim.issue, queuedRun, 3, queuedBinding, null]),
+    submission: JSON.stringify({
+      launch: 3,
+      binding_id: queuedBinding,
+      summary: queuedInput.summary,
+      verdict: "pass",
+      commit: "a".repeat(40),
+      body: IMPLEMENTED,
+    }),
+  };
+  if (legacy) {
+    mkdirSync(directory, { recursive: true });
+    const db = new Database(database);
+    try {
+      db.run("CREATE TABLE pending_reports (identity TEXT PRIMARY KEY, submission TEXT NOT NULL)");
+      db.run("INSERT INTO pending_reports VALUES (?, ?)", [row.identity, row.submission]);
+    } finally {
+      db.close();
+    }
+  }
+  const requests: Array<{ method: string; path: string; key: string | null; body: string }> = [];
+  const warnings: string[] = [];
+  const response = {
+    id: "00000000-0000-4000-8000-000000000193",
+    issue: ops.claim.issue,
+    run: queuedRun,
+    launch: 3,
+    session,
+    summary: queuedInput.summary,
+    body: IMPLEMENTED,
+    status,
+  };
+  const dispatch = async (loseReply = false) => {
+    const fetchReport = (async (input, init) => {
+      requests.push({
+        method: init?.method ?? "GET",
+        path: new URL(input.toString()).pathname,
+        key: new Headers(init?.headers).get("Idempotency-Key"),
+        body: String(init?.body),
+      });
+      if (loseReply) throw new Error("lost response");
+      return Response.json(response);
+    }) as typeof fetch;
+    return new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("session-token"),
+      fetchReport
+    );
+  };
+  return {
+    ops: { ...ops, env, dispatch },
+    requests,
+    warnings,
+    routes,
+    lookups,
+    row,
+    database,
+    pending() {
+      const db = new Database(database, { readonly: true });
+      try {
+        return db.query("SELECT identity, submission FROM pending_reports").all();
+      } finally {
+        db.close();
+      }
+    },
+    replay: () =>
+      replayPendingTaskReports({
+        session,
+        env,
+        dispatch,
+        warn: (warning) => warnings.push(warning),
+      }),
+  };
+}
+
+test("an unmarked task identity cannot start a report write", async () => {
+  const fixture = queuedReportFixture();
+  await expect(executePhaseOp(fixture.ops, queuedInput)).rejects.toThrow(
+    "The task report outcome needs confirmation."
+  );
+  expect(fixture.requests).toEqual([]);
+  expect(fixture.routes).toEqual([]);
+  expect(fixture.lookups).toEqual([]);
+  expect(existsSync(fixture.database)).toBe(false);
+});
+
+test("startup replay leaves an older SQLite report intact and asks for confirmation", async () => {
+  const fixture = queuedReportFixture(true);
+  await fixture.replay();
+  expect(fixture.requests).toEqual([]);
+  expect(fixture.warnings).toEqual([
+    expect.stringContaining("The task report outcome needs confirmation."),
+  ]);
+  expect(fixture.pending()).toEqual([fixture.row]);
+});
+
+test("a marked task identity cannot promote a matching older pending report", async () => {
+  const fixture = queuedReportFixture(true);
+  await expect(
+    executePhaseOp(fixture.ops, {
+      ...queuedInput,
+      summary: "Changed after upgrade.",
+      task_report: { ...queuedInput.task_report, report_write_route: "reports" },
+    })
+  ).rejects.toThrow("The task report outcome needs confirmation.");
+  expect(fixture.requests).toEqual([]);
+  expect(fixture.routes).toEqual([]);
+  expect(fixture.lookups).toEqual([]);
+  expect(fixture.pending()).toEqual([fixture.row]);
+});
+
+test("startup replays the original marked report with the same plural PUT key and bytes", async () => {
+  const fixture = queuedReportFixture();
+  await expect(
+    executePhaseOp(
+      { ...fixture.ops, dispatch: () => fixture.ops.dispatch(true) },
+      {
+        ...queuedInput,
+        task_report: { ...queuedInput.task_report, report_write_route: "reports" },
+      }
+    )
+  ).rejects.toThrow("Dispatch did not confirm the task report.");
+  expect(fixture.requests).toEqual([
+    {
+      method: "PUT",
+      path: `/api/v2/issues/LEGION-208/runs/${queuedRun}/reports`,
+      key: expect.any(String),
+      body: fixture.row.submission,
+    },
+  ]);
+  expect(fixture.requests[0]?.key).not.toBe("");
+  expect(fixture.pending()).toHaveLength(1);
+
+  await fixture.replay();
+  expect(fixture.requests).toEqual([fixture.requests[0], fixture.requests[0]]);
+  expect(fixture.pending()).toEqual([]);
+  expect(fixture.warnings).toEqual([]);
+});
+
+test.each(["accepted", "historical"] as const)(
+  "a settled %s report stays out of startup replay and repeats with its original evidence",
+  async (status) => {
+    const fixture = queuedReportFixture(false, status);
+    const input = {
+      ...queuedInput,
+      task_report: { ...queuedInput.task_report, report_write_route: "reports" },
+    };
+    await expect(executePhaseOp(fixture.ops, input)).resolves.toMatchObject({ status });
+    expect(fixture.lookups).toHaveLength(1);
+    expect(fixture.requests).toHaveLength(1);
+    expect(fixture.pending()).toEqual([]);
+
+    await fixture.replay();
+    expect(fixture.requests).toHaveLength(1);
+    expect(fixture.warnings).toEqual([]);
+    await expect(
+      executePhaseOp(
+        {
+          ...fixture.ops,
+          handoffReport: async () => {
+            throw new Error("This checkout now stands on a different commit.");
+          },
+        },
+        input
+      )
+    ).resolves.toMatchObject({ status });
+    expect(fixture.requests).toEqual([fixture.requests[0], fixture.requests[0]]);
+  }
+);
+
+test("replay keeps each offline launch until Dispatch answers for that session and launch", async () => {
+  const run = "00000000-0000-4000-8000-000000000121";
+  const bindings = ["00000000-0000-4000-8000-000000000122", "00000000-0000-4000-8000-000000000123"];
+  const { ops, routes } = runtime({ ...implementer, role: "tester" });
+  const env = { ...ops.env, DISPATCH_STATE_DIR: reportState() };
+  for (const [index, binding] of bindings.entries()) {
+    await expect(
+      executePhaseOp(
+        { ...ops, env },
+        {
+          op: "handoff_complete",
+          summary: `Tested launch ${index + 1}.`,
+          verdict: "pass",
+          report: IMPLEMENTED,
+          task_report: {
+            run,
+            launch: index + 1,
+            binding_id: binding,
+            phase: "testing",
+            report_write_route: "reports",
+          },
+        }
+      )
+    ).rejects.toThrow("The task report is saved for replay.");
+  }
+
+  const received: Array<{ path: string; body: unknown }> = [];
+  const warnings: string[] = [];
+  let firstSession = "ses_other";
+  const dispatchFetch = (async (input, init) => {
+    const path = new URL(input.toString()).pathname;
+    const body = JSON.parse(String(init?.body));
+    received.push({ path, body });
+    return Response.json({
+      id: "00000000-0000-4000-8000-000000000124",
+      issue: "LEGION-208",
+      run,
+      launch: body.launch,
+      session: body.launch === 1 ? firstSession : ops.claim.sessionID,
+      summary: body.summary,
+      body: IMPLEMENTED,
+      status: "accepted",
+    });
+  }) as typeof fetch;
+  const replay = {
+    env,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), dispatchFetch),
+    warn: (message: string) => warnings.push(message),
+  };
+  await replayPendingTaskReports({ ...replay, session: "ses_other" });
+  expect(received).toEqual([]);
+  expect(warnings).toEqual([]);
+
+  await replayPendingTaskReports({ ...replay, session: ops.claim.sessionID });
+  const first = {
+    path: `/api/v2/issues/LEGION-208/runs/${run}/reports`,
+    body: {
+      launch: 1,
+      binding_id: bindings[0],
+      summary: "Tested launch 1.",
+      verdict: "pass",
+      commit: REPORT.commit,
+      body: IMPLEMENTED,
+    },
+  };
+  expect(received).toEqual([
+    first,
+    {
+      ...first,
+      body: { ...first.body, launch: 2, binding_id: bindings[1], summary: "Tested launch 2." },
+    },
+  ]);
+  expect(warnings).toEqual([
+    "Could not replay a task report: Dispatch did not return a receipt for this task report.",
+  ]);
+
+  firstSession = ops.claim.sessionID;
+  await replayPendingTaskReports({ ...replay, session: ops.claim.sessionID });
+  expect(received.slice(2)).toEqual([first]);
+  await replayPendingTaskReports({ ...replay, session: ops.claim.sessionID });
+  expect(received.slice(2)).toEqual([first]);
+  expect(routes).toEqual([]);
+});
+
+test.each([false, true])(
+  "a pending pull report reuses the original work and stops when cancelled (%s)",
+  async (stop) => {
+    const pull = { repository: "acme/widgets", number: 91, repository_id: 282, pull_id: 723 };
+    const body = JSON.stringify({ head: REPORT.commit, pull_request: pull, note: "Implemented." });
+    const { ops } = runtime(implementer, undefined, {
+      report: { commit: REPORT.commit, report: body },
+    });
+    const env = { ...ops.env, DISPATCH_STATE_DIR: reportState() };
+    const restart = new AbortController();
+    const run = "00000000-0000-4000-8000-000000000131";
+    const binding = "00000000-0000-4000-8000-000000000132";
+    const { promise: firstSent, resolve: markSent } = Promise.withResolvers<void>();
+    const sent: string[] = [];
+    let available = false;
+    let handoffs = 0;
+    const fetchReceipt = (async (_input, init) => {
+      init?.signal?.throwIfAborted();
+      sent.push(String(init?.body));
+      markSent();
+      if (!available) {
+        return Response.json(
+          { code: "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", error: "Still pending" },
+          { status: 503 }
+        );
+      }
+      return Response.json({
+        id: "00000000-0000-4000-8000-000000000133",
+        issue: "LEGION-208",
+        run,
+        launch: 1,
+        session: ops.claim.sessionID,
+        summary: "Implemented.",
+        body,
+        pull_request: pull,
+        status: "accepted",
+      });
+    }) as typeof fetch;
+    const dispatch = async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReceipt, {
+        deadlineMs: 500,
+      });
+    const result = executePhaseOp(
+      {
+        ...ops,
+        env,
+        dispatch,
+        restart: { signal: restart.signal },
+        handoffReport: async (...args) => {
+          handoffs++;
+          return ops.handoffReport(...args);
+        },
+      },
+      {
+        op: "handoff_complete",
+        summary: "Implemented.",
+        report: body,
+        task_report: {
+          run,
+          launch: 1,
+          binding_id: binding,
+          phase: "implementing",
+          report_write_route: "reports",
+        },
+      }
+    ).then(
+      (receipt) => receipt.status,
+      (error: unknown) => {
+        if (!stop) throw error;
+        return "interrupted";
+      }
+    );
+    await firstSent;
+    if (stop) restart.abort();
+    else available = true;
+    expect(await result).toBe(stop ? "interrupted" : "accepted");
+    expect(sent).toHaveLength(stop ? 1 : 2);
+    if (stop) {
+      available = true;
+      await replayPendingTaskReports({
+        env,
+        session: ops.claim.sessionID,
+        dispatch,
+        warn: () => {},
+      });
+    }
+    expect(sent).toHaveLength(2);
+    expect(JSON.parse(sent[0]!)).toMatchObject({ body, pull_request: pull });
+    expect(sent[1]).toBe(sent[0]);
+    expect(handoffs).toBe(1);
+  }
+);
+
+test("a bound report can be corrected after Dispatch rejects its input", async () => {
+  const { ops, routes } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-000000000141";
+  const binding = "00000000-0000-4000-8000-000000000142";
+  const input = {
+    op: "handoff_complete",
+    summary: "An input failed.",
+    verdict: "fail",
+    report: IMPLEMENTED,
+    task_report: {
+      run,
+      launch: 2,
+      binding_id: binding,
+      phase: "testing",
+      report_write_route: "reports",
+    },
+  };
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000143",
+    issue: "LEGION-208",
+    run,
+    launch: 2,
+    session: ops.claim.sessionID,
+    summary: "An input failed.",
+    body: IMPLEMENTED,
+    failed_tasks: ["input-a"],
+    status: "accepted",
+  };
+  const sent: Array<{ body: unknown; key: string | null }> = [];
+  const fetchReport = (async (_input, init) => {
+    const submission = JSON.parse(String(init?.body));
+    sent.push({ body: submission, key: new Headers(init?.headers).get("Idempotency-Key") });
+    if (submission.failed_tasks?.[0] === "input-a") return Response.json(receipt);
+    return Response.json(
+      {
+        code: "RUN_REPORT_INPUT",
+        error: "the failing task must name the attested tasks it failed",
+      },
+      { status: 400 }
+    );
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  } satisfies PhaseOpRuntime;
+
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(
+    "RUN_REPORT_INPUT: the failing task must name the attested tasks it failed"
+  );
+  await expect(executePhaseOp(bound, { ...input, failed_tasks: ["input-a"] })).resolves.toEqual(
+    receipt
+  );
+  const original = {
+    launch: 2,
+    binding_id: binding,
+    summary: "An input failed.",
+    verdict: "fail",
+    commit: REPORT.commit,
+    body: IMPLEMENTED,
+  };
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(
+    "RUN_REPORT_INPUT: the failing task must name the attested tasks it failed"
+  );
+  expect(sent.map(({ body }) => body)).toEqual([
+    original,
+    { ...original, failed_tasks: ["input-a"] },
+    original,
+  ]);
+  expect(sent.map(({ key }) => key)).toEqual([
+    expect.any(String),
+    expect.any(String),
+    sent[0]?.key,
+  ]);
+  expect(sent[0]?.key).not.toBe(sent[1]?.key);
+  expect(routes).toEqual([]);
+});
+
+test.each([
+  ["RUN_REPORT_INPUT", "reviewer", "reviewing"],
+  ["DECISION_BLOCK_IN_BODY", "tester", "testing"],
+  ["CAP_EXCEEDED", "tester", "testing"],
+] as const)("a bound report can be corrected after %s", async (code, role, phase) => {
+  const { ops, routes } = runtime({ ...implementer, role });
+  const run = "00000000-0000-4000-8000-000000000145";
+  const binding = "00000000-0000-4000-8000-000000000146";
+  const rejectCommit = role === "reviewer";
+  const wrongCommit = "f".repeat(40);
+  const wrongBody = JSON.stringify(
+    rejectCommit
+      ? { head: wrongCommit, note: "Reviewed the wrong commit." }
+      : { note: "Report rejected by Dispatch." }
+  );
+  let reviewedCommit = rejectCommit ? wrongCommit : REPORT.commit;
+  const input = {
+    op: "handoff_complete",
+    summary: "Checks passed.",
+    verdict: "pass",
+    report: wrongBody,
+    task_report: { run, launch: 2, binding_id: binding, phase, report_write_route: "reports" },
+  };
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000147",
+    issue: ops.claim.issue,
+    run,
+    launch: 2,
+    session: ops.claim.sessionID,
+    summary: input.summary,
+    commit: REPORT.commit,
+    body: IMPLEMENTED,
+    status: "accepted",
+  };
+  const sent: unknown[] = [];
+  const fetchReport = (async (_input, init) => {
+    const submission = JSON.parse(String(init?.body));
+    sent.push(submission);
+    return submission.commit === REPORT.commit && submission.body === IMPLEMENTED
+      ? Response.json(receipt)
+      : Response.json({ code, error: "Correct the report input" }, { status: 400 });
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    handoffReport: async (_issue, _role, body) => ({ commit: reviewedCommit, report: body ?? "" }),
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  } satisfies PhaseOpRuntime;
+
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(code);
+  reviewedCommit = REPORT.commit;
+  await expect(executePhaseOp(bound, { ...input, report: IMPLEMENTED })).resolves.toEqual(receipt);
+  const corrected = {
+    launch: 2,
+    binding_id: binding,
+    summary: input.summary,
+    verdict: "pass",
+    commit: REPORT.commit,
+    body: IMPLEMENTED,
+  };
+  expect(sent).toEqual([
+    { ...corrected, commit: rejectCommit ? wrongCommit : REPORT.commit, body: input.report },
+    corrected,
+  ]);
+  expect(routes).toEqual([]);
+});
+
+test("an offline restart skips an input refusal and a repeat sends the refused bytes and key", async () => {
+  const fixture = queuedReportFixture();
+  const input = {
+    ...queuedInput,
+    task_report: { ...queuedInput.task_report, report_write_route: "reports" },
+  };
+  const wire: Array<{ key: string | null; body: string; auth: string | null }> = [];
+  const refusedFetch = (async (_url, init) => {
+    const headers = new Headers(init?.headers);
+    wire.push({
+      key: headers.get("Idempotency-Key"),
+      body: String(init?.body),
+      auth: headers.get("Authorization"),
+    });
+    return Response.json(
+      { code: "RUN_REPORT_INPUT", error: "Correct the report input." },
+      { status: 400 }
+    );
+  }) as typeof fetch;
+  const createDispatch = async () =>
+    new DispatchClient("http://dispatch.test", bearerCredential("session-token"), refusedFetch);
+  await expect(executePhaseOp({ ...fixture.ops, dispatch: createDispatch }, input)).rejects.toThrow(
+    "RUN_REPORT_INPUT: Correct the report input."
+  );
+  expect(fixture.pending()).toEqual([]);
+  await fixture.replay();
+  expect(fixture.requests).toEqual([]);
+  expect(fixture.warnings).toEqual([]);
+
+  await expect(
+    executePhaseOp(
+      {
+        ...fixture.ops,
+        dispatch: createDispatch,
+        handoffReport: async () => {
+          throw new Error("This checkout now stands on a different commit.");
+        },
+      },
+      input
+    )
+  ).rejects.toThrow("RUN_REPORT_INPUT: Correct the report input.");
+  expect(wire[0]).toEqual({
+    key: expect.any(String),
+    body: fixture.row.submission,
+    auth: "Bearer session-token",
+  });
+  expect(wire).toEqual([wire[0], wire[0]]);
+});
+
+test("a refusal recorded without the original caller input requires confirmation before a correction", async () => {
+  const fixture = queuedReportFixture(true);
+  const key = "00000000-0000-4000-8000-000000000194";
+  const db = new Database(fixture.database);
+  try {
+    db.run("UPDATE pending_reports SET submission = ? WHERE identity = ?", [
+      JSON.stringify({
+        report_write_route: "reports",
+        request_key: key,
+        submission: JSON.parse(fixture.row.submission),
+      }),
+      fixture.row.identity,
+    ]);
+  } finally {
+    db.close();
+  }
+  const keys: (string | null)[] = [];
+  const refusedFetch = (async (_url, init) => {
+    keys.push(new Headers(init?.headers).get("Idempotency-Key"));
+    return Response.json(
+      { code: "RUN_REPORT_INPUT", error: "Correct the report input." },
+      { status: 400 }
+    );
+  }) as typeof fetch;
+  const ops = {
+    ...fixture.ops,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), refusedFetch),
+  };
+  const input = {
+    ...queuedInput,
+    task_report: { ...queuedInput.task_report, report_write_route: "reports" },
+  };
+  await expect(executePhaseOp(ops, input)).rejects.toThrow("RUN_REPORT_INPUT");
+  await expect(executePhaseOp(ops, { ...input, summary: "Proposed correction." })).rejects.toThrow(
+    "The task report outcome needs confirmation."
+  );
+  await fixture.replay();
+  expect(keys).toEqual([key]);
+  expect(fixture.requests).toEqual([]);
+  expect(fixture.lookups).toEqual([]);
+});
+
+test.each([
+  ["BAD_REQUEST", "the first bound report bytes", 400],
+  ["RUN_REPORT_FORBIDDEN", "the first bound report bytes", 403],
+  ["RUN_REPORT_CONFLICT", "a new report", 409],
+] as const)("after %s, a call with other text sends %s", async (code, sends, status) => {
+  const { ops } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-000000000151";
+  const binding = "00000000-0000-4000-8000-000000000152";
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000153",
+    issue: "LEGION-208",
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    summary: "Tests passed.",
+    body: IMPLEMENTED,
+    status: "accepted",
+  };
+  const sent: string[] = [];
+  const fetchReport = (async (_input, init) => {
+    sent.push(String(init?.body));
+    if (sent.length === 1) {
+      return Response.json({ code, error: "RUN_REPORT_INPUT is only text here." }, { status });
+    }
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  } satisfies PhaseOpRuntime;
+  const input = {
+    op: "handoff_complete",
+    summary: receipt.summary,
+    verdict: "pass",
+    report: IMPLEMENTED,
+    task_report: {
+      run,
+      launch: 3,
+      binding_id: binding,
+      phase: "testing",
+      report_write_route: "reports",
+    },
+  };
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(code);
+  await expect(
+    executePhaseOp(bound, { ...input, summary: "Changed after the generic refusal." })
+  ).resolves.toEqual(receipt);
+  expect(JSON.parse(sent[0] ?? "null")).toMatchObject({
+    summary: "Tests passed.",
+    binding_id: binding,
+  });
+  if (sends === "a new report") {
+    expect(JSON.parse(sent[1] ?? "null")).toMatchObject({
+      summary: "Changed after the generic refusal.",
+      binding_id: binding,
+    });
+  } else {
+    expect(sent).toEqual([sent[0], sent[0]]);
+  }
+});
+
+test("a tester that gives a verdict gets Dispatch's notice in the tool's answer", async () => {
+  const { ops } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-000000000154";
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000155",
+    issue: "LEGION-208",
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    summary: "Tests failed.",
+    verdict: "fail",
+    body: IMPLEMENTED,
+    status: "accepted",
+    notice: "Dispatch did not use your verdict; the recorded checks decide.",
+  };
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), (async () =>
+        Response.json(receipt)) as unknown as typeof fetch),
+  } satisfies PhaseOpRuntime;
+  await expect(
+    executePhaseOp(bound, {
+      op: "handoff_complete",
+      summary: receipt.summary,
+      verdict: "fail",
+      report: IMPLEMENTED,
+      task_report: {
+        run,
+        launch: 3,
+        binding_id: "00000000-0000-4000-8000-000000000156",
+        phase: "testing",
+        report_write_route: "reports",
+      },
+    })
+  ).resolves.toEqual(receipt);
+});
+
+// v-testing-no-single-verdict: a tester's bound report needs no verdict. The installed tool sends one
+// without a verdict, names the failed task the tester chose, and after a lost answer sends the same
+// bytes again. Control: restore a verdict requirement in the tool, and the report is refused before
+// any request or carries a verdict.
+test("a tester's bound report omits the verdict and retries the same request after a lost answer", async () => {
+  const { ops, routes } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-0000000001e1";
+  const binding = "00000000-0000-4000-8000-0000000001e2";
+  const receipt = {
+    id: "00000000-0000-4000-8000-0000000001e3",
+    issue: "LEGION-208",
+    run,
+    launch: 2,
+    session: ops.claim.sessionID,
+    summary: "Ran the checks.",
+    failed_tasks: ["left"],
+    body: IMPLEMENTED,
+    status: "accepted",
+  };
+  const sent: string[] = [];
+  const dispatchFetch = (async (_input, init) => {
+    sent.push(typeof init?.body === "string" ? init.body : "");
+    if (sent.length === 1) throw new Error("connection lost");
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), dispatchFetch),
+  } satisfies PhaseOpRuntime;
+  const input = {
+    op: "handoff_complete",
+    summary: receipt.summary,
+    report: IMPLEMENTED,
+    failed_tasks: ["left"],
+    task_report: {
+      run,
+      launch: 2,
+      binding_id: binding,
+      phase: "testing",
+      report_write_route: "reports",
+    },
+  };
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(
+    "Dispatch did not confirm the task report."
+  );
+  await expect(executePhaseOp(bound, input)).resolves.toEqual(receipt);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]).toBe(sent[0]);
+  const wire = JSON.parse(sent[0] ?? "") as Record<string, unknown>;
+  expect(wire).not.toHaveProperty("verdict");
+  expect(wire).toMatchObject({
+    launch: 2,
+    binding_id: binding,
+    summary: receipt.summary,
+    failed_tasks: ["left"],
+  });
+  expect(routes).toEqual([]);
+});
+
+test("a bound report can be repeated unchanged after a lost answer without contacting the daemon", async () => {
+  const { ops, routes } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-000000000007";
+  const binding = "00000000-0000-4000-8000-000000000008";
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000009",
+    issue: "LEGION-208",
+    run,
+    launch: 1,
+    session: ops.claim.sessionID,
+    summary: "Tests passed",
+    body: IMPLEMENTED,
+  };
+  const sent: (string | undefined)[] = [];
+  const dispatchFetch = (async (_input, init) => {
+    sent.push(typeof init?.body === "string" ? init.body : undefined);
+    switch (sent.length) {
+      case 1:
+        throw new Error("connection lost");
+      case 2:
+        return Response.json({
+          ...receipt,
+          binding_id: binding,
+          status: "historical",
+          write_recipients: {
+            known: true,
+            items: [{ kind: "role", id: `check-${binding}`, state: "routed" }],
+            event_ids: [42],
+          },
+          reason: `Run ${binding} needs a current test head.`,
+        });
+      case 3:
+        return Response.json({ ...receipt, status: "unrecognized" });
+      case 5:
+        return Response.json({
+          ...receipt,
+          id: "00000000-0000-4000-8000-000000000010",
+          status: "accepted",
+        });
+      default:
+        return Response.json(
+          { code: "REPORT_STALE", error: `Run ${binding} is no longer current.` },
+          { status: 409 }
+        );
+    }
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), dispatchFetch),
+  } satisfies PhaseOpRuntime;
+  const input = {
+    op: "handoff_complete",
+    summary: "Tests passed",
+    verdict: "pass",
+    report: IMPLEMENTED,
+    task_report: {
+      run,
+      launch: 1,
+      binding_id: binding,
+      phase: "testing",
+      report_write_route: "reports",
+    },
+  };
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(
+    "Dispatch did not confirm the task report."
+  );
+  await expect(
+    executePhaseOp(bound, { ...input, summary: "Changed after the loss" })
+  ).resolves.toEqual({
+    ...receipt,
+    status: "historical",
+    reason: "Run [redacted] needs a current test head.",
+    write_recipients: {
+      known: true,
+      items: [{ kind: "role", id: "check-[redacted]", state: "routed" }],
+      event_ids: [42],
+    },
+  });
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(
+    "Dispatch did not return a receipt for this task report."
+  );
+  await expect(executePhaseOp(bound, input)).rejects.toThrow(
+    "REPORT_STALE: Run [redacted] is no longer current."
+  );
+  expect(sent).toHaveLength(4);
+  expect(new Set(sent).size).toBe(1);
+  await expect(
+    executePhaseOp(bound, {
+      ...input,
+      task_report: { ...input.task_report, after_receipt: receipt.id },
+    })
+  ).resolves.toMatchObject({ id: "00000000-0000-4000-8000-000000000010", status: "accepted" });
+  expect(sent).toHaveLength(5);
+  expect(JSON.parse(sent[4] ?? "")).toEqual({
+    ...JSON.parse(sent[0] ?? ""),
+    after_receipt: receipt.id,
+  });
+  expect(routes).toEqual([]);
+});
+
+test("a bound retro retries the same rating after Dispatch loses the reply", async () => {
+  const { ops, routes, lookups } = runtime({
+    ...implementer,
+    role: "retro",
+    sessionID: "ses_retro",
+  });
+  const run = "00000000-0000-4000-8000-000000000081";
+  const binding = "00000000-0000-4000-8000-000000000082";
+  const reason = "The review caught a missing case.";
+  const task = {
+    run,
+    launch: 3,
+    binding_id: binding,
+    phase: "step",
+    report_write_route: "reports",
+  };
+  const input = {
+    op: "handoff_complete",
+    summary: "Reviewed the plan.",
+    task_report: task,
+    plan_rating: 4,
+    plan_reason: reason,
+  };
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000083",
+    issue: ops.claim.issue,
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    summary: input.summary,
+    body: "",
+    status: "accepted",
+    rating: 4,
+    rating_reason: reason,
+  };
+  const sent: string[] = [];
+  const fetchReport = (async (url, init) => {
+    expect(init?.method).toBe("PUT");
+    expect(new URL(url.toString()).pathname).toBe(
+      `/api/v2/issues/${ops.claim.issue}/runs/${run}/reports`
+    );
+    sent.push(String(init?.body));
+    if (sent.length === 1) throw new Error("lost response");
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const rated = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  };
+  for (const fields of [{ verdict: "fail" }, { report: IMPLEMENTED }, { failed_tasks: ["a"] }]) {
+    await expect(executePhaseOp(rated, { ...input, ...fields })).rejects.toThrow(
+      "A retro task report carries no verdict, handoff report or failed_tasks."
+    );
+  }
+  expect(sent).toEqual([]);
+  await expect(executePhaseOp(rated, input)).rejects.toThrow("did not confirm the task report");
+  await expect(
+    executePhaseOp(rated, { ...input, plan_rating: 2, plan_reason: "A different reason." })
+  ).resolves.toEqual(receipt);
+  expect(sent).toEqual([sent[0], sent[0]]);
+  expect(JSON.parse(sent[0] ?? "")).toEqual({
+    launch: 3,
+    binding_id: binding,
+    summary: input.summary,
+    rating: 4,
+    rating_reason: reason,
+  });
+  expect(lookups).toEqual([]);
+  expect(routes).toEqual([]);
+});
+
+async function assertProtectedMergerReplay(length: number) {
+  const { ops, routes, lookups } = runtime({
+    ...implementer,
+    role: "merger",
+    sessionID: "ses_merger",
+  });
+  const run = "00000000-0000-4000-8000-000000000181";
+  const binding = "00000000-0000-4000-8000-000000000182";
+  const head = "a".repeat(length);
+  const merge = "b".repeat(length);
+  const input = {
+    op: "handoff_complete",
+    summary: "The assigned pull merged.",
+    task_report: {
+      run,
+      launch: 3,
+      binding_id: binding,
+      phase: "step",
+      report_write_route: "reports",
+    },
+    report: JSON.stringify({
+      head,
+      pull_request: { repository: "acme/widgets", number: 70, merge_commit: merge },
+    }),
+  };
+  const facts = {
+    summary: input.summary,
+    commit: head,
+    pull_request: { repository: "acme/widgets", number: 70, merge_commit: merge },
+  };
+  const receipt = {
+    ...facts,
+    id: "00000000-0000-4000-8000-000000000183",
+    issue: ops.claim.issue,
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    body: "",
+    status: "accepted",
+  };
+  const sent: string[] = [];
+  const applied: string[] = [];
+  const fetchReport = (async (url, init) => {
+    expect(init?.method).toBe("PUT");
+    expect(new URL(url.toString()).pathname).toBe(
+      `/api/v2/issues/${ops.claim.issue}/runs/${run}/reports`
+    );
+    sent.push(String(init?.body));
+    if (applied.length === 0) {
+      applied.push(sent[0]);
+      throw new Error("lost response");
+    }
+    expect(sent.at(-1)).toBe(applied[0]);
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+  };
+
+  await expect(executePhaseOp(bound, { ...input, merged_pull_request: {} })).rejects.toThrow(
+    'handoff_complete does not accept field "merged_pull_request"'
+  );
+  await expect(executePhaseOp({ ...bound, claim: implementer }, input)).rejects.toThrow(
+    "Only a bound merger can report a pull request's merge commit."
+  );
+  await expect(executePhaseOp(bound, { ...input, verdict: "pass" })).rejects.toThrow(
+    "A merger reports its protected merge with summary, task_report and report."
+  );
+  expect(sent).toEqual([]);
+  await expect(executePhaseOp(bound, input)).rejects.toThrow("did not confirm the task report");
+  await expect(executePhaseOp(bound, input)).resolves.toEqual(receipt);
+  expect(sent).toEqual([sent[0], sent[0]]);
+  expect(applied).toEqual([sent[0]]);
+  expect(JSON.parse(sent[0] ?? "")).toEqual({ launch: 3, binding_id: binding, ...facts });
+  expect(lookups).toEqual([]);
+  expect(routes).toEqual([]);
+}
+
+test("a bound merger reports the exact completed pull to Dispatch and replays it unchanged", () =>
+  assertProtectedMergerReplay(40));
+
+test.each([40, 64])("a merger reports %i-character GitHub commits", assertProtectedMergerReplay);
+
+test("a bound report cannot be submitted as a production check, retro or merge", async () => {
+  const { ops, routes } = runtime({ ...implementer, role: "tester" });
+  const task = {
+    run: "00000000-0000-4000-8000-000000000007",
+    launch: 1,
+    binding_id: "00000000-0000-4000-8000-000000000008",
+  };
+  for (const fields of [
+    { task_report: { ...task, phase: "testing" }, verdict: "pass", check_opened_at: CHECK_OPENED },
+    { task_report: { ...task, phase: "retro" } },
+    { task_report: { ...task, phase: "merging" } },
+    { task_report: { ...task, phase: "step" }, plan_rating: 4, plan_reason: "It fit." },
+  ]) {
+    await expect(
+      executePhaseOp(ops, { op: "handoff_complete", summary: "Done", ...fields })
+    ).rejects.toThrow("task_report only reports a regular task");
+  }
+  expect(routes).toEqual([]);
+});
+
+test("a report's pull request refusal names each field to remove and each value to correct", async () => {
+  const { ops, routes } = runtime(implementer);
+  const head = "a".repeat(40);
+  const complete = (pullRequest: unknown) =>
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Joined left and right and opened the pull request.",
+      task_report: {
+        run: "00000000-0000-4000-8000-000000000009",
+        launch: 1,
+        binding_id: "00000000-0000-4000-8000-000000000010",
+        phase: "implementing",
+        report_write_route: "reports",
+      },
+      report: JSON.stringify({ head, pull_request: pullRequest }),
+    });
+  const fields =
+    "The report's pull_request is an object with repository (owner/name) and number. It may add GitHub's repository_id and pull_id. Give number and both IDs as positive integers, not as text. Only a merger adds merge_commit: 40 lowercase hex characters, or 64 for a SHA-256 repository.";
+  const pull = { repository: "acme/widgets", number: 70 };
+
+  for (const [given, steps] of [
+    [{ ...pull, head, state: "open" }, "Remove every other field: head, state."],
+    [{ ...pull, number: 0, head }, "Remove every other field: head. Correct number."],
+    [
+      { ...pull, head, merge_commit: null },
+      "Remove every other field: head. Correct merge_commit, or omit it if you report no merge.",
+    ],
+    [
+      { repository: "widgets", number: 70, pull_id: null },
+      "Correct repository. Correct pull_id, or omit it.",
+    ],
+    [{ ...pull, ["k".repeat(5000)]: 1, [`ghp_${"1".repeat(36)}`]: 1 }, "Remove every other field."],
+    ["acme/widgets#70", "Correct pull_request, or omit it if you opened none."],
+  ] as const) {
+    const refused = await complete(given).catch((error: Error) => error.message);
+    expect(refused).toBe(`${fields} ${steps}`);
+  }
+  expect(routes).toEqual([]);
+});
 
 const CHECK_OPENED = "2026-10-19T06:00:00.123456Z";
 
-/** A look id as the daemon makes one (`rand.Text()`): 26 base32 characters. */
 const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
 
 test("a look's report names its check and its look and is posted as it is, with no record read", async () => {
@@ -171,29 +1483,36 @@ test("a look's report names its check and its look and is posted as it is, with 
   }
 });
 
-test("a call without check_opened_at is a step's completion on every phase", async () => {
-  const state = stateAtPhase("done", checkRecord());
-  const { ops, lookups, posted } = runtime({ ...implementer, role: "tester" }, state);
-  await executePhaseOp(ops, { op: "handoff_complete", summary: "tests pass", verdict: "pass" });
-  expect(lookups).toEqual(["done tester"]);
-  expect(posted.at(-1)).toEqual({
-    grantId: "grant-for-one-command",
-    summary: "tests pass",
-    verdict: "pass",
-    ...REPORT,
-  });
-  for (const input of [
-    { verdict: "pending" },
-    { verdict: "pass", wake_at: NEXT_LOOK },
-    { verdict: "pass", look_id: LOOK_ID },
-  ]) {
-    const fresh = runtime({ ...implementer, role: "tester" }, state);
-    await expect(
-      executePhaseOp(fresh.ops, { op: "handoff_complete", summary: "waiting", ...input })
-    ).rejects.toThrow("check_opened_at");
-    expect(fresh.routes).toEqual([]);
-  }
-});
+test.each(["done", "verifying"] as const)(
+  "the tool prepares a phase completion without check_opened_at in %s",
+  async (phase) => {
+    const state = stateAtPhase(phase, checkRecord());
+    const tester = { ...implementer, role: "tester" };
+    const { ops, lookups, posted } = runtime(tester, state, {
+      completionPhases: { [tester.claimToken]: "testing" },
+    });
+    await executePhaseOp(ops, { op: "handoff_complete", summary: "tests pass", verdict: "pass" });
+    expect(lookups).toEqual([`${phase} tester of testing`]);
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "tests pass",
+      verdict: "pass",
+      ...REPORT,
+    });
+    for (const input of [
+      { verdict: "pending" },
+      { verdict: "pass", wake_at: NEXT_LOOK },
+      { verdict: "pass", look_id: LOOK_ID },
+    ]) {
+      const fresh = runtime({ ...implementer, role: "tester" }, state);
+      await expect(
+        executePhaseOp(fresh.ops, { op: "handoff_complete", summary: "waiting", ...input })
+      ).rejects.toThrow("check_opened_at");
+      expect(fresh.routes).toEqual([]);
+    }
+  },
+  210_000
+);
 
 test("a look's report refuses here only what no state decides", async () => {
   for (const fields of [
@@ -259,17 +1578,27 @@ test("the phase ops' fields, as a host declares them, are every field of every o
     properties: {
       op: { enum: [...PHASE_OPS] },
       issue: { type: "string" },
-      since: { type: "string" },
+      plan_in_force: {
+        type: "boolean",
+        description:
+          "For read_record, true answers with the plan Legion runs, as Dispatch selected it, and that plan's task states. Without it, the answer is the daemon's own record, which does not learn a natively registered plan version.",
+      },
       summary: { type: "string" },
       verdict: { enum: ["pass", "pending", "fail"] },
       wake_at: { type: "string" },
+      waiting_on: { type: "string" },
       look_id: { type: "string" },
       plan_rating: { type: "integer", minimum: 1, maximum: 5 },
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
+      failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
       to: { enum: [...LEGION_PHASE_BACKWARD_TARGETS] },
       reason: { type: "string" },
+      task: { type: "string" },
       round: { type: "string" },
+      defect: { type: "string" },
+      head: { type: "string" },
+      check: { type: "string" },
     },
     required: ["op"],
   });
@@ -281,10 +1610,6 @@ test("the phase ops' fields, as a host declares them, are every field of every o
   expect(Object.keys(phaseOpParameters(z)).sort()).toEqual([...fields].sort());
 });
 
-// A host's own texts stand where the template puts them, and nothing else of the description
-// moves: `before` right before handoff_complete's contract, `after` after that contract and after
-// ready_for_update's part, which every host states, and the host's Envoy publish tool last. The
-// texts and the tool's name are planted, so the case holds no word of the description.
 test("the description sets the host's texts before and after handoff_complete's contract, and ends on the host's Envoy publish tool", () => {
   const before = "planted-before-7d31. ";
   const after = "planted-after-7d31. ";
@@ -293,10 +1618,8 @@ test("the description sets the host's texts before and after handoff_complete's 
   const placed = legionToolDescription({ envoyPublish: publish, before, after });
   expect(bare).not.toContain(before);
   expect(bare).not.toContain(after);
-  // read_record and request_backward_move are operations only some hosts carry, so the template
-  // names neither: a host that carries one names it in its own `before` or `after`.
   for (const op of ["read_record", "request_backward_move"]) {
-    expect(namesWhole(bare, op), `the bare description names ${op}`).toBe(false);
+    expect(bare).not.toContain(op);
   }
   const at = placed.indexOf(before);
   const later = placed.indexOf(after);
@@ -311,32 +1634,10 @@ test("the description sets the host's texts before and after handoff_complete's 
   expect(update, "ready_for_update's part is not after the contract").toBeGreaterThan(contract);
   expect(update, "ready_for_update's part is not before `after`").toBeLessThan(later);
   const updatePart = placed.slice(update, later);
-  expect(namesWhole(updatePart, "`round`"), "ready_for_update's part names no `round`").toBe(true);
+  expect(updatePart).toContain("`round`");
   const tool = placed.lastIndexOf(publish);
   expect(tool, "the Envoy publish tool is not named after `after`").toBeGreaterThan(later);
   expect(placed.slice(tool + publish.length)).toMatch(/^\W*$/);
-});
-
-// The daemon refuses a completion behind its phase entry HANDOFF_STALE_ENTRY and ends that refusal
-// with an instruction of its own (`staleEntryInstruction` in
-// packages/daemon/internal/api/handoff.go), and the tool composes the same instruction into its
-// description, so a worker reads one instruction in its tool and in the refusal. The daemon's
-// golden test (`packages/daemon/internal/api`, TestStaleEntryInstructionGolden) writes its code and
-// its constant to `stale-entry.json`: this case holds the tool's constant to the daemon's, and the
-// description to ending that code's clause, `HANDOFF_STALE_ENTRY (` up to its `), `, with the
-// constant. It holds no word of the description.
-test("the description ends HANDOFF_STALE_ENTRY's clause with the instruction the daemon's refusal ends with", () => {
-  const { code, instruction } = daemonFixture("stale-entry.json") as {
-    readonly code: string;
-    readonly instruction: string;
-  };
-  expect(code).toBe("HANDOFF_STALE_ENTRY");
-  expect(STALE_ENTRY_INSTRUCTION).toBe(instruction);
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const opens = description.indexOf(`${code} (`);
-  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
-  const clause = description.slice(opens, description.indexOf("), ", opens));
-  expect(clause).toEndWith(STALE_ENTRY_INSTRUCTION);
 });
 
 test("each op refuses its arguments whole before any daemon request, naming every problem", async () => {
@@ -356,8 +1657,6 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       { op: "handoff_complete", summary: "x", verdict: "pending", wake_at: " " },
       "handoff_complete requires wake_at",
     ],
-    // A look id is the daemon's to compare, so only a blank one, or one that is not a string, is
-    // refused here, as missing.
     ...[" ", 7].map(
       (lookId) =>
         [
@@ -376,15 +1675,9 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       "handoff_complete's wake_at is an RFC 3339 time, as 2026-11-02T09:00:00Z is",
     ],
     [
-      // Minute precision: Go's `time.Time` decode refuses it, so this tool refuses it too, by the
-      // field's name rather than as the daemon's generic invalid-body answer (LegionInstant).
       { op: "handoff_complete", summary: "x", verdict: "pending", wake_at: "2026-11-06T10:00Z" },
       "handoff_complete's wake_at is an RFC 3339 time, as 2026-11-02T09:00:00Z is",
     ],
-    // The rating of the plan is a whole number from 1 to 5 with a reason the contract takes: a
-    // string, not blank, and at most 2,000 characters counted as the daemon counts them. Each is
-    // refused by its field's name, before the client's own parse of the request would refuse it
-    // unnamed.
     [
       { op: "handoff_complete", summary: "x", plan_rating: 0, plan_reason: "r" },
       "handoff_complete's plan_rating is a whole number from 1 to 5",
@@ -413,7 +1706,6 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       { op: "handoff_complete", summary: "x", plan_rating: 4, plan_reason: "é".repeat(2001) },
       "handoff_complete's plan_reason holds at most 2,000 characters",
     ],
-    // The two come together: one alone is refused naming the other.
     [
       { op: "handoff_complete", summary: "x", plan_rating: 4 },
       "handoff_complete names plan_rating without plan_reason",
@@ -422,8 +1714,6 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       { op: "handoff_complete", summary: "x", plan_reason: "The plan fit the work." },
       "handoff_complete names plan_reason without plan_rating",
     ],
-    // A failed step names the step its task returns to by its place, 1 for its first, and only a
-    // completion with the verdict fail names one (INVALID_RETURN_TO, RETURN_TO_NEEDS_FAIL).
     ...[0, -1, 1.5, "2"].map(
       (returnTo) =>
         [
@@ -438,7 +1728,6 @@ test("each op refuses its arguments whole before any daemon request, naming ever
           "handoff_complete names return_to without the verdict fail: only the completion of a step that failed, with the verdict fail, names the step its task returns to; send it again without return_to",
         ] as const
     ),
-    // The pair is the schema's own rule, so it is named with the call's other problems at once.
     [
       { op: "handoff_complete", summary: " ", plan_rating: 4 },
       "handoff_complete requires summary; handoff_complete names plan_rating without plan_reason",
@@ -448,16 +1737,6 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"',
     ],
     [{ op: "read_record", issue: 44 }, "read_record's issue is an issue key, as LEGION-208 is"],
-    [{ op: "read_release_records" }, "read_release_records requires since"],
-    [{ op: "read_release_records", since: " " }, "read_release_records requires since"],
-    [
-      { op: "read_release_records", since: "yesterday" },
-      "read_release_records' since is an RFC 3339 time, as 2026-11-02T09:00:00Z is",
-    ],
-    [
-      { op: "read_release_records", since: "2026-11-01T12:00:00Z", issue: "LEGION-208" },
-      'read_release_records does not accept field "issue"',
-    ],
     [{ op: "request_backward_move", reason: "r" }, "request_backward_move requires to"],
     [{ op: "request_backward_move", to: " ", reason: "r" }, "request_backward_move requires to"],
     [{ op: "request_backward_move", to: 44, reason: "r" }, "request_backward_move requires to"],
@@ -473,11 +1752,8 @@ test("each op refuses its arguments whole before any daemon request, naming ever
       { op: "request_backward_move", to: "integrating", reason: "r" },
       `request_backward_move's to is one of ${LEGION_PHASE_BACKWARD_TARGETS.join(", ")}`,
     ],
-    [
-      { op: "set_status" },
-      "op is one of read_record, read_release_records, handoff_complete, request_backward_move",
-    ],
-    [{}, "op is one of read_record, read_release_records, handoff_complete, request_backward_move"],
+    [{ op: "set_status" }, "op is one of read_record, handoff_complete, request_backward_move"],
+    [{}, "op is one of read_record, handoff_complete, request_backward_move"],
   ] as const;
   for (const [input, message] of refusals) {
     await expect(executePhaseOp(ops, input)).rejects.toThrow(message);
@@ -485,12 +1761,18 @@ test("each op refuses its arguments whole before any daemon request, naming ever
   expect(routes).toEqual([]);
 });
 
-test("handoff_complete reads the issue's phase, finds the record and commit for it and the claim's role, then mints its grant and posts them", async () => {
-  const { ops, routes, posted, lookups } = runtime();
+test("handoff_complete reads the issue's phase, works out the commit for it, the claim's role and the report it gives, then mints its grant and posts them", async () => {
+  const { ops, routes, posted, lookups, claims } = runtime();
   await expect(
-    executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Done.",
+      verdict: "pass",
+      report: IMPLEMENTED,
+    })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(lookups).toEqual(["implementing implementer"]);
+  expect(claims).toEqual([implementer.claimToken]);
+  expect(lookups).toEqual(["implementing implementer with a report"]);
   expect(routes).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/grants",
@@ -504,16 +1786,235 @@ test("handoff_complete reads the issue's phase, finds the record and commit for 
   });
 });
 
-// The agent that does the retro rates the plan the issue ran in the completion that ends the
-// retro. Which completion that is, is the daemon's to say (PLAN_RATING_UNEXPECTED,
-// PLAN_RATING_REQUIRED), so the tool sends the two fields as given, under the daemon's names.
-test("the retro's completion sends plan_rating and plan_reason as planRating and planReason", async () => {
-  const { ops, routes, posted, lookups } = runtime(
-    implementer,
-    stateAtPhase("retro"),
-    undefined,
-    RETRO_REPORT
+test("handoff_complete posts the report it is given, with the head it names as the commit, and reaches nothing but the daemon", async () => {
+  const head = "b".repeat(40);
+  const report = JSON.stringify({ head, note: "The tests cover the empty case." });
+  const tester: ClaimCapability = {
+    ...implementer,
+    role: "tester",
+    claimToken: "legion-legion-legion-208-tester",
+  };
+  const { ops, routes, posted } = runtime(tester, stateAtPhase("testing"), {
+    completionPhases: { [tester.claimToken]: "testing" },
+  });
+  const env = {
+    LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+    LEGION_ISSUE: "LEGION-208",
+  };
+  await executePhaseOp(
+    {
+      ...ops,
+      env,
+      handoffReport: (issue, role, given) =>
+        findHandoffReport({
+          ...issue,
+          role,
+          env,
+          ...(given === undefined ? {} : { report: given }),
+          jj: async (args) => {
+            throw new Error(`the tester's completion runs no jj: ${args.join(" ")}`);
+          },
+        }),
+    },
+    { op: "handoff_complete", summary: "Tested.", verdict: "pass", report }
   );
+  expect(routes).toEqual([
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+  ]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Tested.",
+    verdict: "pass",
+    commit: head,
+    report,
+  });
+});
+
+test("handoff_complete refuses a report that is not one JSON object, or is longer than a record holds, before any request", async () => {
+  const { ops, routes, lookups } = runtime();
+  const NOT_AN_OBJECT = "handoff_complete's report is the text of one JSON object";
+  for (const [report, message] of [
+    ["", NOT_AN_OBJECT],
+    ["[1]", NOT_AN_OBJECT],
+    ['"text"', NOT_AN_OBJECT],
+    ['{"head":', NOT_AN_OBJECT],
+    ["{} {}", NOT_AN_OBJECT],
+    [7, NOT_AN_OBJECT],
+    [{ head: "a".repeat(40) }, NOT_AN_OBJECT],
+    [`{"a":"${"é".repeat(131_069)}"}`, "handoff_complete's report holds at most 262,144 bytes"],
+  ] as const) {
+    await expect(
+      executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", report })
+    ).rejects.toThrow(message);
+  }
+  expect(routes).toEqual([]);
+  expect(lookups).toEqual([]);
+});
+
+test("handoff_complete posts the merged head an implementer stands on once GitHub deleted its branch, from the pull request the issue's record holds", async () => {
+  const head = "d".repeat(40);
+  const { ops, posted, routes } = runtime(implementer, stateAtPhase("implementing"), {
+    completionPhases: { [implementer.claimToken]: "implementing" },
+  });
+  const pull = {
+    repository: "acme/widgets",
+    branch: "legion/LEGION-208",
+    claim: implementer.claimToken,
+    launch: implementer.generation,
+    number: 1247,
+    head,
+  };
+  const pulls = [
+    { ...pull, branch: "legion/LEGION-209" },
+    { ...pull, claim: "another-implementer" },
+    { ...pull, launch: implementer.generation - 1 },
+  ];
+  const reads: string[] = [];
+  const fetchWorkflow = (async (url, init) => {
+    expect(init?.method).toBe("GET");
+    reads.push(new URL(url.toString()).pathname);
+    return Response.json({
+      issue: implementer.issue,
+      pull_requests: [
+        {
+          repository: pull.repository,
+          number: pull.number + 1,
+          state: "merged",
+          head,
+          head_repository: pull.repository,
+          original_branch: pull.branch,
+        },
+      ],
+      legacy_merged_pulls: pulls,
+    });
+  }) as typeof fetch;
+  const jj: JjRunner = async (args) => (args[2] === "@-" ? head : "");
+  const report = JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head });
+  const env = {
+    LEGION_WORKSPACE: "/state/workspaces/acme/widgets/legion-208",
+    LEGION_ISSUE: "LEGION-208",
+  };
+  const legacy: PhaseOpRuntime = {
+    ...ops,
+    env,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchWorkflow),
+    handoffReport: (issue, role, given) =>
+      findHandoffReport({
+        ...issue,
+        role,
+        env,
+        jj,
+        ...(given === undefined ? {} : { report: given }),
+      }),
+  };
+  const input = { op: "handoff_complete", summary: "Done.", report };
+  await expect(executePhaseOp(legacy, input)).rejects.toThrow(
+    "jj git push --bookmark legion/LEGION-208"
+  );
+  expect(posted).toEqual([]);
+  pulls.push({ ...pull, head: "" });
+  await expect(executePhaseOp(legacy, input)).rejects.toThrow(
+    "Dispatch has no verified merge for this launch on legion/LEGION-208"
+  );
+  expect(posted).toEqual([]);
+  pulls[pulls.length - 1] = pull;
+  await expect(executePhaseOp(legacy, input)).resolves.toEqual(
+    daemonFixture("handoff-complete.json")
+  );
+  expect(reads).toEqual(
+    Array.of(
+      `/api/v2/issues/${implementer.issue}/workflow`,
+      `/api/v2/issues/${implementer.issue}/workflow`,
+      `/api/v2/issues/${implementer.issue}/workflow`
+    )
+  );
+  expect(routes).not.toContain("/legion/v1/state");
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Done.",
+    verdict: "",
+    commit: head,
+    report,
+  });
+});
+
+test("handoff_complete posts the merged head from task_report.pull_request after the implementer's branch deletion", async () => {
+  const head = "d".repeat(40);
+  const run = "00000000-0000-4000-8000-000000000181";
+  const binding = "00000000-0000-4000-8000-000000000182";
+  const report = JSON.stringify({ head });
+  const { ops, routes } = runtime();
+  const env = { ...ops.env, DISPATCH_STATE_DIR: reportState() };
+  const sent: unknown[] = [];
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000183",
+    issue: implementer.issue,
+    run,
+    launch: 1,
+    session: implementer.sessionID,
+    summary: "Done.",
+    commit: head,
+    body: report,
+    status: "accepted",
+  };
+  const fetchReport = (async (url, init) => {
+    expect(init?.method).toBe("PUT");
+    expect(new URL(url.toString()).pathname).toBe(
+      `/api/v2/issues/${implementer.issue}/runs/${run}/reports`
+    );
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json(receipt);
+  }) as typeof fetch;
+  const native: PhaseOpRuntime = {
+    ...ops,
+    env,
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
+    handoffReport: (issue, role, given) =>
+      findHandoffReport({
+        ...issue,
+        role,
+        env,
+        jj: async (args) => (args[2] === "@-" ? head : ""),
+        ...(given === undefined ? {} : { report: given }),
+      }),
+  };
+  const task = {
+    run,
+    launch: 1,
+    binding_id: binding,
+    phase: "implementing",
+    report_write_route: "reports",
+  };
+  const completion = { op: "handoff_complete", summary: "Done.", report };
+  await expect(
+    executePhaseOp(native, {
+      ...completion,
+      task_report: { ...task, pull_request: { state: "merged", head: "a".repeat(40) } },
+    })
+  ).rejects.toThrow("the pull request on legion/LEGION-208 merged at");
+  expect(sent).toEqual([]);
+  await expect(
+    executePhaseOp(native, {
+      ...completion,
+      task_report: { ...task, pull_request: { state: "merged", head } },
+    })
+  ).resolves.toEqual(receipt);
+  expect(sent).toEqual([
+    { launch: 1, binding_id: binding, summary: "Done.", commit: head, body: report },
+  ]);
+  expect(routes).toEqual([]);
+});
+
+test("the retro's completion sends plan_rating and plan_reason as planRating and planReason", async () => {
+  const { ops, routes, posted, lookups } = runtime(implementer, stateAtPhase("retro"), {
+    report: RETRO_REPORT,
+    completionPhases: { [implementer.claimToken]: "retro" },
+    retroReports: { [implementer.claimToken]: false },
+  });
   const reason = "The tester found the bug the plan had left out.";
   await expect(
     executePhaseOp(ops, {
@@ -523,7 +2024,7 @@ test("the retro's completion sends plan_rating and plan_reason as planRating and
       plan_reason: reason,
     })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(lookups).toEqual(["retro implementer"]);
+  expect(lookups).toEqual(["retro implementer of retro"]);
   expect(routes).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/grants",
@@ -537,8 +2038,6 @@ test("the retro's completion sends plan_rating and plan_reason as planRating and
     planRating: 4,
     planReason: reason,
   });
-  // 2,000 characters of two UTF-16 units each is a reason of 2,000 characters as the daemon
-  // counts them, and it is sent; so are both ends of the scale.
   for (const [rating, sent] of [
     [1, "😀".repeat(2000)],
     [5, "The plan fit the work."],
@@ -553,41 +2052,32 @@ test("the retro's completion sends plan_rating and plan_reason as planRating and
   }
 });
 
-// Which completion ends the retro is the daemon's to say from phase.Of, never from the issue's
-// phase: the implementer's late completion of retro, once the issue has moved on to merging, is
-// still of retro, so the daemon reads its rating (and its workflow then refuses it
-// HANDOFF_NOT_CURRENT_PHASE, since the retro's completion already stands, and writes no rating of
-// it), and a completion of implementing that carries one is the daemon's to refuse
-// (PLAN_RATING_UNEXPECTED). So the tool sends a rating on a completion at any phase, since a filter
-// on the record's phase would drop a rating the agent believes it gave.
-test("a rating is sent on a completion at any phase: the late retro's at merging, and one at implementing that the daemon refuses PLAN_RATING_UNEXPECTED", async () => {
-  // A retro writes no handoff record, so the pane reports the commit alone for it.
-  const lateHead = "b".repeat(40);
-  const late = runtime(implementer, stateAtPhase("merging"), undefined, { commit: lateHead });
-  const lateReason = "The reviewer's two rounds were the test step the plan had left out.";
+test("a rating is sent on a completion at any phase: the retro beside the merge's at merging, with no commit, and one at implementing, which the daemon takes", async () => {
+  const besideMerge = runtime(implementer, stateAtPhase("merging"), {
+    report: RETRO_REPORT,
+    retroReports: { [implementer.claimToken]: true },
+  });
+  const besideReason = "The reviewer's two rounds were the test step the plan had left out.";
   await expect(
-    executePhaseOp(late.ops, {
+    executePhaseOp(besideMerge.ops, {
       op: "handoff_complete",
       summary: "Retro done.",
       plan_rating: 2,
-      plan_reason: lateReason,
+      plan_reason: besideReason,
     })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(late.lookups).toEqual(["merging implementer"]);
-  expect(late.posted.at(-1)).toEqual({
+  expect(besideMerge.lookups).toEqual([]);
+  expect(besideMerge.posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "Retro done.",
     verdict: "",
-    commit: lateHead,
     planRating: 2,
-    planReason: lateReason,
+    planReason: besideReason,
   });
 
   const early = runtime(implementer, stateAtPhase("implementing"), {
-    status: 400,
-    code: "PLAN_RATING_UNEXPECTED",
-    error:
-      "this completion of phase implementing of LEGION-208 names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded",
+    completionPhases: { [implementer.claimToken]: "implementing" },
+    retroReports: { [implementer.claimToken]: false },
   });
   const earlyReason = "The plan named every file this round changed.";
   await expect(
@@ -597,7 +2087,7 @@ test("a rating is sent on a completion at any phase: the late retro's at merging
       plan_rating: 3,
       plan_reason: earlyReason,
     })
-  ).rejects.toThrow("400 PLAN_RATING_UNEXPECTED");
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
   expect(early.posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "Implemented.",
@@ -606,36 +2096,15 @@ test("a rating is sent on a completion at any phase: the late retro's at merging
     planRating: 3,
     planReason: earlyReason,
   });
-  // The same completion with no rating is taken, so the refusal above is the rating's.
-  await expect(
-    executePhaseOp(early.ops, { op: "handoff_complete", summary: "Implemented." })
-  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
-  expect(early.posted.at(-1)).toEqual({
-    grantId: "grant-for-one-command",
-    summary: "Implemented.",
-    verdict: "",
-    ...REPORT,
-  });
 });
 
-// A rating's rule is the daemon's, and this tool states it again so that it refuses a rating by
-// the field's name before any request. Every case the daemon's golden test answered
-// (`plan-rating-cases.json`, internal/api's TestPlanRatingCasesGolden), parsed with the schema the
-// contract's own test parses it with, goes through the executor as the retro's completion: the
-// tool takes exactly the cases the daemon accepted and posts each rating and reason as it was
-// given, and refuses every other case naming a rating field, with no request sent. Blank is Go's
-// strings.TrimSpace on the daemon's side, not JavaScript's trim; `goBlankPattern`'s doc comment
-// (`@legion/contracts/go-blank`) names the two characters on which the two differ.
 test("the tool takes exactly the ratings the daemon takes, and sends a refused one nowhere", async () => {
   const { cases } = PlanRatingCases.parse(daemonFixture("plan-rating-cases.json"));
   const parted: string[] = [];
   for (const c of cases) {
-    const { ops, routes, posted } = runtime(
-      implementer,
-      stateAtPhase("retro"),
-      undefined,
-      RETRO_REPORT
-    );
+    const { ops, routes, posted } = runtime(implementer, stateAtPhase("retro"), {
+      report: RETRO_REPORT,
+    });
     const rating = {
       ...(c.planRating === undefined ? {} : { plan_rating: c.planRating }),
       ...(c.planReason === undefined ? {} : { plan_reason: c.planReason }),
@@ -669,26 +2138,6 @@ test("the tool takes exactly the ratings the daemon takes, and sends a refused o
   expect(parted).toEqual([]);
 });
 
-// The description is where every host's agent reads what the completion that ends the retro
-// carries: the two fields, the skill that states the rule, and the daemon's refusals of a rating,
-// each by name. The scale's two numbers stand elsewhere in the description as well, so a check of
-// them here could not fail by its cause; the refusals of 0 and 6 and the daemon's golden cases
-// above hold the scale.
-test("the description names the retro's rating fields, its skill and the daemon's refusals of a rating", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const missing = namesMissing(description, [
-    "`plan_rating`",
-    "`plan_reason`",
-    "skill://legion-retro",
-    "PLAN_RATING_UNEXPECTED",
-    "PLAN_RATING_INPUT",
-    "PLAN_RATING_REQUIRED",
-  ]);
-  expect(missing).toEqual([]);
-});
-
-// Contract 219: a tester's fail names the step its task returns to, `return_to`, which goes on the
-// wire as the daemon's `returnTo`; a completion that names none sends none.
 test("a tester's fail sends return_to as returnTo", async () => {
   const tester = { ...implementer, role: "tester" as const };
   const { ops, routes, posted, lookups } = runtime(tester, stateAtPhase("testing"));
@@ -717,39 +2166,230 @@ test("a tester's fail sends return_to as returnTo", async () => {
   expect(posted.at(-1)).not.toHaveProperty("returnTo");
 });
 
-// The description is where the tester reads what its fail may carry and what the daemon refuses:
-// the field and the daemon's three codes, each by name.
-test("the description names return_to and the daemon's three refusals of it", () => {
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const missing = namesMissing(description, [
-    "`return_to`",
-    "RETURN_TO_NEEDS_FAIL",
-    "INVALID_RETURN_TO",
-    "RETURN_REFUSED",
+const checker: ClaimCapability = {
+  ...implementer,
+  role: "checker",
+  claimToken: "legion-legion-legion-208-checker",
+};
+
+test("a plan role's completion sends its verdict and the commit it stands on, and no report", async () => {
+  const standing = "c".repeat(40);
+  const { ops, routes, posted } = runtime(checker, stateAtPhase("step"), {
+    completionPhases: { [checker.claimToken]: "step" },
+  });
+  const pane: PhaseOpRuntime = {
+    ...ops,
+    handoffReport: (issue, role, given) =>
+      findHandoffReport({
+        ...issue,
+        role,
+        env: { LEGION_WORKSPACE: "/workspace", LEGION_ISSUE: "LEGION-208" },
+        jj: async () => standing,
+        ...(given === undefined ? {} : { report: given }),
+      }),
+  };
+  await expect(
+    executePhaseOp(pane, { op: "handoff_complete", summary: "Checked.", verdict: "pass" })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(routes).toEqual([
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
   ]);
-  expect(missing).toEqual([]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Checked.",
+    verdict: "pass",
+    commit: standing,
+  });
 });
 
-// A host that carries request_backward_move or read_build states it in its own text with the
-// sentence `PHASE_OP_SENTENCES` gives it. The move's sentence names the move's fields, each
-// backticked, and accepting, the phase an architect moves its issue back from; the build's names
-// null, the contract read_build answers where the daemon states none. Each name is held in its
-// own sentence: a host's whole description names `issue` and accepting in other sentences too
-// (read_record's and sign_off's), where a check of them could not fail.
-test("request_backward_move's sentence names its fields and the phase an architect moves from, and read_build's names null", () => {
-  const fields: readonly PhaseOpField[] = ["to", "reason", "issue"];
-  const accepting: LegionPhase = "accepting";
-  const move = [...fields.map((field) => `\`${field}\``), accepting];
-  expect({
-    move: namesMissing(PHASE_OP_SENTENCES.requestBackwardMove, move),
-    build: namesMissing(PHASE_OP_SENTENCES.readBuild, ["null"]),
-  }).toEqual({ move: [], build: [] });
+test("a custom check without a pull request can report the input head without its task copy", async () => {
+  const head = "a".repeat(40);
+  const report = JSON.stringify({ head, summary: "Checked the recorded input." });
+  for (const mode of [
+    "no pull request",
+    "pull request arrived during the check",
+    "prepared copy",
+  ]) {
+    const prepared = mode === "prepared copy";
+    const { ops, posted } = runtime(
+      checker,
+      stateAtPhase("step", {
+        tasks: [
+          {
+            id: "b",
+            state: "running",
+            phase: "step",
+            role: "checker",
+            claim: checker.claimToken,
+            branch: "legion/LEGION-208.b",
+            ...(mode === "no pull request"
+              ? {}
+              : { pullRequest: { repo: "acme/widgets", number: 7 } }),
+          },
+        ],
+      }),
+      { completionPhases: { [checker.claimToken]: "step" } }
+    );
+    const standing = "b".repeat(40);
+    const pane: PhaseOpRuntime = {
+      ...ops,
+      handoffReport: (issue, role, given) =>
+        findHandoffReport({
+          ...issue,
+          role,
+          env: ops.env ?? {},
+          jj: async () => {
+            if (!prepared) throw new Error("the read-only task copy was not created");
+            return standing;
+          },
+          ...(given === undefined ? {} : { report: given }),
+        }),
+    };
+    await expect(
+      executePhaseOp(pane, {
+        op: "handoff_complete",
+        summary: "Checked.",
+        verdict: "pass",
+        ...(prepared ? {} : { report }),
+      })
+    ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Checked.",
+      verdict: "pass",
+      commit: prepared ? standing : head,
+    });
+  }
 });
 
-// Workers named their own issue on handoff_complete and left it off read_record, and both were
-// refused: 1,515 failed calls in the 48 h to 2026-11-10 17:40Z in INFRA's sessions alone
-// (dispatch://INFRA-2824). A read that names no issue now reads the claim's own, a read that names
-// one still reads that one, and a completion takes the claim's own issue and refuses any other.
+test("request_backward_move sends return_to as returnTo", async () => {
+  const { ops, routes, posted } = runtime(checker, stateAtPhase("step"));
+  await expect(
+    executePhaseOp(ops, {
+      op: "request_backward_move",
+      to: "step",
+      reason: "The check needs the earlier checker's report again.",
+      return_to: 2,
+    })
+  ).resolves.toEqual({});
+  expect(routes).toEqual(["/legion/v1/grants", "/legion/v1/phase/backward"]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    to: "step",
+    reason: "The check needs the earlier checker's report again.",
+    returnTo: 2,
+  });
+  await executePhaseOp(ops, { op: "request_backward_move", to: "implementing", reason: "Red." });
+  expect(posted.at(-1)).not.toHaveProperty("returnTo");
+  await expect(
+    executePhaseOp(ops, { op: "request_backward_move", to: "step", reason: "r", return_to: 0 })
+  ).rejects.toThrow(
+    "request_backward_move's return_to is a whole number of 1 or more: the place of a step of your task, 1 for its first"
+  );
+});
+
+test("request_backward_move reports an older daemon's refusal of step and return_to", async () => {
+  const posted: Record<string, unknown>[] = [];
+  const older = (async (input, init) => {
+    const route = new URL(input.toString()).pathname;
+    if (route === "/legion/v1/grants") return Response.json(daemonFixture("grant.json"));
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    posted.push(body);
+    if ("returnTo" in body) {
+      return Response.json(
+        { error: 'invalid request body: json: unknown field "returnTo"' },
+        { status: 400 }
+      );
+    }
+    if (body.to === "step") {
+      return Response.json({ code: "INVALID_PHASE", error: "to is not a phase" }, { status: 400 });
+    }
+    return Response.json({});
+  }) as typeof fetch;
+  const ops: PhaseOpRuntime = {
+    ...runtime(implementer, stateAtPhase("testing")).ops,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: older,
+    }),
+  };
+  await expect(
+    executePhaseOp(ops, { op: "request_backward_move", to: "step", reason: "Red." })
+  ).rejects.toThrow(
+    "POST /legion/v1/phase/backward failed with 400 INVALID_PHASE: to is not a phase"
+  );
+  await expect(
+    executePhaseOp(ops, {
+      op: "request_backward_move",
+      to: "implementing",
+      reason: "Red.",
+      return_to: 1,
+    })
+  ).rejects.toThrow(
+    'POST /legion/v1/phase/backward failed with 400: invalid request body: json: unknown field "returnTo"'
+  );
+  expect(posted.map(({ to, returnTo }) => ({ to, returnTo }))).toEqual([
+    { to: "step", returnTo: undefined },
+    { to: "implementing", returnTo: 1 },
+  ]);
+});
+
+test("request_backward_move sends the task it names as task", async () => {
+  const architect = runtime({ ...implementer, role: "architect" });
+  await expect(
+    executePhaseOp(architect.ops, {
+      op: "request_backward_move",
+      issue: "LEGION-208",
+      to: "implementing",
+      reason: "Task b's change misses its spec.",
+      task: "b",
+    })
+  ).resolves.toEqual({});
+  expect(architect.routes).toEqual(["/legion/v1/grants", "/legion/v1/phase/backward"]);
+  expect(architect.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    to: "implementing",
+    reason: "Task b's change misses its spec.",
+    issue: "LEGION-208",
+    task: "b",
+  });
+  const worker = runtime();
+  await executePhaseOp(worker.ops, {
+    op: "request_backward_move",
+    to: "implementing",
+    reason: "Red.",
+    task: " a ",
+  });
+  expect(worker.posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    to: "implementing",
+    reason: "Red.",
+    task: "a",
+  });
+  await executePhaseOp(worker.ops, {
+    op: "request_backward_move",
+    to: "implementing",
+    reason: "Red.",
+  });
+  expect(worker.posted.at(-1)).not.toHaveProperty("task");
+  const sent = worker.routes.length;
+  for (const task of [" ", 7]) {
+    await expect(
+      executePhaseOp(worker.ops, {
+        op: "request_backward_move",
+        to: "implementing",
+        reason: "r",
+        task,
+      })
+    ).rejects.toThrow(
+      "request_backward_move's task must be the non-blank id of a task of the issue's plan"
+    );
+  }
+  expect(worker.routes).toHaveLength(sent);
+});
+
 test("read_record with no issue answers the claim's own record; handoff_complete takes its own issue and refuses another", async () => {
   const { ops, routes, posted } = runtime();
   const state = daemonFixture("state.json") as { issues: Record<string, unknown> };
@@ -771,8 +2411,6 @@ test("read_record with no issue answers the claim's own record; handoff_complete
       "handoff_complete reports this session's own issue LEGION-208; leave issue out, or name LEGION-208, not LEGION-209"
     )
   );
-  // The refusal read no record and minted no grant: the four routes are the four reads', each
-  // one of the record route the read names its issue on.
   expect(routes).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/issues/LEGION-208/record",
@@ -780,7 +2418,6 @@ test("read_record with no issue answers the claim's own record; handoff_complete
     "/legion/v1/issues/LEGION-209/record",
   ]);
   expect(posted).toEqual([]);
-  // A completion naming its own issue posts exactly what one leaving it out posts.
   await expect(
     executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
   ).resolves.toEqual(daemonFixture("handoff-complete.json"));
@@ -794,9 +2431,6 @@ test("read_record with no issue answers the claim's own record; handoff_complete
   }
 });
 
-/** `state.json` with a key no schema names at four depths: the top level, one issue, one worker's
- * claim — the path INFRA-1048's incident took, where one key of a daemon a contract ahead
- * failed every `legion` call — and the locator below that claim. */
 function stateWithKeysNoSchemaNames(): Record<string, unknown> {
   const state = daemonFixture("state.json");
   const issues = state.issues as Record<string, Record<string, unknown>>;
@@ -832,8 +2466,6 @@ test("a record carrying keys no schema names at three depths is read, and read_r
   const golden = daemonFixture("state.json") as { issues: Record<string, unknown> };
   const { ops, routes } = runtime(implementer, stateWithKeysNoSchemaNames());
 
-  // Awaited rather than `.resolves`, so a refusal of a key the reader must ignore is reported
-  // with the path it named.
   expect(await executePhaseOp(ops, { op: "read_record", issue: "LEGION-208" })).toEqual({
     record: golden.issues["LEGION-208"],
   });
@@ -848,29 +2480,159 @@ test("a record carrying keys no schema names at three depths is read, and read_r
   ]);
 });
 
-test("a root architect's handoff_complete is refused as unavailable before its own fields are checked, after any field it never takes", async () => {
-  const root = runtime({ ...implementer, role: "architect" });
-  const refusal =
-    "handoff_complete is not available to a root architect session, which runs no phase";
-  for (const input of [
-    { op: "handoff_complete" },
-    { op: "handoff_complete", summary: "x" },
-    { op: "handoff_complete", summary: " ", verdict: "maybe" },
-  ]) {
-    await expect(executePhaseOp(root.ops, input)).rejects.toThrow(new Error(refusal));
+const ROOT_REFUSAL =
+  "handoff_complete is not available to a root architect session but for the retro it does as the owner of a task that merges with no implementation step: its completion of the phase retro, where the daemon's record names that phase for this claim, or its report of a retro the record says this claim serves, sent with no check_opened_at";
+
+test("a root architect's completion whose record says its claim serves no retro is refused, rated or not, with nothing minted", async () => {
+  for (const served of [false, undefined]) {
+    for (const input of [
+      { op: "handoff_complete", summary: "Done." },
+      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+      {
+        op: "handoff_complete",
+        summary: "Retro done.",
+        plan_rating: 4,
+        plan_reason: "The plan fit the work.",
+      },
+    ]) {
+      const root = runtime({ ...implementer, role: "architect" }, stateAtPhase("merging"), {
+        completionPhases: { [implementer.claimToken]: "merging" },
+        retroReports: served === undefined ? {} : { [implementer.claimToken]: served },
+      });
+      await expect(executePhaseOp(root.ops, input), `${served}`).rejects.toThrow(
+        new Error(ROOT_REFUSAL)
+      );
+      expect(root.routes, `${served}`).toEqual(["/legion/v1/issues/LEGION-208/record"]);
+      expect(root.claims, `${served}`).toEqual([implementer.claimToken]);
+    }
   }
-  await expect(executePhaseOp(root.ops, { op: "handoff_complete", phase: "plan" })).rejects.toThrow(
-    new Error(
-      `handoff_complete does not accept field "phase"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to; ${refusal}`
-    )
-  );
+  const check = runtime({ ...implementer, role: "architect" }, stateAtPhase("done"), {
+    retroReports: { [implementer.claimToken]: true },
+  });
+  await expect(
+    executePhaseOp(check.ops, {
+      op: "handoff_complete",
+      summary: "Looked.",
+      verdict: "pass",
+      check_opened_at: CHECK_OPENED,
+      look_id: LOOK_ID,
+    })
+  ).rejects.toThrow(new Error(ROOT_REFUSAL));
+  expect(check.routes).toEqual([]);
+});
+
+test.each([
+  ["unrated", {}],
+  ["rated", { plan_rating: 4, plan_reason: "The plan fit the work." }],
+] as const)(
+  "a root architect's %s completion of the phase retro, whose record names that phase and no retro it serves, takes the step path",
+  async (_, rating) => {
+    const { ops, routes, posted, lookups } = runtime(
+      { ...implementer, role: "architect" },
+      stateAtPhase("retro"),
+      {
+        report: RETRO_REPORT,
+        completionPhases: { [implementer.claimToken]: "retro" },
+        retroReports: { [implementer.claimToken]: false },
+      }
+    );
+    await expect(
+      executePhaseOp(ops, { op: "handoff_complete", summary: "Retro done.", ...rating })
+    ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+    expect(lookups).toEqual(["retro architect of retro"]);
+    expect(routes).toEqual([
+      "/legion/v1/issues/LEGION-208/record",
+      "/legion/v1/grants",
+      "/legion/v1/handoff/complete",
+    ]);
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Retro done.",
+      verdict: "",
+      ...RETRO_REPORT,
+      ...("plan_rating" in rating
+        ? { planRating: rating.plan_rating, planReason: rating.plan_reason }
+        : {}),
+    });
+  },
+  210_000
+);
+
+test("a root architect's handoff_complete with a field problem is refused for that field before any request", async () => {
+  const root = runtime({ ...implementer, role: "architect" });
+  for (const [input, message] of [
+    [{ op: "handoff_complete" }, "handoff_complete requires summary"],
+    [{ op: "handoff_complete", summary: "x", plan_rating: 4 }, "plan_rating without plan_reason"],
+    [
+      { op: "handoff_complete", phase: "plan" },
+      /^handoff_complete does not accept field "phase"; it takes /,
+    ],
+  ] as const) {
+    await expect(executePhaseOp(root.ops, input)).rejects.toThrow(message);
+  }
   expect(root.routes).toEqual([]);
 });
 
-// A refusal that named only the field refused left the agent to guess the call again. An
-// architect sent a `reason` to an operation that took only `issue`, and a worker sent
-// ready_for_update an `issue`. Each was told no more than that the field is refused. A refusal
-// names, once after every field it refuses, the fields the operation takes.
+test("a root architect's retro report with no plan rating, whose record says its claim serves that retro, is posted with no commit", async () => {
+  const { ops, routes, posted, lookups } = runtime(
+    { ...implementer, role: "architect" },
+    stateAtPhase("merging"),
+    {
+      report: RETRO_REPORT,
+      completionPhases: { [implementer.claimToken]: "merging" },
+      retroReports: { [implementer.claimToken]: true },
+    }
+  );
+  await expect(
+    executePhaseOp(ops, { op: "handoff_complete", summary: "Retro done." })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(lookups).toEqual([]);
+  expect(routes).toEqual([
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+  ]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro done.",
+    verdict: "",
+  });
+});
+
+test("a root architect's rated retro report, whose record says its claim serves that retro, is posted with its rating and no commit", async () => {
+  const { ops, routes, posted, lookups } = runtime(
+    { ...implementer, role: "architect" },
+    stateAtPhase("merging"),
+    {
+      report: RETRO_REPORT,
+      completionPhases: { [implementer.claimToken]: "merging" },
+      retroReports: { [implementer.claimToken]: true },
+    }
+  );
+  const reason = "The plan fit the work.";
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(lookups).toEqual([]);
+  expect(routes).toEqual([
+    "/legion/v1/issues/LEGION-208/record",
+    "/legion/v1/grants",
+    "/legion/v1/handoff/complete",
+  ]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro done.",
+    verdict: "",
+    planRating: 4,
+    planReason: reason,
+  });
+});
+
 test("a field an op does not take is refused naming the fields the op takes", async () => {
   const { ops, routes } = runtime();
   const refusals = [
@@ -880,22 +2642,20 @@ test("a field an op does not take is refused naming the fields the op takes", as
     ],
     [
       { op: "read_record", issue: "LEGION-208", reason: "why" },
-      'read_record does not accept field "reason"; it takes issue',
-    ],
-    [
-      { op: "handoff_complete", summary: "x", phase: "plan", other: 1 },
-      'handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes summary, issue, verdict, wake_at, check_opened_at, look_id, plan_rating, plan_reason, return_to',
+      'read_record does not accept field "reason"; it takes issue, plan_in_force',
     ],
   ] as const;
   for (const [input, message] of refusals) {
     await expect(executePhaseOp(ops, input)).rejects.toThrow(new Error(message));
   }
+  await expect(
+    executePhaseOp(ops, { op: "handoff_complete", summary: "x", phase: "plan", other: 1 })
+  ).rejects.toThrow(
+    /^handoff_complete does not accept field "phase"; handoff_complete does not accept field "other"; it takes [^;]*\btask_report\b/
+  );
   expect(routes).toEqual([]);
 });
 
-/** LEGION-208 closed by its merge, its production check open on its second look, as the daemon's
- * state shows it (`check` on the issue record): `role` is the role the check records as the one
- * that works it, and `last` false says a look follows this one. */
 const openCheck = {
   repo: "acme/widgets",
   pullRequest: 1239,
@@ -913,16 +2673,12 @@ const openCheck = {
   last: false,
 };
 
-/** The record of a closed issue whose check is open, `fields` over the check above. */
 const checkRecord = (fields: Record<string, unknown> = {}) => ({
   check: { ...openCheck, ...fields },
 });
 
-/** The time a pending report names for its next look. */
 const NEXT_LOOK = "2026-09-29T09:00:00Z";
 
-/** A runtime whose daemon shows LEGION-208 in `done` with `record` on it, recording each request
- * body posted. `refusal` is what the daemon answers the completion with, success when none. */
 function closedRuntime(
   claim: ClaimCapability,
   record: Record<string, unknown>,
@@ -952,8 +2708,8 @@ function closedRuntime(
     }),
     claim,
     build: BUILD,
-    handoffReport: async (phase, role) => {
-      throw new Error(`no handoff report expected for the ${role} at ${phase}`);
+    handoffReport: async (issue, role) => {
+      throw new Error(`no handoff report expected for the ${role} at ${issue.phase}`);
     },
     branchHead: async () => {
       throw new Error("no branch-head lookup expected");
@@ -964,9 +2720,6 @@ function closedRuntime(
 
 test("a report on the production check the claim's own role works carries a verdict and no commit, and a pending its next look", async () => {
   const { ops, posted } = closedRuntime(implementer, checkRecord());
-  // Each of the three verdicts is posted with a fresh grant, the summary, the look id and no
-  // commit: no handoff was written and nothing pushed, so the lookup is never asked. The pending
-  // names the next look, which travels as the daemon's own `wakeAt`.
   for (const verdict of ["pending", "pass", "fail"]) {
     const wake = verdict === "pending" ? { wake_at: NEXT_LOOK } : {};
     await expect(
@@ -1046,16 +2799,8 @@ test("a named check absent from the record is still posted for the daemon's CHEC
   });
 });
 
-// A rating belongs to the completion that ends the retro alone, and a report on a production check
-// is not that completion. The tool sends it all the same, so the daemon refuses it by its code,
-// rather than the tool dropping a rating the agent believes it gave.
-test("a rating on a production check's report is sent, and the daemon's PLAN_RATING_UNEXPECTED reaches the agent", async () => {
-  const { ops, posted } = closedRuntime(implementer, checkRecord(), {
-    status: 400,
-    code: "PLAN_RATING_UNEXPECTED",
-    error:
-      "this report on look 2 of LEGION-208's production check names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded",
-  });
+test("a rating on a production check's report is sent as given", async () => {
+  const { ops, posted } = closedRuntime(implementer, checkRecord());
   await expect(
     executePhaseOp(ops, {
       op: "handoff_complete",
@@ -1066,7 +2811,7 @@ test("a rating on a production check's report is sent, and the daemon's PLAN_RAT
       plan_rating: 4,
       plan_reason: "The plan fit the work.",
     })
-  ).rejects.toThrow("400 PLAN_RATING_UNEXPECTED");
+  ).resolves.toEqual({});
   expect(posted.at(-1)).toEqual({
     grantId: "grant-for-one-command",
     summary: "Look 2: pass.",
@@ -1141,19 +2886,13 @@ test("the daemon, not the record's last-look flag, decides whether a pending nee
   });
 });
 
-// The retro Legion runs after a close reports on a done issue too, and its report is the
-// completion that carries the rating of the plan with its reason and no verdict (INFRA-5602's
-// P12). The record shows the production check, not the retro, and the two can be open together:
-// a child whose pull request merged before its architect's done keeps the tester for the check
-// and the implementer for the retro. So a completion with a rating and no verdict is posted as the
-// retro's report whatever check the record shows, the check of the session's own role or of
-// another role's, with no verdict, no commit and no wake, and the daemon says from the claim's own
-// assignment whether it serves that retro. Nothing is looked up: a retro after a close writes no
-// handoff and pushes nothing.
 test("a retro report on a done issue with an open check posts the rating and no verdict", async () => {
   const reason = "The plan named the tests the change needed.";
   for (const role of ["implementer", "tester"]) {
-    const { ops, posted } = closedRuntime(implementer, checkRecord({ role }));
+    const { ops, posted } = closedRuntime(implementer, {
+      ...checkRecord({ role }),
+      completionRetroReport: true,
+    });
     await expect(
       executePhaseOp(ops, {
         op: "handoff_complete",
@@ -1172,20 +2911,182 @@ test("a retro report on a done issue with an open check posts the rating and no 
   }
 });
 
-// Without check_opened_at, a completion on a done issue with neither a verdict nor a rating is no
-// retro report and no check report: it follows the step completion path, looking up its handoff
-// report and posting to the daemon, which refuses it PLAN_RATING_REQUIRED from the agent of an open
-// retro after the close and CHECK_LOOK_NOT_SERVED from any other session.
+test("an unrated retro report on a done issue, whose record names no completionPhase, is posted with no verdict and no commit", async () => {
+  for (const role of ["implementer", "tester"]) {
+    const { ops, posted } = closedRuntime(implementer, {
+      ...checkRecord({ role }),
+      completionRetroReport: true,
+    });
+    await expect(
+      executePhaseOp(ops, { op: "handoff_complete", summary: "Retro after the close done." })
+    ).resolves.toEqual({});
+    expect(posted.at(-1), role).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Retro after the close done.",
+      verdict: "",
+    });
+  }
+});
+
+test("the report of a retro beside the merge posts the rating with no commit and no handoff lookup, in merging and on a done issue", async () => {
+  const reason = "The plan named the tests the change needed.";
+  for (const at of ["merging", "done"]) {
+    const { ops, lookups, posted } = runtime(implementer, stateAtPhase(at), {
+      report: RETRO_REPORT,
+      completionPhases: { [implementer.claimToken]: "retro" },
+      retroReports: { [implementer.claimToken]: true },
+    });
+    await expect(
+      executePhaseOp(ops, {
+        op: "handoff_complete",
+        summary: "Retro beside the merge done.",
+        plan_rating: 4,
+        plan_reason: reason,
+      })
+    ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+    expect(posted.at(-1), at).not.toHaveProperty("commit");
+    expect(posted.at(-1), at).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Retro beside the merge done.",
+      verdict: "",
+      planRating: 4,
+      planReason: reason,
+    });
+    expect(lookups, at).toEqual([]);
+  }
+
+  const merger = runtime({ ...implementer, role: "merger" }, stateAtPhase("merging"), {
+    report: { commit: "d".repeat(40) },
+    completionPhases: { [implementer.claimToken]: "merging" },
+    retroReports: { [implementer.claimToken]: false },
+  });
+  await executePhaseOp(merger.ops, {
+    op: "handoff_complete",
+    summary: "Merged.",
+    plan_rating: 4,
+    plan_reason: reason,
+  });
+  expect(merger.lookups).toEqual(["merging merger of merging"]);
+  expect(merger.posted.at(-1)).toMatchObject({ commit: "d".repeat(40), planRating: 4 });
+});
+
+test("the report of a retro beside the merge posts no handoff and no commit while its issue is held from merging", async () => {
+  const reason = "The plan named the tests the change needed.";
+  const { ops, lookups, posted } = runtime(
+    implementer,
+    stateAtPhase("held", { heldFrom: "merging", holdReason: "escalated" }),
+    {
+      completionPhases: { [implementer.claimToken]: "retro" },
+      retroReports: { [implementer.claimToken]: true },
+    }
+  );
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro beside the merge done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(lookups).toEqual([]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro beside the merge done.",
+    verdict: "",
+    planRating: 4,
+    planReason: reason,
+  });
+});
+
+test("the report of a retro beside the merge posts no handoff and no commit while its issue stands in verifying, and the merger's rated completion there takes a step's path", async () => {
+  const reason = "The plan named the tests the change needed.";
+  const { ops, lookups, posted } = runtime(implementer, stateAtPhase("verifying"), {
+    report: REPORT,
+    completionPhases: { [implementer.claimToken]: "retro" },
+    retroReports: { [implementer.claimToken]: true },
+  });
+  await expect(
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro beside the merge done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    })
+  ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+  expect(lookups).toEqual([]);
+  expect(posted.at(-1)).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro beside the merge done.",
+    verdict: "",
+    planRating: 4,
+    planReason: reason,
+  });
+
+  const merger = runtime({ ...implementer, role: "merger" }, stateAtPhase("verifying"), {
+    report: { commit: "d".repeat(40) },
+    completionPhases: { [implementer.claimToken]: "merging" },
+    retroReports: { [implementer.claimToken]: false },
+  });
+  await executePhaseOp(merger.ops, {
+    op: "handoff_complete",
+    summary: "Merged.",
+    plan_rating: 4,
+    plan_reason: reason,
+  });
+  expect(merger.lookups).toEqual(["verifying merger of merging"]);
+  expect(merger.posted.at(-1)).toMatchObject({ commit: "d".repeat(40), planRating: 4 });
+});
+
+test("the report of a retro beside the merge is no route for a parent held for its children, which takes a step's path from either hold", async () => {
+  const reason = "The plan named the tests the change needed.";
+  const sent = [];
+  for (const heldFrom of ["merging", "retro"] as const) {
+    const { ops, lookups, posted } = runtime(
+      implementer,
+      stateAtPhase("held", { heldFrom, holdReason: "children" }),
+      {
+        completionPhases: { [implementer.claimToken]: "implementing" },
+        retroReports: { [implementer.claimToken]: false },
+      }
+    );
+    await executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro beside the merge done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    });
+    sent.push({ heldFrom, lookups, posted: posted.at(-1) });
+  }
+  const [fromMerging, fromRetro] = sent;
+  expect(fromRetro.lookups).toEqual(["held implementer of implementing"]);
+  expect(fromRetro.posted).toEqual({
+    grantId: "grant-for-one-command",
+    summary: "Retro beside the merge done.",
+    verdict: "",
+    ...REPORT,
+    planRating: 4,
+    planReason: reason,
+  });
+  expect({ lookups: fromMerging.lookups, posted: fromMerging.posted }).toEqual({
+    lookups: fromRetro.lookups,
+    posted: fromRetro.posted,
+  });
+});
+
 test("a completion with neither a verdict nor a rating on a done issue follows the step completion path", async () => {
   for (const role of ["implementer", "tester"] as const) {
     const { ops, lookups, posted } = runtime(
       implementer,
-      stateAtPhase("done", checkRecord({ role }))
+      stateAtPhase("done", checkRecord({ role })),
+      {
+        completionPhases: { [implementer.claimToken]: "implementing" },
+        retroReports: { [implementer.claimToken]: true },
+      }
     );
     await expect(
       executePhaseOp(ops, { op: "handoff_complete", summary: "Retro after the close done." })
     ).resolves.toEqual({});
-    expect(lookups).toEqual(["done implementer"]);
+    expect(lookups).toEqual(["done implementer of implementing"]);
     expect(posted.at(-1)).toEqual({
       grantId: "grant-for-one-command",
       summary: "Retro after the close done.",
@@ -1195,8 +3096,38 @@ test("a completion with neither a verdict nor a rating on a done issue follows t
   }
 });
 
-test("the check's last look asks for no wake: a pending there is posted without one", async () => {
-  const { ops, posted } = closedRuntime(implementer, checkRecord({ last: true }));
+test("a rated completion whose record does not say its claim serves a retro takes the step path, whatever the issue's phase and the role", async () => {
+  const reason = "The plan named the tests the change needed.";
+  for (const [at, served] of [
+    ["done", false],
+    ["done", undefined],
+    ["merging", false],
+    ["merging", undefined],
+  ] as const) {
+    const { ops, lookups, posted } = runtime(implementer, stateAtPhase(at), {
+      completionPhases: { [implementer.claimToken]: "implementing" },
+      retroReports: served === undefined ? {} : { [implementer.claimToken]: served },
+    });
+    await executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Retro done.",
+      plan_rating: 4,
+      plan_reason: reason,
+    });
+    expect(lookups, `${at} ${served}`).toEqual([`${at} implementer of implementing`]);
+    expect(posted.at(-1), `${at} ${served}`).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Retro done.",
+      verdict: "",
+      ...REPORT,
+      planRating: 4,
+      planReason: reason,
+    });
+  }
+});
+
+test("a pending check report asks for no wake: it is posted without one", async () => {
+  const { ops, posted } = closedRuntime(implementer, checkRecord());
   await expect(
     executePhaseOp(ops, {
       op: "handoff_complete",
@@ -1246,13 +3177,6 @@ test("wake_at is a check report's: a phase completion carrying one is refused, s
   expect(lookups).toEqual([]);
 });
 
-// The daemon refuses a phase completion that gives a look id (CHECK_LOOK_ID_UNEXPECTED), so the
-// tool refuses it first, as it refuses a wake there: the agent that meant a report is told so,
-// and no record is read and no grant minted for a call the daemon would refuse. The daemon answers
-// the look id before it refuses a pending verdict (TESTER_VERDICT_REQUIRED), a return_to without
-// the verdict fail (RETURN_TO_NEEDS_FAIL) or a wake (CHECK_WAKE_UNEXPECTED) (answerCompletion in
-// the daemon's internal/api/handoff.go), and so does the tool: a call that gives a look id beside
-// any of them is refused for its look id.
 test("look_id is a check report's: a completion giving one without check_opened_at is refused before any request", async () => {
   for (const verdict of [
     { verdict: "pass" },
@@ -1300,8 +3224,6 @@ test("request_backward_move names the issue an architect returns from accepting,
       throw new Error("no branch-head lookup expected");
     },
   });
-  // The tree's architect (its grant serves the whole tree) names the child it sends back; a
-  // sub-architect's role is architect too.
   for (const architect of [
     { ...implementer, role: "architect" as const },
     { ...implementer, role: "architect" as const, issue: "LEGION-209" },
@@ -1328,8 +3250,6 @@ test("request_backward_move names the issue an architect returns from accepting,
       })
     ).rejects.toThrow(new Error("request_backward_move requires issue"));
   }
-  // A phase worker leaves the issue out, or names its own; another issue is refused before any
-  // request, as the daemon would refuse it (ISSUE_NOT_GRANTS).
   const before = posted.length;
   await expect(
     executePhaseOp(runtimeFor(implementer), {
@@ -1370,14 +3290,163 @@ test("request_backward_move names the issue an architect returns from accepting,
   expect(posted).toHaveLength(before + 4);
 });
 
-test("read_record answers the record of any issue the caller names, or the claim's own when it names none, and names an issue the daemon has none for; request_backward_move posts with a fresh grant", async () => {
+const HEAD_SEEN = "3f2a9c41d0b7e6a85c1f4d2e9b0a7c6d5e4f3a2b";
+const DEFECT_REPORT = {
+  op: "report_defect",
+  issue: "LEGION-208",
+  defect: "The merged widget drops its last row: `bun test widget` fails on row 12.",
+  head: HEAD_SEEN,
+} as const;
+
+const reportWithout = (field: keyof typeof DEFECT_REPORT): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(DEFECT_REPORT).filter(([name]) => name !== field));
+
+const HEAD_REFUSAL =
+  "report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: 40 lowercase hex characters, or 64 for a SHA-256 repository";
+
+test("report_defect refuses each field it requires by name, and a head that is no full lower-case commit, before any daemon request", async () => {
   const { ops, routes } = runtime();
+  for (const [input, message] of [
+    [reportWithout("issue"), "report_defect requires issue"],
+    [{ ...DEFECT_REPORT, issue: "  " }, "report_defect requires issue"],
+    [reportWithout("defect"), "report_defect requires defect"],
+    [{ ...DEFECT_REPORT, defect: " \n\t" }, "report_defect requires defect"],
+    [reportWithout("head"), "report_defect requires head"],
+    [{ ...DEFECT_REPORT, head: " " }, "report_defect requires head"],
+    [{ ...DEFECT_REPORT, head: HEAD_SEEN.toUpperCase() }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: HEAD_SEEN.slice(0, 39) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: `${HEAD_SEEN}0` }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: "3f2a9c4" }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: "g".repeat(40) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: "c7".repeat(32).slice(0, 63) }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: `${"c7".repeat(32)}0` }, HEAD_REFUSAL],
+    [{ ...DEFECT_REPORT, head: "C7".repeat(32) }, HEAD_REFUSAL],
+    [
+      { ...DEFECT_REPORT, check: " " },
+      "report_defect's check is the block id of one of the issue's checks",
+    ],
+    [
+      { op: "report_defect" },
+      "report_defect requires issue; report_defect requires defect; report_defect requires head",
+    ],
+    [{ ...DEFECT_REPORT, reason: "r" }, 'report_defect does not accept field "reason"'],
+  ] as const) {
+    await expect(executePhaseOp(ops, input)).rejects.toThrow(message);
+  }
+  expect(routes).toEqual([]);
+});
+
+test("report_defect mints a grant, posts the defect, its head and its check, and answers the daemon's answer", async () => {
+  const posted: { readonly route: string; readonly body: unknown }[] = [];
+  const recorded = { defect: "41", state: "recorded", nextChange: 4 };
+  const stub = (async (input, init) => {
+    const route = new URL(input.toString()).pathname;
+    posted.push({
+      route,
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    });
+    if (route === "/legion/v1/grants") return Response.json(daemonFixture("grant.json"));
+    return Response.json(recorded);
+  }) as typeof fetch;
+  const runtimeFor = (claim: ClaimCapability): PhaseOpRuntime => ({
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: stub,
+    }),
+    claim,
+    build: BUILD,
+    handoffReport: async () => {
+      throw new Error("no handoff report expected");
+    },
+    branchHead: async () => {
+      throw new Error("no branch-head lookup expected");
+    },
+  });
+  const grant = {
+    route: "/legion/v1/grants",
+    body: {
+      sessionId: "ses_implementer",
+      secret: "U2VjcmV0",
+      tree: "LEGION-208",
+      issue: "LEGION-208",
+    },
+  };
+
+  for (const role of ["implementer", "merger", "architect"] as const) {
+    posted.length = 0;
+    await expect(
+      executePhaseOp(runtimeFor({ ...implementer, role }), DEFECT_REPORT)
+    ).resolves.toEqual(recorded);
+    expect(posted).toEqual([
+      grant,
+      {
+        route: "/legion/v1/defects/report",
+        body: {
+          grantId: "grant-for-one-command",
+          issue: "LEGION-208",
+          defect: DEFECT_REPORT.defect,
+          head: HEAD_SEEN,
+        },
+      },
+    ]);
+  }
+  posted.length = 0;
+  await expect(
+    executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, check: "c-after" })
+  ).resolves.toEqual(recorded);
+  expect(posted.at(-1)).toEqual({
+    route: "/legion/v1/defects/report",
+    body: {
+      grantId: "grant-for-one-command",
+      issue: "LEGION-208",
+      defect: DEFECT_REPORT.defect,
+      head: HEAD_SEEN,
+      check: "c-after",
+    },
+  });
+
+  posted.length = 0;
+  const sha256Head = "c7".repeat(32);
+  await expect(
+    executePhaseOp(runtimeFor(implementer), { ...DEFECT_REPORT, head: sha256Head })
+  ).resolves.toEqual(recorded);
+  expect(posted.at(-1)).toEqual({
+    route: "/legion/v1/defects/report",
+    body: {
+      grantId: "grant-for-one-command",
+      issue: "LEGION-208",
+      defect: DEFECT_REPORT.defect,
+      head: sha256Head,
+    },
+  });
+
+  const refusing: PhaseOpRuntime = {
+    ...runtimeFor(implementer),
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: (async (input) =>
+        new URL(input.toString()).pathname === "/legion/v1/grants"
+          ? Response.json(daemonFixture("grant.json"))
+          : Response.json(
+              {
+                code: "DEFECT_BEFORE_LAST_STEP",
+                error: "LEGION-208 has not merged yet; send the defect to its step instead",
+              },
+              { status: 409 }
+            )) as typeof fetch,
+    }),
+  };
+  await expect(executePhaseOp(refusing, DEFECT_REPORT)).rejects.toThrow(
+    "POST /legion/v1/defects/report failed with 409 DEFECT_BEFORE_LAST_STEP: LEGION-208 has not merged yet; send the defect to its step instead"
+  );
+});
+
+test("read_record answers the record of any issue the caller names, or the claim's own when it names none, asking with no query, and names an issue the daemon has none for; request_backward_move posts with a fresh grant", async () => {
+  const { ops, requested } = runtime();
   const state = daemonFixture("state.json") as { issues: Record<string, unknown> };
   await expect(executePhaseOp(ops, { op: "read_record", issue: "LEGION-208" })).resolves.toEqual({
     record: state.issues["LEGION-208"],
   });
-  // The claim's own issue, which the daemon already told it: a worker reads the issue it works
-  // far more often than another, and naming none is no refusal.
   await expect(executePhaseOp(ops, { op: "read_record" })).resolves.toEqual({
     record: state.issues["LEGION-208"],
   });
@@ -1390,15 +3459,11 @@ test("read_record answers the record of any issue the caller names, or the claim
       { op: "read_record" }
     )
   ).resolves.toEqual({ record: state.issues["LEGION-210"] });
-  // An architect reads a child's record on the same route: the route answers whatever issue the
-  // caller names, and the claim's own issue decides nothing here.
   const architect = runtime({ ...implementer, role: "architect" });
   await expect(
     executePhaseOp(architect.ops, { op: "read_record", issue: "LEGION-209" })
   ).resolves.toEqual({ record: state.issues["LEGION-209"] });
-  expect(architect.routes).toEqual(["/legion/v1/issues/LEGION-209/record"]);
-  // The route's own 404 for an issue the daemon records nothing of, in the words read_record
-  // answered while it read the whole project.
+  expect(architect.requested).toEqual(["/legion/v1/issues/LEGION-209/record"]);
   await expect(executePhaseOp(ops, { op: "read_record", issue: "LEGION-999" })).rejects.toThrow(
     "The daemon has no record for LEGION-999"
   );
@@ -1409,7 +3474,7 @@ test("read_record answers the record of any issue the caller names, or the claim
       reason: "The plan misses X.",
     })
   ).resolves.toEqual({});
-  expect(routes).toEqual([
+  expect(requested).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/issues/LEGION-208/record",
@@ -1420,9 +3485,139 @@ test("read_record answers the record of any issue the caller names, or the claim
   ]);
 });
 
-// The defect dispatch://INFRA-2694 reports: each of these readers asked for the whole project
-// body, so a field changed on another issue's view refused a role's own call. The stub records
-// every path each reader asks for and the bytes it answered with.
+test("read_record with plan_in_force asks the daemon for the goal view of the issue it names, or of the claim's own when it names none; plan_in_force false asks with no query, as its absence does; a value that is no boolean is refused before any request", async () => {
+  const architect = runtime({ ...implementer, role: "architect" });
+  await executePhaseOp(architect.ops, {
+    op: "read_record",
+    issue: "LEGION-209",
+    plan_in_force: true,
+  });
+  await executePhaseOp(architect.ops, { op: "read_record", plan_in_force: true });
+  await executePhaseOp(architect.ops, {
+    op: "read_record",
+    issue: "LEGION-209",
+    plan_in_force: false,
+  });
+  expect(architect.requested).toEqual([
+    "/legion/v1/issues/LEGION-209/record?view=goal",
+    "/legion/v1/issues/LEGION-208/record?view=goal",
+    "/legion/v1/issues/LEGION-209/record",
+  ]);
+  await expect(
+    executePhaseOp(architect.ops, { op: "read_record", plan_in_force: "yes" })
+  ).rejects.toThrow("read_record's plan_in_force is true or false");
+  expect(architect.requested).toHaveLength(3);
+});
+
+test("read_record with plan_in_force answers the caller the record the daemon's goal view serves, the plan Dispatch selected in place of the local one; plan_in_force false answers the local record, as its absence does", async () => {
+  const state = daemonFixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const local = state.issues["LEGION-208"];
+  const selected = {
+    ...local,
+    plan: { document: "5e7a9c12-3b4d-4f68-a0c2-9d1e3f5b7a84", version: 4, source: "owner" },
+  };
+  expect(selected).not.toEqual(local);
+  const answering = (async (input: Parameters<typeof fetch>[0]) =>
+    Response.json(
+      new URL(input.toString()).searchParams.get("view") === "goal" ? selected : local
+    )) as typeof fetch;
+  const ops: PhaseOpRuntime = {
+    ...runtime({ ...implementer, role: "architect" }).ops,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: answering,
+    }),
+  };
+  await expect(executePhaseOp(ops, { op: "read_record", plan_in_force: true })).resolves.toEqual({
+    record: selected,
+  });
+  await expect(executePhaseOp(ops, { op: "read_record", plan_in_force: false })).resolves.toEqual({
+    record: local,
+  });
+  await expect(executePhaseOp(ops, { op: "read_record" })).resolves.toEqual({ record: local });
+});
+
+test("an ordinary read_record answers the local record while the daemon's Dispatch read fails", async () => {
+  const state = daemonFixture("state.json") as { issues: Record<string, unknown> };
+  for (const refused of [
+    { status: 502, error: "record task state unavailable" },
+    { status: 504, error: "state unavailable" },
+  ]) {
+    const asked: string[] = [];
+    const goalViewRefused = (async (input: Parameters<typeof fetch>[0]) => {
+      const url = new URL(input.toString());
+      asked.push(`${url.pathname}${url.search}`);
+      if (url.searchParams.get("view") === "goal") {
+        return Response.json({ error: refused.error }, { status: refused.status });
+      }
+      const named = RECORD_ROUTE.exec(url.pathname);
+      return named === null
+        ? Response.json({})
+        : recordAnswer(decodeURIComponent(named[1] ?? ""), state);
+    }) as typeof fetch;
+    const daemon = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: goalViewRefused,
+    });
+    const ops: PhaseOpRuntime = {
+      daemon,
+      claim: implementer,
+      build: BUILD,
+      handoffReport: async () => {
+        throw new Error("no handoff report expected");
+      },
+      branchHead: async () => {
+        throw new Error("no branch-head lookup expected");
+      },
+    };
+
+    await expect(
+      daemon.record("LEGION-208", { reader: implementer, view: "goal" })
+    ).rejects.toThrow(refused.error);
+    await expect(executePhaseOp(ops, { op: "read_record" })).resolves.toEqual({
+      record: state.issues["LEGION-208"],
+    });
+    await expect(executePhaseOp(ops, { op: "read_record", issue: "LEGION-209" })).resolves.toEqual({
+      record: state.issues["LEGION-209"],
+    });
+    expect(asked).toEqual([
+      "/legion/v1/issues/LEGION-208/record?view=goal",
+      "/legion/v1/issues/LEGION-208/record",
+      "/legion/v1/issues/LEGION-209/record",
+    ]);
+  }
+});
+
+test("read_record with plan_in_force fails with the daemon's refusal where its goal view refuses with 502, and answers no local record in its place", async () => {
+  const state = daemonFixture("state.json") as { issues: Record<string, unknown> };
+  const asked: string[] = [];
+  const goalViewRefused = (async (input: Parameters<typeof fetch>[0]) => {
+    const url = new URL(input.toString());
+    asked.push(`${url.pathname}${url.search}`);
+    if (url.searchParams.get("view") === "goal") {
+      return Response.json({ error: "record task state unavailable" }, { status: 502 });
+    }
+    const named = RECORD_ROUTE.exec(url.pathname);
+    return named === null
+      ? Response.json({})
+      : recordAnswer(decodeURIComponent(named[1] ?? ""), state);
+  }) as typeof fetch;
+  const ops: PhaseOpRuntime = {
+    ...runtime({ ...implementer, role: "architect" }).ops,
+    daemon: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: goalViewRefused,
+    }),
+  };
+
+  // The goal check reads the plan in force with this call: a local record in its place would name
+  // a plan and tasks the goal view refused to answer.
+  await expect(executePhaseOp(ops, { op: "read_record", plan_in_force: true })).rejects.toThrow(
+    "GET /legion/v1/issues/LEGION-208/record failed with 502: record task state unavailable"
+  );
+  expect(asked).toEqual(["/legion/v1/issues/LEGION-208/record?view=goal"]);
+});
+
 test("read_record and handoff_complete ask for their own issue's record and never for the project", async () => {
   const { ops, routes, bytes } = runtime();
   const project = Buffer.byteLength(JSON.stringify(daemonFixture("state.json")));
@@ -1457,59 +3652,12 @@ test("read_record hands on the place of an issue standing in the admission line"
     record: Record<string, unknown>;
   };
   expect(standing.record.waitingLine).toEqual(waitingLine);
-  // The issue holding a slot stands in no line, so its record carries no place at all.
   const holding = (await executePhaseOp(ops, { op: "read_record", issue: "LEGION-208" })) as {
     record: Record<string, unknown>;
   };
   expect(holding.record).not.toHaveProperty("waitingLine");
 });
 
-test("read_record hands on what a reviewing issue's round waits on from GitHub", async () => {
-  const state = daemonFixture("state.json");
-  const issues = state.issues as Record<string, Record<string, unknown>>;
-  const architect = {
-    ...implementer,
-    tree: "LEGION-219",
-    issue: "LEGION-219",
-    role: "architect" as const,
-  };
-  const { ops } = runtime(architect, state);
-
-  const stuck = (await executePhaseOp(ops, { op: "read_record", issue: "LEGION-219" })) as {
-    record: Record<string, unknown>;
-  };
-  expect(stuck.record.mergeWait).toEqual(issues["LEGION-219"].mergeWait);
-  expect(stuck.record.mergeWait).toEqual({
-    waitsOn: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-    mergeState: "behind",
-    stateReadAt: "2126-09-22T09:16:12Z",
-    headUpdatedAt: "2126-09-20T14:05:33Z",
-    checkRuns: 2,
-    toldHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-    toldState: "behind",
-  });
-  // LEGION-218's fixture holds no merge state, no read time and neither told mark.
-  const first = (await executePhaseOp(ops, { op: "read_record", issue: "LEGION-218" })) as {
-    record: Record<string, unknown>;
-  };
-  expect(first.record.mergeWait).toEqual({
-    waitsOn: "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
-    headUpdatedAt: "2126-09-22T08:58:40Z",
-    checkRuns: 0,
-  });
-  // An issue whose round waits on nothing from GitHub has no such wait at all.
-  const working = (await executePhaseOp(ops, { op: "read_record", issue: "LEGION-208" })) as {
-    record: Record<string, unknown>;
-  };
-  expect(working.record).not.toHaveProperty("mergeWait");
-});
-
-// Contract 75: the daemon's state says why a claim failed and which phase a hold stopped, and
-// both seats read them through the one parse this client makes (`LegionStateResponse`): a key
-// the schema does not name is stripped before the agent sees it, so a record the daemon serves
-// reaches a worker only because `packages/contracts/src/legion-api.ts` names it. The body here
-// is the Go golden itself, not an object written beside it, so this row is red until the
-// daemon's own fixture carries the keys.
 test("a failed claim carries its cause", async () => {
   const { ops } = runtime();
   const golden = daemonFixture("state.json") as { issues: Record<string, Record<string, unknown>> };
@@ -1524,20 +3672,12 @@ test("a failed claim carries its cause", async () => {
     record: Record<string, unknown>;
   };
   expect(answered.record).toEqual(golden.issues["LEGION-210"]);
-  const held = answered.record as {
-    heldFrom?: string;
-    holdReason?: string;
+  const issue = answered.record as {
     workers: Record<string, { claim: { failure?: Record<string, unknown> } }>;
   };
-  expect(held.workers.implementer?.claim.failure).toEqual(failure);
-  expect({ heldFrom: held.heldFrom, holdReason: held.holdReason }).toEqual({
-    heldFrom: "implementing",
-    holdReason: "escalated",
-  });
+  expect(issue.workers.implementer?.claim.failure).toEqual(failure);
 
-  // The controller's read_state is this same body whole, the record beside the limits in
-  // `settings` that its counts are read against.
-  const state = await ops.daemon.state();
+  const state = await ops.daemon.state(ops.claim);
   expect(state.issues["LEGION-210"] as unknown).toEqual(golden.issues["LEGION-210"]);
   expect(state.issues["LEGION-210"]?.workers?.implementer?.claim?.failure).toEqual(failure);
   expect(state.settings).toMatchObject({
@@ -1545,454 +3685,6 @@ test("a failed claim carries its cause", async () => {
     prompt_failure_limit: 5,
     prompt_retire_limit: 3,
   });
-});
-
-/** A window the daemon served: three releases — one woken five minutes later, one woken three
- * hours later and one still released — three resumes of them, the last with no first turn, and
- * two holds of two reasons. */
-const RELEASE_RECORDS = {
-  releases: [
-    {
-      id: 1,
-      issue: "LEGION-208",
-      generation: 2,
-      roles: ["implementer"],
-      at: "2026-11-01T12:00:00Z",
-      bundleBytes: 1024,
-    },
-    {
-      id: 2,
-      issue: "LEGION-209",
-      generation: 1,
-      roles: ["implementer", "tester"],
-      at: "2026-11-01T13:00:00Z",
-      bundleBytes: 0,
-    },
-    {
-      id: 3,
-      issue: "LEGION-210",
-      generation: 1,
-      roles: ["planner"],
-      at: "2026-11-01T17:00:00Z",
-      bundleBytes: 512,
-    },
-  ],
-  resumes: [
-    {
-      id: 1,
-      release: 1,
-      issue: "LEGION-208",
-      role: "implementer",
-      kind: "task",
-      at: "2026-11-01T12:05:00Z",
-      podReadyAt: "2026-11-01T12:06:00Z",
-      firstTurnAt: "2026-11-01T12:07:00Z",
-      stuck: false,
-    },
-    {
-      id: 2,
-      release: 2,
-      issue: "LEGION-209",
-      role: "implementer",
-      kind: "message",
-      at: "2026-11-01T16:00:00Z",
-      podReadyAt: "2026-11-01T16:02:00Z",
-      firstTurnAt: "2026-11-01T16:06:00Z",
-      stuck: false,
-    },
-    {
-      id: 3,
-      release: 2,
-      issue: "LEGION-209",
-      role: "tester",
-      kind: "message",
-      at: "2026-11-01T16:00:30Z",
-      podReadyAt: "2026-11-01T16:02:00Z",
-      stuck: true,
-    },
-  ],
-  holds: [
-    {
-      id: 1,
-      issue: "LEGION-211",
-      reason: "background_work",
-      detail: "async-job",
-      firstAt: "2026-11-01T12:50:00Z",
-      at: "2026-11-01T13:00:00Z",
-      passes: 11,
-    },
-    {
-      id: 2,
-      issue: "LEGION-212",
-      reason: "turn_in_progress",
-      firstAt: "2026-11-01T13:10:00Z",
-      at: "2026-11-01T13:10:00Z",
-      passes: 1,
-    },
-  ],
-};
-
-/** A runtime whose daemon answers `records` on the release-records route and nothing else,
- * recording what was posted, with `asOf` as the clock an open release is measured against. */
-function recordsRuntime(records: unknown, asOf = "2026-11-01T18:00:00Z") {
-  const posted: { readonly path: string; readonly body: unknown }[] = [];
-  const stub = (async (input, init) => {
-    posted.push({
-      path: new URL(input.toString()).pathname,
-      body: init?.body == null ? undefined : JSON.parse(init.body.toString()),
-    });
-    return Response.json(records);
-  }) as typeof fetch;
-  const ops: PhaseOpRuntime = {
-    daemon: createLegionDaemonClient("http://daemon.test", {
-      pluginContract: CONTRACT,
-      fetch: stub,
-    }),
-    claim: implementer,
-    build: BUILD,
-    handoffReport: async () => {
-      throw new Error("no handoff report expected");
-    },
-    branchHead: async () => {
-      throw new Error("no branch-head lookup expected");
-    },
-    now: () => new Date(asOf),
-  };
-  return { ops, posted };
-}
-
-test("read_release_records posts the claim's own token and secret, and counts the window for a report", async () => {
-  const { ops, posted } = recordsRuntime(RELEASE_RECORDS);
-
-  await expect(
-    executePhaseOp(ops, { op: "read_release_records", since: "2026-11-01T00:00:00Z" })
-  ).resolves.toEqual({
-    since: "2026-11-01T00:00:00Z",
-    asOf: "2026-11-01T18:00:00.000Z",
-    ...RELEASE_RECORDS,
-    counts: {
-      releases: 3,
-      releasesSuspendingNoRole: 0,
-      resumes: 3,
-      resumesByKind: { task: 1, message: 2 },
-      holds: 2,
-      holdsByReason: { background_work: 1, turn_in_progress: 1 },
-    },
-    // Five minutes, three hours, and the hour the third release has been open at `now`.
-    podHoursReleased: 4.08,
-    wokenWithinTenMinutes: { releases: 1, share: 0.333 },
-    // 120 and 360 seconds; the third resume has no first turn, so it is counted, not measured.
-    wakeToFirstTurnSeconds: {
-      measured: 2,
-      withoutFirstTurn: 1,
-      heldByPause: 0,
-      median: 120,
-      p90: 360,
-      max: 360,
-    },
-  });
-  expect(posted).toEqual([
-    {
-      path: "/legion/v1/claims/release-records",
-      body: {
-        claimToken: "legion-legion-legion-208-implementer",
-        secret: "U2VjcmV0",
-        since: "2026-11-01T00:00:00Z",
-      },
-    },
-  ]);
-});
-
-test("a window with nothing in it counts as nothing, and measures no wake", async () => {
-  const { ops } = recordsRuntime({ releases: [], resumes: [], holds: [] });
-
-  await expect(
-    executePhaseOp(ops, { op: "read_release_records", since: "2026-11-01T00:00:00Z" })
-  ).resolves.toEqual({
-    since: "2026-11-01T00:00:00Z",
-    asOf: "2026-11-01T18:00:00.000Z",
-    releases: [],
-    resumes: [],
-    holds: [],
-    counts: {
-      releases: 0,
-      releasesSuspendingNoRole: 0,
-      resumes: 0,
-      resumesByKind: {},
-      holds: 0,
-      holdsByReason: {},
-    },
-    podHoursReleased: 0,
-    wokenWithinTenMinutes: { releases: 0, share: 0 },
-    wakeToFirstTurnSeconds: {
-      measured: 0,
-      withoutFirstTurn: 0,
-      heldByPause: 0,
-      median: null,
-      p90: null,
-      max: null,
-    },
-  });
-});
-
-/** A window with one release of each kind: one that suspended a role and was woken five minutes
- * later, and one that suspended no role, which no resume row can ever name. */
-const ONE_RELEASE_OF_EACH_KIND = {
-  releases: [
-    {
-      id: 1,
-      issue: "LEGION-208",
-      generation: 2,
-      roles: ["implementer"],
-      at: "2026-11-01T12:00:00Z",
-      bundleBytes: 1024,
-    },
-    {
-      id: 2,
-      issue: "LEGION-209",
-      generation: 1,
-      roles: [],
-      at: "2026-11-01T13:00:00Z",
-      bundleBytes: 0,
-    },
-  ],
-  resumes: [
-    {
-      id: 1,
-      release: 1,
-      issue: "LEGION-208",
-      role: "implementer",
-      kind: "task",
-      at: "2026-11-01T12:05:00Z",
-      podReadyAt: "2026-11-01T12:06:00Z",
-      firstTurnAt: "2026-11-01T12:07:00Z",
-      stuck: false,
-    },
-  ],
-  holds: [],
-};
-
-test("a release that suspended no role is counted as a release and measured in nothing else", async () => {
-  const { ops } = recordsRuntime(ONE_RELEASE_OF_EACH_KIND);
-
-  await expect(
-    executePhaseOp(ops, { op: "read_release_records", since: "2026-11-01T00:00:00Z" })
-  ).resolves.toEqual({
-    since: "2026-11-01T00:00:00Z",
-    asOf: "2026-11-01T18:00:00.000Z",
-    ...ONE_RELEASE_OF_EACH_KIND,
-    counts: {
-      releases: 2,
-      releasesSuspendingNoRole: 1,
-      resumes: 1,
-      resumesByKind: { task: 1 },
-      holds: 0,
-      holdsByReason: {},
-    },
-    // The five minutes of the woken release alone, though the other has stood open five hours
-    // at `now`: a release no wake can reach is charged nothing.
-    podHoursReleased: 0.08,
-    // One of one, not one of two: the release that suspended no role is in neither half.
-    wokenWithinTenMinutes: { releases: 1, share: 1 },
-    // The timings read the resume rows, which name the woken release alone.
-    wakeToFirstTurnSeconds: {
-      measured: 1,
-      withoutFirstTurn: 0,
-      heldByPause: 0,
-      median: 120,
-      p90: 120,
-      max: 120,
-    },
-  });
-});
-
-// The window the daemon's own golden wrote (`release-records.json`): a release woken after half
-// an hour, a release that suspended no role, a backstop wake with no first turn yet, and a wake
-// a project pause held, which carries `pause` and pairs with no release. The held wake reached
-// its first turn 31 minutes after it was taken, and those minutes are the pause's: it is counted
-// as `heldByPause` and is in neither the measured seconds nor `withoutFirstTurn`, while the
-// resume counts still name it. Its issue has no release in the window, so it ends none.
-test("a wake a project pause held is counted apart and left out of the wake-to-first-turn seconds", async () => {
-  const golden = daemonFixture("release-records.json");
-  const { ops } = recordsRuntime(golden);
-
-  await expect(
-    executePhaseOp(ops, { op: "read_release_records", since: "2026-11-01T00:00:00Z" })
-  ).resolves.toEqual({
-    since: "2026-11-01T00:00:00Z",
-    asOf: "2026-11-01T18:00:00.000Z",
-    ...golden,
-    counts: {
-      releases: 2,
-      releasesSuspendingNoRole: 1,
-      resumes: 3,
-      resumesByKind: { delivery: 1, backstop: 1, pause: 1 },
-      holds: 2,
-      holdsByReason: { background_work: 1, overtaken: 1 },
-    },
-    // The half hour of the one release a wake ended; the held wake's issue has no release.
-    podHoursReleased: 0.5,
-    wokenWithinTenMinutes: { releases: 0, share: 0 },
-    // The delivery wake's 120 seconds alone. The held wake's 1860 are not among them.
-    wakeToFirstTurnSeconds: {
-      measured: 1,
-      withoutFirstTurn: 1,
-      heldByPause: 1,
-      median: 120,
-      p90: 120,
-      max: 120,
-    },
-  });
-
-  // A held wake with no first turn yet is held all the same: it is not one the pod is slow for.
-  const resumes = golden.resumes as Record<string, unknown>[];
-  const waiting = resumes.map((resume) =>
-    resume.pause === undefined
-      ? resume
-      : { ...resume, podReadyAt: undefined, firstTurnAt: undefined }
-  );
-  const unturned = (await executePhaseOp(recordsRuntime({ ...golden, resumes: waiting }).ops, {
-    op: "read_release_records",
-    since: "2026-11-01T00:00:00Z",
-  })) as { readonly wakeToFirstTurnSeconds: Record<string, unknown> };
-  expect(unturned.wakeToFirstTurnSeconds).toEqual({
-    measured: 1,
-    withoutFirstTurn: 1,
-    heldByPause: 1,
-    median: 120,
-    p90: 120,
-    max: 120,
-  });
-});
-
-// A pod released before a pause and woken during it. The wake is held, so its resume names no
-// release (`release` 0), and no resume ever names that release: the role launches at the
-// project's resume, on the held wake. The held wake ends the release all the same, at its own
-// moment, so the release is charged to that wake and not to the moment of every later read, and
-// it counts as woken, within ten minutes where the wake came that soon.
-test("a wake a project pause held ends the releases of its issue that came before it", async () => {
-  const release = (id: number, issue: string, at: string) => ({
-    id,
-    issue,
-    generation: 1,
-    roles: ["implementer", "tester"],
-    at,
-    bundleBytes: 0,
-  });
-  const heldWake = (id: number, issue: string, at: string) => ({
-    id,
-    release: 0,
-    issue,
-    role: "implementer",
-    kind: "message",
-    at,
-    stuck: false,
-    pause: 7,
-  });
-  const records = {
-    releases: [
-      // Woken six minutes later by a held wake, and by nothing else.
-      release(1, "LEGION-208", "2026-11-01T12:00:00Z"),
-      // Woken an hour later by a held wake, then again at 15:00 by a wake of its other role, which
-      // names the release: the first of the two ends it.
-      release(2, "LEGION-209", "2026-11-01T12:00:00Z"),
-    ],
-    resumes: [
-      heldWake(1, "LEGION-208", "2026-11-01T12:06:00Z"),
-      heldWake(2, "LEGION-209", "2026-11-01T13:00:00Z"),
-      {
-        id: 3,
-        release: 2,
-        issue: "LEGION-209",
-        role: "tester",
-        kind: "message",
-        at: "2026-11-01T15:00:00Z",
-        firstTurnAt: "2026-11-01T15:02:00Z",
-        stuck: false,
-      },
-    ],
-    holds: [],
-  };
-  const summary = async (window: unknown, asOf: string) =>
-    (await executePhaseOp(recordsRuntime(window, asOf).ops, {
-      op: "read_release_records",
-      since: "2026-11-01T00:00:00Z",
-    })) as {
-      readonly podHoursReleased: number;
-      readonly wokenWithinTenMinutes: { readonly releases: number; readonly share: number };
-      readonly wakeToFirstTurnSeconds: Record<string, unknown>;
-    };
-
-  // Six minutes and one hour, at a read six hours after the releases and at one a day after
-  // them: neither release is open, so neither grows with the clock.
-  const atSixHours = await summary(records, "2026-11-01T18:00:00Z");
-  const atADay = await summary(records, "2026-11-02T12:00:00Z");
-  expect([atSixHours.podHoursReleased, atADay.podHoursReleased]).toEqual([1.1, 1.1]);
-  // The first release was wanted again within ten minutes, and the second was not.
-  expect(atSixHours.wokenWithinTenMinutes).toEqual({ releases: 1, share: 0.5 });
-  // The held wakes are still measured in no wake-to-first-turn second.
-  expect(atSixHours.wakeToFirstTurnSeconds).toEqual({
-    measured: 1,
-    withoutFirstTurn: 0,
-    heldByPause: 2,
-    median: 120,
-    p90: 120,
-    max: 120,
-  });
-
-  // A held wake ends no release that came after it: this pod was released an hour after the
-  // wake, and nothing has woken it since, so it is open at the read, four hours later.
-  const releasedAfter = {
-    releases: [release(3, "LEGION-210", "2026-11-01T14:00:00Z")],
-    resumes: [heldWake(4, "LEGION-210", "2026-11-01T13:00:00Z")],
-    holds: [],
-  };
-  const open = await summary(releasedAfter, "2026-11-01T18:00:00Z");
-  expect(open.podHoursReleased).toBe(4);
-  expect(open.wokenWithinTenMinutes).toEqual({ releases: 0, share: 0 });
-
-  // Nor does it end a release of another issue.
-  const otherIssue = {
-    releases: [release(5, "LEGION-211", "2026-11-01T12:00:00Z")],
-    resumes: [heldWake(6, "LEGION-212", "2026-11-01T12:06:00Z")],
-    holds: [],
-  };
-  expect((await summary(otherIssue, "2026-11-01T18:00:00Z")).podHoursReleased).toBe(6);
-});
-
-test("the pod hours of a release that suspended no role do not grow with the clock", async () => {
-  const records = {
-    releases: [
-      {
-        id: 1,
-        issue: "LEGION-208",
-        generation: 2,
-        roles: [],
-        at: "2026-11-01T12:00:00Z",
-        bundleBytes: 0,
-      },
-    ],
-    resumes: [],
-    holds: [],
-  };
-  const summary = async (asOf: string) =>
-    (await executePhaseOp(recordsRuntime(records, asOf).ops, {
-      op: "read_release_records",
-      since: "2026-11-01T00:00:00Z",
-    })) as {
-      readonly podHoursReleased: number;
-      readonly counts: Record<string, number>;
-      readonly wokenWithinTenMinutes: { readonly releases: number; readonly share: number };
-    };
-
-  // Six hours after the release, then a day after it. An unresumed release that suspended a role
-  // is charged to the moment of the read, so charging this one would report more hours at every
-  // later read, for ever, though an operator's retry may have rebuilt the pod a minute later.
-  const atSixHours = await summary("2026-11-01T18:00:00Z");
-  const atADay = await summary("2026-11-02T12:00:00Z");
-  expect([atSixHours.podHoursReleased, atADay.podHoursReleased]).toEqual([0, 0]);
-  expect(atSixHours.counts).toMatchObject({ releases: 1, releasesSuspendingNoRole: 1 });
-  expect(atSixHours.wokenWithinTenMinutes).toEqual({ releases: 0, share: 0 });
 });
 
 test("ready_for_update answers for the round its task named, with the branch head, and leaves the head out when the branch is not on the remote", async () => {
@@ -2003,6 +3695,7 @@ test("ready_for_update answers for the round its task named, with the branch hea
       route,
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     });
+    if (RECORD_ROUTE.test(route)) return Response.json({ phase: "implementing" });
     return new Response(null, { status: 204 });
   }) as typeof fetch;
   const head = "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35";
@@ -2019,9 +3712,6 @@ test("ready_for_update answers for the round its task named, with the branch hea
     },
     branchHead,
   });
-  // The claim authenticates the signal, so no grant is minted: the one request is the signal.
-  // The round is the agent's own word, read from the update message it answers, and it travels as
-  // it was given.
   await expect(
     executePhaseOp(
       runtimeFor(async () => head),
@@ -2029,6 +3719,7 @@ test("ready_for_update answers for the round its task named, with the branch hea
     )
   ).resolves.toEqual({});
   expect(posted).toEqual([
+    { route: "/legion/v1/issues/LEGION-208/record", body: undefined },
     {
       route: "/legion/v1/claims/ready-for-update",
       body: {
@@ -2042,7 +3733,6 @@ test("ready_for_update answers for the round its task named, with the branch hea
     },
   ]);
 
-  // A branch no push has created yet (a planner's) carries no head at all.
   await expect(
     executePhaseOp(
       runtimeFor(async () => ""),
@@ -2057,21 +3747,15 @@ test("ready_for_update answers for the round its task named, with the branch hea
     round,
   });
 
-  // The round is the one field the agent passes: the head is the plugin's to resolve.
   await expect(
     executePhaseOp(
       runtimeFor(async () => head),
       { op: "ready_for_update", round, head }
     )
   ).rejects.toThrow(new Error('ready_for_update does not accept field "head"; it takes round'));
-  expect(posted).toHaveLength(2);
+  expect(posted).toHaveLength(4);
 });
 
-// The answer counts for the round the worker read and for no other, so the daemon refuses one
-// naming another round (`supervise.ErrForeignUpdateRound`). A call that names no round at all
-// cannot be sent: the daemon would have nothing to hold the answer to, and the signal would be
-// filed against whatever round the claim happens to stand in. It is refused here instead, before
-// any daemon request.
 test("ready_for_update with no round is refused before any daemon request", async () => {
   const posted: string[] = [];
   const stub = (async (input) => {
@@ -2103,16 +3787,16 @@ test("ready_for_update with no round is refused before any daemon request", asyn
 test("ready_for_update signals without a head when the branch-head lookup fails, and says so", async () => {
   const posted: { route: string; body: unknown }[] = [];
   const stub = (async (input, init) => {
+    const route = new URL(input.toString()).pathname;
     posted.push({
-      route: new URL(input.toString()).pathname,
+      route,
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     });
+    if (RECORD_ROUTE.test(route)) return Response.json({ phase: "implementing" });
     return new Response(null, { status: 204 });
   }) as typeof fetch;
   const failure =
     'jj log -r remote_bookmarks(exact:"legion/LEGION-208", exact:"origin") failed: Error: The lockfile at \'/workspace/.jj/working_copy/working_copy.lock\' might need manual deletion';
-  // A workspace whose jj cannot answer still signals: the round waits for every claim of the pod,
-  // and the daemon verifies no head. The answer carries the lookup's own message.
   await expect(
     executePhaseOp(
       {
@@ -2134,10 +3818,12 @@ test("ready_for_update signals without a head when the branch-head lookup fails,
   ).resolves.toEqual({
     note:
       "The daemon has your ready_for_update signal. The signal reports no branch head, because " +
-      "the branch-head lookup failed. The daemon checks no head, so your signal counts without " +
-      `one. Repair what the lookup's message names before your next jj command. The lookup said: ${failure}`,
+      "the branch-head lookup (the issue's record, your step's working copy and branch, then jj) " +
+      "failed. The daemon checks no head, so your signal counts without one. Repair what the " +
+      `lookup's message names before your next jj command. The lookup said: ${failure}`,
   });
   expect(posted).toEqual([
+    { route: "/legion/v1/issues/LEGION-208/record", body: undefined },
     {
       route: "/legion/v1/claims/ready-for-update",
       body: {
@@ -2151,8 +3837,6 @@ test("ready_for_update signals without a head when the branch-head lookup fails,
   ]);
 });
 
-/** The phase-op runtime over `stub`, which is the only thing a `read_build` case needs of a
- * daemon: no report and no branch head is looked up. */
 function opsOver(stub: typeof fetch): PhaseOpRuntime {
   return {
     daemon: createLegionDaemonClient("http://daemon.test", {
@@ -2170,8 +3854,6 @@ function opsOver(stub: typeof fetch): PhaseOpRuntime {
   };
 }
 
-/** A daemon answering the health route alone, stating `contract` on it, and recording every
- * route it is asked for. A daemon that states none answers without the header. */
 function healthDaemon(contract: number | undefined) {
   const routes: string[] = [];
   const stub = (async (input) => {
@@ -2186,8 +3868,6 @@ function healthDaemon(contract: number | undefined) {
   return { ops: opsOver(stub), routes };
 }
 
-/** A daemon that does not answer the health route: one that refuses the request with a status
- * and a sentence, and one that is down, whose request fails in the transport. */
 function unansweringDaemon(how: "refuses" | "is down") {
   const routes: string[] = [];
   const stub = (async (input) => {
@@ -2237,9 +3917,6 @@ test("read_build shows both numbers where the two builds disagree, and says so w
 });
 
 test("read_build still answers this build where the daemon refuses the health route or is down", async () => {
-  // The three local values need no request, and a role asked which build it runs is most often
-  // asked while the daemon is the thing that is wrong. The note says which of the two happened:
-  // the daemon answered the route and refused it, or no answer reached the process at all.
   const notes = {
     refuses: "the daemon refused the health route",
     "is down": "the daemon did not answer at all",
@@ -2264,4 +3941,115 @@ test("read_build takes no field, and refuses one it is given before any request"
     'read_build does not accept field "issue"'
   );
   expect(routes).toEqual([]);
+});
+
+test("an architect declares and acknowledges an exact ask through Dispatch without ending a worker wait", async () => {
+  const ask_id = "fbf34c5b-5499-49b0-820a-a2a0709d3f3e";
+  const wait_id = "45f00caf-8152-4b90-9d57-a77b9cfeaac0";
+  const wake_at = new Date().toISOString();
+  const input = { op: "declare_wait", ask_id, ask_revision: 8, wait_id, wake_at };
+  const { ops, routes } = runtime({ ...implementer, role: "architect" });
+  const puts: unknown[] = [];
+  const answer = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname;
+    puts.push([init?.method, path, JSON.parse(String(init?.body))]);
+    return Response.json({
+      id: wait_id,
+      ask_id,
+      ask_revision: 8,
+      deadline: wake_at,
+      declared: { event_id: 19 },
+      answered: { event_id: 17 },
+      ...(path.endsWith("/acknowledgement")
+        ? { acknowledged_event_id: 20, disposition: "received" }
+        : {}),
+    });
+  }) as typeof fetch;
+  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), answer);
+  const session = { ...ops, dispatch: async () => dispatch };
+  await expect(executePhaseOp({ ...session, claim: implementer }, input)).rejects.toThrow();
+  await expect(executePhaseOp(session, { ...input, ask_revision: undefined })).rejects.toThrow();
+  await executePhaseOp(session, input);
+  await executePhaseOp(session, { op: "acknowledge_wait", wait_id, answer_event_id: 17 });
+  const path = `/api/v2/issues/${implementer.issue}/workflow/waits/${wait_id}`;
+  expect(puts).toEqual([
+    ["PUT", path, { ask_id, ask_revision: 8, deadline: wake_at }],
+    ["PUT", `${path}/acknowledgement`, { answer_event_id: 17, disposition: "received" }],
+  ]);
+  expect(routes).toEqual([]);
+});
+
+test("declare_wait posts its own claim and session, then tells the host the returned wait id", async () => {
+  const { ops } = runtime();
+  const posted: { route: string; body: unknown }[] = [];
+  const declared: string[] = [];
+  const wait = {
+    id: "wait-a",
+    issue: "LEGION-208",
+    generation: 1,
+    task: "a",
+    kind: "step",
+    position: 1,
+    attempt: 1,
+    claim: implementer.claimToken,
+    waitingOn: "the check result",
+    declaredAt: "2026-12-09T12:00:00Z",
+    wakeAt: "2026-12-09T13:00:00Z",
+    takenEntry: 1,
+  };
+  const daemon = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: (async (input, init) => {
+      posted.push({
+        route: new URL(input.toString()).pathname,
+        body: JSON.parse(String(init?.body)),
+      });
+      return Response.json({ wait });
+    }) as typeof fetch,
+  });
+  await expect(
+    executePhaseOp(
+      {
+        ...ops,
+        daemon,
+        onWaitDeclared: (id) => {
+          declared.push(id);
+        },
+      },
+      { op: "declare_wait", waiting_on: "the check result", wake_at: wait.wakeAt }
+    )
+  ).resolves.toEqual({ wait });
+  expect(posted).toEqual([
+    {
+      route: "/legion/v1/claims/wait",
+      body: {
+        claimToken: implementer.claimToken,
+        sessionId: implementer.sessionID,
+        secret: implementer.secret,
+        waitingOn: "the check result",
+        wakeAt: wait.wakeAt,
+      },
+    },
+  ]);
+  expect(declared).toEqual([wait.id]);
+});
+
+test("declare_wait rejects missing fields before a request or a host declaration", async () => {
+  for (const fields of [{}, { waiting_on: "the result" }, { wake_at: "2026-12-09T13:00:00Z" }]) {
+    const { ops, routes } = runtime();
+    const declared: string[] = [];
+    await expect(
+      executePhaseOp(
+        {
+          ...ops,
+          onWaitDeclared: (id) => {
+            declared.push(id);
+          },
+        },
+        { op: "declare_wait", ...fields }
+      )
+    ).rejects.toThrow();
+    expect(routes).toEqual([]);
+    expect(declared).toEqual([]);
+  }
 });

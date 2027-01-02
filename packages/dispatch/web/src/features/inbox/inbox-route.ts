@@ -1,5 +1,7 @@
-import { useCallback, useMemo } from "react";
-
+import { useCallback, useEffect, useMemo } from "react";
+import { EVERYONE_FILTER_VALUE } from "../../api/inbox-one-read";
+import { labelKey } from "../../components/list/label-match";
+import { INBOX_PATH } from "../../lib/app-route-paths";
 import {
   addressPath,
   choiceParam,
@@ -8,84 +10,55 @@ import {
   textParam,
   useAddressNavigate,
   useAddressParams,
+  useNavigationState,
+  usePageAddress,
 } from "../../lib/page-address";
+import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
-  INBOX_FILTER_FIELDS,
+  INBOX_ANSWERED_BY,
   INBOX_FILTER_VOCABULARY,
   INBOX_GROUP_BYS,
   INBOX_SHOWS,
   INBOX_SORTS,
-  type InboxFilterField,
+  type InboxAnsweredBy,
   type InboxGroupBy,
+  type InboxShow,
   type InboxSort,
+  inboxFilterType,
 } from "../refs/routes";
-import { EVERYONE_FILTER_VALUE } from "./sections";
 
-/**
- * The Inbox's address: the route the page reads out of `/` and writes back to it. The words are
- * the Inbox's own - the sorts, groupings, lists and filter vocabulary of `features/refs/routes.ts`
- * and `sections.ts`'s `everyone` - and every parameter is read and written with one of
- * `lib/page-address.ts`'s kinds. The rules live here, beside those words, so that module holds
- * only the machinery every page shares and imports nothing from `features/`.
- */
-
-/** The Inbox at `/`, optionally narrowed to one agent's asks (`?agent=<session id>`); with
- *  `section=needs-you` only the asks waiting on the viewer are shown. Every field below is
- *  absent while it holds its default, so a plain `/` is the Inbox as it opens. */
 export interface InboxRoute {
   agent?: string;
-  /** The row the Inbox has selected, the one its reading pane shows: an ask's id, or a thread's
-   *  `reply:<thread id>` / `agent:<message id>` (`rowId`, `list-row.ts`). The address is the
-   *  whole memory of that selection, so a link carries the reader's place. */
   item?: string;
   section?: "needs-you";
-  /** The text the Inbox's search box narrows the list by, as typed. It is a field of the route
-   *  rather than a search parameter of its own because `buildInboxPath` rebuilds the whole query
-   *  string from this type and `usePaneSelection` navigates with it on every selection change, so
-   *  a parameter outside the type would be dropped by the next `j`. */
   q?: string;
-  /** Who the listed asks are for. Absent is the page's default, the reader's own work; an empty
-   *  array is the cleared filter, every question; a value is a person's lowercase email or the
-   *  literal `unassigned`. */
   assignees?: readonly string[];
-  /** `?show=dismissed`, the View menu's **Show** switch on **Dismissed**: what the reader has
-   *  dismissed out of their Inbox, newest dismissal first. Absent is the Inbox itself, every
-   *  undismissed row, read or not. */
-  show?: "dismissed";
+  show?: InboxShow;
+  answeredBy?: readonly InboxAnsweredBy[];
   sort?: InboxSort;
   group?: InboxGroupBy;
-  /** The chosen values of each filter field, one comma list per field in the address. A field
-   *  with nothing chosen is absent, never an empty array. */
   filters?: Partial<Record<InboxFilterField, readonly string[]>>;
 }
 
-/** `?agent=`, `?item=`, `?q=`, and each filter field's comma list as written. */
+function allowsSection(route: InboxRoute): boolean {
+  return route.agent === undefined && route.show !== "done";
+}
+
+const SHOW_DISMISSED = "dismissed";
+
 const TEXT = textParam();
-/** `?section=needs-you`, the one section a link names; any other word reads as none. */
 const SECTION = choiceParam<"" | "needs-you">(["needs-you"], "");
-const SHOW = choiceParam(INBOX_SHOWS, "inbox");
-const SORT = choiceParam(INBOX_SORTS, "newest");
-const GROUP = choiceParam(INBOX_GROUP_BYS, "priority");
-/** `?assignee=`, repeated, and every occurrence of a filter field as the address holds it. */
 const REPEATED = repeatedParam();
 
-/**
- * One filter field's chosen values. Each `?<field>=` is a comma list, and a field the address
- * names more than once is read as all of its lists. A value is trimmed, and a repeat is dropped,
- * as is a word outside the field's vocabulary (`INBOX_FILTER_VOCABULARY`).
- *
- * `commaListParam` would read only the first of those lists. So the occurrences are read with
- * `repeatedParam`, and the joined list is written with `textParam` and split back here on every
- * comma, with no escape to read: no value a field takes, a word of its vocabulary or a project's
- * key, holds a comma.
- */
 function chosenValues(params: URLSearchParams, field: InboxFilterField): string[] {
   const vocabulary = INBOX_FILTER_VOCABULARY[field];
+  const key = field === "label" ? labelKey : (value: string) => value;
   const chosen: string[] = [];
   for (const list of REPEATED.read(params, field)) {
-    for (const part of list.split(",")) {
-      const value = part.trim();
-      if (value === "" || chosen.includes(value)) continue;
+    for (const part of field === "label" ? [list] : list.split(",")) {
+      const word = part.trim();
+      const value = field === "type" ? inboxFilterType(word) : word;
+      if (value === "" || chosen.some((one) => key(one) === key(value))) continue;
       if (vocabulary !== undefined && !vocabulary.includes(value)) continue;
       chosen.push(value);
     }
@@ -93,18 +66,6 @@ function chosenValues(params: URLSearchParams, field: InboxFilterField): string[
   return chosen;
 }
 
-/**
- * The page's `?assignee=` deliberately spells its default the opposite way round from the
- * server's own `?assignee=` on `GET /api/v1/inbox`
- * (`packages/envoy/internal/dispatch/api/inbox.go`), where an absent parameter means everybody:
- * here absent means the reader alone and `assignee=everyone` means everybody, so the same name
- * now means different things on the two sides and neither reads the other's URL.
- *
- * Every other field is absent while it holds its default, so the Inbox as it opens is `/` and a
- * link says only what the reader changed. A value this build does not know - an older link, a
- * typo - is dropped rather than refused: the list is a client-side split of what the two reads
- * answered, so an unknown word would match no row anyway.
- */
 function inboxRouteOf(params: URLSearchParams): InboxRoute {
   const route: InboxRoute = {};
   const agent = TEXT.read(params, "agent");
@@ -116,17 +77,10 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
     route.item = item;
   }
   const section = SECTION.read(params, "section");
-  if (section !== "") {
-    route.section = section;
-  }
-  // Neither trimmed nor cut: a reader mid-word has a trailing space that is part of what they
-  // typed, and the box rewrites no address a link arrived with.
   const q = TEXT.read(params, "q");
   if (q !== "") {
     route.q = q;
   }
-  // Nothing refuses an email the page has never heard of: the filter is a client-side split of
-  // one inbox response, so an unlisted or misspelled person simply matches no row.
   const assignees: string[] = [];
   let everyone = false;
   for (const raw of REPEATED.read(params, "assignee")) {
@@ -141,18 +95,31 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
   if (assignees.length > 0 || everyone) {
     route.assignees = assignees;
   }
-  const show = SHOW.read(params, "show");
-  if (show !== "inbox") {
-    route.show = show;
+  const requestedView = params.get("show");
+  const show =
+    requestedView === SHOW_DISMISSED
+      ? "done"
+      : INBOX_SHOWS.find((choice) => choice === requestedView);
+  if (show !== undefined) route.show = show;
+  if (show === "done") {
+    const answeredBy: InboxAnsweredBy[] = [];
+    for (const list of REPEATED.read(params, "answered_by")) {
+      for (const part of list.split(",")) {
+        const value = INBOX_ANSWERED_BY.find((word) => word === part.trim());
+        if (value !== undefined && !answeredBy.includes(value)) answeredBy.push(value);
+      }
+    }
+    if (answeredBy.length > 0) route.answeredBy = answeredBy;
   }
-  const sort = SORT.read(params, "sort");
-  if (sort !== "newest") {
-    route.sort = sort;
+  if (section !== "" && allowsSection(route)) {
+    route.section = section;
   }
-  const group = GROUP.read(params, "group");
-  if (group !== "priority") {
-    route.group = group;
-  }
+  const sort = params.get("sort");
+  const sortChoice = INBOX_SORTS.find((choice) => choice === sort);
+  if (sortChoice !== undefined) route.sort = sortChoice;
+  const group = params.get("group");
+  const groupChoice = INBOX_GROUP_BYS.find((choice) => choice === group);
+  if (groupChoice !== undefined) route.group = groupChoice;
   const filters: Partial<Record<InboxFilterField, readonly string[]>> = {};
   for (const field of INBOX_FILTER_FIELDS) {
     const chosen = chosenValues(params, field);
@@ -164,52 +131,52 @@ function inboxRouteOf(params: URLSearchParams): InboxRoute {
   return route;
 }
 
-/** The Inbox's route as a query string names it (`inboxRouteOf`), for a caller holding the
- *  address as text: this module's own tests read one. */
 export function parseInboxSearch(search: string): InboxRoute {
   return inboxRouteOf(copyAddress(search));
 }
 
-/** The Inbox's address for `route`, its parameters in one fixed order and each left out while it
- *  holds its default: `/` for the Inbox as it opens. */
 export function buildInboxPath(route: InboxRoute = {}): string {
   const query = copyAddress();
   TEXT.write(query, "agent", route.agent ?? "");
   TEXT.write(query, "item", route.item ?? "");
-  SECTION.write(query, "section", route.section ?? "");
+  if (allowsSection(route)) {
+    SECTION.write(query, "section", route.section ?? "");
+  }
   TEXT.write(query, "q", route.q ?? "");
   if (route.assignees !== undefined) {
     const cleared = route.assignees.length === 0;
     REPEATED.write(query, "assignee", cleared ? [EVERYONE_FILTER_VALUE] : route.assignees);
   }
-  SHOW.write(query, "show", route.show ?? "inbox");
-  SORT.write(query, "sort", route.sort ?? "newest");
-  GROUP.write(query, "group", route.group ?? "priority");
+  TEXT.write(query, "show", route.show ?? "");
+  TEXT.write(query, "answered_by", route.show === "done" ? (route.answeredBy ?? []).join(",") : "");
+  TEXT.write(query, "sort", route.sort ?? "");
+  TEXT.write(query, "group", route.group ?? "");
   for (const field of INBOX_FILTER_FIELDS) {
-    TEXT.write(query, field, (route.filters?.[field] ?? []).join(","));
+    const chosen = route.filters?.[field] ?? [];
+    if (field === "label") REPEATED.write(query, field, chosen);
+    else TEXT.write(query, field, chosen.join(","));
   }
-  return addressPath("/", query);
+  return addressPath(INBOX_PATH, query);
 }
 
-/**
- * The Inbox's whole narrowing, read from the address and written back to it. The write goes
- * through the path `buildInboxPath` builds rather than through the parameters alone, because
- * the Inbox's query string is rebuilt whole from the route on every change - a parameter
- * outside `InboxRoute` would be dropped by the next selection - and because the Inbox the
- * address points at is `/`, whichever of the page's addresses the reader arrived on. The write
- * replaces the history entry, and carries `state` into it where the caller keeps something of
- * its own there (the open row's, `pane-selection.ts`).
- */
 export function useInboxRoute(): readonly [
   InboxRoute,
   (next: InboxRoute, state?: unknown) => void,
 ] {
   const params = useAddressParams();
+  const { pathname } = usePageAddress();
+  const state = useNavigationState();
   const go = useAddressNavigate();
   const route = useMemo(() => inboxRouteOf(params), [params]);
   const setRoute = useCallback(
     (next: InboxRoute, state?: unknown) => go(buildInboxPath(next), { state }),
     [go]
   );
+  const stale =
+    pathname === "/" &&
+    ((!allowsSection(route) && params.has("section")) || params.get("show") === SHOW_DISMISSED);
+  useEffect(() => {
+    if (stale) go(buildInboxPath(route), { state });
+  }, [go, route, stale, state]);
   return [route, setRoute] as const;
 }

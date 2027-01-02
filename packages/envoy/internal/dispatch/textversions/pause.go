@@ -2,68 +2,94 @@ package textversions
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/clock"
 )
 
-// pauseAskEvery is how often a paused fill asks again whether the answers reads are slow.
+const DefaultPauseBackends = 12
+
 const pauseAskEvery = time.Second
 
-// The lines a pause logs: one as it begins, one as it ends. Each names the threshold it holds to
-// by its attributes, slow_read (sessionanswers.SlowRead) and slow_within
-// (sessionanswers.SlowWithin), so its text stays the same when they change.
-const (
-	pausedMessage    = "dispatch: the keyword fill paused: an answers read took longer than slow_read within the last slow_within, or has run longer than that"
-	continuesMessage = "dispatch: the keyword fill continues: no answers read has taken or run longer than slow_read for slow_within"
-)
+type LoadSignal interface {
+	Read(ctx context.Context) (int, error)
+}
 
-// pauser is the fill's pause (filler.pause), on the statistic of the answers reads this process
-// serves (sessionanswers.Latency), which the answers routes of both versions record and the fill
-// shares. Before each batch the fill asks it whether a read that took longer than
-// sessionanswers.SlowRead ended within the last sessionanswers.SlowWithin, or one has run longer
-// than that and not ended (Latency.Slow); while either holds the fill writes nothing and asks
-// again each pauseAskEvery, and it continues once neither has held for the last SlowWithin. It is
-// asked between batches alone, so a batch that runs as a read turns slow is not interrupted: it
-// commits, and the pause holds the next.
+// PauseLines are the log lines of one fill's pause: its start, its end and a load read that failed.
+type PauseLines struct {
+	Paused, Continues, ReadError string
+}
+
+// NewPause returns the wait a fill makes before each batch: it returns once signal reads fewer than
+// bound busy clients, and reads signal at most once a second. A read that fails counts as load. A wait
+// that the deadline of its context cuts goes on at the next call, so the pause writes each of its
+// lines once however often a caller cuts it, and paused_ms leaves out the time between the calls.
+func NewPause(signal LoadSignal, bound int, c clock.Clock, logger *slog.Logger, lines PauseLines) func(context.Context) error {
+	p := &pauser{signal: signal, bound: bound, clock: c, logger: logger, lines: lines}
+	return p.waitUntilBelowBound
+}
+
 type pauser struct {
-	latency *sessionanswers.Latency
-	// now is the clock the pause asks Slow at, and wait waits between its asks, or until ctx ends
-	// with its error.
-	now    func() time.Time
-	wait   func(ctx context.Context, d time.Duration) error
+	signal LoadSignal
+	bound  int
+	clock  clock.Clock
 	logger *slog.Logger
+	lines  PauseLines
+
+	nextRead time.Time
+	backends int
+	pausedAt time.Time
+	cutAt    time.Time
 }
 
-// newPauser is the pause on latency's reads, logging to logger, on clock c: it asks Slow at
-// c.Now and waits between its asks on c.Sleep. Latency.Slow compares that now with the times
-// latency records on its own clock, so the two must be one clock. In a serving process both are
-// the wall clock (cmd/dispatch builds sessionanswers.NewLatency(time.Now) and leaves Config.clock
-// nil); a test that gives the fill a fake clock and records reads on latency gives latency that
-// clock too.
-func newPauser(latency *sessionanswers.Latency, logger *slog.Logger, c clock.Clock) pauser {
-	return pauser{latency: latency, now: c.Now, wait: c.Sleep, logger: logger}
-}
-
-// waitUntilFast returns at once while the answers reads are fast. Otherwise it logs that the fill
-// paused, asks again each pauseAskEvery until they are fast, and logs that it continues, with how
-// long it paused; ctx ending ends the pause with its error.
-func (p pauser) waitUntilFast(ctx context.Context) error {
-	paused := p.now()
-	if !p.latency.Slow(paused) {
-		return nil
+func (p *pauser) waitUntilBelowBound(ctx context.Context) error {
+	if !p.pausedAt.IsZero() {
+		p.pausedAt = p.pausedAt.Add(p.clock.Now().Sub(p.cutAt))
 	}
-	p.logger.Info(pausedMessage, "slow_read", sessionanswers.SlowRead, "slow_within", sessionanswers.SlowWithin)
+	err := p.wait(ctx)
+	p.cutAt = p.clock.Now()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		p.pausedAt = time.Time{}
+	}
+	return err
+}
+
+func (p *pauser) wait(ctx context.Context) error {
 	for {
-		if err := p.wait(ctx, pauseAskEvery); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if now := p.now(); !p.latency.Slow(now) {
-			p.logger.Info(continuesMessage, "paused_ms", now.Sub(paused).Milliseconds(),
-				"slow_read", sessionanswers.SlowRead, "slow_within", sessionanswers.SlowWithin)
+		now := p.clock.Now()
+		if !now.Before(p.nextRead) {
+			backends, err := p.signal.Read(ctx)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			p.nextRead = now.Add(pauseAskEvery)
+			if err != nil {
+				backends = p.bound
+				p.nextRead = p.clock.Now().Add(pauseAskEvery)
+				p.logger.LogAttrs(ctx, slog.LevelWarn, p.lines.ReadError, slog.Any("error", err))
+			}
+			p.backends = backends
+		}
+		if p.backends < p.bound {
+			if !p.pausedAt.IsZero() {
+				p.logger.LogAttrs(ctx, slog.LevelInfo, p.lines.Continues,
+					slog.Int("backends", p.backends), slog.Int("bound", p.bound),
+					slog.Int64("paused_ms", p.clock.Now().Sub(p.pausedAt).Milliseconds()))
+			}
 			return nil
+		}
+		if p.pausedAt.IsZero() {
+			p.pausedAt = p.clock.Now()
+			p.logger.LogAttrs(ctx, slog.LevelInfo, p.lines.Paused,
+				slog.Int("backends", p.backends), slog.Int("bound", p.bound))
+		}
+		if err := p.clock.Sleep(ctx, p.nextRead.Sub(p.clock.Now())); err != nil {
+			return err
 		}
 	}
 }

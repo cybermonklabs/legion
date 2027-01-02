@@ -1,54 +1,77 @@
 ---
 name: plain-words
-description: "Use when you are about to send or publish text a person reads (an ask, spec, comment, message, pull-request body, commit message, report or status update), answer a person's question, or hand a draft to a reviewer."
+description: "Use when sending or publishing an ask, spec, comment, message, pull-request body, commit message, report or status update, or other text a person reads; also when answering a person's question or handing a draft to a reviewer."
+metadata:
+  plugins: pi-envoy pi-dispatch claude-code-dispatch codex-dispatch
 ---
 
-# Say the literal thing
+# Write so a reader understands it on the first read
 
-Delete the empty verb phrases agents keep using, and write what literally happens instead. Run this over every text before you send it.
+Keep every fact and its degree of certainty when you fix a finding.
 
-## Answering a question
+**Done when:** A draft or rewrite keeps every source fact, number, name, quote and citation. Add nothing the source or caller did not supply.
 
-1. Answer the exact question, only it, in the order it was asked: anything else reads as evasion.
-2. Start from what happens, not from a setting, a flag or a name.
-3. Define each term where you first use it, in literal words. No analogy: the reader cannot tell which part of one is true.
+**Boundaries:** Keep code blocks, quoted text, frontmatter, link targets, identifiers, paths, commands, thresholds and any token the caller's contract requires unchanged. Change one only if the user names it as the thing to fix.
+Do not say whether any text was written by a model.
+Return the result in your reply unless the request asks you to write a named file in place.
 
-## The test
+## Mode
 
-Take the verb phrase out and ask: what literally happens? Write that. If you cannot say, you did not know.
+If the request gives a `mode:` token, use that mode.
+Otherwise choose **author** when there is no draft, **edit** when asked to change a draft, and **detect** when asked to assess a draft.
 
-| Never | What to write |
+- **Author.** Apply the tests as you write. Do not return a separate result from this skill.
+
+- **Edit.** Fix only failures of a test or applicable catalog rule and return the text.
+  Keep passing sentences as written so a second pass changes nothing.
+  Give one line on what changed only when the caller asks for it.
+  Keep that line outside the rewrite and out of any artifact.
+
+- **Detect.** Name each pattern found, quote the affected text and give the fix in a few words.
+  Return findings, not a rewrite.
+
+For English edit and detect, read both `skill://plain-words/references/patterns.md` and `skill://plain-words/references/presentation.md`.
+In author mode, use both on an English passage if the tests alone do not tell you what to flag or fix.
+When the catalog applies, read `skill://plain-words/references/editing.md` before rewriting an existing passage, including in author mode.
+Do not apply the catalog to detect findings or a change line the caller requested.
+For non-English passages, apply only the tests.
+
+## Register
+
+- **Agent talking to the user.** Write as you would speak to a teammate who knows the domain but did not watch the work.
+
+- **Repo or team artifact.** Use a neutral register and match the surrounding document's style.
+  Leave out first person.
+  Keep only the opinions the artifact needs.
+
+- **The user's own writing.** Preserve the user's voice and make the smallest effective edit.
+  Limit clarity edits to splitting sentences and restoring actors without changing the user's word choice.
+
+## The tests
+
+1. **Mechanism.** Say what the thing does instead of how it feels or what it is like.
+   Replace the feeling or figure with the fact it displaced. Cut it if no fact remains.
+2. **Portability.** When you write about a project, state what is true of that project. Avoid generic copy that could describe an unrelated project without changing a word.
+3. **Actor.** Name who does the verb when the source says who.
+   Keep the passive when the actor is unknown or naming it adds nothing.
+4. **One idea.** Would the reader have to reread or decode the sentence? Split it or spell it out. A sentence the reader gets on the first pass stays, however long.
+5. **Density.** One instance of a pattern does not fail this test. Three or more distinct patterns in a passage, or one repeated across passages, is a finding.
+6. **Decision first.** If the reader needs an outcome, state it in the first sentence.
+7. **Cold reader.** Check that someone without your working context can understand the text.
+   Explain each label and unfamiliar term the reader needs to understand or act.
+8. **Links.** When you refer to a source, give a working link with words that describe it.
+9. **Causes.** Cite evidence for each claimed cause.
+   Distinguish an observed sequence from a cause, and label an inference as an inference.
+
+For wording choices, read `skill://plain-words/references/terminology.md`.
+
+## The phrases to stop
+
+| Replace | What to write |
 |---|---|
 | land the change, land the PR | merge it, release it, deploy it, apply it — whichever one it is |
 | unblock the work | X can start once Y merges |
-| name the problem, name the owner, name a date | say the problem; who owns it is X; Y is left, and Z decides when it ends |
+| name the problem, name the owner, name a date | say the problem; who owns it is X; Y is left. If a deadline is fixed, give its date. Otherwise, say that Z decides when it ends. |
 | it pays for itself, that pays | it costs $16,306 and returns $60,379 a month |
 | carry it to X, carry the finding | tell X; send it to X; put it on the issue |
 | this shows the gap, the number shows | the gap is 12 of 30; the number is 1.17 |
-
-If you cannot say whether a thing merged, released or deployed, say that: "it is approved and not merged". On the "name the X" row, delete "name"; if the sentence then says nothing, decide the action and write it.
-
-Plain verbs that name a real action stay (merge, delete, send, read, measure), and so does a term of art that is the literal name of the thing (a merge queue merges).
-
-## Cut what marks text as an agent's
-
-1. A sentence that says what you are about to say, or what you just said.
-2. Praise of the work or the reader: "great question", "a robust solution".
-3. Symmetry such as "not only X but also Y": write the half that is true.
-4. A hedge that costs a second read ("it may be worth considering whether"): recommend it or leave it out. Keep every hedge that carries a real doubt.
-5. A closing offer to do more. Where something remains, name it as the next step with its owner.
-6. A word that rates the thing ("comprehensive", "seamless"): give the measurement instead.
-7. A paragraph whose first and last sentences say the same thing: delete one.
-
-No ALL-CAPS headings or phrases. Bold only a number, a name or a choice the reader must find again. A passage that needs a shouted handle needs cutting instead, in a brief to another agent too.
-
-## Before you send
-
-Give a fresh session only what the reader has. It removes what the reader does not need and lists every term it cannot define; fix each listed term. Run this on the text going to the reader, never on your instructions to that session or on its reply.
-
-## Other passes
-
-- For sentence structure (one instruction per sentence, active voice, simple tenses, short noun stacks), use `skill://asd-ste100`.
-- On an outside message, also follow `skill://outside-message`.
-- A form skill your stream's brief names for a kind of text (a comment to another project's maintainers, a document a buyer reads) applies as well.
-- Where your session installs a fuller pass of its own over AI writing tells, run it after this skill's "Cut what marks text as an agent's".

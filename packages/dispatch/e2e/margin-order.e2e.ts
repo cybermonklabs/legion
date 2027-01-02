@@ -1,3 +1,4 @@
+/** @stack real the margin sits on the live document room */
 import {
   createArtifactComment,
   createComment,
@@ -18,11 +19,7 @@ const session = {
 };
 const initialMarkdown = "The quick brown fox";
 
-// The server writes RFC 3339 and drops trailing fractional zeros, so two replies in one second come
-// back as strings of different widths, and as text `…01.12Z` sorts after `…01.123456Z`, the later
-// time. The margin lists the replies in the order they were written.
-// @pr: The margin's order is read from the server's own timestamps, which two replies in one second sort wrongly as text.
-test("the margin lists replies written in the same second in the order they were written @pr", async ({
+test("the margin lists replies written in the same second in the order they were written", async ({
   browser,
 }) => {
   await createProject({ key: "ORDER", name: "Reply order" });
@@ -51,7 +48,6 @@ test("the margin lists replies written in the same second in the order they were
   );
   await setCreatedAt("comments", first.id, "2026-10-02T00:00:01.12Z");
   await setCreatedAt("comments", second.id, "2026-10-02T00:00:01.123456Z");
-  // The fixture holds only if the server hands back the two widths the trap needs.
   const stamped = new Map(
     (await listComments(issue.key)).map((item) => [item.id, item.created_at])
   );
@@ -77,8 +73,6 @@ test("the margin lists replies written in the same second in the order they were
   }
 });
 
-// A standalone document's document-level threads have no mark, so none of them is placed, and the
-// margin lists them newest first: by time, where two written in one second are the trap above.
 test("the margin lists unplaced threads written in the same second newest first", async ({
   browser,
 }) => {
@@ -87,7 +81,6 @@ test("the margin lists unplaced threads written in the same second newest first"
     content: "The astrolabe handbook is a project document.",
     name: "handbook.md",
   });
-  // Posted in the reverse of the times they are given, so creation order cannot pass the check.
   const newer = await createArtifactComment(document.artifact.id, { body: "root written second" });
   const older = await createArtifactComment(document.artifact.id, { body: "root written first" });
   await setCreatedAt("comments", older.id, "2026-10-02T00:00:01.12Z");
@@ -110,7 +103,6 @@ test("the margin lists unplaced threads written in the same second newest first"
     await setSheet(page, "chromium", true);
     const cards = page.getByTestId("margin-sheet").locator('[data-testid^="margin-comment-"]');
     await expect(cards).toHaveText([/root written second/, /root written first/]);
-    // The list's order is the order on screen: the newer card sits above the older one.
     const [upper, lower] = await Promise.all([
       cards.nth(0).boundingBox(),
       cards.nth(1).boundingBox(),

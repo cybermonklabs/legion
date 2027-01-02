@@ -1,19 +1,18 @@
 -- Commit-time trigger for loadgen's delivery-from-commit latency (loadtest/delivery.go).
 --
--- events rows are updated by the outbox after insert (published_at), so an events row's xmin is
--- not the transaction that inserted it. This trigger copies each new event that carries a load
+-- During the compatibility phase the outbox still mirrors delivery state into events, so an
+-- event row's xmin can change after insert. This trigger copies each new event that carries a load
 -- marker (the first lgm[0-9]+x in its payload) into public.loadtest_event_commits inside the
 -- inserting transaction, so pg_xact_commit_timestamp(xmin) of that row is the event's commit time
--- (track_commit_timestamp = on). It runs inside the transaction, and the commit-order lock, that
--- it measures: one small insert, no round trip. Events without a marker (the seed's, Dispatch's
+-- (track_commit_timestamp = on). It runs inside the transaction that it measures: one small
+-- insert, no round trip. Events without a marker (the seed's, Dispatch's
 -- own) insert nothing.
 --
 -- A marker is lgm<nonce><counter>x (loadtest/marker.go): the run's 9-digit nonce, then the write's
 -- counter in the run. The pattern extracts the whole marker, nonce included, so each run reads
 -- back only its own rows, also from a database that earlier runs wrote to without a reset.
 --
--- events: id bigserial, type text, payload jsonb
--- (internal/dispatch/store/migrations/0001_init.up.sql).
+-- events: id bigserial, type text, payload jsonb.
 -- loadgen seed-finish installs it after the seed's outbox has drained; loadgen trigger-sql prints it.
 --
 -- Every object below is in public, the schema Dispatch's own tables are in, and this file creates
@@ -46,3 +45,36 @@ drop trigger if exists loadtest_event_commits on public.events;
 create trigger loadtest_event_commits
   after insert on public.events
   for each row execute function public.loadtest_record_event_commit();
+
+-- Commit time of each doc_updates row that holds a browser editor's durable-latency marker
+-- (lge<n>x, loadtest/editors.go), for the editors' durable probe. Dispatch rewrites a doc_updates
+-- row in place when a guarded landing moves parked bytes out of it (docs.landedGuardRewrites) or
+-- a refusal cuts a client's bytes out of it (docs.PgVersioned.RefuseGuarded), and the rewrite
+-- gives the row a new xmin: pg_xact_commit_timestamp of the row itself is then the rewrite's commit,
+-- not the store's. So this trigger copies each such row's artifact and version into
+-- public.loadtest_doc_update_commits inside the inserting transaction, and nothing updates that copy
+-- but a later insert of the same artifact and version, which is a new row: the copy's xmin is the
+-- transaction that stored the doc_updates row. The WHEN clause keeps every other insert to one
+-- byte search for "lge" (a false match only adds a row nobody reads).
+
+create table if not exists public.loadtest_doc_update_commits (
+  artifact_id uuid not null,
+  version bigint not null,
+  primary key (artifact_id, version)
+);
+
+create or replace function public.loadtest_record_doc_update_commit() returns trigger
+language plpgsql as $$
+begin
+  insert into public.loadtest_doc_update_commits (artifact_id, version) values (new.artifact_id, new.version)
+    on conflict (artifact_id, version) do update set version = excluded.version;
+  return null;
+end
+$$;
+
+drop trigger if exists loadtest_doc_update_commits on public.doc_updates;
+
+create trigger loadtest_doc_update_commits
+  after insert on public.doc_updates
+  for each row when (position('\x6c6765'::bytea in new.update) > 0)
+  execute function public.loadtest_record_doc_update_commit();

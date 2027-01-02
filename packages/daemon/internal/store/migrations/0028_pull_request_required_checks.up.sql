@@ -4,6 +4,8 @@
 --
 -- required is null until the daemon reads the set, and every existing row starts so: the daemon
 -- reads each open pull request's set as it boots, which decides each head's verdict again.
+--
+-- It carries no way back.
 alter table pull_requests add column required jsonb;
 -- cancelled is the settlement's cancelled checks. Rows written before kept none of them, so a
 -- check cancelled in a settlement they record reads as passed until the head settles again.

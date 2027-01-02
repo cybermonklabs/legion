@@ -3,13 +3,29 @@ import { sha256Hex } from "./sha256";
 
 export const AGENT_TOPIC_PREFIX = "notifications.agent." as const;
 export const ROLE_TOPIC_PREFIX = "notifications.role." as const;
+export const PRIVATE_PREFIX = "private." as const;
 
-/**
- * The project token of a message name that belongs to no project: an agent message or a role
- * lane outside every project, such as a lead role's. A project key matches `PROJECT_KEY_PATTERN`
- * (`^[A-Z][A-Z0-9]{1,9}$`), which `_` never does, so no project can be named this. The readers of
- * a name in both its forms are in `subject-project.ts`.
- */
+export const SHORT_TOPIC_NAMESPACES = [
+  "github",
+  "dispatch",
+  "agent",
+  "role",
+  "team",
+  "slack",
+  "legion",
+  "ghostwispr",
+  "whatsapp",
+  "envoy",
+] as const;
+
+const SHORT_TOPIC_NAMESPACE_SET = new Set<string>(SHORT_TOPIC_NAMESPACES);
+
+export function normalizeSubscriptionTopic(topic: string): string {
+  const dot = topic.indexOf(".");
+  const first = dot === -1 ? topic : topic.slice(0, dot);
+  return SHORT_TOPIC_NAMESPACE_SET.has(first) ? `notifications.${topic}` : topic;
+}
+
 export const NO_PROJECT = "_" as const;
 
 export const LEGION_NOTICE_TOPIC_PREFIX = "notifications.legion." as const;
@@ -19,12 +35,6 @@ export type LegionNoticeSubject<
   Issue extends string = string,
 > = `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Project}.${Issue}`;
 
-/** The Go daemon's controller topic for `project` (the project token): the notice family's one
- * member that names no issue, since no issue key can be `controller`. A Go daemon of an earlier
- * release publishes its controller notices here; a current one publishes them to the controller's
- * role topic (`ROLE_TOPIC_PREFIX` and `legion-<project>-controller`, the daemon outbox's
- * `controllerNotice`, which lists what they are), and the controller follows this one too, so it
- * still hears a daemon not yet upgraded. */
 export function legionControllerNoticeSubject<Project extends string>(
   project: Project
 ): LegionNoticeSubject<Project, "controller"> {
@@ -34,38 +44,48 @@ export function legionControllerNoticeSubject<Project extends string>(
 export type LegionWakeSubject<Token extends string = string> =
   `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.wake`;
 
-/** The wake lane of the Legion deployment whose project token is `token`
- * (`legionProjectToken`), beside its controller lane: the role and agent messages the listener
- * reports for a released issue pod of that deployment. Until the listener moves its wakes here,
- * every wake goes to the one `notifications.legion.wake` (`bus.LegionWakeTopic`). */
 export function legionWakeSubject<Token extends string>(token: Token): LegionWakeSubject<Token> {
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.wake`;
 }
 
-/** What ends the state lane of every Legion deployment (`legionStateSubject`), so that a reader
- * of every deployment's state lane names them all with one pattern,
- * `notifications.legion.*.state`. */
 export const LEGION_STATE_SUFFIX = ".state" as const;
 
 export type LegionStateSubject<Token extends string = string> =
   `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}${typeof LEGION_STATE_SUFFIX}`;
 
-/** The state lane of the Legion deployment whose project token is `token`
- * (`legionProjectToken`), beside its controller and wake lanes: the daemon publishes its state
- * events here, one message per committed transaction (`legionStateMessage` in `legion-api.ts`),
- * and Dispatch's durable reads every deployment's lane at once, on
- * `notifications.legion.*.state`. */
 export function legionStateSubject<Token extends string>(token: Token): LegionStateSubject<Token> {
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_STATE_SUFFIX}`;
+}
+
+export const LEGION_WORKER_SUFFIX = ".worker" as const;
+
+export type LegionWorkerSubject<Token extends string = string> =
+  `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}${typeof LEGION_WORKER_SUFFIX}`;
+
+export function legionWorkerSubject<Token extends string>(
+  token: Token
+): LegionWorkerSubject<Token> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}${LEGION_WORKER_SUFFIX}`;
+}
+
+export type MergeBotRunSubject<
+  Token extends string = string,
+  Event extends string = string,
+> = `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.mergebot.run.${Event}`;
+
+export function mergeBotRunSubject<Token extends string, Event extends string>(
+  token: Token,
+  event: Event
+): MergeBotRunSubject<Token, Event> {
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.mergebot.run.${event}`;
 }
 
 export const DISPATCH_TOPIC_PREFIX = "notifications.dispatch." as const;
 export const DISPATCH_ISSUE_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}issue.` as const;
 export const DISPATCH_DOCUMENT_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}document.` as const;
+export const DISPATCH_PROJECT_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}project.` as const;
+export const DISPATCH_RECORD_TOPIC_PREFIX = `${DISPATCH_TOPIC_PREFIX}record.` as const;
 
-/** An issue's event, named under the issue's project and then its key:
- * `notifications.dispatch.issue.INFRA.INFRA-12.comment.created`. The project comes first so a
- * grant or a reader can name every message of one project with one pattern. */
 export type DispatchIssueSubject<
   Project extends string = string,
   IssueKey extends string = string,
@@ -81,9 +101,6 @@ export function dispatchIssueSubject(project: string, issueKey: string, type: st
   return `${DISPATCH_ISSUE_TOPIC_PREFIX}${project}.${issueKey}.${type}`;
 }
 
-/** An issue's event in the old form, with no project: `notifications.dispatch.issue.INFRA-12.…`.
- * Every reader takes both forms until the old one is refused; a caller still on this one is
- * counted where it registers (`canonicalTopic` in `subject-project.ts`). */
 export type LegacyDispatchIssueSubject<
   IssueKey extends string = string,
   Type extends string = string,
@@ -112,8 +129,33 @@ export function dispatchDocumentSubject(project: string, slug: string, type: str
   return `${DISPATCH_DOCUMENT_TOPIC_PREFIX}${project}.${slug}.${type}`;
 }
 
-/** One session's messages, named under the project they belong to, `NO_PROJECT` for none:
- * `notifications.agent.INFRA.<session>`. */
+export type DispatchProjectSubject<
+  Project extends string = string,
+  Type extends string = string,
+> = `${typeof DISPATCH_PROJECT_TOPIC_PREFIX}${Project}.${Type}`;
+
+export function dispatchProjectSubject<Project extends string, Type extends string>(
+  project: Project,
+  type: Type
+): DispatchProjectSubject<Project, Type> {
+  return `${DISPATCH_PROJECT_TOPIC_PREFIX}${project}.${type}`;
+}
+
+export type DispatchRecordSubject<
+  Project extends string = string,
+  IssueKey extends string = string,
+  Type extends string = string,
+> = `${typeof DISPATCH_RECORD_TOPIC_PREFIX}${Project}.${IssueKey}.${Type}`;
+
+export function dispatchRecordSubject<
+  Project extends string,
+  IssueKey extends string,
+  Type extends string,
+>(project: Project, issueKey: IssueKey, type: Type): DispatchRecordSubject<Project, IssueKey, Type>;
+export function dispatchRecordSubject(project: string, issueKey: string, type: string) {
+  return `${DISPATCH_RECORD_TOPIC_PREFIX}${project}.${issueKey}.${type}`;
+}
+
 export type AgentSubject<
   Project extends string = string,
   Session extends string = string,
@@ -127,7 +169,6 @@ export function agentSubject(project: string, session: string) {
   return `${AGENT_TOPIC_PREFIX}${project}.${session}`;
 }
 
-/** One session's messages in the old form, with no project: `notifications.agent.<session>`. */
 export type LegacyAgentSubject<Session extends string = string> =
   `${typeof AGENT_TOPIC_PREFIX}${Session}`;
 
@@ -138,9 +179,6 @@ export function legacyAgentSubject(session: string) {
   return `${AGENT_TOPIC_PREFIX}${session}`;
 }
 
-/** A role's lane, named under the project the role works for, `NO_PROJECT` for none:
- * `notifications.role.INFRA.legion-infra-infra-12-architect`. The old form,
- * `notifications.role.<role>`, is `roleTopic` in `legion-roles.ts`. */
 export type RoleSubject<
   Project extends string = string,
   Role extends string = string,
@@ -154,20 +192,65 @@ export function roleSubject(project: string, role: string) {
   return `${ROLE_TOPIC_PREFIX}${project}.${role}`;
 }
 
+export const ENVOY_KEPT_TOPIC_PREFIX = "notifications.envoy.kept." as const;
+
+export function keptRoleSubject(role: string): string {
+  return `${ENVOY_KEPT_TOPIC_PREFIX}role.${role}`;
+}
+
 export type GithubSubject<
   Owner extends string = string,
   Repo extends string = string,
   Kind extends string = string,
 > = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.${Kind}`;
 
-/**
- * Every GitHub subject begins with its repository's owner and name, each one segment: a name may
- * hold a dot, which a NATS subject splits on, so both go through `sanitizeSubjectSegment`
- * (`sjawhar/.github` is `notifications.github.sjawhar._github`). The payload's `repo` is the exact
- * name; a subscriber matching the subject only is matching a dot and an underscore alike.
- */
+export const GITHUB_TOPIC_PREFIX = "notifications.github." as const;
+
+export function githubFilter(pattern: string): string {
+  return `${GITHUB_TOPIC_PREFIX}${pattern}`;
+}
+
+export const GITHUB_CI_KIND = "ci" as const;
+
+export const GITHUB_STREAM_KIND = "stream" as const;
+
+const GITHUB_READINESS_KIND = "readiness" as const;
+
+const GITHUB_BODY_KIND = "body" as const;
+
+const GITHUB_PR_WORKFLOW_KIND = "pr_workflow" as const;
+
+/** The kinds of GitHub's lane a subscriber gets only by naming them, as the listener's
+ *  contracts.githubKindsNamedOnly lists them. A ci or stream subject has tokens after its kind; a
+ *  readiness or body subject may end at its kind (notifications.github.<owner>.<repo>.body). */
+export const GITHUB_KINDS_NAMED_ONLY: readonly string[] = [
+  GITHUB_CI_KIND,
+  GITHUB_STREAM_KIND,
+  GITHUB_READINESS_KIND,
+  GITHUB_BODY_KIND,
+  GITHUB_PR_WORKFLOW_KIND,
+];
+
+const GITHUB_KINDS_ENDING_A_SUBJECT: readonly string[] = [GITHUB_READINESS_KIND, GITHUB_BODY_KIND];
+
+const GITHUB_KIND_INDEX = 4;
+
+export function githubNamedOnlyKind(subject: string): string | undefined {
+  if (!subject.startsWith(GITHUB_TOPIC_PREFIX)) return undefined;
+  const tokens = subject.split(".");
+  const kind = tokens[GITHUB_KIND_INDEX];
+  if (kind === undefined || !GITHUB_KINDS_NAMED_ONLY.includes(kind)) return undefined;
+  return tokens.length > GITHUB_KIND_INDEX + 1 || GITHUB_KINDS_ENDING_A_SUBJECT.includes(kind)
+    ? kind
+    : undefined;
+}
+
+export function topicNamesGithubKind(topic: string, kind: string): boolean {
+  return topic.startsWith(GITHUB_TOPIC_PREFIX) && topic.split(".")[GITHUB_KIND_INDEX] === kind;
+}
+
 function githubRepositoryPrefix(owner: string, repo: string): string {
-  return `notifications.github.${sanitizeSubjectSegment(owner)}.${sanitizeSubjectSegment(repo)}`;
+  return `${GITHUB_TOPIC_PREFIX}${sanitizeSubjectSegment(owner)}.${sanitizeSubjectSegment(repo)}`;
 }
 
 export function githubSubject<Owner extends string, Repo extends string, Kind extends string>(
@@ -177,6 +260,12 @@ export function githubSubject<Owner extends string, Repo extends string, Kind ex
 ): GithubSubject<Owner, Repo, Kind>;
 export function githubSubject(owner: string, repo: string, kind: string) {
   return `${githubRepositoryPrefix(owner, repo)}.${kind}`;
+}
+
+export const GITHUB_CI_REPAIR = "repair" as const;
+
+export function githubCIRepairSubject(owner: string, repo: string): string {
+  return `${githubSubject(owner, repo, GITHUB_CI_KIND)}.${GITHUB_CI_REPAIR}`;
 }
 
 export type SlackSubject<
@@ -194,32 +283,104 @@ export function slackSubject(team: string, channel: string, kind: string) {
   return `notifications.slack.${team}.${channel}.${kind}`;
 }
 
-/**
- * The characters a subject segment writes as `_`: a dot, which a NATS subject splits on, and
- * whitespace and the wildcards `*` and `>`, which a published subject may not hold. The one list
- * `sanitizeSubjectSegment`, its type and the Go side's `SanitizeSubjectSegment` (generated from it
- * by `scripts/gen-go.ts`) all read, so what the listener publishes and what a consumer expects
- * cannot drift apart.
- */
-export const SUBJECT_SEGMENT_REPLACED = [".", " ", "\t", "\r", "\n", "*", ">"] as const;
+export const SUBJECT_SEGMENT_REPLACED = [
+  ".",
+  "*",
+  ">",
+  "\u0000",
+  "\u0001",
+  "\u0002",
+  "\u0003",
+  "\u0004",
+  "\u0005",
+  "\u0006",
+  "\u0007",
+  "\u0008",
+  "\u0009",
+  "\u000a",
+  "\u000b",
+  "\u000c",
+  "\u000d",
+  "\u000e",
+  "\u000f",
+  "\u0010",
+  "\u0011",
+  "\u0012",
+  "\u0013",
+  "\u0014",
+  "\u0015",
+  "\u0016",
+  "\u0017",
+  "\u0018",
+  "\u0019",
+  "\u001a",
+  "\u001b",
+  "\u001c",
+  "\u001d",
+  "\u001e",
+  "\u001f",
+  "\u0020",
+  "\u007f",
+  "\u0080",
+  "\u0081",
+  "\u0082",
+  "\u0083",
+  "\u0084",
+  "\u0085",
+  "\u0086",
+  "\u0087",
+  "\u0088",
+  "\u0089",
+  "\u008a",
+  "\u008b",
+  "\u008c",
+  "\u008d",
+  "\u008e",
+  "\u008f",
+  "\u0090",
+  "\u0091",
+  "\u0092",
+  "\u0093",
+  "\u0094",
+  "\u0095",
+  "\u0096",
+  "\u0097",
+  "\u0098",
+  "\u0099",
+  "\u009a",
+  "\u009b",
+  "\u009c",
+  "\u009d",
+  "\u009e",
+  "\u009f",
+  "\u00a0",
+  "\u1680",
+  "\u2000",
+  "\u2001",
+  "\u2002",
+  "\u2003",
+  "\u2004",
+  "\u2005",
+  "\u2006",
+  "\u2007",
+  "\u2008",
+  "\u2009",
+  "\u200a",
+  "\u2028",
+  "\u2029",
+  "\u202f",
+  "\u205f",
+  "\u3000",
+] as const;
 
 type SubjectSegmentReplaced = (typeof SUBJECT_SEGMENT_REPLACED)[number];
 
-/**
- * Makes a value one NATS subject segment, writing each of `SUBJECT_SEGMENT_REPLACED` as `_`; a
- * slash is kept. The Go coordinator's intake (`packages/daemon/internal/intake`) mirrors it for
- * the GitHub subjects' owner and name, where only a dot can occur.
- *
- * Note: this is intentionally lossy; subscribers needing the exact identifier
- * should inspect the envelope payload.
- */
+const REPLACED_PATTERN = new RegExp(`[\\p{Cs}${SUBJECT_SEGMENT_REPLACED.join("")}]`, "gu");
+
 export function sanitizeSubjectSegment(value: string): string {
-  const replaced: readonly string[] = SUBJECT_SEGMENT_REPLACED;
-  return Array.from(value, (char) => (replaced.includes(char) ? "_" : char)).join("");
+  return value.replace(REPLACED_PATTERN, "_");
 }
 
-// Tail-recursive through an accumulator, so the compiler takes a literal of any practical length
-// rather than stopping at its instantiation depth after about 100 characters.
 type SanitizedSubjectSegment<
   Value extends string,
   Done extends string = "",
@@ -278,14 +439,13 @@ export function githubResourceSubject(
 
 export type GithubPushRefType = "branch" | "tag";
 
-/**
- * The longest subject the Envoy bus publishes on, in bytes: `maxSubjectBytes` in
- * `packages/envoy/internal/bus/nats.go`, the NATS server's 4 KiB max control line less the rest of
- * the longest protocol line nats.go sends. The bus refuses a longer subject before sending it, since
- * the server would close the connection over it. `scripts/gen-go.ts` emits it as
- * `contracts.SubjectMaxBytes`.
- */
 export const SUBJECT_MAX_BYTES = 4032;
+
+export const NATS_MAX_CONTROL_LINE_BYTES = 4096;
+
+export const NATS_SIZE_FIELD_MAX_DIGITS = 9;
+
+export const NATS_SUBSCRIPTION_ID_MAX_DIGITS = 19;
 
 export type GithubPushSubject<
   Owner extends string = string,
@@ -294,16 +454,6 @@ export type GithubPushSubject<
   RefName extends string = string,
 > = `notifications.github.${SanitizedSubjectSegment<Owner>}.${SanitizedSubjectSegment<Repo>}.push.${RefType}.${SanitizedSubjectSegment<RefName>}`;
 
-/**
- * A push's subject: its ref name is one segment, sanitized. The ref is the one part of a GitHub
- * subject that GitHub bounds only as git does, which is not at all, so a subject past
- * `SUBJECT_MAX_BYTES` keeps of the segment what fits, cut between characters, followed by `~` and
- * the first 16 hex digits of the SHA-256 of the whole ref name's UTF-8, and is then at most
- * `SUBJECT_MAX_BYTES`: the bus publishes it, and two refs that share the kept text still have two
- * subjects. Git refuses `~` in a ref, so a cut segment is never another ref's whole one. The type
- * names the uncut subject; a subscriber that needs the exact ref reads the payload's `ref`. The Go
- * side's `GithubPushSubject` (generated by `scripts/gen-go.ts`) cuts the same way.
- */
 export function githubPushSubject<
   Owner extends string,
   Repo extends string,
@@ -369,16 +519,6 @@ export function githubWorkflowSubject(
   return `${githubRepositoryPrefix(owner, repo)}.workflow.${sanitizeSubjectSegment(workflowFilename)}.${action}`;
 }
 
-/**
- * The second subject of a run of a workflow on its repository's default branch: Envoy publishes a
- * `workflow_run` it publishes on its `workflow` subject here too, first and with the same dedupe
- * key, when the run's `head_branch` is the repository's `default_branch` and its
- * `head_repository` is the repository itself. The subject names the run's trigger event
- * (`schedule`, `push`, `workflow_dispatch` and GitHub's others) after its action, so a subscriber
- * hears only the runs of the events it names. Each segment is one, sanitized as
- * `sanitizeSubjectSegment` writes it. The Go side's `GithubDefaultBranchWorkflowSubject`
- * (generated by `scripts/gen-go.ts`) builds the same subject.
- */
 export type GithubDefaultBranchWorkflowSubject<
   Owner extends string = string,
   Repo extends string = string,
@@ -410,33 +550,29 @@ export function githubDefaultBranchWorkflowSubject(
   return `${githubRepositoryPrefix(owner, repo)}.default_branch.workflow.${sanitizeSubjectSegment(workflowFilename)}.${sanitizeSubjectSegment(action)}.${sanitizeSubjectSegment(event)}`;
 }
 
-/**
- * Whether `subject` is a subject `githubDefaultBranchWorkflowSubject` builds: nine non-empty
- * tokens, `notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>`.
- */
-export function isGithubDefaultBranchWorkflowSubject(
-  subject: string
-): subject is GithubDefaultBranchWorkflowSubject {
+export function githubDefaultBranchWorkflowAction(subject: string): string | undefined {
   const tokens = subject.split(".");
-  return (
+  if (
     tokens.length === 9 &&
     tokens[0] === "notifications" &&
     tokens[1] === "github" &&
     tokens[4] === "default_branch" &&
     tokens[5] === "workflow" &&
     tokens.every((token) => token !== "")
-  );
+  ) {
+    return tokens[7];
+  }
+  return undefined;
+}
+
+export function isGithubDefaultBranchWorkflowSubject(
+  subject: string
+): subject is GithubDefaultBranchWorkflowSubject {
+  return githubDefaultBranchWorkflowAction(subject) !== undefined;
 }
 
 export type GithubJobAction = "completed";
 
-/**
- * A GitHub Actions job on the repository's default branch, of a run with no pull request, published
- * when it finishes: Envoy reads one from a `check_run` webhook whose App is GitHub Actions, whose
- * check suite's `head_branch` is the repository's `default_branch` and whose `details_url` names the
- * run and the job. The run id is the subject's segment, so a consumer follows one run's jobs as they
- * end.
- */
 export type GithubJobSubject<
   Owner extends string = string,
   Repo extends string = string,
@@ -498,12 +634,16 @@ export type Subject =
   | LegionNoticeSubject
   | LegionWakeSubject
   | LegionStateSubject
+  | LegionWorkerSubject
+  | MergeBotRunSubject
   | AgentSubject
   | LegacyAgentSubject
   | RoleSubject
   | DispatchIssueSubject
   | LegacyDispatchIssueSubject
   | DispatchDocumentSubject
+  | DispatchProjectSubject
+  | DispatchRecordSubject
   | GithubSubject
   | GithubResourceSubject
   | GithubPushSubject
@@ -515,34 +655,9 @@ export type Subject =
   | GhostWisprSubject
   | WhatsappSubject;
 
-/**
- * What a caller that named `topic` is told when nothing would ever be delivered to `sessionID` on
- * it: a `notifications.` topic no stream subject captures and no role lane
- * (`bus.ReachesNoSession` in packages/envoy/internal/bus, `streamDeliversNothing` in
- * `@legion/envoy-client`). The listener leaves such a topic out of a registration and names it in
- * this warning (`splitUncapturedTopics` in packages/envoy/cmd/listener/api.go, which names it with
- * `contracts.UncapturedTopicRefusal` `scripts/gen-go.ts` emits from this builder), and each
- * plugin's explicit subscribe refuses such a topic in the same words (`envoy_subscribe` in
- * pi-envoy, `follow` in claude-envoy, both through `refuseUncapturedTopics` in
- * `@legion/envoy-client`). So a caller reads one sentence wherever it is told: a registration
- * carries topics nobody typed — a stored row, a restored transcript — and is answered with a
- * warning, where a tool call is a caller asking for this one topic by name.
- */
-export function uncapturedTopicRefusal(topic: string, sessionID: string): string {
-  return `${topic} was not registered: no stream subject captures it, so nothing would be delivered to ${sessionID} on it; follow a notifications.team.<name> topic instead`;
+export function uncapturedTopicWarning(topic: string, sessionID: string): string {
+  return `${topic} is registered, but no stream subject captures it yet, so nothing is delivered to ${sessionID} on it until one does; to hear what agents publish, follow a notifications.team.<name> topic`;
 }
 
-/**
- * The start of the error of the `503` the Envoy listener's `POST /v1/messages/send` and
- * `POST /v1/messages/publish` answer when the message bus refused the message before it sent
- * anything: the topic is one this build stores, and the deployed stream, as the listener last read
- * its subjects, does not capture it (`bus.ErrSubjectNotDeployed` in packages/envoy/internal/bus,
- * during a hub move's quiesce or after an operator's edit of the subjects). Nothing was stored, so
- * the same message may be sent again once the stream captures the topic. The listener writes it
- * (`writeBusUnavailable` in packages/envoy/cmd/listener/api.go, through the
- * `contracts.MessageNotSentPrefix` `scripts/gen-go.ts` emits from this constant), and
- * `@legion/envoy-client`'s transport reads it to tell this answer from a `5xx` after which the
- * message may have been stored. One string, so a reword reaches both sides at once.
- */
 export const MESSAGE_NOT_SENT_PREFIX =
   "envoy: the message was not sent, and may be sent again later";

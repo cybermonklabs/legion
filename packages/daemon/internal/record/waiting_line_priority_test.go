@@ -9,36 +9,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// openGate is a tree's design gate approved at version 1 at the moment opened, as a gate whose
-// spec a person approved reads.
 func openGate(root string, opened time.Time) TreeGate {
 	approved := 1
 	return TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: {Issue: root, Step: DesignStepSpec, LatestVersion: 1,
 		ApprovedVersion: &approved, ApprovedMark: EventMark{Seq: 7, At: opened}, EverOpened: true}}}
 }
 
-// The acceptance case: a line holding a P0 child of a P1 tree, a P1 root whose work came back and
-// a P2 root ranked first on the board puts the P0 child first, the P1 root second and the P2 root
-// last. Priority is the first key of the whole line, and the line's own order holds only within
-// one priority.
-//
-// Before priority, the line put the P1 root first, since its work came back, and the P2 root
-// ahead of the P0 child, since the P2 root ranks first on the board and the child takes its tree
-// root's place.
-func TestTheWaitingLinePutsAP0ChildOfAP1TreeAheadOfAP1RootWhoseWorkCameBackAndAP2RootRankedFirst(t *testing.T) {
+func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	opened, owedAt := base.Add(-3*time.Hour), base.Add(-time.Hour)
-	// A running P1 tree, its gate open, its root holding the row of its run and waiting on its
-	// open child (the children-first wait), so the root itself stands in no line; and its
-	// released P0 child, waiting for its first phase.
 	treeRoot := withPriority(linePartIssue("LEGION-10", "LEGION-10", "in_progress", phase.Admitted, "M"), P1)
 	child := withPriority(linePartIssue("LEGION-11", "LEGION-10", "todo", phase.Admitted, "N"), P0)
 	parent := treeRoot.Key
 	child.Parent = &parent
-	// A P1 root of a tree of its own whose work came back: its implementer's start waits for a
-	// slot, which it gave back.
 	returned := withPriority(linePartIssue("LEGION-20", "LEGION-20", "in_progress", phase.Implementing, "B"), P1)
-	// A P2 root that never ran, ranked first on the board.
 	first := withPriority(linePartIssue("LEGION-30", "LEGION-30", "todo", phase.Admitted, "A"), P2)
 	issues := []Issue{treeRoot, child, returned, first}
 	facts := LineFacts{
@@ -53,20 +38,29 @@ func TestTheWaitingLinePutsAP0ChildOfAP1TreeAheadOfAP1RootWhoseWorkCameBackAndAP
 	slots := []Slot{{Issue: "LEGION-10", Index: 0, AdmittedAt: opened}}
 
 	line, _ := Waiting(issues, slots, facts)
-	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-11", "LEGION-20", "LEGION-30"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the line = %v, want %v: the P0 child first, then the P1 root whose work came back, then the P2 root ranked first on the board", got, want)
+	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-20", "LEGION-11", "LEGION-30"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Waiting = %v, want age order then key order %v", got, want)
 	}
-	// Each entry keeps the part and kind the line gives it today, says the priority that placed
-	// it, and counts its place within its own band and part.
+	line, ranked, ok := RankLine(line, RankDecision{Setting: PriorityFirst, Bands: []RankBand{
+		{Band: "P0", Starting: []string{"LEGION-30"}},
+		{Band: "P1", Returned: []string{"LEGION-20"}},
+		{Band: "P2", Starting: []string{"LEGION-11"}},
+	}})
+	if !ok || ranked != 3 {
+		t.Fatalf("RankLine ranked %d of a decision that covered the line, ok %t; want all 3", ranked, ok)
+	}
+	if got, want := keysOf(WaitingIssues(line)), []string{"LEGION-30", "LEGION-20", "LEGION-11"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ordered line = %v, want Dispatch's band order %v", got, want)
+	}
 	want := []struct {
 		priority Priority
 		part     LinePart
 		kind     LineKind
 		place    int
 	}{
-		{P0, PartStarting, LineFirstPhase, 1},
+		{P0, PartStarting, LineQueuedRoot, 1},
 		{P1, PartReturned, LineReturning, 1},
-		{P2, PartStarting, LineQueuedRoot, 1},
+		{P2, PartStarting, LineFirstPhase, 1},
 	}
 	for i, entry := range line {
 		if w := want[i]; entry.Priority != w.priority || entry.Part != w.part || entry.Kind != w.kind || entry.PartPlace != w.place {
@@ -76,26 +70,15 @@ func TestTheWaitingLinePutsAP0ChildOfAP1TreeAheadOfAP1RootWhoseWorkCameBackAndAP
 	}
 }
 
-// An issue with no priority of its own waits at its tree root's priority, an issue with none on
-// either waits after every issue with one, and within one priority the line keeps today's order
-// of the issues whose first phase can start: the tree root's rank, then the issue's own. Every
-// entry here stands in the part of the issues whose first phase can start, so no question of how
-// priority meets the part of the work that came back is read.
-//
-// Before priority, the line ordered them by their tree roots' ranks alone: the root with none
-// ranked A first, the P3 root, the child, and the two P1 roots.
-func TestTheWaitingLinePlacesAnIssueWithNoPriorityAtItsRootsAndOneWithNoneOnEitherLast(t *testing.T) {
+func TestRankLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
+	t.Parallel()
 	opened := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
-	// A running P0 tree ranked in the middle of the board, its root waiting on its open child,
-	// and that child, released with no priority of its own.
 	treeRoot := withPriority(linePartIssue("LEGION-40", "LEGION-40", "in_progress", phase.Admitted, "M"), P0)
 	child := linePartIssue("LEGION-41", "LEGION-40", "todo", phase.Admitted, "N")
 	parent := treeRoot.Key
 	child.Parent = &parent
 	issues := []Issue{
 		treeRoot, child,
-		// Roots that never ran: two P1 roots ranked low, a P3 root and a root with no priority
-		// ranked first on the board.
 		withPriority(linePartIssue("LEGION-50", "LEGION-50", "todo", phase.Admitted, "Z"), P1),
 		withPriority(linePartIssue("LEGION-80", "LEGION-80", "todo", phase.Admitted, "Y"), P1),
 		withPriority(linePartIssue("LEGION-70", "LEGION-70", "todo", phase.Admitted, "B"), P3),
@@ -109,21 +92,27 @@ func TestTheWaitingLinePlacesAnIssueWithNoPriorityAtItsRootsAndOneWithNoneOnEith
 	slots := []Slot{{Issue: "LEGION-40", Index: 0, AdmittedAt: opened}}
 
 	line, _ := Waiting(issues, slots, facts)
-	want := []string{"LEGION-41", "LEGION-80", "LEGION-50", "LEGION-70", "LEGION-60"}
-	if got := keysOf(WaitingIssues(line)); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the line = %v, want %v: the child at its P0 root's priority, the two P1 roots by rank, the P3 root, and the root with none last", got, want)
+	line, ranked, ok := RankLine(line, RankDecision{Setting: PriorityFirst, Bands: []RankBand{
+		{Band: "P0", Starting: []string{"LEGION-41"}},
+		{Band: "P1", Starting: []string{"LEGION-50", "LEGION-80"}},
+		{Band: "P3", Starting: []string{"LEGION-70"}},
+		{Band: "none", Starting: []string{"LEGION-60"}},
+	}})
+	if !ok || ranked != 5 {
+		t.Fatalf("RankLine ranked %d of a decision that covered the line, ok %t; want all 5", ranked, ok)
 	}
-	// The child is placed at its root's P0 and its own priority stays none: the inherited
-	// priority orders the line and nothing else. The two P1 roots count 1st and 2nd of their band
-	// and part.
+	want := []string{"LEGION-41", "LEGION-50", "LEGION-80", "LEGION-70", "LEGION-60"}
+	if got := keysOf(WaitingIssues(line)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ordered line = %v, want Dispatch's order %v", got, want)
+	}
 	for _, entry := range line {
 		switch entry.Issue.Key {
 		case "LEGION-41":
-			if entry.Priority != P0 || entry.Issue.Priority != NoPriority {
-				t.Errorf("LEGION-41 stands at %v with its own priority %v, want P0 from its root and none of its own", entry.Priority, entry.Issue.Priority)
+			if entry.Band != "P0" || entry.Priority != P0 || entry.Issue.Priority != NoPriority || entry.Issue.StartsNow() {
+				t.Errorf("LEGION-41: got %+v, want placed in P0 without granting the P0 exception", entry)
 			}
 		case "LEGION-80", "LEGION-50":
-			if wantPlace := map[string]int{"LEGION-80": 1, "LEGION-50": 2}[entry.Issue.Key]; entry.PartPlace != wantPlace {
+			if wantPlace := map[string]int{"LEGION-50": 1, "LEGION-80": 2}[entry.Issue.Key]; entry.PartPlace != wantPlace {
 				t.Errorf("%s is place %d of its band and part, want %d", entry.Issue.Key, entry.PartPlace, wantPlace)
 			}
 		case "LEGION-60":

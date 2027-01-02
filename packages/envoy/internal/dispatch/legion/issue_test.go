@@ -2,21 +2,51 @@ package legion
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+func TestAdmissionHoldSurvivesAStateEventWithoutChangingThePublicBlock(t *testing.T) {
+	t.Parallel()
+	payload := fmt.Sprintf(`{"project":"INFRA","stateId":%q,"firstSeq":1,"seq":1,"at":%q,
+		"events":[{"seq":1,"kind":"admission","admission":{"cap":2,"held":[{"issue":"INFRA-2","reason":"design_gate","heldBy":["INFRA-1"]}]}}]}`,
+		rigStateID, time.Now().UTC().Format(time.RFC3339Nano))
+	message, err := decodeStateMessage(&contracts.Envelope{Payload: payload}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observations := lastValues(message.Events)
+	if len(observations) != 1 || observations[0].Field != FieldAdmission {
+		t.Fatalf("admission event made observations %+v", observations)
+	}
+	admission := AdmissionOf(observations[0].Value)
+	if reason := admission.HoldReasonOf("INFRA-2"); reason != "design_gate" {
+		t.Errorf("recorded admission hold reason = %q, want design_gate; observation was %s", reason, observations[0].Value)
+	}
+	encoded, err := json.Marshal(admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != `{"cap":2}` {
+		t.Errorf("public admission block = %s, want cap only", encoded)
+	}
+}
+
 // TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName: Roles lists every claim with its
-// state, a `retired` one and a role legionagents.Roles does not name included, the known roles in
+// state, a `retired` one and a role legionclaim.Roles does not name included, the known roles in
 // that list's order (planner before implementer, which no sort by name gives) and the rest after
 // them by name. A claim written `null`, the intake's word for a claim gone, and a claim whose
 // value is no string are no claim. Working is the roles whose claim is `working`, by name, which
 // is the board card's order.
 func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T) {
+	t.Parallel()
 	var empty IssueState
 	if roles, working := empty.Roles(), empty.Working(); roles == nil || len(roles) != 0 || working == nil || len(working) != 0 {
 		t.Errorf("an issue with no claim has roles %#v and roles in a turn %#v, want two empty lists, never nil", roles, working)
@@ -39,8 +69,8 @@ func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T
 		state.Observe(ClaimFieldPrefix+claim.role, []byte(claim.value), at)
 	}
 	wantRoles := []RoleClaim{
-		{"architect", "retired"}, {"planner", "working"}, {"implementer", "working"}, {"tester", "idle"},
-		{"merger", "idle"}, {"auditor", "working"}, {"zeta", "idle"},
+		{"architect", "retired", false}, {"planner", "working", true}, {"implementer", "working", true}, {"tester", "idle", false},
+		{"merger", "idle", false}, {"auditor", "working", true}, {"zeta", "idle", false},
 	}
 	if got := state.Roles(); !slices.Equal(got, wantRoles) {
 		t.Errorf("the roles are %v, want %v", got, wantRoles)
@@ -50,12 +80,39 @@ func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T
 	}
 }
 
+func TestARoleIsInATurnByItsInTurnAndByAnOlderDaemonsWorking(t *testing.T) {
+	t.Parallel()
+	var state IssueState
+	at := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	for _, observed := range []struct{ field, value string }{
+		{ClaimFieldPrefix + "implementer", `"running"`}, {InTurnFieldPrefix + "implementer", `true`},
+		{ClaimFieldPrefix + "reviewer", `"running"`}, {InTurnFieldPrefix + "reviewer", `false`},
+		{ClaimFieldPrefix + "tester", `"running"`}, {InTurnFieldPrefix + "tester", `true`}, {InTurnFieldPrefix + "tester", `null`},
+		{ClaimFieldPrefix + "architect", `"starting"`}, {InTurnFieldPrefix + "architect", `"true"`},
+		{ClaimFieldPrefix + "planner", `"working"`},
+		{ClaimFieldPrefix + "merger", `"failed to start"`}, {InTurnFieldPrefix + "merger", `false`},
+	} {
+		state.Observe(observed.field, []byte(observed.value), at)
+	}
+	if got, want := state.Working(), []string{"implementer", "planner"}; !slices.Equal(got, want) {
+		t.Errorf("the roles in a turn are %v, want %v: the implementer's in_turn is true and the planner's older claim is working", got, want)
+	}
+	wantRoles := []RoleClaim{
+		{"architect", "starting", false}, {"planner", "working", true}, {"implementer", "running", true},
+		{"tester", "running", false}, {"reviewer", "running", false}, {"merger", "failed to start", false},
+	}
+	if got := state.Roles(); !slices.Equal(got, wantRoles) {
+		t.Errorf("the roles are %v, want %v", got, wantRoles)
+	}
+}
+
 // TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder: Place is an issue's
 // index in admission.waiting plus one with the line's length, and no place for an issue the line
 // does not name; BlockersOf is the stored entry's issues in the order the daemon stored them,
 // which is not their sorted order here. A nil Admission, a project whose daemon recorded none,
 // places nothing and blocks nothing.
 func TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder(t *testing.T) {
+	t.Parallel()
 	admission := &Admission{
 		Waiting: []string{"INFRA-3", "INFRA-16", "INFRA-2", "INFRA-17", "INFRA-18"},
 		Blocked: []BlockedIssue{{Issue: "INFRA-4", BlockedBy: []string{"INFRA-9", "INFRA-7"}}, {Issue: "INFRA-5"}},
@@ -97,9 +154,11 @@ func TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder(t 
 // no other project's, and whether a `phase` row older than the newest holds a value distinct from
 // the newest one's, a `null` counting as a value. Two equal rows in a row, which the intake never
 // writes, are no start: a probe that asked only whether an older row exists would call that one
-// seen. An issue whose newest phase is `null`, or that has no row, is not recorded, and an
-// admission block written `null` is none.
+// seen, and the phase stands since the first of the two, when Dispatch first saw its value
+// (legion_current.changed_at keeps it through the repeat). An issue whose newest phase is `null`,
+// or that has no row, is not recorded, and an admission block written `null` is none.
 func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedLegionProject(t, database, "INFRA", "http://127.0.0.1:1")
 	seedLegionProject(t, database, "OTHER", "http://127.0.0.1:1")
@@ -107,10 +166,7 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	hour := func(n int) time.Time { return at.Add(time.Duration(n) * time.Hour) }
 	observe := func(project, issue, field, value string, when time.Time) {
 		t.Helper()
-		if _, err := database.Pool.Exec(t.Context(), `
-			insert into legion_observations (project, issue_key, field, value, observed_at)
-			values ($1, $2, $3, $4::jsonb, $5)
-		`, project, issue, field, value, when); err != nil {
+		if _, err := database.Pool.Exec(t.Context(), legionseed.One, project, issue, field, value, when); err != nil {
 			t.Fatalf("record %s's %s %s: %v", issue, field, value, err)
 		}
 	}
@@ -156,7 +212,7 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	if slot := first.State.Slot; slot == nil || *slot != 0 {
 		t.Errorf("INFRA-1's slot is %v, want 0", slot)
 	}
-	if got, want := first.State.Roles(), []RoleClaim{{"implementer", "idle"}}; !slices.Equal(got, want) {
+	if got, want := first.State.Roles(), []RoleClaim{{"implementer", "idle", false}}; !slices.Equal(got, want) {
 		t.Errorf("INFRA-1's roles are %v, want %v: the reviewer's claim is gone, and INFRA-2's tester is another issue's", got, want)
 	}
 	var gotWait, wantWait map[string]any
@@ -185,7 +241,7 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	}{
 		{"a phase that moved", "INFRA-2", PhaseImplementing, hour(2), true},
 		{"a phase that came back after a null", "INFRA-3", PhasePlanning, hour(3), true},
-		{"a phase written twice with one value", "INFRA-4", PhasePlanning, hour(2), false},
+		{"a phase written twice with one value", "INFRA-4", PhasePlanning, hour(1), false},
 	} {
 		got := read("INFRA", row.key)
 		if !got.Recorded || got.State.Phase != row.phase || !got.State.PhaseSince.Equal(row.since) || got.PhaseStartSeen != row.seen {

@@ -3,32 +3,21 @@ package refs
 import (
 	"context"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// itemBlockNodeID is the node id of block blockID of the item of kind whose uuid is itemID, the
-// one shape every block table's node_id column holds: `comment/<uuid>#b2`,
-// `message/<uuid>#b1`, `ask/<uuid>#b3` for a part of an ask. Production writes that shape in
-// text.TargetID and in the SQL that inserts a block row; a test writes it here rather than
-// spelling it out at each assertion.
 func itemBlockNodeID(kind ItemKind, itemID, blockID string) string {
 	return string(kind) + "/" + itemID + "#" + blockID
 }
 
-// indexItemAsAWriteDoes indexes the body of comment or message itemID, written at `at`, as the
-// route that writes one indexes it, reading links at origins: its blocks and the mentions each
-// holds (IndexItem), then the item's own references (replaceRefs), from one reading of body
-// (Mentions), so the blocks and the item read every bare key, `#id` and short id alike, for the
-// author every item of these fixtures records (prefixAuthor). A route plans those two writes above
-// its row locks and runs them as one batch of its own (api.planItemWrite), and counts what both
-// moved for its event (CountedChanges); no test here reads those counts, so this runs the two
-// writes alone.
 func indexItemAsAWriteDoes(t *testing.T, tx pgx.Tx, kind ItemKind, itemID, body string, origins text.Origins, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -41,9 +30,48 @@ func indexItemAsAWriteDoes(t *testing.T, tx pgx.Tx, kind ItemKind, itemID, body 
 	}
 }
 
-// A mention in a comment or message starts at the block holding it: one pair per (block, target),
-// so a target cited twice in one block is one pair and cited from two blocks is two, and an
-// external link writes none.
+var baseMessageTables = itemTables{items: "messages", blocks: "message_blocks", item: "message_id", state: "message_block_state", refs: "message_block_refs"}
+
+func testTables(t testing.TB, kind ItemKind) itemTables {
+	t.Helper()
+	if kind == ItemMessage {
+		return baseMessageTables
+	}
+	tables, err := kind.tables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tables
+}
+
+func fixtureTables(kind ItemKind) itemTables {
+	if kind == ItemMessage {
+		return baseMessageTables
+	}
+	tables, _ := kind.tables()
+	return tables
+}
+
+func indexBaseMessageAsAWriteDid(t *testing.T, tx pgx.Tx, itemID, body string, origins text.Origins, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	located := NewReader(ctx, tx, prefixAuthor, string(ItemMessage), itemID, origins).Mentions(body)
+	next := itemblocks.Split(body)
+	ids := make([]string, len(next))
+	for index := range next {
+		ids[index] = "b" + strconv.Itoa(index+1)
+	}
+	var mentions []storetest.BaseMessageMention
+	for _, pair := range itemBlockPairs(next, ids, located) {
+		mentions = append(mentions, storetest.BaseMessageMention{BlockID: pair.blockID, Kind: pair.kind.String(), ToKind: pair.target.Kind, ToID: pair.target.ID})
+	}
+	if err := storetest.IndexBaseMessage(ctx, tx, itemID, at, origins, mentions...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := replaceRefs(ctx, tx, string(ItemMessage), itemID, text.Refs(located), nil, true); err != nil {
+		t.Fatalf("index the references of message %s: %v", itemID, err)
+	}
+}
 func TestItemBlockPairsStartAtTheBlockHoldingEachMention(t *testing.T) {
 	t.Parallel()
 	body := "Intro cites dispatch://CORE-1 and dispatch://CORE-1 again.\n\n" +

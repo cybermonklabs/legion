@@ -1,308 +1,546 @@
-/** Starts the Dispatch e2e harness: every row of `e2e/harness-listeners.ts` a run needs, in the
- *  table's order (the fakes, then the Dispatch server, then the plain-HTTP proxy). A row whose
- *  port variable is unset serves on a port the OS chose and stays held until it serves — the
- *  server through a socket `scripts/e2e/lib/held-port.py` holds and hands it, each Bun listener by
- *  binding port 0 — and reports it on its listening line, which this module reads. A row whose
- *  variable is set serves on exactly that port, and an occupied one fails with "address already in
- *  use". Each row starts in the environment the rows before it reported, so the server's names the
- *  fakes' ports and the proxy's the server's.
- *
- *  In two-process mode the round-robin proxy starts before Dispatch A and B, whose ports it
- *  forwards to, since both serve its origin. Their ports are held first (`heldAhead` in
- *  e2e/harness-listeners.ts): a `held-port.py keep` per server holds a port the OS chose from
- *  before the first row starts until the harness stops, its port is in the environment of every
- *  row, and the server serves on it through the keeper's socket.
- *
- *  This is the harness's one starter: `e2e/harness-pool.ts` (Playwright's own runner, through
- *  `e2e/global-setup.ts`), `e2e/local-instance.ts` (`bun run dispatch:local`) and the docs media
- *  harness (`docs/site/media/harness.ts`) call it, then set the ports it returns in the
- *  environment of whatever addresses the harness. A run with `PLAYWRIGHT_BASE_URL` starts only
- *  the rows marked `deployed`, the fakes a deployed server is tested with. The pool calls it once
- *  per stack, each call with that stack's database and file-store bucket in `options.env`
- *  (`e2e/harness-ports.ts`), so one process starts a whole harness per Playwright worker.
- *
- *  Nothing here is Bun's, because Playwright's runner is node's: the processes are
- *  `node:child_process`'s (`e2e/local-instance-support.ts`), and their output is read as a node
- *  stream. The listeners themselves are still bun programs, started as `bun <script>`
- *  (`e2e/harness-listeners.ts`). */
-
 import type { ChildProcess } from "node:child_process";
-import {
-  createWriteStream,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
+
 import { type HarnessListener, targetedListeners } from "./harness-listeners";
 import { harnessPorts, harnessVariables } from "./harness-ports";
-import { type PipedRunning, Supervisor } from "./local-instance-support";
+import {
+  type DispatchProcess,
+  dispatchProcesses,
+  harnessProcessCount,
+  serversHaveTestHooks,
+} from "./harness-processes";
+import { directoryKey, reaperStarted, reapIfAbandoned, stopReaping } from "./harness-reaper";
+import {
+  announceWait,
+  Interrupted,
+  interruptedBefore,
+  type PipedRunning,
+  Supervisor,
+  startCheck,
+  startFailure,
+  startRefusal,
+  type WatchedOutput,
+  watchOutput,
+} from "./local-instance-support";
+import { processLogFile, type StartProcessOptions } from "./process-control";
+import { tearDown } from "./teardown-errors";
+
+const named = "e2e/harness-start.ts";
 
 const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
 const heldPortScript = fileURLToPath(
   new URL("../../../scripts/e2e/lib/held-port.py", import.meta.url)
 );
-/** How many of a process's last lines a refusal quotes. */
-const tailLines = 20;
-/** How long a port keeper may take to hold its port. */
-const keeperBootMs = 30_000;
+const keeperPrefix = "dispatch-e2e-held-";
+
+function keeperDirectory(ids: readonly string[]): string {
+  const longest = ids.reduce((found, id) => (id.length > found.length ? id : found), "");
+  const root = socketRoot("the Dispatch e2e harness's port keepers", (root) =>
+    socketPathRefusal(join(root, `${keeperPrefix}XXXXXX`, `${longest}.sock`))
+  );
+  return mkdtempSync(join(root, keeperPrefix));
+}
 
 export interface HarnessProcess {
   readonly listener: HarnessListener;
-  /** The process, the leader of a process group of its own, as `node:child_process` returns it:
-   *  `exitCode` and `signalCode` say how it ended. */
   readonly child: ChildProcess;
-  /** The file its output goes to under `logDir`, or undefined when it goes to this process's
-   *  stderr. */
   readonly log: string | undefined;
-  /** Settles once the process has closed its output and all of it is written. */
   readonly drained: Promise<void>;
 }
 
+export interface HarnessProcessControl {
+  stop(target: DispatchProcess): Promise<void>;
+  kill(target: DispatchProcess): Promise<void>;
+  start(target: DispatchProcess, options?: StartProcessOptions): Promise<void>;
+  restore(): Promise<void>;
+  // restore, except that it leaves `stopped` stopped when a case stopped it on purpose, and then
+  // refuses every later call: the stack serves no case after this one. Only a stack started with
+  // HarnessOptions.terminalCase may call it.
+  restoreAfterTerminalCase(stopped: DispatchProcess): Promise<void>;
+}
+
 export interface Harness {
-  /** The port each started listener serves on, by its variable (`DISPATCH_E2E_PORT`,
-   *  `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`, `PLAIN_HTTP_PORT`, and in
-   *  two-process mode `DISPATCH_E2E_PORT_A` and `DISPATCH_E2E_PORT_B`): the environment a process
-   *  that addresses the harness needs. */
   readonly env: Readonly<Record<string, string>>;
   readonly processes: readonly HarnessProcess[];
-  /** Rejects as soon as one of the processes exits by itself, naming it. */
+  readonly processControl?: HarnessProcessControl;
   firstExit(): Promise<never>;
-  /** SIGTERM to every process group, SIGKILL to whatever still runs 10 s later; resolves once
-   *  every leader has exited. */
   stop(): Promise<void>;
 }
 
 export interface HarnessOptions {
-  /** Variables every process this harness starts gets on top of this process's own, and which
-   *  its ports resolve through: one stack's database and file-store bucket
-   *  (`e2e/harness-pool.ts`), so one process can start a harness per stack. Absent, the harness
-   *  is this process's environment, which is what every other starter gives it. */
   readonly env?: Readonly<Record<string, string>>;
-  /** A directory for each process's output, as `<id>.log`; unset, it goes to this process's
-   *  stderr. */
+  readonly listeners?: readonly HarnessListener[];
+  readonly label?: string;
   readonly logDir?: string;
-  /** Aborting it while the harness starts stops every process started so far, and the start
-   *  rejects with `Interrupted`. */
+  readonly processLogDir?: string;
   readonly signal?: AbortSignal;
+  // The stack serves one case, which may end it with restoreAfterTerminalCase
+  // (StackPoolOptions.terminalCase).
+  readonly terminalCase?: boolean;
 }
 
-interface Watched extends HarnessProcess {
-  /** The port on its listening line, once the line has been read. */
+interface Watched extends HarnessProcess, WatchedOutput {
   readonly reported: () => number | undefined;
-  /** Its last lines of output. */
-  readonly tail: readonly string[];
 }
 
-/** Copies the process's output to `logDir` or this process's stderr, and reads each line for the
- *  listener's report. */
-function watch(running: PipedRunning, listener: HarnessListener, logDir?: string): Watched {
+interface ManagedProcess {
+  readonly listener: HarnessListener;
+  readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
+  readonly givenPort: number;
+  current: Watched | undefined;
+  overrides: StartProcessOptions;
+}
+
+function sameOverrides(a: StartProcessOptions, b: StartProcessOptions): boolean {
+  return a.webDist === b.webDist && a.binary === b.binary && a.settleDelayMs === b.settleDelayMs;
+}
+
+function watch(
+  running: PipedRunning,
+  listener: HarnessListener,
+  logDir?: string,
+  processLogDir?: string
+): Watched {
   const log = logDir === undefined ? undefined : join(logDir, `${listener.id}.log`);
-  const file = log === undefined ? undefined : createWriteStream(log);
-  const tail: string[] = [];
+  const target =
+    listener.key === "dispatchA" ? "a" : listener.key === "dispatchB" ? "b" : undefined;
+  const copy =
+    processLogDir === undefined || target === undefined
+      ? undefined
+      : processLogFile(processLogDir, target);
   let port: number | undefined;
-  const see = (line: string) => {
-    tail.push(line);
-    if (tail.length > tailLines) tail.shift();
-    const match = port === undefined ? listener.report.exec(line) : null;
-    if (match !== null) port = Number(match[1]);
-  };
-  // The process's own bytes reach the log file or this process's stderr unchanged, and the same
-  // bytes are cut into lines for `see`, which is what finds the listener's reported port. The
-  // stream is `node:child_process`'s, so it is iterated rather than read through a web reader;
-  // its chunks are Buffers, which `write` and `TextDecoder` both take as they are.
-  const pump = async (stream: Readable) => {
-    const decoder = new TextDecoder();
-    let partial = "";
-    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
-      if (file === undefined) process.stderr.write(chunk);
-      else file.write(chunk);
-      const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n");
-      partial = lines.pop() ?? "";
-      for (const line of lines) see(line);
-    }
-    partial += decoder.decode();
-    if (partial !== "") see(partial);
-  };
-  const { child } = running;
-  // Both streams write the one file, so it ends only once the process has closed both.
-  const drained = Promise.allSettled([pump(child.stdout), pump(child.stderr)]).then(
-    () => new Promise<void>((resolve) => (file === undefined ? resolve() : file.end(resolve)))
+  const output = watchOutput(
+    running,
+    log,
+    (line) => {
+      port ??= listener.report(line);
+    },
+    copy
   );
-  return { child, drained, listener, log, reported: () => port, tail };
+  return { ...output, listener, reported: () => port };
 }
 
-/** The refusal for a listener that did not come up, quoting its last lines. An explicitly set port
- *  it could not bind is named as such. */
 function refusal(watched: Watched, given: number, what: string): Error {
-  const { listener, log, tail } = watched;
-  const lines = tail.join("\n");
-  const inUse = given !== 0 && /EADDRINUSE|address already in use/.test(lines);
+  const { listener, tail } = watched;
+  const inUse = given !== 0 && /EADDRINUSE|address already in use/.test(tail.join("\n"));
   const head = inUse
     ? `${listener.name} cannot listen on ${harnessVariables[listener.key]}=${given}: address already in use`
     : `${listener.name} ${what}`;
-  const where = log === undefined ? "" : ` (${log})`;
-  return new Error(
-    `The Dispatch e2e harness cannot start: ${head}${where}. Its last lines:\n${lines}`
-  );
+  return startRefusal(watched, head);
 }
 
-/** Waits for the listener's report and, for a listener with a health path, for that path to
- *  answer 200, and returns the port it serves on. It fails as soon as the process exits, so a
- *  server whose build failed is reported at once rather than when the wait runs out. */
-async function serving(watched: Watched, given: number, supervisor: Supervisor): Promise<number> {
+function pidOf(child: ChildProcess): string {
+  return child.pid === undefined ? "" : ` (pid ${child.pid})`;
+}
+
+async function serving(
+  watched: Watched,
+  given: number,
+  supervisor: Supervisor,
+  who: string
+): Promise<number> {
   const { child, listener } = watched;
-  const deadline = Date.now() + listener.bootMs;
-  const check = async (waitingFor: string) => {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      // The last lines are the reason; let the output reach the tail first.
-      await Promise.race([watched.drained, sleep(1000)]);
-      throw refusal(watched, given, `exited ${child.exitCode ?? child.signalCode} ${waitingFor}`);
-    }
-    if (Date.now() > deadline) {
-      throw refusal(watched, given, `did not ${waitingFor} within ${listener.bootMs / 1000} s`);
-    }
-    await supervisor.untilInterrupted(sleep(100));
-  };
+  const check = startCheck(watched, supervisor, listener.name, (reason) =>
+    refusal(watched, given, reason)
+  );
   let port = watched.reported();
-  while (port === undefined) {
-    await check("before it reported its port");
-    port = watched.reported();
+  if (port === undefined) {
+    const waited = announceWait(who, `${listener.name}${pidOf(child)} reports its port`);
+    try {
+      while (port === undefined) {
+        await check("reported its port");
+        port = watched.reported();
+      }
+    } finally {
+      waited();
+    }
   }
   if (listener.health === undefined) return port;
   const url = `http://127.0.0.1:${port}${listener.health}`;
-  for (;;) {
-    try {
-      const response = await supervisor.untilInterrupted(
-        fetch(url, { signal: AbortSignal.timeout(5000) })
-      );
-      if (response.ok) return port;
-    } catch (error) {
-      if (supervisor.signal.aborted) throw error;
-      // not answering yet
+  const waited = announceWait(who, `${listener.name} answers 200 at ${url}`);
+  try {
+    for (;;) {
+      try {
+        const response = await supervisor.untilInterrupted(
+          fetch(url, { signal: AbortSignal.timeout(5000) })
+        );
+        if (response.ok) return port;
+      } catch {}
+      await check(`answered 200 at ${url}`);
     }
-    await check(`answer 200 at ${url}`);
+  } finally {
+    waited();
   }
 }
 
-/** A port held for a `heldAhead` row, and the unix socket its keeper hands it out on. */
 interface Kept {
   readonly port: number;
   readonly socket: string;
 }
 
-/** Starts a `held-port.py keep` in `dir` that holds a port the OS chose for `listener` until the
- *  harness stops, and returns once the keeper has written the port. */
 async function keepPort(
   listener: HarnessListener,
   dir: string,
   supervisor: Supervisor,
-  environment: NodeJS.ProcessEnv
+  environment: NodeJS.ProcessEnv,
+  who: string
 ): Promise<Kept> {
   const name = `the port keeper for ${listener.name}`;
   const portFile = join(dir, `${listener.id}.port`);
   const socket = join(dir, `${listener.id}.sock`);
-  const { child } = supervisor.startPiped(
+  const running = supervisor.startPiped(
     name,
-    ["python3", heldPortScript, "keep", "--port-file", portFile, "--socket", socket],
+    ["python3", "-S", heldPortScript, "keep", "--port-file", portFile, "--socket", socket],
     dispatchPackage,
     environment
   );
-  // Both streams are read to their end, so a full pipe never stops the keeper; its stderr is the
-  // reason it failed. They are node streams, so `node:stream/consumers`' `text` collects them
-  // rather than `new Response(...)`, which takes no node stream.
+  const { child } = running;
+  const failedToStart = startFailure(running);
   const stderr = text(child.stderr).catch(() => "");
   text(child.stdout).catch(() => "");
-  const deadline = Date.now() + keeperBootMs;
-  // The keeper writes the file through a rename once it serves its socket, so a file that exists
-  // holds the whole port.
-  while (!existsSync(portFile)) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(
-        `The Dispatch e2e harness cannot start: ${name} exited ` +
-          `${child.exitCode ?? child.signalCode}: ${(await stderr).trim()}`
-      );
+  const since = Date.now();
+  const waited = announceWait(who, `${name}${pidOf(child)} holds a port`);
+  try {
+    while (!existsSync(portFile)) {
+      const failed = failedToStart();
+      if (failed !== undefined) {
+        throw new Error(
+          `The Dispatch e2e harness cannot start: ${name} could not be started: ${failed.message}`
+        );
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(
+          `The Dispatch e2e harness cannot start: ${name} exited ` +
+            `${child.exitCode ?? child.signalCode}: ${(await stderr).trim()}`
+        );
+      }
+      try {
+        await supervisor.untilInterrupted(sleep(100));
+      } catch (error) {
+        if (error instanceof Interrupted) throw interruptedBefore(`${name} held a port`, since);
+        throw error;
+      }
     }
-    if (Date.now() > deadline) {
-      throw new Error(
-        `The Dispatch e2e harness cannot start: ${name} did not hold a port within ` +
-          `${keeperBootMs / 1000} s`
-      );
-    }
-    await supervisor.untilInterrupted(sleep(100));
+  } finally {
+    waited();
   }
   return { port: Number(readFileSync(portFile, "utf8").trim()), socket };
 }
 
-/** Starts the harness (see the module comment) and returns once every listener serves. A failure
- *  stops every process it started before it throws. */
 export async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
-  // This harness's environment: this process's, under the stack's own variables when a caller
-  // starts more than one harness (`options.env`). Every port below resolves through it, and
-  // every process started inherits it.
   const environment: NodeJS.ProcessEnv = { ...process.env, ...options.env };
-  // Refuses a malformed or duplicated port before anything starts.
   const given = harnessPorts(environment);
-  const listeners = targetedListeners();
+  const listeners = options.listeners ?? targetedListeners();
   if (options.logDir !== undefined) mkdirSync(options.logDir, { recursive: true });
+  if (options.processLogDir !== undefined) mkdirSync(options.processLogDir, { recursive: true });
+  const who = options.label === undefined ? named : `${named}: ${options.label}`;
+  await reaperStarted();
   const supervisor = new Supervisor();
   const interrupt = () => supervisor.interrupt();
   options.signal?.addEventListener("abort", interrupt, { once: true });
   if (options.signal?.aborted) interrupt();
   let keeperDir: string | undefined;
-  const stop = async () => {
-    await supervisor.stop();
-    if (keeperDir !== undefined) rmSync(keeperDir, { force: true, recursive: true });
-  };
+  const stop = () =>
+    tearDown(
+      undefined,
+      [
+        ["the stop of its processes", () => supervisor.stop()],
+        [
+          "the removal of its port keepers' directory",
+          () => {
+            if (keeperDir === undefined) return;
+            rmSync(keeperDir, { force: true, recursive: true });
+            // Only after the removal: the reaper removes a directory that is left.
+            stopReaping(directoryKey(keeperDir));
+          },
+        ],
+      ],
+      `${who}: the harness did not stop cleanly`
+    );
   const env: Record<string, string> = {};
   const kept = new Map<HarnessListener, Kept>();
   const processes: Watched[] = [];
+  const managedByTarget: Partial<Record<DispatchProcess, ManagedProcess>> = {};
+  const controlsOneServer = harnessProcessCount === 1 && !serversHaveTestHooks;
+  const controlledAs = (key: HarnessListener["key"]): DispatchProcess | undefined => {
+    if (key === "dispatchA" || (controlsOneServer && key === "dispatch")) return "a";
+    return key === "dispatchB" ? "b" : undefined;
+  };
   try {
     for (const listener of listeners) {
       if (listener.heldAhead === undefined || given[listener.key].port !== 0) continue;
-      keeperDir ??= mkdtempSync(join(tmpdir(), "dispatch-e2e-held-"));
-      const held = await keepPort(listener, keeperDir, supervisor, environment);
+      if (keeperDir === undefined) {
+        keeperDir = keeperDirectory(
+          listeners.filter((each) => each.heldAhead !== undefined).map((each) => each.id)
+        );
+        reapIfAbandoned(directoryKey(keeperDir), { commands: [["rm", "-rf", "--", keeperDir]] });
+      }
+      const held = await keepPort(listener, keeperDir, supervisor, environment, who);
       kept.set(listener, held);
       env[harnessVariables[listener.key]] = String(held.port);
     }
+    const groups: HarnessListener[][] = [];
     for (const listener of listeners) {
-      const held = kept.get(listener);
-      const heldInputs =
-        listener.heldAhead === undefined
-          ? {}
-          : held === undefined
-            ? { [listener.heldAhead.portEnv]: String(given[listener.key].port) }
-            : { [listener.heldAhead.keeperEnv]: held.socket };
-      const running = supervisor.startPiped(listener.name, listener.argv, dispatchPackage, {
-        ...environment,
-        ...env,
-        ...listener.env,
-        ...heldInputs,
+      const last = groups.at(-1);
+      if (listener.startsWithPrevious && last !== undefined) last.push(listener);
+      else groups.push([listener]);
+    }
+    for (const group of groups) {
+      const started = group.map((listener) => {
+        const held = kept.get(listener);
+        const heldInputs =
+          listener.heldAhead === undefined
+            ? {}
+            : held === undefined
+              ? { [listener.heldAhead.portEnv]: String(given[listener.key].port) }
+              : { [listener.heldAhead.keeperEnv]: held.socket, [listener.heldAhead.portEnv]: "" };
+        const baseEnv: NodeJS.ProcessEnv = {
+          ...environment,
+          ...env,
+          ...listener.env,
+          ...heldInputs,
+        };
+        const running = supervisor.startPiped(
+          listener.name,
+          listener.argv,
+          dispatchPackage,
+          baseEnv
+        );
+        const watched = watch(running, listener, options.logDir, options.processLogDir);
+        processes.push(watched);
+        return { baseEnv, listener, watched };
       });
-      const watched = watch(running, listener, options.logDir);
-      processes.push(watched);
-      env[harnessVariables[listener.key]] = String(
-        await serving(watched, given[listener.key].port, supervisor)
+      const ports = await Promise.all(
+        started.map(({ listener, watched }) =>
+          serving(watched, given[listener.key].port, supervisor, who)
+        )
       );
+      for (const [index, { baseEnv, listener, watched }] of started.entries()) {
+        env[harnessVariables[listener.key]] = String(ports[index]);
+        const target = controlledAs(listener.key);
+        if (target !== undefined) {
+          managedByTarget[target] = {
+            baseEnv,
+            current: watched,
+            givenPort: given[listener.key].port,
+            listener,
+            overrides: {},
+          };
+        }
+      }
     }
   } catch (error) {
-    await stop();
-    throw error;
+    return await tearDown({ error }, [["the stop of a harness that did not start", stop]], who);
   } finally {
     options.signal?.removeEventListener("abort", interrupt);
   }
+
+  const proxyPort = env[harnessVariables.dispatch];
+  const processControl: HarnessProcessControl | undefined =
+    proxyPort !== undefined &&
+    managedByTarget.a !== undefined &&
+    (controlsOneServer || managedByTarget.b !== undefined)
+      ? createProcessControl(
+          managedByTarget,
+          controlsOneServer ? undefined : `http://127.0.0.1:${proxyPort}`,
+          supervisor,
+          processes,
+          options.logDir,
+          options.processLogDir,
+          who,
+          options.terminalCase === true
+        )
+      : undefined;
+
   return {
     env,
     firstExit: () => supervisor.firstExit(),
+    processControl,
     processes,
     stop,
+  };
+}
+
+function createProcessControl(
+  managed: Partial<Record<DispatchProcess, ManagedProcess>>,
+  proxyOrigin: string | undefined,
+  supervisor: Supervisor,
+  processes: Watched[],
+  logDir: string | undefined,
+  processLogDir: string | undefined,
+  who: string,
+  terminalCase: boolean
+): HarnessProcessControl {
+  let queue: Promise<void> = Promise.resolve();
+  const serialized = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = queue.then(work, work);
+    queue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  };
+
+  const managedAs = (target: DispatchProcess): ManagedProcess => {
+    const state = managed[target];
+    if (state === undefined) {
+      throw new Error(`This stack runs no Dispatch ${target.toUpperCase()}.`);
+    }
+    return state;
+  };
+
+  const notifyProxy = async (
+    action: "stopped" | "drained" | "started",
+    target: DispatchProcess
+  ) => {
+    if (proxyOrigin === undefined) return;
+    const response = await fetch(`${proxyOrigin}/_proxy/${action}/${target}`, { method: "POST" });
+    if (!response.ok) {
+      throw new Error(
+        `The round-robin proxy refused /_proxy/${action}/${target} (${response.status}): ` +
+          `${(await response.text()).trim()}`
+      );
+    }
+  };
+
+  // Set by restoreAfterTerminalCase: the stack's one case ended and no later case may use it.
+  let ended = false;
+  const open = (operation: string): void => {
+    if (ended) {
+      throw new Error(
+        `Cannot ${operation}: this stack's terminal case ended with restoreAfterTerminalCase, and ` +
+          "the stack serves no later case."
+      );
+    }
+  };
+
+  const isAlive = (target: DispatchProcess): boolean => {
+    const { current } = managedAs(target);
+    return (
+      current !== undefined && current.child.exitCode === null && current.child.signalCode === null
+    );
+  };
+
+  const stopUnlocked = async (target: DispatchProcess, kill = false): Promise<void> => {
+    const state = managedAs(target);
+    await notifyProxy("stopped", target);
+    if (!kill) await notifyProxy("drained", target);
+    if (state.current !== undefined) {
+      const running = state.current;
+      state.current = undefined;
+      if (kill) await supervisor.killOne(running.child);
+      else await supervisor.stopOne(running.child);
+    }
+  };
+
+  const startUnlocked = async (
+    target: DispatchProcess,
+    startOptions?: StartProcessOptions
+  ): Promise<void> => {
+    const state = managedAs(target);
+    const overrides = startOptions ?? {};
+    const { webDist, binary, settleDelayMs } = overrides;
+    if (isAlive(target)) {
+      if (sameOverrides(state.overrides, overrides)) {
+        await notifyProxy("started", target);
+        return;
+      }
+      await stopUnlocked(target);
+    }
+    const startEnv: NodeJS.ProcessEnv = {
+      ...state.baseEnv,
+      ...(webDist === undefined ? {} : { DISPATCH_E2E_SERVER_WEB_DIST: webDist }),
+      ...(binary === undefined ? {} : { DISPATCH_E2E_SERVER_BIN: binary }),
+      ...(settleDelayMs === undefined ? {} : { DISPATCH_TEST_SETTLE_DELAY: `${settleDelayMs}ms` }),
+    };
+    const running = supervisor.startPiped(
+      state.listener.name,
+      state.listener.argv,
+      dispatchPackage,
+      startEnv
+    );
+    const watched = watch(running, state.listener, logDir, processLogDir);
+    try {
+      await serving(watched, state.givenPort, supervisor, who);
+    } catch (error) {
+      return await tearDown(
+        { error },
+        [
+          [
+            `the stop of ${state.listener.name}, which did not serve`,
+            () => supervisor.stopOne(running.child),
+          ],
+        ],
+        who
+      );
+    }
+    state.current = watched;
+    state.overrides = overrides;
+    const slot = processes.findIndex((entry) => entry.listener.key === state.listener.key);
+    if (slot !== -1) processes[slot] = watched;
+    await notifyProxy("started", target);
+  };
+
+  // Restores each process, also after another failed to restore, and throws each failure.
+  const restoreUnlocked = (leaveStopped?: DispatchProcess): Promise<void> =>
+    tearDown(
+      undefined,
+      dispatchProcesses.slice(0, harnessProcessCount).map(
+        (target) =>
+          [
+            `the restore of Dispatch ${target.toUpperCase()}`,
+            async () => {
+              const state = managedAs(target);
+              // stopUnlocked clears current; a process that exited by itself keeps it and starts again.
+              if (target === leaveStopped && state.current === undefined) return;
+              if (!isAlive(target) || !sameOverrides(state.overrides, {})) {
+                await startUnlocked(target, undefined);
+              }
+            },
+          ] as const
+      ),
+      `${who}: the stack was not restored`
+    );
+
+  return {
+    kill: (target) =>
+      serialized(async () => {
+        open(`kill Dispatch ${target.toUpperCase()}`);
+        await stopUnlocked(target, true);
+      }),
+    restore: () =>
+      serialized(async () => {
+        open("restore Dispatch A and B");
+        await restoreUnlocked();
+      }),
+    restoreAfterTerminalCase: (stopped) =>
+      serialized(async () => {
+        open("restore after a terminal case");
+        if (!terminalCase) {
+          throw new Error(
+            `Cannot restore after a terminal case with Dispatch ${stopped.toUpperCase()} left ` +
+              "stopped: this stack was not started for one case, so a later case may need it. " +
+              "Only e2e/cross-build-driver.ts starts such a stack, for DISPATCH_E2E_TERMINAL_CASE=1."
+          );
+        }
+        ended = true;
+        await restoreUnlocked(stopped);
+      }),
+    start: (target, startOptions) =>
+      serialized(async () => {
+        open(`start Dispatch ${target.toUpperCase()}`);
+        await startUnlocked(target, startOptions);
+      }),
+    stop: (target) =>
+      serialized(async () => {
+        open(`stop Dispatch ${target.toUpperCase()}`);
+        await stopUnlocked(target);
+      }),
   };
 }

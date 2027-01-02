@@ -27,7 +27,7 @@ holds a made-up value. The steps below are the ones the video shows, with a stil
 On the agent's machine, `agent-secrets machine login` prints a code and the address of Dispatch's
 machine-login page, `/credentials/machine`. Alice opens that page, types the code, and checks the
 record it finds: a machine login for `example-host-build`, with her as its approver. She approves
-it, the page lists it under **Machine logins**, where **Revoke** would end it and every session
+it, the page lists it under **Live logins**, where **Revoke** would end it and every session
 it started ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)),
 and the login on the machine returns. `agent-secrets machine login-status` checks the machine
 login at any time: it prints `issued` while the machine holds one, and says when that login
@@ -58,11 +58,11 @@ decides it.
 ## 4. Approve it
 
 The request is at the top of alice's Inbox, under **Credential requests**, and counts toward
-**Needs you** beside the sidebar's Inbox. The row is a link to the request's page on the secrets
+the number beside the sidebar's Inbox. The row is a link to the request's page on the secrets
 broker. The stills in this step come from Dispatch's browser test harness, whose request is a pod's
 request for alice's secret `ALICE_DEPLOY_KEY`; the page is the same for any request.
 
-![The Inbox, with a secret request for ALICE_DEPLOY_KEY under Credential requests, Needs you 1 beside Inbox in the sidebar, and Blocked on you: 1 item](/legion/media/broker/inbox-credential-request.png)
+![The Inbox, with a secret request for ALICE_DEPLOY_KEY under Credential requests, the count 1 beside Inbox in the sidebar, and Blocked on you · 1 in the Inbox's row of controls, between Filter and View](/legion/media/broker/inbox-credential-request.png)
 
 The link opens the request's page on the broker. The browser in the video holds no broker session
 yet, so the link passes through the broker's sign-in, which signs alice in and brings her to the

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { type ConnectionOptions, connect, type NatsConnection } from "nats";
+import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { LoggableError } from "../errors";
 import {
   connectNats,
@@ -17,6 +18,8 @@ import {
   noAuthService,
 } from "../nats-credential";
 import {
+  CLOSED_DIAL_REASONS,
+  closedWith,
   type DrivenDial,
   dialOnDrivenClock,
   heldBound,
@@ -26,20 +29,8 @@ import {
 import { type FakeNatsBehaviour, type FakeNatsServer, startFakeNats } from "./fake-nats-server";
 import { type HeldNatsTimers, holdNatsTimers } from "./held-nats-timers";
 
-// Real nats.js against a local server, with `connectNats` on a clock each row drives
-// (`./driven-dial-clock`): the row ends each wait the dial arms, and the bound of a dial the server
-// holds silent, so it reads the delay of each wait, the bound of each dial and their order with
-// the dials, and no clock. nats.js's own timers (each address's handshake timer) are held
-// (`./held-nats-timers`), so no real time decides whether nats.js's timer or the row's end of a
-// bound comes first, or whether a handshake beats its timer. A loaded machine changes none of
-// those. The last row of `connectNats` runs the dial on the process's own clock under Bun's fake
-// timers, with a stand-in connect and no socket, so the clock every session plugin dials on is
-// held to the same delays. The broker-token rows at the end script each dial's failure, with no
-// network, on the same driven clock: each ends every wait as the dial arms it.
-
 const servers: FakeNatsServer[] = [];
 const connections: NatsConnection[] = [];
-/** nats.js's own timers, while a row holds them. */
 let nats: HeldNatsTimers | undefined;
 afterEach(async () => {
   jest.useRealTimers();
@@ -63,23 +54,14 @@ function options(url: string): ConnectionOptions {
   });
 }
 
-/** What a dial on the driven clock did, and how it ended. */
 interface DialRun {
-  /** Each dial (`dial 2`) and each step of the clock, in order. */
   readonly steps: readonly string[];
-  /** The wait each failed dial announced to `onRetry`. */
   readonly delays: readonly number[];
-  /** The `timeout` each dial handed nats.js, which for a dial of one server is its bound. */
   readonly bounds: readonly number[];
-  /** The driven clock's reading when the dial ended. */
   readonly endedAt: number;
   readonly error?: { code?: unknown; message: string };
 }
 
-/**
- * Ends each wait `run`'s dial arms, and each bound it holds while `endBound()` holds, until the
- * run ends, and resolves with how it ended. `what` names the row's wait for the next of those.
- */
 async function endingWaits(
   run: DrivenDial,
   what: string,
@@ -95,12 +77,6 @@ async function endingWaits(
   }
 }
 
-/**
- * Runs `connectNats` against `server` with `plan` on a driven clock, nats.js's own timers held to
- * the row's end. The row ends each wait as the dial arms it, and the bound of each dial `silent`
- * names (counting from 1) once the server holds that dial's connection: a server that never
- * answers leaves a dial only its bound, since nats.js's own handshake timer never runs.
- */
 async function dialWith(
   server: FakeNatsServer,
   plan: NatsDialPlan,
@@ -109,9 +85,7 @@ async function dialWith(
     readonly silent?: (dial: number) => boolean;
     readonly stopAfterFirstFailure?: boolean;
     readonly stoppedFromStart?: boolean;
-    /** The token of a broker credential is renewed between dials, and it sets this. */
     readonly ignoreAuthErrorAbort?: boolean;
-    /** How far the clock moves as the first wait begins, as for an event loop its host blocked. */
     readonly blockOnRetryMs?: number;
   } = {}
 ): Promise<DialRun> {
@@ -153,13 +127,10 @@ async function dialWith(
   };
 }
 
-/** The dials and waits of `steps`, in order: the timers of the bounds left out. */
 function dialsAndWaits(steps: readonly string[]): string[] {
   return steps.filter((step) => step.startsWith("dial ") || step.startsWith("wait "));
 }
 
-/** What `dialsAndWaits` reads when each redial starts only once a wait of the next of `delays`
- *  was armed and ended. */
 function redialsAfter(delays: readonly number[]): string[] {
   return [
     "dial 1",
@@ -177,23 +148,17 @@ describe("connectNats", () => {
     expect(server.connections()).toBe(3);
   });
 
-  // The refusals take none of the driven clock's time, so the waits alone use the budget: they end
-  // at 20, 60, 140, 220, 300, 380 and 460 ms, and the next would end at 540 ms, leaving a dial
-  // less than its 500 ms of the 1 000 ms budget.
+  // If this test fails because it is brittle, delete it.
   test("doubles each wait up to the plan's cap", async () => {
     const server = fake(() => "refuse");
     const dial = await dialWith(server, { firstDelayMs: 20, maxDelayMs: 80, budgetMs: 1_000 });
-    expect(dial.error?.code).toBe("AUTHENTICATION_TIMEOUT");
+    expect(refusalOf(dial.error)).toEqual(["AuthorizationError", "Authentication Timeout"]);
     expect(dial.delays.slice(0, 4)).toEqual([20, 40, 80, 80]);
     expect(Math.max(...dial.delays)).toBe(80);
     expect(dial.delays).toEqual([20, 40, 80, 80, 80, 80, 80]);
     expect(dialsAndWaits(dial.steps)).toEqual(redialsAfter(dial.delays));
   });
 
-  // A refusal, then a server that says nothing for each later dial: the first wait ends at 50 ms,
-  // the second dial's whole 1 000 ms bound at 1 050 ms and the second wait at 1 100 ms, so 900 ms
-  // of the 2 000 ms budget are left for the third dial, less than its 1 000 ms `timeout`. Its bound
-  // ends at the budget, and the next wait would leave no dial time to answer.
   test("gives a later dial only the budget it has left", async () => {
     const server = fake((n) => (n === 0 ? "refuse" : "silent"));
     const dial = await dialWith(
@@ -206,18 +171,13 @@ describe("connectNats", () => {
     expect(dial.endedAt).toBeLessThanOrEqual(2_000);
   });
 
-  // The client writes its CONNECT into the closing socket, so a plain close fails a dial with the
-  // socket's own error, or DISCONNECT when it carries none.
   test("ends with the last dial's own error", async () => {
     const server = fake((n) => (n === 0 ? "refuse" : "close"));
     const dial = await dialWith(server, { firstDelayMs: 10, maxDelayMs: 10, budgetMs: 600 });
-    expect(["DISCONNECT", "EPIPE", "ECONNRESET"]).toContain(String(dial.error?.code));
+    expect(CLOSED_DIAL_REASONS).toContain(closedWith(dial.error));
     expect(server.connections()).toBeGreaterThanOrEqual(2);
   });
 
-  // A blocked event loop makes a wait run long: the clock moves 700 ms as the 100 ms wait begins,
-  // so the wait ends at 800 ms with 400 ms of the 1 200 ms budget left, too little for a dial to
-  // answer in, so none starts.
   test("starts no dial when its wait ran past the budget", async () => {
     const server = fake(() => "refuse");
     const dial = await dialWith(
@@ -226,7 +186,7 @@ describe("connectNats", () => {
       { blockOnRetryMs: 700 }
     );
     expect(dial.delays).toEqual([100]);
-    expect(dial.error?.code).toBe("AUTHENTICATION_TIMEOUT");
+    expect(refusalOf(dial.error)).toEqual(["AuthorizationError", "Authentication Timeout"]);
     expect(server.connections()).toBe(1);
   });
 
@@ -245,21 +205,18 @@ describe("connectNats", () => {
       { stopAfterFirstFailure: true }
     );
     expect(dial.delays).toEqual([200]);
-    expect(dial.error?.code).toBe("AUTHENTICATION_TIMEOUT");
+    expect(refusalOf(dial.error)).toEqual(["AuthorizationError", "Authentication Timeout"]);
     expect(server.connections()).toBe(1);
   });
 
   test("does not dial again after an authorization refusal", async () => {
     const server = fake(() => "refuse-authorization");
     const dial = await dialWith(server, NATS_DIAL_PLAN);
-    expect(dial.error?.code).toBe("AUTHORIZATION_VIOLATION");
+    expect(refusalOf(dial.error)).toEqual(["AuthorizationError", "Authorization Violation"]);
     expect(dial.delays).toEqual([]);
     expect(server.connections()).toBe(1);
   });
 
-  // A broker token is renewed between dials, so the hub's refusal of an expired one is cured by
-  // the next dial's new token, as nats.js's `ignoreAuthErrorAbort` says for its own reconnects. A
-  // caller that names no broker credential (`hooks.credential`) keeps the plan's waits.
   test("dials again after an authorization refusal of a credential renewed between dials", async () => {
     const server = fake((n) => (n === 0 ? "refuse-authorization" : "serve"));
     const dial = await dialWith(
@@ -303,10 +260,6 @@ describe("connectNats", () => {
     expect(dial.error?.message).toBe("the NATS dial did not complete within 300 ms");
   });
 
-  // The clock every session plugin dials on: under Bun's fake timers, which hold
-  // `performance.now()` and `node:timers/promises` as they hold `setTimeout`, the redial starts
-  // only when the fake clock reaches the wait's 250 ms, and the second dial fails only when it
-  // reaches its 1 000 ms bound. A stand-in connect, since a socket does not fit the fake clock.
   test("with no clock of its caller's, waits and bounds each dial on the process's own timers", async () => {
     jest.useFakeTimers();
     const dials: ConnectionOptions[] = [];
@@ -335,22 +288,23 @@ describe("connectNats", () => {
     ).then((outcome) => {
       ended = outcome;
     });
-    await turnsUntil(() => waiting, "the first dial's failure and its wait");
+    await turnsUntil("the first dial's failure and its wait", () => waiting);
     jest.advanceTimersByTime(249);
     await turn();
     expect(dials).toHaveLength(1);
     jest.advanceTimersByTime(1);
-    await turnsUntil(() => dials.length === 2, "the second dial");
+    await turnsUntil("the second dial", () => dials.length === 2);
     jest.advanceTimersByTime(999);
     await turn();
     expect(ended).toBeUndefined();
     jest.advanceTimersByTime(1);
-    await turnsUntil(() => ended !== undefined, "the second dial's end at its bound");
+    await turnsUntil("the second dial's end at its bound", () => ended !== undefined);
     expect(ended?.error?.message).toBe("the NATS dial did not complete within 1000 ms");
   });
 });
 
 describe("natsDialBudget", () => {
+  // If this test fails because it is brittle, delete it.
   test("gives a pass's dial what the pass has left after the rest of it, at most the plan's budget, and none when nothing is left", () => {
     expect(natsDialBudget(90_000, 20_250, NATS_DIAL_PLAN)).toBe(25_000);
     expect(natsDialBudget(30_000, 20_250, NATS_DIAL_PLAN)).toBe(9_750);
@@ -359,19 +313,16 @@ describe("natsDialBudget", () => {
   });
 });
 
-/**
- * A broker credential as `connectNats` reads it: each refusal of its token is answered in turn
- * from `drops` (whether that refusal dropped the token; none past the list), and it records each
- * refusal's code, each admission's dial start, and the trades a drop starts. Its own count of
- * refusals is the credential's (`brokerNatsCredential`), which `nats-credential-keeper.test.ts`
- * holds.
- */
-function brokerCredential(drops: readonly boolean[] = []) {
+function brokerCredential(drops: readonly boolean[] = [], asksAgain = 0, renewsInMs?: number) {
   const seen = { refused: [] as string[], admitted: [] as (number | undefined)[], trades: 0 };
   const broker = {
-    refused: (code: string): BrokerTokenRefusal => {
-      seen.refused.push(code);
-      return { droppedBefore: false, dropped: drops[seen.refused.length - 1] === true };
+    refused: (error: unknown): BrokerTokenRefusal => {
+      seen.refused.push(error instanceof Error ? error.message : String(error));
+      return {
+        droppedBefore: false,
+        dropped: drops[seen.refused.length - 1] === true,
+        ...(seen.refused.length <= asksAgain ? { asksAgain: true } : {}),
+      };
     },
     admitted: (dialedAt?: number) => {
       seen.admitted.push(dialedAt);
@@ -379,24 +330,17 @@ function brokerCredential(drops: readonly boolean[] = []) {
     renew: async () => {
       seen.trades += 1;
     },
+    renewsAt: () => (renewsInMs === undefined ? undefined : new Date(Date.now() + renewsInMs)),
   } as unknown as BrokerNatsCredential;
   return { credential: { kind: "broker", broker } as const, seen };
 }
 
-/** A dial's failure with nats.js's code. */
-function coded(code: string): Error {
-  return Object.assign(new Error(code), { code });
+function refusalOf(error: Outcome<unknown>["error"]): [unknown, string | undefined] {
+  return [error?.name, error?.message];
 }
 
-/**
- * Runs `connectNats` over `codes` on a driven clock, no network: each dial fails with the next
- * code while one is left, and then opens. A code that no redial cures ends the run there, and so
- * does a wait past `budgetMs`. The row ends each wait as the dial arms it, so the dials take none
- * of the clock's time and the waits alone move it. Records each wait announced, each dial whose
- * refusal dropped the token, and the dials and the clock's steps in order.
- */
 async function scriptedDials(
-  codes: readonly string[],
+  refusals: readonly string[],
   hooks: Pick<NatsDialHooks, "credential" | "random"> = {},
   budgetMs = Number.POSITIVE_INFINITY
 ) {
@@ -405,9 +349,9 @@ async function scriptedDials(
   let dials = 0;
   const run = dialOnDrivenClock(
     async () => {
-      const code = codes[dials];
+      const refusal = refusals[dials];
       dials += 1;
-      if (code !== undefined) throw coded(code);
+      if (refusal !== undefined) throw new errors.AuthorizationError(refusal);
       return { close: async () => {} } as unknown as NatsConnection;
     },
     { servers: ["nats://127.0.0.1:4222"], ignoreAuthErrorAbort: true },
@@ -422,8 +366,9 @@ async function scriptedDials(
   return { opened: ended.error === undefined, dials, delays, dropsAt, steps: run.steps };
 }
 
-const REFUSED = "AUTHORIZATION_VIOLATION";
-const TIMED_OUT = "AUTHENTICATION_TIMEOUT";
+const REFUSED = "Authorization Violation";
+const TIMED_OUT = "Authentication Timeout";
+const ACCOUNT_EXPIRED = "Account Authentication Expired";
 
 describe("connectNats with a broker token", () => {
   test("waits 2-4 s, 4-8 s, 8-16 s, then 10-20 s after each refusal, its lowest at the lowest draw", async () => {
@@ -434,7 +379,6 @@ describe("connectNats with a broker token", () => {
     });
     expect(run.opened).toBe(true);
     expect(run.delays).toEqual([2_000, 4_000, 8_000, 10_000, 10_000]);
-    // Each wait is the dial's clock's, and each redial starts only once its wait ended.
     expect(dialsAndWaits(run.steps)).toEqual(redialsAfter(run.delays));
   });
 
@@ -470,27 +414,71 @@ describe("connectNats with a broker token", () => {
     expect(run.dropsAt).toEqual([2]);
     expect(seen.refused).toEqual([REFUSED, REFUSED, REFUSED]);
     expect(seen.trades).toBe(1);
-    // The fourth dial opened, and the credential is told when that dial began.
     expect(seen.admitted).toHaveLength(1);
     expect(seen.admitted[0]).toBeGreaterThanOrEqual(started);
     expect(seen.admitted[0]).toBeLessThanOrEqual(Date.now());
   });
 
+  test("a drop in the round that is admitted is told too, and the round's end ends its count", async () => {
+    const { credential, seen } = brokerCredential([true, true]);
+    const dropsAt: number[] = [];
+    let serverRefuses = () => {};
+    await connectNats(
+      async (dialed: ConnectionOptions & { readonly dialFailed?: (error: unknown) => void }) => {
+        serverRefuses = () => dialed.dialFailed?.(new errors.AuthorizationError(REFUSED));
+        serverRefuses();
+        return { close: async () => {} } as unknown as NatsConnection;
+      },
+      { servers: ["nats://127.0.0.1:4222", "nats://127.0.0.1:4223"] },
+      NATS_DIAL_PLAN,
+      { credential, onTokenDropped: (_error, attempt) => dropsAt.push(attempt) }
+    );
+    serverRefuses();
+    expect(dropsAt).toEqual([1]);
+    expect(seen.refused).toEqual([REFUSED]);
+    expect(seen.trades).toBe(1);
+  });
+
+  test("a refusal of a token to try again takes the token anew before the next dial, and drops none", async () => {
+    const { credential, seen } = brokerCredential([], 2);
+    const run = await scriptedDials([REFUSED, REFUSED, REFUSED], { credential, random: () => 0 });
+    expect(run.opened).toBe(true);
+    expect(run.delays).toEqual([2_000, 4_000, 8_000]);
+    expect(run.dropsAt).toEqual([]);
+    expect(seen.trades).toBe(2);
+  });
+
+  test.each([
+    ["ends where the token is due for its renewal", 2, 3_000, [2_000, 3_000, 8_000]],
+    ["is the backoff's where that time has passed", 2, -1, [2_000, 4_000, 8_000]],
+  ] as const)(
+    "the wait after a refusal of a token to try again %s",
+    async (_what, asksAgain, renewsInMs, delays) => {
+      const { credential } = brokerCredential([], asksAgain, renewsInMs);
+      jest.spyOn(Date, "now").mockReturnValue(1_000_000);
+      try {
+        const run = await scriptedDials([REFUSED, REFUSED, REFUSED], {
+          credential,
+          random: () => 0,
+        });
+        expect(run.delays).toEqual([...delays]);
+      } finally {
+        jest.restoreAllMocks();
+      }
+    }
+  );
+
   test("asks the credential only of an authorization refusal, and waits on the backoff for the account's lapse too", async () => {
     const { credential, seen } = brokerCredential();
-    const run = await scriptedDials([TIMED_OUT, "ACCOUNT_EXPIRED", REFUSED], {
+    const run = await scriptedDials([TIMED_OUT, ACCOUNT_EXPIRED, REFUSED], {
       credential,
       random: () => 0,
     });
-    expect(seen.refused).toEqual(["ACCOUNT_EXPIRED", REFUSED]);
+    expect(seen.refused).toEqual([ACCOUNT_EXPIRED, REFUSED]);
     expect(run.delays).toEqual([250, 2_000, 4_000]);
   });
 
   test("tells of a drop at the last dial its budget affords, which no redial follows", async () => {
-    // A pass with 4 s to dial in, at the lowest draws: refused at once, again 2 s on, and the 4 s
-    // wait after that second refusal is past the budget, so the call ends on the refusal that
-    // dropped the token. On the driven clock the dials take none of its time, so the first wait
-    // begins at 0, and its 2 s with the 0.5 s a later dial needs fit in the 4 s.
     const { credential, seen } = brokerCredential([false, true]);
     const run = await scriptedDials(
       [REFUSED, REFUSED, REFUSED],

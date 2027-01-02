@@ -1,10 +1,5 @@
 //go:build e2e
 
-// The Stage 4a harness's session-store check: the runtime under runtime.kubernetes.session_store
-// postgres — a store that keeps sessions in a database, as the daemon requires, and the one every
-// runtime of the run is built on — against the scratch Postgres the script started on the devbox's
-// private address (LEGION_E2E_SESSION_DB_PORT). The rig is live_test.go.
-
 package sandbox
 
 import (
@@ -17,22 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
-// liveSessionsSecretKey is the providers Secret's key the script writes the scratch database's URL
-// under: the run's runtime.kubernetes.session_dsn_secret.
 const liveSessionsSecretKey = "stage4a_sessions"
 
-// postgres-resume: the run keeps every session in the scratch database (session_store postgres,
-// the rig's sessionStore), and a new issue pod's role starts with Oh My Pi's two session variables
-// and the URL file mounted, and never the URL itself, in its agent's environment. The harness
-// writes this one role's session into the table itself, as `legion sessions import` copies one
-// whose disk is gone, dated before the pod's workspace was created, under a path the issue's disk
-// holds no file at. Suspended, the role is resumed from that path: a resume of a path the table
-// lacks is refused by the role's launcher, naming the table, before any child runs; the resume from
-// the copied path registers, though the disk holds no such file, since the launcher looked the
-// session up in the table through the pod's URL file; and the agent's environment says the
-// workspace was recreated since the session was last written (launcher.WorkspaceRecreatedVariable),
-// which the Legion plugin tells the agent before its next turn, where the fresh generation's said
-// it was not.
 func (r *liveRig) checkPostgresResume() error {
 	c := r.claim("sessions")
 	if err := r.startRuntimeOnce(); err != nil {
@@ -121,7 +102,6 @@ func (r *liveRig) checkPostgresResume() error {
 	return nil
 }
 
-// agentEnviron is the environment of the claim's stub agent, read from /proc as the operator.
 func (r *liveRig) agentEnviron(c *liveClaim) (map[string]string, error) {
 	pid, err := r.agentPid(c)
 	if err != nil {

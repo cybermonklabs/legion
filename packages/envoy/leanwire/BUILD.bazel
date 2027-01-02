@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "all_files", "go_library")
+
+go_library(
+    name = "leanwire",
+    srcs = [
+        "leanwire.go",
+        "readme.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/leanwire",
+    visibility = ["//visibility:public"],
+)
+
+all_files()

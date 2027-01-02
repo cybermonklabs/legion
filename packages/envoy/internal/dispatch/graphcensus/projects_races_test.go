@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testing.T) {
@@ -21,7 +22,7 @@ func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testi
 	first := insertIdentityDocument(t, database, "alice", at)
 	insertCreateEvent(t, database, 1, first)
 	kind := objectKindOf(t, graphstore.KindArtifact)
-	batch, err := readObjectNodes(ctx, database, kind.kind, kind.read, kind.start, backfillBatch)
+	batch, err := readObjectNodes(ctx, database, kind, kind.start, backfillBatch)
 	if err != nil || len(batch) != 1 {
 		t.Fatalf("read the first row: %d node(s), %v; want 1", len(batch), err)
 	}
@@ -37,17 +38,14 @@ func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testi
 	if written.Nodes != 0 {
 		t.Errorf("the stale batch wrote %d node(s) for a different document UUID with the same created_at; want none", written.Nodes)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || held {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || held {
 		t.Errorf("the stale batch left node %+v (held %t, %v), want no node describing the removed row", node, held, err)
 	}
 }
 
-// A comment batch reads its rows again under the comment's owner lock (CommentsNamingNoNode), so a
-// second run's cached batch writes nothing for a comment whose row, node and tuples went after the
-// first run wrote them. No path of the tree deletes a comment's row or a node, so the test takes
-// them out itself, under the issue's owner lock.
 func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
 	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
@@ -91,17 +89,14 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	if written != 0 {
 		t.Errorf("the stale batch counts %d row(s) written, want 0: the comment it read went before it wrote", written)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindComment, id); err != nil || held {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, id); err != nil || held {
 		t.Errorf("the stale batch restored node %+v (held %t, %v) without its comment row; want no node", node, held, err)
 	}
 }
 
-// writeCommentBatch reads its batch again under the owner lock (CommentsNamingNoNode) into a write
-// of its own, and leaves the caller's batch as it read it: a caller that reads its batch after the
-// write reads the rows it passed. Two comments are read, the first is removed, and the write gives
-// the second alone its node while the batch still lists both, first to last.
 func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC)
 	seedIdentityIssue(t, database, at, model.Actor{Kind: "user", ID: "alice"})
@@ -125,7 +120,7 @@ func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	if err != nil || written != 1 {
 		t.Fatalf("the batch counts %d row(s) written (%v), want the standing comment alone", written, err)
 	}
-	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindComment, standing); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, standing); err != nil || !held {
 		t.Errorf("the standing comment holds no node (held %t, %v)", held, err)
 	}
 	if ids[0] != removed || ids[1] != standing {
@@ -134,13 +129,6 @@ func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	}
 }
 
-// ObjectRowStands answers whether an issue's, a document's, an ask's or a message's row stands at
-// an id, which the sweep of an orphaned document's node reads under the node's lock
-// (StateOrphanedGone). An ask's and a message's row is keyed by a uuid, so an id that is no uuid
-// names no row and answers false with no error, rather than abort its caller's transaction on the
-// cast; a uuid names its row when one stands there, and none when none does.
-//
-// Its control is the uuid test taken out: the id that is no uuid then fails the read.
 func TestObjectRowStandsReadsTheRowsOfAnAskAndAMessage(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

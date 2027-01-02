@@ -1,0 +1,109 @@
+{
+  "properties": {
+    "deploy_repo": {
+      "type": "string"
+    },
+    "deploy_workflow_path": {
+      "type": "string"
+    },
+    "excluded_repos": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "last_error": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_event_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_reconcile_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "population_authors": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "pr_checks_rollup_job_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "pr_checks_workflow_path": {
+      "type": "string"
+    },
+    "production_apply_step_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "production_job_names": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "staging_apply_job_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "staging_e2e_job_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "updated_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "updated_by": {
+      "$ref": "#/components/schemas/Actor"
+    }
+  },
+  "required": [
+    "deploy_repo",
+    "deploy_workflow_path",
+    "production_job_names",
+    "production_apply_step_name",
+    "pr_checks_workflow_path",
+    "population_authors",
+    "excluded_repos",
+    "staging_e2e_job_name",
+    "staging_apply_job_name",
+    "pr_checks_rollup_job_name",
+    "last_event_at",
+    "last_reconcile_at",
+    "last_error",
+    "updated_by",
+    "updated_at"
+  ],
+  "type": "object"
+}

@@ -5,84 +5,23 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// SubjectReplacedActor is the actor every row RevokePersonSubject writes records: the broker,
-// ending what an account holds once another account holds its address.
 const SubjectReplacedActor = "broker:person-subject-replaced"
 
-// subjectReplacedReason is what each enrollment the revoke ends records as the reason.
 const subjectReplacedReason = "another account holds its person's address now"
 
-// SubjectRevoked is what one RevokePersonSubject ended.
 type SubjectRevoked struct {
-	// SignIns is how many of the account's sign-ins on a machine it ended.
-	SignIns int
-	// MachineLogins is how many of the account's own machines' logins it ended.
-	MachineLogins int
-	// Tokens is how many live access tokens ended with those.
-	Tokens int
-	// ApprovalSessions is how many of the account's sessions on the approval page it ended.
+	SignIns          int
+	Thumbprints      []string
+	MachineLogins    int
+	Tokens           int
 	ApprovalSessions int
-	// SupersededBy is, for a revoke a later replacement at the address superseded, the greatest
-	// session generation a revoke the broker applied there carried, which is above this revoke's:
-	// such a revoke wrote and ended nothing (store.RecordReplacedSubjectTx). Nil when it applied.
-	SupersededBy *int64
+	SupersededBy     *int64
 }
 
-// RevokePersonSubject records that the account subject of issuer no longer holds person's
-// address, which the account holder of the same issuer holds now, and ends everything the first
-// holds under the address, in one transaction: the broker's half of POST
-// /v1/person-subjects/revoke, which a Dispatch that records accounts sends when another Google
-// account takes an address it holds for a person, whatever that person's member kind (Dispatch in
-// this tree does not send it yet).
-//
-// Which credentials and sessions are the replaced account's is read off the account each records,
-// never off when it was issued: a request whose identity check passed before the address moved
-// can reach the broker at any later moment, and a Google identity token minted for the replaced
-// account before the move stays valid for an hour, so a cutoff by time keeps some of what that
-// account made and ends some of what the new holder made. Four things happen together:
-//
-//   - the account is recorded replaced under the address (store.RecordReplacedSubjectTx), with
-//     sessionGeneration, the address's session generation at Dispatch once the replacement
-//     committed, so every later sign-in trade of it
-//     (store.RecordPersonSignIn), every later approval of a machine login by it, and every
-//     approval Dispatch checked at an earlier generation, whatever account it names
-//     (machine.Service.ApplyDecision), and every later sign-in of it to the approval page
-//     (store.Store.CreateBrowserSession) is refused, and any such record of the holder is deleted,
-//     since an address can come back to an account it was taken from;
-//   - every session of person on the broker's own approval page that the account signed in, or
-//     that records no account, is deleted (store.DeleteSubjectBrowserSessionsTx), so its cookie
-//     opens no page and decides no request from then on, a decision already posted under it
-//     included (store.HoldBrowserSessionTx);
-//   - every live sign-in of person on a machine that the account made, or that records no account
-//     (store.SubjectSignInsTx), ends exactly as the person's own revoke ends one (endSignIn): the
-//     row, the access tokens its trades minted, and the launcher credential it holds with every
-//     session that credential enrolled;
-//   - every unrevoked login of person's own machines — minted from a launcher_credential record
-//     person approves, naming no service — that the account approved, or that records no
-//     approving account, ends exactly as revoking a machine login ends one (endCredential). A
-//     service's login is never touched: it acts for no person, and whoever approved it, it is not
-//     what the address holds.
-//
-// A row recording no account is one from before migration 0047, or a machine login whose approval
-// an older Dispatch relayed without the approving account: it might be the replaced account's, so
-// it ends, and if it was the holder's, the holder's machine signs in or logs in again, and the
-// holder signs in to the approval page again.
-//
-// It takes the person's lock first (store.LockPerson), which every trade, approval and page
-// sign-in of person takes before it reads whether its account is replaced, and every decision on
-// the page before it reads its session again. So one of the replaced account's either committed
-// before this read the person's credentials and sessions, and the credential or session it made
-// is ended here, or waits for this to commit and is refused: nothing the account makes outlives
-// the revoke, and none of its decisions commits after it.
-//
-// A repeat ends nothing and answers zeros; it raises the recorded session generation to the
-// greater of the two, never lowering it. A revoke carrying a session generation below the greatest
-// one a revoke applied at the address carried writes and ends nothing, and answers SupersededBy:
-// a later replacement at the address has been applied since (store.RecordReplacedSubjectTx). holder
-// equal to subject is store.ErrSubjectIsHolder.
 func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subject, holder string, sessionGeneration int64) (SubjectRevoked, error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -108,14 +47,18 @@ func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subje
 	if err != nil {
 		return SubjectRevoked{}, err
 	}
+	if err := lockSubjectLogins(ctx, tx, person, account, signIns); err != nil {
+		return SubjectRevoked{}, err
+	}
 	for _, id := range signIns {
-		ended, tokens, err := endSignIn(ctx, tx, id, person, SubjectReplacedActor, subjectReplacedReason)
+		signIn, err := s.endSignIn(ctx, tx, id, person, SubjectReplacedActor, subjectReplacedReason)
 		if err != nil {
 			return SubjectRevoked{}, err
 		}
-		if ended {
+		if signIn.Ended {
 			revoked.SignIns++
-			revoked.Tokens += tokens
+			revoked.Thumbprints = append(revoked.Thumbprints, signIn.Thumbprint)
+			revoked.Tokens += signIn.Tokens
 		}
 	}
 	logins, err := subjectMachineLogins(ctx, tx, person, account)
@@ -123,7 +66,7 @@ func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subje
 		return SubjectRevoked{}, err
 	}
 	for _, login := range logins {
-		tokens, err := endCredential(ctx, tx, login.id, login.host, nil, SubjectReplacedActor, subjectReplacedReason)
+		tokens, err := s.endCredential(ctx, tx, login.id, login.host, nil, SubjectReplacedActor, subjectReplacedReason)
 		if err != nil {
 			return SubjectRevoked{}, err
 		}
@@ -133,15 +76,36 @@ func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subje
 	return revoked, tx.Commit(ctx)
 }
 
-// subjectLogin is one machine login subjectMachineLogins holds.
+// lockSubjectLogins locks each login that the end of signIns and of account ends, and then all their
+// live tokens. The loops of RevokePersonSubject lock the tokens of one sign-in or login after the other,
+// so without it they and a loss, which locks a person's tokens by signature, could wait for each other.
+// The logins come before the tokens, as in RevokeCredential and RetireCredential.
+func lockSubjectLogins(ctx context.Context, tx pgx.Tx, person string, account store.IssuerSubject, signIns []string) error {
+	rows, err := tx.Query(ctx, `select id::text from launcher_credentials where revoked_at is null
+			and key_thumbprint = any(array(select thumbprint from person_signins where id = any($1::uuid[])))
+		order by id for no key update`, signIns)
+	if err != nil {
+		return err
+	}
+	logins, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	approved, err := subjectMachineLogins(ctx, tx, person, account)
+	if err != nil {
+		return err
+	}
+	for _, login := range approved {
+		logins = append(logins, login.id)
+	}
+	_, err = tx.Exec(ctx, oauthstore.LockTokensSQL(`(credential_id = any($1::uuid[]) or (request #>> '{session,extra,person}') = $2
+			and (request #>> '{session,jwk_thumbprint}') = any(array(select thumbprint from person_signins where id = any($3::uuid[]))))`),
+		logins, person, signIns)
+	return err
+}
+
 type subjectLogin struct{ id, host string }
 
-// subjectMachineLogins takes, in tx, the row of every unrevoked login of person's own machines
-// that account approved or that records no approving account, and answers them. A person's own
-// machine's login is one minted from a launcher_credential record person approves and naming no
-// service, the logins revokeCredential lets person revoke without services: a service's login,
-// and a sign-in's credential, which has no record, are not among them. Expired logins are, since
-// the sessions a login enrolled outlive its expiry and revoking it ends them.
 func subjectMachineLogins(ctx context.Context, tx pgx.Tx, person string, account store.IssuerSubject) ([]subjectLogin, error) {
 	rows, err := tx.Query(ctx, `select c.id::text, c.host from launcher_credentials c
 		join credential_requests r on r.id = c.record_id and r.kind = 'launcher_credential'

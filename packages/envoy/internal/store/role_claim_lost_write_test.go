@@ -1,39 +1,19 @@
-// A claim whose write did not land reads the record that stands, and what it may answer for it:
-// success only where the claim standing there is the claimant's own process's, since a session
-// id names no process and the claim that stands under the claimant's session id can be a second
-// process's (RoleClaim.HeldByProcess, SetRoleWithPrevious).
-
 package store
 
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A claim whose write failed is answered the success it would have been only where the claim
-// that stands names the claimant's own session and the very process the claimant stated. The
-// race is the real one: two processes of one session id claim a role at the same moment, the
-// loser's conditional write meets the winner's record, and the loser then reads a claim under
-// its own session id. Reading that as its own concurrent success is how two processes came to
-// believe they held one role (cmd/listener's TestConcurrentSoftClaimsOfOneUnheldRoleAre
-// GrantedToExactlyOneProcess); the process the claim names is what tells the two apart.
-//
-// A claimant that states no process is told nothing either way: an absent instance names no
-// process and matches nothing (RoleClaim.HeldByProcess), so such a claimant cannot be shown that
-// the claim standing under its session id is its own, and the claim it made is refused like any
-// other loser's. It is the rule the strict test keeps everywhere else, and the loose one -
-// taking two absent instances for one process - would hand back exactly the false success this
-// arm is being narrowed to stop, since a claim naming no process is the one record any process
-// of that session id could have written.
-//
-// The role's lane topic stays in the interest record in every row, including the refusals: one
-// record serves every process running under one session id, the session does hold the role, and
-// a rollback would leave that standing claim with no interest half naming it.
 func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing.T) {
+	t.Parallel()
 	const (
 		role   = "legion-controller"
 		holder = "ses_claiming_under_a_lost_write"
@@ -48,16 +28,16 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 		"a claimant that states no process":                {claimant: "", standing: ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			conn, cleanup := connectNATS(t)
-			t.Cleanup(cleanup)
-			reg, _ := coldRegistry(t, conn)
-			racing := &racingCreateKeyValue{KeyValue: reg.roleKV.Legacy()}
-			racing.beforeFirstCreate = func() {
+			t.Parallel()
+			reg, raw, _, _ := clockedColdRegistry(t)
+			registerBeforeClaim(t, reg, holder, "example-host")
+			racing := &racingWriteOverNoEntry{KeyValue: raw}
+			racing.beforeFirstWrite = func() {
 				claimRoleAs(t, reg, holder, "example-host", role, tc.standing)
 			}
-			reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
+			reg.roleKV = withTwin(racing, reg.roleKV)
 
-			_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+			_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 				SessionID:        holder,
 				MachineID:        "example-host",
 				ClientInstanceID: tc.claimant,
@@ -65,7 +45,7 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 				Soft:             true,
 			})
 
-			if racing.creates == 0 {
+			if racing.writes == 0 {
 				t.Fatalf("the claim never reached a conditional write, so it never raced")
 			}
 			if tc.granted {
@@ -86,6 +66,92 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 				t.Fatalf("the claim that stands is %+v, want %q's claim of process %q, exactly as the winner wrote it", stood, holder, tc.standing)
 			}
 			assertInterestTopicsForSession(t, reg, holder, contracts.RoleTopicPrefix+role)
+		})
+	}
+}
+
+func TestARefusedClaimWithNoTimeToTakeItsTopicBackSaysThatItsErrorNamesTheClaimant(t *testing.T) {
+	t.Parallel()
+	const role, holder, claimant = "no-time-for-cleanup", "ses_no_time_holder", "ses_no_time_claimant"
+	reg, raw, _, fake := clockedColdRegistry(t)
+	reg.timers = shownFakeClock{Fake: fake}
+	fake.Set(time.Now().UTC())
+	registerBeforeClaim(t, reg, claimant, "machine")
+	storeRoleClaim(t, raw, role, RoleClaim{HolderSessionID: holder, ClaimedAt: fake.Now().UnixMilli()})
+	wrapped := &cleanupReadKeyValue{afterGetKeyValue: &afterGetKeyValue{KeyValue: raw, leader: reg.roleKV}}
+	wrapped.update = func(string, []byte, uint64) (uint64, error) {
+		wrapped.beforeRead = func() { fake.Set(fake.Now().Add(claimCleanupWindow - time.Nanosecond)) }
+		return 0, bus.ErrTooLarge
+	}
+	reg.roleKV = withTwin(wrapped, reg.roleKV)
+
+	_, granted, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+		SessionID: claimant, MachineID: "machine", Role: role, ClientInstanceID: roleClaimInstance,
+	})
+
+	var claimantRow *ClaimantRowError
+	if granted.HolderSessionID != "" || !errors.As(err, &claimantRow) || !errors.Is(err, bus.ErrTooLarge) {
+		t.Errorf("the refused claim answered %+v, %v; want no grant, its own refusal %v and a ClaimantRowError", granted, err, bus.ErrTooLarge)
+	}
+	row, _, readErr := reg.RefreshAtLeader(testwait.Context(t), claimant)
+	if readErr != nil || !slices.Contains(row.Topics, contracts.RoleTopicPrefix+role) {
+		t.Errorf("the claimant's interests are %+v, %v; want the topic that the cleanup had no time to take back", row, readErr)
+	}
+}
+
+func TestAClaimRecoversItsOwnGrantAfterTheAcknowledgementIsLost(t *testing.T) {
+	t.Parallel()
+	for _, conditional := range []bool{false, true} {
+		name := "nonconditional"
+		if conditional {
+			name = "conditional"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const role, claimant = "lost-ack-own-grant", "ses_lost_ack_own_grant"
+			reg, _, _, _ := clockedColdRegistry(t)
+			registerBeforeClaim(t, reg, claimant, "example-host")
+			const unrelated = "notifications.team.lost-ack"
+			if _, err := reg.Upsert(Interest{SessionID: claimant, MachineID: "example-host"}, []string{unrelated}); err != nil {
+				t.Fatal(err)
+			}
+			wrapped := &cleanupReadKeyValue{afterGetKeyValue: &afterGetKeyValue{KeyValue: reg.roleKV.Legacy(), leader: reg.roleKV}}
+			lostAck := errors.New("the stored grant's acknowledgement was lost")
+			var attempted RoleClaim
+			var storedRevision uint64
+			writes := 0
+			wrapped.update = func(key string, value []byte, revision uint64) (uint64, error) {
+				writes++
+				var err error
+				attempted, err = DecodeRoleClaim(value)
+				if err != nil {
+					return 0, err
+				}
+				storedRevision, err = wrapped.KeyValue.Update(key, value, revision)
+				if err != nil {
+					return 0, err
+				}
+				return 0, lostAck
+			}
+			reg.roleKV = withTwin(wrapped, reg.roleKV)
+			req := RoleClaimRequest{
+				SessionID: claimant, MachineID: "example-host", ClientInstanceID: roleClaimInstance,
+				Role: role, Soft: true,
+			}
+			if conditional {
+				req.IfClaimRevision = new(uint64)
+			}
+			_, granted, err := reg.SetRoleWithPrevious(testwait.Context(t), req)
+			if err != nil || writes != 1 || storedRevision == 0 || attempted.GrantID == "" ||
+				granted.GrantID != attempted.GrantID || granted.Revision != storedRevision {
+				t.Fatalf("the stored attempt %+v at %d after %d writes answered %+v, %v; want that exact grant recovered without another write",
+					attempted, storedRevision, writes, granted, err)
+			}
+			standing, err := reg.RoleClaimFromLeader(testwait.Context(t), role)
+			if err != nil || standing.GrantID != attempted.GrantID || standing.Revision != storedRevision {
+				t.Errorf("recovery changed the stored grant: %+v, %v; want grant %s at %d", standing, err, attempted.GrantID, storedRevision)
+			}
+			assertInterestTopicsForSession(t, reg, claimant, unrelated, contracts.RoleTopicPrefix+role)
 		})
 	}
 }

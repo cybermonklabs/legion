@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"slices"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -10,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// A session's agent subject has two forms while every reader takes both (dispatch://INFRA-3862):
-// the session alone, and the session under a project (`_` for none). The listener's durable path
-// reads the session a stored agent message is for (durableNeedsDelivery, agentSubjectDelivery),
-// and must read it from either form: a reader that cut the prefix off the new form would look up a
-// session named INFRA.s1, which none is. It would find no record, wait once and then report the
-// wake of a session that does not exist, although s1's own consumer delivers the message.
 func TestAnAgentSubjectNamesItsSessionInEitherForm(t *testing.T) {
 	t.Parallel()
 	for subject, want := range map[string]string{
@@ -30,14 +26,6 @@ func TestAnAgentSubjectNamesItsSessionInEitherForm(t *testing.T) {
 	}
 }
 
-// The agent path reads the session from either form of an agent subject at each place it reads
-// one: the durable's check of its cached record and interest row (durableNeedsDelivery), and the
-// delivery's reads of the row and the record, the outcome it takes from them
-// (session.HandleAgentMessage) and the wake report it stores (agentSubjectDelivery). Under a
-// project and under `_`, a session with a record is acknowledged as a skip and wakes nothing. A
-// session that another listener's row names is that listener's, and wakes nothing here. A session
-// with no record is woken by its own name, not as <PROJECT>.<session>. The core handler delivers
-// with no metadata, so the session with no record is woken on its first delivery.
 func TestTheAgentPathReadsTheSessionOfEitherForm(t *testing.T) {
 	t.Parallel()
 	for _, project := range []string{"INFRA", contracts.NoProject} {
@@ -51,23 +39,34 @@ func TestTheAgentPathReadsTheSessionOfEitherForm(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("register %s: %v", recorded, err)
 			}
-			if _, err := harness.registry.Upsert(store.Interest{SessionID: elsewhere, MachineID: "other-machine"},
-				[]string{contracts.LegacyAgentSubject(elsewhere)}); err != nil {
+			if _, err := harness.registry.Upsert(store.Interest{SessionID: elsewhere, MachineID: "other-machine"}, []string{contracts.LegacyAgentSubject(elsewhere)}); err != nil {
 				t.Fatalf("register %s through another listener: %v", elsewhere, err)
 			}
 
+			reads, refused := harness.config, harness.config
+			refused.consumerGrant = answeredBy(func(context.Context) (bool, error) { return false, nil })
+			refused.consumerGrant.setRefused(func() bool { return true })
+			type decision struct {
+				verdict durableVerdict
+				skipped int
+			}
 			for _, tc := range []struct {
-				sessionID string
-				needed    bool
-				skipped   int
+				sessionID      string
+				reads, refused decision
 			}{
-				{recorded, false, 1},
-				{elsewhere, false, 0},
-				{absent, true, 0},
+				{recorded, decision{durableHoldForConsumer, 0}, decision{durableAcknowledge, 1}},
+				{elsewhere, decision{durableDeliver, 0}, decision{durableAcknowledge, 0}},
+				{absent, decision{durableDeliver, 0}, decision{durableDeliver, 0}},
 			} {
 				subject := contracts.AgentSubject(project, tc.sessionID)
-				if needed, skipped := durableNeedsDelivery(harness.config, subject, 1); needed != tc.needed || skipped != tc.skipped {
-					t.Errorf("durableNeedsDelivery(%s) = %v, %d; want %v, %d", subject, needed, skipped, tc.needed, tc.skipped)
+				for _, listener := range []struct {
+					name string
+					cfg  listenerDeliveryHandlerConfig
+					want decision
+				}{{"that reads session consumers", reads, tc.reads}, {"that may not read them", refused, tc.refused}} {
+					if verdict, skipped := durableNeedsDelivery(listener.cfg, subject, 1, false); (decision{verdict, skipped}) != listener.want {
+						t.Errorf("a listener %s: durableNeedsDelivery(%s) = %v, %d; want %+v", listener.name, subject, verdict, skipped, listener.want)
+					}
 				}
 				harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(subject, "forms-"+tc.sessionID))})
 			}
@@ -76,12 +75,17 @@ func TestTheAgentPathReadsTheSessionOfEitherForm(t *testing.T) {
 			if got := counterValue(t, body, deliveredSeries("skipped")); got != 1 {
 				t.Errorf("%s = %d, want 1: only the message to the session with a record is a skip\n%s", deliveredSeries("skipped"), got, body)
 			}
-			if got := counterValue(t, body, deliveredSeries("wake_reported")); got != 1 {
-				t.Errorf("%s = %d, want 1: only the session with no record is woken\n%s", deliveredSeries("wake_reported"), got, body)
+			if got := counterValue(t, body, deliveredSeries("wake_reported")); got != 2 {
+				t.Errorf("%s = %d, want 2: each session with no record is woken, whichever listener its row names\n%s", deliveredSeries("wake_reported"), got, body)
 			}
-			if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 1 || reports[0].SessionID != absent {
-				t.Errorf("wake lines %+v, want one naming %s", reports, absent)
+			var woken []string
+			for _, report := range deliveryRecords(t, harness.logs.String(), "listener agent wake reported") {
+				woken = append(woken, report.SessionID)
 			}
+			if want := []string{elsewhere, absent}; !slices.Equal(woken, want) {
+				t.Errorf("wake lines name %q, want %q", woken, want)
+			}
+			awaitWake(t, wakes, wakeKindAgent, elsewhere)
 			awaitWake(t, wakes, wakeKindAgent, absent)
 		})
 	}

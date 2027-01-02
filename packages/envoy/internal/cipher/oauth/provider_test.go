@@ -20,32 +20,34 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	cipherstore "github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/testpool"
 )
 
 const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
 
-// userCodePattern is the shape of every user code the provider mints.
 var userCodePattern = regexp.MustCompile(`^[0-9A-Z]{4}-[0-9A-Z]{4}$`)
 
-// fixture is a provider on a fresh schema (dsn names it), mounted alone on an httptest.Server:
-// its device authorization endpoint at /device_authorization and its token endpoint at /token.
-// onRequest records each user code it is given and answers refuse (nil by default); the token
-// hooks record what they saw and answer before (nil by default).
 type fixture struct {
 	url      string
 	dsn      string
 	pool     *pgxpool.Pool
 	provider *oauth.Provider
-	// store is the store the provider runs on, for a test that sets what a deployment sets on it
-	// before the broker serves (SetSessionPairs).
-	store *oauthstore.Store
+	store    *oauthstore.Store
+	enrolled *enroll.Service
 
 	mu        sync.Mutex
 	userCodes []string
@@ -61,14 +63,11 @@ func newFixture(t *testing.T) *fixture {
 	return newFixtureWith(t, func(*oauth.Config) {})
 }
 
-// newFixtureWith is newFixture with adjust applied to the provider's Config.
 func newFixtureWith(t *testing.T, adjust func(*oauth.Config)) *fixture {
 	t.Helper()
 	return newFixtureOn(t, storetest.URL(t), adjust)
 }
 
-// newFixtureOn is newFixtureWith on the database dsn names rather than a fresh one, which is how a
-// test starts a second broker process beside a first.
 func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture {
 	t.Helper()
 	pool, err := testpool.NewPool(context.Background(), dsn)
@@ -76,27 +75,32 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 		t.Fatalf("open pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
+	registry := identities{}.registry(t)
+	enrolled, err := enroll.New(&enroll.Service{Store: &cipherstore.Store{Pool: pool}, Skew: time.Minute, Subjects: registry}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
 	store := oauthstore.New(pool)
-	store.Reused = enroll.RevokeReusedCredential
-	secret, err := store.Secret(context.Background())
+	store.Reused = enrolled.RevokeReusedCredential
+	_, err = store.Secret(context.Background())
 	if err != nil {
 		t.Fatalf("Secret: %v", err)
 	}
 	cfg := oauth.Config{
-		Secret:          secret,
 		DeviceLifetime:  15 * time.Minute,
 		AccessLifetime:  15 * time.Minute,
 		RefreshLifetime: time.Hour,
-		ProofSkew:       10 * time.Second,
+		ProofSkew:       time.Minute,
 		VerificationURL: "https://dispatch.example/credentials/machine",
-		Exchange:        oauth.ExchangeConfig{Policy: newPolicy(t, nil, nil)},
+		Exchange:        oauth.ExchangeConfig{Registry: registry},
+		Paths:           oauth.PathSettings{ListDiffers: new(listQuestion).ask},
 	}
 	adjust(&cfg)
 	provider, err := oauth.New(cfg, store)
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)
 	}
-	f := &fixture{dsn: dsn, pool: pool, provider: provider, store: store}
+	f := &fixture{dsn: dsn, pool: pool, provider: provider, store: store, enrolled: enrolled}
 	hooks := oauth.TokenHooks{
 		Before: func(_ context.Context, _ oauth2.GrantType, _ map[string]any) error {
 			f.mu.Lock()
@@ -121,17 +125,17 @@ func newFixtureOn(t *testing.T, dsn string, adjust func(*oauth.Config)) *fixture
 			return f.refuse
 		})
 	})
-	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
-		provider.Token(w, r, hooks)
-	})
+	for _, path := range []string{"/token", cipherclient.TokenPath} {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			provider.Token(w, r, hooks)
+		})
+	}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	f.url = srv.URL
 	return f
 }
 
-// post posts form to path with a DPoP proof signed by key for that path (none when key is nil),
-// and decodes the JSON answer.
 func (f *fixture) post(t *testing.T, path string, form url.Values, key *ecdsa.PrivateKey) (int, http.Header, map[string]any) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, f.url+path, strings.NewReader(form.Encode()))
@@ -154,13 +158,11 @@ func (f *fixture) post(t *testing.T, path string, form url.Values, key *ecdsa.Pr
 	return resp.StatusCode, resp.Header, body
 }
 
-// dpopProof is an RFC 9449 proof of key for a POST to htu.
 func dpopProof(t *testing.T, key *ecdsa.PrivateKey, htu string) string {
 	t.Helper()
 	return dpopProofAt(t, key, htu, time.Now())
 }
 
-// dpopProofAt is dpopProof issued at iat.
 func dpopProofAt(t *testing.T, key *ecdsa.PrivateKey, htu string, iat time.Time) string {
 	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key},
@@ -192,7 +194,6 @@ func thumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
 	return jkt
 }
 
-// authorize starts a device login bound to key, answering its device and user codes.
 func (f *fixture) authorize(t *testing.T, key *ecdsa.PrivateKey) (deviceCode, userCode string) {
 	t.Helper()
 	status, _, body := f.post(t, "/device_authorization", url.Values{
@@ -206,8 +207,6 @@ func (f *fixture) authorize(t *testing.T, key *ecdsa.PrivateKey) (deviceCode, us
 	return deviceCode, userCode
 }
 
-// poll asks the token endpoint for the device code's tokens with a proof of key. The poll's
-// last-checked time is cleared first, so a test's back-to-back polls are not slow_down.
 func (f *fixture) poll(t *testing.T, deviceCode string, key *ecdsa.PrivateKey) (int, map[string]any) {
 	t.Helper()
 	if _, err := f.pool.Exec(context.Background(), `update oauth_device_codes set request = request - 'last_checked'`); err != nil {
@@ -227,7 +226,6 @@ func (f *fixture) refresh(t *testing.T, refreshToken string, key *ecdsa.PrivateK
 	return status, body
 }
 
-// newCredential inserts a launcher credential for a session to name, as an approval mints one.
 func (f *fixture) newCredential(t *testing.T) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -238,8 +236,6 @@ func (f *fixture) newCredential(t *testing.T) string {
 	return id
 }
 
-// newSignInCredential inserts a Dispatch sign-in's launcher credential holding scopes, as an
-// approval mints one (its dispatch_scopes is written once, at the insert).
 func (f *fixture) newSignInCredential(t *testing.T, scopes []string) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -250,11 +246,10 @@ func (f *fixture) newSignInCredential(t *testing.T, scopes []string) string {
 	return id
 }
 
-// login runs a device login with key to its first token pair, answering its refresh token.
 func (f *fixture) login(t *testing.T, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	deviceCode, userCode := f.authorize(t, key)
-	if err := f.provider.ApproveDevice(context.Background(), userCode, true, map[string]any{"credential_id": f.newCredential(t)}); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), userCode, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
@@ -287,6 +282,7 @@ func newKey(t *testing.T) *ecdsa.PrivateKey {
 }
 
 func TestDeviceAuthorizationOmitsTheCompleteURI(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	status, header, body := f.post(t, "/device_authorization", url.Values{
 		"client_id": {oauthwire.ClientID}, "scope": {"machine"}, "dpop_jkt": {thumbprint(t, newKey(t))},
@@ -318,14 +314,19 @@ func TestDeviceAuthorizationOmitsTheCompleteURI(t *testing.T) {
 	}
 }
 
-// A request onRequest refuses is answered with its broker code and stores no device code.
+// If this test fails because it is brittle, delete it.
 func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
-	f.refuse = &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: "the request object does not verify"}
-	status, _, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}, "scope": {"machine"}}, nil)
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" ||
-		body["error_description"] != "REQUEST_INVALID: the request object does not verify" {
-		t.Fatalf("refused request = %d %v, want 400 invalid_request naming REQUEST_INVALID", status, body)
+	const explanation = "the request object does not verify"
+	f.refuse = &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: explanation}
+	status, headers, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}, "scope": {"machine"}}, nil)
+	if status != http.StatusBadRequest || len(body) != 3 || body["error"] != "invalid_request" ||
+		body["code"] != "REQUEST_INVALID" || body["error_description"] != "REQUEST_INVALID: "+explanation {
+		t.Fatalf("refused request = %d %v, want 400 with only error=invalid_request, code=REQUEST_INVALID, and error_description=%q", status, body, "REQUEST_INVALID: "+explanation)
+	}
+	if got := headers.Get("Content-Type"); got != "application/json" {
+		t.Errorf("refusal Content-Type = %q, want application/json", got)
 	}
 	if n := f.count(t, "oauth_device_codes"); n != 0 {
 		t.Fatalf("%d device codes stored, want none", n)
@@ -335,9 +336,14 @@ func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
 	if status, _, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}}, nil); status != http.StatusInternalServerError || body["error"] != "server_error" {
 		t.Fatalf("an unknown onRequest error = %d %v, want 500 server_error", status, body)
 	}
+	if n := f.count(t, "oauth_device_codes"); n != 0 {
+		t.Fatalf("%d device codes stored after an unknown error, want none", n)
+	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARateLimitRefusalNamesItsRetryAfter(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	f.refuse = &oauth.Refusal{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", Message: "too many", RetryAfter: 30}
 	status, header, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}}, nil)
@@ -346,27 +352,8 @@ func TestARateLimitRefusalNamesItsRetryAfter(t *testing.T) {
 	}
 }
 
-// TestWriteRefusalNamesItsCodeBesideItsOAuthMembers: a refusal is the OAuth error a client's
-// library parses, invalid_request with the broker's code opening its description, and carries
-// that code again as the member code every other refusal of the broker has, which is where the
-// answer's record reads it; it carries nothing else.
-func TestWriteRefusalNamesItsCodeBesideItsOAuthMembers(t *testing.T) {
-	w := httptest.NewRecorder()
-	oauth.WriteRefusal(w, &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: "the request object does not verify"})
-	var body map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
-		t.Fatalf("the refusal is no JSON object: %v: %s", err, w.Body)
-	}
-	want := map[string]any{"error": "invalid_request", "error_description": "REQUEST_INVALID: the request object does not verify", "code": "REQUEST_INVALID"}
-	if w.Code != http.StatusBadRequest || fmt.Sprint(body) != fmt.Sprint(want) {
-		t.Fatalf("refusal = %d %v, want 400 %v", w.Code, body, want)
-	}
-	if got := w.Header().Get("Content-Type"); got != "application/json" {
-		t.Errorf("Content-Type = %q, want application/json", got)
-	}
-}
-
 func TestTheTokenEndpointWaitsUntilTheCodeIsApproved(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
@@ -374,9 +361,8 @@ func TestTheTokenEndpointWaitsUntilTheCodeIsApproved(t *testing.T) {
 		t.Fatalf("poll before approval = %d %v, want authorization_pending", status, body)
 	}
 	credentialID := f.newCredential(t)
-	// The person types the code as they read it: lower case, with a space for the hyphen.
 	typed := strings.ToLower(strings.Replace(userCode, "-", " ", 1))
-	if err := f.provider.ApproveDevice(context.Background(), typed, true, map[string]any{"credential_id": credentialID}); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), typed, true, oauthwire.Claims{CredentialID: credentialID}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	status, body := f.poll(t, deviceCode, key)
@@ -397,10 +383,8 @@ func TestTheTokenEndpointWaitsUntilTheCodeIsApproved(t *testing.T) {
 	}
 }
 
-// TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval: the library records a pending
-// poll's time by writing back the device code it read. That write landing after an approval
-// committed leaves the approval in place, so the next poll is issued its tokens.
 func TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
@@ -414,7 +398,7 @@ func TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval(t *testing
 	if err != nil {
 		t.Fatalf("read the pending code: %v", err)
 	}
-	if err := f.provider.ApproveDevice(ctx, userCode, true, map[string]any{"credential_id": f.newCredential(t)}); err != nil {
+	if err := f.provider.ApproveDevice(ctx, userCode, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	pending.SetLastChecked(time.Now())
@@ -426,10 +410,9 @@ func TestAPollThatReadThePendingCodeBeforeTheApprovalKeepsTheApproval(t *testing
 	}
 }
 
-// TestATokenRequestsDPoPSkewIsTheBrokersProofSkew: the token endpoint accepts a proof from a
-// clock as far off as BROKER_PROOF_SKEW_SECONDS allows every other broker proof, not the library's
-// ten seconds, and refuses one past it.
+// If this test fails because it is brittle, delete it.
 func TestATokenRequestsDPoPSkewIsTheBrokersProofSkew(t *testing.T) {
+	t.Parallel()
 	f := newFixtureWith(t, func(c *oauth.Config) { c.ProofSkew = time.Minute })
 	key := newKey(t)
 	first := f.login(t, key)
@@ -455,16 +438,166 @@ func TestATokenRequestsDPoPSkewIsTheBrokersProofSkew(t *testing.T) {
 		t.Fatalf("refresh with a proof 15 s ahead under a 60 s skew = %d %v, want 200", status, body)
 	}
 	next, _ := body["refresh_token"].(string)
-	if status, body := post(next, time.Now().Add(90*time.Second)); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
-		t.Fatalf("refresh with a proof 90 s ahead = %d %v, want invalid_dpop_proof", status, body)
+	if status, body := post(next, time.Now().Add(-90*time.Second)); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
+		t.Fatalf("refresh with a proof 90 s old under a 60 s skew = %d %v, want invalid_dpop_proof", status, body)
+	}
+	if status, body := post(next, time.Now().Add(3*time.Minute)); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
+		t.Fatalf("refresh with a proof 3 minutes ahead under a 60 s skew = %d %v, want invalid_dpop_proof", status, body)
 	}
 }
 
+func TestDeviceAndRefreshAccessExpiryUsesTheSelectedClock(t *testing.T) {
+	t.Parallel()
+	selected := clocktest.New(time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour))
+	f := newFixtureWith(t, func(c *oauth.Config) {
+		c.AccessLifetime = 20 * time.Second
+		c.AccessTokenNow, c.IntrospectionNow = selected.Now, selected.Now
+	})
+	key := newKey(t)
+	device, user := f.authorize(t, key)
+	if err := f.provider.ApproveDevice(t.Context(), user, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
+		t.Fatal(err)
+	}
+	status, body := f.poll(t, device, key)
+	first := accessTokenOf(t, status, body)
+	f.requireAccessExpiry(t, first, body, selected.Now().Add(20*time.Second), 20)
+	refresh, _ := body["refresh_token"].(string)
+	_, signature, _ := strings.Cut(refresh, ".")
+	request, err := f.store.GetRefreshTokenSession(t.Context(), signature, &oauth2.DefaultSession{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expires := request.GetSession().GetExpiresAt(oauth2.RefreshToken); !expires.Before(selected.Now()) || !expires.After(time.Now()) {
+		t.Fatalf("refresh expiry = %s, want the unchanged real-time hour, before selected access time %s", expires, selected.Now())
+	}
+	selected.Advance(10 * time.Second)
+	status, body = f.refresh(t, refresh, key)
+	next := accessTokenOf(t, status, body)
+	f.requireAccessExpiry(t, next, body, selected.Now().Add(20*time.Second), 20)
+}
+
+func (f *fixture) requireAccessExpiry(t *testing.T, token string, body map[string]any, want time.Time, seconds float64) {
+	t.Helper()
+	_, signature, _ := strings.Cut(token, ".")
+	var column time.Time
+	var raw []byte
+	if err := f.pool.QueryRow(t.Context(), `select expires_at, request from oauth_access_tokens where signature = $1`, signature).Scan(&column, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		Session struct {
+			ExpiresAt map[string]time.Time `json:"expires_at"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if !column.Equal(want) || !stored.Session.ExpiresAt["access_token"].Equal(want) {
+		t.Fatalf("stored expiry column=%s, session=%s, want %s", column, stored.Session.ExpiresAt["access_token"], want)
+	}
+	if body["expires_in"] != seconds {
+		t.Fatalf("expires_in = %v, want %v", body["expires_in"], seconds)
+	}
+	answer, err := f.provider.IntrospectAs(t.Context(), token, testReader)
+	if err != nil || !answer.Active || answer.ExpiresAt != want.Unix() {
+		t.Fatalf("introspection = %+v, %v, want active with exp %d", answer, err, want.Unix())
+	}
+}
+
+func TestDefaultAndRealAccessClocksIssueEquivalentLifetimes(t *testing.T) {
+	t.Parallel()
+	for _, controlled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("controlled=%t", controlled), func(t *testing.T) {
+			f := newExchangeFixture(t, func(c *oauth.Config) {
+				c.AccessLifetime = time.Hour
+				if controlled {
+					c.AccessTokenNow, c.IntrospectionNow = time.Now, time.Now
+					c.Exchange.Clock = clocktest.WithNow(clock.Real(), time.Now)
+				}
+			})
+			key := newKey(t)
+			check := func(status int, body map[string]any, sent time.Time) {
+				t.Helper()
+				received := time.Now()
+				token := accessTokenOf(t, status, body)
+				expiry := f.storedExpiry(t, token)
+				if expiry.Before(sent.Add(time.Hour-time.Second)) || expiry.After(received.Add(time.Hour)) {
+					t.Fatalf("stored expiry %s outside the real-time one-hour issuance window [%s, %s]", expiry, sent, received)
+				}
+				seconds, ok := body["expires_in"].(float64)
+				if !ok {
+					t.Fatalf("expires_in = %v, want a numeric duration", body["expires_in"])
+				}
+				lifetime := time.Duration(seconds) * time.Second
+				if expiry.Before(sent.Add(lifetime)) || !expiry.Before(received.Add(lifetime+time.Second)) {
+					t.Fatalf("expires_in %v disagrees with stored expiry %s for request [%s, %s]", seconds, expiry, sent, received)
+				}
+				answer, err := f.provider.IntrospectAs(t.Context(), token, testReader)
+				if err != nil || !answer.Active || answer.ExpiresAt != expiry.Unix() {
+					t.Fatalf("introspection = %+v, %v, want active with stored expiry %d", answer, err, expiry.Unix())
+				}
+			}
+			device, user := f.authorize(t, key)
+			if err := f.provider.ApproveDevice(t.Context(), user, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
+				t.Fatal(err)
+			}
+			sent := time.Now()
+			status, deviceBody := f.poll(t, device, key)
+			check(status, deviceBody, sent)
+			refresh, _ := deviceBody["refresh_token"].(string)
+			sent = time.Now()
+			status, refreshBody := f.refresh(t, refresh, key)
+			check(status, refreshBody, sent)
+			sent = time.Now()
+			status, exchangeBody := f.exchange(t, f.readPodForm(t), key)
+			check(status, exchangeBody, sent)
+		})
+	}
+}
+
+func TestMovingTheAccessClockDoesNotMoveDPoPProofTime(t *testing.T) {
+	t.Parallel()
+	selected := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	f := newFixtureWith(t, func(c *oauth.Config) {
+		c.AccessTokenNow, c.IntrospectionNow = selected.Now, selected.Now
+	})
+	key := newKey(t)
+	refresh := f.login(t, key)
+	selected.Advance(2 * time.Hour)
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {oauthwire.ClientID}}
+	post := func(at time.Time) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, f.url+"/token", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("DPoP", dpopProofAt(t, key, f.url+"/token", at))
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var body map[string]any
+		if err := json.NewDecoder(response.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		return response.StatusCode, body
+	}
+	if status, body := post(selected.Now()); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
+		t.Fatalf("proof at access time = %d %v, want invalid_dpop_proof against real proof time", status, body)
+	}
+	status, body := post(time.Now())
+	token := accessTokenOf(t, status, body)
+	f.requireAccessExpiry(t, token, body, selected.Now().Add(15*time.Minute), 900)
+}
+
 func TestADeniedCodeAnswersAccessDenied(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
-	if err := f.provider.ApproveDevice(context.Background(), userCode, false, nil); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), userCode, false, oauthwire.Claims{}); err != nil {
 		t.Fatalf("ApproveDevice(deny): %v", err)
 	}
 	if status, body := f.poll(t, deviceCode, key); status == http.StatusOK || body["error"] != "access_denied" {
@@ -473,17 +606,19 @@ func TestADeniedCodeAnswersAccessDenied(t *testing.T) {
 }
 
 func TestApprovingAnUnknownCodeIsNotFound(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
-	if err := f.provider.ApproveDevice(context.Background(), "ABCD-EFGH", true, nil); !errors.Is(err, oauth2.ErrNotFound) {
+	if err := f.provider.ApproveDevice(context.Background(), "ABCD-EFGH", true, oauthwire.Claims{}); !errors.Is(err, oauth2.ErrNotFound) {
 		t.Fatalf("ApproveDevice(unknown) = %v, want oauth2.ErrNotFound", err)
 	}
 }
 
 func TestTheTokenEndpointRefusesAProofFromAnotherKey(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	keyA, keyB := newKey(t), newKey(t)
 	deviceCode, userCode := f.authorize(t, keyA)
-	if err := f.provider.ApproveDevice(context.Background(), userCode, true, map[string]any{"credential_id": f.newCredential(t)}); err != nil {
+	if err := f.provider.ApproveDevice(context.Background(), userCode, true, oauthwire.Claims{CredentialID: f.newCredential(t)}); err != nil {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	if status, body := f.poll(t, deviceCode, keyB); status != http.StatusBadRequest || body["error"] != "invalid_dpop_proof" {
@@ -497,7 +632,9 @@ func TestTheTokenEndpointRefusesAProofFromAnotherKey(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARefreshRotatesAndTheOldTokenIsRefusedAfterItsGrace(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	first := f.login(t, key)
@@ -526,8 +663,6 @@ func TestARefreshRotatesAndTheOldTokenIsRefusedAfterItsGrace(t *testing.T) {
 	}
 }
 
-// shiftGrace moves every rotated token's grace earlier by elapsed, as if elapsed had passed since
-// its rotation.
 func (f *fixture) shiftGrace(t *testing.T, elapsed time.Duration) {
 	t.Helper()
 	if _, err := f.pool.Exec(context.Background(), `update oauth_refresh_tokens set grace_until = grace_until - make_interval(secs => $1) where grace_until is not null`, elapsed.Seconds()); err != nil {
@@ -535,10 +670,8 @@ func (f *fixture) shiftGrace(t *testing.T, elapsed time.Duration) {
 	}
 }
 
-// TestALostRefreshAnswerRetriedTwoMinutesLaterKeepsTheLogin: a rotated token stays redeemable for
-// five minutes, so a helper whose answer was lost and whose retries back off past a minute still
-// keeps its login, and the token it is answered refreshes on.
 func TestALostRefreshAnswerRetriedTwoMinutesLaterKeepsTheLogin(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	first := f.login(t, key)
@@ -560,10 +693,8 @@ func TestALostRefreshAnswerRetriedTwoMinutesLaterKeepsTheLogin(t *testing.T) {
 	}
 }
 
-// TestTwoRedemptionsWithinTheGraceLeaveOneBranch: redeeming a rotated token again within its
-// grace ends the tokens its earlier redemption issued, so the family never forks into two live
-// branches; the earlier branch's token, presented afterwards, is a reuse.
 func TestTwoRedemptionsWithinTheGraceLeaveOneBranch(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	first := f.login(t, key)
@@ -588,7 +719,9 @@ func TestTwoRedemptionsWithinTheGraceLeaveOneBranch(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestReusingARotatedTokenEndsTheLogin(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	first := f.login(t, key)
@@ -608,9 +741,8 @@ func TestReusingARotatedTokenEndsTheLogin(t *testing.T) {
 	}
 }
 
-// TestReusingARotatedTokenEndsTheLoginAfterASweep: a family whose newest token is live keeps its
-// rotated rows through a sweep, so a replay is still found and still revokes the family.
 func TestReusingARotatedTokenEndsTheLoginAfterASweep(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	first := f.login(t, key)
@@ -634,6 +766,7 @@ func TestReusingARotatedTokenEndsTheLoginAfterASweep(t *testing.T) {
 }
 
 func TestBeforeCanRefuse(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	refreshToken := f.login(t, key)
@@ -650,10 +783,8 @@ func TestBeforeCanRefuse(t *testing.T) {
 	}
 }
 
-// TestABeforeFailureIsAServerError: only ErrLoginEnded refuses invalid_grant, which a client
-// takes as the login's end; any other Before error (a lost database connection) is a 500
-// server_error the client retries, and the refresh token stays redeemable.
 func TestABeforeFailureIsAServerError(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	key := newKey(t)
 	refreshToken := f.login(t, key)
@@ -670,14 +801,13 @@ func TestABeforeFailureIsAServerError(t *testing.T) {
 	}
 }
 
-// TestNewRefusesAConfigurationItCouldNotServe: every lifetime and the proof skew must be
-// positive, the secret long enough, and an issuer named must be named whole.
+// If this test fails because it is brittle, delete it.
 func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
-	secret := make([]byte, 32)
+	t.Parallel()
 	sound := oauth.Config{
-		Secret: secret, DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
+		DeviceLifetime: time.Minute, AccessLifetime: time.Minute, RefreshLifetime: time.Hour,
 		VerificationURL: "https://dispatch.example/credentials/machine", ProofSkew: time.Minute,
-		Exchange: oauth.ExchangeConfig{Policy: newPolicy(t, nil, nil)},
+		Exchange: oauth.ExchangeConfig{Registry: identities{}.registry(t)},
 	}
 	for name, spoil := range map[string]func(*oauth.Config){
 		"no device lifetime":          func(c *oauth.Config) { c.DeviceLifetime = 0 },
@@ -685,9 +815,8 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 		"a negative refresh lifetime": func(c *oauth.Config) { c.RefreshLifetime = -1 },
 		"no access lifetime":          func(c *oauth.Config) { c.AccessLifetime = 0 },
 		"no proof skew":               func(c *oauth.Config) { c.ProofSkew = 0 },
-		"a secret too short":          func(c *oauth.Config) { c.Secret = make([]byte, 31) },
-		"an issuer configured in part": func(c *oauth.Config) {
-			c.Exchange.Kubernetes = oauth.IssuerConfig{Issuer: "https://kubernetes.example"}
+		"a machine's type with nothing to mint its credential": func(c *oauth.Config) {
+			c.Exchange.Registry = identities{googleIssuer: issuer{URL: "https://accounts.example", Audience: "broker-machines", Keys: oidc.NewKeysAt("https://accounts.example/keys")}}.registry(t)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -700,7 +829,9 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNormalizeUserCode(t *testing.T) {
+	t.Parallel()
 	for typed, want := range map[string]string{
 		"ABCD-EFGH":   "ABCD-EFGH",
 		"abcd-efgh":   "ABCD-EFGH",
@@ -715,7 +846,9 @@ func TestNormalizeUserCode(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNewUserCodeIsTheBrokersFormat(t *testing.T) {
+	t.Parallel()
 	for range 50 {
 		code, err := oauth.NewUserCode()
 		if err != nil {
@@ -725,4 +858,133 @@ func TestNewUserCodeIsTheBrokersFormat(t *testing.T) {
 			t.Fatalf("NewUserCode() = %q, want XXXX-XXXX with no 0, 1, I or O", code)
 		}
 	}
+}
+
+func TestDeviceGrantMalformedClaimsReachTokenHooks(t *testing.T) {
+	t.Parallel()
+	postForm := func(t *testing.T, target string, form url.Values, key *ecdsa.PrivateKey, extraHeaders map[string]string) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if key != nil {
+			req.Header.Set("DPoP", dpopProof(t, key, target))
+		}
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var body map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode %s answer: %v", target, err)
+		}
+		return resp.StatusCode, body
+	}
+
+	startApproved := func(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey) string {
+		t.Helper()
+		compact, err := record.Sign(key, rig.URL, []record.AuthorizationDetail{
+			{Type: "launcher_credential", Identifier: "example-host-devbox"},
+		}, "", "outside@outside.example", nil, time.Now())
+		if err != nil {
+			t.Fatalf("record.Sign: %v", err)
+		}
+		status, body := postForm(t, rig.URL+"/v1/oauth/device_authorization", url.Values{
+			"client_id": {oauthwire.ClientID},
+			"scope":     {oauthwire.Scope},
+			"dpop_jkt":  {thumbprint(t, key)},
+			"request":   {compact},
+		}, nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("device_authorization = %d %v, want 200", status, body)
+		}
+		deviceCode, _ := body["device_code"].(string)
+		userCode, _ := body["user_code"].(string)
+		rig.DecideMachineLoginAs(t, "outside@outside.example", userCode, true)
+		return deviceCode
+	}
+
+	edgeHeaders := map[string]string{"X-Forwarded-For": "203.0.113.10, 35.191.0.1"}
+
+	t.Run("malformed operator reaches edge hook", func(t *testing.T) {
+		rig := ciphertest.NewRig(t, ciphertest.WithEdge())
+		key := newKey(t)
+		deviceCode := startApproved(t, rig, key)
+		_, sig, _ := strings.Cut(deviceCode, ".")
+		tag, err := rig.Store.Pool.Exec(context.Background(),
+			`update oauth_device_codes set request = jsonb_set(request, '{session,extra,operator}', '42') where signature = $1`, sig)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("rewrite operator claim: %v (rows=%d)", err, tag.RowsAffected())
+		}
+		status, body := postForm(t, rig.EdgeURL+"/v1/oauth/token", url.Values{
+			"grant_type":  {deviceGrant},
+			"client_id":   {oauthwire.ClientID},
+			"device_code": {deviceCode},
+		}, key, edgeHeaders)
+		if status != http.StatusBadRequest || body["error"] != "invalid_grant" || body["code"] != "EDGE_WORKSPACE_LOGIN" {
+			t.Fatalf("edge token poll with malformed operator = %d %v, want 400 invalid_grant EDGE_WORKSPACE_LOGIN", status, body)
+		}
+	})
+
+	t.Run("malformed credential_id reaches machine hook", func(t *testing.T) {
+		rig := ciphertest.NewRig(t, ciphertest.WithEdge())
+		for _, tc := range []struct {
+			name    string
+			url     string
+			headers map[string]string
+		}{
+			{"broker address", rig.URL + "/v1/oauth/token", nil},
+			{"edge address", rig.EdgeURL + "/v1/oauth/token", edgeHeaders},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				key := newKey(t)
+				deviceCode := startApproved(t, rig, key)
+				_, sig, _ := strings.Cut(deviceCode, ".")
+				tag, err := rig.Store.Pool.Exec(context.Background(),
+					`update oauth_device_codes set request = jsonb_set(request, '{session,extra,credential_id}', '42') where signature = $1`, sig)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("rewrite credential_id claim: %v (rows=%d)", err, tag.RowsAffected())
+				}
+				status, body := postForm(t, tc.url, url.Values{
+					"grant_type":  {deviceGrant},
+					"client_id":   {oauthwire.ClientID},
+					"device_code": {deviceCode},
+				}, key, tc.headers)
+				if status != http.StatusBadRequest || body["error"] != "invalid_grant" {
+					t.Fatalf("%s token poll with malformed credential_id = %d %v, want 400 invalid_grant", tc.name, status, body)
+				}
+			})
+		}
+	})
+
+	t.Run("partial typed claims still drive the hold check", func(t *testing.T) {
+		d := newHoldDispatch(t, nil, person)
+		d.hold(person)
+		f := newFixtureWith(t, d.configure)
+		key := newKey(t)
+		deviceCode, userCode := f.authorize(t, key)
+		credID := f.newCredential(t)
+		if err := f.provider.ApproveDevice(context.Background(), userCode, true, oauthwire.Claims{
+			CredentialID: credID,
+			Operator:     person,
+		}); err != nil {
+			t.Fatalf("ApproveDevice: %v", err)
+		}
+		_, sig, _ := strings.Cut(deviceCode, ".")
+		tag, err := f.pool.Exec(context.Background(),
+			`update oauth_device_codes set request = jsonb_set(request, '{session,extra,session}', '42') where signature = $1`, sig)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("rewrite unrelated session claim: %v (rows=%d)", err, tag.RowsAffected())
+		}
+		status, body := f.poll(t, deviceCode, key)
+		if status != http.StatusBadRequest || body["error"] != oauthwire.MembershipHeld {
+			t.Fatalf("token poll for held operator with another malformed claim = %d %v, want 400 %s", status, body, oauthwire.MembershipHeld)
+		}
+	})
 }

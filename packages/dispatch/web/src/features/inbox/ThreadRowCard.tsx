@@ -1,53 +1,34 @@
-import { inboxThreadRow } from "@legion/contracts";
+import type { MyReplyRow, UserAgentState } from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
-
+import { type ReactNode, useContext } from "react";
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
-import type { MyReplyRow, UserAgentState } from "../../api/types";
+import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
-import {
-  borderDefault,
-  card,
-  linkHoverText,
-  linkText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { storeAgentState } from "../agents/unread";
-import { Timestamp } from "../refs/Timestamp";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { ThreadOwnerLine } from "./AskOwnerLink";
-import { DismissControl } from "./DismissControl";
-import { rowPriority, rowType } from "./list-row";
-import { RowKindIcon, RowPriorityTag } from "./RowMarks";
-import { ThreadBody } from "./ThreadBody";
+import type { ThreadHeadProps } from "../threads/ThreadHead";
+import { writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { ASK_CARD_FRAME } from "./AskCard";
+import { CheckInMark } from "./check-ins/CheckInMark";
+import { rowApprovalGate } from "./list-row";
+import { ApprovalLines } from "./ReadingPaneHead";
+import { RowsLeftContext } from "./rows-left";
+import { FramedThread, ThreadBody } from "./ThreadBody";
+import { ThreadPaneHead } from "./ThreadPaneHead";
 import { ThreadTitle } from "./ThreadTitle";
+import { dismissThreadRow } from "./useInboxDismiss";
 
-/**
- * A Reply or an Agent row as a card: the layout below the reading pane's width, and the one the
- * drawer shows at every width.
- *
- * It draws the head - the kind icon, the title and the time of the last write, then the priority
- * tag and the whole issue key and title - then the thread itself, exactly as the reading pane
- * draws it and collapsed the same way (`ThreadBody`), and the three controls a thread row offers:
- * **Open**, **Mark read**, and the **Dismiss** that takes the row out of the Inbox - **Move to
- * Inbox** in the Dismissed view - which the list it is drawn in provides (`DismissControl`). A
- * thread anchored in a document shows the text it is anchored to rather than the document: a card
- * is no place to open one.
- */
-export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
+function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNode {
   const queryClient = useQueryClient();
-  // The press carries the row as it stood when Mark read was pressed: its newest reply and its
-  // unread ids move as replies arrive, and the Retry of a press the reader stopped marks what
-  // that press marked.
+  const left = useContext(RowsLeftContext).has(dismissThreadRow(thread).id);
   const markRead = useKeyedWrite<UserAgentState | undefined, MyReplyRow>({
     label: () => "Thread marked read",
-    // Either mark is a `PUT`.
     method: "PUT",
-    // An Agent row is read by id, as every read of one is: its session's own read mark covers
-    // replies in the live conversation and in its other threads, which this press has not
-    // shown. Every other row carries a thread mark, which this moves to its newest write.
     write: async (pressed, bounds) => {
       const read = inboxThreadRow(pressed);
       if (read.kind === "agent") {
@@ -64,53 +45,65 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
       return queryClient.invalidateQueries({ queryKey: myRepliesKey });
     },
   });
-  const row = { kind: "thread", thread } as const;
+  const failure =
+    markRead.error === null
+      ? undefined
+      : writeFailure(markRead, "this thread's read mark", "saved", markRead.error.message);
   return (
-    <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
-      <div className="flex min-w-0 items-baseline gap-2">
-        <RowKindIcon type={rowType(row)} />
-        <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
-        <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
-          <Timestamp at={thread.reply.created_at} />
-        </span>
-      </div>
-      <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-2">
-        <RowPriorityTag priority={rowPriority(row)} />
-        <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
-      </div>
-      <ThreadBody quote thread={thread} />
+    <>
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
-        {/* The server's `ref` names the thread's root, never the reply: an anchored root
-            redirects to its document, and a comment's thread opens as it lands. */}
-        <Link
-          className={`font-medium ${linkText} ${linkHoverText}`}
-          data-inbox-owner=""
-          to={thread.ref}
-        >
-          Open
-        </Link>
-        <button
-          className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
-          disabled={markRead.isPending}
-          onClick={() => markRead.mutate(thread)}
-          type="button"
-        >
-          {markRead.isPending ? "Marking read…" : "Mark read"}
-        </button>
-        <DismissControl shown thread={thread} />
+        {left ? null : (
+          <span className="inline-flex xl:any-pointer-coarse:my-3">
+            <Button
+              onClick={heldPress(markRead.isPending, () => markRead.mutate(thread)).onClick}
+              pending={markRead.isPending}
+              variant="link"
+            >
+              {markRead.isPending ? "Marking read…" : "Mark read"}
+            </Button>
+          </span>
+        )}
       </div>
-      {markRead.isError ? (
+      {failure === undefined ? null : (
         <div className="mt-2">
-          {/* A mark the reader stopped may have been saved, and Retry makes it again (`retry`):
-              the error's own words are a composer's, of a message. */}
+          {}
           <QueryError
-            message={
-              stoppedNote(markRead, "this thread's read mark", "saved") ?? markRead.error.message
-            }
-            onRetry={markRead.retry}
+            message={failure.message}
+            onRetry={failure.retryable ? markRead.retry : undefined}
           />
         </div>
-      ) : null}
-    </div>
+      )}
+    </>
+  );
+}
+
+export function ThreadRowCard({
+  children,
+  mark,
+  thread,
+}: {
+  children?: ReactNode;
+  mark?: ThreadHeadProps["mark"];
+  thread: MyReplyRow;
+}): ReactNode {
+  return (
+    <article className={ASK_CARD_FRAME} data-inbox-thread-card="">
+      <ThreadPaneHead mark={mark} thread={thread} />
+      <div className="px-4 pt-3 pb-4 max-md:px-3">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <ThreadTitle className="min-w-0 grow truncate text-sm" thread={thread} />
+          <CheckInMark checkIn={thread.check_in} />
+          <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
+            <Timestamp at={thread.reply.created_at} />
+          </span>
+        </div>
+        <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+        <FramedThread value={true}>
+          <ThreadBody askFrame="inset" quote thread={thread} />
+        </FramedThread>
+        {children}
+        <ThreadCardControls thread={thread} />
+      </div>
+    </article>
   );
 }

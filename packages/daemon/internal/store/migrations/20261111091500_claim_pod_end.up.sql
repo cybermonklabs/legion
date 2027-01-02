@@ -28,4 +28,7 @@
 --
 -- There is no down file: migrations here are forward-only. A rollback to an image before this one
 -- leaves the column in place, unread and unwritten, which costs the deployment nothing.
+--
+-- It carries no way back: a rollback leaves the column in place, unread and unwritten, which costs
+-- the deployment nothing.
 alter table claims add column pod_end text not null default '';

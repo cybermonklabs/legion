@@ -1,27 +1,25 @@
+/** @stack real the server must revoke the session */
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Route } from "@playwright/test";
 
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
-import { baseUrl, createIssue, createProject, sessionCookieName } from "./api";
+import { ROUTES } from "../web/src/route-data";
+import { baseUrl, createIssue, createProject, sessionCookieName, uploadAgentPicture } from "./api";
 import { holdFirstRequest } from "./editor";
-import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
-import { expect, test } from "./test";
-import { asUser } from "./users";
-
-/**
- * The application shell's rows that need the real stack, each with the reason it is not a
- * stubbed row above it. Everything else this file held - most of the chunk recovery, the
- * sidebar's own scroll and the gutter a route with no margin takes - is in
- * `shell.stub.e2e.ts`.
- *
- * Three of the reasons recur. A row whose failing asset must be answered 404 stays: the stubbed
- * layer's file server answers an unknown path with `index.html` (e2e/stub/static-server.ts,
- * the SPA fallback), so a script of a build the server never had loads as HTML there instead of
- * failing, and the recovery the row is about never starts. A row that fulfils `whoami` itself
- * and then wants the real answer stays: the recording holds the refusals the row made as well
- * as the answer, and `routeFromHAR` serves the first entry that matches a URL, so the refusal is
- * what every later ask is given. And a row whose claim is the server's own stays, as it always
- * did.
- */
+import { typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
+import { openView } from "./issue-views";
+import { reviewedRoutes } from "./review-routes";
+import { seedReviewRoutes } from "./review-seed";
+import {
+  failBuildScript,
+  missEntryChunk,
+  openSignOut,
+  recordTabReloads,
+  tabReloads,
+} from "./shell";
+import { expect, type Page, test } from "./test";
+import { asUser, withAlice } from "./users";
+import { reviewSessions } from "./workspace";
 
 interface NavigationEventTrace {
   download?: unknown;
@@ -30,10 +28,7 @@ interface NavigationEventTrace {
   url?: unknown;
 }
 
-// It is no stubbed row: the row's own 503s are recorded beside the answer that follows them, and
-// a replay is given the first of them for every ask, so the page never opens.
-// @pr: Sign-in and tokens: a whoami that fails must leave the person in the app behind a Retry, never on the sign-in page.
-test("a transient whoami failure shows a retry banner and keeps the app, not the sign-in page @pr", async ({
+test("a transient whoami failure shows a retry banner and keeps the app, not the sign-in page", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice");
@@ -61,24 +56,11 @@ test("a transient whoami failure shows a retry banner and keeps the app, not the
   await context.close();
 });
 
-// After a restart, whoami answers 503 EVENT_HEAD_UNAVAILABLE ("ask again") for as long as an event
-// write of Dispatch's database open since before the server's boot holds the head back: two
-// seconds a request, then the refusal. Under load such a write can stay open past the three tries
-// a read gets, and a page that stops on "Couldn't reach Dispatch." then stays there until the
-// person clicks Retry, though Dispatch answers again a moment later (driven against a real server:
-// a write held 15 s across a restart left the page on that message 10 s after it committed). The
-// page asks again while whoami answers that code, and opens once it answers.
-//
-// It is no stubbed row: the refusals end in `route.continue()`, which is a request to a server.
 test("a page asks whoami again while it answers EVENT_HEAD_UNAVAILABLE, and opens once it answers", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  // The page asks again on a timer of its own - 500 ms doubling to the ceiling
-  // (`web/src/api/query-client.ts`) - so the refusals are counted rather than timed out, and
-  // each wait between two of them is spent on the page's clock. Five of them is past the two
-  // retries any other failed read gets.
   const refusals = 5;
   let refused = 0;
   await page.route("**/auth/whoami", (route) => {
@@ -109,10 +91,7 @@ test("a page asks whoami again while it answers EVENT_HEAD_UNAVAILABLE, and open
   await context.close();
 });
 
-// It is no stubbed row: the claim is the server's, that logout advanced alice's session
-// generation there.
-// @pr: Sign-in and tokens: the sign-out revokes the session on the server, not only in the page.
-test("signing out revokes the session on the server and returns to the sign-in page @pr", async ({
+test("signing out revokes the session on the server and returns to the sign-in page", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice");
@@ -127,37 +106,23 @@ test("signing out revokes the session on the server and returns to the sign-in p
     fetch(new URL("/auth/whoami", baseUrl), {
       headers: { Cookie: `${sessionCookieName}=${session.value}` },
     });
-  // The copy authenticates on its own before Sign out, so its refusal afterwards is the logout's.
   expect((await whoami()).status).toBe(200);
 
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await (await openSignOut(page)).click();
   await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
 
-  // /auth/logout clears the browser's cookie, which alone would make the next whoami 401. The
-  // check that cannot pass for that reason: a copy of the cookie the browser held, replayed after
-  // Sign out, is refused because logout advanced alice's session generation on the server.
   expect((await whoami()).status).toBe(401);
   await context.close();
 });
 
-// A Download link (`<a download>`) starts a navigation the browser answers with a download, so the
-// page stays the reader's. The Navigation API's `navigate` event fires for it with `downloadRequest`
-// set and `destination.sameDocument` false, and a chunk that fails after it must still reload the
-// page, as on any page nobody is leaving.
-//
-// It is no stubbed row: the `firefox-download-navigation` project selects it by this file's name
-// (e2e/playwright.config.ts), and the engine it covers is the point of the row.
-// @pr: Upload and download, and the nearest the lane has to the rolling-release walk: a chunk that fails after a Download link was followed reloads the page.
-test("a chunk that fails after a Download link was followed reloads the page @pr", async ({
+test("a chunk that fails after a Download link was followed reloads the page", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: "Downloadable spec.", title: "Files" });
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
-  // The spec's document transport is still downloading when the reader opens the Artifacts tab
-  // and follows a Download link; the chunk fails only after that.
-  const transportCode = await holdFirstRequest(page, /\/assets\/yjs-[^/]+\.js$/u);
+  const transportCode = await holdFirstRequest(page, /\/assets\/transport-[^/]+\.js$/u);
   await page.addInitScript(() => {
     const seen: Array<{
       download?: unknown;
@@ -201,8 +166,6 @@ test("a chunk that fails after a Download link was followed reloads the page @pr
     const download = page.waitForEvent("download");
     await page.getByRole("link", { name: "Download version 1" }).click();
     await download;
-    // On Firefox a navigation to another document with no download follows the download
-    // navigation, and the page can record it after the download reaches this process.
     if (testInfo.project.name === "firefox-download-navigation") {
       await expect
         .poll(() =>
@@ -227,10 +190,6 @@ test("a chunk that fails after a Download link was followed reloads the page @pr
         )
         .toBe(true);
     }
-    // The browser announced the download as a navigation to another document: the case the
-    // guard has to tell apart from a page being left. The page records that navigation when it
-    // starts, before the download reaches this process, and on Firefox the poll above waited for
-    // the follow-on navigation too, so the one read holds both.
     const events = await page.evaluate<NavigationEventTrace[] | undefined>(() => {
       const eventWindow = window as Window & { seenNavigations?: NavigationEventTrace[] };
       return eventWindow.seenNavigations;
@@ -273,12 +232,6 @@ test("a chunk that fails after a Download link was followed reloads the page @pr
   }
 });
 
-// The budget renews: a reload counts against the tab for five minutes, so a tab that spent all
-// three long ago recovers from the next deployment. This tab also holds the once-only key an
-// earlier build's page spends in the same tab, which this build neither reads nor writes.
-//
-// It is no stubbed row: the new failure is a script of this build the server never had, which
-// the stubbed layer's file server answers with `index.html` rather than a 404.
 test("a tab whose three reloads are older than five minutes reloads for a new failure", async ({
   browser,
 }) => {
@@ -295,7 +248,6 @@ test("a tab whose three reloads are older than five minutes reloads for a new fa
     await failBuildScript(page);
     await expect.poll(() => counts.documents).toBe(2);
     await expect(page.getByText("Signed in as alice")).toBeVisible();
-    // The three old reloads have left the window; the new one is all the tab now holds.
     const reloads = await tabReloads(page);
     expect(reloads).toHaveLength(1);
     expect(reloads?.[0]).toBeGreaterThan(Math.max(...spent));
@@ -304,11 +256,6 @@ test("a tab whose three reloads are older than five minutes reloads for a new fa
   }
 });
 
-// Three reloads in the last five minutes spend the tab's budget, whatever the failure: a page
-// whose assets keep failing stops reloading rather than reloading for ever.
-//
-// It is no stubbed row, for the reason above: the failure the budget is held against must be a
-// real 404.
 test("a tab that reloaded three times in the last five minutes does not reload for a new failure", async ({
   browser,
 }) => {
@@ -325,12 +272,7 @@ test("a tab that reloaded three times in the last five minutes does not reload f
       response.url().endsWith("/assets/index-missing.js")
     );
     await failBuildScript(page);
-    // The handler runs on the failure itself, so a reload it decided to make would already have
-    // asked for the page; four frames of margin for the request to reach the counter.
     await failed;
-    // The margin that paragraph names: a reload the handler decided on asked for the page in the
-    // task of the failure awaited above, so this window is four frames for that request to reach
-    // the counter; a reload that never happens marks nothing else to wait on.
     await sleep(250);
     expect(counts).toEqual({ documents: 1, entryRequests: 1 });
     expect(await tabReloads(page)).toEqual(spent);
@@ -339,13 +281,60 @@ test("a tab that reloaded three times in the last five minutes does not reload f
   }
 });
 
-// WebKit and Firefox cancel the downloads still in flight when the reader navigates away, and a
-// cancelled entry chunk fails like a missing one; a reload then would replace the reader's
-// navigation. The page counts as left from `beforeunload`, or from `pagehide` in a browser that
-// fires no `beforeunload` (iOS Safari), until it is shown again.
-//
-// They are no stubbed rows: each ends on a script of this build the server never had, which the
-// stubbed layer's file server answers with `index.html` rather than a 404.
+async function failBuildScriptOnEveryLoad(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.addEventListener("load", () => {
+      const script = document.createElement("script");
+      script.src = "/assets/index-missing.js";
+      document.head.append(script);
+    });
+  });
+}
+
+// SLOW(>=2s): the row watches the page for 8 s, long enough for an unbounded recovery to reload
+test("a tab whose sessionStorage refuses writes does not reload for an asset that keeps failing", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const counts = await missEntryChunk(page, () => false, baseUrl);
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+      if (this === window.sessionStorage) {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    };
+  });
+  await failBuildScriptOnEveryLoad(page);
+  try {
+    await page.goto("/");
+    await sleep(8_000);
+    expect(counts.documents, "the page loaded once and reloaded never").toBe(1);
+    await expect(page.getByText("Signed in as alice")).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the page reloads three times, then is watched for 3 s more.
+test("a tab whose assets keep failing reloads three times and then stops", async ({ browser }) => {
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const counts = await missEntryChunk(page, () => false, baseUrl);
+  await failBuildScriptOnEveryLoad(page);
+  try {
+    await page.goto("/");
+    await expect.poll(() => counts.documents, { timeout: 30_000 }).toBe(4);
+    await sleep(3_000);
+    expect(counts.documents, "no fourth reload").toBe(4);
+    expect(await tabReloads(page)).toHaveLength(3);
+  } finally {
+    await context.close();
+  }
+});
+
 for (const leaving of ["beforeunload", "pagehide"]) {
   test(`a page whose entry chunk fails after ${leaving} stays until it is shown again`, async ({
     browser,
@@ -371,17 +360,12 @@ for (const leaving of ["beforeunload", "pagehide"]) {
       await page.goto("/", { waitUntil: "commit" });
       await requested.promise;
       await page.evaluate((type) => window.dispatchEvent(new Event(type)), leaving);
-      // The 404 the release lets through is what the page's handler sees; waiting for it puts
-      // the margin after the failure rather than around it.
       const missed = page.waitForResponse((response) => response.status() === 404);
       released.resolve();
       await missed;
-      // Four frames of margin for a reload the miss could have started.
       await sleep(250);
       expect(counts).toEqual({ documents: 1, entryRequests: 1 });
 
-      // Shown again (a back/forward-cache restore fires `pageshow`), the page's next failed build
-      // script reloads it.
       await page.evaluate(() => {
         window.dispatchEvent(new Event("pageshow"));
         const script = document.createElement("script");
@@ -396,7 +380,121 @@ for (const leaving of ["beforeunload", "pagehide"]) {
   });
 }
 
-// It is no stubbed row: the editor draws from the Yjs socket, which no recording answers.
+test("a page asks for its own code and its Markdown engine before the first script has run most of its modules, and fetches each once", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Code asked early" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const fetched: string[] = [];
+  page.on("request", (request) => fetched.push(new URL(request.url()).pathname));
+  await page.addInitScript(() => {
+    const asked: { readonly path: string; readonly stack: string }[] = [];
+    Object.assign(window, { askedBeforeRecovery: asked });
+    Error.stackTraceLimit = 100;
+    const append = Node.prototype.appendChild;
+    Node.prototype.appendChild = function appendChild<T extends Node>(this: Node, node: T): T {
+      if (
+        node instanceof HTMLLinkElement &&
+        node.rel === "modulepreload" &&
+        !("__dispatchChunkFailed" in window)
+      ) {
+        asked.push({ path: new URL(node.href).pathname, stack: new Error().stack ?? "" });
+      }
+      return append.call(this, node) as T;
+    };
+  });
+
+  try {
+    await page.goto(`/issues/${issue.key}`);
+    await expect(page.getByRole("heading", { level: 1, name: "Code asked early" })).toBeVisible();
+    const { asked, entry } = await page.evaluate(() => ({
+      asked:
+        (
+          window as Window & {
+            readonly askedBeforeRecovery?: readonly {
+              readonly path: string;
+              readonly stack: string;
+            }[];
+          }
+        ).askedBeforeRecovery ?? [],
+      entry: document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src ?? "",
+    }));
+    const source = await (await context.request.get(entry)).text();
+    for (const chunk of [
+      /^\/assets\/IssuePage-[^/]+\.js$/u,
+      /^\/assets\/lib-headless-[^/]+\.js$/u,
+      /^\/assets\/markdown-serializer-[^/]+\.js$/u,
+    ]) {
+      expect({
+        chunk: chunk.source,
+        fetched: fetched.filter((path) => chunk.test(path)).length,
+      }).toEqual({ chunk: chunk.source, fetched: 1 });
+      const early = asked
+        .filter(({ path }) => chunk.test(path))
+        .map(({ stack }) => shareOfFirstScriptRun(stack, entry, source));
+      expect({ chunk: chunk.source, early }).toEqual({
+        chunk: chunk.source,
+        early: [expect.any(Number)],
+      });
+      expect(early[0], `${chunk.source} is asked at ${early[0]} of the first script`).toBeLessThan(
+        0.1
+      );
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("an issue page asks for its spec's questions while the code of its margin, document and page is still on the way", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Questions asked early" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const readers = /\/assets\/(?:IssuePage|Margin|ProofDocument)-[^/]+\.js$/u;
+  const held: Route[] = [];
+  let released = false;
+  await page.route(readers, async (route) => {
+    if (released) await route.continue();
+    else held.push(route);
+  });
+  try {
+    const questions = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return (
+        url.pathname === `/api/v1/issues/${issue.key}/asks` && url.searchParams.has("document")
+      );
+    });
+    await page.goto(`/issues/${issue.key}`, { waitUntil: "commit" });
+    await questions;
+    expect(held.map((route) => new URL(route.request().url()).pathname.split("-")[0])).toEqual(
+      expect.arrayContaining(["/assets/IssuePage", "/assets/Margin"])
+    );
+    released = true;
+    for (const route of held.splice(0)) await route.continue();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Questions asked early" })
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+function shareOfFirstScriptRun(stack: string, entry: string, source: string): number {
+  const frames = [...stack.matchAll(/(https?:\/\/[^\s()]+):(\d+):(\d+)\)?$/gmu)].filter(
+    (frame) => frame[1] === entry
+  );
+  const outermost = frames.at(-1);
+  if (outermost === undefined) return 1;
+  const lines = source.split("\n");
+  const line = Number(outermost[2]);
+  const before = lines.slice(0, line - 1).reduce((total, text) => total + text.length + 1, 0);
+  return (before + Number(outermost[3]) - 1) / source.length;
+}
+
 test("the document editor renders headings and ordered lists with real typography", async ({
   browser,
 }) => {
@@ -410,7 +508,7 @@ test("the document editor renders headings and ordered lists with real typograph
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
 
   await expect(page.getByRole("heading", { level: 1, name: "Title" })).toBeVisible();
   await expect(page.getByRole("heading", { level: 2, name: "Section" })).toBeVisible();
@@ -435,4 +533,199 @@ test("the document editor renders headings and ordered lists with real typograph
   expect(sizes.listStyleType).not.toBe("none");
 
   await context.close();
+});
+
+// SLOW(>=2s): open every registered route and read the font of each visible text.
+test("shared Inter, monospace and notices on each registered route", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const seed = await seedReviewRoutes({ boundMs: 60000 });
+  const agent = reviewSessions[0];
+  if (!agent) throw new Error("missing seeded review session");
+  const session = agent.session_id;
+  const slug = await uploadAgentPicture(session, "shot.png");
+  const covered = new Set<string>();
+  await withAlice(browser, async (page) => {
+    const matchesFont = async () =>
+      page.evaluate(async () => {
+        await document.fonts.ready;
+        const first = (node: Element) =>
+          getComputedStyle(node).fontFamily.split(",")[0].trim().replace(/["']/g, "");
+        const root =
+          document.querySelector("main") ?? document.querySelector("#root") ?? document.body;
+        const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const wrong: string[] = [];
+        let count = 0,
+          monospace = 0;
+        for (let text = walk.nextNode(); text; text = walk.nextNode()) {
+          const el = text.parentElement;
+          if (
+            !el ||
+            !text.textContent?.trim() ||
+            el.closest("svg,style,script,[hidden]") ||
+            !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+          )
+            continue;
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          if (![...range.getClientRects()].some((b) => b.width > 1 && b.height > 1)) continue;
+          const stack = getComputedStyle(el).fontFamily;
+          const family = first(el);
+          const code = el.closest("code, pre, samp") !== null;
+          const key = el.closest("kbd") !== null;
+          const mono = /mono/i.test(family);
+          if (mono) monospace++;
+          count++;
+          if (code ? !mono : family !== "Dispatch Inter" && !(key && mono)) {
+            wrong.push(`${el.tagName} ${text.textContent.trim().slice(0, 32)}: ${stack}`);
+          }
+        }
+        return {
+          html: first(document.documentElement),
+          body: first(document.body),
+          count,
+          monospace,
+          wrong: wrong.slice(0, 6),
+        };
+      });
+    const notices = await page.request.get("/THIRD_PARTY_NOTICES.txt");
+    expect(notices.status()).toBe(200);
+    const text = await notices.text();
+    const interNotice = (body: string) =>
+      /^Inter@4\.1\nLicense: OFL-1\.1$/m.test(body) &&
+      body.includes("SIL OPEN FONT LICENSE Version 1.1");
+    expect(interNotice(text.replace(/^Inter@4\.1\nLicense: OFL-1\.1$/gm, ""))).toBe(false);
+    expect(interNotice(text)).toBe(true);
+    for (const route of ROUTES) {
+      const ofRoute = reviewedRoutes.filter((r) => route.paths.some((p) => p === r.pattern));
+      const reviewed = ofRoute.find((r) => r.name === route.id) ?? ofRoute[0];
+      let url: string | undefined = reviewed?.path(seed) ?? route.paths[0];
+      if (!url) throw new Error(`missing path for ${route.id}`);
+      if (route.id === "agent-artifact") url = `/agents/${session}/artifacts/${slug}`;
+      expect(url, route.id).not.toMatch(/[:*]/);
+      const response = await page.goto(url);
+      expect(response?.status(), route.id).toBe(200);
+      if (reviewed) {
+        const ready = reviewed.ready(page);
+        expect(ready.length, route.id).toBeGreaterThan(0);
+        for (const located of ready)
+          await expect(located, route.id).toBeVisible({ timeout: 15000 });
+      } else if ("redirectTo" in route) {
+        const { pathname } = new URL(route.redirectTo, page.url());
+        await expect.poll(() => new URL(page.url()).pathname, { message: route.id }).toBe(pathname);
+        const name = pathname === "/agents" ? "Agents" : /^(Inbox|Done|Answered by you)/;
+        await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
+      } else if (route.id === "agent-artifact") {
+        await expect(page.getByRole("img", { name: "shot.png version 1" })).toBeVisible();
+      } else if (route.id === "unsent-edits") {
+        await expect(page.getByText("No unsent edits are kept in this browser.")).toBeVisible();
+      } else throw new Error(`No live route assertion for ${route.id}`);
+      if (covered.size === 0) {
+        const wrong = await page.addStyleTag({
+          content: "main h1, main h1 * {font-family: system-ui !important}",
+        });
+        const broken = await matchesFont();
+        expect(broken.body).toBe("Dispatch Inter");
+        expect(
+          broken.wrong.some((line) => line.includes("system-ui")),
+          route.id
+        ).toBe(true);
+        await wrong.evaluate((node) => node.parentNode?.removeChild(node));
+        const heading = page.locator("main h1:visible").first();
+        const sample = await heading.evaluateHandle((node) => {
+          const code = document.createElement("code");
+          code.textContent = "example.ts";
+          code.style.fontFamily = "monospace";
+          node.append(code);
+          return code;
+        });
+        try {
+          await heading.evaluate((node) => node.classList.add("font-mono"));
+          try {
+            const stack = await heading.evaluate((node) => getComputedStyle(node).fontFamily);
+            expect(stack.split(",")[0], route.id).toMatch(/mono/i);
+            const reading = await matchesFont();
+            expect(
+              reading.wrong.some((line) => line.includes("example.ts")),
+              route.id
+            ).toBe(false);
+            expect(
+              reading.wrong.some((line) => line.endsWith(`: ${stack}`)),
+              `${route.id}: missed font-mono class on ordinary heading`
+            ).toBe(true);
+          } finally {
+            await heading.evaluate((node) => node.classList.remove("font-mono"));
+          }
+          const headingFont = await page.addStyleTag({
+            content: "main h1, main h1 * { font-family: monospace !important }",
+          });
+          try {
+            const reading = await matchesFont();
+            expect(reading.monospace, route.id).toBeGreaterThan(0);
+            expect(
+              reading.wrong.some((line) => line.includes("example.ts")),
+              route.id
+            ).toBe(false);
+            expect(
+              reading.wrong.some((line) => line.endsWith(": monospace")),
+              `${route.id}: missed monospace heading`
+            ).toBe(true);
+          } finally {
+            await headingFont.evaluate((node) => node.parentNode?.removeChild(node));
+          }
+          await sample.evaluate((node) => {
+            node.style.fontFamily = "sans-serif";
+          });
+          expect(
+            (await matchesFont()).wrong.some((line) => line.includes("example.ts")),
+            route.id
+          ).toBe(true);
+        } finally {
+          await sample.evaluate((node) => node.remove());
+        }
+        const address = await typefaceAddress(page);
+        const asset = await page.request.get(address);
+        expect(asset.status()).toBe(200);
+        expect((await asset.body()).subarray(0, 4).toString("ascii")).toBe("wOF2");
+      }
+      const actual = await matchesFont();
+      expect(actual.html, route.id).toBe("Dispatch Inter");
+      expect(actual.body, route.id).toBe("Dispatch Inter");
+      expect(actual.count, route.id).toBeGreaterThan(0);
+      if (route.id === "agents") {
+        const row = page.locator(`[data-agent-row="${session}"]`);
+        await expect(row).toBeVisible();
+        await page.evaluate(() => {
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: { writeText: () => Promise.reject(new Error("refused")) },
+          });
+          document.execCommand = () => false;
+        });
+        for (const { label, value, what } of [
+          { label: "ID", value: session, what: "session ID" },
+          { label: "title", value: agent.title, what: "session title" },
+        ]) {
+          const copy = row.getByRole("button", { name: `Copy ${what} ${value}`, exact: true });
+          await expect(
+            copy.getByText(label, { exact: true }),
+            `Agents ${label} label uses Inter`
+          ).toHaveCSS("font-family", /^"?Dispatch Inter"?(?:,|$)/u);
+          await copy.click();
+          const part = copy.locator("..");
+          await expect(part.getByRole("status")).toHaveText("Copy failed");
+          const code = part.locator("code").and(part.getByText(value, { exact: true }));
+          await expect(code).toBeVisible();
+          await expect(code, `Agents ${label} copy value uses monospace`).toHaveCSS(
+            "font-family",
+            /^[^,]*mono/i
+          );
+        }
+      }
+      expect(actual.wrong, route.id).toEqual([]);
+      await expect.poll(() => typefaceStatuses(page), { message: route.id }).toContain("loaded");
+      covered.add(route.id);
+    }
+  });
+  expect(covered.size).toBeGreaterThan(0);
+  expect(covered.size).toBe(ROUTES.length);
 });

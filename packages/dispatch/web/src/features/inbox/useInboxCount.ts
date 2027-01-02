@@ -1,23 +1,124 @@
-import { useQuery } from "@tanstack/react-query";
+import type { CredentialPendingRow } from "@legion/contracts";
+import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
+import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
+import {
+  hashKey,
+  type NotifyOnChangeProps,
+  useIsFetching,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useContext, useSyncExternalStore } from "react";
+import { UNSAFE_LocationContext } from "react-router-dom";
+import {
+  type CredentialRequests,
+  credentialPendingQuery,
+  credentialRequestsOf,
+} from "../../api/credential-pending";
+import { INBOX_WAITING_ON_ANYONE } from "../../api/inbox-one-read";
+import {
+  inboxKey,
+  inboxQuery,
+  inboxThreadsQuery,
+  myInboxCountQuery,
+  sessionAskCountsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
+import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
+import { routeIsInbox } from "../refs/page-routes";
 
-import { myRepliesCountQuery } from "../../api/queries";
-import { useIsHuman } from "../../hooks/useIsHuman";
-import { useNeedsYouCount } from "./BlockedOnYou";
+const READER_ONLY = { refetchInterval: false, refetchOnMount: false } as const;
 
-/** How many of the Inbox's thread rows are unread: the `total` of
- *  `GET /api/v1/me/replies?kind=reply,agent&limit=1`, which the sidebar's and the compact
- *  header's one Inbox number adds to the work waiting on the reader. One request per page load,
- *  never the Inbox's own unpaged read. The route needs the `person` scope, which a signed-in
- *  browser holds, so nothing without it asks. Its own module, so the shell reads it without
- *  loading the Inbox. */
-export function useUnreadThreadCount(): number {
-  return useQuery({ ...myRepliesCountQuery(), enabled: useIsHuman() }).data ?? 0;
+export function useSessionAskCounts(notifyOnChangeProps?: NotifyOnChangeProps) {
+  return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman(), notifyOnChangeProps });
 }
 
-/** The one number the Inbox entry carries, wherever it is drawn - the sidebar's rail and the
- *  compact header's link: the work waiting on the reader (open asks whose turn is theirs and
- *  every pending credential request) plus the threads they have not read, both kinds of row
- *  being in the one list now. Each site draws its own badge; the number is this one. */
-export function useInboxCount(): number {
-  return useNeedsYouCount() + useUnreadThreadCount();
+export function inboxNumber(
+  needsYou: number,
+  credentialRequests: readonly Pick<CredentialPendingRow, "state">[]
+): number {
+  return needsYou + credentialRequests.filter(awaitsDecision).length;
+}
+
+function inboxCountOf(
+  counts: MeInboxCounts | undefined,
+  credentials: CredentialRequests
+): number | undefined {
+  if (counts === undefined || credentials.status !== "listed") return undefined;
+  return inboxNumber(counts.needs_you, credentials.requests);
+}
+
+function useInboxListDrawn(): boolean {
+  const client = useQueryClient();
+  const pathname = useContext(UNSAFE_LocationContext)?.location.pathname;
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const watched = new Set([
+        hashKey(inboxThreadsQuery().queryKey),
+        hashKey(inboxQuery().queryKey),
+        hashKey(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey),
+        hashKey(myInboxCountQuery().queryKey),
+      ]);
+      return client.getQueryCache().subscribe((event) => {
+        if (
+          watched.has(event.query.queryHash) &&
+          (event.type === "observerAdded" ||
+            event.type === "observerRemoved" ||
+            event.type === "observerOptionsUpdated" ||
+            event.type === "added" ||
+            event.type === "updated")
+        ) {
+          onChange();
+        }
+      });
+    },
+    [client]
+  );
+  return useSyncExternalStore(subscribe, () => {
+    const cache = client.getQueryCache();
+    const fetching = (queryKey: readonly unknown[]) =>
+      cache.find({ exact: true, queryKey })?.isActive() === true;
+    if (
+      fetching(inboxThreadsQuery().queryKey) &&
+      (fetching(inboxQuery().queryKey) || fetching(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey))
+    ) {
+      return true;
+    }
+    return (
+      pathname !== undefined &&
+      routeIsInbox(pathname) &&
+      client.getQueryData(myInboxCountQuery().queryKey) === undefined
+    );
+  });
+}
+
+function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
+  const client = useQueryClient();
+  const viewer = useQuery({ ...whoAmIQuery(), ...reader });
+  const human = isHuman(viewer.data);
+  const listDrawn = useInboxListDrawn();
+  const counts = useQuery({
+    ...myInboxCountQuery(client),
+    enabled: human && !listDrawn,
+    ...reader,
+  });
+  const credentials = useQuery({ ...credentialPendingQuery(), ...reader });
+  return { counts, credentials, viewer };
+}
+
+export function useInboxCountReads(): void {
+  useInboxReads();
+}
+
+export function useInboxCount(): number | undefined {
+  const { counts, credentials } = useInboxReads(READER_ONLY);
+  return inboxCountOf(counts.data, credentialRequestsOf(credentials));
+}
+
+export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
+  const { viewer, counts, credentials } = useInboxReads(READER_ONLY);
+  const listFetching = useIsFetching({ queryKey: inboxKey }) > 0;
+  const count = inboxCountOf(counts.data, credentialRequestsOf(credentials));
+  const pending = viewer.isFetching || counts.isFetching || credentials.isFetching || listFetching;
+  return { count, pending };
 }

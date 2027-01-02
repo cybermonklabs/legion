@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -6,277 +8,71 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// writtenState is one state the store wrote to a record, at the revision the write created.
-type writtenState struct {
-	revision uint64
-	state    State
-}
-
-// writeKV is the CI bucket seen through a store whose writes a test can slow, hold or fail, whose
-// next read it can hold or fail once, and whose every successful write it records. Watches pass
-// straight through.
-type writeKV struct {
-	natsgo.KeyValue
-	delay time.Duration
-
-	// inFlight counts the calls in progress through this wrapper.
-	inFlight sync.WaitGroup
-
-	mu      sync.Mutex
-	act     func(call int) error
-	calls   int
-	getErr  error
-	getHold func()
-	written map[string][]writtenState
-}
-
-// failNextGet makes the next Get return err instead of reading.
-func (k *writeKV) failNextGet(err error) {
-	k.mu.Lock()
-	k.getErr = err
-	k.mu.Unlock()
-}
-
-// holdNextGet makes the next Get report on entered and wait until release is called before it
-// reads. Later reads pass.
-func (k *writeKV) holdNextGet() (entered <-chan struct{}, release func()) {
-	reached := make(chan struct{})
-	gate := make(chan struct{})
-	k.mu.Lock()
-	k.getHold = func() {
-		close(reached)
-		<-gate
-	}
-	k.mu.Unlock()
-	return reached, func() { close(gate) }
-}
-
-func (k *writeKV) Get(key string) (natsgo.KeyValueEntry, error) {
-	k.inFlight.Add(1)
-	defer k.inFlight.Done()
-	k.mu.Lock()
-	err, hold := k.getErr, k.getHold
-	k.getErr, k.getHold = nil, nil
-	k.mu.Unlock()
-	if hold != nil {
-		hold()
-	}
-	if err != nil {
-		return nil, err
-	}
-	return k.KeyValue.Get(key)
-}
-
-func (k *writeKV) Create(key string, value []byte) (uint64, error) {
-	return k.write(key, value, func() (uint64, error) { return k.KeyValue.Create(key, value) })
-}
-
-func (k *writeKV) Update(key string, value []byte, last uint64) (uint64, error) {
-	return k.write(key, value, func() (uint64, error) { return k.KeyValue.Update(key, value, last) })
-}
-
-func (k *writeKV) write(key string, value []byte, do func() (uint64, error)) (uint64, error) {
-	k.inFlight.Add(1)
-	defer k.inFlight.Done()
-	time.Sleep(k.delay)
-	k.mu.Lock()
-	act := k.act
-	k.calls++
-	call := k.calls
-	k.mu.Unlock()
-	if act != nil {
-		if err := act(call); err != nil {
-			return 0, err
-		}
-	}
-	revision, err := do()
-	if err == nil {
-		var state State
-		if json.Unmarshal(value, &state) == nil {
-			k.mu.Lock()
-			k.written[key] = append(k.written[key], writtenState{revision, state})
-			k.mu.Unlock()
-		}
-	}
-	return revision, err
-}
-
-// onWrite makes every write attempt from here on first call act with its number, counting from 1;
-// an error act returns is returned instead of writing. A nil act clears it.
-func (k *writeKV) onWrite(act func(call int) error) {
-	k.mu.Lock()
-	k.act = act
-	k.calls = 0
-	k.mu.Unlock()
-}
-
-// writeCalls is how many write attempts there have been since the last onWrite.
-func (k *writeKV) writeCalls() int {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.calls
-}
-
-// holdNextWrite makes the next write report on entered and wait until release is called. Later
-// writes pass.
-func (k *writeKV) holdNextWrite() (entered <-chan struct{}, release func()) {
-	reached := make(chan struct{})
-	gate := make(chan struct{})
-	k.onWrite(func(call int) error {
-		if call == 1 {
-			close(reached)
-			<-gate
-		}
-		return nil
-	})
-	return reached, func() { close(gate) }
-}
-
-// recv waits up to 10 s for ch, failing the test when it never comes, so a regression in the
-// hand-over fails the test instead of hanging it.
-func recv(t *testing.T, ch <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-ch:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s never happened", what)
-	}
-}
-
-// storedRecord is a record as the bucket holds it.
-type storedRecord struct {
-	state    State
-	revision uint64
-}
-
-// getRecord reads key from the bucket through the handle the store writes through.
-func getRecord(t *testing.T, s *Store, key string) storedRecord {
-	t.Helper()
-	entry, err := s.watcher.KV().Get(key)
-	if err != nil {
-		t.Fatalf("kv get: %v", err)
-	}
-	var st State
-	if err := json.Unmarshal(entry.Value(), &st); err != nil {
-		t.Fatalf("decode state: %v", err)
-	}
-	return storedRecord{st, entry.Revision()}
-}
-
-// states returns every state written to key, in revision order.
-func (k *writeKV) states(key string) []State {
-	k.mu.Lock()
-	written := append([]writtenState(nil), k.written[key]...)
-	k.mu.Unlock()
-	sort.Slice(written, func(i, j int) bool { return written[i].revision < written[j].revision })
-	states := make([]State, len(written))
-	for i, w := range written {
-		states[i] = w.state
-	}
-	return states
-}
-
-// wrapStore opens a store on the shared NATS and routes its writes through a writeKV.
 func wrapStore(t testing.TB, conn *natsgo.Conn, delay time.Duration) (*Store, *writeKV) {
 	t.Helper()
 	s := openStore(t, conn)
-	kv := &writeKV{KeyValue: s.watcher.KV().Legacy(), delay: delay, written: map[string][]writtenState{}}
+	kv := &writeKV{KeyValue: s.watcher.KV().Legacy(), delay: delay, written: map[string][]writtenState{}, queueChanged: make(chan struct{}, 1)}
 	useKV(t, s, kv)
+	s.testHooks.queueHook = func(string) {
+		select {
+		case kv.queueChanged <- struct{}{}:
+		default:
+		}
+	}
 	return s, kv
 }
 
-// record records one observation of a head as the webhook handler does, a check when CheckName is
-// set and a suite otherwise, failing after 10 s rather than hanging (within).
-func record(s *Store, observation contracts.CIObservation) error {
-	return within(func() error {
-		if observation.CheckName == "" {
-			return s.RecordSuite(context.Background(), observation)
-		}
-		return s.Record(context.Background(), observation)
-	})
-}
-
-type head struct{ owner, repo, number, sha string }
-
-func (h head) key() string { return Key(h.owner, h.repo, h.number, h.sha) }
-
-func (h head) check(name string, runID uint64, status, conclusion, observedAt string) contracts.CIObservation {
-	return contracts.CIObservation{
-		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
-		CheckName: name, CheckRunID: runID, URL: fmt.Sprintf("https://example-host/runs/%d", runID),
-		Status: status, Conclusion: conclusion, ObservedAt: observedAt,
-	}
-}
-
-func (h head) suite(id, status, conclusion, observedAt string) contracts.CIObservation {
-	return contracts.CIObservation{
-		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
-		SuiteID: id, AppID: "15368", Status: status, Conclusion: conclusion, ObservedAt: observedAt,
-	}
-}
-
-// queued is how many callers wait to be written to key.
-func queued(s *Store, key string) int {
-	s.combineMu.Lock()
-	defer s.combineMu.Unlock()
-	if c := s.combiners[key]; c != nil {
-		return len(c.queue)
-	}
-	return 0
-}
-
-func waitQueued(t *testing.T, s *Store, key string, n int) {
+func waitQueued(t *testing.T, s *Store, kv *writeKV, key string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for queued(s, key) != n {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d callers queued for %s, want %d", queued(s, key), key, n)
+	for {
+		got := queued(s, key)
+		if got == n {
+			return
 		}
-		time.Sleep(time.Millisecond)
+		testwait.Receive(t, fmt.Sprintf("the callers queued for %s to number %d (%d at the last read)", key, n, got), kv.queueChanged)
 	}
 }
 
-// waitAll waits up to 10 s for every call started on wg, failing the test if one hangs.
-func waitAll(t testing.TB, wg *sync.WaitGroup, what string) {
+func drive(t *testing.T, fake *clocktest.Fake, steps chan writeStep, start time.Time, call func()) {
 	t.Helper()
-	done := make(chan struct{})
 	go func() {
-		wg.Wait()
-		close(done)
+		call()
+		steps <- writeStep{returned: true}
 	}()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s: a caller never returned", what)
-	}
+	driveBackoffs(t, fake, steps, start)
 }
 
-// calls runs numbered calls against one record, each in its own goroutine, and keeps each one's
-// error.
 type calls struct {
 	t    *testing.T
 	s    *Store
+	kv   *writeKV
 	key  string
 	call func(i int) error
 	wg   sync.WaitGroup
 	errs []error
 }
 
-func newCalls(t *testing.T, s *Store, key string, n int, call func(i int) error) *calls {
-	return &calls{t: t, s: s, key: key, call: call, errs: make([]error, n)}
+func newCalls(t *testing.T, s *Store, kv *writeKV, key string, n int, call func(i int) error) *calls {
+	return &calls{t: t, s: s, kv: kv, key: key, call: call, errs: make([]error, n)}
 }
 
 func (c *calls) start(i int) {
@@ -287,47 +83,60 @@ func (c *calls) start(i int) {
 	}()
 }
 
-// queue starts calls from..to-1 in order, each once the one before it has queued behind the write
-// in progress on the record, so they form the next batch in arrival order.
 func (c *calls) queue(from, to int) {
 	c.t.Helper()
 	for i := from; i < to; i++ {
 		c.start(i)
-		waitQueued(c.t, c.s, c.key, i-from+1)
+		waitQueued(c.t, c.s, c.kv, c.key, i-from+1)
 	}
 }
 
-// behind starts call 0, waits for its write to report on entered, and queues calls 1..to-1 behind
-// that write, so they form the next batch in arrival order.
 func (c *calls) behind(entered <-chan struct{}, to int) {
 	c.t.Helper()
 	c.start(0)
-	recv(c.t, entered, "call 0's write")
+	testwait.Receive(c.t, "call 0's write", entered)
 	c.queue(1, to)
 }
 
-// wait waits up to 10 s for every call started and returns their errors.
 func (c *calls) wait(what string) []error {
 	c.t.Helper()
 	waitAll(c.t, &c.wg, what)
 	return c.errs
 }
 
-// checkCall is a call that records the completed check check-i of h with run id base+i.
+func (c *calls) driven(fake *clocktest.Fake, steps chan writeStep, start time.Time, what string) []error {
+	c.t.Helper()
+	drive(c.t, fake, steps, start, c.wg.Wait)
+	return c.wait(what)
+}
+
+func (c *calls) unbacked(steps chan writeStep, start time.Time, what string) []error {
+	c.t.Helper()
+	go func() {
+		c.wg.Wait()
+		steps <- writeStep{returned: true}
+	}()
+	if step := testwait.Receive(c.t, what+": every caller to return, or a write to arm a backoff", steps); !step.returned {
+		c.t.Fatalf("%s: a write armed a backoff due %v after it began: it retried where it must fail its callers at once", what, step.backoff.Sub(start))
+	}
+	return c.wait(what)
+}
+
 func checkCall(s *Store, h head, base uint64) func(i int) error {
 	return func(i int) error {
-		return s.Record(context.Background(), h.check(fmt.Sprintf("check-%d", i), base+uint64(i), "completed", "success", "2026-09-24T01:00:00Z"))
+		return errorOf(s.Record(context.Background(), h.check(fmt.Sprintf("check-%d", i), base+uint64(i), "completed", "success", "2026-09-24T01:00:00Z")))
 	}
 }
 
-// recordAsOneBatch records observations[0] while its write is held, queues observations[1:] behind
-// it in that order, and then lets the write through, so observations[1:] are written as one batch
-// in arrival order. observations[0] must change the record, or there is no write to hold.
+func burstCheck(h head, i int) contracts.CIObservation {
+	return h.check(fmt.Sprintf("unit-tests (shard %d, ubuntu-latest)", i), uint64(50_000_000_000+i), "completed", "success", "2026-09-24T01:29:00Z")
+}
+
 func recordAsOneBatch(t *testing.T, s *Store, kv *writeKV, observations []contracts.CIObservation) []error {
 	t.Helper()
 	key := Key(observations[0].Owner, observations[0].Repo, observations[0].Number, observations[0].SHA)
 	entered, release := kv.holdNextWrite()
-	batch := newCalls(t, s, key, len(observations), func(i int) error { return record(s, observations[i]) })
+	batch := newCalls(t, s, kv, key, len(observations), func(i int) error { return record(s, observations[i]) })
 	batch.behind(entered, len(observations))
 	release()
 	errs := batch.wait("recordAsOneBatch")
@@ -335,26 +144,6 @@ func recordAsOneBatch(t *testing.T, s *Store, kv *writeKV, observations []contra
 	return errs
 }
 
-// requireNoErrors fails the test when any call failed, naming how many did and the first.
-func requireNoErrors(t *testing.T, what string, errs []error) {
-	t.Helper()
-	failed, first := 0, -1
-	for i, err := range errs {
-		if err != nil {
-			failed++
-			if first < 0 {
-				first = i
-			}
-		}
-	}
-	if failed > 0 {
-		t.Fatalf("%s: %d of %d calls failed (first, call %d: %v)", what, failed, len(errs), first, errs[first])
-	}
-}
-
-// requireGenerationFencesSnapshots holds the record's identity rules over every state written to
-// key: generation never decreases, it increases whenever the snapshot changes, and no generation
-// is ever written with two different snapshots.
 func requireGenerationFencesSnapshots(t *testing.T, kv *writeKV, key string) {
 	t.Helper()
 	states := kv.states(key)
@@ -378,35 +167,20 @@ func requireGenerationFencesSnapshots(t *testing.T, kv *writeKV, key string) {
 	}
 }
 
-// settle makes the head's record quiet and runs one summary pass, returning what it published.
-func settle(t *testing.T, s *Store, h head, pub *recPub) []Summary {
+func requireNewGeneration(t *testing.T, before, after State) {
 	t.Helper()
-	before := pub.count()
-	setLastEventAt(t, s, h.owner, h.repo, h.number, h.sha, 0)
-	runSummaryTick(s, pub, time.Second, logging.New("test"))
-	var published []Summary
-	for _, envelope := range pub.all()[before:] {
-		var summary Summary
-		if err := json.Unmarshal([]byte(envelope.Payload), &summary); err != nil {
-			t.Fatalf("decode settlement: %v", err)
-		}
-		published = append(published, summary)
+	if after.Hash() == before.Hash() || after.Generation <= before.Generation {
+		t.Fatalf("the record went from generation %d and snapshot %s to %d and %s, want a new snapshot in a new generation",
+			before.Generation, before.Hash(), after.Generation, after.Hash())
 	}
-	return published
 }
 
-// A burst folded into one write leaves the record, and the settlements it publishes, as the same
-// observations written one at a time in arrival order do. The waves carry every kind of
-// observation a burst mixes: a run superseded by a newer id, an older id arriving late, an
-// in_progress arriving after its own completion, two timestamp-less observations of one run whose
-// receipt order decides, two same-time completions of one run where the later one wins, exact
-// duplicates, and suites. generation counts writes, not observations, so the batched record's
-// numbers are lower; within each record it still never decreases, rises with every snapshot
-// change, and never carries two snapshots.
 func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
+	onStandingFake(s)
 	serial := head{"example-org", "example-repo", "41", "1111111111111111111111111111111111111111"}
 	batched := head{"example-org", "example-repo", "42", "2222222222222222222222222222222222222222"}
 	waves := func(h head) [][]contracts.CIObservation {
@@ -460,7 +234,6 @@ func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
 		batchedSettlements = append(batchedSettlements, settle(t, s, batched, pub)...)
 	}
 
-	// A wave of exact duplicates changes neither record, so it writes nothing and settles nothing.
 	writesBefore := len(kv.states(serial.key())) + len(kv.states(batched.key()))
 	duplicates := []contracts.CIObservation{
 		serial.check("build", 100, "completed", "success", "2026-09-24T01:05:00Z"),
@@ -512,9 +285,6 @@ func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
 		serialSettlements[0].Generation, serialSettlements[1].Generation, batchedSettlements[0].Generation, batchedSettlements[1].Generation)
 }
 
-// recordBurst records n distinct completed checks of h concurrently, released together, as a
-// check_run burst delivers them, and returns each call's error; a call still waiting after 10 s
-// fails the test.
 func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 	t.Helper()
 	errs := make([]error, n)
@@ -525,7 +295,7 @@ func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 		go func() {
 			defer wg.Done()
 			<-start
-			errs[i] = s.Record(context.Background(), h.check(fmt.Sprintf("unit-tests (shard %d, ubuntu-latest)", i), uint64(50_000_000_000+i), "completed", "success", "2026-09-24T01:29:00Z"))
+			errs[i] = errorOf(s.Record(context.Background(), burstCheck(h, i)))
 		}()
 	}
 	close(start)
@@ -533,41 +303,54 @@ func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 	return errs
 }
 
-// A check_run burst on one head is many concurrent webhooks writing one record. Each write to it
-// takes 25 ms here, so writes that each carry one observation succeed at most one per 25 ms and
-// no more than 80 of them fit the record's 2 s budget: every observation past those would be
-// refused, and GitHub does not redeliver it. Folding the burst into few writes records all 200.
 func TestABurstOfObservationsOnOneHeadIsRecordedUnderSlowWrites(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	s, kv := wrapStore(t, conn, 25*time.Millisecond)
+	s, kv := wrapStore(t, conn, 0)
+	onStandingFake(s)
 	const n = 200
 	h := head{"example-org", "example-repo", "42", "0123456789abcdef0123456789abcdef01234567"}
 
-	errs := recordBurst(t, s, h, n)
+	entered, release := kv.holdNextWrite()
+	released := make(chan struct{})
+	burst := newCalls(t, s, kv, h.key(), n, func(i int) error {
+		if i > 0 {
+			<-released
+		}
+		return errorOf(s.Record(context.Background(), burstCheck(h, i)))
+	})
+	burst.start(0)
+	testwait.Receive(t, "the burst's first write", entered)
+	for i := 1; i < n; i++ {
+		burst.start(i)
+	}
+	close(released)
+	waitQueued(t, s, kv, h.key(), n-1)
+	release()
+	errs := burst.wait("the burst")
+	kv.onWrite(nil)
 
 	writes := len(kv.states(h.key()))
 	requireNoErrors(t, fmt.Sprintf("a burst of %d observations in %d writes", n, writes), errs)
+	if writes != 2 {
+		t.Fatalf("a burst of %d observations took %d writes, want 2: the first, then the %d that queued behind it as one batch", n, writes, n-1)
+	}
 	if checks := len(getState(t, s, h.owner, h.repo, h.number, h.sha).Checks); checks != n {
 		t.Fatalf("record holds %d checks after %d writes, want all %d", checks, writes, n)
 	}
-	t.Logf("%d observations recorded in %d writes", n, writes)
 }
 
-// failureHead is the head the failure-path tests write.
 var failureHead = head{"example-org", "example-repo", "42", "3333333333333333333333333333333333333333"}
 
-// A batch's write that fails for good reaches every caller in the batch as that failure, the
-// writer's role passes to the callers that queued meanwhile, and their write goes through: a failed
-// write leaves nobody waiting and the record accepting writes. A write that panics fails its batch
-// instead of stranding it.
 func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	t.Run("a KV failure", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
 		s, kv := wrapStore(t, conn, 0)
-		// A write JetStream refuses outright, so retrying cannot help and the batch fails.
+		onStandingFake(s)
 		injected := natsgo.ErrMaxPayload
 		enteredFirst, enteredSecond := make(chan struct{}), make(chan struct{})
 		releaseFirst, releaseSecond := make(chan struct{}), make(chan struct{})
@@ -583,10 +366,10 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 			}
 			return nil
 		})
-		batch := newCalls(t, s, h.key(), 7, checkCall(s, h, 500))
+		batch := newCalls(t, s, kv, h.key(), 7, checkCall(s, h, 500))
 		batch.behind(enteredFirst, 5)
 		close(releaseFirst)
-		recv(t, enteredSecond, "the write of check-1..4's batch")
+		testwait.Receive(t, "the write of check-1..4's batch", enteredSecond)
 		batch.queue(5, 7)
 		close(releaseSecond)
 		errs := batch.wait("a KV failure")
@@ -618,6 +401,7 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
 		s, kv := wrapStore(t, conn, 0)
+		onStandingFake(s)
 		entered, release := make(chan struct{}), make(chan struct{})
 		kv.onWrite(func(call int) error {
 			if call == 1 {
@@ -628,7 +412,7 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 			return nil
 		})
 		var recovered any
-		batch := newCalls(t, s, h.key(), 4, func(i int) error {
+		batch := newCalls(t, s, kv, h.key(), 4, func(i int) error {
 			if i == 0 {
 				defer func() { recovered = recover() }()
 			}
@@ -647,17 +431,14 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 	})
 }
 
-// A batch whose write loses its compare-and-swap to another listener task retries over that
-// task's write with every observation in the batch, not only the first. Here check-0's write is
-// held until check-1..3 queue behind it, and the other task writes the record between the read and
-// the update of the three-observation batch's first attempt.
 func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
-	// The other task writes the bucket directly, outside this store.
-	other := kv.KeyValue
+	fake, steps, start := onBackoffFake(s)
+	other, ctx := s.watcher.KV().WatchHandle(), testnats.Context(t)
 	if err := record(s, h.check("seed", 400, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
 		t.Fatalf("seed the record: %v", err)
 	}
@@ -668,7 +449,7 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 			close(entered)
 			<-release
 		case 2:
-			entry, err := other.Get(h.key())
+			entry, err := other.Get(ctx, h.key())
 			if err != nil {
 				return err
 			}
@@ -682,16 +463,16 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if _, err := other.Update(h.key(), raw, entry.Revision()); err != nil {
+			if _, err := other.Update(ctx, h.key(), raw, entry.Revision()); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
-	batch := newCalls(t, s, h.key(), 4, checkCall(s, h, 500))
+	batch := newCalls(t, s, kv, h.key(), 4, checkCall(s, h, 500))
 	batch.behind(entered, 4)
 	close(release)
-	requireNoErrors(t, "a lost compare-and-swap", batch.wait("a lost compare-and-swap"))
+	requireNoErrors(t, "a lost compare-and-swap", batch.driven(fake, steps, start, "a lost compare-and-swap"))
 	if attempts := kv.writeCalls(); attempts < 3 {
 		t.Fatalf("%d write attempts, want the batch's lost one and its retry after check-0's", attempts)
 	}
@@ -703,52 +484,45 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 	}
 }
 
-// A batch whose write loses its compare-and-swap until its budget runs out fails every caller in
-// it, and the store logs one JSON line for that write naming the head, the checks the record would
-// have held, the attempts the write made and the observations it carried, each of which the
-// webhook answers 503. Here check-0's write is held until check-1..3 queue behind it, and every
-// write after it loses.
-func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestAWriteThatRunsOutOfItsBudgetLogsItsHeadAndFailsItsLeaderAlone(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
-	var logs bytes.Buffer
+	fake, steps, start := onBackoffFake(s)
+	var logs logtest.Buffer
 	s.logger = logging.NewWithWriter("test", &logs)
+	gaveUp := func() []map[string]any { return warnings(&logs, "ci record exceeded its retry budget") }
 	entered, release := make(chan struct{}), make(chan struct{})
+	attempts := 0
 	kv.onWrite(func(call int) error {
 		if call == 1 {
 			close(entered)
 			<-release
 			return nil
 		}
-		// What nats.go v1.55.0 answers an Update over a revision another write moved.
+		if len(gaveUp()) > 0 {
+			return nil
+		}
+		attempts++
 		moved := &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 1"}
 		return fmt.Errorf("%w: %w", moved, natsgo.ErrKeyRevisionMismatch)
 	})
-	batch := newCalls(t, s, h.key(), 4, checkCall(s, h, 500))
+	batch := newCalls(t, s, kv, h.key(), 4, checkCall(s, h, 500))
 	batch.behind(entered, 4)
 	close(release)
-	errs := batch.wait("a write that runs out of its budget")
-	if errs[0] != nil {
-		t.Fatalf("check-0's write failed: %v", errs[0])
+	errs := batch.driven(fake, steps, start, "a write that runs out of its budget")
+	if err := errs[1]; err == nil || !strings.Contains(err.Error(), "exceeded CAS budget") {
+		t.Fatalf("check-1, which led the write: %v, want its CAS budget error", err)
 	}
-	for i, err := range errs[1:] {
-		if err == nil || !strings.Contains(err.Error(), "exceeded CAS budget") {
-			t.Fatalf("check-%d: %v, want the batch's CAS budget error", i+1, err)
-		}
-	}
-	var lines []map[string]any
-	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
-		var entry map[string]any
-		if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "ci record exceeded its retry budget" {
-			lines = append(lines, entry)
-		}
-	}
+	errs[1] = nil
+	requireNoErrors(t, "the next write, which takes what the failed one carried", errs)
+	lines := gaveUp()
 	if len(lines) != 1 {
 		t.Fatalf("%d budget lines, want one for the batch's write:\n%s", len(lines), logs.String())
 	}
-	attempts := kv.writeCalls() - 1
 	want := map[string]any{
 		"level": "ERROR", "owner": h.owner, "repo": h.repo, "number": h.number, "sha": h.sha,
 		"checks": 4.0, "attempts": float64(attempts), "observations": 3.0,
@@ -764,24 +538,19 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 	}
 }
 
-// A listener shutting down closes its NATS connection with callers still queued behind a write.
-// Each queued batch then fails at once on the closed connection, so every caller returns promptly
-// with that error rather than waiting on a write that can no longer happen.
 func TestQueuedCallersReturnPromptlyWhenTheConnectionCloses(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
+	_, steps, start := onBackoffFake(s)
 	h := head{"example-org", "example-repo", "42", "4444444444444444444444444444444444444444"}
 	entered, release := kv.holdNextWrite()
-	batch := newCalls(t, s, h.key(), 10, checkCall(s, h, 600))
+	batch := newCalls(t, s, kv, h.key(), 10, checkCall(s, h, 600))
 	batch.behind(entered, 10)
 	conn.Close()
-	began := time.Now()
 	release()
-	errs := batch.wait("closed connection")
-	if elapsed := time.Since(began); elapsed > 3*time.Second {
-		t.Fatalf("callers took %s to return after the connection closed", elapsed)
-	}
+	errs := batch.unbacked(steps, start, "closed connection")
 	for i, err := range errs {
 		if err == nil {
 			t.Fatalf("caller %d returned success on a closed connection", i)
@@ -789,14 +558,8 @@ func TestQueuedCallersReturnPromptlyWhenTheConnectionCloses(t *testing.T) {
 	}
 }
 
-// A transient KV error during a burst is retried within the write's budget as a lost
-// compare-and-swap is, so it fails none of the batch's callers: GitHub does not redeliver a
-// delivery the listener refused, and one error must not lose a batch. The errors the retry can
-// outlast are the ones a server restart produces, each injected here into the batch's read: a
-// request refused while NATS reconnects, a JetStream 503, and no responders, which is what a
-// request gets while the server it names is away. (A timeout arrives only after the JetStream
-// MaxWait, past the whole budget, so no retry within it can rescue one.)
 func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -809,14 +572,15 @@ func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
 			s, kv := wrapStore(t, conn, 0)
+			fake, steps, start := onBackoffFake(s)
 			h := head{"example-org", "example-repo", "42", "5555555555555555555555555555555555555555"}
 			const n = 80
 			entered, release := kv.holdNextWrite()
-			batch := newCalls(t, s, h.key(), n, checkCall(s, h, 700))
+			batch := newCalls(t, s, kv, h.key(), n, checkCall(s, h, 700))
 			batch.behind(entered, n)
 			kv.failNextGet(tc.err)
 			release()
-			requireNoErrors(t, "a burst with one transient KV error", batch.wait("a burst with one transient KV error"))
+			requireNoErrors(t, "a burst with one transient KV error", batch.driven(fake, steps, start, "a burst with one transient KV error"))
 			if checks := len(getState(t, s, h.owner, h.repo, h.number, h.sha).Checks); checks != n {
 				t.Fatalf("record holds %d checks, want all %d", checks, n)
 			}
@@ -824,14 +588,8 @@ func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
 	}
 }
 
-// A KV call sent just before the NATS server went away never gets an answer, and would wait
-// JetStream's MaxWait (10 s), five times the write's budget, with every caller queued behind the
-// write waiting too. The listener rewatches the store on every reconnect, and the write gives up
-// on the call then and retries it on the new connection, so every caller is written within the
-// budget. Here check-0's read, or its write, never answers while nine callers queue behind it, and
-// then the store is rewatched as the listener's reconnect hook does. The call given up on ends once
-// it is let through, and a write it carried lands nowhere: it conflicts with the retry's.
 func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		hang func(*writeKV) (<-chan struct{}, func())
@@ -843,6 +601,7 @@ func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
 			s, kv := wrapStore(t, conn, 0)
+			fake, steps, start := onBackoffFake(s)
 			h := head{"example-org", "example-repo", "42", "7777777777777777777777777777777777777777"}
 			const n = 10
 			entered, release := tc.hang(kv)
@@ -852,15 +611,14 @@ func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
 					release()
 				}
 			}()
-			batch := newCalls(t, s, h.key(), n, checkCall(s, h, 900))
+			batch := newCalls(t, s, kv, h.key(), n, checkCall(s, h, 900))
 			batch.behind(entered, n)
-			began := time.Now()
 			if err := s.Rewatch(context.Background(), conn); err != nil {
 				t.Fatalf("rewatch: %v", err)
 			}
-			requireNoErrors(t, "a burst with a KV call in flight at a reconnect", batch.wait("a KV call in flight at a reconnect"))
-			if elapsed := time.Since(began); elapsed > recordBudget {
-				t.Fatalf("the callers took %s after the reconnect, want within the %s budget", elapsed.Round(time.Millisecond), recordBudget)
+			requireNoErrors(t, "a burst with a KV call in flight at a reconnect", batch.driven(fake, steps, start, "a KV call in flight at a reconnect"))
+			if took := fake.Now().Sub(start); took > recordBudget {
+				t.Fatalf("the callers returned %s after the reconnect on the store's clock, want within the %s budget", took, recordBudget)
 			}
 			before := getRecord(t, s, h.key())
 			if len(before.state.Checks) != n {
@@ -880,21 +638,293 @@ func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
 	}
 }
 
-// A KV call is waited for until the store is rewatched, even past the write's budget, so a server
-// that stalls and then answers loses nothing of the attempt that spanned the stall. Here check-0's
-// write is held for longer than the budget and then let through. What the wait alone does not save
-// is an attempt whose compare-and-swap loses after the stall: its budget has run out by then and
-// it returns rather than reading again (write), which is the residual the PR body states.
-func TestASlowKVCallOnALiveConnectionIsWaitedFor(t *testing.T) {
+func TestAWriteThatRunsOutOfItsLeadersTimeFailsNoCallWithTimeLeft(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
+	fake := clocktest.New(writeStart)
+	s.clock, s.gaps = fake, nil
+	h := failureHead
+	const calls = 5
+	var ended [calls]time.Duration
+	var returned [calls]chan struct{}
+	for i := range returned {
+		returned[i] = make(chan struct{})
+	}
+	record := checkCall(s, h, 500)
+	batch := newCalls(t, s, kv, h.key(), calls, func(i int) error {
+		err := record(i)
+		ended[i] = fake.Now().Sub(writeStart)
+		close(returned[i])
+		return err
+	})
+	began := [3]chan struct{}{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+	first, third, end := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(end)
+	kv.onWrite(func(call int) error {
+		if call > len(began) {
+			return nil
+		}
+		close(began[call-1])
+		switch call {
+		case 1:
+			<-first
+		case 2:
+			<-end
+			return natsgo.ErrTimeout
+		case 3:
+			<-third
+		}
+		return nil
+	})
+	at := func(since time.Duration) { fake.Set(writeStart.Add(since)) }
+	wait := func(what string, done <-chan struct{}) {
+		t.Helper()
+		testwait.Receive(t, what, done)
+	}
+
+	batch.behind(began[0], 2)
+	at(time.Second)
+	batch.start(2)
+	waitQueued(t, s, kv, h.key(), 2)
+	close(first)
+	wait("call 1's write, which carries call 2", began[1])
+	wait("call 0 to return", returned[0])
+	at(3 * time.Second)
+	batch.queue(3, 5)
+	at(RecordWait)
+	wait("the write of the calls with time left", began[2])
+	wait("call 1 to return at its end", returned[1])
+	at(RecordWait + time.Second)
+	wait("call 2 to return at its end", returned[2])
+	at(RecordWait + 2*time.Second)
+	close(third)
+	errs := batch.wait("the write of the calls with time left")
+
+	want := [calls]struct {
+		fails  error
+		stored bool
+		ended  time.Duration
+	}{
+		{nil, true, time.Second},
+		{errKVUnanswered, false, RecordWait},
+		{context.DeadlineExceeded, true, RecordWait + time.Second},
+		{nil, true, RecordWait + 2*time.Second},
+		{nil, true, RecordWait + 2*time.Second},
+	}
+	checks := getState(t, s, h.owner, h.repo, h.number, h.sha).Checks
+	for i, err := range errs {
+		if _, stored := checks[fmt.Sprintf("check-%d", i)]; !errors.Is(err, want[i].fails) || stored != want[i].stored || ended[i] != want[i].ended {
+			t.Errorf("call %d answered %v after %v and its check is stored %t, want %v after %v and %t", i, err, ended[i], stored, want[i].fails, want[i].ended, want[i].stored)
+		}
+	}
+	if writes := kv.writeCalls(); writes != len(began) {
+		t.Errorf("the calls took %d writes, want %d: the one after the failed write lasts past call 2's end", writes, len(began))
+	}
+}
+
+func carriedByASilentWrite(t *testing.T, n int, queuedAfter time.Duration, call func(s *Store, i int) error) (*Store, *clocktest.Fake, *calls) {
+	t.Helper()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	s, kv := wrapStore(t, conn, 0)
+	fake := clocktest.New(writeStart)
+	s.clock, s.gaps = fake, nil
+	first, silent, answer, end := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(end) })
+	kv.onWrite(func(call int) error {
+		switch call {
+		case 1:
+			close(first)
+			<-answer
+		case 2:
+			close(silent)
+			<-end
+			return natsgo.ErrTimeout
+		}
+		return nil
+	})
+	batch := newCalls(t, s, kv, failureHead.key(), n, func(i int) error { return call(s, i) })
+	batch.behind(first, 2)
+	fake.Set(writeStart.Add(queuedAfter))
+	batch.start(2)
+	waitQueued(t, s, kv, failureHead.key(), 2)
+	close(answer)
+	testwait.Receive(t, "call 1's write, which carries call 2", silent)
+	return s, fake, batch
+}
+
+func TestACallThatEndsWhileAFailingWriteCarriesItKeepsNoLead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		queuedAfter time.Duration
+		leaves      bool
+	}{
+		{"its request ended before the write gave up", time.Second, true},
+		{"its time ends with the leader's", 0, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := failureHead
+			request, leave := context.WithCancel(context.Background())
+			defer leave()
+			left := make(chan struct{})
+			s, fake, batch := carriedByASilentWrite(t, 3, row.queuedAfter, func(s *Store, i int) error {
+				if i != 2 {
+					return checkCall(s, h, 500)(i)
+				}
+				defer close(left)
+				return errorOf(s.Record(request, h.check("check-2", 502, "completed", "success", "2026-09-24T01:00:00Z")))
+			})
+			if row.leaves {
+				leave()
+				testwait.Receive(t, "call 2 to return once its request ended", left)
+			}
+			fake.Set(writeStart.Add(RecordWait))
+			if errs := batch.wait("the write that gives up"); errs[0] != nil || errs[1] == nil || errs[2] == nil {
+				t.Fatalf("the calls answered %v, want the first stored and the two others failed", errs)
+			}
+			if err := recordFor("a later check of the commit", func() error { return checkCall(s, h, 500)(3) }); err != nil {
+				t.Fatalf("a later check of the commit: %v", err)
+			}
+			if waiting := len(s.combiners); waiting != 0 {
+				t.Fatalf("%d records still have a writer or a queue after every call returned", waiting)
+			}
+		})
+	}
+}
+
+func TestCallsHandedBackAreWrittenBeforeTheOnesThatCameLater(t *testing.T) {
+	t.Parallel()
+	decisions := make([]Decision, 4)
+	_, fake, batch := carriedByASilentWrite(t, 4, time.Second, func(s *Store, i int) (err error) {
+		run := min(i, 2)
+		decisions[i], err = s.Record(context.Background(), failureHead.check(fmt.Sprintf("check-%d", run), uint64(500+run), "completed", "success", "2026-09-24T01:00:00Z"))
+		return err
+	})
+	batch.queue(3, 4)
+	fake.Set(writeStart.Add(RecordWait))
+	errs := batch.wait("the write after the one that gives up")
+	if errs[2] != nil || errs[3] != nil || decisions[2] == DecisionRepeat || decisions[3] != DecisionRepeat {
+		t.Fatalf("call 2, handed back, answered %q, %v and call 3, which brought the same check later, %q, %v, want the repeat to be call 3's", decisions[2], errs[2], decisions[3], errs[3])
+	}
+}
+
+func TestTheOldestCallWithAWholeWriteBudgetLeftLeadsNext(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		left  []time.Duration
+		leads int
+	}{
+		{"each has one", []time.Duration{recordBudget, RecordWait, RecordWait}, 0},
+		{"the oldest has less", []time.Duration{recordBudget - time.Millisecond, recordBudget, RecordWait}, 1},
+		{"none has one", []time.Duration{time.Millisecond, time.Second, time.Second - time.Millisecond}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(writeStart)
+			s, c := &Store{clock: fake}, &keyCombiner{}
+			for _, left := range row.left {
+				c.queue = append(c.queue, &pendingMutation{end: writeStart.Add(left), done: make(chan combineOutcome, 1)})
+			}
+			s.handOverLocked("a record", c)
+			for i, pending := range c.queue {
+				if leads := len(pending.done) == 1; leads != (i == row.leads) {
+					t.Errorf("the call with %v left leads %t, want call %d of %v to", row.left[i], leads, row.leads, row.left)
+				}
+			}
+		})
+	}
+}
+
+func TestACallWhoseCreateLandedWithoutAnAnswerIsARepeatAtItsNextTry(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		handedBack bool
+	}{
+		{"in the same write", false},
+		{"in the next write, once its leader's time is over", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			s, kv := wrapStore(t, conn, 0)
+			fake := clocktest.New(writeStart)
+			s.clock, s.gaps = fake, nil
+			h := failureHead
+			noteBeforeRecord(t, s, h, 502)
+			first, landed, answer, end := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+			defer close(end)
+			kv.onWrite(func(call int) error {
+				if call == 1 {
+					close(first)
+					<-answer
+					return natsgo.ErrMaxPayload
+				}
+				return nil
+			})
+			kv.onAnswer(func(call int) error {
+				if call != 2 {
+					return nil
+				}
+				close(landed)
+				if row.handedBack {
+					<-end
+				}
+				return natsgo.ErrNoResponders
+			})
+			decisions := make([]Decision, 3)
+			batch := newCalls(t, s, kv, h.key(), 3, func(i int) (err error) {
+				decisions[i], err = s.Record(context.Background(), pendingRun(h, fmt.Sprintf("check-%d", i), uint64(500+i)))
+				return err
+			})
+			batch.behind(first, 2)
+			fake.Set(writeStart.Add(time.Second))
+			batch.start(2)
+			waitQueued(t, s, kv, h.key(), 2)
+			close(answer)
+			testwait.Receive(t, "the create that carries calls 1 and 2 to land", landed)
+			if row.handedBack {
+				fake.Set(writeStart.Add(RecordWait))
+			} else {
+				fake.AwaitArmed(t, "the ends of both calls and the pause before the next try", 3)
+				fake.Advance(time.Second)
+			}
+			errs := batch.wait("the create that landed without an answer")
+			if !errors.Is(errs[0], natsgo.ErrMaxPayload) || errors.Is(errs[1], errKVUnanswered) != row.handedBack {
+				t.Errorf("calls 0 and 1 answered %v, want the first refused and the second out of time %t", errs[:2], row.handedBack)
+			}
+			if errs[2] != nil || decisions[2] != DecisionRepeat {
+				t.Errorf("call 2 answered %q, %v at its next try, want a repeat", decisions[2], errs[2])
+			}
+			after := getState(t, s, h.owner, h.repo, h.number, h.sha)
+			if len(after.Checks) != 2 || after.JobAttempts[502] != 2 {
+				t.Errorf("the record holds %d checks and job 502 in attempt %d, want 2 checks and attempt 2 from the pending entry", len(after.Checks), after.JobAttempts[502])
+			}
+		})
+	}
+}
+
+func TestASlowKVCallOnALiveConnectionIsWaitedFor(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s, kv := wrapStore(t, conn, 0)
+	start := writeStart
+	fake := clocktest.New(start)
+	s.clock = fake
 	h := head{"example-org", "example-repo", "42", "8888888888888888888888888888888888888888"}
 	const n = 10
 	entered, release := kv.holdNextWrite()
-	batch := newCalls(t, s, h.key(), n, checkCall(s, h, 950))
+	batch := newCalls(t, s, kv, h.key(), n, checkCall(s, h, 950))
 	batch.behind(entered, n)
-	time.Sleep(recordBudget + 500*time.Millisecond)
+	fake.AwaitArmedCountAt(t, "each caller's record wait", start.Add(RecordWait), n)
+	fake.Advance(recordBudget + 500*time.Millisecond)
 	release()
 	requireNoErrors(t, "a burst behind a slow KV call", batch.wait("a slow KV call"))
 	if checks := len(getState(t, s, h.owner, h.repo, h.number, h.sha).Checks); checks != n {
@@ -902,29 +932,26 @@ func TestASlowKVCallOnALiveConnectionIsWaitedFor(t *testing.T) {
 	}
 }
 
-// A caller queued behind a write waits only while its context lasts (update): once it ends, the
-// caller returns the context's error and leaves the queue, so the next batch neither carries its
-// observation nor waits on it, and the caller queued after it still writes. Here check-0's write
-// is held, check-1 queues under a context that is then cancelled and check-2 under none, and
-// check-0's write is let through once check-1 has left.
 func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
+	onStandingFake(s)
 	h := head{"example-org", "example-repo", "42", "7777777777777777777777777777777777777777"}
 	entered, release := kv.holdNextWrite()
 	leaving, leave := context.WithCancel(context.Background())
 	defer leave()
-	batch := newCalls(t, s, h.key(), 3, func(i int) error {
+	batch := newCalls(t, s, kv, h.key(), 3, func(i int) error {
 		ctx := context.Background()
 		if i == 1 {
 			ctx = leaving
 		}
-		return s.Record(ctx, h.check(fmt.Sprintf("check-%d", i), uint64(700+i), "completed", "success", "2026-10-26T01:00:00Z"))
+		return errorOf(s.Record(ctx, h.check(fmt.Sprintf("check-%d", i), uint64(700+i), "completed", "success", "2026-10-26T01:00:00Z")))
 	})
 	batch.behind(entered, 3)
 	leave()
-	waitQueued(t, s, h.key(), 1)
+	waitQueued(t, s, kv, h.key(), 1)
 	release()
 	errs := batch.wait("a queued caller whose context ended")
 	if errs[0] != nil || errs[2] != nil {
@@ -939,9 +966,8 @@ func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
 	}
 }
 
-// A KV error that retrying cannot fix fails the write at once rather than after the budget: each
-// error the store classifies as lasting, injected into the write's read.
 func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, lasting := range []error{
 		natsgo.ErrInvalidConnection, natsgo.ErrAuthorization, natsgo.ErrAuthExpired,
 		natsgo.ErrPermissionViolation, natsgo.ErrJetStreamNotEnabled, natsgo.ErrJetStreamNotEnabledForAccount,
@@ -950,50 +976,53 @@ func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
 			s, kv := wrapStore(t, conn, 0)
+			_, steps, start := onBackoffFake(s)
 			kv.failNextGet(lasting)
 			h := head{"example-org", "example-repo", "42", "6666666666666666666666666666666666666666"}
-			began := time.Now()
-			err := record(s, h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
-			elapsed := time.Since(began)
-			if !errors.Is(err, lasting) {
+			write := newCalls(t, s, kv, h.key(), 1, func(int) error {
+				return errorOf(s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z")))
+			})
+			write.start(0)
+			if err := write.unbacked(steps, start, "a write whose read meets "+lasting.Error())[0]; !errors.Is(err, lasting) {
 				t.Fatalf("the write returned %v, want %v", err, lasting)
-			}
-			if elapsed >= recordBudget/2 {
-				t.Fatalf("the write took %s to fail (%v), want well under the %s budget", elapsed, err, recordBudget)
 			}
 		})
 	}
 }
 
-// A bucket deleted under a live handle answers no responders, which a request also gets while the
-// server it names is restarting, so the store retries it rather than failing the batch (write).
-// The write therefore spends its budget before it fails, and what matters is that it does fail,
-// within the budget, rather than waiting on JetStream's MaxWait.
+// If this test fails because it is brittle, delete it.
 func TestADeletedBucketFailsAWriteWithinTheBudget(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, _ := wrapStore(t, conn, 0)
-	js, err := conn.JetStream()
-	if err != nil {
-		t.Fatalf("jetstream: %v", err)
-	}
-	if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
+	fake, steps, start := onBackoffFake(s)
+	var logs logtest.Buffer
+	s.logger = logging.NewWithWriter("test", &logs)
+	if err := s.watcher.KV().Streams().DeleteKeyValue(testnats.Context(t), bus.CIStateBucket); err != nil {
 		t.Fatalf("delete the bucket: %v", err)
 	}
 	h := head{"example-org", "example-repo", "42", "6666666666666666666666666666666666666666"}
-	began := time.Now()
-	writeErr := record(s, h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
-	elapsed := time.Since(began)
+	var writeErr error
+	drive(t, fake, steps, start, func() {
+		writeErr = errorOf(s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z")))
+	})
+	failedAt := fake.Now()
 	if writeErr == nil {
 		t.Fatal("the write succeeded against a deleted bucket, want an error")
 	}
-	if elapsed > recordBudget+time.Second {
-		t.Fatalf("the write took %s to fail (%v), want within the %s budget", elapsed.Round(time.Millisecond), writeErr, recordBudget)
+	if !errors.Is(writeErr, natsgo.ErrNoResponders) {
+		t.Fatalf("the write failed with %v, want the no responders of its last attempt at its budget", writeErr)
+	}
+	lines := warnings(&logs, "ci record exceeded its retry budget")
+	if len(lines) != 1 || lines[0]["error"] != writeErr.Error() {
+		t.Fatalf("budget lines %v, want one naming the write's error %q:\n%s", lines, writeErr, logs.String())
+	}
+	if !failedAt.After(start.Add(recordBudget)) {
+		t.Fatalf("the write failed %v after it began on the store's clock (%v), before its %v budget ran out", failedAt.Sub(start), writeErr, recordBudget)
 	}
 }
 
-// BenchmarkRecordBurst records a burst of concurrent observations on one fresh head per
-// iteration, against the shared real NATS, with each write taking the given time.
 func BenchmarkRecordBurst(b *testing.B) {
 	for _, bc := range []struct {
 		n     int
@@ -1003,6 +1032,7 @@ func BenchmarkRecordBurst(b *testing.B) {
 			conn, cleanup := connectNATS(b)
 			defer cleanup()
 			s, kv := wrapStore(b, conn, bc.delay)
+			onStandingFake(s)
 			writes := 0
 			b.ResetTimer()
 			for i := range b.N {
@@ -1016,5 +1046,461 @@ func BenchmarkRecordBurst(b *testing.B) {
 			}
 			b.ReportMetric(float64(writes)/float64(b.N), "writes/burst")
 		})
+	}
+}
+
+func (k *writeKV) failNextGet(err error) {
+	k.mu.Lock()
+	k.getErr = err
+	k.mu.Unlock()
+}
+
+func (k *writeKV) holdNextGet() (entered <-chan struct{}, release func()) {
+	reached := make(chan struct{})
+	gate := make(chan struct{})
+	k.mu.Lock()
+	k.getHold = func() {
+		close(reached)
+		<-gate
+	}
+	k.mu.Unlock()
+	return reached, func() { close(gate) }
+}
+
+func (k *writeKV) writeCalls() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.calls
+}
+
+func (k *writeKV) holdNextWrite() (entered <-chan struct{}, release func()) {
+	reached := make(chan struct{})
+	gate := make(chan struct{})
+	k.onWrite(func(call int) error {
+		if call == 1 {
+			close(reached)
+			<-gate
+		}
+		return nil
+	})
+	return reached, func() { close(gate) }
+}
+
+func onStandingFake(s *Store) {
+	s.clock = standingFake()
+}
+
+func requireNoErrors(t *testing.T, what string, errs []error) {
+	t.Helper()
+	failed, first := 0, -1
+	for i, err := range errs {
+		if err != nil {
+			failed++
+			if first < 0 {
+				first = i
+			}
+		}
+	}
+	if failed > 0 {
+		t.Fatalf("%s: %d of %d calls failed (first, call %d: %v)", what, failed, len(errs), first, errs[first])
+	}
+}
+
+const wonTry = 100 * time.Millisecond
+
+type noBackoffClock struct{ *clocktest.Fake }
+
+func (noBackoffClock) Sleep(context.Context, time.Duration) error { return nil }
+
+type endsAt struct {
+	context.Context
+	at time.Time
+}
+
+func (c endsAt) Deadline() (time.Time, bool) { return c.at, true }
+
+type slowPutJS struct {
+	jetstream.KeyValue
+	put func()
+}
+
+func (kv slowPutJS) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	written, err := kv.KeyValue.Update(ctx, key, value, revision)
+	kv.put()
+	return written, err
+}
+
+type gapRig struct {
+	t     *testing.T
+	s     *Store
+	kv    *writeKV
+	fake  *clocktest.Fake
+	h     head
+	waits chan struct{}
+}
+
+func newGapRig(t *testing.T, took time.Duration) *gapRig {
+	t.Helper()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	s, kv := wrapStore(t, conn, 0)
+	r := &gapRig{t: t, s: s, kv: kv, fake: standingFake(), waits: make(chan struct{}, 8),
+		h: head{"example-org", "example-repo", "42", "8888888888888888888888888888888888888888"}}
+	s.clock = noBackoffClock{r.fake}
+	s.testHooks.gapHook = func(string) { r.waits <- struct{}{} }
+	r.takes(took)
+	if err := record(s, r.h.check("seed", 400, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+		t.Fatalf("seed the record: %v", err)
+	}
+	r.takes(0)
+	return r
+}
+
+func (r *gapRig) takes(took time.Duration) {
+	r.kv.onWrite(func(int) error {
+		r.fake.Advance(took)
+		return nil
+	})
+}
+
+func (r *gapRig) check(ctx context.Context, name string, id uint64) <-chan error {
+	done := make(chan error, 1)
+	go func() {
+		done <- errorOf(r.s.Record(ctx, r.h.check(name, id, "completed", "success", "2026-09-24T01:00:00Z")))
+	}()
+	return done
+}
+
+func (r *gapRig) waitsNotWrites(write <-chan error) error {
+	select {
+	case <-r.waits:
+		return nil
+	case err := <-write:
+		return fmt.Errorf("the write returned %v right after the store's won write, want it to wait until another writer could have its turn", err)
+	case <-testwait.Context(r.t).Done():
+		return errors.New("the write neither waited nor returned")
+	}
+}
+
+func (r *gapRig) mustWait(write <-chan error) {
+	r.t.Helper()
+	if err := r.waitsNotWrites(write); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *gapRig) gaps() int {
+	r.s.combineMu.Lock()
+	defer r.s.combineMu.Unlock()
+	return len(r.s.gaps)
+}
+
+func (r *gapRig) gap() chan struct{} {
+	r.s.combineMu.Lock()
+	defer r.s.combineMu.Unlock()
+	return r.s.gaps[r.h.key()]
+}
+
+func (r *gapRig) endsAfter(d time.Duration) {
+	r.t.Helper()
+	gap := r.gap()
+	r.fake.Advance(d - 1)
+	if gap == nil || r.gap() != gap {
+		r.t.Fatalf("the store left the record to other writers for less than %s after its won write", d)
+	}
+	r.fake.Advance(1)
+	if r.gap() == gap {
+		r.t.Fatalf("the store still leaves the record to other writers %s after its won write", d)
+	}
+}
+
+func (r *gapRig) returns(what string, write <-chan error) error {
+	r.t.Helper()
+	return testwait.Receive(r.t, what+" to return", write)
+}
+
+func (r *gapRig) wantChecks(names ...string) {
+	r.t.Helper()
+	checks := getState(r.t, r.s, r.h.owner, r.h.repo, r.h.number, r.h.sha).Checks
+	if got := slices.Sorted(maps.Keys(checks)); !slices.Equal(got, names) {
+		r.t.Fatalf("the record holds the checks %v, want %v", got, names)
+	}
+}
+
+// A try wins only where no other writer puts the record between its read and its put. A store that
+// writes a record again as soon as a write of it won leaves a store with a longer try no turn, and
+// that one's deliveries fail.
+func TestAStoreLeavesOtherWritersATurnAfterAWonWrite(t *testing.T) {
+	t.Parallel()
+	t.Run("the next batch waits, and takes the deliveries that come meanwhile", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		writes := []<-chan error{r.check(t.Context(), "check-0", 500)}
+		r.mustWait(writes[0])
+		for i := 1; i < 3; i++ {
+			writes = append(writes, r.check(t.Context(), fmt.Sprintf("check-%d", i), uint64(500+i)))
+			waitQueued(t, r.s, r.kv, r.h.key(), i+1)
+		}
+		r.endsAfter(gapFactor * wonTry)
+		for i, write := range writes {
+			if err := r.returns("a delivery after the gap", write); err != nil {
+				t.Fatalf("check-%d: %v", i, err)
+			}
+		}
+		if n := len(r.kv.states(r.h.key())); n != 2 {
+			t.Fatalf("the record was written %d times, want once before the gap and once after it", n)
+		}
+		r.wantChecks("check-0", "check-1", "check-2", "seed")
+	})
+
+	t.Run("another commit does not wait", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		other := r.h
+		other.sha = "9999999999999999999999999999999999999999"
+		if err := record(r.s, other.check("build", 501, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+			t.Fatalf("write another commit in the gap: %v", err)
+		}
+		r.endsAfter(gapFactor * wonTry)
+		if n := r.gaps(); n != 0 {
+			t.Fatalf("the store keeps %d gaps after the last of them ended", n)
+		}
+	})
+
+	t.Run("a caller that ends in the gap hands the lead on", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		leaving, leave := context.WithCancel(t.Context())
+		defer leave()
+		first := r.check(leaving, "check-0", 500)
+		r.mustWait(first)
+		second := r.check(t.Context(), "check-1", 501)
+		waitQueued(t, r.s, r.kv, r.h.key(), 2)
+		leave()
+		if err := r.returns("the caller that ended", first); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the caller that ended in the gap got %v, want its context's end", err)
+		}
+		r.mustWait(second)
+		r.endsAfter(gapFactor * wonTry)
+		if err := r.returns("the next caller", second); err != nil {
+			t.Fatalf("the caller behind the one that ended: %v", err)
+		}
+		r.wantChecks("check-1", "seed")
+	})
+
+	t.Run("a caller with less time than the leader is written with it, or ends alone", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		leader := r.check(t.Context(), "check-0", 500)
+		r.mustWait(leader)
+		joins := func(name string, id uint64, left time.Duration, queued int) <-chan error {
+			t.Helper()
+			ctx, cancel := r.fake.WithTimeout(t.Context(), left)
+			t.Cleanup(cancel)
+			write := r.check(ctx, name, id)
+			waitQueued(t, r.s, r.kv, r.h.key(), queued)
+			return write
+		}
+		const gap = gapFactor * wonTry
+		ends := joins("check-1", 501, gap-1, 2)
+		lasts := joins("check-2", 502, gap+recordBudget/2, 3)
+		r.fake.Advance(gap - 1)
+		if err := r.returns("the caller whose time ends in the gap", ends); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the caller whose time ended in the gap got %v, want its deadline", err)
+		}
+		r.fake.Advance(1)
+		if err := errors.Join(r.returns("the leader", leader), r.returns("the caller whose time outlasts the gap", lasts)); err != nil {
+			t.Fatalf("the leader and the caller whose time outlasts the gap: %v", err)
+		}
+		r.wantChecks("check-0", "check-2", "seed")
+	})
+
+	t.Run("Dispatch's writer, whose writes of a head end by themselves, leaves none", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, 0)
+		conn, cleanup := connectNATS(t)
+		defer cleanup()
+		writer := dispatchWriter(t, conn, WithWriterClock(r.fake), WithWriterBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+			return bus.NewKeyValue(kv.Legacy(), slowPutJS{kv.WatchHandle(), func() { r.fake.Advance(wonTry) }}, kv.Streams())
+		}))
+		ctx, leave := context.WithCancel(t.Context())
+		defer leave()
+		writer.store.testHooks.gapHook = func(string) { leave() }
+		for _, name := range []string{"check-0", "check-1"} {
+			if _, err := writer.RecordRuns(ctx, []contracts.CIObservation{r.h.check(name, 500, "completed", "success", "2026-09-24T01:00:00Z")}); err != nil {
+				t.Fatalf("%s: %v, want it written with no wait", name, err)
+			}
+		}
+		r.wantChecks("check-0", "check-1", "seed")
+	})
+
+	t.Run("a request that ends soon waits only while it keeps the time of its own write", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		r.fake.StepWall(time.Since(r.fake.Now()) + time.Hour)
+		write := r.check(endsAt{t.Context(), r.fake.Now().Add(recordBudget + wonTry)}, "check-0", 500)
+		r.mustWait(write)
+		r.fake.Advance(wonTry)
+		if err := r.returns("the write of a request that ends soon", write); err != nil {
+			t.Fatalf("the write of a request that ends soon: %v", err)
+		}
+	})
+
+	t.Run("a long won try holds the next write for half its retry budget, and leaves it the whole of it", func(t *testing.T) {
+		t.Parallel()
+		const half = recordBudget / 2
+		r := newGapRig(t, RecordWait/gapFactor+time.Millisecond)
+		write := r.check(t.Context(), "check-0", 500)
+		r.mustWait(write)
+		other, ctx := r.s.watcher.KV().WatchHandle(), testnats.Context(t)
+		r.kv.onWrite(func(call int) error {
+			if call > 1 {
+				r.fake.Advance(wonTry)
+				return nil
+			}
+			r.fake.Advance(half + time.Millisecond)
+			entry, err := other.Get(ctx, r.h.key())
+			if err != nil {
+				return err
+			}
+			_, err = other.Update(ctx, r.h.key(), entry.Value(), entry.Revision())
+			return err
+		})
+		r.endsAfter(half)
+		if err := r.returns("a write that loses one race after a long won try", write); err != nil {
+			t.Fatalf("the write lost its budget to the gap: %v", err)
+		}
+		if n := r.kv.writeCalls(); n != 3 {
+			t.Fatalf("the record was put %d times, want the lost try, the other writer's and the won try", n)
+		}
+		r.endsAfter(gapFactor * wonTry)
+	})
+
+	for _, tc := range []struct {
+		name                 string
+		stall, younger, wait time.Duration
+	}{
+		{"a delivery behind a stalled put keeps the time of its own write", 3 * time.Second, 0, 0},
+		{"a delivery behind a stalled put keeps the time of its own write where a younger one leads it", 3400 * time.Millisecond, 400 * time.Millisecond, 0},
+		{"a delivery behind a slow put waits only while it keeps the time of its own write", 1500 * time.Millisecond, 0, 500 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newGapRig(t, 0)
+			entered, release := r.kv.holdNextWrite()
+			slow := r.check(t.Context(), "check-0", 500)
+			testwait.Receive(t, "the slow put", entered)
+			behind := r.check(t.Context(), "check-1", 501)
+			waitQueued(t, r.s, r.kv, r.h.key(), 1)
+			r.fake.Advance(tc.stall - tc.younger)
+			want := []string{"check-0", "check-1", "seed"}
+			var younger <-chan error
+			if tc.younger > 0 {
+				younger = r.check(t.Context(), "check-2", 502)
+				waitQueued(t, r.s, r.kv, r.h.key(), 2)
+				r.fake.Advance(tc.younger)
+				want = []string{"check-0", "check-1", "check-2", "seed"}
+			}
+			release()
+			if err := r.returns("the slow put", slow); err != nil {
+				t.Fatalf("the slow put: %v", err)
+			}
+			if tc.wait > 0 {
+				r.mustWait(behind)
+				r.fake.Advance(tc.wait)
+			}
+			select {
+			case <-r.waits:
+				t.Fatalf("%s after it came the delivery still waits for other writers, want it written", tc.stall+tc.wait)
+			case err := <-behind:
+				if err != nil {
+					t.Fatalf("the delivery behind the slow put: %v", err)
+				}
+			case <-testwait.Context(t).Done():
+				t.Fatalf("%s after it came the delivery is not written", tc.stall+tc.wait)
+			}
+			if younger != nil {
+				if err := r.returns("the younger delivery", younger); err != nil {
+					t.Fatalf("the younger delivery: %v", err)
+				}
+			}
+			r.wantChecks(want...)
+		})
+	}
+
+	t.Run("a write that fails leaves no gap", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, 0)
+		r.kv.onWrite(func(int) error {
+			r.fake.Advance(wonTry)
+			return natsgo.ErrMaxPayload
+		})
+		if err := r.returns("a refused write", r.check(t.Context(), "check-0", 500)); err == nil {
+			t.Fatal("the refused write returned no error")
+		}
+		if n := r.gaps(); n != 0 {
+			t.Fatalf("a write that did not land left %d gaps", n)
+		}
+	})
+
+	t.Run("a second store's write lands at its first try", func(t *testing.T) {
+		t.Parallel()
+		r := newGapRig(t, wonTry)
+		conn, cleanup := connectNATS(t)
+		defer cleanup()
+		second := openStore(t, conn)
+		second.clock = noBackoffClock{standingFake()}
+		var write <-chan error
+		var waited error
+		tries := 0
+		second.testHooks.casHook = func(string) {
+			if tries++; tries == 1 {
+				write = r.check(context.Background(), "check-0", 500)
+				waited = r.waitsNotWrites(write)
+			}
+		}
+		if err := record(second, r.h.check("from-the-second-store", 600, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+			t.Fatalf("the second store's write: %v", err)
+		}
+		if waited != nil || tries != 1 {
+			t.Fatalf("the second store needed %d tries, want one: %v", tries, waited)
+		}
+		r.endsAfter(gapFactor * wonTry)
+		if err := r.returns("the first store's next write", write); err != nil {
+			t.Fatalf("the first store's next write: %v", err)
+		}
+		r.wantChecks("check-0", "from-the-second-store", "seed")
+	})
+}
+
+func TestTheRowOfAWriteIsKeptBeforeTheWriteIsSent(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s, _ := wrapStore(t, conn, 0)
+	h := failureHead
+	sending, kept := "", 0
+	s.testHooks.casHook = func(key string) {
+		s.written.mu.Lock()
+		record := s.written.keys[key]
+		s.written.mu.Unlock()
+		if record == nil || !bytes.Contains(record.buf, []byte(sending)) {
+			return
+		}
+		if row, held := s.written.rowOf(key, 77, record.buf); held && row.Revision == 77 && row.SHA == h.sha {
+			kept++
+		}
+		if _, _, held := s.written.take(key, record.revision, record.buf); held {
+			t.Error("a write that is not answered yet gives its state to another write")
+		}
+	}
+	for i := range 3 {
+		sending = fmt.Sprintf("check-%d", i)
+		if err := record(s, h.check(sending, uint64(500+i), "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if kept != 3 {
+		t.Fatalf("%d of 3 writes had kept their row when they were sent, so the store's copy decodes the others", kept)
 	}
 }

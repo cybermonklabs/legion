@@ -2,28 +2,18 @@ package secretstore
 
 import (
 	"context"
+	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// Config is one store's configuration, as its Backend parsed it from the broker's environment.
 type Config interface {
-	// Store is the store's name, BROKER_SECRETS_STORE's value (Backend.Name).
 	Store() string
-	// Prefix is BROKER_SECRETS_PREFIX, the namespace every agent secret's name starts with.
 	Prefix() string
-	// Settings is the store's own fields of GET /v1/settings, by JSON name, each "" left out:
-	// settingsfields.Of of the store's SettingsFields struct.
+	KeySelection() string
 	Settings() map[string]string
-	// SecondPrefix is BROKER_SECRETS_SECOND_PREFIX as the store read it (SecondPrefixVariable),
-	// "" for none: the prefix a move of the store leaves or reaches, which config.Load holds to
-	// what any two prefixes keep. A store that refuses the variable answers "".
 	SecondPrefix() string
-	// SourcePrefixes are the prefixes every source the store answers (Listing.Source) begins with
-	// for a secret under Prefix and for one under SecondPrefix, second "" when SecondPrefix is:
-	// the forms the grant re-checks compare a frozen source in (requests' sourceRule), since a
-	// store's source can carry a lead of its own before the secret's name. A store whose sources
-	// begin with no fixed prefix answers "" for both, and must refuse a second prefix.
 	SourcePrefixes() (prefix, second string)
 }
 
@@ -45,66 +35,60 @@ type Config interface {
 // serves, and removes it once its database holds no such source under the old prefix.
 const SecondPrefixVariable = "BROKER_SECRETS_SECOND_PREFIX"
 
-// Opened is a store Backend.OpenStore opened: the Store, the credentials it reads with as the
-// broker's boot line names them, and Close, which releases its client and may be nil.
+type OpenEnv struct {
+	Log      *slog.Logger
+	Database Database
+	Now      func() time.Time
+}
+
+type Database interface {
+	InTx(ctx context.Context, fn func(Tx) error) error
+}
+
+type Tx interface {
+	Exec(ctx context.Context, sql string, args ...any) error
+	QueryRow(ctx context.Context, sql string, args ...any) Row
+}
+
+type Row interface {
+	Scan(dest ...any) error
+}
+
 type Opened struct {
 	Store       Store
 	Credentials string
 	Close       func() error
+	Writer      BrokerWriter
 }
 
-// HelpRow is one variable of the agent-secrets CLI's environment table: its name, and its
-// description as lines broken where the store chooses, which the CLI indents under the table's
-// description column.
+type BrokerWriter interface {
+	Describe(ctx context.Context, id string, opts ReadOptions) (Listing, error)
+	PrepareCreate(id string, tags map[string]string) Create
+	CurrentTags(ctx context.Context, id string) (HeldTags, error)
+	SetTags(ctx context.Context, id string, held HeldTags, tags map[string]string, check TagCheck) error
+	Set(ctx context.Context, id, value string) error
+}
+
 type HelpRow struct {
 	Variable string
 	Lines    []string
 }
 
-// Backend is a store's entry in the registry (secretstore/backends): what cipherd and the
-// agent-secrets CLI know of a store beyond its Store. No package outside the store's own, the
-// registry and the test-support packages names a store (TestEachStoreStaysInItsPackage); each
-// reads it through this.
 type Backend interface {
-	// Name is the store's BROKER_SECRETS_STORE value and the store field of GET /v1/settings.
 	Name() string
-	// ID is the store's short name: its package's and its registry file's name, the suffix of the
-	// build tag that leaves it out (cipher_no_<id>), and the subtest name of every test that runs
-	// on each store.
 	ID() string
-	// ServiceSDKs are the import path prefixes of the store's service SDK. No package of the
-	// module but the store's own, the registry and the test-support packages imports them outside
-	// its tests (TestEachStoreStaysInItsPackage), so a build that leaves the store out links none
-	// of them (TestABuildWithoutAStoreLinksNoneOfItsSDK).
 	ServiceSDKs() []string
-	// Development is true for a store that serves tests and local runs alone, with which cipherd
-	// accepts its development-only settings.
 	Development() bool
-	// RereadBudget is the whole fleet's budget of rereads on this store (DefaultRereadBudget, or a
-	// budget the store's own quota sets).
 	RereadBudget() ratelimit.Limit
-	// Variables are the BROKER_* variables only this store reads; config.Load refuses each with
-	// another store.
 	Variables() []string
-	// ParseConfig reads the store's configuration from getenv, prefix being
-	// BROKER_SECRETS_PREFIX, and refuses one the store cannot read with, naming the variable. It
-	// takes a stand on SecondPrefixVariable too: a store whose sources a move to another prefix
-	// keeps reads a set value, held to its prefix form where it has one, and answers it as
-	// Config.SecondPrefix; a store whose sources such a move changes refuses every value.
+	OpenVariables() []string
 	ParseConfig(prefix string, getenv func(string) string) (Config, error)
-	// OpenStore opens the store cfg, a Config this Backend parsed, describes.
-	OpenStore(ctx context.Context, cfg Config) (Opened, error)
+	ParseOpen(cfg Config, getenv func(string) string) (Config, error)
+	OpenStore(ctx context.Context, cfg Config, env OpenEnv) (Opened, error)
 
-	// Kind is the store's kind as the agent-secrets CLI's lines name it ("AWS Secrets Manager").
 	Kind() string
-	// Place is where the broker's settings s put the agent secrets, as a line names it after
-	// Kind ("account <id> in <region>"), "" where they name nowhere.
 	Place(s Settings) string
-	// OpenWriter checks s, then signs in as the CLI's caller and opens the store's writer.
 	OpenWriter(ctx context.Context, s Settings, opts WriterOptions) (Writer, error)
-	// HelpRows are this store's rows of the CLI's environment table, none for a store that reads
-	// no variable of the CLI's; the CLI lays the table out.
 	HelpRows() []HelpRow
-	// ProfileHint is this store's clause of the CLI's --profile refusal; false for none.
 	ProfileHint() (ProfileHint, bool)
 }

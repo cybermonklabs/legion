@@ -1,21 +1,5 @@
 package proxyrules
 
-// FuzzAirlock drives every exported function of proxyrules against the Lean copy of exactly those
-// functions (lean/Airlock/Model.lean): Validate, Admit, Decide and Rewrite on each generated case,
-// and on its rules, kinds, bindings and headers Lookup, Kind, KindOf, HostsOf, HeaderNames,
-// HostBound, HostShapeOK, AllowHosts, Covers, Outside, CheckKind, SwapForScan and Carries. Every
-// call goes to both sides and the two answers must be the same value, so a change on one side
-// that is not made on the other is a test failure here rather than a surprise in production.
-// FuzzKindProfiles (airlock_profiles_fuzz_test.go) does the same for the kinds and profiles
-// the policy load reads. This file is in package proxyrules, not package proxyrules_test: the
-// generator and the wire shapes sit beside the code they mirror, and the comparison reaches the
-// functions with nothing in between.
-//
-// The copy answers through one function of it (Airlock.Link.serveLine) and one line protocol
-// (packages/envoy/leanwire), in one of two ways: linked into this test binary by cgo in the leanlink
-// build (lean_link_test.go), and otherwise as the airlock-model program AIRLOCK_MODEL names, over
-// a pipe.
-
 import (
 	"encoding/base64"
 	"strconv"
@@ -23,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/modelbytes"
 	"github.com/sjawhar/envoy/leanwire"
 )
 
@@ -36,7 +21,7 @@ const skipNoModel = "AIRLOCK_MODEL names no built airlock-model, and this build 
 
 // airlockCopy is the Lean copy every comparison of this package talks to: the program
 // AIRLOCK_MODEL names, or, in the leanlink build, the copy lean_link_test.go links.
-var airlockCopy = leanwire.NewCopy("AIRLOCK_MODEL")
+var airlockCopy = modelbytes.NewCopy("AIRLOCK_MODEL")
 
 // wireCase is one generated case: rules, a grant, the grant's value and a request, the
 // package's own types, which encoding/json writes with every field the copy's reader expects.
@@ -99,6 +84,26 @@ func probeAllowHosts(allow []Allow) probe {
 
 func probeCovers(old []Allow, row Allow) probe {
 	return probe{Call: map[string]any{"fn": "Covers", "old": old, "row": row}, Answer: Covers(old, row)}
+}
+
+func probeCheckRow(row Allow) probe {
+	return probe{Call: map[string]any{"fn": "CheckRow", "row": row}, Answer: errorAnswer(CheckRow(row))}
+}
+
+func probeCanonicalScope(k Kind) probe {
+	return probe{Call: map[string]any{"fn": "CanonicalScope", "kind": k}, Answer: k.CanonicalScope()}
+}
+
+func probeOperation(rules Rules, g Grant, r *Request) probe {
+	return probe{Call: map[string]any{"fn": "Operation", "rules": rules, "grant": g, "request": r}, Answer: Operation(rules, g, r)}
+}
+
+func probePathUnder(prefix string, r *Request) probe {
+	return probe{Call: map[string]any{"fn": "PathUnder", "prefix": prefix, "request": r}, Answer: PathUnder(prefix, r)}
+}
+
+func probeShellName(name string) probe {
+	return probe{Call: map[string]any{"fn": "ShellName", "name": name}, Answer: ShellName(name)}
 }
 
 func probeOutside(old, rows []Allow) probe {
@@ -166,6 +171,8 @@ func caseProbes(c wireCase) []probe {
 		probeAdmit(rules, g, r),
 		probeDecide(rules, g, c.Value, r),
 		probeRewrite(rules, g, c.Value, r),
+		probeOperation(rules, g, r),
+		probePathUnder("/", r),
 		probeLookup(rules, g.Secret),
 		probeHostsOf(rules, g.Secret),
 		probeKindOf(rules, nil),
@@ -174,6 +181,10 @@ func caseProbes(c wireCase) []probe {
 	for _, k := range kindsOf(rules) {
 		probes = append(probes, probeKind(rules, k.Name), probeCheckKind(k), probeHeaderNames(k),
 			probeHostBound(k.Hosts, r.ConnectHost), probeAllowHosts(k.Allow), probeSwapForScan(k, g.Placeholder, r))
+		probes = append(probes, probeCanonicalScope(k))
+		for _, row := range k.Allow {
+			probes = append(probes, probeCheckRow(row), probePathUnder(row.PathPrefix, r))
+		}
 		for _, h := range k.Hosts {
 			probes = append(probes, probeHostShapeOK(h))
 		}
@@ -216,14 +227,14 @@ func (s *src) raw() string {
 	return x
 }
 
-func (s *src) text() string { return strings.ToValidUTF8(s.raw(), "") }
+func (s *src) text() string { return s.raw() }
 
 func (s *src) pick(pool []string) string {
 	i := int(s.u8())
 	if i%8 == 7 {
 		return s.text()
 	}
-	return pool[(i/8)%len(pool)] // i%8 picked the escape; i/8 reaches every entry
+	return pool[(i/8)%len(pool)]
 }
 
 // port returns a portPool entry, or (1 in 8) a free 16-bit draw, so the comparison covers
@@ -233,7 +244,7 @@ func (s *src) port() uint16 {
 	if i%8 == 7 {
 		return uint16(s.u8())<<8 | uint16(s.u8())
 	}
-	return portPool[(i/8)%len(portPool)] // i%8 picked the escape; i/8 reaches every entry
+	return portPool[(i/8)%len(portPool)]
 }
 
 var (
@@ -320,7 +331,7 @@ func (s *src) piece(g Grant, value string, allowRaw bool) string {
 		return "Bearer "
 	case 6:
 		if allowRaw {
-			return s.raw() // may be invalid UTF-8: only used inside Basic payloads
+			return s.raw()
 		}
 		return s.text()
 	default:
@@ -398,7 +409,7 @@ func (s *src) allow(hostOdds byte) []Allow {
 func (s *src) kind() Kind {
 	k := Kind{Name: s.pick(kindNamePool)}
 	k.Hosts = s.list(int(s.u8()%3), func() string { return s.pick(hostPool) })
-	switch s.u8() % 3 { // nil: the default ["authorization"]; empty: no header; or names
+	switch s.u8() % 3 {
 	case 1:
 		k.Headers = []string{}
 	case 2:
@@ -430,8 +441,84 @@ func (s *src) rawPath(path string) string {
 	}
 }
 
+type exactRouteTrial struct {
+	name    string
+	row     Allow
+	method  string
+	path    string
+	query   string
+	rawPath string
+	refusal string
+	invalid bool
+}
+
+var exactRouteTrials = func() []exactRouteTrial {
+	const (
+		item  = "/v1/item"
+		query = "view=full"
+		deny  = "not allowed by rule"
+	)
+	exact := Allow{Method: "GET", PathExact: item, QueryExact: NewExactQuery(query)}
+	empty := Allow{Method: "GET", PathExact: item, QueryExact: NewExactQuery("")}
+	anyQuery := Allow{Method: "GET", PathExact: item}
+	prefix := Allow{Method: "GET", PathPrefix: item}
+	override := Allow{Method: "GET", PathExact: item, QueryExact: NewExactQuery("_method=DELETE")}
+	return []exactRouteTrial{
+		{name: "matching GET", row: exact, method: "GET", path: item, query: query},
+		{name: "decoded path", row: exact, method: "GET", path: item, rawPath: "/v1/%69tem", query: query},
+		{name: "descendant", row: exact, method: "GET", path: item + "/details", query: query, refusal: deny},
+		{name: "adjacent name", row: exact, method: "GET", path: item + "s", query: query, refusal: deny},
+		{name: "different query", row: exact, method: "GET", path: item, query: "view=summary", refusal: deny},
+		{name: "missing query", row: exact, method: "GET", path: item, refusal: deny},
+		{name: "duplicate parameter", row: exact, method: "GET", path: item, query: query + "&" + query, refusal: deny},
+		{name: "different raw encoding", row: exact, method: "GET", path: item, query: "view=%66ull", refusal: deny},
+		{name: "POST", row: exact, method: "POST", path: item, query: query, refusal: deny},
+		{name: "empty query accepts no query", row: empty, method: "GET", path: item},
+		{name: "empty query refuses a query", row: empty, method: "GET", path: item, query: query, refusal: deny},
+		{name: "omitted query accepts a query", row: anyQuery, method: "GET", path: item, query: query},
+		{name: "omitted query accepts no query", row: anyQuery, method: "GET", path: item},
+		{name: "legacy prefix accepts a descendant and a different query", row: prefix, method: "GET", path: item + "/details", query: "view=summary"},
+		{name: "legacy prefix refuses an adjacent path", row: prefix, method: "GET", path: item + "s", refusal: deny},
+		{name: "encoded slash", row: anyQuery, method: "GET", path: item, rawPath: "/v1%2fitem", refusal: "path has an encoded slash"},
+		{name: "matching method override query", row: override, method: "GET", path: item, query: "_method=DELETE", refusal: "request carries a method override parameter"},
+		{name: "missing path", row: Allow{Method: "GET"}, method: "GET", path: item, refusal: deny, invalid: true},
+		{name: "both paths", row: Allow{Method: "GET", PathPrefix: "/v1", PathExact: item}, method: "GET", path: item, refusal: deny, invalid: true},
+		{name: "query on prefix", row: Allow{Method: "GET", PathPrefix: item, QueryExact: NewExactQuery(query)}, method: "GET", path: item, query: query, refusal: deny, invalid: true},
+	}
+}()
+
+func (c exactRouteTrial) caseFor(onProfile bool) wireCase {
+	const host = "api.example.com"
+	kind := Kind{Name: "example", Hosts: []string{host}, Allow: []Allow{c.row}}
+	binding := Binding{Name: "KEY", Kind: kind.Name}
+	if onProfile {
+		kind.Allow = []Allow{{Method: c.method, PathPrefix: "/v1"}}
+		binding.Allow = []Allow{c.row}
+	}
+	r := &Request{
+		ConnectHost: host, ConnectPort: 443, SNI: host, HostHeader: host,
+		Method: c.method, Path: c.path, RawPath: c.rawPath, Query: c.query,
+		Headers: [][2]string{{"Authorization", "Bearer example-placeholder"}},
+	}
+	if r.RawPath == "" {
+		r.RawPath = r.Path
+	}
+	return wireCase{
+		Rules: Rules{Kinds: []Kind{kind}, Names: []Binding{binding}},
+		Grant: Grant{Secret: binding.Name, Placeholder: "example-placeholder"},
+		Value: "example-value", Request: r,
+	}
+}
+
+const exactSeedPrefix = "exact:"
+
 func genCase(data []byte) wireCase {
 	s := &src{b: data}
+	if draws, ok := bytes.CutPrefix(data, []byte(exactSeedPrefix)); ok {
+		s.b = draws
+		trial := exactRouteTrials[int(s.u8())%len(exactRouteTrials)]
+		return trial.caseFor(s.u8()%2 == 1)
+	}
 	rules := Rules{Kinds: []Kind{}, Names: []Binding{}}
 	for n := int(s.u8() % 4); n > 0; n-- {
 		rules.Kinds = append(rules.Kinds, s.kind())
@@ -463,10 +550,6 @@ func genCase(data []byte) wireCase {
 	}
 	r.Query = s.compose(g, value, false)
 	r.Body = s.compose(g, value, false)
-	// One request in four carries a method override header, and one in four a method override
-	// parameter in its query, before or after what the query held, so check's refusal of each
-	// under a kind or a profile with an allow list is reached from both sides. These draws are
-	// the last of the case: a byte string that has run out answers 0 here, and 0 adds nothing.
 	if s.u8()%4 == 1 {
 		r.Headers = append(r.Headers, [2]string{s.pick(overridePool), s.compose(g, value, false)})
 	}
@@ -478,12 +561,6 @@ func genCase(data []byte) wireCase {
 	}
 	return wireCase{Rules: rules, Grant: g, Value: value, Request: r}
 }
-
-// allValidUTF8: the wire (JSON) and the model (Lean String) carry only valid UTF-8, so a
-// case with a byte string that is not is out of scope — Go would send it as U+FFFD and the
-// two sides would be compared on different strings. Basic payloads may still decode to
-// invalid UTF-8, which is a case both sides do handle, and basicPayload refuses alike.
-func allValidUTF8(c wireCase) bool { return leanwire.ValidUTF8(c) }
 
 // compare sends every call one case makes (caseProbes) to both sides and fails t when the two
 // answer any of them differently.
@@ -501,16 +578,30 @@ func FuzzAirlock(f *testing.F) {
 	if !airlockCopy.Available() {
 		f.Skip(skipNoModel)
 	}
+	rules := Rules{
+		Kinds: []Kind{{Name: "hostless"}, {Name: "named", Hosts: []string{"example.com"}}},
+		Names: []Binding{{Name: "invalid", Kind: "missing"}, {Name: "empty", Kind: "hostless"}, {Name: "token", Kind: "named"}},
+	}
+	for _, g := range []Grant{{Secret: "token"}, {Secret: "missing", Placeholder: "PH"},
+		{Secret: "invalid", Placeholder: "PH"}, {Secret: "empty", Placeholder: "PH"}} {
+		airlockCopy.Compare(f, []probe{
+			probeAdmit(rules, g, nil),
+			probeDecide(rules, g, "value", nil),
+			probeRewrite(rules, g, "value", nil),
+			probeOperation(rules, g, nil),
+		})
+	}
 	for _, c := range anthropicCases() {
 		compare(f, c)
 	}
-	f.Add([]byte{}) // the empty byte string: no kind, no binding, no header, every pool at its head
-	f.Fuzz(func(t *testing.T, data []byte) {
-		c := genCase(data)
-		if !allValidUTF8(c) {
-			t.Skip()
+	for i := range exactRouteTrials {
+		for placement := range 2 {
+			f.Add(append([]byte(exactSeedPrefix), byte(i), byte(placement)))
 		}
-		compare(t, c)
+	}
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		compare(t, genCase(data))
 	})
 }
 
@@ -582,9 +673,6 @@ func TestModelAgreesOnHostShapes(t *testing.T) {
 					Value:   "the-value",
 					Request: &Request{ConnectHost: "slack.com", ConnectPort: 443, Method: "GET", Path: "/", RawPath: "/", SNI: "slack.com", HostHeader: "slack.com", Headers: [][2]string{}},
 				}
-				if !allValidUTF8(c) {
-					t.Skip("the case does not go over the wire as valid UTF-8")
-				}
 				compare(t, c)
 				if valid := Validate(c.Rules) == nil; valid != HostShapeOK(host) {
 					t.Errorf("both sides call the rules valid=%v for host %q, and HostShapeOK says %v", valid, host, HostShapeOK(host))
@@ -592,4 +680,47 @@ func TestModelAgreesOnHostShapes(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAirlockPreservesRequestBytes(t *testing.T) {
+	if !airlockCopy.Available() {
+		t.Skip(skipNoModel)
+	}
+	rules := Rules{
+		Kinds: []Kind{{Name: "example", Hosts: []string{"example.com"}}},
+		Names: []Binding{{Name: "token", Kind: "example"}},
+	}
+	g := Grant{Secret: "token", Placeholder: "PH"}
+	base := Request{ConnectHost: "example.com", ConnectPort: 443, SNI: "example.com",
+		HostHeader: "example.com", Method: "GET", Path: "/things", RawPath: "/things",
+		Headers: [][2]string{{"Authorization", "PH"}}}
+	cases := []struct {
+		name   string
+		change func(*Request)
+	}{
+		{"path", func(r *Request) { r.Path += "/\xff�" }},
+		{"raw path", func(r *Request) { r.RawPath += "/\xff" }},
+		{"query", func(r *Request) { r.Query = "x=\xff" }},
+		{"body", func(r *Request) { r.Body = "\xff" }},
+		{"header value", func(r *Request) { r.Headers = [][2]string{{"Authorization", "\xffPH�"}} }},
+		{"header name", func(r *Request) { r.Headers = [][2]string{{"X-Private\xff", "\xff"}} }},
+		{"method", func(r *Request) { r.Method += "\xff" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := base
+			tc.change(&r)
+			compare(t, wireCase{Rules: rules, Grant: g, Value: "the-value", Request: &r})
+		})
+	}
+	kind := Kind{Ways: []string{WaySwap}, Variables: []string{"X\xff"}}
+	r := base
+	r.Headers = [][2]string{{"Authorization", "x\xffé�"}}
+	airlockCopy.Compare(t, []probe{
+		probeQuote("\xffé�"),
+		probeCheckKind(kind),
+		probeSwapForScan(kind, "", &r),
+		probeCarries("\xff", "�"),
+		probeCarries("\xff", "x\xff"),
+	})
 }

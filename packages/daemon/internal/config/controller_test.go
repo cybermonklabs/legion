@@ -1,7 +1,5 @@
 package config
 
-//ci:reads deploy/kubernetes/daemon/controller.yaml.example TestLoadControllerReadsTheShippedExample LoadController reads it (config.ControllerConfigExample, joined)
-
 import (
 	"os"
 	"path/filepath"
@@ -10,8 +8,6 @@ import (
 	"testing"
 )
 
-// controllerFile writes a controller.yaml holding body into a directory of the test's own and
-// returns its path.
 func controllerFile(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "controller.yaml")
@@ -21,7 +17,6 @@ func controllerFile(t *testing.T, body string) string {
 	return path
 }
 
-// requiredControllerKeys are the five keys `legion controller start` cannot run without.
 const requiredControllerKeys = `project: demo
 daemon_url: http://daemon.test:13370
 operator_token_file: ./operator-token
@@ -29,9 +24,6 @@ envoy_url: http://envoy.test:9020
 nats_urls: [nats://a:4222]
 `
 
-// Every path key resolves against the file's own directory, `~` included (no tilde expansion, the
-// daemon loader's rule); the Dispatch URL is a base URL; nats_urls is a set; the daemon URL loses
-// its trailing slash.
 func TestLoadControllerReadsEveryKey(t *testing.T) {
 	path := controllerFile(t, `project: demo
 daemon_url: http://daemon.test:13370/
@@ -39,6 +31,7 @@ operator_token_file: operator-token
 envoy_url: http://envoy.test:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://a:4222, nats://b:4222, nats://a:4222]
+native_nats_urls: [wss://a.example.com:443, wss://b.example.com:443]
 nats_nkey_seed_file: secrets/legion-pane.nk
 dispatch_url: https://d.test/
 dispatch_token_file: ~/dispatch-token
@@ -60,6 +53,7 @@ state_dir: ./state
 		EnvoyURL:          "http://envoy.test:9020",
 		EnvoyTokenFile:    filepath.Join(dir, "envoy-token"),
 		NatsURLs:          []string{"nats://a:4222", "nats://b:4222"},
+		NativeNatsURLs:    []string{"wss://a.example.com:443", "wss://b.example.com:443"},
 		NatsNkeySeedFile:  filepath.Join(dir, "secrets", "legion-pane.nk"),
 		DispatchURL:       "https://d.test",
 		DispatchTokenFile: filepath.Join(dir, "~", "dispatch-token"),
@@ -73,8 +67,6 @@ state_dir: ./state
 	}
 }
 
-// `--daemon-url` wins over the file's daemon_url, validated and trimmed the same way. It keeps a
-// base path because the controller appends its routes there, but refuses a query or fragment.
 func TestLoadControllerTakesTheDaemonURLOverride(t *testing.T) {
 	path := controllerFile(t, requiredControllerKeys)
 	got, err := LoadController(path, "http://127.0.0.1:13370/tenant//")
@@ -97,8 +89,6 @@ func TestLoadControllerTakesTheDaemonURLOverride(t *testing.T) {
 	}
 }
 
-// The value an operator copies from the cluster's legion.yaml is sanitized exactly as the daemon
-// sanitizes its own project, so both name the same controller token.
 func TestLoadControllerSanitizesTheProjectAsTheDaemonDoes(t *testing.T) {
 	path := controllerFile(t, strings.Replace(requiredControllerKeys, "project: demo", "project: sjawhar/Legion", 1))
 	got, err := LoadController(path, "")
@@ -125,7 +115,7 @@ func TestLoadControllerRefuses(t *testing.T) {
 	}{
 		{"a file that is not a mapping", "- a\n- b\n", "controller.yaml must be a mapping"},
 		{"an unknown key", requiredControllerKeys + "runtime: kubernetes\n",
-			`unknown key "runtime" in the controller configuration; legion controller start reads only project, daemon_url, operator_token_file, envoy_url, envoy_token_file, nats_urls, nats_nkey_seed_file, dispatch_url, dispatch_token_file, dispatch_token_broker, instructions, omp_invocation, omp_launch_prefix, state_dir — see deploy/kubernetes/daemon/controller.yaml.example`},
+			`unknown key "runtime" in the controller configuration; legion controller start reads only project, daemon_url, operator_token_file, envoy_url, envoy_token_file, nats_urls, native_nats_urls, nats_nkey_seed_file, dispatch_url, dispatch_token_file, dispatch_token_broker, instructions, omp_invocation, omp_launch_prefix, state_dir — see deploy/kubernetes/daemon/controller.yaml.example`},
 		{"no project", without("project"), "project is required in the controller configuration"},
 		{"no daemon_url", without("daemon_url"), "daemon_url is required in the controller configuration"},
 		{"no operator_token_file", without("operator_token_file"), "operator_token_file is required in the controller configuration"},
@@ -171,11 +161,6 @@ func TestLoadControllerRefuses(t *testing.T) {
 	}
 }
 
-// A controller whose machine proves an identity of its own mints its own Dispatch token and
-// writes it under its state directory, so its configuration names no token file at all
-// (dispatch://INFRA-884/spec: the controller writes to Dispatch with its own token and its
-// configuration names no token file). Loading reads no environment, so dispatch_url alone is a
-// configuration the loader takes and the start decides on.
 func TestLoadControllerTakesADispatchURLWithNoTokenFile(t *testing.T) {
 	got, err := LoadController(controllerFile(t, requiredControllerKeys+"dispatch_url: https://d.test\n"), "")
 	if err != nil {
@@ -186,10 +171,6 @@ func TestLoadControllerTakesADispatchURLWithNoTokenFile(t *testing.T) {
 	}
 }
 
-// The file's own way of saying that the controller's Dispatch credential is this machine's
-// identity, traded at the secrets broker: `dispatch_token_broker`, the alternative to
-// `dispatch_token_file`. The loader reads no environment, so it takes the key and nothing more;
-// `legion controller start` makes the trade it names.
 func TestLoadControllerTakesTheBrokerAsTheDispatchCredential(t *testing.T) {
 	got, err := LoadController(controllerFile(t, requiredControllerKeys+"dispatch_url: https://d.test\ndispatch_token_broker: true\n"), "")
 	if err != nil {
@@ -201,7 +182,6 @@ func TestLoadControllerTakesTheBrokerAsTheDispatchCredential(t *testing.T) {
 	}
 }
 
-// Two unknown keys are both named, in file order.
 func TestLoadControllerNamesEveryUnknownKey(t *testing.T) {
 	_, err := LoadController(controllerFile(t, requiredControllerKeys+"runtime: tmux\nport: 1\n"), "")
 	if err == nil || !strings.Contains(err.Error(), `unknown key "runtime"`) || !strings.Contains(err.Error(), `; unknown key "port"`) {
@@ -209,8 +189,6 @@ func TestLoadControllerNamesEveryUnknownKey(t *testing.T) {
 	}
 }
 
-// The example every refusal points at loads, so an operator who copies it starts from a file the
-// command accepts.
 func TestLoadControllerReadsTheShippedExample(t *testing.T) {
 	example := filepath.Join("..", "..", "..", "..", ControllerConfigExample)
 	got, err := LoadController(example, "")

@@ -30,6 +30,8 @@
 -- hand, with the daemon stopped, is `alter table pod_wake_backstops drop column armed_at;` and
 -- `delete from schema_version where version = 20261119232419;`, after which the roll-forward
 -- runs this file again.
+--
+-- It carries no way back: rolling the image back needs no statement.
 alter table pod_wake_backstops add column armed_at timestamptz;
 update pod_wake_backstops set armed_at = due_at;
 alter table pod_wake_backstops alter column armed_at set default now(), alter column armed_at set not null;

@@ -1,20 +1,21 @@
 import { beforeAll, expect, test } from "bun:test";
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts";
-
+import {
+  CHECK_CI_CASES_ENDED,
+  CHECK_CI_CASES_NOT_ENDED,
+  DELETED_POST_DELIVERY_ERROR,
+  type DispatchEvent,
+} from "@legion/contracts";
 import { issue } from "../../__tests__/issue-picks";
-import type { DispatchEvent } from "../../api/types";
-import { activityDescription } from "../activity/activity-model";
+import { activityDescription, buildActivityItems } from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { eventDescription } from "./event-description";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The record an ask event's question is: the ask itself, on its issue. */
-const ASK_SOURCE = { id: "ask-1", issue: "CORE-1", kind: "ask" } as const;
+const ASK_SOURCE = { document: undefined, id: "ask-1", issue: "CORE-1", kind: "ask" } as const;
 
 function commentEvent(type: "comment.reopened" | "comment.edited"): DispatchEvent {
   return {
@@ -108,9 +109,214 @@ test("a recorded deploy names its program and build without claiming a check pas
   ]);
 });
 
-// A result's role is the one the recording session holds on the issue it recorded on, and empty
-// where it holds none there. The line names that issue in place of a role named "", and a
-// person, who holds no role, reads as a person. The Activity tab's line: activity-model.test.ts.
+const closedPullRequest: Extract<DispatchEvent, { type: "issue.pull_request_closed" }> = {
+  actor: { id: "pull-request-close", kind: "system" },
+  created_at: "2026-09-19T00:00:00Z",
+  id: 91,
+  issue_key: "CORE-1",
+  notify: false,
+  payload: {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    rule: "done",
+    status: "done",
+    since: "2026-09-10T12:00:00Z",
+    comment_id: 123,
+    comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
+  },
+  seq: 4,
+  type: "issue.pull_request_closed",
+};
+
+test("both event views name the closed pull request and why Dispatch closed it", () => {
+  const { since } = closedPullRequest.payload;
+  const link = {
+    prose: "[acme/widgets#42](https://github.com/acme/widgets/pull/42)",
+    source: undefined,
+    taskComments: WHOLE_TEXT,
+    tree: undefined,
+  };
+  for (const [rule, status, reason] of [
+    ["done", "done", `its issue had been done since ${since}`],
+    ["backlog", "backlog", `its issue had been in backlog since ${since}`],
+    ["idle", "in_progress", "nobody changed it for 7 days"],
+  ] as const) {
+    const closed = {
+      ...closedPullRequest,
+      payload: { ...closedPullRequest.payload, rule, status },
+    };
+    expect(eventDescription(closed)).toEqual(["Closed pull request ", link, `: ${reason}`]);
+    expect(activityDescription(closed)).toEqual(["closed pull request ", link, `: ${reason}`]);
+  }
+});
+
+test("both event views name the stopped issue and its write, and claim no stop of this issue", () => {
+  for (const [cause, issueView, activityView] of [
+    [
+      "backlog",
+      "Stop notice: CORE-0 moved to backlog, icebox or triage",
+      "moved CORE-0 to backlog, icebox or triage; its stop notice reached this issue",
+    ],
+    [
+      "label_removed",
+      "Stop notice: legion label removed from CORE-0",
+      "removed the legion label from CORE-0; its stop notice reached this issue",
+    ],
+    [
+      "cancelled",
+      "Stop notice: CORE-0 closed as cancelled",
+      "closed CORE-0 as cancelled; its stop notice reached this issue",
+    ],
+  ] as const) {
+    const stopped: DispatchEvent = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-28T00:00:00Z",
+      id: 9,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { by: "CORE-0", by_seq: 14, cause },
+      seq: 9,
+      type: "issue.stopped",
+    };
+    expect(eventDescription(stopped)).toEqual([issueView]);
+    expect(activityDescription(stopped)).toEqual([activityView]);
+  }
+});
+
+test("both event views tell of a stop without the issue that the reader may not know", () => {
+  for (const [cause, issueView, activityView] of [
+    [
+      "backlog",
+      "Stop notice: an issue moved to backlog, icebox or triage",
+      "moved an issue to backlog, icebox or triage; its stop notice reached this issue",
+    ],
+    [
+      "label_removed",
+      "Stop notice: legion label removed from an issue",
+      "removed the legion label from an issue; its stop notice reached this issue",
+    ],
+    [
+      "cancelled",
+      "Stop notice: an issue closed as cancelled",
+      "closed an issue as cancelled; its stop notice reached this issue",
+    ],
+  ] as const) {
+    const stopped: DispatchEvent = {
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-12-28T00:00:00Z",
+      id: 9,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { cause },
+      seq: 9,
+      type: "issue.stopped",
+    };
+    expect(eventDescription(stopped)).toEqual([issueView]);
+    expect(activityDescription(stopped)).toEqual([activityView]);
+  }
+});
+
+test("both event views explain attribution moves and keep retained events readable", () => {
+  for (const reason of [undefined, 'the body\'s trailer "Dispatch: CORE-2"']) {
+    for (const endpoints of [
+      { from: "CORE-1", to: "CORE-2" },
+      { from: null, to: "CORE-2" },
+      { from: "CORE-1", to: null },
+    ]) {
+      const moved: Extract<DispatchEvent, { type: "issue.pull_request_attribution_changed" }> = {
+        ...closedPullRequest,
+        actor: { kind: "system", id: "delivery-attribution" },
+        type: "issue.pull_request_attribution_changed",
+        payload: {
+          repo: "acme/widgets",
+          number: 42,
+          url: "https://github.com/acme/widgets/pull/42",
+          ...endpoints,
+          source: "title_body",
+          ...(reason === undefined ? {} : { reason }),
+        },
+      };
+      const movement = `from ${endpoints.from ?? "no issue"} to ${endpoints.to ?? "no issue"}, decided by title_body${reason === undefined ? "" : `: ${reason}`}`;
+      expect(eventDescription(moved)).toEqual([`Pull request acme/widgets#42 moved ${movement}`]);
+      expect(activityDescription(moved)).toEqual([
+        `moved pull request acme/widgets#42 ${movement}`,
+      ]);
+    }
+  }
+});
+
+test("both event views say an issue closed as cancelled, with its carrier and reason", () => {
+  const actor = { id: "session-1", kind: "session" } as const;
+  for (const [close, issueView, activityView] of [
+    [
+      {
+        disposition: "cancelled",
+        request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93",
+        actor,
+        reason: "The work was superseded.",
+      },
+      "Issue closed as cancelled: The work was superseded.",
+      "closed the issue as cancelled: The work was superseded.",
+    ],
+    [
+      {
+        disposition: "cancelled",
+        request_id: null,
+        actor,
+        folded_into: "CORE-7",
+        reason: "CORE-7 carries the work.",
+      },
+      "Issue closed as cancelled, folded into CORE-7: CORE-7 carries the work.",
+      "closed the issue as cancelled, folded into CORE-7: CORE-7 carries the work.",
+    ],
+    [
+      { disposition: "verified", request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e94", actor },
+      "Issue closed",
+      "closed the issue",
+    ],
+    [undefined, "Issue closed", "closed the issue"],
+  ] as const) {
+    const closed = {
+      actor,
+      created_at: "2026-12-31T08:00:00Z",
+      id: 11,
+      issue_key: "CORE-1",
+      notify: false,
+      payload: { ...issue, status: "done", ...(close === undefined ? {} : { close }) },
+      seq: 11,
+      type: "issue.closed",
+    } as DispatchEvent;
+    expect(eventDescription(closed)).toEqual([issueView]);
+    expect(activityDescription(closed)).toEqual([activityView]);
+  }
+});
+
+test("a close line escapes its link label and keeps an unsafe URL as plain text", () => {
+  const closed = {
+    ...closedPullRequest,
+    payload: { ...closedPullRequest.payload, repo: "acme/[a](b)\\c" },
+  };
+  expect(activityDescription(closed)).toEqual([
+    "closed pull request ",
+    {
+      prose: "[acme/\\[a\\]\\(b\\)\\\\c#42](https://github.com/acme/widgets/pull/42)",
+      source: undefined,
+      taskComments: WHOLE_TEXT,
+      tree: undefined,
+    },
+    ": its issue had been done since 2026-09-10T12:00:00Z",
+  ]);
+  for (const url of [
+    "https://github.com.example.com/acme/widgets/pull/42",
+    "https://github.com/acme/widgets/pull/42) [other](https://example.com",
+  ]) {
+    expect(activityDescription({ ...closed, payload: { ...closed.payload, url } })).toEqual([
+      "closed pull request acme/[a](b)\\c#42: its issue had been done since 2026-09-10T12:00:00Z",
+    ]);
+  }
+});
+
 test("eventDescription says a session or a person with no role recorded with no role of the issue", () => {
   const payload = {
     result_id: "res-1",
@@ -142,14 +348,29 @@ test("eventDescription says a session or a person with no role recorded with no 
   expect(eventDescription(recorded("", person))).toEqual([
     `Check k1 passed at ${payload.commit_sha}, recorded by a person with no role of CORE-9`,
   ]);
+  const hidden = recorded("tester", session);
+  if (hidden.type !== "result.recorded") throw new Error("expected a recorded result");
+  const { issue: _issue, ...visible } = hidden.payload;
+  expect(eventDescription({ ...hidden, payload: visible })).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by tester`,
+  ]);
+  expect(eventDescription({ ...hidden, payload: { ...visible, role: "" } })).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by a session with no role`,
+  ]);
+  const check = { result_id: "res-1", check_issue: "CORE-1", check_block_id: "k1" };
+  const cut = (type: string, fields: object = check) =>
+    eventDescription({ ...hidden, payload: fields, type } as DispatchEvent);
+  expect(cut("result.recorded")).toEqual(["A result was recorded for check k1"]);
+  expect(cut("result.retracted")).toEqual(["A result of check k1 was retracted"]);
+  expect(cut("result.superseded", { ...check, supersedes: "res-0" })).toEqual([
+    "The result for check k1 was replaced.",
+  ]);
 });
 
 test("eventDescription labels an edited ask with its new question", () => {
-  // The question is a part of its own, which the one reader draws (`SentenceParts`): the line
-  // never carries the question's source.
   expect(eventDescription(editedAskEvent())).toEqual([
     "Ask edited: ",
-    { prose: "Publish?", source: ASK_SOURCE, tree: undefined },
+    { prose: "Publish?", source: ASK_SOURCE, taskComments: WHOLE_TEXT, tree: undefined },
   ]);
 });
 
@@ -157,15 +378,10 @@ test("eventDescription hands an ask's question the tree its event carries", () =
   const tree = { content: [], type: "doc" };
   expect(eventDescription({ ...editedAskEvent(), trees: { "payload.question": tree } })).toEqual([
     "Ask edited: ",
-    { prose: "Publish?", source: ASK_SOURCE, tree },
+    { prose: "Publish?", source: ASK_SOURCE, taskComments: WHOLE_TEXT, tree },
   ]);
 });
 
-// The line of a deleted post's event says who deleted it, where its body would be. The read of
-// the event takes the body out and stamps the marks in its place (`api/events.go`); this payload
-// keeps its body beside the marks, so only the line's own reading of them keeps the words off.
-// The delete's own event reads the same, and a payload that carries the time alone says the post
-// is deleted and names nobody.
 test("eventDescription reads a deleted post's events as who deleted it, with no part of its body", () => {
   const alice = { id: "alice", kind: "user" } as const;
   const post = (type: DispatchEvent["type"], marks: Record<string, unknown>): DispatchEvent =>
@@ -206,12 +422,17 @@ test("eventDescription reads a deleted post's events as who deleted it, with no 
   expect(eventDescription(post("message.deleted", { deleted_at: deleted.deleted_at }))).toEqual([
     "Message deleted",
   ]);
-  // The same payload with no marks is a post that stands, and its line is its body, a part of its
-  // own that the one reader draws (`SentenceParts`).
   expect(eventDescription(post("message.created", {}))).toEqual([
     {
       prose: "Ship it on Friday.",
-      source: { id: "post-1", issue: "CORE-1", kind: "message" },
+      source: {
+        authorKind: "user",
+        document: undefined,
+        id: "post-1",
+        issue: "CORE-1",
+        kind: "message",
+      },
+      taskComments: WHOLE_TEXT,
       tree: undefined,
     },
   ]);
@@ -254,7 +475,12 @@ function answeredAskEvent(
 }
 
 test("eventDescription says an answer changed when it replaced an earlier one", () => {
-  const question = { prose: "Publish?", source: ASK_SOURCE, tree: undefined };
+  const question = {
+    prose: "Publish?",
+    source: ASK_SOURCE,
+    taskComments: WHOLE_TEXT,
+    tree: undefined,
+  };
   expect(eventDescription(answeredAskEvent())).toEqual(["Ask answered: ", question]);
   expect(
     eventDescription(
@@ -423,6 +649,24 @@ test("eventDescription names the phase and version of a recorded handoff", () =>
   expect(eventDescription(event)).toEqual(["Recorded the implement handoff, version 2"]);
 });
 
+test.each([
+  ["issue history", eventDescription, "Run report accepted"],
+  ["activity", activityDescription, "submitted a run report"],
+] as const)("a run report acceptance has a sentence in %s", (_surface, describe, sentence) => {
+  const event: Extract<DispatchEvent, { type: "workflow.report.accepted" }> = {
+    actor: { id: "session-1", kind: "session" },
+    created_at: "2026-10-26T00:00:00Z",
+    id: 7,
+    issue_key: "OPS-52",
+    notify: false,
+    payload: { run: "run-1", receipt: "receipt-1" },
+    seq: 7,
+    type: "workflow.report.accepted",
+  };
+
+  expect(describe(event)).toEqual([sentence]);
+});
+
 test("eventDescription and the activity line name a person's spec edit by its versions", () => {
   const event: Extract<DispatchEvent, { type: "artifact.human_edited" }> = {
     actor: { id: "person@example.com", kind: "user" },
@@ -514,15 +758,11 @@ test("eventDescription names the person a project's default moved to; a retained
       payload: { assignee: "bob", project: "CORE", thread_logins: ["alice", "bob"] },
     })
   ).toEqual(["Default assignee updated: CORE → bob"]);
-  // Written before every project named a default: the stored row of a clear, and no
-  // `thread_logins`.
   expect(eventDescription({ ...base, payload: { assignee: null, project: "CORE" } })).toEqual([
     "Default assignee cleared: CORE",
   ]);
 });
 
-// The issue log names the same five movements, in its own voice: it has no actor column beside
-// the line, so a release says what happened and a takeover names who lost the claim.
 type ClaimLogEvent = Extract<DispatchEvent, { type: "issue.claimed" | "issue.released" }>;
 
 const claimLogEvent = (
@@ -571,9 +811,7 @@ test.each([
   expect(eventDescription(event)).toEqual(expected);
 });
 
-// A session the log names by id (an unsubscribe, a follower) stays that session, for `AgentName`
-// to name by its current title and link, rather than the raw id it printed before.
-test("the issue log keeps the session an unsubscribe or a follower names", () => {
+test("the issue log keeps the session a follower names", () => {
   const sessionEvent = (type: string) =>
     ({
       actor: { id: "alice", kind: "user" },
@@ -587,7 +825,6 @@ test("the issue log keeps the session an unsubscribe or a follower names", () =>
     }) as DispatchEvent;
   const agent = { sessionId: "session-two", storedTitle: undefined };
 
-  expect(eventDescription(sessionEvent("subscription.removed"))).toEqual(["Unsubscribed ", agent]);
   expect(eventDescription(sessionEvent("ask.follower_added"))).toEqual([agent, " follows an ask"]);
   expect(eventDescription(sessionEvent("thread.follower_added"))).toEqual([
     agent,
@@ -622,26 +859,124 @@ const receipt = (
     type,
   }) as DispatchEvent;
 
-// A queued attempt waits for a session that is not running, so the line says queued even when the
-// stream already held the message: "already delivered" would say the session has it.
 test("the issue log reads a queued delivery receipt as queued, a queued repeat included", () => {
   expect(eventDescription(receipt("message.delivery", "queued", true))).toEqual([
     "Message queued: Aside",
   ]);
   expect(eventDescription(receipt("message.delivery", "sent", true))).toEqual([
-    "Message already delivered: Aside",
+    "Message already sent: Aside",
   ]);
   expect(eventDescription(receipt("comment.delivery", "queued", true))).toEqual([
     "Comment queued: Aside",
   ]);
   expect(eventDescription(receipt("comment.delivery", "sent", true))).toEqual([
-    "Comment already delivered: Aside",
+    "Comment already sent: Aside",
   ]);
 });
 
-// A delete appends one failed receipt per send of its post it ended, with its own words. That
-// receipt is no failed send: the line says the post's delete ended the send, as the Activity
-// tab's does, while any other failure still reads as failed.
+type CheckStateEvent = Extract<DispatchEvent, { type: "check.state_changed" }>;
+
+const checkStateHead = "a".repeat(40);
+
+function checkStateEvent(payload: Partial<CheckStateEvent["payload"]> = {}): CheckStateEvent {
+  return {
+    actor: { id: "dispatch-check-states", kind: "system" },
+    created_at: "2026-11-20T00:00:00Z",
+    id: 12,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: {
+      issue: "CORE-1",
+      check_artifact_id: "artifact-3",
+      repo: "acme/widgets",
+      head: checkStateHead,
+      pull_requests: [70],
+      checks: ["k1", "k2"],
+      check: "k1",
+      check_version: 1,
+      state: "no",
+      reason: "fail",
+      roles: [],
+      results: ["result-1"],
+      ci_case: "",
+      serial: 1,
+      ...payload,
+    },
+    seq: 12,
+    type: "check.state_changed",
+  };
+}
+
+test("the issue log line for a check's state at a head, and for a head's set of checks", () => {
+  expect(eventDescription(checkStateEvent())).toEqual([
+    `Check k1 reads no (a fail counts) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(
+    eventDescription(
+      checkStateEvent({ check: "k1", pull_requests: [70, 71], reason: "", state: "yes" })
+    )
+  ).toEqual([`Check k1 reads yes at ${checkStateHead} of acme/widgets#70, acme/widgets#71`]);
+  expect(eventDescription(checkStateEvent({ pull_requests: [] }))).toEqual([
+    `Check k1 reads no (a fail counts) at ${checkStateHead}`,
+  ]);
+  expect(
+    eventDescription(checkStateEvent({ check: null, check_version: null, reason: "", state: null }))
+  ).toEqual([`Head ${checkStateHead} of acme/widgets#70 has the checks k1, k2`]);
+  expect(
+    eventDescription(
+      checkStateEvent({
+        check: null,
+        check_artifact_id: null,
+        check_version: null,
+        checks: [],
+        reason: "",
+        state: null,
+      })
+    )
+  ).toEqual([`Head ${checkStateHead} of acme/widgets#70 has no check`]);
+});
+
+test("the issue log line names the CI case of a check CI proves", () => {
+  expect(
+    eventDescription(checkStateEvent({ ci_case: "not_completed", reason: "no_result" }))
+  ).toEqual([
+    `Check k1 reads no (no result counts; its CI run has not completed) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(
+    eventDescription(checkStateEvent({ ci_case: "success", reason: "", state: "yes" }))
+  ).toEqual([`Check k1 reads yes (its CI run passed) at ${checkStateHead} of acme/widgets#70`]);
+  expect(eventDescription(checkStateEvent({ ci_case: "timed_out" }))).toEqual([
+    `Check k1 reads no (a fail counts; its CI run timed out) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+});
+
+test("the issue log line reads each reason and each CI case as words", () => {
+  expect(eventDescription(checkStateEvent({ reason: "pass_and_fail" }))).toEqual([
+    `Check k1 reads no (a pass and a fail count at one commit) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(eventDescription(checkStateEvent({ reason: "read_failed", state: "unknown" }))).toEqual([
+    `Check k1 reads unknown (a read did not answer) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  expect(eventDescription(checkStateEvent({ reason: "no_result" }))).toEqual([
+    `Check k1 reads no (no result counts) at ${checkStateHead} of acme/widgets#70`,
+  ]);
+  const reasons = ["fail", "no_result", "pass_and_fail", "read_failed"] as const;
+  for (const reason of reasons) {
+    for (const ciCase of ["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED] as const) {
+      const [line] = eventDescription(checkStateEvent({ ci_case: ciCase, reason }));
+      const words = String(line).replace(checkStateHead, "");
+      expect(words, `${reason} with ${ciCase}`).not.toContain("_");
+      if (ciCase !== "") expect(words, `${reason} with ${ciCase}`).toContain("; ");
+    }
+  }
+});
+
+test("the issue log line of a check with no state prints no null", () => {
+  expect(eventDescription(checkStateEvent({ reason: "", state: null }))).toEqual([
+    `Check k1 has no state at ${checkStateHead} of acme/widgets#70`,
+  ]);
+});
+
 test("the issue log reads a receipt the post's delete appended as the delete ending the send", () => {
   expect(
     eventDescription(receipt("comment.delivery", "failed", false, DELETED_POST_DELIVERY_ERROR))
@@ -687,6 +1022,7 @@ test.each([
     project: "ACME",
     labels: [],
     blocked_by: [],
+    needs: [],
     external_links: [],
     claim: null,
     components: {
@@ -713,4 +1049,146 @@ test.each([
   expect(eventDescription(event), "issue activity line for the inherited-priority change").toEqual([
     line,
   ]);
+});
+
+test("an event of a type this build does not know reads as its type", () => {
+  const event = {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-11-02T09:15:00Z",
+    id: 12,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: { artifact: { id: "artifact-3", name: "Launch notes" } },
+    project: "CORE",
+    seq: 12,
+    type: "artifact.archived",
+  } as unknown as DispatchEvent;
+  expect([{ actor: event.actor }, " ", ...eventDescription(event)]).toEqual([
+    { actor: event.actor },
+    " ",
+    "Event recorded: artifact.archived",
+  ]);
+});
+
+type NodeChangedEvent = Extract<DispatchEvent, { type: "node.changed" }>;
+type ChangedNode = NodeChangedEvent["payload"]["nodes"][number];
+
+const requirementAddress = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
+const checkAddress = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+function changedNode(
+  act: string,
+  kind: "requirement" | "check",
+  text = "Writes keep their order."
+): ChangedNode {
+  return {
+    act,
+    address: kind === "requirement" ? requirementAddress : checkAddress,
+    author: { id: "s1", kind: "session" },
+    kind,
+    state_after: "proposed",
+    state_before: null,
+    text,
+    text_cut: false,
+    under: "dispatch://CORE-1/message/m-1",
+  } as ChangedNode;
+}
+
+function nodeChangedEvent(nodes: readonly object[]): NodeChangedEvent {
+  return {
+    actor: { id: "alice", kind: "user" },
+    created_at: "2026-12-30T00:00:00Z",
+    id: 13,
+    issue_key: "CORE-1",
+    notify: true,
+    payload: { by_person: true, nodes },
+    seq: 13,
+    type: "node.changed",
+  } as NodeChangedEvent;
+}
+
+test("a node.changed reads as one sentence: its act, its kind and its first words, or a count of each", () => {
+  const verbs: Readonly<Record<ChangedNode["act"], string>> = {
+    proposed: "proposed",
+    accepted: "accepted",
+    edited: "edited",
+    rejected: "rejected",
+    withdrawn: "withdrew",
+    restored: "restored",
+    moved: "moved",
+  };
+  for (const [act, verb] of Object.entries(verbs)) {
+    expect(activityDescription(nodeChangedEvent([changedNode(act, "check")]))).toEqual([
+      `${verb} a check: "Writes keep their order."`,
+    ]);
+  }
+  expect(
+    eventDescription(
+      nodeChangedEvent([
+        changedNode("accepted", "requirement", "One two three four five six seven eight nine ten."),
+      ])
+    )
+  ).toEqual(['Accepted a requirement: "One two three four five six seven eight…"']);
+  expect(
+    activityDescription(
+      nodeChangedEvent([
+        changedNode("proposed", "requirement"),
+        changedNode("proposed", "requirement"),
+        changedNode("proposed", "check"),
+        changedNode("rejected", "check"),
+      ])
+    )
+  ).toEqual(["proposed 2 requirements and a check and rejected a check"]);
+  expect(activityDescription(nodeChangedEvent([changedNode("split", "requirement")]))).toEqual([
+    'changed a requirement: "Writes keep their order."',
+  ]);
+  expect(eventDescription(nodeChangedEvent([{ act: "moved", address: checkAddress }]))).toEqual([
+    "Moved a check",
+  ]);
+  expect(activityDescription(nodeChangedEvent([]))).toEqual(["changed no requirement or check"]);
+});
+
+test("a node.changed that moved a question or a post says who moved which, as the tree names them, with its first words", () => {
+  const moved = (kind: "ask" | "comment", text: string): ChangedNode =>
+    ({
+      act: "moved",
+      address: `dispatch://CORE-1/${kind}/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c`,
+      author: { id: "s1", kind: "session" },
+      kind,
+      state_after: "live",
+      state_before: "live",
+      text,
+      text_cut: false,
+      under: "dispatch://CORE-1",
+    }) as ChangedNode;
+  const question = nodeChangedEvent([moved("ask", "Should writes keep their order?")]);
+  expect(activityDescription(question)).toEqual([
+    'moved a question: "Should writes keep their order?"',
+  ]);
+  expect(
+    buildActivityItems({ events: [question], lastReadSeq: 0, today: "2026-09-11" }).find(
+      (item) => item.kind === "event"
+    )
+  ).toMatchObject({ author: { id: "alice", kind: "user" } });
+  expect(
+    activityDescription(
+      nodeChangedEvent([moved("comment", "Writes keep the order they were sent in.")])
+    )
+  ).toEqual(['moved a post: "Writes keep the order they were sent in."']);
+  expect(eventDescription(question)).toEqual([
+    'Moved a question: "Should writes keep their order?"',
+  ]);
+  expect(
+    activityDescription(
+      nodeChangedEvent([moved("comment", "A post."), changedNode("accepted", "requirement")])
+    )
+  ).toEqual(["moved a post and accepted a requirement"]);
+  expect(
+    eventDescription(
+      nodeChangedEvent([
+        { act: "moved", address: "dispatch://CORE-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c" },
+        { act: "moved", address: "dispatch://CORE-1/comment/7a2e3d4c-5b6f-4a71-9c8d-2e3f4a5b6c7d" },
+      ])
+    )
+  ).toEqual(["Moved a question and a post"]);
 });

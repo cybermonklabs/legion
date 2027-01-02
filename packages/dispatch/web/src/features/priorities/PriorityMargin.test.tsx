@@ -1,14 +1,14 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
+import type { PriorityAct } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../../api/client";
-import type { PriorityAct } from "../../api/types";
+import { priorityHistoryQuery } from "../../api/queries";
+import * as activityModel from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PriorityMargin } from "./PriorityMargin";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -16,8 +16,6 @@ beforeAll(async () => {
 const alice = { id: "alice", kind: "user" };
 const bob = { id: "bob", kind: "user" };
 
-/** What the server answers for this priority, newest first, as it writes a history: the two acts
- *  of one `advances` relation, the three writes under them, and the acts of the making. */
 const HISTORY: PriorityAct[] = [
   {
     actor: bob,
@@ -82,27 +80,48 @@ afterEach(() => {
   for (const restore of restores.splice(0)) restore();
 });
 
+function PriorityWithWork({ work }: { work: readonly string[] }) {
+  return (
+    <>
+      <section aria-label="Work advancing this priority">
+        {work.map((key) => (
+          <p key={key}>{key}</p>
+        ))}
+      </section>
+      <PriorityMargin id="rocq-lean" />
+    </>
+  );
+}
+
 function margin(acts: PriorityAct[] = HISTORY) {
-  const history = spyOn(api, "getPriorityHistory").mockResolvedValue(acts);
+  const history = spyOn(api, "listPriorityActs").mockResolvedValue({
+    items: [...acts].reverse(),
+    limit: 200,
+    offset: 0,
+    total: acts.length,
+  });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // A session's name links to its conversation, so the margin stands inside a router.
-  const view = render(
+  const page = (work: readonly string[]) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <PriorityMargin id="rocq-lean" />
+        <PriorityWithWork work={work} />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(page(["CORE-4"]));
   restores.push(() => {
     view.unmount();
     client.clear();
     history.mockRestore();
   });
-  return { client, history, view };
+  return {
+    client,
+    history,
+    rereadWork: (work: readonly string[]) => view.rerender(page(work)),
+    view,
+  };
 }
 
-/** Each entry as a reader sees it: who stated the act, the moment the entry carries, and what it
- *  says, in the order the list draws them. */
 function entries(): { at: string; who: string; words: string }[] {
   const list = screen.getByRole("complementary", { name: "Margin" });
   return within(list)
@@ -117,10 +136,31 @@ function entries(): { at: string; who: string; words: string }[] {
     });
 }
 
+function relativeDayHeadings(): { at: string; heading: string }[] {
+  const list = screen.getByRole("complementary", { name: "Margin" });
+  return within(list)
+    .getAllByText(/^(Today|Yesterday)$/)
+    .map((heading) => ({
+      at: heading.closest("li")?.querySelector("time")?.getAttribute("datetime") ?? "",
+      heading: heading.textContent ?? "",
+    }));
+}
+
+function startInLosAngeles() {
+  const previousZone = process.env.TZ;
+  restores.push(() => {
+    setSystemTime();
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  });
+  process.env.TZ = "America/Los_Angeles";
+  setSystemTime(new Date("2026-11-12T18:00:00Z"));
+}
+
 test("the margin lists the priority's own history, newest first, with each actor and time", async () => {
   const { history } = margin();
   await screen.findByText("retracted the relation to the issue CORE-4");
-  expect(history).toHaveBeenCalledWith("rocq-lean");
+  expect(history).toHaveBeenCalledWith("rocq-lean", { limit: 200, offset: 0, sort: "at" });
   expect(entries()).toEqual([
     { at: "2026-11-12T12:00:00Z", who: "bob", words: "retracted the relation to the issue CORE-4" },
     { at: "2026-11-12T11:00:00Z", who: "alice", words: "related the issue CORE-4" },
@@ -136,9 +176,107 @@ test("the margin lists the priority's own history, newest first, with each actor
   ]);
 });
 
-// The server writes a priority's visibility with the priority, and no control of these pages
-// writes it, so it is part of "wrote this priority": the margin lists no entry of its own for
-// it, while the history the server answers keeps the act.
+test("a work-list change does not recompute unchanged priority history", async () => {
+  const labels = spyOn(activityModel, "dayLabel");
+  restores.push(() => labels.mockRestore());
+  const { rereadWork } = margin();
+  await screen.findByText("retracted the relation to the issue CORE-4");
+  expect(labels).toHaveBeenCalled();
+  const calls = labels.mock.calls.length;
+  const before = entries();
+
+  rereadWork(["CORE-4", "CORE-5"]);
+
+  expect(
+    within(screen.getByRole("region", { name: "Work advancing this priority" })).getByText("CORE-5")
+  ).toBeVisible();
+  expect(labels).toHaveBeenCalledTimes(calls);
+  expect(entries()).toEqual(before);
+});
+
+test.each([
+  {
+    name: "midnight",
+    at: "2026-11-13T08:00:00Z",
+    now: "2026-11-13T08:01:00Z",
+    zone: "America/Los_Angeles",
+    headings: [
+      { at: "2026-11-13T08:00:00Z", heading: "Today" },
+      { at: "2026-11-12T12:00:00Z", heading: "Yesterday" },
+    ],
+  },
+  {
+    name: "a zone change to the next calendar day",
+    at: "2026-11-12T19:00:00Z",
+    now: "2026-11-12T20:00:00Z",
+    zone: "Pacific/Auckland",
+    headings: [
+      { at: "2026-11-12T19:00:00Z", heading: "Today" },
+      { at: "2026-11-12T10:00:00Z", heading: "Yesterday" },
+    ],
+  },
+])(
+  "a new history act appears under current headings without a parent work-list change after $name",
+  async ({ at, now, zone, headings }) => {
+    startInLosAngeles();
+    const { client } = margin();
+    await screen.findByText("retracted the relation to the issue CORE-4");
+    const before = entries();
+    expect(relativeDayHeadings()).toEqual([
+      { at: "2026-11-12T12:00:00Z", heading: "Today" },
+      { at: "2026-11-11T09:00:00Z", heading: "Yesterday" },
+    ]);
+    const newest: PriorityAct = {
+      actor: alice,
+      asserted: true,
+      at,
+      field: "title",
+      issue: "",
+      value: "Speed work completed",
+    };
+
+    process.env.TZ = zone;
+    setSystemTime(new Date(now));
+    await act(async () => {
+      client.setQueryData(priorityHistoryQuery("rocq-lean").queryKey, [newest, ...HISTORY]);
+    });
+
+    await screen.findByText("wrote the title “Speed work completed”");
+    expect(entries()).toEqual([
+      { at, who: "alice", words: "wrote the title “Speed work completed”" },
+      ...before,
+    ]);
+    expect(relativeDayHeadings()).toEqual([...headings]);
+  }
+);
+
+test("a zone that changes and changes back between two work-list changes leaves current headings", async () => {
+  startInLosAngeles();
+  const { client, rereadWork } = margin();
+  await screen.findByText("retracted the relation to the issue CORE-4");
+  const at = "2026-11-12T10:00:00Z";
+  const newest: PriorityAct = {
+    actor: alice,
+    asserted: true,
+    at,
+    field: "title",
+    issue: "",
+    value: "Speed work completed",
+  };
+
+  process.env.TZ = "Pacific/Auckland";
+  await act(async () => {
+    client.setQueryData(priorityHistoryQuery("rocq-lean").queryKey, [newest]);
+  });
+  await screen.findByText("wrote the title “Speed work completed”");
+  expect(relativeDayHeadings()).toEqual([{ at, heading: "Yesterday" }]);
+
+  process.env.TZ = "America/Los_Angeles";
+  rereadWork(["CORE-4", "CORE-5"]);
+
+  expect(relativeDayHeadings()).toEqual([{ at, heading: "Today" }]);
+});
+
 test("the visibility a priority is written with is no entry of the margin", async () => {
   const visibility: PriorityAct = {
     actor: alice,
@@ -161,17 +299,7 @@ test("the visibility a priority is written with is no entry of the margin", asyn
   ]);
 });
 
-test("the history is the whole list: nothing says the rest is not listed", async () => {
-  margin();
-  await screen.findByText("moved the order");
-  const text = document.body.textContent ?? "";
-  expect(/not listed here|no route|cannot be read/i.test(text)).toBe(false);
-});
-
 test("the day the acts fall on heads them, once each", async () => {
-  // A heading is the reader's own day, and HISTORY's moments are UTC instants, which fall on
-  // other local days in a zone far from UTC: in UTC-11 its 10:00 of 12 Nov is on 11 Nov, and
-  // the acts fall on four days. So the acts are read at the same hours of the reader's days.
   margin(
     HISTORY.map((act) => {
       const at = new Date(act.at);
@@ -188,10 +316,6 @@ test("the day the acts fall on heads them, once each", async () => {
     })
   );
   await screen.findByText("moved the order");
-  // The heading is the one line of an entry that names no actor; the seven acts fall on three
-  // days, and each day is said once, above its newest act. The words of a heading are the
-  // reader's own locale and the day they read on ("Today", "Yesterday", a date), so what is
-  // read here is that there are three of them and where they sit.
   const headed = [...document.querySelectorAll("li")].map((item) =>
     [...item.querySelectorAll("p")].length === 3 ? "heads a day" : "under one"
   );
@@ -207,7 +331,7 @@ test("the day the acts fall on heads them, once each", async () => {
 });
 
 test("a history that cannot be read says so, and lists nothing", async () => {
-  const history = spyOn(api, "getPriorityHistory").mockRejectedValue(new Error("no"));
+  const history = spyOn(api, "listPriorityActs").mockRejectedValue(new Error("no"));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
@@ -225,29 +349,6 @@ test("a history that cannot be read says so, and lists nothing", async () => {
   expect(screen.queryAllByRole("listitem").length).toBe(0);
 });
 
-test("the margin is the history alone: no control of states and no view that can only be empty", async () => {
-  margin();
-  await screen.findByText("moved the order");
-  // A priority carries no comments, questions or pins until dispatch://INFRA-1098 makes its
-  // description a document, so the margin offers no choice of what it shows.
-  const aside = screen.getByRole("complementary", { name: "Margin" });
-  expect(within(aside).queryAllByRole("combobox").length).toBe(0);
-  expect(within(aside).queryAllByRole("listbox").length).toBe(0);
-  expect(within(aside).queryAllByRole("tab").length).toBe(0);
-  expect(aside.querySelectorAll("select")).toHaveLength(0);
-  const text = aside.textContent ?? "";
-  for (const word of ["Words anyone wrote", "Questions", "Pinned"]) {
-    expect(text).not.toContain(word);
-  }
-  // Nor does it draw a pin control, or an entry for a document: the description is no document.
-  expect(within(aside).queryAllByRole("button", { name: /pin/i }).length).toBe(0);
-  expect(within(aside).queryAllByRole("link", { name: /pin|document/i }).length).toBe(0);
-  expect(/document/i.test(text)).toBe(false);
-  expect(within(aside).getAllByRole("listitem")).toHaveLength(HISTORY.length);
-});
-
-// The page saves a field half a second after the typing rests, so one person writing a
-// description writes many acts. The history keeps each; the margin reads a run of them as one.
 test("consecutive writes of one field by one person read as one entry, at the newest", async () => {
   const write = (at: string, field: string, actor = alice, value = "") => ({
     actor,
@@ -261,10 +362,8 @@ test("consecutive writes of one field by one person read as one entry, at the ne
     write("2026-11-12T10:00:03Z", "description"),
     write("2026-11-12T10:00:02Z", "description"),
     write("2026-11-12T10:00:01Z", "description"),
-    // Another field between two runs breaks them.
     write("2026-11-12T10:00:00Z", "title", alice, "Speedruns"),
     write("2026-11-12T09:59:59Z", "description"),
-    // And so does another person.
     write("2026-11-12T09:59:58Z", "description", bob),
     write("2026-11-12T09:59:57Z", "description"),
   ]);
@@ -278,8 +377,6 @@ test("consecutive writes of one field by one person read as one entry, at the ne
   ]);
 });
 
-// A run is one actor's as the history names it - a login, or a session - and not the person
-// behind it: two sessions of one person are two actors, and their writes stay two entries.
 test("writes of one field by two sessions of one person do not fold together", async () => {
   const session = (id: string) => ({ id, kind: "session", owner: "alice" });
   const write = (at: string, actor: { id: string; kind: string; owner: string }) => ({

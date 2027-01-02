@@ -1,13 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ApproverGrantResp } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
-
 import { api } from "../../api/client";
-import type { ApproverGrantResp } from "../../api/types";
 import { GrantsSection } from "./GrantsSection";
 
-/** A grant on a session the viewer operates: the broker allows the operator's revoke, so the row
- *  offers one. */
 const operated: ApproverGrantResp = {
   approver: null,
   created_at: "2026-10-03T12:05:00Z",
@@ -20,9 +17,6 @@ const operated: ApproverGrantResp = {
   record_id: null,
 };
 
-/** A grant that belongs to no person: the policy gave it without asking, so it has no approver,
- *  and a service's pod acts for nobody, so its enrollment has no operator. The broker refuses
- *  every signed-in person's revoke of it. */
 function nobodys(operator: string): ApproverGrantResp {
   return {
     approver: null,
@@ -37,8 +31,6 @@ function nobodys(operator: string): ApproverGrantResp {
   };
 }
 
-/** A grant the broker's model judge approved in the owner's stead: the grant records the owner,
- *  who may end it, and the request records the judge, who decided it. */
 const judged: ApproverGrantResp = {
   approver: "ada@example.com",
   created_at: "2026-10-03T12:07:00Z",
@@ -51,7 +43,6 @@ const judged: ApproverGrantResp = {
   record_id: "record-judged",
 };
 
-/** A grant ada approved herself, which names her both ways. */
 const byAda: ApproverGrantResp = {
   ...judged,
   created_at: "2026-10-03T12:08:00Z",
@@ -61,14 +52,8 @@ const byAda: ApproverGrantResp = {
   record_id: "record-by-ada",
 };
 
-// The judge decides in the record approver's stead, so a judged grant's approver is the person
-// the request waited on and its decider is the judge. The row says who decided it; saying the
-// approver named ada for a request she never saw. Her revoke is unchanged: the broker allows it
-// because she is the approver, which is what `unrevocable` reads.
 test("a judged grant is granted by the judge, a person's own by that person, and both are revocable", async () => {
-  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
-    grants: [judged, byAda],
-  });
+  const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([judged, byAda]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
   try {
@@ -92,18 +77,12 @@ test("a judged grant is granted by the judge, a person's own by that person, and
   }
 });
 
-// A grant with neither an approver nor an operator is on every signed-in person's page so that
-// what a pod took is visible, and RevokeByApprover's mayRevoke refuses all of them for it. A
-// Revoke button there could only fail, so the row is read-only and says what does end it.
-//
-// The operator is a plain Go string end to end - `record.Enrollment.Operator`, the
-// `wire.RecordEnrollmentResp` the broker writes from it, and the bytes Dispatch relays unparsed
-// - so "no operator" arrives as "" and never as null.
 for (const operator of [""]) {
   test(`a grant whose operator is ${JSON.stringify(operator)} and approver is null is read-only, and the viewer's own still revokes`, async () => {
-    const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
-      grants: [operated, nobodys(operator)],
-    });
+    const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue([
+      operated,
+      nobodys(operator),
+    ]);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
     try {

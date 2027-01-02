@@ -1,0 +1,20 @@
+# nats-catchup-store-today: session records gain the ordinary clients' store imports.
+# package: ./natslayout/
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -86,7 +86,11 @@
+ 	deliveries, bodies, _ := intakeStores()
+ 	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
+ 	for _, stream := range catchupStores() {
+-		rows = append(rows, store{stream, StoreAccount, noCalls})
++		clients := noCalls
++		if stream == kvStream + topology.SessionRecordsBucket {
++			clients = todaysCalls
++		}
++		rows = append(rows, store{stream, StoreAccount, clients})
+ 	}
+ 	for _, declared := range topology.Declared() {
+ 		name := declared.Name()

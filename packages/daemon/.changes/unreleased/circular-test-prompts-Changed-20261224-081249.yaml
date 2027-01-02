@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The reviewer blocks a circular test: one that the change adds, changes, moves or restores,
+  whose expected value copies what code or prose declares. The planner plans a test that reads a
+  class's members from the code or the live system, not a hand-kept list. The implementer writes
+  no test that restates a declared value, the tester fails a round for a circular test, and an edit
+  of the declaration a test copies is no control. A reland is reviewed in full for its tests.
+time: 2026-12-24T08:12:49Z
+custom:
+  Issue: INFRA-9370

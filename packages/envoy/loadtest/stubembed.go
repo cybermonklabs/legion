@@ -1,31 +1,9 @@
 package main
 
-// loadgen stub-embed: the Azure AI Foundry embeddings endpoint, stood in for a deployment that
-// has no Azure resource, so meaning search embeds what the seed writes and a load step measures
-// a deployment whose search behaves like itself rather than one that embeds nothing.
-//
-// Dispatch's own client is the contract (internal/dispatch/embed/azure.go): the stub serves the
-// route and api-version that client posts to (azureEmbeddingsRoute, azureAPIVersion), answers one
-// vector per input text of embed.Dimension floats, and refuses what Azure refuses - a batch past
-// 96 texts or 320,000 bytes of input (azureMaxBatchTexts, azureMaxBatchBytes), a width other than
-// 1536, and a request whose api-key header is not the key the stub was given. Each vector is
-// derived from its text alone (stubEmbedVectorOf), so the same text has the same vector in every
-// process and on every machine: a seed embedded twice ranks the same both times.
-//
-// It serves https with a certificate it generates, because Dispatch refuses an endpoint that is
-// not an absolute https URL with a host and no query or fragment
-// (cmd/dispatch/embedder.go:resolveAzureEmbedder). The certificate is its own root, written as
-// PEM where -cert-out names, so whoever starts Dispatch points SSL_CERT_FILE at that file and
-// Dispatch trusts the stub with no other change.
-//
-// The pace is Dispatch's own, never the stub's: DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE, which is
-// 1,000,000 for the production deployment, bounds what Dispatch spends, and background work gets
-// two thirds of it (internal/dispatch/embed/azure.go:123). The stub answers as fast as it can
-// hash, which is faster than that pace, so a seed waits on Dispatch's queue rather than on this
-// server; -throttle-every makes it answer 429 on purpose, which is the one way to exercise the
-// queue's throttle path without a real quota.
-
 import (
+	"bufio"
+	"cmp"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -43,22 +21,21 @@ import (
 	"log"
 	"math"
 	"math/big"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
-// What Dispatch's Azure client sends and accepts, held here because the client holds them
-// unexported: the route and api-version it posts to
-// (internal/dispatch/embed/azure.go:22-23, azureEmbeddingsRoute and azureAPIVersion), the key
-// header it sets for the key form of credential (azure.go:211), the batch limits it is built
-// with (azure.go:29 azureMaxBatchTexts, azure.go:36 azureMaxBatchBytes) and the width every
-// vector has (internal/dispatch/embed/embed.go:23, embed.Dimension, the width of
-// embeddings.embedding and its HNSW index).
 const (
 	stubEmbedRoute      = "/embeddings"
 	stubEmbedAPIVersion = "2024-05-01-preview"
@@ -68,20 +45,21 @@ const (
 	stubEmbedDimension  = 1536
 )
 
-// stubEmbedRequestLimit bounds how much of a request body is read. A batch the client means
-// carries at most stubEmbedMaxBytes of text plus its JSON, so 16 MiB is generous for anything
-// Azure would be asked, and a body past it is refused rather than read without end.
 const stubEmbedRequestLimit = 16 << 20
 
-// stubEmbedCertLife is how long the generated certificate is valid. A load test runs for hours
-// and a stack is rebuilt for each one, so 30 days is long for its purpose; nothing renews it.
 const stubEmbedCertLife = 30 * 24 * time.Hour
 
-// stubEmbedDefaultHosts is what the certificate covers when -host names nothing: the loopback
-// names a Dispatch on the same box dials.
 var stubEmbedDefaultHosts = []string{"localhost", "127.0.0.1", "::1"}
 
-// stubEmbedRequest is the body Dispatch's client sends (azure.go:azureEmbedRequest).
+const (
+	stubEmbedDrawEachCall    = "each-call"
+	stubEmbedDrawByText      = "by-text"
+	stubEmbedDrawSecondApart = "by-text-second-apart"
+	stubEmbedDrawBySearch    = "by-search"
+)
+
+var stubEmbedDraws = []string{stubEmbedDrawEachCall, stubEmbedDrawByText, stubEmbedDrawSecondApart, stubEmbedDrawBySearch}
+
 type stubEmbedRequest struct {
 	Model          string   `json:"model"`
 	Input          []string `json:"input"`
@@ -90,58 +68,114 @@ type stubEmbedRequest struct {
 	EncodingFormat string   `json:"encoding_format"`
 }
 
-// stubEmbedVector is one answered vector: the index of the text it embeds, which the client
-// places the vector by rather than trusting the order (azure.go:placeAzureVectors).
 type stubEmbedVector struct {
 	Index     int       `json:"index"`
 	Embedding []float32 `json:"embedding"`
 }
 
-// stubEmbedResponse is the body of an answered batch (azure.go:azureEmbedResponse).
 type stubEmbedResponse struct {
 	Data []stubEmbedVector `json:"data"`
 }
 
-// stubEmbedRefusal is the body of a refusal: the shape the client reads an error code out of
-// (azure.go:azureErrorResponse, azureStatusError). The codes are the stub's own words; the
-// client quotes whatever code it is given in the error it returns.
 type stubEmbedRefusal struct {
 	Error struct {
 		Code string `json:"code"`
 	} `json:"error"`
 }
 
-// stubEmbedder answers the embeddings route. key is the api-key every request must carry;
-// throttleEvery makes every nth batch a 429, and 0 never does; batches counts the batches that
-// decoded, which is what throttleEvery counts.
 type stubEmbedder struct {
 	key           string
 	throttleEvery int
 	batches       atomic.Int64
+	queries       *stubEmbedQueryDelays
+	documents     bool
 	lg            *log.Logger
 }
 
-// stubEmbedAnswer is one request's outcome: the status and body to write, and the batch the
-// request carried, which the log line reports.
 type stubEmbedAnswer struct {
 	status int
 	body   any
+	model  string
 	texts  int
 	bytes  int
+	waits  string
+	text   string
 }
 
-// stubEmbedRefuse is an answer that carries only an error code, as Azure refuses.
+type stubEmbedQueryDelays struct {
+	times []time.Duration
+	draw  string
+	clock clock.Clock
+
+	mu       sync.Mutex
+	unpaired map[[sha256.Size]byte]*time.Duration
+}
+
+func (q *stubEmbedQueryDelays) begin(text string) (role string, delay time.Duration, end func()) {
+	digest := sha256.Sum256([]byte(text))
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if first := q.unpaired[digest]; first != nil {
+		delete(q.unpaired, digest)
+		switch q.draw {
+		case stubEmbedDrawBySearch:
+			delay = *first
+		case stubEmbedDrawSecondApart:
+			delay = q.fixed(digest[8:16])
+		default:
+			delay = q.first(digest)
+		}
+		return "second", delay, func() {}
+	}
+	delay = q.first(digest)
+	waiting := &delay
+	q.unpaired[digest] = waiting
+	return "first", delay, func() {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		if q.unpaired[digest] == waiting {
+			delete(q.unpaired, digest)
+		}
+	}
+}
+
+func (q *stubEmbedQueryDelays) first(digest [sha256.Size]byte) time.Duration {
+	if q.draw == stubEmbedDrawByText || q.draw == stubEmbedDrawSecondApart {
+		return q.fixed(digest[:8])
+	}
+	return q.times[mathrand.IntN(len(q.times))]
+}
+
+func (q *stubEmbedQueryDelays) fixed(word []byte) time.Duration {
+	return q.times[binary.BigEndian.Uint64(word)%uint64(len(q.times))]
+}
+
+func (q *stubEmbedQueryDelays) wait(ctx context.Context, text string) (role string, delay time.Duration) {
+	role, delay, end := q.begin(text)
+	defer end()
+	_ = q.clock.Sleep(ctx, delay)
+	return role, delay
+}
+
+func (q *stubEmbedQueryDelays) waitDocument(ctx context.Context, text string) time.Duration {
+	delay := q.first(sha256.Sum256([]byte(text)))
+	_ = q.clock.Sleep(ctx, delay)
+	return delay
+}
+
 func stubEmbedRefuse(status int, code string) stubEmbedAnswer {
 	var body stubEmbedRefusal
 	body.Error.Code = code
 	return stubEmbedAnswer{status: status, body: body}
 }
 
-// ServeHTTP writes the answer's log line before the answer itself. Dispatch's client decodes the
-// JSON and closes the body without reading the chunked end, so it can have its whole answer, and
-// send its next request on another connection, while this handler is still between its write and
-// its return; a line logged after the write could reach the log after the caller had read it, or
-// after a later request's own line.
+// ServeHTTP writes the answer's log line before the answer itself, so the line is in the log before
+// the caller has its answer, and before the line of any request it sends next. A query call's drawn
+// delay is waited out before both, or until its caller gives up, as Dispatch does at its search's
+// embedding bound, and the call is off the list of waiting first calls by then, so a next search of
+// its text starts a pair of its own.
+// The line names the role and the delay drawn either way, and the model each request named, so that
+// a run whose Dispatch sends two deployments can tell their calls apart.
 func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	answer := s.answer(r)
 	payload, err := json.Marshal(answer.body)
@@ -149,7 +183,19 @@ func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer = stubEmbedRefuse(http.StatusInternalServerError, "encode_failed")
 		payload, _ = json.Marshal(answer.body)
 	}
-	s.lg.Printf("%s %s: %d texts, %d bytes, HTTP %d", r.Method, r.URL.Path, answer.texts, answer.bytes, answer.status)
+	drawn := ""
+	switch answer.waits {
+	case "query":
+		role, delay := s.queries.wait(r.Context(), answer.text)
+		drawn = fmt.Sprintf(", query role %s, query delay %dus", role, delay.Microseconds())
+	case "document":
+		drawn = fmt.Sprintf(", document delay %dus", s.queries.waitDocument(r.Context(), answer.text).Microseconds())
+	}
+	model := ""
+	if answer.model != "" {
+		model = fmt.Sprintf("model %q, ", answer.model)
+	}
+	s.lg.Printf("%s %s: %s%d texts, %d bytes, HTTP %d%s", r.Method, r.URL.Path, model, answer.texts, answer.bytes, answer.status, drawn)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(answer.status)
 	if _, err := w.Write(payload); err != nil {
@@ -157,9 +203,6 @@ func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// answer is what the stub replies to one request, and what that request carried. It refuses in
-// the order Azure would notice: the route, the method and the api-version first, then the
-// credential, then the batch, so a wrong key never tells the caller anything about its texts.
 func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	switch {
 	case !strings.HasSuffix(r.URL.Path, stubEmbedRoute):
@@ -186,10 +229,8 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	for _, text := range request.Input {
 		bytesIn += len(text)
 	}
-	// Every answer from here on names the batch it saw, so one log line reports every request
-	// that carried one, refused or not.
 	batch := func(answer stubEmbedAnswer) stubEmbedAnswer {
-		answer.texts, answer.bytes = len(request.Input), bytesIn
+		answer.model, answer.texts, answer.bytes = request.Model, len(request.Input), bytesIn
 		return answer
 	}
 	if n := s.batches.Add(1); s.throttleEvery > 0 && n%int64(s.throttleEvery) == 0 {
@@ -211,16 +252,13 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	for i, text := range request.Input {
 		data[i] = stubEmbedVector{Index: i, Embedding: stubEmbedVectorOf(text)}
 	}
-	return batch(stubEmbedAnswer{status: http.StatusOK, body: stubEmbedResponse{Data: data}})
+	answer := batch(stubEmbedAnswer{status: http.StatusOK, body: stubEmbedResponse{Data: data}})
+	if s.queries != nil && (request.InputType == "query" || s.documents) {
+		answer.waits, answer.text = request.InputType, strings.Join(request.Input, "\n")
+	}
+	return answer
 }
 
-// stubEmbedVectorOf is text's vector: SHA-256 of the text, then of that digest with a block
-// counter, expanded to stubEmbedDimension floats in [-1, 1) and scaled to unit length. Nothing
-// here reads a clock, a map's order or a random source, and SHA-256 and IEEE floats are the same
-// everywhere, so one text has one vector in every process and on every machine - which is what
-// lets a search over a seed the stub embedded be compared with the same search tomorrow. Unit
-// length is what meaning search's cosine distance expects of a model's output; a vector of
-// different lengths would make distance depend on text length rather than on text.
 func stubEmbedVectorOf(text string) []float32 {
 	seed := sha256.Sum256([]byte(text))
 	vector := make([]float32, stubEmbedDimension)
@@ -237,8 +275,6 @@ func stubEmbedVectorOf(text string) []float32 {
 			square += float64(component) * float64(component)
 		}
 	}
-	// A zero vector would need 1,536 words to be exactly half of 2^32, which SHA-256 does not
-	// do; the guard is here so a scale by zero is impossible rather than improbable.
 	norm := math.Sqrt(square)
 	if norm == 0 {
 		vector[0] = 1
@@ -250,10 +286,6 @@ func stubEmbedVectorOf(text string) []float32 {
 	return vector
 }
 
-// stubEmbedCertificate generates the certificate the stub serves and the PEM whoever starts
-// Dispatch points SSL_CERT_FILE at. One self-signed certificate is both: marked a CA so it
-// verifies as a root, and carrying every name and IP given as a subject alternative name, which
-// is what Go's verifier matches the dialed host against (it reads no common name).
 func stubEmbedCertificate(hosts []string, now time.Time) (tls.Certificate, []byte, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -288,30 +320,23 @@ func stubEmbedCertificate(hosts []string, now time.Time) (tls.Certificate, []byt
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, block, nil
 }
 
-// stubEmbedOptions is what `loadgen stub-embed` was given, as newStubEmbed takes it.
 type stubEmbedOptions struct {
-	// listen is the address to serve https on, and certOut where the certificate is written as
-	// PEM; an empty certOut writes none, which only a test does.
 	listen, certOut string
-	// key is the api-key every request must carry.
-	key string
-	// hosts are the names and IPs the certificate covers; empty means stubEmbedDefaultHosts.
-	hosts []string
-	// throttleEvery answers 429 to every nth batch; 0 never does.
-	throttleEvery int
-	lg            *log.Logger
+	key             string
+	hosts           []string
+	throttleEvery   int
+	queryDelays     []time.Duration
+	queryDelayDraw  string
+	delayDocuments  bool
+	clock           clock.Clock
+	lg              *log.Logger
 }
 
-// stubEmbed is a stub that is listening: the server, its listener, and the certificate it wrote.
 type stubEmbed struct {
-	server  *http.Server
-	ln      net.Listener
-	certPEM []byte
+	server *http.Server
+	ln     net.Listener
 }
 
-// newStubEmbed takes the port and writes the certificate, so a port already in use or a
-// certificate path that cannot be written fails before anything is served. It does not serve:
-// the caller calls serve.
 func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 	if opts.key == "" {
 		return nil, errors.New("the stub needs the api-key it is to require")
@@ -338,18 +363,23 @@ func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 			return nil, fmt.Errorf("write %s: %w", opts.certOut, err)
 		}
 	}
+	var queries *stubEmbedQueryDelays
+	if len(opts.queryDelays) > 0 {
+		queries = &stubEmbedQueryDelays{
+			times: opts.queryDelays, draw: opts.queryDelayDraw, clock: cmp.Or[clock.Clock](opts.clock, clock.Real()),
+			unpaired: map[[sha256.Size]byte]*time.Duration{},
+		}
+	}
 	server := &http.Server{
-		Handler:           &stubEmbedder{key: opts.key, throttleEvery: opts.throttleEvery, lg: opts.lg},
+		Handler:           &stubEmbedder{key: opts.key, throttleEvery: opts.throttleEvery, queries: queries, documents: opts.delayDocuments, lg: opts.lg},
 		TLSConfig:         &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	return &stubEmbed{server: server, ln: ln, certPEM: certPEM}, nil
+	return &stubEmbed{server: server, ln: ln}, nil
 }
 
-// addr is the address the stub listens on, with the port the kernel gave a :0 listen.
 func (s *stubEmbed) addr() string { return s.ln.Addr().String() }
 
-// serve answers until close; a closed server is how it ends, not a failure.
 func (s *stubEmbed) serve() error {
 	if err := s.server.ServeTLS(s.ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -359,8 +389,6 @@ func (s *stubEmbed) serve() error {
 
 func (s *stubEmbed) close() error { return s.server.Close() }
 
-// stubEmbedHosts is the repeatable -host flag: each value is a name or an IP the certificate
-// covers.
 type stubEmbedHosts []string
 
 func (h *stubEmbedHosts) String() string { return strings.Join(*h, ",") }
@@ -373,12 +401,8 @@ func (h *stubEmbedHosts) Set(value string) error {
 	return nil
 }
 
-// stubEmbedArgs is what `loadgen stub-embed` was given, as options newStubEmbed takes: every
-// input checked and the key read out of the file -key-file names, before the port is taken. The
-// caller sets lg. It is a function of its own so a test reads the options a command line resolves
-// to without serving on them.
 func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
-	fs := flag.NewFlagSet("stub-embed", flag.ExitOnError)
+	fs := newCommandFlagSet("stub-embed", flag.ExitOnError)
 	listen := fs.String("listen", "127.0.0.1:8443", "address to serve https on")
 	var key string
 	var keyGiven removedFlag
@@ -388,22 +412,21 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	var hosts stubEmbedHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
 	throttleEvery := fs.Int("throttle-every", 0, "answer 429 to every nth batch, to exercise the queue's throttle path; 0 never does")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0]")
-		fmt.Fprintln(fs.Output(), "Serves Azure's embeddings route over https with a certificate it generates: point Dispatch's")
-		fmt.Fprintln(fs.Output(), "DISPATCH_AZURE_EMBED_ENDPOINT at it and its SSL_CERT_FILE at -cert-out, so Dispatch trusts it.")
-		fs.PrintDefaults()
-	}
+	queryDelays := fs.String("query-delays", "", "file of production's query embedding times, one embed_us of /api/v2/search-records a line; each query call is answered after a draw of them (default: at once)")
+	queryDelayDraw := fs.String("query-delay-draw", stubEmbedDrawEachCall, "how -query-delays draws a query call's time:\n"+
+		stubEmbedDrawEachCall+": each call draws at random, apart from every other\n"+
+		stubEmbedDrawByText+": the call's text fixes the time, the same in every run with the same file\n"+
+		stubEmbedDrawSecondApart+": as "+stubEmbedDrawByText+", but a search's second call takes another time its text fixes\n"+
+		stubEmbedDrawBySearch+": both calls of one search share one time, drawn at random for each search\n")
+	delayDocuments := fs.Bool("delay-documents", false, "answer each document call after a draw of -query-delays too, for a measurement whose requests wait for one, as a comparison of a new question with the stored ones does")
 	if err := parseArgs(fs, args); err != nil {
 		return stubEmbedOptions{}, err
 	}
-	// The key is a credential, so it is read from its file before anything else is judged
-	// (readCredentials); -key, given at all, was refused by parseArgs: an api-key on a command
-	// line is in the argv of this process and of any ssh that carried it, for as long as the stub
-	// serves.
 	if err := readCredentials(credentialFile{"-key", "-key-file", *keyFile, &key}); err != nil {
 		return stubEmbedOptions{}, err
 	}
+	var drawGiven bool
+	fs.Visit(func(f *flag.Flag) { drawGiven = drawGiven || f.Name == "query-delay-draw" })
 	switch {
 	case fs.NArg() > 0:
 		return stubEmbedOptions{}, fmt.Errorf("unexpected argument %q", fs.Arg(0))
@@ -413,11 +436,56 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 		return stubEmbedOptions{}, fmt.Errorf("-listen is required")
 	case *throttleEvery < 0:
 		return stubEmbedOptions{}, fmt.Errorf("-throttle-every must be 0 or more, not %d", *throttleEvery)
+	case !slices.Contains(stubEmbedDraws, *queryDelayDraw):
+		return stubEmbedOptions{}, fmt.Errorf("-query-delay-draw must be one of %s, not %q", strings.Join(stubEmbedDraws, ", "), *queryDelayDraw)
+	case drawGiven && *queryDelays == "":
+		return stubEmbedOptions{}, fmt.Errorf("-query-delay-draw needs -query-delays, the file of times it draws from")
+	case *delayDocuments && *queryDelays == "":
+		return stubEmbedOptions{}, fmt.Errorf("-delay-documents needs -query-delays, the file of times it draws from")
+	}
+	var delays []time.Duration
+	if *queryDelays != "" {
+		read, err := readStubEmbedQueryDelays(*queryDelays)
+		if err != nil {
+			return stubEmbedOptions{}, err
+		}
+		delays = read
 	}
 	if *certOut == "" {
 		*certOut = filepath.Join(loadtestRoot(), "stub-embed.pem")
 	}
-	return stubEmbedOptions{listen: *listen, certOut: *certOut, key: key, hosts: hosts, throttleEvery: *throttleEvery}, nil
+	return stubEmbedOptions{
+		listen: *listen, certOut: *certOut, key: key, hosts: hosts, throttleEvery: *throttleEvery,
+		queryDelays: delays, queryDelayDraw: *queryDelayDraw, delayDocuments: *delayDocuments,
+	}, nil
+}
+
+func readStubEmbedQueryDelays(path string) ([]time.Duration, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("-query-delays %s: %w", path, err)
+	}
+	defer func() { _ = file.Close() }()
+	var delays []time.Duration
+	lines := bufio.NewScanner(file)
+	for number := 1; lines.Scan(); number++ {
+		line := strings.TrimSpace(lines.Text())
+		if line == "" {
+			continue
+		}
+		us, err := strconv.ParseInt(line, 10, 64)
+		if err != nil || us < 0 || us > math.MaxInt64/int64(time.Microsecond) {
+			return nil, fmt.Errorf("-query-delays %s line %d: %q is not a whole number of microseconds, 0 or more", path, number, line)
+		}
+		delays = append(delays, time.Duration(us)*time.Microsecond)
+	}
+	if err := lines.Err(); err != nil {
+		return nil, fmt.Errorf("-query-delays %s: %w", path, err)
+	}
+	if len(delays) == 0 {
+		return nil, fmt.Errorf("-query-delays %s holds no time", path)
+	}
+	return delays, nil
 }
 
 func runStubEmbed(args []string) error {
@@ -430,7 +498,7 @@ func runStubEmbed(args []string) error {
 	if err != nil {
 		return err
 	}
-	opts.lg.Printf("serving https://%s%s?api-version=%s; certificate %s (SSL_CERT_FILE), %d-wide vectors, throttle every %d",
-		stub.addr(), stubEmbedRoute, stubEmbedAPIVersion, opts.certOut, stubEmbedDimension, opts.throttleEvery)
+	opts.lg.Printf("serving https://%s%s?api-version=%s; certificate %s (SSL_CERT_FILE), %d-wide vectors, throttle every %d, query delays drawn from %d times, draw %s, documents delayed too: %t",
+		stub.addr(), stubEmbedRoute, stubEmbedAPIVersion, opts.certOut, stubEmbedDimension, opts.throttleEvery, len(opts.queryDelays), opts.queryDelayDraw, opts.delayDocuments)
 	return stub.serve()
 }

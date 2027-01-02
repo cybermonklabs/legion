@@ -1,82 +1,126 @@
-import { hashKey, type MutationKey } from "@tanstack/react-query";
+import { hashKey, type MutationKey, useMutation } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef } from "react";
 
+import { useKeyedMutationState } from "../../api/pending-writes";
+import { useReadBound } from "../../api/read-bound";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { useSending } from "../../hooks/useSending";
+import { sendMade } from "../../lib/key-send";
+import { inboxThreadSentBy } from "../inbox/inbox-row";
+import { useStableMutationOptions } from "../writes/stable-mutation-options";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
-import type { Address, CarriedAddress, SentRequest } from "./send-request";
+import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
 
-/** A composer's send, read and written through the held-send store (`held-sends.ts`). */
+export interface PreparedSend {
+  readonly request: SentRequest;
+  readonly visibleDraft?: SentDraft;
+}
+
+type PrepareSend = () => Promise<PreparedSend | undefined>;
+
+interface PreparingSend {
+  readonly focus: WritePress;
+  readonly mutationKey: MutationKey;
+  readonly prepare: PrepareSend;
+  readonly refused: () => void;
+}
+
 export interface ComposerSend {
-  /** The send its target holds - out, or refused - which a composer mounting now shows. */
   readonly held: HeldSend | undefined;
-  /** Builds the request and sends it, unless a send under the composer's name is out, or the
-   *  refusal it holds lives at another address than the request's (`HeldSends.send`); `build`
-   *  runs only when no send is out, handed the refused send it replaces, if any - its request and
-   *  what refused it. */
-  readonly send: (build: (refused: HeldSend | undefined) => SentRequest) => void;
-  /** Whether a send is out, past its deadline included, as of the last render. */
+  readonly inboxThreadId: string | undefined;
+  readonly readHeld: boolean;
+  readonly preparingFocus: WritePress | undefined;
+  readonly unsettled: string | undefined;
+  readonly send: (
+    build: (refused: HeldSend | undefined) => PreparedSend | PrepareSend | undefined
+  ) => void;
   readonly sending: boolean;
-  /** What the server refused, for the reader: a deadline is not a refusal, and the answer that
-   *  follows one is. */
   readonly refusal: Error | undefined;
-  /** Whether a send is out now, from Send's own task on, before React has rendered it. */
   readonly sendingNow: () => boolean;
-  /** Drops a refusal, its draft with it. */
   readonly discard: () => void;
-  /** Stops trying a late send (Stop trying; `HeldSends.stop`). */
   readonly stop: () => void;
-  /** Keeps what the reader wrote over a refusal, for the composer that mounts next. */
   readonly keep: (draft: HeldDraft) => void;
-  /** Takes a refusal that lives at `from`, the address the composer showed, to where the reader
-   *  moved the composer with its own controls (`HeldSends.carry`). */
+  readonly retry: () => void;
   readonly carry: (from: Address, to: CarriedAddress) => void;
 }
 
-/**
- * The send behind a composer, held by its target rather than by the composer: `mutationKey` names
- * both, and a composer with none gets a name of its own mount. `landed` and `refused` are the
- * composer's own part of an outcome - its draft, its host's callbacks - and run only while it is
- * mounted; the store refreshes what a landed send wrote either way.
- */
 export function useComposerSend(
   mutationKey: MutationKey | undefined,
   {
+    composeAddress,
     landed,
     refused,
   }: {
-    readonly landed: (sent: SentRequest) => void;
-    /** A refusal hands back exactly the draft the request turned down, not a later edit. */
+    readonly composeAddress?: Address;
+    readonly landed: (sent: SentRequest, answer: unknown, press: WritePress) => void;
     readonly refused: (held: HeldSend) => void;
   }
 ): ComposerSend {
   const mount = useId();
   const key = useMemo<MutationKey>(() => mutationKey ?? ["composer", mount], [mount, mutationKey]);
+  const preparationKey = useMemo<MutationKey>(() => [...key, "preparing"], [key]);
+  const inboxThreadId = inboxThreadSentBy(key);
+  const [unsettled, , readHeld] = useReadBound(key);
   const store = useHeldSends();
-  const held = useHeldSend(key);
+  const pending = useSending(preparationKey);
+  const preparationOptions = useStableMutationOptions({
+    mutationFn: async ({ focus, mutationKey, prepare, refused }: PreparingSend) => {
+      const ready = await prepare();
+      if (ready === undefined) refused();
+      else store.send(mutationKey, ready.request, ready.visibleDraft, focus, refused);
+    },
+    mutationKey: preparationKey,
+    networkMode: "always",
+    onError: (_error, { refused }: PreparingSend) => refused(),
+    retry: false,
+  });
+  const preparation = useMutation(preparationOptions);
+  const held = useHeldSend(key, composeAddress);
+  const preparingFocus = useKeyedMutationState({
+    filters: { mutationKey: preparationKey, status: "pending" },
+    select: (mutation) => (mutation.state.variables as PreparingSend | undefined)?.focus,
+  }).at(-1);
   const outcomes = useRef({ landed, refused });
   outcomes.current = { landed, refused };
   const id = useMemo(() => hashKey(key), [key]);
   useEffect(
     () =>
-      store.onOutcome(({ kind, send }) => {
-        if (hashKey(send.mutationKey) !== id) return;
-        if (kind === "landed") outcomes.current.landed(send.request);
-        if (kind === "refused") outcomes.current.refused(send);
+      store.onOutcome((outcome) => {
+        if (hashKey(outcome.send.mutationKey) !== id) return;
+        if (outcome.kind === "landed")
+          outcomes.current.landed(outcome.send.request, outcome.answer, outcome.send.focus ?? null);
+        if (outcome.kind === "refused") outcomes.current.refused(outcome.send);
       }),
     [id, store]
   );
   return {
     carry: (from, to) => store.carry(key, from, to),
-    discard: () => store.discard(key),
-    held,
-    keep: (draft) => store.keep(key, draft),
-    refusal: held?.status === "refused" ? held.refusal : undefined,
-    send: (build) => {
-      if (store.sendingNow(key)) return;
-      // No send is out, so what the store holds under the name, if anything, is a refusal.
-      store.send(key, build(store.get(key)));
+    discard: () => {
+      if (preparation.error !== null) preparation.reset();
+      store.discard(key);
     },
-    sending: held !== undefined && held.status !== "refused",
-    sendingNow: () => store.sendingNow(key),
+    held,
+    inboxThreadId,
+    keep: (draft) => store.keep(key, draft),
+    preparingFocus,
+    readHeld,
+    refusal: preparation.error ?? (held?.status === "refused" ? held.refusal : undefined),
+    retry: () => store.retry(key),
+    send: (build) => {
+      if (store.sendingNow(key) || pending.sendingNow()) return;
+      const send = build(store.get(key, composeAddress));
+      if (send === undefined) return;
+      const refused = sendMade();
+      if (typeof send === "function") {
+        preparation.mutate({ focus: pressOfWrite(), mutationKey: key, prepare: send, refused });
+      } else {
+        if (preparation.error !== null) preparation.reset();
+        store.send(key, send.request, send.visibleDraft, undefined, refused);
+      }
+    },
+    sending: (held !== undefined && held.status !== "refused") || pending.sending,
+    sendingNow: () => store.sendingNow(key) || pending.sendingNow(),
     stop: () => store.stop(key),
+    unsettled,
   };
 }

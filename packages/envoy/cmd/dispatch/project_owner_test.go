@@ -8,19 +8,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// envoy-dispatch project-owner <KEY> <email> gives a project to another full member at any time:
-// here its owner is still a full member, and the project moves all the same, in one transaction
-// that appends project.access_changed as the command. It exits 2, writing nothing, for a key no
-// project holds, for a restricted member, for a login no people row holds, and for wrong
-// arguments.
+//nolint:paralleltest // it installs pmdoc's process-wide block schema (the command's openMigrated).
 func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
-	// Not parallel: it installs pmdoc's process-wide block schema (the command's openMigrated).
 	ctx := context.Background()
 	database := storetest.Open(t)
-	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
+	settings := map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into people (email, member_kind) values
 			('olga@example.com', 'full'), ('carol@example.com', 'full'), ('bob@other.example', 'restricted');
@@ -31,7 +27,7 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	run := func(args ...string) (int, string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := runSubcommand(ctx, append([]string{"project-owner"}, args...), env, &stdout, &stderr)
+		code := runSubcommand(ctx, append([]string{"project-owner"}, args...), envGetter(settings), &stdout, &stderr)
 		return code, stdout.String() + stderr.String()
 	}
 	owner := func() string {
@@ -51,6 +47,17 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 		return count
 	}
 
+	lastEventMarks := func() int {
+		t.Helper()
+		var marks int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from event_recipients_written where event_id = (select max(id) from events where project_key = 'WID')
+		`).Scan(&marks); err != nil {
+			t.Fatalf("count the recipients' marks of WID's last event: %v", err)
+		}
+		return marks
+	}
+
 	if got := owner(); got != "olga@example.com" {
 		t.Fatalf("WID's owner before the command = %q, want olga@example.com, its default assignee", got)
 	}
@@ -63,6 +70,9 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	}
 	if after := eventCount(); after != before+1 {
 		t.Fatalf("events moved from %d to %d, want one project.access_changed", before, after)
+	}
+	if marks := lastEventMarks(); marks != 1 {
+		t.Errorf("with DISPATCH_RECIPIENTS_AT_COMMIT unset, WID's last event has %d recipients' marks, want 1", marks)
 	}
 	var eventType string
 	var actorJSON, payloadJSON []byte
@@ -79,12 +89,16 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	if err := json.Unmarshal(payloadJSON, &payload); err != nil {
 		t.Fatalf("decode the event's payload %s: %v", payloadJSON, err)
 	}
-	// The owner itself is projects.owner's, read above; the event names the project and the change
-	// alone, since every reader of the project's events reads it.
-	if want := (model.ProjectAccessEventPayload{Project: "WID", Change: model.AccessOwnerChanged}); eventType != "project.access_changed" ||
-		actor.Kind != "system" || actor.ID != "envoy-dispatch project-owner" || payload != want {
-		t.Fatalf("WID's last event = %s by %s, payload %s; want project.access_changed by the system actor envoy-dispatch project-owner, carrying %+v",
-			eventType, actorJSON, payloadJSON, want)
+	var revision int64
+	if err := database.Pool.QueryRow(ctx, `select `+store.ProjectRankRevisionOf("'WID'")).Scan(&revision); err != nil {
+		t.Fatalf("read WID's rank revision: %v", err)
+	}
+	carried := payload.RankRevision
+	payload.RankRevision = nil
+	if want := (model.ProjectAccessEventPayload{Project: "WID", Change: model.AccessOwnerChanged, Visibility: model.ProjectPublic}); eventType != "project.access_changed" ||
+		actor.Kind != "system" || actor.ID != "envoy-dispatch project-owner" || payload != want || carried == nil || *carried != revision {
+		t.Fatalf("WID's last event = %s by %s, payload %s; want project.access_changed by the system actor envoy-dispatch project-owner, carrying %+v and the rank revision %d WID holds",
+			eventType, actorJSON, payloadJSON, want, revision)
 	}
 
 	for _, refused := range []struct {
@@ -112,5 +126,25 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 				t.Errorf("project-owner %q moved events from %d to %d", refused.args, before, after)
 			}
 		})
+	}
+
+	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'WID'`); err != nil {
+		t.Fatalf("make WID private: %v", err)
+	}
+	settings["DISPATCH_RECIPIENTS_AT_COMMIT"] = "off"
+	before = eventCount()
+	if code, out := run("WID", "olga@example.com"); code != 0 {
+		t.Fatalf("project-owner WID olga: exit %d, want 0:\n%s", code, out)
+	}
+	if after, marks := eventCount(), lastEventMarks(); after != before+1 || marks != 0 {
+		t.Errorf("with DISPATCH_RECIPIENTS_AT_COMMIT off, the command wrote %d events and the last has %d recipients' marks, want 1 and 0", after-before, marks)
+	}
+	var notes string
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce(string_agg(person || ' ' || project, ', '), '') from access_losses`).Scan(&notes); err != nil {
+		t.Fatalf("read the notes of lost access: %v", err)
+	}
+	if want := "carol@example.com WID"; notes != want {
+		t.Errorf("the notes after carol lost the private WID to olga = %q, want %q alone: olga still saw the public WID", notes, want)
 	}
 }

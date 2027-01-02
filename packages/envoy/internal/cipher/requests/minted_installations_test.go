@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/requests/minted_installations_test.go
-// A profile served from a github-installations secret: installation tokens a minter outside the
-// broker minted ahead of any request, which the broker hands over and never mints. A target may
-// choose one account of such a profile and never repositories, since a token cannot be cut after
-// it is minted; Create's check before an approval reads the stored tokens as a release would.
 package requests
 
 import (
@@ -18,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
@@ -55,8 +51,8 @@ func mintedFixture(t *testing.T, tier, value, file string) (*Machine, string, *e
 	t.Helper()
 	m, enrollmentID, key, _ := newAppFixture(t)
 	fixtureStore(m).Put(policytest.TypeSecret("APP_TOKENS", fixtureOperator, tier, policy.TypeGitHubInstallations, value))
-	m.Policy = policytest.ProfiledCurrent(t, fixtureStore(m), file, fixtureService)
-	m.Minters = map[string]Minter{policy.TypeGitHubInstallations: secrets.GitHubInstallations{}.Mint}
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, file, fixtureService)
+	m.Minters = map[string]TypeMinter{policy.TypeGitHubInstallations: {Mint: secrets.GitHubInstallations{}.Mint, Metadata: secrets.GitHubInstallations{}.Metadata}}
 	return m, enrollmentID, key
 }
 
@@ -80,11 +76,12 @@ func requestRows(t *testing.T, m *Machine) (rows, records int) {
 //
 // The named revert: drop the minted-source rule from gitHubScope, and the repository target is
 // granted an installation-wide token the caller did not ask for.
+// If this test fails because it is brittle, delete it.
 func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIsRefusedWithItsOwnError(t *testing.T) {
 	t.Parallel()
 	m, enrollmentID, key := mintedFixture(t, policy.TierAgent, storedTokens(t, readPermissions, "acme", "ada"), tokensRead)
 
-	_, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada/proofs"), "")
+	_, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada/proofs"), "")
 	if !errors.Is(err, ErrTargetRepositoriesRefused) || !errors.Is(err, ErrTargetRefused) || !strings.Contains(err.Error(), "--target ada") {
 		t.Fatalf("Create(TOKENS_READ --target ada/proofs) = %v; want ErrTargetRepositoriesRefused, an ErrTargetRefused, telling the caller --target ada", err)
 	}
@@ -92,18 +89,168 @@ func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIsRefusedWithItsO
 		t.Fatalf("the refused target left %d request rows and %d records; want none", rows, records)
 	}
 
-	_, err = m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "TOKENS_READ"), "")
+	_, err = m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_READ"), "")
 	if !errors.Is(err, ErrTargetRefused) || errors.Is(err, ErrTargetRepositoriesRefused) || !strings.Contains(err.Error(), "--target ACCOUNT") || strings.Contains(err.Error(), "REPOSITORY") {
 		t.Fatalf("Create(TOKENS_READ) with no target = %v; want ErrTargetRefused telling the caller to name one with --target ACCOUNT alone", err)
 	}
 
-	request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(TOKENS_READ --target ada) = %+v, %v; want a grant", request, err)
 	}
 	release, err := m.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
 	if err != nil || release.Values["TOKENS_READ"] != "ghs_stored_ada" {
 		t.Fatalf("Values = %+v, %v; want ada's stored token", release, err)
+	}
+}
+
+// cutTokens is a github-installations value holding ada's one token, "ghs_stored_ada", cut by its
+// minter to repositories (selected, with its own list), lapsing fifty minutes from now.
+func cutTokens(t *testing.T, repositories ...string) string {
+	t.Helper()
+	value, err := json.Marshal(map[string]any{"shapeVersion": 1, "installations": map[string]any{"ada": map[string]any{
+		"installation_id": 42, "token": "ghs_stored_ada",
+		"expires_at":  time.Now().Add(50 * time.Minute).UTC().Format(time.RFC3339),
+		"permissions": readPermissions, "repository_selection": "selected", "repositories": repositories,
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(value)
+}
+
+// repositoryNames is the name of each account/name entry of repositories, the form
+// record.Target holds, whose Account carries the account.
+func repositoryNames(repositories []string) []string {
+	names := make([]string, len(repositories))
+	for i, entry := range repositories {
+		_, names[i], _ = strings.Cut(entry, "/")
+	}
+	return names
+}
+
+// TestARepositoryTargetOfAMintedInstallationsProfileNamingExactlyItsRepositoriesIsGranted: a
+// stored token cut to a profile's repositories needs no cut for a target that names exactly those
+// repositories of its account, in any case and order, so such a target is granted and its release
+// hands over the stored token with no token minted; this is how a client that always names a
+// repository, such as agent-secrets github-session, uses a profile of one repository. A target
+// naming fewer of them is refused with ErrTargetRepositoriesRefused, which names the account and
+// the repositories to name instead; a target naming one more repository, or another repository,
+// is outside the profile and refused ErrTargetRefused; and neither writes a request row. A target
+// that names one of the profile's repositories twice, in one spelling or two, names that
+// repository and is granted the same scope and the same stored token, since each repository is
+// counted once on both sides, as it is wherever else a target is read.
+//
+// The named revert: refuse every repository target of a minted profile in gitHubScope again, and
+// the exact target of either profile is refused.
+// If this test fails because it is brittle, delete it.
+func TestARepositoryTargetOfAMintedInstallationsProfileNamingExactlyItsRepositoriesIsGranted(t *testing.T) {
+	t.Parallel()
+	for _, profile := range []struct {
+		name         string
+		repositories []string
+		stored       []string
+		exact        []string
+	}{
+		{"one repository", []string{"ada/proofs"}, nil, []string{"https://github.com/ada/proofs"}},
+		{"two repositories", []string{"ada/notes", "ada/proofs"}, nil, []string{"https://github.com/ada/Proofs", "https://github.com/ada/notes"}},
+		// A profile may write one repository in two spellings: policy.ParseProfiles lowercases
+		// the account and compacts the list as written, so both entries stay. Such a profile
+		// takes the same targets as one that writes it once, since the release compares the two
+		// lists folded (secrets' repositoriesMismatch) and so does the scope.
+		{"two spellings of one repository", []string{"ada/Proofs", "ada/proofs"}, []string{"ada/proofs"}, []string{"https://github.com/ada/proofs"}},
+	} {
+		t.Run(profile.name, func(t *testing.T) {
+			t.Parallel()
+			listed, _ := json.Marshal(profile.repositories)
+			file := policytest.ProfilesFile(`{"name": "TOKENS_REPO", "source": "APP_TOKENS", "github": {"accounts": ["ada"], "repositories": ` + string(listed) +
+				`, "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`)
+			stored := profile.stored
+			if stored == nil {
+				stored = profile.repositories
+			}
+			m, enrollmentID, key := mintedFixture(t, policy.TierAgent, cutTokens(t, stored...), file)
+			create := func(locations ...string) (Request, error) {
+				return m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_REPO", locations...), "")
+			}
+
+			refusals := []struct {
+				name      string
+				locations []string
+				own       bool
+			}{
+				{"a superset", append(slices.Clone(profile.exact), "https://github.com/ada/proofs-other"), false},
+				{"another repository", []string{"https://github.com/ada/proofs-other"}, false},
+			}
+			if len(profile.exact) > 1 {
+				refusals = append(refusals, struct {
+					name      string
+					locations []string
+					own       bool
+				}{"a subset", profile.exact[:1], true})
+			}
+			for _, row := range refusals {
+				_, err := create(row.locations...)
+				if !errors.Is(err, ErrTargetRefused) || errors.Is(err, ErrTargetRepositoriesRefused) != row.own {
+					t.Errorf("Create(TOKENS_REPO, %s %v) = %v; want ErrTargetRefused, ErrTargetRepositoriesRefused %t", row.name, row.locations, err, row.own)
+				}
+				if row.own && err != nil && (!strings.Contains(err.Error(), "--target ada") || !strings.Contains(err.Error(), strings.Join(profile.repositories, ", "))) {
+					t.Errorf("Create(TOKENS_REPO, %s) = %v; want it to name --target ada and the repositories %v", row.name, err, profile.repositories)
+				}
+			}
+			if rows, records := requestRows(t, m); rows != 0 || records != 0 {
+				t.Errorf("the refused targets left %d request rows and %d records; want none", rows, records)
+			}
+
+			request, err := create(profile.exact...)
+			if err != nil || request.GrantID == nil {
+				t.Fatalf("Create(TOKENS_REPO, %v) = %+v, %v; want a grant", profile.exact, request, err)
+			}
+			release, err := m.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
+			if err != nil || release.Values["TOKENS_REPO"] != "ghs_stored_ada" {
+				t.Fatalf("Values = %+v, %v; want ada's stored token", release, err)
+			}
+
+			// The account alone takes the same profile, so a profile that writes a repository in
+			// two spellings is not one that serves --target ada and refuses --target ada/proofs.
+			account, err := create("https://github.com/ada")
+			if err != nil || account.GrantID == nil {
+				t.Fatalf("Create(TOKENS_REPO, --target ada) = %+v, %v; want a grant", account, err)
+			}
+			if release, err := m.Values(t.Context(), *account.GrantID, enrollmentID, ReleaseCall{}); err != nil || release.Values["TOKENS_REPO"] != "ghs_stored_ada" {
+				t.Fatalf("Values of --target ada = %+v, %v; want ada's stored token", release, err)
+			}
+
+			// Each repeated form names the profile's repositories and nothing else, so each is
+			// granted the same scope and released the same stored token. The identical repeat is
+			// signed as it is sent: record.AuthorizationDetail.Target compacts a request's
+			// locations, as record.TargetLocations compacts a run's --target values before it
+			// signs them, so the repeat names its repository once by the time anything decides.
+			for _, repeated := range [][]string{
+				append(slices.Clone(profile.exact), profile.exact[0]),
+				append(slices.Clone(profile.exact), "https://github.com/ada/"+strings.ToUpper(repositoryNames(profile.repositories)[0])),
+			} {
+				request, err := create(repeated...)
+				if err != nil || request.GrantID == nil {
+					t.Fatalf("Create(TOKENS_REPO, a repeat %v) = %+v, %v; want the grant the target without it gets", repeated, request, err)
+				}
+				release, err := m.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
+				if err != nil || release.Values["TOKENS_REPO"] != "ghs_stored_ada" {
+					t.Fatalf("Values of the repeat %v = %+v, %v; want ada's stored token", repeated, release, err)
+				}
+			}
+
+			// The scope keeps the profile's repository list, including its spellings,
+			// whether or not the target repeats a repository.
+			served := m.Policy.Get().Secrets["TOKENS_REPO"]
+			names := repositoryNames(profile.repositories)
+			for _, repositories := range [][]string{names, append(slices.Clone(names), names[0])} {
+				scope, err := gitHubScope("TOKENS_REPO", served, record.Target{Account: "ada", Repositories: repositories})
+				if err != nil || scope == nil || !slices.Equal(scope.Repositories, profile.repositories) {
+					t.Errorf("gitHubScope(TOKENS_REPO, %v) = %+v, %v; want the scope of %v", repositories, scope, err, profile.repositories)
+				}
+			}
+		})
 	}
 }
 
@@ -115,12 +262,13 @@ func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIsRefusedWithItsO
 //
 // The named revert: keep the check to github-app names, and the wider token's request goes to
 // its approver.
+// If this test fails because it is brittle, delete it.
 func TestAMintedInstallationsProfileIsCheckedAgainstItsStoredTokensBeforeAnyoneIsAsked(t *testing.T) {
 	t.Parallel()
 	wider := maps.Clone(readPermissions)
 	wider["administration"] = "write"
 	m, enrollmentID, key := mintedFixture(t, policy.TierHuman, storedTokens(t, wider, "acme", "ada"), tokensRead)
-	_, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
+	_, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
 	if !errors.Is(err, secrets.ErrMintStoredWider) || !strings.Contains(err.Error(), "administration:write") {
 		t.Fatalf("Create(TOKENS_READ --target ada) over a token wider than the profile = %v; want ErrMintStoredWider naming administration:write", err)
 	}
@@ -129,7 +277,7 @@ func TestAMintedInstallationsProfileIsCheckedAgainstItsStoredTokensBeforeAnyoneI
 	}
 
 	fixtureStore(m).Put(policytest.TypeSecret("APP_TOKENS", fixtureOperator, policy.TierHuman, policy.TypeGitHubInstallations, storedTokens(t, readPermissions, "acme", "ada")))
-	request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "TOKENS_READ", "https://github.com/ada"), "")
 	if err != nil || request.State != "pending" {
 		t.Fatalf("Create(TOKENS_READ --target ada) over a token within the profile = %+v, %v; want it pending on its approver", request, err)
 	}
@@ -139,6 +287,7 @@ func TestAMintedInstallationsProfileIsCheckedAgainstItsStoredTokensBeforeAnyoneI
 // github-installations profile is taken apart as a github-app profile's is: a bare token is the
 // one value slot, and the installations object one slot per account, so the proxy swaps the
 // stored token in where the session holds its placeholder, and a command's log is redacted of it.
+// If this test fails because it is brittle, delete it.
 func TestAMintedInstallationsValueSplitsAsAGitHubAppValue(t *testing.T) {
 	t.Parallel()
 	split, err := airlockSplitOf("", policy.TypeGitHubInstallations, githubname.ValueToken, "ghs_stored_ada")
@@ -153,11 +302,12 @@ func TestAMintedInstallationsValueSplitsAsAGitHubAppValue(t *testing.T) {
 }
 
 // TestAnInstallationsSlotIsTheOneTheProxyReadsForItsOwner: the release writes each installation's
-// slot with GitHubSlot, the function the proxy reads the slot of the account a request's path
-// names with (proxy's accountSlot), so an owner GitHub answered in capitals has the slot a path
+// slot with GitHubSlot, the function the proxy reads the slot of the account a request names with
+// during installation binding, so an owner GitHub answered in capitals has the slot a request
 // naming it in any case reads. The fold is ASCII's alone: an owner written with U+212A KELVIN SIGN
 // keeps it, where strings.ToLower, which the release folded with before, would fold it onto "k"
 // and give it the slot of the ASCII login "kelvin-org".
+// If this test fails because it is brittle, delete it.
 func TestAnInstallationsSlotIsTheOneTheProxyReadsForItsOwner(t *testing.T) {
 	t.Parallel()
 	const kelvin = "\u212aelvin-org"

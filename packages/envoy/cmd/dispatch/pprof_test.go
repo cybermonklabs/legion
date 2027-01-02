@@ -3,9 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -14,16 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// defaultMuxSentinel is a route on http.DefaultServeMux that the pprof listener must not serve.
-// It is registered once per test binary, since DefaultServeMux refuses a pattern twice and a run
-// with -count=N runs the test N times in one process.
 const defaultMuxSentinel = "/debug/pprof-default-mux-sentinel"
 
 var registerDefaultMuxSentinel = sync.OnceFunc(func() {
 	http.HandleFunc(defaultMuxSentinel, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 })
 
-// Unset or empty, DISPATCH_PPROF_PORT names no address, and startPprof listens on nothing.
 func TestPprofUnsetStartsNoListener(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"", "  "} {
@@ -38,36 +39,32 @@ func TestPprofUnsetStartsNoListener(t *testing.T) {
 	}
 }
 
-// A valid port binds 127.0.0.1 alone, and nothing else: the address it names is the loopback
-// one, whatever the port. 0 is the port the kernel chooses at the bind.
 func TestPprofAddressIsLoopbackOnly(t *testing.T) {
 	t.Parallel()
-	for _, port := range []string{"0", " 0 ", "1", "6060", "65535", " 6060 "} {
+	for port, want := range map[string]string{
+		"0": "127.0.0.1:0", " 0 ": "127.0.0.1:0", "00": "127.0.0.1:0", "1": "127.0.0.1:1",
+		"6060": "127.0.0.1:6060", "06060": "127.0.0.1:6060", "65535": "127.0.0.1:65535", " 6060 ": "127.0.0.1:6060",
+	} {
 		addr, err := pprofAddress(envGetter(map[string]string{"DISPATCH_PPROF_PORT": port}))
-		want := "127.0.0.1:" + strings.TrimSpace(port)
 		if err != nil || addr != want {
 			t.Errorf("DISPATCH_PPROF_PORT=%q: pprofAddress = %q, %v; want %q", port, addr, err, want)
 		}
 	}
 }
 
-// A value that is neither 0 nor a port 1-65535 refuses startup, naming the variable.
 func TestPprofInvalidPortRefusesStartup(t *testing.T) {
 	t.Parallel()
-	for _, value := range []string{"00", "65536", "-1", "-0", "+6060", "abc", "6060x", "127.0.0.1:6060", "18446744073709552616"} {
-		if _, err := pprofAddress(envGetter(map[string]string{"DISPATCH_PPROF_PORT": value})); err == nil || !strings.Contains(err.Error(), "DISPATCH_PPROF_PORT") {
-			t.Errorf("DISPATCH_PPROF_PORT=%q: err = %v; want a refusal naming DISPATCH_PPROF_PORT", value, err)
+	for _, value := range []string{"65536", "-1", "-0", "+6060", "abc", "6060x", "127.0.0.1:6060", "18446744073709552616"} {
+		want := fmt.Sprintf("DISPATCH_PPROF_PORT=%q (expected a port number 1-65535, or 0 for a port the kernel chooses)", value)
+		if _, err := pprofAddress(envGetter(map[string]string{"DISPATCH_PPROF_PORT": value})); err == nil || err.Error() != want {
+			t.Errorf("DISPATCH_PPROF_PORT=%q: err = %v; want %s", value, err, want)
 		}
-		refusedWith(t, map[string]string{"DISPATCH_PPROF_PORT": value}, "DISPATCH_PPROF_PORT")
+		refusedWith(t, map[string]string{"DISPATCH_PPROF_PORT": value}, want)
 	}
 }
 
-// The listener serves the pprof index on 127.0.0.1 alone, from its own mux, and stops when the
-// process's shutdown context ends. It binds port 0, so the kernel chooses a port no other program
-// holds, and the address startPprof reports is the one it bound; the address DISPATCH_PPROF_PORT
-// builds is TestPprofAddressIsLoopbackOnly's.
+//nolint:paralleltest // it registers a handler on http.DefaultServeMux.
 func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
-	// Not parallel: it registers a handler on http.DefaultServeMux.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	bound, err := startPprof(ctx, "127.0.0.1:0")
@@ -87,10 +84,8 @@ func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
 	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), "goroutine") {
 		t.Fatalf("GET /debug/pprof/ = %d %q; want the pprof index", response.StatusCode, body)
 	}
-	// Only the pprof routes, from a mux of its own: neither the server's routes nor anything on
-	// http.DefaultServeMux (where importing net/http/pprof also registers the profiler) is here.
 	registerDefaultMuxSentinel()
-	for _, path := range []string{"/healthz", defaultMuxSentinel} {
+	for _, path := range []string{"/healthz", defaultMuxSentinel, "/debug/pprof/symbol"} {
 		if response, err := http.Get("http://" + bound.String() + path); err != nil || response.StatusCode != http.StatusNotFound {
 			t.Errorf("GET %s on the pprof listener = %v, %v; want 404", path, response, err)
 		} else {
@@ -99,9 +94,6 @@ func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
 	}
 
 	cancel()
-	// Each dial waits under the shared wait's context, so a dial a loaded machine answers late is
-	// waited for, and only a refusal reads as a listener that has stopped: any other answer, an
-	// accepted connection included, is the reading the wait prints.
 	dialing := testwait.Context(t)
 	var dialer net.Dialer
 	testwait.Until(t, "the pprof listener to refuse connections once the shutdown context ended", func() (string, bool) {
@@ -114,7 +106,21 @@ func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
 	})
 }
 
-// A port another process holds is a startup error naming the variable, never a silent skip.
+func TestPprofStopsReadingALargeRequestBody(t *testing.T) {
+	t.Parallel()
+	form := strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n" + strings.Repeat("a", 1<<20) + "\r\n--b--\r\n")
+	request := httptest.NewRequest(http.MethodPost, "/debug/pprof/heap", form)
+	request.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	answer := httptest.NewRecorder()
+	pprofHandler().ServeHTTP(answer, request)
+	if read := form.Size() - int64(form.Len()); read > pprofBodyLimit+1 {
+		t.Errorf("the pprof listener read %d bytes of a form of %d, want no more than the limit of %d and the byte past it", read, form.Size(), pprofBodyLimit)
+	}
+	if answer.Code != http.StatusOK || answer.Body.Len() == 0 {
+		t.Errorf("the pprof listener answered the heap profile with %d and %d bytes, want 200 and a profile", answer.Code, answer.Body.Len())
+	}
+}
+
 func TestPprofPortInUseIsAnError(t *testing.T) {
 	t.Parallel()
 	held, err := net.Listen("tcp", "127.0.0.1:0")
@@ -125,4 +131,36 @@ func TestPprofPortInUseIsAnError(t *testing.T) {
 	if _, err := startPprof(context.Background(), held.Addr().String()); err == nil || !strings.Contains(err.Error(), "DISPATCH_PPROF_PORT") {
 		t.Fatalf("startPprof on a held port: err = %v; want an error naming DISPATCH_PPROF_PORT", err)
 	}
+}
+
+func (p *dispatchProcess) goroutines(t *testing.T) []string {
+	t.Helper()
+	stacks := string(p.profiled(t, "/debug/pprof/goroutine?debug=2"))
+	if !strings.HasPrefix(stacks, "goroutine ") {
+		t.Fatalf("Dispatch's profiler answered no goroutine stacks: %.300q", stacks)
+	}
+	return strings.Split(strings.TrimSpace(stacks), "\n\n")
+}
+
+func (p *dispatchProcess) goroutinesIn(t *testing.T, frames ...string) []string {
+	t.Helper()
+	return holding(p.goroutines(t), frames...)
+}
+
+func holding(traces []string, frames ...string) []string {
+	var held []string
+	for _, trace := range traces {
+		if !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(trace, frame) }) {
+			held = append(held, trace)
+		}
+	}
+	return held
+}
+
+func functionName(function any) string {
+	named := func(function any) string { return runtime.FuncForPC(reflect.ValueOf(function).Pointer()).Name() }
+	if own, ours := strings.CutPrefix(named(function), strings.TrimSuffix(named(functionName), "functionName")); ours {
+		return "main." + own
+	}
+	return named(function)
 }

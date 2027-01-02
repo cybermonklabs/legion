@@ -8,12 +8,49 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// awaitAnswer is the answer a pass's send gave: one already in is read before ctx is, so a stopping
-// process records what NATS accepted, and a send still unanswered when ctx ends answers ctx's
-// error. The fallback pass (publishFallbackCopies) and the expiry pass (keepExpiredCopiesAgain)
-// both read their sends through it.
+var (
+	errPastHoldDeadline = bus.ErrWindowDeadline
+	// errSendRefused is not envoybus.ErrRefused, which is a missing right: that send is tried again.
+	errSendRefused = bus.ErrRefused
+)
+
+// RoundTripMetric is the histogram of the time from a send of the outbox to its acknowledgement, by
+// the destination's kind.
+const RoundTripMetric = "envoy_dispatch_outbox_publish_round_trip_seconds"
+
+// RoundTrips is RoundTripMetric's series (Deps.RoundTrips). A nil one observes nothing.
+type RoundTrips struct {
+	histogram *metrics.FixedHistogram
+}
+
+// NewRoundTrips registers RoundTripMetric on registry with buckets.
+func NewRoundTrips(registry *metrics.Registry, buckets []float64) *RoundTrips {
+	return &RoundTrips{histogram: registry.NewFixedHistogram(RoundTripMetric,
+		"Seconds from each acknowledged send's hand-off to its answer, by the destination's kind: the stream answers owner_topic, session, task_dependency, role_forward and role_kept by storing the message, and the delivery's own transport answers delivery_intent. A fast batch's first message and its commit each count as one send.",
+		buckets, metrics.Label{Name: "destination", Values: destinationKinds})}
+}
+
+// Observe records send under its destination's kind.
+func (r *RoundTrips) Observe(send bus.AcknowledgedSend) {
+	kind := plainSendKind(send.Subject)
+	if _, _, kept := bus.ParseKeptRoleSubject(send.Subject); kept {
+		kind = sendRoleKept
+	} else if send.Request {
+		kind = sendRoleForward
+	}
+	r.observe(kind, send.RoundTrip)
+}
+
+func (r *RoundTrips) observe(kind string, roundTrip time.Duration) {
+	if r == nil {
+		return
+	}
+	r.histogram.Observe(roundTrip.Seconds(), kind)
+}
+
 func awaitAnswer(ctx context.Context, answer <-chan error) error {
 	select {
 	case err := <-answer:
@@ -28,64 +65,66 @@ func awaitAnswer(ctx context.Context, answer <-chan error) error {
 	}
 }
 
-// sendOutcome is what a pass does with a row whose send answered (judgeSend).
+// refusedAtOnce answers the refusal that answer already holds, or else the answer to await. The bus
+// client refuses a message over the size limit before it sends anything, so its caller can still
+// send something smaller in the message's place.
+func refusedAtOnce(answer <-chan error) (refusal error, await <-chan error) {
+	select {
+	case err := <-answer:
+		if errors.Is(err, errSendRefused) {
+			return err, nil
+		}
+		return nil, failedAnswer(err)
+	default:
+		return nil, answer
+	}
+}
+
 type sendOutcome int
 
 const (
-	// sendReached: the send reached NATS; the row settles as its pass settles a sent row.
 	sendReached sendOutcome = iota
-	// sendRefused: NATS refuses the send however often it is sent (bus.ErrRefused); the row
-	// settles, since nothing a later send does would be taken, and its pass says what that means
-	// for the row.
 	sendRefused
-	// sendReleased: the send is no failure of the row, so it counts no attempt; the row's claim is
-	// released and it is due again after sendVerdict.delay. The hold's deadline refused the send
-	// before it left this process (bus.ErrWindowDeadline): due at once, and the next pass to claim
-	// it decides it. NATS could not be reached (bus.ErrUnavailable): due after retry.BaseDelay, as
-	// an event's batch waits for the connection.
+	// sendEnded: the role service gave the copy up, and would give its stand-in up too.
+	sendEnded
+	sendPastLimit
 	sendReleased
-	// sendFailed: any other failure; the row counts one more failed attempt, logged at the
-	// dead-letter threshold (failedAttempt), and is retried after retry.Delay of that count.
 	sendFailed
 )
 
-// sendVerdict is judgeSend's answer: what the pass does with the row, and for a released row how
-// long it waits before it is due again.
 type sendVerdict struct {
 	outcome sendOutcome
 	delay   time.Duration
 }
 
-// judgeSend is the one reading of a pass's send answer, err: what the pass does with the row
-// (sendVerdict), the count of a send that did not reach NATS, by the batch's own rule (sendChains,
-// forwardUnanswered), and the log line of a send that was refused or failed, which names the row
-// by what and attrs. forward is the row's role-route send - a forward to the role's holder or a
-// keep on its kept lane, both a "forward" as the batch counts one (a destination with a role
-// forward) - and nil for a plain publish.
-//
-// A send the server refused under this connection's own publish permissions is a denial; one NATS
-// refuses for good is refused; a role-route send whose holder's resolution held it pending
-// (roleForward.err) sent nothing and is counted under that holder; a role-route send the stream
-// never acknowledged is unanswered; every other failure is failed, save an answer a stopping
-// process stopped waiting for, which says nothing of NATS and counts nothing. A send the hold's
-// deadline refused counts nothing and logs nothing.
-func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, what string, attrs ...any) sendVerdict {
+func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...any) sendVerdict {
 	switch {
 	case err == nil:
 		return sendVerdict{outcome: sendReached}
-	case errors.Is(err, bus.ErrWindowDeadline):
+	case errors.Is(err, bus.ErrWindowDeadline), lostToContextEnd(ctx, err):
 		return sendVerdict{outcome: sendReleased}
+	case errors.Is(err, errPastRoleLimit):
+		return sendVerdict{outcome: sendPastLimit}
+	case errors.Is(err, errKeepHeldBack):
+		return sendVerdict{outcome: sendReleased, delay: retry.BaseDelay}
+	case errors.Is(err, errNoRunningController):
+		return sendVerdict{outcome: sendReleased, delay: mentionPendingDelay}
+	case errors.As(err, new(roleServiceWait)):
+		deps.countPublishFailure("role_service")
+		slog.Info(eventAwaitsRoleService, append(attrs, "error", err)...)
+		return sendVerdict{outcome: sendFailed}
 	case errors.Is(err, bus.ErrPublishDenied):
 		deps.countPublishFailure("denied")
-	case errors.Is(err, bus.ErrRefused):
+	case errors.Is(err, errSendRefused):
 		deps.countPublishFailure("refused")
+		if _, final := endedForGood(err); final {
+			return sendVerdict{outcome: sendEnded}
+		}
 		slog.Error("dispatch outbox: "+what+" refused", append(attrs, "error", err)...)
 		return sendVerdict{outcome: sendRefused}
-	case forward != nil && forward.err != nil:
-		deps.countPublishFailure("holder")
-	case forwardUnanswered(forward != nil, err):
+	case forwardUnanswered(true, err):
 		deps.countPublishFailure("unanswered")
-	case !lostToContextEnd(ctx, err):
+	default:
 		deps.countPublishFailure("failed")
 	}
 	slog.Error("dispatch outbox: publish "+what, append(attrs, "error", err)...)
@@ -95,10 +134,6 @@ func judgeSend(ctx context.Context, deps Deps, err error, forward *roleForward, 
 	return sendVerdict{outcome: sendFailed}
 }
 
-// failedAttempt reports a row's failed attempt, its attempts'th: the attempt that brings a row's
-// count to retry.DeadLetterAttempts, the threshold the event scan logs at, is logged at Error with
-// attrs naming the row, and the row is retried on the same schedule after it (retry.Delay of its
-// count). Nothing about a send failing is permanent, so no row is given up here.
 func failedAttempt(attempts int, what string, attrs ...any) {
 	if attempts == retry.DeadLetterAttempts {
 		slog.Error("dispatch outbox: "+what+" reached dead-letter threshold", append(attrs, "attempts", attempts)...)

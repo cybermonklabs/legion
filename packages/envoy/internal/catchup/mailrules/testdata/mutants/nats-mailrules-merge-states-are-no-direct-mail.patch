@@ -1,0 +1,16 @@
+# nats-mailrules-merge-states-are-no-direct-mail: a topic that can match the merge states of other sessions does not say that direct mail stays out.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTopicLeavesOutMatchesBusSubjectOverlap
+# must fail: TestWhichTopicsOfGithubLeaveDirectMailOut
+# must fail: TestRefusedTopics/all_of_github
+--- a/packages/envoy/internal/catchup/mailrules/topics.go
++++ b/packages/envoy/internal/catchup/mailrules/topics.go
+@@ -120,7 +120,7 @@
+ 	if overlap(topic, "notifications.github.*.*.ci.>") {
+ 		out.LeavesOut = append(out.LeavesOut, "ci_events")
+ 	}
+-	if !strings.HasPrefix(topic, rateLane) && (overlap(topic, "notifications.agent.*") || slices.ContainsFunc(closedLanes, func(lane string) bool { return overlap(topic, lane+">") })) {
++	if !strings.HasPrefix(topic, rateLane) && (overlap(topic, "notifications.agent.*") || slices.ContainsFunc(closedLanes, func(lane string) bool { return lane != native.GithubMergeStatePrefix && overlap(topic, lane+">") })) {
+ 		out.LeavesOut = append(out.LeavesOut, "direct_mail")
+ 	}
+ 	return out

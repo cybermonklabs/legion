@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Agent } from "../../api/types";
+import type { Agent } from "@legion/contracts";
 import { agentGroup } from "./agent-groups";
 
 const NOW = 1_762_000_000_000;
@@ -15,7 +15,6 @@ function session(overrides: Partial<Agent> & { session_id: string }): Agent {
     machine_id: "listener",
     open_asks: 0,
     roles: [],
-    // The server always writes a session's state (model.Agent), so the document requires it.
     state: "live",
     title: overrides.session_id,
     ...overrides,

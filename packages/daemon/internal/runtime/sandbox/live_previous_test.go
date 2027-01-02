@@ -1,10 +1,5 @@
 //go:build e2e
 
-// The Stage 4a harness's upgrade check: an issue pod a daemon of the release before one container
-// made, six role containers each running a role, is replaced by this release's runtime at its first
-// launch, every resident role resumed in the one-container pod and charged one generation. The rig
-// is live_test.go.
-
 package sandbox
 
 import (
@@ -21,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// previousLaunch is one claim the previous release's fixture launched
-// (testdata/previouslayout/fixture_test.go.txt), as it writes it.
 type previousLaunch struct {
 	Name    string          `json:"name"`
 	Tree    string          `json:"tree"`
@@ -38,18 +31,13 @@ type previousLaunch struct {
 	Names   []string        `json:"containers"`
 }
 
-// previousLayoutBlocked reports why previous-layout cannot run: the script builds the previous
-// release's fixture and names it with the previous release's worker image, both or neither.
 func previousLayoutBlocked(r *liveRig) string {
 	if r.env.previousHarness != "" && r.env.previousImage != "" {
 		return ""
 	}
-	return "LEGION_E2E_PREVIOUS_HARNESS and LEGION_E2E_PREVIOUS_IMAGE are unset: scripts/e2e/stage4a-sandbox-runtime.sh builds the previous release's fixture only when LEGION_E2E_PREVIOUS_IMAGE names a worker image of main from before one container"
+	return "LEGION_E2E_PREVIOUS_HARNESS and LEGION_E2E_PREVIOUS_IMAGE are unset: LEGION_E2E_PREVIOUS_IMAGE must name a worker image of main from before one container"
 }
 
-// adopt makes gen, with its boot token, claim c's current generation, as a daemon's store carries a
-// claim's generation and token across an upgrade: its shim's hello is accepted, and the next mint
-// is gen+1.
 func (g *registry) adopt(c claim.Token, gen uint64, token string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -57,19 +45,6 @@ func (g *registry) adopt(c claim.Token, gen uint64, token string) {
 	g.byToken[token] = minted{claim: c, gen: gen, hash: tokenHash(token), armed: true}
 }
 
-// previous-layout: with this runtime stopped, the previous release's own runtime and rig
-// (LEGION_E2E_PREVIOUS_HARNESS, built from LEGION_E2E_PREVIOUS_IMAGE's revision with the fixture)
-// launch issue S4A-10's architect and tester in one issue pod of six role containers, on the
-// previous release's worker image, and exit, leaving both running, as a deployment upgrading onto
-// this release has them. Their locators are taken over as store migration 0054 rewrites them
-// (container `roles`) and this runtime starts on them: its first observation of each is
-// StaleAddress naming the six containers, and nothing else of theirs. The architect's Resume
-// replaces the pod with one `roles` container; the tester's old process then reads Displaced,
-// uncharged, and its Resume starts in that same new pod. Each claim is charged exactly one
-// generation, its previous one plus one, and registers exactly once after the upgrade. Each
-// resumes the session the fixture recorded in the session table, and the replacement pod starts
-// on a disk of its own, since the old pod's went with it: the marker there holds the resumed
-// incarnation alone, and the previous one is the fixture's record of it (previousLaunch.Locator).
 func (r *liveRig) checkPreviousLayout() error {
 	r.stopRuntime()
 	note("runtime", "listener and runtime closed for the previous release's fixture")
@@ -90,11 +65,6 @@ func (r *liveRig) checkPreviousLayout() error {
 		return err
 	}
 	fixture := exec.CommandContext(r.ctx, r.env.previousHarness, "-test.run", "^TestStage4aPreviousLayoutFixture$", "-test.v", "-test.timeout", "30m")
-	// The previous release's harness requires LEGION_E2E_IMPLEMENT_APP_KEY_NAME (and one built
-	// before it LEGION_E2E_IMPLEMENT_APP_KEY) to be set before it starts, though the App overlay the
-	// script builds it with (testdata/previouslayout/live_app_test.go.txt) reads neither: it mints
-	// from LEGION_E2E_IMPLEMENT_APP_TOKEN_COMMAND, which this environment carries on. Both are told
-	// the github-app secret's name, which names no key.
 	fixture.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		return strings.HasPrefix(kv, "LEGION_E2E_IMAGE=") || strings.HasPrefix(kv, "LEGION_E2E_WORK=") || strings.HasPrefix(kv, "LEGION_E2E_FROM=") ||
 			strings.HasPrefix(kv, "LEGION_E2E_IMPLEMENT_APP_KEY=") || strings.HasPrefix(kv, "LEGION_E2E_IMPLEMENT_APP_KEY_NAME=")
@@ -140,8 +110,6 @@ func (r *liveRig) checkPreviousLayout() error {
 		sandboxLoc := *loc.Sandbox
 		sandboxLoc.Container = runtime.IssuePodContainer
 		loc.Sandbox = &sandboxLoc
-		// The fixture's rig recorded each session in the table once its pod ran (recordSession),
-		// so this rig holds it recorded and resumes it from there.
 		c := &liveClaim{token: l.Token, tree: l.Tree, issue: l.Issue, role: l.Role, name: l.Name, marker: l.Marker,
 			session: l.Session, recorded: true, state: stateRunning, gen: l.Gen, loc: &loc, last: &loc}
 		r.reg.adopt(c.token, c.gen, l.Boot)
@@ -213,8 +181,6 @@ func (r *liveRig) checkPreviousLayout() error {
 
 	for i, c := range claims {
 		previous := launched[i]
-		// A previous generation's shim may say hello again to this listener before its pod goes,
-		// at its own generation; past that, the claim is charged exactly one new generation.
 		regs := slices.DeleteFunc(r.reg.registrations(c.token), func(reg registration) bool {
 			return reg.at.Before(restarted) || reg.gen <= previous.Gen
 		})
@@ -225,9 +191,6 @@ func (r *liveRig) checkPreviousLayout() error {
 		if err != nil {
 			return err
 		}
-		// The replacement pod's disk is its own: the previous incarnation's line went with the old
-		// pod's, so the fixture's record of that incarnation stands for it, and the marker holds the
-		// resumed one alone.
 		own := roleIncarnations(lines, c.role)
 		if c.loc.Incarnation == previous.Locator.Incarnation || !slices.Equal(own, []string{c.loc.Incarnation}) {
 			return fmt.Errorf("%s's marker lines in the new pod are %v, want only its resumed %s, a later incarnation than its previous %s", c.name, own, c.loc.Incarnation, previous.Locator.Incarnation)
@@ -247,7 +210,6 @@ func (r *liveRig) checkPreviousLayout() error {
 	return nil
 }
 
-// lastLines is text's last n lines, one line.
 func lastLines(text string, n int) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
 	if len(lines) > n {

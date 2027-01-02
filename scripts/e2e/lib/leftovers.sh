@@ -1,22 +1,9 @@
-#!/usr/bin/env bash
-# A stage driver's check that it is not starting beside what an earlier run of the same stage left
-# running. A driver that dies with no chance to clean up (SIGKILL, a crashed host) leaves its daemon,
-# its listener, its agents' processes and its containers behind, and a later run would otherwise
-# start beside them without a word. Everything a run starts carries the pid of the driver that
-# started it: each container is named <prefix>-<role>-<pid>, and every process of the run holds its
-# work directory, /tmp/<prefix>.<pid>.<random>, in its argv, its working directory or its
-# environment (an agent only as its working directory, a bridge only through the state directories
-# it is handed). A run of the same stage that is still alive owns its own, and two lanes may run a
-# stage at once, so only what a dead driver started is a leftover.
+# shellcheck shell=bash
 
-# proc_walk_complaint, which reads the stderr of a walk of every process (lib/process-tree.sh).
+case ${BASH_SOURCE[0]} in */*) leftovers_dir=${BASH_SOURCE[0]%/*} ;; *) leftovers_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=process-tree.sh
-declare -F proc_walk_complaint >/dev/null || . "${BASH_SOURCE[0]%/*}/process-tree.sh"
+declare -F proc_walk_complaint >/dev/null || . "$leftovers_dir/process-tree.sh"
 
-# leftover_started PID prints the process's start time, in clock ticks since boot (proc(5), stat
-# field 22), and fails for a pid with no process or a zombie. The stat is read whole, in this
-# shell, and cut after its last `) `: the command name, field 2, is parenthesised and may hold
-# spaces, a `) ` or a newline; the fields after it hold none.
 leftover_started() {
   local stat=
   local -a stat_fields
@@ -27,57 +14,65 @@ leftover_started() {
   printf '%s\n' "${stat_fields[19]}"
 }
 
-# leftover_owner OWNER SINCE: OWNER is a live process that started no later than SINCE (clock ticks
-# since boot), so it is the driver that started what SINCE dates, not a later process given its pid.
 leftover_owner() {
   local start
   start=$(leftover_started "$1") || return 1
   [ "$start" -le "$2" ]
 }
 
-# refuse_leftovers PREFIX fails, naming each one and the command that removes it, when a container
-# or a process of an earlier PREFIX run outlived its driver. The caller's `fail` reports it. It
-# reads the processes of `${proc_root:-/proc}`: the host's /proc, unless a test points proc_root at
-# a proc root of its own (links to the /proc entries of the processes it started,
-# scripts/e2e/lib/proc-root.ts), since a walk of the host's whole /proc holds the test to the host's
-# processes, an earlier run's among them. A process names its run by the first of its command line,
-# its environment and its working directory that holds /tmp/<PREFIX>.<driver pid>.: the first two
-# are read in this shell (mapfile), and the working directories of the processes neither names a
-# run in are read by one `find` for them all, so the walk starts no program for each process. A
-# proc root that lists no process at all (an empty tmpfs where /proc should be), and a `find` that
-# failed, a signal ended or that is too old to read -files0-from (findutils before 4.9), are
-# reported through `fail`, naming them, with status 2: a walk that read nothing found no leftover
-# only because it saw nothing. A working directory this user may not read, another user's
-# process's, or one whose process ended during the walk, is no complaint (proc_walk_complaint).
 refuse_leftovers() {
   local prefix=$1 proc=${proc_root:-/proc} name owner created p path target since boot ticks i
-  local err complaint status=0
+  local err listing complaint status=0 _unused containers inspect_status last=''
   local -a leftover_list=() entries=() args=() environ=() undecided=() cwd_links=()
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
   ticks=$(getconf CLK_TCK)
-  while read -r name; do
-    owner=${name##*-}
-    case $owner in '' | *[!0-9]*) continue ;; esac
-    created=$(docker inspect -f '{{.Created}}' "$name" 2>/dev/null) || continue
-    since=$((($(date -d "$created" +%s) - boot) * ticks))
-    leftover_owner "$owner" "$since" || leftover_list+=("container $name (docker rm -f -v $name)")
-  done < <(docker ps -a --filter "name=^$prefix-" --format '{{.Names}}')
+  case ${rig_backend:-} in
+    docker)
+      # shellcheck disable=SC2154 # rig-services.sh, which every caller sources, assigns it
+      containers=$(rig_docker ps -a --filter "name=^$prefix-" --format '{{.Names}}' &&
+        [ "$rig_docker_complete" = yes ]) || {
+        fail "refuse_leftovers: docker ps did not list the containers within $rig_docker_wait s, so whether an earlier $prefix run left containers was not read"
+        return 2
+      }
+      local inspect_out=$work/leftover-inspect.out inspect_err=$work/leftover-inspect.err
+      while read -r name; do
+        owner=${name##*-}
+        case $owner in '' | *[!0-9]*) continue ;; esac
+        inspect_status=0 rig_docker_complete=no rig_docker_reason=
+        rig_docker inspect -f '{{.Created}}' "$name" >"$inspect_out" 2>"$inspect_err" || inspect_status=$?
+        if [ "$rig_docker_complete" != yes ] || [ "$inspect_status" != 0 ]; then
+          complaint=$(<"$inspect_err")
+          if [[ $rig_docker_complete == yes && $inspect_status == 1 && ( ${complaint,,} == *"no such object"* || ${complaint,,} == *"no such container"* ) ]]; then
+            continue
+          fi
+          fail "refuse_leftovers: docker inspect of $name returned $inspect_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s): ${complaint:-no output}"
+          return 2
+        fi
+        created=$(<"$inspect_out")
+        since=$((($(date -d "$created" +%s) - boot) * ticks))
+        leftover_owner "$owner" "$since" || leftover_list+=("container $name (docker rm -f -v $name)")
+      done <<<"$containers"
+      ;;
+    host) ;;
+    *)
+      fail "refuse_leftovers: the run chose no backend (choose_rig_backend), so whether an earlier $prefix run left containers was not read"
+      return 2
+      ;;
+  esac
   entries=("$proc"/[0-9]*)
   [ -e "${entries[0]}" ] || {
     fail "refuse_leftovers: $proc lists no process, so whether an earlier $prefix run left processes running was not read"
     return 2
   }
   for p in "${entries[@]}"; do
-    # A pid is its namespace's own: a process in another pid namespace (an agent box) names a
-    # driver pid that means nothing here, and one of another user's reads as nothing.
+    [ "$p" != "$last" ] || continue
+    last=$p
     [ "$p/ns/pid" -ef /proc/self/ns/pid ] || continue
-    # A process that ends between the listing and the reads has nothing left to read; it is no
-    # leftover. Each read is guarded, so the caller's ERR trap never sees one fail.
     args=() environ=()
     { mapfile -d '' -t args <"$p/cmdline"; } 2>/dev/null || :
     { mapfile -d '' -t environ <"$p/environ"; } 2>/dev/null || :
-    if [[ "${args[*]-} ${environ[*]-}" =~ /tmp/$prefix\.([0-9]+)\. ]]; then
+    if [[ "${args[*]-} ${environ[*]-}" =~ /$prefix\.([0-9]+)\. ]]; then
       owner_of[$p]=${BASH_REMATCH[1]}
     else
       undecided+=("$p/cwd")
@@ -88,18 +83,20 @@ refuse_leftovers() {
       fail "refuse_leftovers: no file to keep find's complaints in, so the working directories under $proc were not read"
       return 2
     }
+    listing=$(mktemp "${TMPDIR:-/tmp}/refuse-leftovers-cwd.XXXXXX") || {
+      rm -f -- "$err"
+      fail "refuse_leftovers: no file to keep find's answer in, so the working directories under $proc were not read"
+      return 2
+    }
     # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-    # `|| exit "$?"` keeps find's status for the wait below, and keeps a caller's ERR trap (`set -E`)
-    # from firing inside the substitution for the unreadable entries every walk meets. It names the
-    # status, since inside an EXIT trap a bare `exit` exits with the status from before the trap
-    # (procs_naming, lib/process-tree.sh).
-    mapfile -d '' -t cwd_links < <(printf '%s\0' "${undecided[@]}" |
-      LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' 2>"$err" || exit "$?")
-    wait "$!" || status=$?
+    _unused=$(
+      printf '%s\0' "${undecided[@]}" |
+        LC_ALL=C find -files0-from - -maxdepth 0 -printf '%p\0%l/\0' >"$listing" 2>"$err" || exit "$?"
+    ) || status=$?
+    mapfile -d '' -t cwd_links <"$listing"
+    rm -f -- "$listing"
     complaint=
     [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=
-    # GNU find exits 0 or 1 of its own accord; any other status is a find that a signal or the shell
-    # ended, and what it printed before is no answer, even when it printed no complaint.
     [ "$status" -le 1 ] || complaint=${complaint:-"find ended with status $status and printed nothing"}
     rm -f -- "$err"
     if [ -n "$complaint" ]; then
@@ -108,7 +105,7 @@ refuse_leftovers() {
     fi
     for ((i = 0; i + 1 < ${#cwd_links[@]}; i += 2)); do
       path=${cwd_links[i]} target=${cwd_links[i + 1]}
-      [[ $target =~ /tmp/$prefix\.([0-9]+)\. ]] || continue
+      [[ $target =~ /$prefix\.([0-9]+)\. ]] || continue
       owner_of[${path%/cwd}]=${BASH_REMATCH[1]}
     done
   fi

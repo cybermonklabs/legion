@@ -6,36 +6,24 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-// Each event that leaves the store what the object pass cures owes the pass, read through that
-// event alone: issue.created for an issue and for its spec with no node, artifact.created for a
-// document with none, ask.opened for an ask, message.created for a message, and artifact.removed
-// for a document whose node stands behind no row. Once the pass has cured it the same event owes
-// nothing, an event past the range read owes nothing, and an event of another type owes nothing
-// whatever its row holds.
-//
-// Each case leaves one row or node to cure, beside rows and nodes that all agree, so a case fails
-// alone where its event's arm of eventsOweObjectPass is taken out.
 func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing.T) {
 	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	executeStatements(t, database, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
 	`)
 	writeEveryOwedNode(t, database)
-	// removedRef is the address of the document the "a document" case makes and the removal case
-	// removes.
 	var removedRef string
 	for _, event := range []struct {
-		name string
-		// write leaves the store one row with no node or one node with no row, and appends its
-		// event, in one transaction, as a build before this one does.
+		name  string
 		write func(t *testing.T)
-		// cure is the pass's part that cures it, nil for writeEveryOwedNode.
-		cure func(t *testing.T)
-		owed bool
+		cure  func(t *testing.T)
+		owed  bool
 	}{
 		{name: "an issue", owed: true, write: func(t *testing.T) {
 			executeStatements(t, database, `
@@ -82,26 +70,26 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 				from ask;
 			`)
 		}},
-		{name: "a message", owed: true, write: func(t *testing.T) {
+		{name: "a message whose comment names no node", owed: true, write: func(t *testing.T) {
 			executeStatements(t, database, `
-				with message as (
-					insert into messages (issue_key, author, body, target) values (null, '{"kind":"user","id":"alice"}', 'Owed.', 'session:ses_owed')
+				select set_config('dispatch.mirroring', 'on', true);
+				with post as (
+					insert into comments (author, body, direct_session_id, moved)
+					values ('{"kind":"user","id":"alice"}', 'Owed.', 'ses_owed', true)
 					returning id
 				)
 				insert into events (seq, type, actor, payload, notify)
-				select 0, 'message.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', message.id::text), false
-				from message;
+				select 0, 'message.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', post.id::text), false
+				from post;
 			`)
 		}},
-		{name: "a reply to a message", owed: true, write: func(t *testing.T) {
-			// The message the "a message" case made holds its node by now. A session's reply keeps
-			// its parent's target (api's insertSessionReply) and appends message.answered, not
-			// message.created.
+		{name: "a reply to a message whose comment names no node", owed: true, write: func(t *testing.T) {
 			executeStatements(t, database, `
+				select set_config('dispatch.mirroring', 'on', true);
 				with reply as (
-					insert into messages (issue_key, author, body, target, in_reply_to)
-					select null, '{"kind":"session","id":"ses_owed"}', 'Answered.', target, id
-					from messages where body = 'Owed.'
+					insert into comments (author, body, direct_session_id, moved, reply_to, answers)
+					select '{"kind":"session","id":"ses_owed"}', 'Answered.', direct_session_id, true, id, id
+					from comments where body = 'Owed.'
 					returning id
 				)
 				insert into events (seq, type, actor, payload, notify)
@@ -110,7 +98,6 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 			`)
 		}},
 		{name: "a removed document whose node stands", owed: true, write: func(t *testing.T) {
-			// The document the "a document" case made holds its node by now.
 			if err := database.Pool.QueryRow(context.Background(), `
 				with removed as (
 					delete from artifacts where issue_key = 'CORE-1' and slug = 'notes' returning id, ref_key
@@ -152,8 +139,6 @@ func TestAnEventOwesTheObjectPassOnlyWhileItLeavesARowAndItsNodeApart(t *testing
 	}
 }
 
-// executeStatements runs statements on the pool, as one implicit transaction, failing the test
-// where they fail.
 func executeStatements(t *testing.T, database *store.Store, statements string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), statements); err != nil {
@@ -161,8 +146,6 @@ func executeStatements(t *testing.T, database *store.Store, statements string) {
 	}
 }
 
-// writeEveryOwedNode runs the object pass with no bound, so every row of the four kinds holds its
-// node.
 func writeEveryOwedNode(t *testing.T, database *store.Store) {
 	t.Helper()
 	if pass, err := WriteOwedObjectNodes(context.Background(), database, 0); err != nil || pass.More || pass.Moved != nil {
@@ -170,7 +153,6 @@ func writeEveryOwedNode(t *testing.T, database *store.Store) {
 	}
 }
 
-// newestEventID is the id of the newest event the log holds, 0 where it holds none.
 func newestEventID(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var newest int64
@@ -180,7 +162,6 @@ func newestEventID(t *testing.T, database *store.Store) int64 {
 	return newest
 }
 
-// requireObjectPassOwed fails unless EventsOweObjectPass over (after, through] answers want.
 func requireObjectPassOwed(t *testing.T, database *store.Store, after, through int64, want bool, when string) {
 	t.Helper()
 	owed, err := EventsOweObjectPass(context.Background(), database.Pool, after, through)

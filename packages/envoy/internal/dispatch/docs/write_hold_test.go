@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -19,55 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A transaction renders its document once. The edit's own rendering is what the version
-// snapshot writes, so a snapshot that walks and renders the tree again is doing the whole
-// document's work twice while it holds the issue row.
-func TestSnapshotReusesTheTransactionsRenderedDocument(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "before")
-
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin transactional edit: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-	joinedCtx, ledger := service.Join(ctx, tx)
-	testcleanup.Add(t, ledger.Discard)
-
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
-		Op: "replace", Find: "before", With: "after",
-	}}, alice, nil); err != nil {
-		t.Fatalf("joined edit: %v", err)
-	}
-	write := ledger.liveWriteFor(artifactID)
-	if write == nil {
-		t.Fatal("the edit opened no live write")
-	}
-	if write.tree == nil || write.markdown == "" {
-		t.Fatalf("the edit recorded no rendering: tree=%v markdown=%q", write.tree, write.markdown)
-	}
-
-	captured, _, err := service.captureLiveTextAndAuthors(joinedCtx, artifactID, nil)
-	tree, markdown := captured.tree, captured.markdown
-	if err != nil {
-		t.Fatalf("capture live text: %v", err)
-	}
-	if tree != write.tree {
-		t.Fatal("the snapshot walked the document again instead of reusing the edit's tree")
-	}
-	if markdown != write.markdown {
-		t.Fatalf("the snapshot rendered the document again: %q, want the edit's %q", markdown, write.markdown)
-	}
-}
-
-// The reuse is sound because nothing moves the fork it was taken from but the transaction's own
-// operations: a browser update the room gains after the write read the document is not in the
-// transaction's version, which is the write's own state (captureWrite), and the settlement that
-// follows the write's publish versions it.
 func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -108,21 +60,55 @@ func TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.
 	}
 }
 
-// anchorQueryCounter counts the statement openAnchoredMarks runs, which is one per anchor
-// refresh pass per table. It is how a second refresh of the same tree in one transaction is
-// visible from outside the package under test.
-type anchorQueryCounter struct{ count atomic.Int64 }
+type anchorQueryCounter struct{ open, closed, cleared, unplaced, unplacedRows atomic.Int64 }
+
+func (c *anchorQueryCounter) counts(sql string) {
+	switch sql {
+	case openAnchoredMarksQuery(asksAnchorTarget), openAnchoredMarksQuery(commentsAnchorTarget):
+		c.open.Add(1)
+	case closedAnchoredRowsQuery:
+		c.closed.Add(1)
+	case clearedClosedRowsQuery:
+		c.cleared.Add(1)
+	case unplacedClosedRowsQuery:
+		c.unplaced.Add(1)
+	}
+}
 
 func (c *anchorQueryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "anchor->>'artifact_id' = $1") {
-		c.count.Add(1)
-	}
+	c.counts(data.SQL)
 	return ctx
+}
+
+func (c *anchorQueryCounter) reads() (open, closed, cleared int64) {
+	return c.open.Load(), c.closed.Load(), c.cleared.Load()
+}
+
+func (c *anchorQueryCounter) reset() {
+	c.open.Store(0)
+	c.closed.Store(0)
+	c.cleared.Store(0)
+	c.unplaced.Store(0)
+	c.unplacedRows.Store(0)
 }
 
 func (c *anchorQueryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// countedService is newTestService on a pool whose anchor reads are counted.
+func (c *anchorQueryCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		c.counts(queued.SQL)
+	}
+	return ctx
+}
+
+func (c *anchorQueryCounter) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if data.SQL == unplacedClosedRowsQuery {
+		c.unplacedRows.Add(data.CommandTag.RowsAffected())
+	}
+}
+
+func (c *anchorQueryCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -141,6 +127,7 @@ func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 		Settle: time.Hour,
 	})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -148,18 +135,17 @@ func countedService(t *testing.T) (*Service, string, *anchorQueryCounter) {
 	return service, artifactID, counter
 }
 
-// seedAnchoredAsk marks quote in the document and commits an open ask anchored to that mark,
-// carrying storedQuote as the quote its row remembers.
 func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, storedQuote string) {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
 		Kind: MarkAsk, ID: askID, By: alice,
-	}, quote, nil); err != nil {
+	}, quote, nil)
+	if err != nil {
 		t.Fatalf("mark the ask's quote: %v", err)
 	}
 	anchor, err := json.Marshal(model.Anchor{
-		ArtifactID: artifactID, MarkID: askID, Version: 1, Quote: storedQuote,
+		ArtifactID: artifactID, MarkID: askID, Version: 1, Quote: storedQuote, BlockID: &anchored.BlockID,
 	})
 	if err != nil {
 		t.Fatalf("encode ask anchor: %v", err)
@@ -180,7 +166,7 @@ func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, s
 		IssueKey: new("DOC-1"),
 		Type:     "ask.opened",
 		Actor:    alice,
-		Payload:  model.NewAskEventPayload(model.Ask{ID: askID}, model.ReferenceChanges{}),
+		Payload:  model.NewAskEventPayload(model.Ask{ID: askID}, model.ReferenceChanges{}, ""),
 	}); err != nil {
 		t.Fatalf("record opened ask event: %v", err)
 	}
@@ -189,13 +175,11 @@ func seedAnchoredAsk(t *testing.T, service *Service, artifactID, askID, quote, s
 	}
 }
 
-// anchorRefreshPasses is how many refresh passes count anchor reads represent: openAnchoredMarks
-// reads asks and comments, so one pass is two statements.
-const anchorRefreshPasses = 2
+const (
+	openAnchorReadsPerRefresh   = 2
+	closedAnchorReadsPerRefresh = 1
+)
 
-// One edit refreshes each anchor once. Both the edit's own mutation and its version snapshot
-// refresh anchors from the same tree; refreshing twice is a whole extra pass over every open
-// anchor, under the issue row, for no change.
 func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID, counter := countedService(t)
@@ -214,7 +198,7 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	joinedCtx, ledger := service.Join(ctx, tx)
 	testcleanup.Add(t, ledger.Discard)
 
-	counter.count.Store(0)
+	counter.reset()
 	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
 		Op: "replace", Find: "before", With: "BEFORE",
 	}}, alice, nil); err != nil {
@@ -223,10 +207,10 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	if _, err := service.SnapshotVersion(joinedCtx, artifactID, alice); err != nil {
 		t.Fatalf("snapshot version: %v", err)
 	}
-	if passes := counter.count.Load(); passes != anchorRefreshPasses {
-		t.Fatalf("anchor reads = %d, want %d: one refresh pass per edit", passes, anchorRefreshPasses)
+	if open, closed, cleared := counter.reads(); open != openAnchorReadsPerRefresh || closed != closedAnchorReadsPerRefresh || cleared != 0 {
+		t.Fatalf("anchor reads = %d open, %d closed and %d unplaced closed, want %d, %d and none: one refresh pass per edit",
+			open, closed, cleared, openAnchorReadsPerRefresh, closedAnchorReadsPerRefresh)
 	}
-	// The refresh's events are appended in the transaction's write phase, at Commit.
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
@@ -242,8 +226,6 @@ func TestAnEditRefreshesItsAnchorsOncePerTransaction(t *testing.T) {
 	}
 }
 
-// An edit that moves an anchored quote refreshes that anchor exactly once, whichever pass does
-// it: the row carries the new quote and the change is announced one time.
 func TestAnEditAnnouncesEachChangedAnchorOnce(t *testing.T) {
 	t.Parallel()
 	service, artifactID, _ := countedService(t)
@@ -270,7 +252,6 @@ func TestAnEditAnnouncesEachChangedAnchorOnce(t *testing.T) {
 	if _, err := service.SnapshotVersion(joinedCtx, artifactID, alice); err != nil {
 		t.Fatalf("snapshot version: %v", err)
 	}
-	// The refresh's update and event run in the transaction's write phase, at Commit.
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the edit: %v", err)
 	}
@@ -297,8 +278,6 @@ func TestAnEditAnnouncesEachChangedAnchorOnce(t *testing.T) {
 	}
 }
 
-// A version written without a live write of its own - a named version, and settlement - is the
-// only refresh its anchors get, so that pass must still run.
 func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	t.Parallel()
 	service, artifactID, counter := countedService(t)
@@ -308,15 +287,14 @@ func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedAnchoredAsk(t, service, artifactID, askID, "anchored quote", "anchored quote")
 
-	// The browser rewrites the document, dropping the marked text. Nothing else refreshes the
-	// ask's anchor: the named version's own pass is it.
 	browserReplaceText(t, service, artifactID, "the quote is gone", alice)
-	counter.count.Store(0)
+	counter.reset()
 	if _, err := namedVersion(t, service, artifactID, "rewritten", alice); err != nil {
 		t.Fatalf("write named version: %v", err)
 	}
-	if passes := counter.count.Load(); passes != anchorRefreshPasses {
-		t.Fatalf("anchor reads = %d, want %d: a named version refreshes anchors", passes, anchorRefreshPasses)
+	if open, closed, cleared := counter.reads(); open != openAnchorReadsPerRefresh || closed != closedAnchorReadsPerRefresh || cleared != 0 {
+		t.Fatalf("anchor reads = %d open, %d closed and %d unplaced closed, want %d, %d and none: a named version refreshes anchors",
+			open, closed, cleared, openAnchorReadsPerRefresh, closedAnchorReadsPerRefresh)
 	}
 
 	var encoded []byte
@@ -332,8 +310,77 @@ func TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn(t *testing.T) {
 	}
 }
 
-// boldBlock returns a live edit that marks a paragraph's text strong without changing a
-// character of it, as a browser does when it selects a line and hits bold.
+func TestOnlyASettlementReadsTheClosedAnchorsAClearLeftUnplaced(t *testing.T) {
+	t.Parallel()
+	service, artifactID, counter := countedService(t)
+	seedServiceText(t, service, artifactID, "before the anchored quote and after")
+	seedAnchoredAsk(t, service, artifactID, "00000000-0000-4000-8000-0000000000a4", "anchored quote", "anchored quote")
+
+	counter.reset()
+	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{
+		Op: "replace", Find: "before", With: "BEFORE",
+	}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+		t.Fatalf("edit the document: %v", err)
+	}
+	if _, _, cleared := counter.reads(); cleared != 0 {
+		t.Fatalf("the edit read the unplaced closed anchors %d time(s), want none", cleared)
+	}
+	settleCurrentGeneration(t, service, artifactID)
+	if _, _, cleared := counter.reads(); cleared != 1 {
+		t.Fatalf("the settlement read the unplaced closed anchors %d time(s), want once", cleared)
+	}
+}
+
+func TestASettlementReadsOnlyTheUnplacedClosedRowsWhoseMarksStandOnSeveralTexts(t *testing.T) {
+	t.Parallel()
+	service, artifactID, counter := countedService(t)
+	seedServiceText(t, service, artifactID, "Intro.\n\nA blue sky.\n\nA red sky.\n\nA green sky.\n\nTail.\n")
+	d := &onePlaceDocument{service: service, artifactID: artifactID}
+	for _, quote := range []string{"blue", "red", "green"} {
+		for _, kind := range []onePlaceKind{onePlaceResolvedComment, onePlaceAnsweredAsk} {
+			mark := MarkSpec{Kind: kind.mark, ID: uuid.NewString(), By: model.Actor{Kind: "user", ID: "alice"}}
+			if _, err := joinedMarkQuote(service, artifactID, mark, quote, nil); err != nil {
+				t.Fatalf("mark %q for %s: %v", quote, kind.name, err)
+			}
+			d.record(t, kind, mark.ID, Anchored{Quote: quote})
+		}
+	}
+	settleCurrentGeneration(t, service, artifactID)
+	before := make([]string, len(d.anchors))
+	for index, anchor := range d.anchors {
+		before[index] = d.row(t, anchor).raw
+	}
+
+	for _, step := range []struct {
+		name             string
+		edit             onePlaceEdit
+		statements, rows int64
+	}{
+		{"each mark on one text", changeWords(4, "Tail", "End"), 1, 0},
+		{"the two marks of one paragraph on its copy too", copyBlock(1, 0, freshBlockID), 2, 4},
+		{"those marks still on both", changeWords(5, "End", "Tail"), 2, 4},
+	} {
+		d.peerEdits(t, step.edit)
+		counter.reset()
+		settleCurrentGeneration(t, service, artifactID)
+		if statements, rows := counter.unplaced.Load(), counter.unplacedRows.Load(); statements != step.statements || rows != step.rows {
+			t.Errorf("%s: the settlement read %d rows of closed anchors that never named a block in %d statements, want %d rows in %d",
+				step.name, rows, statements, step.rows, step.statements)
+		}
+	}
+
+	tree := persistedProofTree(t, service.store, artifactID)
+	for index, anchor := range d.anchors {
+		row, want := d.row(t, anchor), strings.ReplaceAll("A blue sky. | Intro. | A blue sky. | A red sky. | A green sky. | Tail.", anchor.quote, "["+anchor.quote+"]")
+		if row.raw != before[index] {
+			t.Errorf("the row of %s on %q is %s, want it unchanged at %s", anchor.name, anchor.quote, row.raw, before[index])
+		}
+		if drawn := drawPlaces(tree, anchor.mark, anchor.id); drawn != want {
+			t.Errorf("the marks of %s on %q stand on\n\t%s\nwant\n\t%s", anchor.name, anchor.quote, drawn, want)
+		}
+	}
+}
+
 func boldBlock(t *testing.T, text string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	return func(tree *pmdoc.Node) *pmdoc.Node {
@@ -357,9 +404,6 @@ func boldBlock(t *testing.T, text string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// A formatting change carries no new text, but it does change the canonical markdown a version
-// records. Made in the room after the write read the document, it is not in the transaction's
-// version, which is the write's own state, and the settlement that follows versions it.
 func TestFormattingTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

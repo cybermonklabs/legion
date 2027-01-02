@@ -1,22 +1,9 @@
-import { MAX_BLOCK_ID_BYTES, referenceTargetFits, utf8Bytes } from "@legion/contracts";
+import { MAX_BLOCK_ID_BYTES } from "@legion/contracts/dispatch-block-ref";
+import { referenceTargetFits, utf8Bytes } from "@legion/contracts/dispatch-text-rules";
 
 import { itemOfBlock } from "./block-reference";
 import type { DispatchReferenceRoute } from "./routes";
 
-/**
- * The node of the server's reference graph a route names - its kind and its target id, Go's
- * `Ref.Kind` and `text.TargetID` - and whether text citing the route cites that node, the bounds
- * the graph's index keys. The readers of text (`parseDispatchReference`,
- * `referenceRouteFromHref`) hold a route to them; the readers of what the server returned
- * (`parseNodeReference`, `nodeRouteFromHref`) do not.
- */
-
-/** What a reference resolves to for display: the record whose title, excerpt, or author the
- * reader is shown. An issue's spec/log/activity/children/artifacts tabs all resolve to the issue
- * itself; an ask or comment nested under a project document resolves to that item, not the
- * document; a block of a document, a comment or a message (`#b-`) resolves to that block. The
- * last four are no record at all: a component of a project's architecture, and the three
- * parties - an agent's session, a role and a person - which the graph stores nothing for. */
 export type ReferenceTargetKind =
   | "issue"
   | "document"
@@ -25,6 +12,8 @@ export type ReferenceTargetKind =
   | "comment"
   | "message"
   | "component"
+  | "requirement"
+  | "check"
   | "session"
   | "role"
   | "person";
@@ -41,6 +30,8 @@ export function referenceTargetKind(route: DispatchReferenceRoute): ReferenceTar
     case "comment":
     case "message":
     case "component":
+    case "requirement":
+    case "check":
     case "role":
     case "person":
       return route.kind;
@@ -54,13 +45,6 @@ export function referenceTargetKind(route: DispatchReferenceRoute): ReferenceTar
   }
 }
 
-/** The target id the server's graph stores a reference to `route` under, as Go's `text.TargetID`
- *  writes it: an ask's, a comment's or a message's id, a document's `<key or project>/<slug>`
- *  (`spec` for an issue's spec) or `agent/<session id>/<slug>`, a document block's `#<block id>`
- *  after its document's, a comment's or message's block's `<item kind>/<item id>#<block id>`,
- *  a component's `<project>/<id>`, and an issue's key for the issue and each of its tabs. A
- *  version or a pin is no part of it. A party's is its own name, which the graph stores no edge
- *  under; it is read only to hold a party reference to the same bound as any other. */
 function routeTarget(route: DispatchReferenceRoute): string {
   const block = "block" in route && route.block !== undefined ? `#${route.block.id}` : "";
   const item = itemOfBlock(route);
@@ -79,6 +63,8 @@ function routeTarget(route: DispatchReferenceRoute): string {
     case "ask":
     case "comment":
     case "message":
+    case "requirement":
+    case "check":
       return route.id;
     case "component":
       return `${route.project}/${route.id}`;
@@ -93,11 +79,6 @@ function routeTarget(route: DispatchReferenceRoute): string {
   }
 }
 
-/** Whether text citing `route` cites it, as the server's `text.Extract` reads text (Go's
- *  `inBound`): its target id fits (`referenceTargetFits` of `routeTarget`), and a block's id holds
- *  at most MAX_BLOCK_ID_BYTES. Those bounds decide only what the graph indexes: the reference a
- *  node the server returned carries, or a page it links to, is read whatever its length
- *  (`parseNodeReference`, `nodeRouteFromHref`). */
 export function routeInBound(route: DispatchReferenceRoute): boolean {
   return (
     (!("block" in route) ||
@@ -107,9 +88,6 @@ export function routeInBound(route: DispatchReferenceRoute): boolean {
   );
 }
 
-/** What a dashboard page cites in text, as the server's `pageInBound` reads it: `block`, the block
- *  its fragment names, while it is in bound (`routeInBound`), else `page`, what the page itself
- *  names, while that is, else nothing. */
 export function pageInBound(
   page: DispatchReferenceRoute,
   block: DispatchReferenceRoute | undefined

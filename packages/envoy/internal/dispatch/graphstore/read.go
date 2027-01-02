@@ -6,214 +6,106 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// tupleColumns is what every tuple read answers, in the order scanTuples takes them.
-const tupleColumns = `seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted`
+var tupleColumns = tupleColumnsWithWriter(`who`)
 
-// CurrentTupleRead is the one reading of the log a relation as it stands now is answered by: the
-// newest tuple of each relation the read keeps, which a `where asserted` over its answer then
-// cuts to the relations that stand, so a relation whose newest tuple retracts it is absent rather
-// than answered as ended. It is SQL text rather than a read, because most of its readers splice
-// it into a statement of their own - the census's links of every node, a person's page, the
-// claims the publisher's record restates, the parents a block index compares and the backlink
-// counts' test of one tuple - and the rule written out in each of them was several readings to
-// keep in step, as prioritystore.AdvancesTupleRead's own store found.
-//
-// It reads graph_tuples as t. relation is the columns of t that tell one relation from another
-// among the rows narrow keeps - the relation's key, (from_kind, from_id, kind, to_kind, to_id),
-// less the columns narrow binds to one value - written in the order of the index the read walks:
-// graph_tuples_current's for a read out of a node, whose last column is the seq the order by
-// ends at, so the planner takes the newest row of each relation off the index and sorts
-// nothing, where narrow proves the index's predicate; a read that cannot, and a read into a
-// node, which graph_tuples_as_of_in serves, sort the node's tuples the index condition reaches.
-// columns is what each row answers, t.asserted among it for the cut. narrow is the predicate that
-// bounds the read, written inside the `where` so it cuts the rows the `distinct on` sorts rather
-// than its answer. The caller writes all three from its own text and never from a value a request
-// carried.
+func answeredTupleColumns(alias string) string {
+	return tupleColumnsWithWriter(store.TupleWriterSQL(alias))
+}
+
+func tupleColumnsWithWriter(writer string) string {
+	return `seq, from_kind, from_id, kind, to_kind, to_id, at, ` + writer + `, source_event, legacy_source_seq, asserted`
+}
+
 func CurrentTupleRead(relation, columns, narrow string) string {
+	return CurrentTupleReadIn(`graph_tuples`, relation, columns, narrow)
+}
+
+func CurrentTupleReadIn(table, relation, columns, narrow string) string {
 	return `select distinct on (` + relation + `) ` + columns + `
-			from graph_tuples t
+			from ` + table + ` t
 			where ` + narrow + `
 			order by ` + relation + `, t.seq desc`
 }
 
-// CurrentOut answers, for each (kind, to_kind, to_id) out of one node, the newest tuple, and
-// answers it only while that newest one asserts (CurrentTupleRead). An empty kinds means every
-// kind. graph_tuples_current leaves delivered_to out, and neither every kind nor a list a caller
-// hands in proves that kind absent, so the statement reads through graph_tuples_as_of_out, the
-// index that keys every tuple out of a node by kind, and sorts the node's tuples it reaches.
-func CurrentOut(ctx context.Context, q Queryer, fromKind, fromID string, kinds []string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			`+CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, tupleColumns,
+const linkColumns = `from_kind, from_id, kind, to_kind, to_id`
+
+func currentOutSQL(answered, held string) string {
+	return `
+		select ` + answered + ` from (
+			` + CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, held,
 		`t.from_kind = $1 and t.from_id = $2 and t.to_kind <> '`+KindValue+`'
-				and ($3::text[] is null or t.kind = any($3::text[]))`)+`
+				and ($3::text[] is null or t.kind = any($3::text[]))`) + `
 		) newest
 		where asserted
 		order by kind, to_kind, to_id
-	`, fromKind, fromID, kindList(kinds))
+	`
+}
+
+func currentInSQL(answered, held string) string {
+	return `
+		select ` + answered + ` from (
+			` + CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, held,
+		`t.to_kind = $1 and t.to_id = $2 and t.to_kind <> '`+KindValue+`'
+				and ($3::text[] is null or t.kind = any($3::text[]))`) + `
+		) newest
+		where asserted
+		order by kind, from_kind, from_id
+	`
+}
+
+func CurrentOut(ctx context.Context, q store.Queryer, fromKind, fromID string, kinds []string) ([]Tuple, error) {
+	rows, err := q.Query(ctx, currentOutSQL(answeredTupleColumns("newest"), tupleColumns), fromKind, fromID, kindList(kinds))
 	if err != nil {
 		return nil, fmt.Errorf("read current relations out of %s/%s: %w", fromKind, fromID, err)
 	}
 	return scanTuples(rows)
 }
 
-// CurrentIn answers, for each (kind, from_kind, from_id) into one node, the newest tuple, while
-// that newest one asserts (CurrentTupleRead). It reads through graph_tuples_as_of_in, which holds
-// a node's inbound tuples by kind, and sorts the node's tuples it reaches; no index keys the far
-// end with the near end after it. A value is no node, so nothing points into one.
-func CurrentIn(ctx context.Context, q Queryer, toKind, toID string, kinds []string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			`+CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, tupleColumns,
-		`t.to_kind = $1 and t.to_id = $2 and t.to_kind <> '`+KindValue+`'
-				and ($3::text[] is null or t.kind = any($3::text[]))`)+`
-		) newest
-		where asserted
-		order by kind, from_kind, from_id
-	`, toKind, toID, kindList(kinds))
+func CurrentIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string) ([]Tuple, error) {
+	rows, err := q.Query(ctx, currentInSQL(answeredTupleColumns("newest"), tupleColumns), toKind, toID, kindList(kinds))
 	if err != nil {
 		return nil, fmt.Errorf("read current relations into %s/%s: %w", toKind, toID, err)
 	}
 	return scanTuples(rows)
 }
 
-// CurrentValue answers one node's attribute: the newest tuple under that name, whose to_id holds
-// the value itself. It binds to_kind = 'value', so the planner takes graph_tuples_values, the one
-// read index that keys no column a value can reach. The second result is false where the node
-// never carried the attribute and where its newest tuple retracts it, which are one thing to a
-// reader: the node has no such attribute now.
-func CurrentValue(ctx context.Context, q Queryer, fromKind, fromID, attribute string) (string, bool, error) {
-	var value string
-	var asserted bool
-	err := q.QueryRow(ctx, `
-		select to_id, asserted
-		from graph_tuples
-		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = '`+KindValue+`'
-		order by seq desc
-		limit 1
-	`, fromKind, fromID, attribute).Scan(&value, &asserted)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
+// LinksOut is CurrentOut for a command that a login without the right to look up writers runs.
+func LinksOut(ctx context.Context, q store.Queryer, fromKind, fromID string, kinds []string) ([]Link, error) {
+	links, err := readLinks(ctx, q, currentOutSQL(linkColumns, linkColumns+`, asserted`), fromKind, fromID, kinds)
 	if err != nil {
-		return "", false, fmt.Errorf("read attribute %s of %s/%s: %w", attribute, fromKind, fromID, err)
+		return nil, fmt.Errorf("read current links out of %s/%s: %w", fromKind, fromID, err)
 	}
-	if !asserted {
-		return "", false, nil
-	}
-	return value, true, nil
+	return links, nil
 }
 
-// AsOfOut answers the state out of one node at a moment: for each far end, the newest tuple at
-// or before at, asserted ones alone. It reads through graph_tuples_as_of_out, which carries
-// every tuple out of a node in time order, attributes among them, so this answers an attribute's
-// value at that moment beside the relations.
-func AsOfOut(ctx context.Context, q Queryer, fromKind, fromID string, at time.Time, kinds []string) ([]Tuple, error) {
+// LinksIn is CurrentIn for a command that a login without the right to look up writers runs.
+func LinksIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string) ([]Link, error) {
+	links, err := readLinks(ctx, q, currentInSQL(linkColumns, linkColumns+`, asserted`), toKind, toID, kinds)
+	if err != nil {
+		return nil, fmt.Errorf("read current links into %s/%s: %w", toKind, toID, err)
+	}
+	return links, nil
+}
+
+func readLinks(ctx context.Context, q store.Queryer, statement, kind, id string, kinds []string) ([]Link, error) {
+	rows, err := q.Query(ctx, statement, kind, id, kindList(kinds))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Link])
+}
+
+func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			select distinct on (kind, to_kind, to_id) `+tupleColumns+`
-			from graph_tuples
-			where from_kind = $1 and from_id = $2 and at <= $3
-				and ($4::text[] is null or kind = any($4::text[]))
-			order by kind, to_kind, to_id, at desc, seq desc
-		) newest
-		where asserted
-		order by kind, to_kind, to_id
-	`, fromKind, fromID, at, kindList(kinds))
-	if err != nil {
-		return nil, fmt.Errorf("read relations out of %s/%s as of %s: %w", fromKind, fromID, at, err)
-	}
-	return scanTuples(rows)
-}
-
-// AsOfIn answers the state into one node at a moment, as AsOfOut answers it out of one, through
-// graph_tuples_as_of_in.
-func AsOfIn(ctx context.Context, q Queryer, toKind, toID string, at time.Time, kinds []string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+` from (
-			select distinct on (kind, from_kind, from_id) `+tupleColumns+`
-			from graph_tuples
-			where to_kind = $1 and to_id = $2 and to_kind <> '`+KindValue+`' and at <= $3
-				and ($4::text[] is null or kind = any($4::text[]))
-			order by kind, from_kind, from_id, at desc, seq desc
-		) newest
-		where asserted
-		order by kind, from_kind, from_id
-	`, toKind, toID, at, kindList(kinds))
-	if err != nil {
-		return nil, fmt.Errorf("read relations into %s/%s as of %s: %w", toKind, toID, at, err)
-	}
-	return scanTuples(rows)
-}
-
-// TuplesIntoNode is the inbox read: every tuple of the named kinds into one node, newest first,
-// bounded by limit. It is one statement per kind count, because one statement holding the kinds
-// in an array cannot be planned per kind: Postgres takes a node's whole inbox and sorts it,
-// which on a node with a long inbox is a scan of the log. A branch per kind is one index scan of
-// graph_tuples_as_of_in each, which holds a node's inbound tuples of one kind in time order, and
-// Postgres merges the branches in that order (Merge Append) and stops at limit, so the read
-// touches about limit rows per kind however long the inbox is.
-//
-// Naming no kind leaves the statement with no kind to scan by and falls to that scan, so a
-// caller names the kinds it wants.
-func TuplesIntoNode(ctx context.Context, q Queryer, toKind, toID string, kinds []string, limit int) ([]Tuple, error) {
-	if limit < 1 {
-		return nil, fmt.Errorf("read tuples into %s/%s: limit %d is below one row", toKind, toID, limit)
-	}
-	args := make([]any, 0, 3+len(kinds))
-	args = append(args, toKind, toID, limit)
-	branches := make([]string, 0, max(len(kinds), 1))
-	if len(kinds) == 0 {
-		branches = append(branches, inboxBranch(""))
-	}
-	// A kind named twice is one branch: two identical branches would answer each of that kind's
-	// tuples twice.
-	named := make([]string, 0, len(kinds))
-	for _, kind := range kinds {
-		if slices.Contains(named, kind) {
-			continue
-		}
-		named = append(named, kind)
-		args = append(args, kind)
-		branches = append(branches, inboxBranch(" and kind = $"+strconv.Itoa(len(args))))
-	}
-	statement := strings.Join(branches, "\nunion all\n")
-	if len(branches) > 1 {
-		statement += "\norder by at desc, seq desc\nlimit $3"
-	}
-	rows, err := q.Query(ctx, statement, args...)
-	if err != nil {
-		return nil, fmt.Errorf("read tuples into %s/%s: %w", toKind, toID, err)
-	}
-	return scanTuples(rows)
-}
-
-// inboxBranch is one kind's arm of the inbox read, ordered and bounded on its own so the merge
-// above it reads no further into any kind than it must.
-func inboxBranch(kind string) string {
-	return `(select ` + tupleColumns + `
-		from graph_tuples
-		where to_kind = $1 and to_id = $2 and to_kind <> '` + KindValue + `'` + kind + `
-		order by at desc, seq desc
-		limit $3)`
-}
-
-// History answers every tuple of one node under one kind, in the order they were written, each
-// with its value or its far end, its time, its writer and the event that caused it. It is one
-// read for an attribute and a relation alike: an attribute's history is three values under one
-// name, a relation's is the asserting and retracting of far ends, and the rows have one shape, so
-// a caller cannot tell from the answer which of the two it asked for.
-func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
-	rows, err := q.Query(ctx, `
-		select `+tupleColumns+`
-		from graph_tuples
+		select `+answeredTupleColumns("t")+`
+		from graph_tuples t
 		where from_kind = $1 and from_id = $2 and kind = $3
 		order by seq
 	`, fromKind, fromID, kind)
@@ -223,13 +115,20 @@ func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]T
 	return scanTuples(rows)
 }
 
-// ReadNode answers one node row, the projection of its tuples, and whether the store holds it.
-func ReadNode(ctx context.Context, q Queryer, kind, id string) (Node, bool, error) {
+func ReadNode[A Attributes](ctx context.Context, q store.Queryer, kind, id string, options ...AttributeReadOption) (Node, bool, error) {
+	return readNode(ctx, q, kind, id, pickShapeOf[A], slices.Contains(options, AllowUnknownAttributes))
+}
+
+func ReadAnyNode(ctx context.Context, q store.Queryer, kind, id string) (Node, bool, error) {
+	return readNode(ctx, q, kind, id, pickStoreShape, false)
+}
+
+func readNode(ctx context.Context, q store.Queryer, kind, id string, pick shapePick, allowUnknown bool) (Node, bool, error) {
 	node, err := scanNode(q.QueryRow(ctx, `
 		select `+nodeColumns+`
 		from graph_nodes
 		where kind = $1 and id = $2
-	`, kind, id))
+	`, kind, id), pick, allowUnknown)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Node{}, false, nil
 	}
@@ -239,30 +138,161 @@ func ReadNode(ctx context.Context, q Queryer, kind, id string) (Node, bool, erro
 	return node, true, nil
 }
 
-// nodeColumns is what every node read answers, in the order a node scan takes them, and what
-// every node write writes (nodeArrays binds one array per column).
+// StoredTypes is the type that the row of each node of kind at addresses holds, by address. A newer
+// build can have stored a type that this build does not declare, and a write of the node keeps it.
+// An address that no node stands at is absent.
+func StoredTypes(ctx context.Context, q store.Queryer, kind string, addresses []string) (map[string]NodeType, error) {
+	if len(addresses) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select id, supertag from graph_nodes where kind = $1 and id = any($2::text[])`, kind, addresses)
+	if err != nil {
+		return nil, fmt.Errorf("read the types of nodes of kind %s: %w", kind, err)
+	}
+	defer rows.Close()
+	types := make(map[string]NodeType, len(addresses))
+	for rows.Next() {
+		var address, supertag string
+		if err := rows.Scan(&address, &supertag); err != nil {
+			return nil, fmt.Errorf("scan the type of a node of kind %s: %w", kind, err)
+		}
+		types[address] = storedType(kind, supertag)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the types of nodes of kind %s: %w", kind, err)
+	}
+	return types, nil
+}
+
 const nodeColumns = `kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties`
 
-// NodesOfKind answers every node of one kind, in id order. It reads through the primary key
-// (kind, id), whose leading column it binds, so a kind the store holds few of costs that few
-// rows however many nodes the store holds. The block schema's supertag and attribute nodes are
-// read this way (pmdoc/schemanodes), which is why the read takes a kind and no node id: a kind
-// the build knows nothing of is a row this answers and the caller skips, never a read that has
-// to name every node in advance.
-func NodesOfKind(ctx context.Context, q Queryer, kind string) ([]Node, error) {
-	rows, err := q.Query(ctx, `
-		select `+nodeColumns+`
-		from graph_nodes
-		where kind = $1
-		order by id
-	`, kind)
+func NodeColumnsOf(alias string) string {
+	return alias + `.` + strings.ReplaceAll(nodeColumns, `, `, `, `+alias+`.`)
+}
+
+func NodesOfKind[A Attributes](ctx context.Context, q store.Queryer, kind string, options ...AttributeReadOption) ([]Node, error) {
+	rows, err := q.Query(ctx, nodesOfKind, kind)
 	if err != nil {
 		return nil, fmt.Errorf("read nodes of kind %s: %w", kind, err)
 	}
+	return scanNodesOfKind[A](rows, kind, slices.Contains(options, AllowUnknownAttributes))
+}
+
+const nodesOfKind = `
+		select ` + nodeColumns + `
+		from graph_nodes
+		where kind = $1
+		order by id
+	`
+
+func nodesBeneath(ctx context.Context, q store.Queryer, kind, id string) ([]Node, error) {
+	rows, err := q.Query(ctx, nodesBeneathStatement, kind, id, StateGone)
+	if err != nil {
+		return nil, fmt.Errorf("read the nodes beneath %s/%s: %w", kind, id, err)
+	}
+	beneath, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) { return ScanAnyNode(row) })
+	if err != nil {
+		return nil, fmt.Errorf("read the nodes beneath %s/%s: %w", kind, id, err)
+	}
+	return beneath, nil
+}
+
+func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, error) {
+	var nodes []Node
+	taken := map[[2]string]bool{}
+	take := func(node Node) {
+		if key := [2]string{node.Type.Kind(), node.ID}; !taken[key] {
+			taken[key] = true
+			nodes = append(nodes, node)
+		}
+	}
+	for _, root := range roots {
+		take(root)
+		beneath, err := nodesBeneath(ctx, q, root.Type.Kind(), root.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, node := range beneath {
+			take(node)
+		}
+	}
+	return nodes, nil
+}
+
+// StandsUnder reports whether the node kind/id is the node aboveKind/aboveID or stands beneath it in
+// the issue's conversation tree, each step up being the parent TreeParentSQL names. It walks up from
+// kind/id, so it reads one parent per level of that node's own chain, and a loop already stored ends
+// the walk.
+func StandsUnder(ctx context.Context, q store.Queryer, kind, id, aboveKind, aboveID string) (bool, error) {
+	var beneath bool
+	err := q.QueryRow(ctx, standsUnderStatement, kind, id, aboveKind, aboveID).Scan(&beneath)
+	if err != nil {
+		return false, fmt.Errorf("read whether %s/%s stands under %s/%s: %w", kind, id, aboveKind, aboveID, err)
+	}
+	return beneath, nil
+}
+
+// TreeParentSQL is the query of the one node the conversation tree shows the node kind/id right
+// under, as (kind, id): for a comment that answers or replies to a comment, that comment; for a
+// comment that replies to an ask, the ask; for any other node, the node its newest current part_of
+// names (PostKindSQL). kind and id are SQL expressions.
+func TreeParentSQL(kind, id string) string {
+	return `select above.kind, above.id from (
+		select '` + KindComment + `'::text as kind, coalesce(c.answers, c.reply_to)::text as id, false as placed, null::bigint as seq
+		from comments c where c.id = ` + treePost(kind, id, KindComment) + ` and coalesce(c.answers, c.reply_to) is not null
+		union all
+		select '` + KindAsk + `', c.ask_id::text, false, null
+		from comments c where c.id = ` + treePost(kind, id, KindComment) + `
+			and c.answers is null and c.reply_to is null and c.ask_id is not null
+		union all
+		select ` + PostKindSQL("placed.to_kind") + `, placed.to_id, true, placed.seq from (
+			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
+		`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+		) placed
+		where placed.asserted
+	) above
+	order by above.placed, above.seq desc
+	limit 1`
+}
+
+func treePost(kind, id, of string) string {
+	return `(case when ` + kind + ` = '` + of + `' then ` + id + ` end)::uuid`
+}
+
+var standsUnderStatement = `
+		with recursive walked (node_kind, node_id) as (
+			select $1::text, $2::text
+			union
+			select above.kind, above.id
+			from walked
+			cross join lateral (` + TreeParentSQL(`walked.node_kind`, `walked.node_id`) + `) above
+		)
+		select exists (select 1 from walked where node_kind = $3 and node_id = $4)`
+
+var nodesBeneathStatement = `
+		with recursive walked (node_kind, node_id) as (
+			select $1::text, $2::text
+			union
+			select placed.from_kind, placed.from_id
+			from walked
+			cross join lateral (
+				` + CurrentTupleRead(`t.to_kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
+	`t.to_kind in (walked.node_kind, `+AddressKindSQL("walked.node_kind", "walked.node_id")+`)
+					and t.to_id = walked.node_id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+			) placed
+			where placed.asserted and placed.from_kind not in ('` + KindRequirement + `', '` + KindCheck + `')
+		)
+		select ` + nodeColumns + `
+		from walked
+		join graph_nodes held on held.kind = walked.node_kind and held.id = walked.node_id
+		where held.state <> $3 and not (held.kind = $1 and held.id = $2)
+		order by held.kind, held.id`
+
+func scanNodesOfKind[A Attributes](rows pgx.Rows, kind string, allowUnknown bool) ([]Node, error) {
 	defer rows.Close()
 	var nodes []Node
 	for rows.Next() {
-		node, err := scanNode(rows)
+		node, err := scanNode(rows, pickShapeOf[A], allowUnknown)
 		if err != nil {
 			return nil, err
 		}
@@ -274,30 +304,38 @@ func NodesOfKind(ctx context.Context, q Queryer, kind string) ([]Node, error) {
 	return nodes, nil
 }
 
-// scanNode reads one node row, as ReadNode and NodesOfKind both take it. A null project_key is the
-// empty Project, and a null parties nil Parties.
-func scanNode(row pgx.Row) (Node, error) {
+func ScanNode[A Attributes](row pgx.Row, more ...any) (Node, error) {
+	return scanNode(row, pickShapeOf[A], false, more...)
+}
+
+func ScanAnyNode(row pgx.Row, more ...any) (Node, error) {
+	return scanNode(row, pickStoreShape, false, more...)
+}
+
+func scanNode(row pgx.Row, pick shapePick, allowUnknown bool, more ...any) (Node, error) {
 	var node Node
+	var kind, supertag string
 	var attributes, madeBy []byte
 	var project *string
-	if err := row.Scan(&node.Kind, &node.ID, &node.Supertag, &node.Visibility, &node.State,
-		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent, &project, &node.Parties); err != nil {
+	if err := row.Scan(append([]any{&kind, &node.ID, &supertag, &node.Visibility, &node.State,
+		&attributes, &node.MadeAt, &madeBy, &node.SourceEvent, &project, &node.Parties}, more...)...); err != nil {
 		return Node{}, err
 	}
+	node.Type = storedType(kind, supertag)
 	if project != nil {
 		node.Project = *project
 	}
-	if err := json.Unmarshal(attributes, &node.Attributes); err != nil {
-		return Node{}, fmt.Errorf("decode attributes of node %s/%s: %w", node.Kind, node.ID, err)
+	decoded, err := decodeNodeAttributes(pick, node.Type.Supertag(), attributes, allowUnknown)
+	if err != nil {
+		return Node{}, fmt.Errorf("decode attributes of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 	}
+	node.Attributes = decoded
 	if err := json.Unmarshal(madeBy, &node.MadeBy); err != nil {
-		return Node{}, fmt.Errorf("decode writer of node %s/%s: %w", node.Kind, node.ID, err)
+		return Node{}, fmt.Errorf("decode writer of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 	}
 	return node, nil
 }
 
-// kindList is the kinds parameter a read binds: the empty list is sent as null, which is how
-// each statement spells "every kind".
 func kindList(kinds []string) any {
 	if len(kinds) == 0 {
 		return nil
@@ -310,10 +348,16 @@ func scanTuples(rows pgx.Rows) ([]Tuple, error) {
 	var tuples []Tuple
 	for rows.Next() {
 		var tuple Tuple
+		var name string
 		var who []byte
-		if err := rows.Scan(&tuple.Seq, &tuple.FromKind, &tuple.FromID, &tuple.Kind, &tuple.ToKind,
+		if err := rows.Scan(&tuple.Seq, &tuple.FromKind, &tuple.FromID, &name, &tuple.ToKind,
 			&tuple.ToID, &tuple.At, &who, &tuple.SourceEvent, &tuple.LegacySourceSeq, &tuple.Asserted); err != nil {
 			return nil, fmt.Errorf("read tuple: %w", err)
+		}
+		if tuple.ToKind == KindValue {
+			tuple.Attribute = name
+		} else {
+			tuple.Kind = WithdrawnLink(name)
 		}
 		if err := json.Unmarshal(who, &tuple.Who); err != nil {
 			return nil, fmt.Errorf("decode tuple writer: %w", err)

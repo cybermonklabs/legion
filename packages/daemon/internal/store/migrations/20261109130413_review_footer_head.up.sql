@@ -11,4 +11,6 @@
 -- Every database ends in the same shape: one that recorded 20261108190000 drops the column it
 -- carries, and one that has not applies that migration first, in version order, and this drop
 -- right after it.
+--
+-- It carries no way back.
 alter table pull_requests drop column head_arrived_at;

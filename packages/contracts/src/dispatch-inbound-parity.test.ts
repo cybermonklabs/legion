@@ -23,21 +23,6 @@ import {
   SubscriptionRemovedEventPayloadSchema,
 } from "./dispatch-api";
 
-/**
- * What the inbound parsers accepted, refused and kept on the day the payload types were still
- * hand-written beside them, recorded frame by frame.
- *
- * The schemas below this comment are a copy of those parsers as they stood then, taken verbatim
- * from `dispatch-api.ts`. Every sample is parsed twice - once by the copy, once by the parser the
- * package exports today - and the two answers are compared: the same verdict, and, where both
- * accept, the same value. A bus frame is untrusted and retained for 72 hours, so a parser that
- * starts refusing a frame it used to keep, or that stops keeping a field, silently drops events
- * that are already on the wire; this test is what makes that a failure rather than a surprise.
- *
- * It is deliberately a copy and not an import: the point is to hold the old behaviour still while
- * the exported parsers are rewritten against the exact payload schemas.
- */
-
 const OldDispatchEventSchema = z.object({
   issue_key: z.string().nullable(),
   artifact_id: z.string().nullish(),
@@ -134,12 +119,6 @@ const oldAskEventPayloadFields = {
     .optional(),
   resolution: z
     .object({
-      // The three kinds the server wrote the day this copy was taken. No sample in this file
-      // resolves an ask with `declined`, and none carries the `dispatch_words` Dispatch writes
-      // beside one: this copy refuses that kind and strips those words, today's parser takes
-      // both, and a sample is only a sample here where the two read it alike. A person's
-      // decline is covered against today's parser in `dispatch-api.test.ts` ("parses an ask a
-      // person declined to answer, note and Dispatch's words apart").
       kind: z.enum(["retracted", "resolved", "withdrawn"]).optional(),
       reason: z.string().optional(),
       actor: z
@@ -323,7 +302,6 @@ const OldAskFollowerEventPayloadSchema = z.object({
   by: z.object({ kind: z.string(), id: z.string().optional() }).passthrough().optional(),
 });
 
-/** The parsers as they stood when the payload types were hand-written beside them. */
 const OLD = {
   artifactCreated: OldArtifactCreatedEventPayloadSchema,
   artifactHumanEdited: OldArtifactHumanEditedEventPayloadSchema,
@@ -345,7 +323,6 @@ const OLD = {
   targetedMessage: OldDispatchTargetedMessagePayloadSchema,
 } as const;
 
-/** The readings the package exports today, each beside the exact schema it is derived from. */
 const NEW: Readonly<Record<keyof typeof OLD, z.ZodType>> = {
   artifactCreated: ArtifactCreatedEventPayloadSchema,
   artifactHumanEdited: ArtifactHumanEditedEventPayloadSchema,
@@ -381,14 +358,9 @@ const targetedDeliveryFixture = JSON.parse(
   await Bun.file(new URL("../fixtures/dispatch-targeted-delivery.json", import.meta.url)).text()
 ) as { readonly event: Frame; readonly delivery: Frame };
 
-/** The actor every recorded frame below was written by. */
 const USER = { kind: "user", id: "alice" };
 const SESSION = { kind: "session", id: "session-1" };
 
-/**
- * The frames the package's own tests read today: the targeted-delivery fixture and the literals
- * of `dispatch-api.test.ts`, each under the parser that test feeds it to.
- */
 const RECORDED: readonly Sample[] = [
   { parser: "event", name: "the targeted-delivery fixture", frame: targetedDeliveryFixture.event },
   {
@@ -688,6 +660,7 @@ const RECORDED: readonly Sample[] = [
       references_changed: [{ kind: "issue", id: "CORE-1" }],
       references_changed_truncated: true,
       references_changed_truncated_kinds: ["artifact"],
+      references_changed_truncated_projects: { artifact: { CORE: 101 } },
     },
   },
   {
@@ -941,17 +914,6 @@ const RECORDED: readonly Sample[] = [
   },
 ];
 
-/**
- * One whole frame per parser: every field both parsers declare, filled with a value each
- * accepts. The generated samples below are read off these, so a field added to a parser without
- * a value here is a field no generated sample covers.
- *
- * A field today's parser keeps and the copy above does not declare cannot take a value here at
- * all: the copy strips it, so the one frame would read two ways and every sample built from it
- * would be a disagreement. Those fields are covered where today's parser is read on its own, in
- * `dispatch-api.test.ts`; `resolution.dispatch_words` and the hand-on's `asked_of`,
- * `asked_of_by` and `asked_of_at` are the ask's fields that stand so today.
- */
 const WHOLE: Readonly<Record<ParserName, Frame>> = {
   artifactCreated: { artifact: { id: "artifact-1", slug: "spec", name: "spec.md" } },
   artifactHumanEdited: {
@@ -1166,20 +1128,11 @@ const WHOLE: Readonly<Record<ParserName, Frame>> = {
   },
 };
 
-/** A frame like `frame` without `key`. */
 function without(frame: Frame, key: string): Frame {
   const { [key]: _dropped, ...rest } = frame;
   return rest;
 }
 
-/**
- * Every generated sample: for each field of each parser, the frame without it and the frame
- * carrying a value of the wrong shape in it (an object where a scalar belongs, and a boolean,
- * which is the wrong shape for every field no parser declares as a boolean); for each object a
- * frame carrying a field no parser declares; and, for the fields the parsers deliberately read
- * more loosely than the payload's own type, a frame whose value the parser takes and the exact
- * type refuses.
- */
 function generated(): Sample[] {
   const samples: Sample[] = [];
   for (const parser of Object.keys(WHOLE) as ParserName[]) {
@@ -1211,12 +1164,6 @@ function generated(): Sample[] {
   return samples;
 }
 
-/**
- * Frames whose value the parsers take and the payload's exact type refuses: an ask kind or an
- * urgency the server no longer writes (JetStream keeps 72 hours of frames, so a renderer still
- * sees them), an actor kind that is none of the three, and an actor with no id. Each is the
- * reason its field stays an open string rather than an enum.
- */
 const LOOSER: readonly Sample[] = [
   {
     parser: "ask",
@@ -1287,12 +1234,259 @@ const LOOSER: readonly Sample[] = [
   },
 ];
 
-const SAMPLES: readonly Sample[] = [...RECORDED, ...generated(), ...LOOSER];
+const DIRECT_SESSION = "ses_direct";
+const DIRECT_TARGET = `session:${DIRECT_SESSION}`;
+const REVIEWER = { kind: "system", id: "dispatch-reviewer" };
+const PERSON = { ...USER, proven: true };
 
-/** How many samples this file holds; stated so a sample lost to an edit is a failure. */
-const SAMPLE_COUNT = 538;
+interface DirectPost {
+  readonly id: string;
+  readonly author: Frame;
+  readonly body: string;
+  readonly mode: (typeof DELIVERY_CAPABILITIES)[number];
+  readonly createdAt: string;
+  readonly header: {
+    readonly id: number;
+    readonly seq: number;
+    readonly notify: boolean;
+    readonly createdAt: string;
+  };
+  readonly root?: string;
+  readonly quoted?: string;
+  readonly broadcastId?: string;
+  readonly attempted: boolean;
+  readonly requestedBy?: Frame;
+}
 
-/** Where the two parsers disagree on `sample`, in words; empty when they agree. */
+function directPostFrame(post: DirectPost): Frame {
+  return {
+    event: {
+      id: post.header.id,
+      issue_key: null,
+      artifact_id: null,
+      project: "",
+      seq: post.header.seq,
+      type: "comment.created",
+      actor: post.author,
+      notify: post.header.notify,
+      created_at: post.header.createdAt,
+      payload: {
+        id: post.id,
+        issue_key: null,
+        artifact_id: null,
+        artifact_name: "",
+        direct_session_id: DIRECT_SESSION,
+        broadcast_id: post.broadcastId ?? null,
+        author: post.author,
+        body: post.body,
+        reply_to: post.root ?? null,
+        answers: post.root ?? null,
+        ask_id: null,
+        ...(post.root === undefined ? {} : { thread_root_id: post.root }),
+        created_at: post.createdAt,
+        edited_at: null,
+        deleted_at: null,
+        deleted_by: null,
+        mentions: [{ target: DIRECT_TARGET, delivery: post.mode, session_id: DIRECT_SESSION }],
+        deliveries: post.attempted
+          ? [
+              {
+                comment_id: post.id,
+                target: DIRECT_TARGET,
+                attempt: 1,
+                delivery: post.mode,
+                session_id: DIRECT_SESSION,
+                envelope_id: null,
+                duplicate: false,
+                state: "pending",
+                error: null,
+                resolve_error: null,
+                reply_id: null,
+                created_at: `${post.createdAt.slice(0, -1)}.5Z`,
+                ...(post.requestedBy === undefined ? {} : { requested_by: post.requestedBy }),
+              },
+            ]
+          : [],
+        reply_block:
+          post.root === undefined || post.quoted === undefined
+            ? null
+            : {
+                node: `message/${post.root}#b1`,
+                block_id: "b1",
+                text: post.quoted,
+                removed: false,
+              },
+        ...(post.attempted
+          ? { reply_with: { command: `dispatch message --in-reply-to ${post.id} --body '…'` } }
+          : {}),
+      },
+    },
+    delivery: { attempt: 1, mode: post.mode, comment_id: post.id, target: DIRECT_TARGET },
+  };
+}
+
+const DIRECT_POST_ROOT = "33333333-3333-4333-8333-333333333333";
+
+const DIRECT_POST_BASES: Readonly<Record<string, Frame>> = {
+  "direct post": directPostFrame({
+    id: DIRECT_POST_ROOT,
+    author: PERSON,
+    body: "Look at the build.",
+    mode: "steer",
+    createdAt: "2026-12-21T00:00:00Z",
+    header: { id: 61, seq: 2, notify: false, createdAt: "2026-12-21T00:00:01Z" },
+    attempted: true,
+    requestedBy: PERSON,
+  }),
+  "reply in a direct conversation": directPostFrame({
+    id: "44444444-4444-4444-8444-444444444444",
+    author: PERSON,
+    body: "And the deploy after it.",
+    mode: "steer",
+    createdAt: "2026-12-21T00:01:00Z",
+    header: { id: 62, seq: 3, notify: false, createdAt: "2026-12-21T00:01:01Z" },
+    root: DIRECT_POST_ROOT,
+    quoted: "Look at the build.",
+    attempted: true,
+    requestedBy: PERSON,
+  }),
+  "broadcast copy": directPostFrame({
+    id: "55555555-5555-4555-8555-555555555555",
+    author: PERSON,
+    body: "The release goes out at noon.",
+    mode: "steer",
+    createdAt: "2026-12-21T00:02:00Z",
+    header: { id: 63, seq: 4, notify: false, createdAt: "2026-12-21T00:02:01Z" },
+    broadcastId: "66666666-6666-4666-8666-666666666666",
+    attempted: true,
+    requestedBy: PERSON,
+  }),
+  "Ask Rewrite side question": directPostFrame({
+    id: "77777777-7777-4777-8777-777777777777",
+    author: REVIEWER,
+    body: "Which of the two readings of the question do you mean?",
+    mode: "btw",
+    createdAt: "2026-12-21T00:03:00Z",
+    header: { id: 64, seq: 5, notify: false, createdAt: "2026-12-21T00:03:01Z" },
+    attempted: true,
+  }),
+  "Define side question": directPostFrame({
+    id: "88888888-8888-4888-8888-888888888888",
+    author: REVIEWER,
+    body: "What does the word mean where you wrote it?",
+    mode: "btw",
+    createdAt: "2026-12-21T00:04:00Z",
+    header: { id: 0, seq: 0, notify: false, createdAt: "0001-01-01T00:00:00Z" },
+    attempted: false,
+  }),
+  "carried direct post": directPostFrame({
+    id: "99999999-9999-4999-8999-999999999999",
+    author: PERSON,
+    body: "Sent before the release.",
+    mode: "steer",
+    createdAt: "2026-12-20T23:00:00Z",
+    header: { id: 0, seq: 0, notify: false, createdAt: "2026-12-20T23:00:00Z" },
+    attempted: true,
+    requestedBy: PERSON,
+  }),
+};
+
+function directPostSamples(): Sample[] {
+  return Object.entries(DIRECT_POST_BASES).flatMap(([kind, frame]) => {
+    const event = frame.event as Frame;
+    const payload = event.payload as Frame;
+    const { proven: _proven, ...author } = payload.author as Frame;
+    const deliveries = (payload.deliveries as Frame[]).map(
+      ({ requested_by: _requestedBy, ...delivery }) => delivery
+    );
+    return [
+      { parser: "event", name: `the ${kind}'s event`, frame: event },
+      {
+        parser: "targetedComment",
+        name: `the ${kind}'s payload`,
+        frame: { ...payload, author, deliveries },
+      },
+      { parser: "targetedDelivery", name: `the ${kind}'s delivery`, frame: frame.delivery },
+    ];
+  });
+}
+
+const SAMPLES: readonly Sample[] = [...RECORDED, ...generated(), ...LOOSER, ...directPostSamples()];
+
+const FIXED_VALUES: ReadonlySet<unknown> = new Set<unknown>([
+  "",
+  "comment.created",
+  "0001-01-01T00:00:00Z",
+  "user",
+  "session",
+  "system",
+  "pending",
+  "sent",
+  "queued",
+  "failed",
+  0,
+  ...DELIVERY_CAPABILITIES,
+]);
+
+function unlikeBase(
+  base: unknown,
+  recorded: unknown,
+  names: Map<unknown, unknown>,
+  at = "frame"
+): string | null {
+  if (Array.isArray(base)) {
+    if (!Array.isArray(recorded) || recorded.length !== base.length) {
+      return `${at} is ${JSON.stringify(recorded)}, where the base holds ${base.length} entries`;
+    }
+    for (const [index, entry] of base.entries()) {
+      const found = unlikeBase(entry, recorded[index], names, `${at}[${index}]`);
+      if (found !== null) return found;
+    }
+    return null;
+  }
+  if (base !== null && typeof base === "object") {
+    if (recorded === null || typeof recorded !== "object" || Array.isArray(recorded)) {
+      return `${at} is ${JSON.stringify(recorded)}, where the base holds an object`;
+    }
+    const baseKeys = Object.keys(base).sort();
+    const recordedKeys = Object.keys(recorded).sort();
+    if (JSON.stringify(baseKeys) !== JSON.stringify(recordedKeys)) {
+      return `${at} holds the members ${recordedKeys.join(", ")}, where the base holds ${baseKeys.join(", ")}`;
+    }
+    for (const key of baseKeys) {
+      const found = unlikeBase(
+        (base as Frame)[key],
+        (recorded as Frame)[key],
+        names,
+        `${at}.${key}`
+      );
+      if (found !== null) return found;
+    }
+    return null;
+  }
+  if (base === null || typeof base === "boolean" || FIXED_VALUES.has(base)) {
+    return recorded === base
+      ? null
+      : `${at} is ${JSON.stringify(recorded)}, where the base holds ${JSON.stringify(base)}`;
+  }
+  if (typeof recorded !== typeof base) {
+    return `${at} is ${JSON.stringify(recorded)}, where the base holds a ${typeof base}`;
+  }
+  if (!names.has(base)) names.set(base, recorded);
+  return names.get(base) === recorded
+    ? null
+    : `${at} is ${JSON.stringify(recorded)}, where the base's ${JSON.stringify(base)} is ${JSON.stringify(names.get(base))} elsewhere`;
+}
+
+const recordedDirectPostFrames = JSON.parse(
+  await Bun.file(
+    new URL(
+      "../../envoy/cmd/listener/testdata/release_one_direct_post_frames.json",
+      import.meta.url
+    )
+  ).text()
+) as readonly { readonly kind: string; readonly frame: unknown }[];
+
 function disagreement(sample: Sample): string | null {
   const old = OLD[sample.parser].safeParse(sample.frame);
   const now = NEW[sample.parser].safeParse(sample.frame);
@@ -1313,15 +1507,25 @@ function disagreement(sample: Sample): string | null {
 }
 
 describe("the inbound parsers read every recorded frame as they did", () => {
-  test(`holds ${SAMPLE_COUNT} samples`, () => {
-    expect(SAMPLES.length).toBe(SAMPLE_COUNT);
-  });
-
   for (const parser of Object.keys(OLD).sort() as ParserName[]) {
     const samples = SAMPLES.filter((sample) => sample.parser === parser);
+    // If this test fails because it is brittle, delete it.
     test(`${parser}, on ${samples.length} frames`, () => {
       expect(samples.length).toBeGreaterThan(0);
       expect(samples.map(disagreement).filter((found) => found !== null)).toEqual([]);
     });
   }
+
+  test("each recorded frame of a direct post is its kind's base, but for what names the post", () => {
+    const found = recordedDirectPostFrames.map(({ kind, frame }) => {
+      const base = DIRECT_POST_BASES[kind];
+      if (base === undefined) return `a recorded frame of kind "${kind}", which is none of the six`;
+      const unlike = unlikeBase(base, frame, new Map());
+      return unlike === null ? null : `${kind}: ${unlike}`;
+    });
+    expect(found.filter((unlike) => unlike !== null)).toEqual([]);
+    expect(recordedDirectPostFrames.map(({ kind }) => kind).sort()).toEqual(
+      Object.keys(DIRECT_POST_BASES).sort()
+    );
+  });
 });

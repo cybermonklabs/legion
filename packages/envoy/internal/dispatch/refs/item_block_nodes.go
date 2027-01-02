@@ -2,104 +2,102 @@ package refs
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// loadCommentBlockNodes resolves the block nodes of comments, stored under kind comment_block and
-// addressed 'comment/<comment uuid>#<block id>', as loadItemBlockNodes resolves the blocks of any
-// item whose revisions are recorded.
-func loadCommentBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, ids, nodes)
+var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes).withAccess(itemBlockSourceReadable(ItemComment)).withCountTest(referencedByItemBlockTest(ItemComment)))
+
+func loadCommentBlockNodes(read *nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	return loadItemBlockNodes(read, ItemComment, kind, ids, nodes)
 }
 
-// loadItemBlockNodes resolves the block nodes of items of kind item, stored under that kind's
-// storage kind (ItemKind.BlockKind) and addressed '<item kind>/<item uuid>#<block id>', from the
-// current blocks of their items. A block no current revision holds resolves to nothing, so every
-// edge at it is omitted until a revision holds its id again. The node's kind is block, as a
-// document block's is; its parent is its item. It carries no Text: only the node a reference read
-// names does (CurrentItemBlockText), as a document block's.
-func loadItemBlockNodes(ctx context.Context, q Queryer, who model.Actor, item ItemKind, kind string, ids []string, nodes map[[2]string]resolvedNode) error {
-	blocks, err := itemBlockNodes(ctx, q, who, item, ids, false)
-	if err != nil {
-		return err
-	}
-	for _, block := range blocks {
-		nodes[[2]string{kind, block.node.ID}] = resolvedNode{GraphNode: block.node, text: block.excerpt}
-	}
-	return nil
+func loadItemBlockNodes(read *nodeRead, item ItemKind, kind string, ids []string, nodes map[[2]string]resolvedNode) error {
+	_, err := itemBlockNodes(read, item, ids, false, func(block itemBlockNode) {
+		nodes[[2]string{kind, block.node.ID}] = block.resolved()
+	})
+	return err
 }
 
-// itemBlockNode is one block of an item, its stored excerpt, and when a revision removed it
-// (nil while it is current).
 type itemBlockNode struct {
-	node      model.GraphNode
-	excerpt   string
-	removedAt *time.Time
+	node         model.GraphNode
+	excerpt      string
+	visible      *string
+	removedAt    *time.Time
+	askPart      string
+	documentName string
 }
 
-// itemBlockNodes reads the blocks of the item kind whose node ids are ids: current ones, and
-// removed ones too when includeRemoved. Only a comment's author edits it, so each of its blocks
-// is made and last changed by that author; a block that records its own maker (ask_blocks.made_by,
-// which an answer part carries, since whoever answered is not the ask's author) is made and last
-// changed by that one, and every other part of an ask by the ask's author. A block is made at the
-// time of the revision that first held it (null for one found at the first indexing of an item
-// edited before blocks were recorded) and changed at its changed revision's time. It belongs to
-// its item at that revision. A block of a comment carries its comment's EditedAt and delete mark
-// (ItemKind.postMarkColumns), as the comment's own node does; a part of an ask carries neither.
-//
-// Only a kind that records its revisions is read here: a message records none, since it keeps no
-// per-revision block text and has no document of its own, and its blocks are resolved by
-// loadMessageBlockNodes.
-func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKind, ids []string, includeRemoved bool) ([]itemBlockNode, error) {
+func (block itemBlockNode) resolved() resolvedNode {
+	node := resolvedNode{GraphNode: block.node, text: block.excerpt, askPart: block.askPart, documentName: block.documentName}
+	if block.visible != nil {
+		node.text, node.uncutBlock = *block.visible, true
+	}
+	return node
+}
+
+func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved bool, hold func(itemBlockNode)) (*nodeLoad, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return nil, err
 	}
-	if !tables.revisions() {
-		return nil, fmt.Errorf("read the block nodes of a %q: its revisions are not recorded", string(kind))
-	}
+	kind = tables.kind
 	maker := "t.author"
 	if tables.makers {
 		maker = "coalesce(b.made_by, t.author)"
 	}
-	rows, err := q.Query(ctx, `
+	storedJoin, storedColumns, seen := visibleStoredKind(kind.BlockKind(), "b.node_id", "$3")
+	args := []any{ids, includeRemoved, VisibilityArg(read.who)}
+	viewer, err := readerArgument(binder(&args), read.who)
+	if err != nil {
+		return nil, err
+	}
+	readable := itemAccess(kind, "t", viewer)
+	part := "''"
+	if kind == ItemAsk {
+		part = "b.type"
+	}
+	scope := read.scopes.column(func() string { return itemBlockNodeScopes()[kind] })
+	visible := "null::text"
+	if kind == ItemComment && viewer != nil {
+		visible = visibleBlockTextSQL(tables, viewer())
+	}
+	load := read.queue(string(kind)+" block", `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
-		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), `+maker+`,
-		       `+kind.postMarkColumns("t")+`
+		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
+		       `+part+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`, `+scope+`, `+visible+`
 		from `+tables.blocks+` b
 		join `+tables.items+` t on t.id = b.`+tables.item+`
 		left join issues i on i.key = t.issue_key
 		left join artifacts a on a.id = t.artifact_id
-		where b.node_id = any($1) and ($2 or b.position is not null)
-		and `+VisibleKind(kind.BlockKind(), "b.node_id", "$3"), ids, includeRemoved, VisibilityArg(who))
-	if err != nil {
-		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)
-	}
-	defer rows.Close()
-	blocks := []itemBlockNode{}
-	for rows.Next() {
+		`+storedJoin+`
+		where b.node_id = any($1) and ($2 or b.position is not null)`+kind.andOwned("t")+`
+		and `+seen+readable, args, func(row pgx.CollectableRow) error {
 		var block itemBlockNode
-		var nodeID, blockID, itemID, project, slug string
+		var nodeID, blockID, itemID, project, slug, name string
 		var issueKey *string
 		var madeAt *time.Time
 		var changedAt time.Time
 		var changedRevision int
 		var author []byte
+		var stored StoredNode
 		var marks postMarks
-		if err := rows.Scan(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
-			&itemID, &issueKey, &project, &slug, &author}, marks.targets()...)...); err != nil {
-			return nil, fmt.Errorf("scan %s block node: %w", string(kind), err)
+		var scope *string
+		if err := row.Scan(append(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
+			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart, &stored.State, &stored.Visibility}, marks.targets()...), &scope, &block.visible)...); err != nil {
+			return fmt.Errorf("scan %s block node: %w", string(kind), err)
 		}
+		block.documentName = projectDocumentName(issueKey, project, slug, name)
 		authors, err := storedActor(author)
 		if err != nil {
-			return nil, fmt.Errorf("decode the author of block %s: %w", nodeID, err)
+			return fmt.Errorf("decode the author of block %s: %w", nodeID, err)
 		}
 		block.node = model.GraphNode{
 			Kind:           "block",
@@ -113,165 +111,89 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 			MadeAt:         madeAt,
 			ChangedBy:      authors,
 			ChangedAt:      &changedAt,
-			Parent:         itemParent(string(kind), issueKey, project, slug, itemID),
+			Parent:         itemParentNamed(string(kind), issueKey, project, slug, itemID, read.scopes.named(scope)),
 			ParentVersion:  &changedRevision,
 			EditedAt:       marks.editedAt,
 		}
 		if block.node.DeletedAt, block.node.DeletedBy, err = marks.deleted(); err != nil {
-			return nil, fmt.Errorf("block node %s: %w", nodeID, err)
+			return fmt.Errorf("block node %s: %w", nodeID, err)
 		}
-		blocks = append(blocks, block)
-	}
-	return blocks, rows.Err()
+		setStored(&block.node, stored)
+		hold(block)
+		return nil
+	})
+	load.ownPlan = true
+	load.identity = rowIs("block", `node_id, _, _, _, _, _, _, _, _, node_project`)
+	return load, nil
 }
 
-// loadMessageBlockNodes resolves the block nodes of messages, stored under kind message_block and
-// addressed 'message/<message uuid>#<block id>', from the current blocks of their messages, as
-// loadItemBlockNodes resolves a comment's. Only a message's author edits it
-// (PATCH /api/v1/messages/{id}), so each of its blocks is made and last changed by that author,
-// at the times message_blocks records: made_at, the edit that added the block or the moment the
-// message was sent, and changed_at, the edit that last rewrote it or that same moment (as
-// loadMessageNodes reads the message's own edited_at). A message stored before blocks existed and
-// edited before its first index was never indexed at the moment it was sent, and the edit is what
-// indexes it (api's `planItemWrite`, run by `editMessage` at `edited_at`), so every block of
-// that first index is made at the edit, where a comment's are made at no time at all. A message
-// records no revisions, so a block has no changed revision; it belongs to its message, which has
-// no versions, and carries no Text (CurrentItemBlockText). It carries its message's EditedAt and
-// delete mark, as the message's own node does. A direct message has no address, so its
-// blocks resolve to no node: no reference names one, and an edge at one is omitted as at any
-// node that does not exist;
-// GET /api/v1/messages/{id}/blocks reads them under the conversation's read rule.
-func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
-	rows, err := q.Query(ctx, `
-		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
-		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+ItemMessage.postMarkColumns("m")+`
-		from message_blocks b
-		join messages m on m.id = b.message_id
-		left join issues i on i.key = m.issue_key
-		where b.node_id = any($1) and b.position is not null and m.issue_key is not null
-		and `+VisibleKind("message_block", "b.node_id", "$2"), ids, VisibilityArg(who))
+var _ = declareNodeKind("message_block", resolvedKind(loadMovedPostBlockNodes).withAccess(movedPostBlockSourceReadable))
+
+func loadMovedPostBlockNodes(read *nodeRead, kind string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	asked := make(map[string]string, len(ids))
+	comments := make([]string, 0, len(ids))
+	for _, id := range ids {
+		comment := movedPostBlockNode(id)
+		asked[comment] = id
+		comments = append(comments, comment)
+	}
+	load, err := itemBlockNodes(read, ItemComment, comments, false, func(block itemBlockNode) {
+		nodes[[2]string{kind, asked[block.node.ID]}] = block.resolved()
+	})
 	if err != nil {
-		return fmt.Errorf("load message block nodes: %w", err)
+		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var nodeID, blockID, excerpt, messageID, project string
-		var issueKey *string
-		var author []byte
-		var madeAt, changedAt time.Time
-		var marks postMarks
-		if err := rows.Scan(append([]any{&nodeID, &blockID, &excerpt, &madeAt, &changedAt, &messageID, &issueKey, &project, &author}, marks.targets()...)...); err != nil {
-			return fmt.Errorf("scan message block node: %w", err)
-		}
-		authors, err := storedActor(author)
-		if err != nil {
-			return fmt.Errorf("decode the author of message block %s: %w", nodeID, err)
-		}
-		node := model.GraphNode{
-			Kind:      "block",
-			ID:        nodeID,
-			BlockID:   blockID,
-			IssueKey:  issueKey,
-			Project:   project,
-			Ref:       BlockRef(itemRef("message", issueKey, project, "", messageID), blockID),
-			MadeBy:    authors,
-			MadeAt:    &madeAt,
-			ChangedBy: authors,
-			ChangedAt: &changedAt,
-			Parent:    itemParent("message", issueKey, project, "", messageID),
-			EditedAt:  marks.editedAt,
-		}
-		if node.DeletedAt, node.DeletedBy, err = marks.deleted(); err != nil {
-			return fmt.Errorf("message block node %s: %w", nodeID, err)
-		}
-		nodes[[2]string{kind, nodeID}] = resolvedNode{GraphNode: node, text: excerpt}
-	}
-	return rows.Err()
+	load.identity.node = messageBlockSpelling(`node_id`) + `, 'block', node_id, coalesce(node_project, '')`
+	return nil
 }
 
-// CurrentItemBlockText is the whole current text of block nodeID of an item of kind, the text a
-// reference read's node carries. A comment block's and an ask part's is the latest text the
-// kind's texts table records for it, "" once removed. A message block's is re-read from the
-// message body: an edit re-indexes a message's blocks in the transaction that writes the new body
-// (PATCH /api/v1/messages/{id}), so the body split as the index split it (itemblocks.Split) holds
-// the block at its position, which its identity hash confirms; were the parser to read the body
-// otherwise since, the block is the first of equal hash, else its stored excerpt stands in. A
-// block the item does not hold has "".
-func CurrentItemBlockText(ctx context.Context, q Queryer, kind ItemKind, nodeID string) (string, error) {
+func movedPostBlockNode(nodeID string) string {
+	if rest, found := strings.CutPrefix(nodeID, string(ItemMessage)+"/"); found {
+		return string(ItemComment) + "/" + rest
+	}
+	return nodeID
+}
+
+var itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
+	return map[ItemKind]string{
+		ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$3"),
+		ItemComment: ScopeColumn(string(ItemComment), "t.id", "$3"),
+	}
+})
+
+func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, nodeID string) (string, error) {
+	if kind == ItemMessage {
+		kind, nodeID = ItemComment, movedPostBlockNode(nodeID)
+	}
 	tables, err := kind.tables()
 	if err != nil {
 		return "", err
 	}
-	if tables.revisions() {
-		var current string
-		if err := q.QueryRow(ctx, `
-			select coalesce((select t.text from `+tables.blocks+` b
-			                 join `+tables.texts+` t on t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
-			                 where b.node_id = $1 order by t.revision desc limit 1), '')`, nodeID).Scan(&current); err != nil {
-			return "", fmt.Errorf("read the text of %s block %s: %w", string(kind), nodeID, err)
-		}
-		return current, nil
+	var current string
+	if err := q.QueryRow(ctx, `
+		select coalesce((select t.text from `+tables.blocks+` b
+		                 join `+tables.texts+` t on t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
+		                 where b.node_id = $1 order by t.revision desc limit 1), '')`, nodeID).Scan(&current); err != nil {
+		return "", fmt.Errorf("read the text of %s block %s: %w", string(kind), nodeID, err)
 	}
-	var position int
-	var sum, excerpt, body string
-	err = q.QueryRow(ctx, `
-		select b.position, b.text_sha256, b.excerpt, m.body
-		from message_blocks b join messages m on m.id = b.message_id
-		where b.node_id = $1 and b.position is not null`, nodeID).Scan(&position, &sum, &excerpt, &body)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the text of message block %s: %w", nodeID, err)
-	}
-	return messageBlockText(itemblocks.Split(body), position, sum, excerpt), nil
+	return current, nil
 }
 
-// messageBlockText is the whole text of the message block at position whose identity hash is sum,
-// from blocks, the message body's split: the block at position when its hash is sum, else the
-// first block whose hash is, else excerpt.
-func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt string) string {
-	if position >= 0 && position < len(blocks) && blocks[position].Hash == sum {
-		return blocks[position].Text
-	}
-	for _, block := range blocks {
-		if block.Hash == sum {
-			return block.Text
-		}
-	}
-	return excerpt
-}
-
-// itemBlockParent is the block node nodeID, a reply's replies_to_block ('<item kind>/<item
-// id>#<block id>', read by ParseItemBlockNode), as the reply's parent: a block of an item in the
-// reply's own thread, so addressed under the reply's owner.
-func itemBlockParent(issueKey *string, project, slug, nodeID string) *model.NodeParent {
+func itemBlockParent(issueKey *string, project, slug, nodeID string, named model.NamedDocument) *model.NodeParent {
 	kind, itemID, blockID, _ := ParseItemBlockNode(nodeID)
-	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID)}
+	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID), NamedDocument: named}
 }
 
-// ItemBlockRevision is what the index recorded of one block of an item at one revision: a
-// comment's block (IndexItem writes comment_block_state and comment_block_texts) or a part of an
-// ask (PlanAskParts and ItemIndexing.Queue write ask_block_state and ask_block_texts).
 type ItemBlockRevision struct {
-	// Current is the item's current revision, 0 while no block-aware build indexed it.
-	Current int
-	// Text is the block's whole text at the revision: the latest text recorded at or before it.
-	// It is nil when the revision does not hold the block.
-	Text *string
-	// RemovedRevision is the latest revision that recorded the block removed, or 0.
+	Current         int
+	Text            *string
 	RemovedRevision int
 }
 
-// ItemBlockAt reads block blockID of the item of kind whose uuid is itemID as revision records
-// it: a block of a comment as that revision of the comment records it, a part of an ask as that
-// revision of the ask's parts does, over the kind's state and texts tables, where the text at
-// revision N is the latest row with revision <= N. A revision past Current is one the item has
-// not reached; its Text is still the block's latest, which the caller does not read. A deleted
-// comment records no text at any revision, since the delete clears every text its rows hold
-// (api/comment_delete.go), so each revision reads as one that does not hold the block and no
-// pinned read serves the withdrawn body.
-func ItemBlockAt(ctx context.Context, q Queryer, kind ItemKind, itemID, blockID string, revision int) (ItemBlockRevision, error) {
+func ItemBlockAt(ctx context.Context, q store.Queryer, kind ItemKind, itemID, blockID string, revision int) (ItemBlockRevision, error) {
+	if kind == ItemMessage {
+		kind = ItemComment
+	}
 	tables, err := kind.tables()
 	if err != nil {
 		return ItemBlockRevision{}, err
@@ -279,10 +201,9 @@ func ItemBlockAt(ctx context.Context, q Queryer, kind ItemKind, itemID, blockID 
 	var read ItemBlockRevision
 	var removed *int
 	if err := q.QueryRow(ctx, `
-		select coalesce((select s.revision from `+tables.state+` s where s.`+tables.item+` = $1::uuid), 0),
-		       (select t.text from `+tables.texts+` t where t.`+tables.item+` = $1::uuid and t.block_id = $2 and t.revision <= $3::bigint
-		        order by t.revision desc limit 1),
-		       (select max(t.revision) from `+tables.texts+` t where t.`+tables.item+` = $1::uuid and t.block_id = $2 and t.text is null)
+		select `+itemRevisionSQL(tables, "$1::uuid")+`,
+		       `+itemBlockTextAtSQL(tables, "$1::uuid", "$2", "$3::bigint")+`,
+		       `+itemRemovedAtSQL(tables, "$1::uuid", "$2")+`
 	`, itemID, blockID, revision).Scan(&read.Current, &read.Text, &removed); err != nil {
 		return ItemBlockRevision{}, fmt.Errorf("read block %q of %s %s at revision %d: %w", blockID, string(kind), itemID, revision, err)
 	}
@@ -292,19 +213,40 @@ func ItemBlockAt(ctx context.Context, q Queryer, kind ItemKind, itemID, blockID 
 	return read, nil
 }
 
-// RemovedItemBlockNode is the node of block nodeID of an item of kind — a block of a comment, a
-// part of an ask — which no current revision holds since revision removedRevision removed it,
-// built as a current block's but with no changed revision: made as it was made, last changed by
-// that removal (by the block's maker, at the block's removed_at), and part of the item at the
-// revision before it, the last one to hold it. found is false when the item has no such block.
-// The caller adds its pin.
-func RemovedItemBlockNode(ctx context.Context, q Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
-	blocks, err := itemBlockNodes(ctx, q, who, kind, []string{nodeID}, true)
-	if err != nil || len(blocks) == 0 {
+func itemBlockTextAtSQL(tables itemTables, item, block, revision string) string {
+	return `(select t.text from ` + tables.texts + ` t
+		where t.` + tables.item + ` = ` + item + ` and t.block_id = ` + block + ` and t.revision <= ` + revision + `
+		order by t.revision desc limit 1)`
+}
+
+// visibleBlockTextSQL is the text of block b of a status comment t as viewer reads it, where that is
+// not the text itself: null for a block whose stored excerpt viewer may read, and empty for one with
+// no recorded text to read the rule on.
+func visibleBlockTextSQL(tables itemTables, viewer string) string {
+	return `(select case when whole.text is null then '' else nullif(` + StatusCommentProjectedSQL("whole.text", viewer) + `, whole.text) end
+		from (select ` + itemBlockTextAtSQL(tables, "b."+tables.item, "b.block_id", "b.changed_revision") + ` as text offset 0) whole
+		where ` + ViewerHidesProjectsSQL(viewer) + ` and ` + StatusCommentAuthorSQL("t.author") + `)`
+}
+
+func itemRemovedAtSQL(tables itemTables, item, block string) string {
+	return `(select max(removal.revision) from ` + tables.texts + ` removal
+		where removal.` + tables.item + ` = ` + item + ` and removal.block_id = ` + block + ` and removal.text is null)`
+}
+
+func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
+	if _, err := readerAccess(who); err != nil {
 		return model.GraphNode{}, false, err
 	}
-	node := blocks[0].node
-	node.ChangedVersion, node.ChangedAt, node.ParentVersion = 0, blocks[0].removedAt, nil
+	read := &nodeRead{who: who, scopes: allScopes}
+	var removed *itemBlockNode
+	if _, err := itemBlockNodes(read, kind, []string{nodeID}, true, func(block itemBlockNode) { removed = &block }); err != nil {
+		return model.GraphNode{}, false, err
+	}
+	if err := read.send(ctx, q); err != nil || removed == nil {
+		return model.GraphNode{}, false, err
+	}
+	node := removed.node
+	node.ChangedVersion, node.ChangedAt, node.ParentVersion = 0, removed.removedAt, nil
 	if held := removedRevision - 1; held > 0 {
 		node.ParentVersion = &held
 	}

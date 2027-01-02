@@ -1,27 +1,53 @@
 import { expect, test } from "bun:test";
-
-import type { DisplayTree } from "../../api/types";
+import type { DisplayTree } from "@legion/contracts";
+import { storedReading } from "../decision-card/stored-reading";
 import { nameOf } from "../issue-page/projection-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { firstWordedBlock, wordsOf } from "./tree-fragment";
+import { WHOLE_TEXT } from "./task-comments";
+import { firstWordedBlock, linkedWordsOf, sameDisplayTree, wordsOf } from "./tree-fragment";
 
-/** One run of text, with the marks it is drawn in. */
 function run(text: string, marks: readonly string[] = []): DisplayTree {
   return marks.length === 0
     ? { text, type: "text" }
     : { marks: marks.map((type) => ({ type })), text, type: "text" };
 }
 
-/** A node holding `content`. */
 function holding(type: string, content: readonly DisplayTree[]): DisplayTree {
   return { content: [...content], type };
 }
 
-// The words of the server's reading of a stored text: what an author typed to format them - the
-// `**` of a strong run, a list's bullets - is a mark or a node of the tree and no character of
-// its words. Two runs that are neighbours in one parent are one stretch of words; anything else
-// between two runs - a paragraph's end, a list item's, a hard break - is the one space the
-// server writes there (`pmdoc.buildFlattenedText`).
+test("tree equality compares attribute shapes and values without depending on key order", () => {
+  const tree: DisplayTree = {
+    type: "doc",
+    content: [{ type: "paragraph", attrs: { align: "left", flags: [true, null] } }],
+  };
+  const reordered: DisplayTree = {
+    content: [{ attrs: { flags: [true, null], align: "left" }, type: "paragraph" }],
+    type: "doc",
+  };
+  expect(sameDisplayTree(tree, reordered)).toBe(true);
+  expect(
+    sameDisplayTree(tree, {
+      type: "doc",
+      content: [{ type: "paragraph", attrs: { align: "left", flags: [true, false] } }],
+    })
+  ).toBe(false);
+  expect(
+    sameDisplayTree(tree, {
+      type: "doc",
+      content: [{ type: "paragraph", attrs: { align: "left", flags: { 0: true, 1: null } } }],
+    })
+  ).toBe(false);
+  expect(
+    sameDisplayTree(tree, {
+      type: "doc",
+      content: [{ type: "paragraph", attrs: { align: "left", other: [true, null] } }],
+    })
+  ).toBe(false);
+  expect(sameDisplayTree(undefined, { type: "doc", content: [] })).toBe(false);
+  expect(sameDisplayTree({ type: "doc", content: [] }, { type: "doc" })).toBe(false);
+});
+
 test("the words of a reading hold no formatting symbol, and one space where two runs are apart", () => {
   const reading = holding("doc", [
     holding("paragraph", [run("Keep "), run("the tree", ["strong"]), run(" pure.")]),
@@ -96,8 +122,16 @@ test("a chip naming a block that opens with a list reads the first item alone", 
     nameOf({
       answered: true,
       gone: false,
-      reading: { tree },
+      reading: { taskComments: WHOLE_TEXT, tree },
       ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
     })
   ).toBe("Keep the old page");
+});
+
+test("a block's words hold no more than 500 characters of the address of each link without words", () => {
+  const address = `https://example.com/${"x".repeat(60_000)}`;
+  const reading = storedReading(`${"[ ][long] ".repeat(500)}end\n\n[long]: ${address}`);
+  const words = linkedWordsOf(reading);
+  expect(words.startsWith(`${address.slice(0, 500)} `) && words.endsWith("end")).toBe(true);
+  expect(words.length).toBeLessThan(500 * 510);
 });

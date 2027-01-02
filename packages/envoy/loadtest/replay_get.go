@@ -7,27 +7,21 @@ import (
 	"time"
 )
 
-// replay-verify-bundle is stack.sh replay-get's last check of an unpacked bundle: readBundle, which
-// refuses a file bundle.meta.json lists that is missing or whose sha256 differs, then a line of
-// counts. It prints no text of the bundle.
-
-// bundleVerification is what replay-verify-bundle prints.
 type bundleVerification struct {
-	Project string    `json:"project"`
-	At      time.Time `json:"at"`
-	Until   time.Time `json:"until"`
-	// MetaSHA256 is bundle.meta.json's sha256, summary.json's replay inputs.bundle_sha256.
-	MetaSHA256   string `json:"bundle_meta_sha256"`
-	Files        int    `json:"files"`
-	Issues       int    `json:"issues"`
-	WindowEvents int    `json:"window_events"`
-	Roster       int    `json:"roster"`
+	Project      string    `json:"project"`
+	At           time.Time `json:"at"`
+	Until        time.Time `json:"until"`
+	MetaSHA256   string    `json:"bundle_meta_sha256"`
+	Files        int       `json:"files"`
+	Issues       int       `json:"issues"`
+	WindowEvents int       `json:"window_events"`
+	Roster       int       `json:"roster"`
 }
 
 func runReplayVerifyBundle(args []string) error {
-	fl := flag.NewFlagSet("replay-verify-bundle", flag.ContinueOnError)
+	fl := newCommandFlagSet("replay-verify-bundle", flag.ContinueOnError)
 	dir := fl.String("dir", "", "bundle directory")
-	if err := fl.Parse(args); err != nil {
+	if err := parseCommandFlags(fl, args); err != nil {
 		return err
 	}
 	if *dir == "" || fl.NArg() != 0 {
@@ -42,7 +36,6 @@ func runReplayVerifyBundle(args []string) error {
 	return nil
 }
 
-// verifyBundle reads dir as readBundle does and counts what it holds.
 func verifyBundle(dir string) (bundleVerification, error) {
 	b, err := readBundle(dir)
 	if err != nil {

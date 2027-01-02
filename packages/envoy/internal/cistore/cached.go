@@ -8,77 +8,149 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// cachedRecord is what the store's copy keeps of one record of the bucket (decodeRecord): the
-// head, the fields the summary loop schedules and claims the record by, and two facts it derives
-// from the record's check runs, suites and commit statuses -- its snapshot (State.Hash) and whether
-// it can settle (settlementReady) -- but never those runs, suites and statuses themselves.
-//
-// Those are nearly all of a record's bytes. A row is the same couple of hundred bytes whatever its
-// record holds, so the copy grows with the number of heads, not with their size. The loop reads a
-// record whole from the bucket only where it needs more than a row: a claim and its publication
-// read it (casState, ClaimStillHeld, whose record every settlement is built from), and the line
-// that names what holds a head reads the record at the row's revision (logOwed).
 type cachedRecord struct {
 	contracts.CIHead
-	// Revision is the revision of the record the row was made from.
-	Revision uint64
-	// stored is when the bucket stored that record, in Unix milliseconds on the server's clock, and
-	// 0 where the entry named no time: the bucket's MaxAge expires the record from the bucket with
-	// no marker, and the copy drops the row for it (Store.expired).
-	stored         int64
-	Generation     uint64
-	LastEventAt    int64
-	SettledEmitted bool
-	Overflowed     bool
-	Schema         int
-	Claim          *SettlementClaim
-	VerifiedRev    uint64
-	VerifyRetryAt  int64
-	// ready is settlementReady of the record.
-	ready bool
-	// stopped says the record's VerifyStopped is its own snapshot: the summary loop gave up the
-	// episode of that snapshot, and no observation has changed the record since (verifyStopped).
-	stopped bool
-	// snapshot is the record's State.Hash, as its bytes.
+	Revision         uint64
+	stored           int64
+	Generation       uint64
+	LastEventAt      int64
+	SettledEmitted   bool
+	Overflowed       bool
+	Schema           int
+	Claim            *SettlementClaim
+	VerifiedRev      uint64
+	VerifyRetryAt    int64
+	VerifyHeldRev    uint64
+	VerifyHeldStream int64
+	VerifyHeldAt     int64
+	ready            bool
+	waiting          bool
+	rerun            bool
+	stopped          bool
+	refused          bool
+	owesMembership   bool
+	owesFacts        bool
+	owesResult       bool
+	snapshot         [sha256.Size]byte
+}
+
+// runsRead is what a record's row and its evidence both read of its runs.
+type runsRead struct {
+	view     runView
+	runs     []projectedRun
+	gaps     []suiteGap
 	snapshot [sha256.Size]byte
 }
 
-// cachedOf is the row of st, the record at revision.
-func cachedOf(st State, revision uint64) cachedRecord {
-	snapshot := st.snapshot()
+func readRuns(st State, verdictApp string) runsRead {
+	view := projectRuns(st)
+	runs := observedRuns(st, view.runs)
+	return runsRead{view: view, runs: runs, gaps: membershipGaps(st, runs, verdictApp), snapshot: st.snapshotOf(view)}
+}
+
+func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
+	return rowFrom(st, readRuns(st, verdictApp), revision, verdictApp)
+}
+
+func rowFrom(st State, read runsRead, revision uint64, verdictApp string) cachedRecord {
+	runs, gaps, snapshot := read.runs, read.gaps, read.snapshot
+	ready := readyWithRuns(st, runs)
+	refused := st.RefusedHash != "" && st.RefusedHash == hex.EncodeToString(snapshot[:])
 	return cachedRecord{
-		CIHead:         st.head(),
-		Revision:       revision,
-		Generation:     st.Generation,
-		LastEventAt:    st.LastEventAt,
-		SettledEmitted: st.SettledEmitted,
-		Overflowed:     st.Overflowed,
-		Schema:         st.Schema,
-		Claim:          st.Claim,
-		VerifiedRev:    st.VerifiedRev,
-		VerifyRetryAt:  st.VerifyRetryAt,
-		ready:          settlementReady(st),
-		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
-		snapshot:       snapshot,
+		CIHead:           st.head(),
+		Revision:         revision,
+		Generation:       st.Generation,
+		LastEventAt:      st.LastEventAt,
+		SettledEmitted:   st.SettledEmitted,
+		Overflowed:       st.Overflowed,
+		Schema:           st.Schema,
+		Claim:            st.Claim,
+		VerifiedRev:      st.VerifiedRev,
+		VerifyRetryAt:    st.VerifyRetryAt,
+		VerifyHeldRev:    st.VerifyHeldRev,
+		VerifyHeldStream: st.VerifyHeldStream,
+		VerifyHeldAt:     st.VerifyHeldAt,
+		ready:            ready && len(gaps) == 0 && !refused,
+		waiting:          waitsWithRuns(st, runs) && st.Webhook,
+		rerun:            ready && len(gaps) > 0 && st.Webhook && len(shortReruns(gapsOf(st, suiteRuns(st, verdictApp)))) > 0,
+		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		refused:          refused,
+		owesMembership:   !st.SettledEmitted && !st.Overflowed && len(gaps) > 0,
+		owesFacts:        refused && !st.Overflowed && (!st.holdsEveryRun() || !st.HoldsEverySuite() || HeadRecord{state: st}.LacksAnAttempt(verdictApp)),
+		owesResult:       st.Webhook && !st.Overflowed && lacksAResult(runs),
+		snapshot:         snapshot,
 	}
 }
 
-// Hash is the record's snapshot, as State.Hash writes it.
+func (r cachedRecord) withOwnClaim() cachedRecord {
+	if r.Claim != nil {
+		claim := *r.Claim
+		r.Claim = &claim
+	}
+	return r
+}
+
 func (r cachedRecord) Hash() string {
 	return hex.EncodeToString(r.snapshot[:])
 }
 
-// decodeRecord is the row a put record of the bucket leaves in the copy: the row of the state
-// decodeState keeps, and nothing for a record decodeState keeps nothing of. The decoded state is
-// garbage once its row is made, so the copy holds no record's runs, suites or statuses.
-func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
-	st, keep, err := decodeState(entry)
+func decodeRecord(entry kvwatch.Entry, verdictApp string) (cachedRecord, bool, error) {
+	row, _, _, keep, err := readRecord(entry, verdictApp)
+	return row, keep, err
+}
+
+func readRecord(entry kvwatch.Entry, verdictApp string) (row cachedRecord, st State, read runsRead, keep bool, err error) {
+	st, keep, err = DecodeState(entry)
 	if err != nil || !keep {
-		return cachedRecord{}, keep, err
+		return cachedRecord{}, State{}, runsRead{}, keep, err
 	}
-	row := cachedOf(st, entry.Revision)
+	read = readRuns(st, verdictApp)
+	row = rowFrom(st, read, entry.Revision, verdictApp)
 	if !entry.Created.IsZero() {
 		row.stored = entry.Created.UnixMilli()
 	}
+	return row, st, read, true, nil
+}
+
+// decodeRecord is the row of entry, as decodeRecord reads it. Where entry is the record the store's
+// own last write of its key put (writtenRecords), it is the row the write read from the state it
+// encoded, and the record is not decoded again. Where another store wrote it, the state goes to this
+// store's next write of the key.
+func (s *Store) decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
+	row, held := s.written.rowOf(entry.Key, entry.Revision, entry.Value)
+	if !held {
+		row, st, read, keep, err := readRecord(entry, s.verdictApp)
+		if err != nil || !keep {
+			return cachedRecord{}, keep, err
+		}
+		s.written.saw(entry, st, func() recordEvidence { return s.evidenceFrom(st, read) })
+		return row.withOwnClaim(), true, nil
+	}
+	if !entry.Created.IsZero() {
+		row.stored = entry.Created.UnixMilli()
+	}
+	checkTaken(entry.Key, row, func() (any, error) {
+		decoded, _, err := decodeRecord(entry, s.verdictApp)
+		return decoded, err
+	})
 	return row, true, nil
+}
+
+func waitsOnAnEnd(st State) bool {
+	return waitsWithRuns(st, observedRuns(st, currentRuns(st)))
+}
+
+func waitsWithRuns(st State, runs []projectedRun) bool {
+	if st.Overflowed {
+		return false
+	}
+	if waitsOnRun(runs) {
+		return true
+	}
+	for _, suite := range st.Suites {
+		if suiteHolds(suite) {
+			return true
+		}
+	}
+	return false
 }

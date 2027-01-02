@@ -16,10 +16,9 @@ widens it. The query and the body are never touched, and every `Cipher-Repositor
 is removed. When the policy loads, `checkKind` holds each kind to its rules and `covers`
 holds each profile's rows to its kind's `allow`.
 
-Strings are Lean `String`s (valid UTF-8); the Go side refuses to send anything else.
-Basic credentials are decoded in the model itself (base64, Go `StdEncoding` semantics:
-CR/LF ignored, padding required, non-zero trailing bits accepted); the decoded
-`user:pass` must be valid UTF-8 to count as a Basic credential.
+Strings represent Go bytes by one code point per byte. Basic credentials are decoded in the
+model itself (base64, Go `StdEncoding` semantics: CR/LF ignored, padding required, non-zero
+trailing bits accepted); the decoded payload must be valid UTF-8 to count as a Basic credential.
 
 This file is the copy of `packages/envoy/internal/cipher/proxyrules/airlock.go`: every
 function of that file has a definition here, named in `../README.md`, and the comparison
@@ -31,15 +30,22 @@ namespace Airlock
 
 /-! ## Data -/
 
-/-- One method and path prefix a credential may travel on. A kind's row holds no host; a
-profile's row may hold one of its kind's hosts, and then allows the request on that host
-alone. `host` is an `Option` because Go writes the field `omitempty`: a row with no host
-reaches this model with no `host` key, which reads as `none`, and `none` and `some ""` are
-both Go's empty host. -/
+/-- One method and one decoded path prefix, or one exact decoded path, a credential may travel
+on. A row names exactly one of `pathPrefix` and `pathExact`, and may name `queryExact`, the
+exact raw query, only beside `pathExact`; Go's `Validate` and `CheckRow` refuse a row that does
+not, and no request matches one. `pathPrefix` and `pathExact` are Go strings, the empty string
+for a field the JSON leaves out. `queryExact` is an `Option` because Go's `ExactQuery` tells an
+unset query, which leaves the query free, from a set empty one, which requires no query. A kind's
+row holds no host; a profile's row may hold one of its kind's hosts, and then allows the request
+on that host alone. `host` is an `Option` because Go writes the field `omitempty`: `none` and
+`some ""` are both Go's empty host. -/
 structure Allow where
   method : String
-  pathPrefix : String
+  pathPrefix : String := ""
+  pathExact : String := ""
+  queryExact : Option String := none
   host : Option String := none
+  operation : String := ""
   deriving Repr, BEq
 
 /-- One kind of the profiles file, every field of Go's `Kind`: the hosts it binds, the headers
@@ -139,7 +145,8 @@ start and after each UTF-8 sequence, so a string of `k` characters takes `k + 1`
 `rep`. `Rewrite` never swaps an empty placeholder (`admit` refuses it first), but `SwapForScan`
 takes any. -/
 def replaceAll (s pat rep : String) : String :=
-  if pat.isEmpty then String.ofList (rep.toList ++ s.toList.flatMap (fun c => c :: rep.toList))
+  if pat.isEmpty then
+    rep ++ String.join ((CipherBytes.utf8Segments s).map fun (_, bytes) => bytes ++ rep)
   else String.ofList (replaceL pat.toList rep.toList s.length s.toList)
 
 /-- Trim HTTP optional whitespace (SP, HTAB) at both ends. -/
@@ -193,7 +200,7 @@ def encodeL : List UInt8 → List Char
     b64Char (x / 4) :: b64Char ((x % 4) * 16 + y / 16) :: b64Char ((y % 16) * 4 + z / 64) ::
       b64Char (z % 64) :: encodeL rest
 
-def b64Encode (s : String) : String := String.ofList (encodeL s.toUTF8.toList)
+def b64Encode (s : String) : String := String.ofList (encodeL (CipherBytes.toBytes s).toList)
 
 /-! ## Basic credentials -/
 
@@ -203,7 +210,10 @@ def basicPayload (v : String) : Option String :=
   let cs := v.toList
   if cs.length > 6 && lowerAscii (String.ofList (cs.take 6)) == "basic " then
     match b64Decode (trimOWS (cs.drop 6)) with
-    | some bytes => String.fromUTF8? (ByteArray.mk bytes.toArray)
+    | some bytes =>
+      if (String.fromUTF8? (ByteArray.mk bytes.toArray)).isSome then
+        some (CipherBytes.fromBytes bytes)
+      else none
     | none => none
   else none
 
@@ -264,6 +274,53 @@ def headerNames (k : Kind) : List String := k.headers.getD ["authorization"]
 request header's name with each of `headerNames`. -/
 def allowedHeaders (k : Kind) : List String := (headerNames k).map lowerAscii
 
+def canonicalWords (words : List String) (folded : Bool) : List String :=
+  let words := if folded then words.map lowerAscii else words
+  (words.mergeSort (fun a b => compare a b != .gt)).eraseDups
+
+/-- The order Go's `CompareExactRoutes` gives two exact queries: an unset query before a set
+one, and two set ones by their bytes. Two unset ones are equal, as Go's compares their two empty
+raw strings. -/
+def compareQuery : Option String → Option String → Ordering
+  | none, none => .eq
+  | none, some _ => .lt
+  | some _, none => .gt
+  | some a, some b => compare a b
+
+/-- Go's `CompareExactRoutes`: two rows by their exact paths, then by their exact queries. -/
+def compareExactRoutes (a b : Allow) : Ordering :=
+  (compare a.pathExact b.pathExact).then (compareQuery a.queryExact b.queryExact)
+
+/-- The comparison `Kind.CanonicalScope` sorts a kind's rows by: method, path prefix, host and
+exact route, and then, for two exact rows equal on all of those, the operation. Two prefix rows
+that differ only in their operation compare equal, as in the Go. -/
+def compareRow (a b : Allow) : Ordering :=
+  let order := (compare a.method b.method).then
+    ((compare a.pathPrefix b.pathPrefix).then
+      ((compare (a.host.getD "") (b.host.getD "")).then (compareExactRoutes a b)))
+  if order != .eq || a.pathExact.isEmpty then order else compare a.operation b.operation
+
+/-- Go's `slices.Compact` on rows: each run of equal neighbours kept once. -/
+def compactRows : List Allow → List Allow
+  | a :: b :: rest => if a == b then compactRows (b :: rest) else a :: compactRows (b :: rest)
+  | rows => rows
+
+/-- Go's `Kind.CanonicalScope`. The rows are sorted by `compareRow` with a stable sort and then
+compacted. Go's `slices.SortFunc` sorts 12 rows or fewer by insertion, which is stable, so the
+two agree on such lists even where `compareRow` calls two different rows equal. -/
+def canonicalScope (k : Kind) : Kind :=
+  { k with
+    hosts := some (canonicalWords k.hostList true)
+    headers := some (canonicalWords (headerNames k) true)
+    variables := some (canonicalWords (k.variables.getD []) false)
+    ways := some (canonicalWords (k.ways.getD []) false)
+    allow := k.allow.map (fun rows =>
+      let rows := rows.map fun r =>
+        let host := lowerAscii (r.host.getD "")
+        { r with host := if host.isEmpty then none else some host }
+      compactRows (rows.mergeSort (fun a b => compareRow a b != .gt)))
+    maxGrant := ((parseDuration k.maxGrant).map durationString).getD k.maxGrant }
+
 /-- Exact names, or `*.suffix` patterns matching one or more labels before `suffix`.
 Both sides are compared ASCII-lower-cased. -/
 def hostBound (hosts : List String) (host : String) : Bool :=
@@ -286,17 +343,63 @@ def prefixOK (pre path : String) : Bool :=
   let s := path.toList
   p.isPrefixOf s && (s.length == p.length || p.getLast? == some '/' || (s.drop p.length).head? == some '/')
 
-/-- One row allows a request of its method whose path its prefix holds and, for a row that
-names a host, whose CONNECT host is that host, the row's host compared ASCII-lower-cased. -/
+/-- Go's `Allow.path`: the row's exact path, or its prefix when it names no exact path. -/
+def allowPath (a : Allow) : String := if a.pathExact.isEmpty then a.pathPrefix else a.pathExact
+
+/-- Go's `Allow.routeError`: why the row's route fields name no route, or `""` when they name
+one: exactly one of `pathPrefix` and `pathExact` is not empty, and `queryExact` is set only
+beside `pathExact`. -/
+def routeError (a : Allow) : String :=
+  if a.pathPrefix.isEmpty == a.pathExact.isEmpty then
+    "must name exactly one nonempty pathPrefix (path prefix) or pathExact"
+  else if a.queryExact.isSome && a.pathExact.isEmpty then "can set queryExact only with pathExact"
+  else ""
+
+/-- A row whose route fields name a route. -/
+def routeValid (a : Allow) : Bool := (routeError a).isEmpty
+
+/-- Every row of a list names a route; a nil list holds no row. -/
+def routesValid (rows : Option (List Allow)) : Bool :=
+  (rows.getD []).all routeValid
+
+/-- Go's `checkRoutes`: the first row, counted from index `i`, whose route fields name no route,
+named by its index, or `none`. -/
+def checkRoutes : Nat → List Allow → Option String
+  | _, [] => none
+  | i, a :: rest =>
+    if (routeError a).isEmpty then checkRoutes (i + 1) rest else some s!"allow[{i}] {routeError a}"
+
+/-- Go's `Allow.matches`: one row allows a request of its method, on the row's host when it names
+one, the host compared ASCII-lower-cased, when its route fields name a route and the route holds
+the request: a prefix row holds a path its prefix holds, and an exact row holds its exact path,
+with its exact raw query when it sets one. -/
 def rowOK (a : Allow) (r : Request) : Bool :=
   let h := a.host.getD ""
-  a.method == r.method && (h.isEmpty || lowerAscii h == r.connectHost) && prefixOK a.pathPrefix r.path
+  a.method == r.method && (h.isEmpty || lowerAscii h == r.connectHost) && routeValid a &&
+    (if a.pathExact.isEmpty then prefixOK a.pathPrefix r.path
+     else a.pathExact == r.path && (a.queryExact.isNone || a.queryExact == some r.query))
 
 /-- `none` allows any method and path; a list allows what one of its rows allows, so `some []`
 allows nothing. -/
 def allowOK : Option (List Allow) → Request → Bool
   | none, _ => true
   | some l, r => l.any fun a => rowOK a r
+
+def listOperation (r : Request) : List Allow → String → String
+  | [], operation => operation
+  | a :: rest, operation =>
+    if rowOK a r then
+      if a.operation.isEmpty then "" else listOperation r rest a.operation
+    else listOperation r rest operation
+
+def operationFor (rules : Rules) (g : Grant) (r : Request) : String :=
+  match lookup rules g.secret with
+  | none => ""
+  | some b =>
+    let k := (kindOf rules b).map (fun k => listOperation r (k.allow.getD []) "")
+    match k with
+    | some op => if op.isEmpty then listOperation r (b.allow.getD []) "" else op
+    | none => listOperation r (b.allow.getD []) ""
 
 /-- Go's `AllowHosts`: the hosts an `allow` narrows its kind's to, and whether it narrows them.
 A missing `allow`, or one that holds a row of no host, does not narrow (`none`, false); otherwise
@@ -315,17 +418,41 @@ where
         let host := lowerAscii h
         go rest (if hosts.contains host then hosts else hosts ++ [host])
 
-/-- Go's `Covers`, the conservative cover rule: a missing `old` covers every row; otherwise a row
-of `old` of the same method covers `row` when `row`'s prefix equals that row's prefix or continues
-it at a `/` boundary (`prefixOK`), and that row names no host or `row`'s host, the two compared
-ASCII-lower-cased. -/
+def legionFullSuiteStatusPrefix : String := "/repos/cybermonklabs/legion/statuses/"
+
+/-- Go's `CheckRow`: the first rule one row breaks, or `none`. Its route fields name a route,
+and a row that names an operation names one the proxy knows, on the method and endpoint that
+operation takes. -/
+def checkRow (a : Allow) : Option String :=
+  if !(routeError a).isEmpty then some s!"allow row {routeError a}"
+  else if a.operation.isEmpty then none
+  else if a.operation == "legion-full-suite-status" then
+    if a.method == "POST" && a.pathPrefix == legionFullSuiteStatusPrefix then none
+    else some s!"allow row {a.method} {allowPath a} names {a.operation}, which requires POST {legionFullSuiteStatusPrefix}"
+  else if a.operation == "query" then
+    if a.method == "POST" then none
+    else some s!"allow row {a.method} {allowPath a} names the operation {a.operation}, which a GraphQL request carries on a POST alone"
+  else some s!"allow row {a.method} {allowPath a} names the unknown operation {goQuote a.operation}"
+
+/-- Go's `Allow.coversRoute`: the route of `o` holds every path and query the route of `row`
+holds. An exact row holds the same exact path, with any query when it sets none and the same
+query when it sets one; a prefix row holds the row's path, exact or prefix, at a `/` boundary. -/
+def coversRoute (o row : Allow) : Bool :=
+  if o.pathExact.isEmpty then prefixOK o.pathPrefix (allowPath row)
+  else o.pathExact == row.pathExact && (o.queryExact.isNone || o.queryExact == row.queryExact)
+
+/-- Go's `Covers`, the conservative cover rule. A row `CheckRow` refuses is covered by nothing. A
+missing `old` covers every other row; otherwise a row of `old` that `CheckRow` takes covers `row`
+when it has the same method, names no host or `row`'s host, the two compared ASCII-lower-cased,
+names no operation or `row`'s, and its route holds `row`'s (`coversRoute`). -/
 def covers (old : Option (List Allow)) (row : Allow) : Bool :=
-  match old with
+  (checkRow row).isNone && match old with
   | none => true
   | some os => os.any fun o =>
     let oh := o.host.getD ""
-    o.method == row.method && (oh.isEmpty || lowerAscii oh == lowerAscii (row.host.getD "")) &&
-      prefixOK o.pathPrefix row.pathPrefix
+    (checkRow o).isNone && o.method == row.method &&
+      (oh.isEmpty || lowerAscii oh == lowerAscii (row.host.getD "")) &&
+      (o.operation.isEmpty || o.operation == row.operation) && coversRoute o row
 
 /-- Go's `Outside`: the rows `old` does not cover, in order, and `none` (a nil slice) when it
 covers every one. -/
@@ -391,7 +518,7 @@ counts as one. `String.splitOn "&"` answers as Go's `strings.Split` does, for th
 `hasDotSegment` gives. -/
 def hasMethodOverrideParameter (query : String) : Bool :=
   ((query.map fun c => if c == ';' then '&' else c).splitOn "&").any fun part =>
-    match queryUnescape ((String.ofList (part.toList.takeWhile (· != '='))).toUTF8.toList.map (·.toNat)) with
+    match queryUnescape ((part.toList.takeWhile (· != '=')).map Char.toNat) with
     | none => true
     | some name => parameterName name == methodOverrideParameter
 
@@ -434,6 +561,12 @@ path only from a `%25` the command sent, so a server that decodes twice reads a 
 def hasDoubleEncoding (path : String) : Bool :=
   let folded := lowerAscii path
   contains folded "%2f" || contains folded "%2e" || contains folded "%5c" || contains folded "%25"
+
+def pathUnder (pre : String) (r : Request) : Bool :=
+  prefixOK pre r.path && !hasDotSegment r.path && !hasEmptySegment r.path &&
+    !hasEncodedSlash r.rawPath && !hasBackslash r.rawPath &&
+    !hasDotSegmentParameter r.path && !hasDoubleEncoding r.path &&
+    !hasMethodOverride r && !hasMethodOverrideParameter r.query
 
 def namesUnique : List String → Bool
   | [] => true
@@ -483,7 +616,8 @@ def hostsOK (hosts : List String) : Bool := !hosts.isEmpty && hosts.all hostShap
 /-- Rules validation as one Boolean: the kinds' names are distinct, each one lowercase word, and
 each kind names a host and only hosts the airlock can bind; the bindings' names are distinct, and
 a binding holds an inline rule and names no kind, its rule naming a host and only hosts the
-airlock can bind, or names a kind the rules declare. It is no copy of a Go function: it restates
+airlock can bind, or names a kind the rules declare; and every row of a kind's, a binding's or an
+inline rule's `allow` names a route (`routeValid`). It is no copy of a Go function: it restates
 when `validateError`, the copy of Go's `Validate`, answers nothing, and `validate_iff` proves the
 two agree on every input. A kind of no host would hold every value of the kind back and carry it
 nowhere, so it is refused here (theorem `T4`); `check` still refuses every request for one
@@ -491,12 +625,13 @@ nowhere, so it is refused here (theorem `T4`); `check` still refuses every reque
 def validate (rules : Rules) : Bool :=
   let declared := rules.kinds.map (·.name)
   namesUnique declared &&
-  rules.kinds.all (fun k => kindNameOK k.name && hostsOK k.hostList) &&
+  rules.kinds.all (fun k => kindNameOK k.name && hostsOK k.hostList && routesValid k.allow) &&
   namesUnique (rules.names.map (·.name)) &&
   rules.names.all fun b =>
-    match b.inline with
-    | some k => b.kind.isEmpty && hostsOK k.hostList
-    | none => declared.contains b.kind
+    routesValid b.allow &&
+      (match b.inline with
+       | some k => b.kind.isEmpty && hostsOK k.hostList && routesValid k.allow
+       | none => declared.contains b.kind)
 
 /-- Go's `hostsOK`: why one kind's hosts, or one inline rule's, fail `Validate`'s rule, named
 `at_`, or `none`: no host at all, or the first host `hostShapeOK` refuses. -/
@@ -517,7 +652,10 @@ def validateKinds : Nat → List String → List Kind → Except String (List St
     else if !kindNameOK k.name then .error s!"{at_}: the name is not one lowercase word"
     else match hostsOKError at_ k.hostList with
       | some e => .error e
-      | none => validateKinds (i + 1) (k.name :: seen) ks
+      | none =>
+        match checkRoutes 0 (k.allow.getD []) with
+        | some e => .error s!"{at_}: {e}"
+        | none => validateKinds (i + 1) (k.name :: seen) ks
 
 /-- The second loop of Go's `Validate`, over the bindings from index `i`: `declared` is every
 kind's name, `seen` the names of the bindings before them, and the answer is the first refusal or
@@ -531,11 +669,19 @@ def validateNames (declared : List String) : Nat → List String → List Bindin
       some s!"{at_}: the binding names the kind {goQuote b.kind} and holds an inline rule"
     else if b.inline.isNone && !declared.contains b.kind then
       some s!"{at_}: the kind {goQuote b.kind} is no kind of the rules"
-    else
-      let rest := validateNames declared (i + 1) (b.name :: seen) bs
-      match b.inline with
-      | some k => (hostsOKError at_ k.hostList).or rest
-      | none => rest
+    else match checkRoutes 0 (b.allow.getD []) with
+      | some e => some s!"{at_}: {e}"
+      | none =>
+        let rest := validateNames declared (i + 1) (b.name :: seen) bs
+        match b.inline with
+        | some k =>
+          match hostsOKError at_ k.hostList with
+          | some e => some e
+          | none =>
+            match checkRoutes 0 (k.allow.getD []) with
+            | some e => some s!"{at_}: inline: {e}"
+            | none => rest
+        | none => rest
 
 /-- Go's `Validate`: the text of the first refusal, or `none` where the Go answers nil. -/
 def validateError (rules : Rules) : Option String :=
@@ -564,6 +710,22 @@ def checkWays : List String → List String → Option String
     else if seen.contains w then some s!"ways names {goQuote w} twice"
     else checkWays (w :: seen) ws
 
+def legionFullSuiteStatusPrefix : String := "/repos/cybermonklabs/legion/statuses/"
+
+def checkRow (a : Allow) : Option String :=
+  if a.operation.isEmpty then none
+  else if a.operation == "legion-full-suite-status" then
+    if a.method == "POST" && a.pathPrefix == legionFullSuiteStatusPrefix then none
+    else some s!"allow row {a.method} {a.pathPrefix} names {a.operation}, which requires POST {legionFullSuiteStatusPrefix}"
+  else if a.operation == "query" then
+    if a.method == "POST" then none
+    else some s!"allow row {a.method} {a.pathPrefix} names the operation {a.operation}, which a GraphQL request carries on a POST alone"
+  else some s!"allow row {a.method} {a.pathPrefix} names the unknown operation {goQuote a.operation}"
+
+def checkKindRow (a : Allow) : Option String :=
+  if (a.host.getD "").isEmpty then checkRow a
+  else some s!"allow row {a.method} {a.pathPrefix} names the host {goQuote (a.host.getD "")}: a kind's row binds every host of its kind, and only a profile's row names one"
+
 /-- Go's `CheckKind`'s `max_grant` rule: a `max_grant` that `time.ParseDuration` refuses or reads
 as less than a second. -/
 def maxGrantBad (s : String) : Bool :=
@@ -582,9 +744,8 @@ def checkKind (k : Kind) : Option String :=
   else match checkWays [] ws with
   | some e => some e
   | none =>
-  match (k.allow.getD []).find? (fun a => !(a.host.getD "").isEmpty) with
-  | some a =>
-    some s!"allow row {a.method} {a.pathPrefix} names the host {goQuote (a.host.getD "")}: a kind's row binds every host of its kind, and only a profile's row names one"
+  match (k.allow.getD []).findSome? checkKindRow with
+  | some e => some e
   | none =>
   if !k.maxGrant.isEmpty && maxGrantBad k.maxGrant then
     some s!"max_grant {goQuote k.maxGrant} is not a Go duration of at least a second"

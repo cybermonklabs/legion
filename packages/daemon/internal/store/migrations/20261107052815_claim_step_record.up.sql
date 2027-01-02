@@ -31,6 +31,8 @@
 --
 -- No backfill: every live claim records its next step, and one that has recorded none is judged
 -- from the start of its next turn.
+--
+-- It carries no way back.
 alter table claims add column step_at timestamptz;
 alter table claims add column turn_started_at timestamptz;
 alter table claims add column step_tool text not null default '';

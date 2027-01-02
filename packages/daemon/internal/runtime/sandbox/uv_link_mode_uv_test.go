@@ -15,32 +15,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 )
 
-// uv puts a package into a .venv from its cache, and with the two on one filesystem it hardlinks
-// them unless told to copy. The worker container keeps uv's cache on the issue's volume beside every
-// workspace on it (TestUvKeepsItsPythonsAndCacheOnTheIssueVolume), so a hardlinked install
-// would hand one agent's in-place edit inside its .venv to the cache and to every other .venv on
-// the volume that installed the package: the shared-inode failure TestBunCacheHomeIsMountedFromNoVolume
-// keeps bun's cache from. Installed with the worker container's UV_LINK_MODE by the uv the image
-// ships, no file of the .venv is an inode the cache holds. The same install with
-// UV_LINK_MODE=hardlink shares them, so the check sees the failure it guards.
 func TestUvCacheSharesNoInodeWithAVenv(t *testing.T) {
 	t.Parallel()
-	uv := testbin.UV(t)
+	uv, python := testbin.UV(t), testbin.Python(t)
 	r, err := configure(goldenOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
 	linkMode := envOf(workerOf(t, r, workerSpec(t)))["UV_LINK_MODE"]
 	wheel := writeWheel(t)
-	if shared := uvSharedInodes(t, uv, wheel, linkMode); len(shared) != 0 {
+	if shared := uvSharedInodes(t, uv, python, wheel, linkMode); len(shared) != 0 {
 		t.Errorf("installed with the worker container's UV_LINK_MODE %q, these .venv files are inodes the cache holds: %v", linkMode, shared)
 	}
-	if shared := uvSharedInodes(t, uv, wheel, "hardlink"); len(shared) == 0 {
+	if shared := uvSharedInodes(t, uv, python, wheel, "hardlink"); len(shared) == 0 {
 		t.Fatal("installed with UV_LINK_MODE=hardlink, no .venv file is an inode the cache holds, so this check cannot see a shared cache")
 	}
 }
 
-// writeWheel writes demo 1.0, a one-module wheel uv installs from its path with no index.
 func writeWheel(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "demo-1.0-py3-none-any.whl")
@@ -69,10 +60,7 @@ func writeWheel(t *testing.T) string {
 	return path
 }
 
-// uvSharedInodes makes a .venv and a uv cache beside it on one filesystem, as a workspace and the
-// tree's cache are on the tree volume, installs wheel into the .venv under linkMode (uv's default
-// when empty), and returns the installed package's files that are inodes the cache also holds.
-func uvSharedInodes(t *testing.T, uv, wheel, linkMode string) []string {
+func uvSharedInodes(t *testing.T, uv, python, wheel, linkMode string) []string {
 	t.Helper()
 	dir := t.TempDir()
 	cache, venv := filepath.Join(dir, "cache"), filepath.Join(dir, "venv")
@@ -86,7 +74,7 @@ func uvSharedInodes(t *testing.T, uv, wheel, linkMode string) []string {
 			t.Fatalf("uv %s: %v\n%s", strings.Join(args, " "), err, out)
 		}
 	}
-	run("venv", "--quiet", "--no-config", "--offline", "--no-python-downloads", venv)
+	run("venv", "--quiet", "--no-config", "--offline", "--no-python-downloads", "--python", python, venv)
 	run("pip", "install", "--quiet", "--no-config", "--offline", "--python", filepath.Join(venv, "bin", "python"), wheel)
 	inodes := func(root string) map[[2]uint64]string {
 		found := map[[2]uint64]string{}
@@ -107,7 +95,17 @@ func uvSharedInodes(t *testing.T, uv, wheel, linkMode string) []string {
 		}
 		return found
 	}
-	packages, err := filepath.Glob(filepath.Join(venv, "lib", "python*", "site-packages", "demo"))
+	lib := filepath.Join(venv, "lib")
+	entries, err := os.ReadDir(lib)
+	var packages []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "python") {
+			candidate := filepath.Join(lib, entry.Name(), "site-packages", "demo")
+			if _, err := os.Stat(candidate); err == nil {
+				packages = append(packages, candidate)
+			}
+		}
+	}
 	if err != nil || len(packages) != 1 {
 		t.Fatalf("the .venv holds no installed demo package (%v, %v)", packages, err)
 	}

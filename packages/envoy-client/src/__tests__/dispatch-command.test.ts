@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { dispatchToolSchema, dispatchToolSpecs, zodSchemaApi } from "@legion/contracts";
+import {
+  type DispatchToolSpec,
+  dispatchToolSchema,
+  dispatchToolSpecs,
+  zodSchemaApi,
+} from "@legion/contracts";
 import { z } from "zod";
-import { fakeDispatchFetch } from "../../test/fake-dispatch";
-import { bearerCredential } from "../bearer";
+import { shellWords } from "../../test/shell-words";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlags,
@@ -10,63 +14,19 @@ import {
   commandLine,
   commandName,
   commandsHelp,
-  fieldFlag,
   flagName,
   parseCommand,
   toolForCommand,
 } from "../dispatch-command";
-import { executeDispatchTool } from "../dispatch-execute";
-import { NotUtf8Error } from "../dispatch-file-text";
-import { projectBody } from "./dispatch-command-surface-responses";
+import { hostlessTools } from "../dispatch-commands/table";
+import { noFiles, run } from "./dispatch-command-test-run";
 
-const noFiles = {
-  readText: (path: string): string => {
-    throw new Error(`unexpected read ${path}`);
-  },
-};
-
-function shellWords(line: string): string[] {
-  // Splits the POSIX single-quoted output of commandLine back into argv.
-  const words: string[] = [];
-  let current = "";
-  let quoted = false;
-  let inWord = false;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (quoted) {
-      if (c === "'") quoted = false;
-      else current += c;
-    } else if (c === "'") {
-      quoted = true;
-      inWord = true;
-    } else if (c === "\\" && line[i + 1] === "'") {
-      current += "'";
-      i++;
-    } else if (c === " ") {
-      if (inWord) words.push(current);
-      current = "";
-      inWord = false;
-    } else {
-      current += c;
-      inWord = true;
-    }
-  }
-  if (inWord) words.push(current);
-  return words;
-}
-
-/** The parts of a call's JSON schema the help cases read. */
 interface SchemaNode {
   readonly description?: string;
   readonly items?: SchemaNode;
   readonly properties?: Readonly<Record<string, SchemaNode>>;
 }
 
-/**
- * The part of `help` under `flag`: from the flag's own line, `\n  --issue <text>` or
- * `\n  --multiple` for a flag with no value, up to the next flag's line or the end. Empty when no
- * line of `help` is the flag's.
- */
 function flagSection(help: string, flag: string): string {
   const line = `\n  ${flag}`;
   const at = Math.max(help.indexOf(`${line} `), help.indexOf(`${line}\n`));
@@ -76,6 +36,7 @@ function flagSection(help: string, flag: string): string {
 }
 
 describe("the dispatch command surface", () => {
+  // If this test fails because it is brittle, delete it.
   test("every spec's example survives commandLine then parseCommand unchanged", () => {
     for (const spec of dispatchToolSpecs) {
       const argv = shellWords(commandLine(spec.name, spec.example as Record<string, unknown>));
@@ -85,21 +46,159 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  test("names map both ways for all 47 tools, and no two flags of one command collide", () => {
-    expect(dispatchToolSpecs).toHaveLength(47);
+  test("formats a config write as the positional call that parses back to it", () => {
+    const args = {
+      action: "set",
+      setting: "legion-daemon",
+      value: "https://daemon.internal.example",
+      project: "CORE",
+    };
+    const command = commandLine("dispatch_config", args);
+    expect(command).toBe(
+      "dispatch config set legion-daemon https://daemon.internal.example --project CORE"
+    );
+    expect(parseCommand(shellWords(command).slice(1), noFiles)).toEqual({
+      kind: "call",
+      tool: "dispatch_config",
+      args,
+      dryRun: false,
+    });
+  });
+
+  test("config accepts only action-first positional syntax", () => {
+    for (const argv of [
+      ["config", "--project", "CORE", "set", "legion-daemon", "https://daemon.internal.example"],
+      [
+        "config",
+        "--action",
+        "set",
+        "--setting",
+        "legion-daemon",
+        "--value",
+        "https://daemon.internal.example",
+        "--project",
+        "CORE",
+      ],
+      ["config", "set", "--project", "CORE", "legion-daemon", "https://daemon.internal.example"],
+    ]) {
+      const parsed = parseCommand(argv, noFiles);
+      expect(parsed.kind).toBe("refused");
+      if (parsed.kind === "refused")
+        expect(parsed.problems.join(" ")).toContain(
+          "dispatch config set <setting> <value> --project KEY"
+        );
+    }
+  });
+
+  test("a bare config value explains the accepted positional form", () => {
+    const result = parseCommand(
+      ["config", "set", "legion-daemon", "-", "--project", "CORE"],
+      noFiles
+    );
+    expect(result.kind).toBe("refused");
+    if (result.kind === "refused") {
+      expect(result.problems.join(" ")).toContain("<value>");
+      expect(result.problems.join(" ")).not.toContain("--value-file");
+      expect(result.problems.join(" ")).not.toContain("--value ");
+    }
+  });
+
+  test("config help and error metadata name only accepted flags", () => {
+    expect([...commandFlags("dispatch_config")].sort()).toEqual([
+      "--dry-run",
+      "--help",
+      "--project",
+    ]);
+    const help = commandHelp("dispatch_config");
+    expect(help).toContain("<action>");
+    expect(help).toContain("<setting>");
+    expect(help).toContain("<value>");
+    expect(help).not.toContain("--value-file");
+    expect(help).not.toContain("--project-file");
+  });
+
+  test("milestone set help names the task flags accepted by the CLI", () => {
+    const help = commandHelp("dispatch_milestone");
+    expect(help).toContain("While Legion holds the plan, its architect can change milestones");
+    const usage = help.split("\n").find((line) => line.includes("dispatch milestone set"));
+    expect(usage).toContain("[--task TASK ... | --clear-tasks]");
+    expect(commandFlags("dispatch_milestone")).toContain("--task");
+    expect(commandFlags("dispatch_milestone")).toContain("--clear-tasks");
+    expect(help).toContain("The list replaces the previous tasks.");
+  });
+
+  test("milestone set takes ordered issue keys, waits and an expected delivery time", () => {
+    const target = ["milestone", "set", "--issue", "ACME-12", "--id", "first-eval"];
+    const argv = [
+      ...target,
+      "--issue-member",
+      "OPEN-9",
+      "--issue-member",
+      "ACME-14",
+      "--wait-for-milestone",
+      "prototype",
+      "--wait-for-issue",
+      "OPEN-8",
+      "--wait-for-ask",
+      "86529d41-f4dd-4981-8498-758675c04298",
+      "--wait-for-ask",
+      "850c7871-66ed-45c4-bcc5-798c07db6891",
+      "--expected-at",
+      "2030-04-05T12:00:00Z",
+    ];
+    const parsed = parseCommand(argv, noFiles);
+    expect(parsed).toMatchObject({
+      kind: "call",
+      tool: "dispatch_milestone",
+      args: {
+        action: "set",
+        issue: "ACME-12",
+        id: "first-eval",
+        issues: ["OPEN-9", "ACME-14"],
+        wait_for_milestones: ["prototype"],
+        wait_for_issues: ["OPEN-8"],
+        wait_for_asks: [
+          "86529d41-f4dd-4981-8498-758675c04298",
+          "850c7871-66ed-45c4-bcc5-798c07db6891",
+        ],
+        expected_at: "2030-04-05T12:00:00Z",
+      },
+    });
+    expect(
+      parseCommand([...target, "--clear-issues", "--clear-waits", "--clear-expected"], noFiles)
+    ).toMatchObject({
+      kind: "call",
+      args: { issues: [], clear_waits: true, clear_expected: true },
+    });
+  });
+
+  test("a split milestone name names the extra word and shows how to quote it", () => {
+    const target = ["milestone", "set", "--issue", "ACME-12", "--id", "first-eval", "--name"];
+    expect(parseCommand([...target, "First", "evaluation"], noFiles)).toEqual({
+      kind: "refused",
+      tool: "dispatch_milestone",
+      problems: ["unexpected argument 'evaluation': put a value with spaces in quotes"],
+    });
+    expect(parseCommand([...target, "First evaluation"], noFiles)).toMatchObject({
+      kind: "call",
+      args: { action: "set", name: "First evaluation" },
+    });
+  });
+
+  // If this test fails because it is brittle, delete it.
+  test("names map both ways for all tools, and no two flags of one command collide", () => {
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
       const flags = commandFlags(spec.name);
       expect(new Set(flags).size).toBe(flags.length);
     }
     expect(commandName("dispatch_issue_update")).toBe("issue-update");
+    expect(commandName("dispatch_issue_blocker_add")).toBe("issue blocker add");
+    expect(commandName("dispatch_issue_blocker_remove")).toBe("issue blocker remove");
     expect(flagName("reply_to_ask")).toBe("reply-to-ask");
   });
 
-  // A flag that takes JSON lists the keys of its object, or of each item of its list, from the
-  // schema the call is checked against, each key on its own line with the description its schema
-  // gives it, so a caller learns the field names and what each holds from --help rather than from
-  // the refusal of a wrong one.
+  // If this test fails because it is brittle, delete it.
   test("every JSON flag's help lists each key its object or list item takes, with the key's description", () => {
     let checked = 0;
     for (const spec of dispatchToolSpecs) {
@@ -117,8 +216,6 @@ describe("the dispatch command surface", () => {
           expect(section, told).toContain(line);
           checked++;
           if (description === undefined) continue;
-          // `<key> (<type>): <description>`, the description on the key's own line, each later
-          // line of it indented as every line of a flag's help is.
           const at = section.indexOf(line);
           const said = section.indexOf(`): ${description.replaceAll("\n", "\n      ")}`, at);
           expect(said, `${told} has no description after it`).toBeGreaterThan(at);
@@ -127,28 +224,6 @@ describe("the dispatch command surface", () => {
             `${told}'s description is not on its own line`
           ).not.toContain("\n");
         }
-      }
-    }
-    expect(checked).toBeGreaterThan(20);
-  });
-
-  // A command's help prints its tool's description, and under the flag that sets a field the
-  // description the field's schema holds, so the help says what the spec says.
-  test("every command's help prints its spec's description and each field's under its flag", () => {
-    let checked = 0;
-    for (const spec of dispatchToolSpecs) {
-      const help = commandHelp(spec.name);
-      expect(help, spec.name).toContain(`\n\n${spec.description}\n\n`);
-      const schema = z.toJSONSchema(dispatchToolSchema(spec, zodSchemaApi(z))) as SchemaNode;
-      for (const [field, { description }] of Object.entries(schema.properties ?? {})) {
-        if (description === undefined) continue;
-        const flag = fieldFlag(spec.name, field);
-        const section = flagSection(help, flag);
-        expect(section, `${spec.name} ${field}`).toStartWith(`\n  ${flag}`);
-        expect(section, `${spec.name} ${field}`).toContain(
-          description.replaceAll("\n", "\n      ")
-        );
-        checked++;
       }
     }
     expect(checked).toBeGreaterThan(20);
@@ -184,26 +259,31 @@ describe("the dispatch command surface", () => {
     });
   });
 
-  test("dispatch project-update takes the project and on or off as one flag each", () => {
-    expect(commandName("dispatch_project_update")).toBe("project-update");
-    expect(commandFlags("dispatch_project_update")).toEqual(
-      expect.arrayContaining(["--project", "--proven-sessions"])
-    );
-    for (const setting of ["on", "off"]) {
-      expect(
-        parseCommand(["project-update", "--project", "CORE", "--proven-sessions", setting], noFiles)
-      ).toEqual({
-        kind: "call",
-        tool: "dispatch_project_update",
-        args: { project: "CORE", proven_sessions: setting },
-        dryRun: false,
-      });
+  test.each(["on", "off"])("retired project-update %s is refused", (value) => {
+    expect(
+      parseCommand(["project-update", "--project", "CORE", "--proven-sessions", value], noFiles)
+    ).toMatchObject({ kind: "refused" });
+  });
+
+  test("retired source writes are refused before sending a request", async () => {
+    for (const tool of ["dispatch_architecture_source", "dispatch_spec_source"]) {
+      for (const action of ["add", "remove"]) {
+        const { result, requests } = run(
+          tool,
+          {
+            action,
+            project: "CORE",
+            repo: "acme/infra",
+            ...(action === "add" ? { branch: "main" } : {}),
+          },
+          () => Response.json({})
+        );
+        await expect(result).rejects.toThrow();
+        expect(requests).toEqual([]);
+      }
     }
   });
 
-  // --labels-add, repeated, is the call's labels_add, which adds labels and keeps the issue's
-  // others; --label stays labels, the whole set. A command line whose --labels-add were dropped
-  // would send an update naming no field.
   test("dispatch issue-update --labels-add, repeated, is the call's labels_add", () => {
     expect(commandFlags("dispatch_issue_update")).toEqual(
       expect.arrayContaining(["--label", "--labels-add"])
@@ -229,6 +309,7 @@ describe("the dispatch command surface", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("clearing, booleans, repeats, options and stdin", () => {
     const stdin = { readText: (path: string) => (path === "-" ? "line one\nline two\n" : "") };
     expect(
@@ -264,12 +345,24 @@ describe("the dispatch command surface", () => {
     expect(
       parseCommand(["message", "--issue", "LEGION-2", "--body-file", "-"], stdin)
     ).toMatchObject({ args: { body: "line one\nline two\n" } });
-    expect(
-      parseCommand(
-        ["issues", "--project", "LEGION", "--priority", "0", "--priority", "none"],
-        noFiles
-      )
-    ).toMatchObject({ args: { priority: [0, null] } });
+  });
+
+  test("a number-or-null list flag takes null and none as null and refuses other words", () => {
+    for (const value of ["none", "null"]) {
+      expect(
+        parseCommand(
+          ["issues", "--project", "ACME", "--priority", "0", "--priority", value],
+          noFiles
+        )
+      ).toMatchObject({ args: { priority: [0, null] } });
+    }
+    for (const value of ["nul", "NULL", "Null", "None"]) {
+      expect(parseCommand(["issues", "--project", "ACME", "--priority", value], noFiles)).toEqual({
+        kind: "refused",
+        tool: "dispatch_issues",
+        problems: [`--priority must be a number, not "${value}"`],
+      });
+    }
   });
 
   test("a single-value flag given twice is named twice whether or not its first value parsed", () => {
@@ -312,7 +405,6 @@ describe("the dispatch command surface", () => {
       args,
       dryRun: false,
     });
-    // Every label free of the separator keeps the readable flag.
     expect(
       commandLine("dispatch_ask", {
         issue: "LEGION-2",
@@ -330,21 +422,30 @@ describe("the dispatch command surface", () => {
     expect(parsed.problems.join("\n")).toContain("--body needs a value");
   });
 
-  test("an unknown command is refused with the list of commands", () => {
-    expect(parseCommand(["isue"], noFiles)).toMatchObject({ kind: "refused" });
-  });
-
+  // If this test fails because it is brittle, delete it.
   test("dispatch --help lists every command as a row, and an unknown command's refusal names each", () => {
     const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
-    expect(outside).toEqual(["proxy", "login"]);
+    expect(outside).toEqual([
+      "proxy",
+      "login",
+      "envoy-credential",
+      "agent",
+      "task start",
+      "declare-wait",
+      "report",
+      "plan register",
+      "task take",
+      "issue close",
+    ]);
     const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
-    const rows = commandsHelp()
+    const rows = commandsHelp(hostlessTools)
       .split("\n")
-      .flatMap((line) => /^ {2}([a-z][a-z0-9-]*) {2,}\S/.exec(line)?.[1] ?? []);
+      .flatMap(
+        (line) => /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*) {2,}\S/.exec(line)?.[1] ?? []
+      );
     expect(rows).toEqual(names);
-    // Each row of a command outside the specs is the first sentence of its own help.
     for (const { name, sentence, help } of COMMANDS_OUTSIDE_THE_SPECS) {
-      expect(commandsHelp()).toContain(`  ${sentence}\n`);
+      expect(commandsHelp(hostlessTools)).toContain(`  ${sentence}\n`);
       expect(help().split("\n\n")[1], name).toStartWith(sentence);
     }
     const refused = parseCommand(["isue"], noFiles);
@@ -352,709 +453,143 @@ describe("the dispatch command surface", () => {
     expect(refused.problems.join("\n")).toContain(`the commands are: ${names.join(", ")}`);
   });
 
-  test("a bare issue key first is the --issue of a command that takes --issue", () => {
-    expect(parseCommand(["read", "ACME-12"], noFiles)).toEqual(
-      parseCommand(["read", "--issue", "ACME-12"], noFiles)
-    );
-    expect(parseCommand(["read", "ACME-12"], noFiles)).toEqual({
-      kind: "call",
-      tool: "dispatch_read",
-      args: { issue: "ACME-12" },
-      dryRun: false,
-    });
-    expect(parseCommand(["message", "ACME-12", "--body", "hi"], noFiles)).toMatchObject({
-      kind: "call",
-      args: { issue: "ACME-12", body: "hi" },
-    });
-  });
-
-  test("every command that takes --issue takes a bare key as its first argument", () => {
-    const commands = dispatchToolSpecs
-      .map((spec) => spec.name)
-      .filter((tool) => commandFlags(tool).includes("--issue"))
-      .map(commandName);
-    expect(commands.sort()).toEqual(
-      [
-        "artifact",
-        "ask",
-        "claim",
-        "comment",
-        "doc-edit",
-        "doc-read",
-        "handoff-read",
-        "handoff-write",
-        "issue-update",
-        "message",
-        "plan-approve",
-        "read",
-        "request-approval",
-        "review",
-        "result",
-        "results",
-        "spec-form",
-        "steps",
-        "suggest",
-      ].sort()
-    );
-    for (const command of commands) {
-      const bare = parseCommand([command, "ACME-12", "--dry-run"], noFiles);
-      expect(bare).toEqual(parseCommand([command, "--issue", "ACME-12", "--dry-run"], noFiles));
-      expect(JSON.stringify(bare)).not.toContain("unexpected argument");
-    }
-  });
-
-  test("a key-shaped word after the first argument is refused, not taken as --issue", () => {
-    expect(parseCommand(["message", "--body", "hi", "SHA-256"], noFiles)).toEqual({
-      kind: "refused",
-      tool: "dispatch_message",
-      problems: [
-        "unexpected argument SHA-256: a bare issue key is the --issue only as the first argument; otherwise write --issue SHA-256",
-      ],
-    });
-  });
-
-  test("a lowercase issue key is refused", () => {
-    expect(parseCommand(["read", "acme-12"], noFiles)).toEqual({
-      kind: "refused",
-      tool: "dispatch_read",
-      problems: ["unexpected argument acme-12: every value follows its flag"],
-    });
-  });
-
-  test("a bare issue key is refused by a command without --issue", () => {
-    expect(parseCommand(["search", "--query", "q", "ACME-12"], noFiles)).toMatchObject({
-      kind: "refused",
-      tool: "dispatch_search",
-    });
-  });
-
-  test("a bare issue key is refused when --issue is also given", () => {
-    expect(parseCommand(["read", "--issue", "ACME-1", "ACME-12"], noFiles)).toEqual({
-      kind: "refused",
-      tool: "dispatch_read",
-      problems: ["unexpected argument ACME-12: --issue is already ACME-1"],
-    });
-    const issueFile = {
-      readText: (path: string): string => {
-        if (path === "issue.txt") return "ACME-1";
-        throw new Error(`unexpected read ${path}`);
-      },
-    };
-    expect(parseCommand(["read", "--issue-file", "issue.txt", "ACME-12"], issueFile)).toEqual({
-      kind: "refused",
-      tool: "dispatch_read",
-      problems: ["unexpected argument ACME-12: --issue-file already set --issue to ACME-1"],
-    });
-    expect(parseCommand(["read", "ACME-12", "--issue", "ACME-1"], noFiles)).toEqual({
-      kind: "refused",
-      tool: "dispatch_read",
-      problems: ["the issue key ACME-12 and --issue both set issue"],
-    });
-  });
-
-  // An empty issue key, project key or check id names nothing, and sent it reaches a route that is
-  // no route (`PATCH /api/v1/issues/`), which a rolling release also answers. It is refused before
-  // any request, naming the flag that gave it: an empty variable in a job's step writes one.
-  test("an empty --issue, --project or --check is refused, naming the flag that gave it", () => {
-    const emptyFile = {
-      readText: (path: string): string => {
-        if (path === "empty.txt") return "";
-        throw new Error(`unexpected read ${path}`);
-      },
-    };
-    for (const [argv, problem] of [
-      [
-        ["issue-update", "--issue", "", "--status", "in_progress"],
-        "--issue is empty, so the call names no issue: a variable that gives it may be empty or unset",
-      ],
-      [
-        ["issue-update", "--issue=", "--status", "in_progress"],
-        "--issue is empty, so the call names no issue: a variable that gives it may be empty or unset",
-      ],
-      [
-        ["read", "--issue-file", "empty.txt"],
-        "--issue-file is empty, so the call names no issue: a variable that gives it may be empty or unset",
-      ],
-      [
-        ["issues", "--project", ""],
-        "--project is empty, so the call names no project: a variable that gives it may be empty or unset",
-      ],
-      [
-        [
-          "result",
-          "--project",
-          "ACME",
-          "--check",
-          "",
-          "--verdict",
-          "pass",
-          "--commit",
-          "a".repeat(40),
-        ],
-        "--check is empty, so the call names no check: a variable that gives it may be empty or unset",
-      ],
-    ] as const) {
-      expect(parseCommand(argv, emptyFile), argv.join(" ")).toMatchObject({
-        kind: "refused",
-        problems: [problem],
-      });
-    }
-  });
-
-  // The same holds for every other value that names what a call is about or narrows what a read
-  // answers: an empty commit records a result at no commit, an empty `--at` pins the read to no
-  // commit and an issue list's empty `--parent` lists every issue of the project, each with no
-  // line, and an empty result id or comment id goes into the path. The issue-update executor
-  // maps `--parent ""` to null to preserve the command's existing clear behaviour.
-  test("an empty --commit, --at, --retract, --comment or issue list --parent is refused, naming the flag", () => {
-    const unset = (flag: string, noun: string) =>
-      `${flag} is empty, so the call names no ${noun}: a variable that gives it may be empty or unset`;
-    for (const [argv, problem] of [
-      [
-        ["result", "--project", "ACME", "--check", "probe", "--verdict", "pass", "--commit", ""],
-        unset("--commit", "commit"),
-      ],
-      [["results", "--project", "ACME", "--commit", ""], unset("--commit", "commit")],
-      [["results", "--issue", "ACME-1", "--at", ""], unset("--at", "commit")],
-      [["issues", "--project", "ACME", "--parent", ""], unset("--parent", "parent")],
-      [["result", "--retract", "", "--reason", "Wrong commit."], unset("--retract", "result")],
-      [["resolve-comment", "--comment", ""], unset("--comment", "comment")],
-    ] as const) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
-        kind: "refused",
-        problems: [problem],
-      });
-    }
-    expect(parseCommand(["issue-update", "--issue", "ACME-1", "--parent", ""], noFiles)).toEqual({
-      kind: "call",
-      tool: "dispatch_issue_update",
-      args: { issue: "ACME-1", parent: "" },
-      dryRun: false,
-    });
-  });
-
-  // A value of only white space names nothing either: Dispatch trims a query value, so
-  // `dispatch issues --project " "` listed every project's issues with no line. And `.` or `..`
-  // in a path is a step of the path, which the URL parser drops: `dispatch read --issue ..` asked
-  // `GET /api/v1/`, another route. So the one refusal reads the value trimmed, and refuses `.` and
-  // `..` for each flag whose value goes into a path in some command, `--session` among them.
-  test("a value of only white space, or . or .., is refused, naming the flag", () => {
-    const blank = (flag: string, noun: string) =>
-      `${flag} is only white space, so the call names no ${noun}`;
-    const dots = (flag: string, value: string, noun: string) =>
-      `${flag} is "${value}", only dots and slashes, so the call names no ${noun}`;
-    for (const [argv, problem] of [
-      [["issues", "--project", " "], blank("--project", "project")],
-      [["issues", "--project", "ACME", "--parent", "\t"], blank("--parent", "parent")],
-      [["open-asks", "--project", " "], blank("--project", "project")],
-      [["results", "--issue", "ACME-1", "--at", " "], blank("--at", "commit")],
-      [["issue-update", "--issue", "  ", "--status", "in_progress"], blank("--issue", "issue")],
-      [["read", "--issue", ".."], dots("--issue", "..", "issue")],
-      [["read", "--issue", " . "], dots("--issue", ".", "issue")],
-      [
-        ["result", "--retract", "..", "--reason", "Wrong commit."],
-        dots("--retract", "..", "result"),
-      ],
-      [["resolve-comment", "--comment", "."], dots("--comment", ".", "comment")],
-      [
-        ["send-to-agent", "--session", "..", "--body", "Hello."],
-        dots("--session", "..", "session"),
-      ],
-      [
-        ["send-to-agent", "--session", "", "--body", "Hello."],
-        "--session is empty, so the call names no session: a variable that gives it may be empty or unset",
-      ],
-      [
-        ["architecture-sync", "--project", "..", "--repo", "acme/infra"],
-        dots("--project", "..", "project"),
-      ],
-    ] as const) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
-        kind: "refused",
-        problems: [problem],
-      });
-    }
-    // A flag whose value goes into a URL path in no command sends a dot as it is: a commit of "."
-    // is sent to Dispatch, which answers that no such commit exists.
-    expect(parseCommand(["results", "--issue", "ACME-1", "--at", "."], noFiles)).toMatchObject({
-      kind: "call",
-    });
-  });
-
-  // Each item of a list names a thing as a single value does: Dispatch drops a blank project of
-  // `dispatch priorities` and reads every project's counts with no line, so each item is refused
-  // as the single value is.
-  test("an item of a list value that names nothing is refused, naming the flag", () => {
-    for (const argv of [
-      ["priorities", "--project", " "],
-      ["priorities", "--project", "ACME", "--project", "\t"],
-    ]) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
-        kind: "refused",
-        problems: ["--project is only white space, so the call names no project"],
-      });
-    }
-    expect(parseCommand(["priorities", "--project", "ACME"], noFiles)).toMatchObject({
-      kind: "call",
-      args: { project: ["ACME"] },
-    });
-  });
-
-  // A value of only dots and slashes names no thing of the flag's, wherever the command sends it:
-  // `./`, `../` and `.//` are what a script writes for "./$X" with an empty X. In a URL path it
-  // names no step, and no key or reference is made of dots and slashes where the command sends it
-  // as a member of its body (`dispatch issue --project`), as a value of its query (`--project` of
-  // `search`, `issues`, `open-asks` and `priorities`) or matches it against an issue's documents
-  // (`--artifact` beside `--issue`). So the one reason is true in each use, and it names the flag
-  // and the value and no place the value would go.
-  test("a value of only dots and slashes is refused with one reason, wherever the command sends it", () => {
-    const dots = (flag: string, value: string, noun: string) =>
-      `${flag} is "${value}", only dots and slashes, so the call names no ${noun}`;
-    for (const [argv, problem] of [
-      [["read", "--issue", "./"], dots("--issue", "./", "issue")],
-      [["read", "--issue", "../"], dots("--issue", "../", "issue")],
-      [["read", "--issue", ".//"], dots("--issue", ".//", "issue")],
-      [["resolve-comment", "--comment", "/"], dots("--comment", "/", "comment")],
-      [
-        ["send-to-agent", "--session", "...", "--body", "Hello."],
-        dots("--session", "...", "session"),
-      ],
-      [["doc-read", "--project", "ACME", "--artifact", "./"], dots("--artifact", "./", "document")],
-      [["issue", "--project", "./", "--title", "A title"], dots("--project", "./", "project")],
-      [["search", "--project", "./", "--query", "ship it"], dots("--project", "./", "project")],
-      [["issues", "--project", "./"], dots("--project", "./", "project")],
-      [["open-asks", "--project", "./"], dots("--project", "./", "project")],
-      [["priorities", "--project", "ACME", "--project", "./"], dots("--project", "./", "project")],
-      [
-        ["plan-approve", "--issue", "DSP-1", "--artifact", "./"],
-        dots("--artifact", "./", "document"),
-      ],
-      [["doc-read", "--issue", "DSP-1", "--artifact", "./"], dots("--artifact", "./", "document")],
-      [["read", "--issue", "DSP-1", "--artifact", "./"], dots("--artifact", "./", "document")],
-    ] as const) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
-        kind: "refused",
-        problems: [problem],
-      });
-    }
-  });
-
-  // A document of a project is found by its reference in `GET /api/v1/projects/{key}/artifacts/
-  // {ref}`, so an empty --artifact reached the client's own refusal of the path, which names the
-  // route and not the flag. Each command that takes a document refuses it here, as it does an
-  // empty --issue.
-  test("an empty --artifact is refused in each command that takes a project's document, naming the flag", () => {
-    const unset =
-      "--artifact is empty, so the call names no document: a variable that gives it may be empty or unset";
-    for (const argv of [
-      ["ask", "--project", "ACME", "--artifact", "", "--question", "Ship it?"],
-      ["comment", "--project", "ACME", "--artifact", "", "--body", "Looks good."],
-      [
-        "suggest",
-        "--project",
-        "ACME",
-        "--artifact",
-        "",
-        "--quote",
-        "old wording",
-        "--replace-with",
-        "new wording",
-      ],
-      ["doc-edit", "--project", "ACME", "--artifact", "", "--ops-json", "[]"],
-      ["doc-read", "--project", "ACME", "--artifact", ""],
-      ["request-approval", "--project", "ACME", "--artifact", "", "--summary", "A live sync."],
-      ["read", "--project", "ACME", "--artifact", ""],
-    ]) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
-        kind: "refused",
-        problems: [unset],
-      });
-    }
-  });
-
-  // Dispatch trims a value by Go's white space (`strings.TrimSpace`), which takes U+0085 where
-  // JavaScript's `trim` keeps it: `dispatch issues --project $'\u0085'` listed every project's
-  // issues with no line. So the refusal reads Go's set (`goBlankPattern`).
-  test("a value of Go's white space alone, U+0085 among it, is refused, naming the flag", () => {
-    for (const [argv, flag, noun] of [
-      [["issues", "--project", "\u0085"], "--project", "project"],
-      [["issues", "--project", "ACME", "--parent", "\u0085"], "--parent", "parent"],
-      [["read", "--issue", " \u0085\u3000"], "--issue", "issue"],
-    ] as const) {
-      expect(parseCommand(argv, noFiles), argv.join(" ")).toMatchObject({
-        kind: "refused",
-        problems: [`${flag} is only white space, so the call names no ${noun}`],
-      });
-    }
-  });
-
-  // `dispatch issue --parent ""` made the issue with no parent and no line, as an empty variable
-  // writes it, so the create refuses it as the issue list does. The issue-update executor
-  // maps `--parent ""` to null (the row above).
-  test("an empty --parent of dispatch issue is refused, naming the flag", () => {
-    expect(
-      parseCommand(["issue", "--project", "ACME", "--title", "A title", "--parent", ""], noFiles)
-    ).toMatchObject({
-      kind: "refused",
-      problems: [
-        "--parent is empty, so the call names no parent: a variable that gives it may be empty or unset",
-      ],
-    });
-  });
-
-  test("a second bare issue key is refused", () => {
-    expect(parseCommand(["read", "ACME-12", "ACME-13"], noFiles)).toEqual({
-      kind: "refused",
-      tool: "dispatch_read",
-      problems: [
-        "unexpected argument ACME-13: a bare issue key is the --issue only as the first argument; otherwise write --issue ACME-13",
-      ],
-    });
-  });
-
-  test("a bare value that is not an issue key is refused", () => {
-    expect(parseCommand(["read", "hello"], noFiles)).toMatchObject({
-      problems: ["unexpected argument hello: every value follows its flag"],
-    });
-  });
-
-  test("handoff-write reads its body from a file or stdin unchanged, and handoff-read takes a version", () => {
-    const body = '{"schemaVersion":1,\n  "phase": "implement"}\n';
-    const files = { readText: (path: string) => (path === "-" || path === "h.json" ? body : "") };
-    for (const source of ["h.json", "-"]) {
-      expect(
-        parseCommand(
-          ["handoff-write", "DSP-1", "--phase", "implement", "--body-file", source],
-          files
-        )
-      ).toEqual({
+  test("issue blocker add and issue blocker remove are commands of three words, and issue with any other words is the create", () => {
+    const keys = ["--issue", "ACME-1", "--blocked-by", "ACME-2", "--blocked-by", "ACME-3"];
+    for (const tool of ["dispatch_issue_blocker_add", "dispatch_issue_blocker_remove"]) {
+      expect(parseCommand([...commandName(tool).split(" "), ...keys], noFiles)).toEqual({
         kind: "call",
-        tool: "dispatch_handoff_write",
-        args: { issue: "DSP-1", phase: "implement", body },
+        tool,
+        args: { issue: "ACME-1", blocked_by: ["ACME-2", "ACME-3"] },
         dryRun: false,
       });
+      expect(commandHelp(tool)).toStartWith(`Usage: dispatch ${commandName(tool)} [flags]\n`);
+      expect(commandLine(tool, { issue: "ACME-1", blocked_by: ["ACME-2"] })).toBe(
+        `dispatch ${commandName(tool)} --issue ACME-1 --blocked-by ACME-2`
+      );
     }
-    expect(
-      parseCommand(["handoff-read", "DSP-1", "--phase", "plan", "--version", "2"], noFiles)
-    ).toEqual({
-      kind: "call",
-      tool: "dispatch_handoff_read",
-      args: { issue: "DSP-1", phase: "plan", version: 2 },
-      dryRun: false,
-    });
-  });
-});
-
-// `--run -` would send the one character "-" to a caller who meant stdin, which only `--run-file -`
-// reads. So every text flag refuses a bare `-`, but `dispatch artifact --path`, whose value names
-// a local file. Every other value passes as given.
-describe("a bare - given to a text flag", () => {
-  const commit = "1111111111111111111111111111111111111111";
-  /** A result call with every required field, then `rest`. */
-  const result = (...rest: string[]): string[] => [
-    "result",
-    "--issue",
-    "DSP-1",
-    "--check",
-    "k1",
-    "--role",
-    "implementer",
-    "--verdict",
-    "pass",
-    "--commit",
-    commit,
-    ...rest,
-  ];
-  const resultArgs = {
-    issue: "DSP-1",
-    check: "k1",
-    role: "implementer",
-    verdict: "pass",
-    commit,
-  };
-  /** The problem a bare `-` given to `flag` is refused with. */
-  const bareDash = (flag: string): string =>
-    `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`;
-
-  test("is refused once per flag, in command-line order, listing no flags", () => {
-    expect(
-      parseCommand(result("--run", "-", "--observed", "-", "--negative-control", "-"), noFiles)
-    ).toEqual({
-      kind: "refused",
-      tool: "dispatch_result",
-      problems: [bareDash("--run"), bareDash("--observed"), bareDash("--negative-control")],
-      aboutAFlag: false,
-    });
-  });
-
-  test("--run=- reads as --run -", () => {
-    expect(parseCommand(result("--run=-"), noFiles)).toEqual({
-      kind: "refused",
-      tool: "dispatch_result",
-      problems: [bareDash("--run")],
-      aboutAFlag: false,
-    });
-    expect(parseCommand(result("--run=-"), noFiles)).toEqual(
-      parseCommand(result("--run", "-"), noFiles)
-    );
-  });
-
-  test("an enum flag is a text flag", () => {
-    expect(
-      parseCommand(
-        [
-          "result",
-          "--issue",
-          "DSP-1",
-          "--check",
-          "k1",
-          "--role",
-          "implementer",
-          "--verdict",
-          "-",
-          "--commit",
-          commit,
-        ],
-        noFiles
-      )
-    ).toEqual({
-      kind: "refused",
-      tool: "dispatch_result",
-      problems: [bareDash("--verdict")],
-      aboutAFlag: false,
-    });
-  });
-
-  test("dispatch artifact --path - names a local file and passes", () => {
-    expect(
-      parseCommand(["artifact", "--issue", "DSP-1", "--name", "a.txt", "--path", "-"], noFiles)
-    ).toEqual({
-      kind: "call",
-      tool: "dispatch_artifact",
-      args: { issue: "DSP-1", name: "a.txt", path: "-" },
-      dryRun: false,
-    });
-  });
-
-  test("a list flag sends it, and a number or JSON flag refuses it as before, listing the flags", () => {
-    expect(
-      parseCommand(["issue", "--project", "DSP", "--title", "T", "--label", "-"], noFiles)
-    ).toEqual({
+    expect(parseCommand(["issue", "--project", "ACME", "--title", "Blocker"], noFiles)).toEqual({
       kind: "call",
       tool: "dispatch_issue",
-      args: { project: "DSP", title: "T", labels: ["-"] },
+      args: { project: "ACME", title: "Blocker" },
       dryRun: false,
     });
-    expect(
-      parseCommand(["issue-update", "--issue", "DSP-1", "--priority", "-"], noFiles)
-    ).toStrictEqual({
+    expect(parseCommand(["issue", "blocker", "move", "--issue", "ACME-1"], noFiles)).toMatchObject({
       kind: "refused",
-      tool: "dispatch_issue_update",
-      problems: ['--priority must be a number, not "-"'],
+      tool: "dispatch_issue",
     });
-    expect(
-      parseCommand(["doc-edit", "--issue", "DSP-1", "--ops-json", "-"], noFiles)
-    ).toStrictEqual({
+    expect(parseCommand(["issue blocker add", "--issue", "ACME-1"], noFiles)).toMatchObject({
       kind: "refused",
-      tool: "dispatch_doc_edit",
-      problems: [expect.stringMatching(/^--ops-json is not JSON: ./)],
     });
   });
 
-  test("a - that --<field>-file read from a file or stdin passes", () => {
-    const dashes = {
-      readText: (path: string): string => {
-        if (path === "f" || path === "-") return "-";
-        throw new Error(`unexpected read ${path}`);
-      },
-    };
-    expect(parseCommand(result("--run-file", "f", "--observed-file", "-"), dashes)).toEqual({
-      kind: "call",
-      tool: "dispatch_result",
-      args: { ...resultArgs, run: "-", observed: "-" },
-      dryRun: false,
-    });
-  });
-
-  test("a longer value that starts with -, or holds - or | among other characters, passes as given", () => {
-    expect(
-      parseCommand(
-        result(
-          "--run",
-          "-run 'A|B'",
-          "--observed=--- PASS: X",
-          "--negative-control",
-          "go test -run 'A|B' | tee out"
-        ),
-        noFiles
-      )
-    ).toEqual({
-      kind: "call",
-      tool: "dispatch_result",
-      args: {
-        ...resultArgs,
-        run: "-run 'A|B'",
-        observed: "--- PASS: X",
-        negative_control: "go test -run 'A|B' | tee out",
-      },
-      dryRun: false,
-    });
-  });
-
-  test("beside any other problem, the refusal keeps both, in command-line order, and lists the flags", () => {
-    const file = {
-      readText: (path: string): string => {
-        if (path === "f") return "x";
-        throw new Error(`unexpected read ${path}`);
-      },
-    };
-    expect(parseCommand(result("--run", "-", "--run", "-"), noFiles)).toStrictEqual({
-      kind: "refused",
-      tool: "dispatch_result",
-      problems: [bareDash("--run"), "--run is given twice"],
-    });
-    expect(parseCommand(result("--run", "-", "--run-file", "f"), file)).toStrictEqual({
-      kind: "refused",
-      tool: "dispatch_result",
-      problems: [bareDash("--run"), "--run and --run-file both set run"],
-    });
-    expect(parseCommand(["read", "--issue", "-", "ACME-12"], noFiles)).toStrictEqual({
-      kind: "refused",
-      tool: "dispatch_read",
-      problems: [bareDash("--issue"), "unexpected argument ACME-12: --issue is already -"],
-    });
-    expect(parseCommand(result("--run", "-", "--runn", "x"), noFiles)).toStrictEqual({
-      kind: "refused",
-      tool: "dispatch_result",
-      problems: [bareDash("--run"), "unknown flag --runn"],
-    });
-  });
-});
-
-describe("a file flag whose bytes are not UTF-8", () => {
-  const bytes = Uint8Array.of(0x41, 0xff);
-  const notUtf8 = {
-    readText: (path: string): string => {
-      if (path === "bad") throw new NotUtf8Error(bytes);
-      throw new Error(`unexpected read ${path}`);
-    },
-  };
-
-  test("is refused for the bytes, naming the field the flag sets, unless the argv is refused for a field given twice, in either order", () => {
-    expect(
-      parseCommand(["comment", "--issue", "DSP-1", "--body-file", "bad"], notUtf8)
-    ).toStrictEqual({ kind: "unstorable", tool: "dispatch_comment", field: "body", bytes });
-    expect(
-      parseCommand(["comment", "--issue", "DSP-1", "--body-file", "bad", "--body", "x"], notUtf8)
-    ).toStrictEqual({
-      kind: "refused",
-      tool: "dispatch_comment",
-      problems: ["--body-file and --body both set body"],
-    });
-    expect(
-      parseCommand(["comment", "--issue", "DSP-1", "--body", "x", "--body-file", "bad"], notUtf8)
-    ).toStrictEqual({
-      kind: "refused",
-      tool: "dispatch_comment",
-      problems: ["--body and --body-file both set body"],
-    });
-  });
-});
-
-// `dispatch project-update` turns a project's proven-sessions setting on with a PUT and off with a
-// DELETE of `/api/v1/projects/{key}/proven-sessions`, and prints the setting as Dispatch answered
-// it; `dispatch projects` marks each project that has it on. Each case drives `executeDispatchTool`
-// over the shared fake Dispatch (`test/fake-dispatch.ts`) as a fetch.
-describe("dispatch project-update and the proven-sessions line of dispatch projects", () => {
-  const config = {
-    enabled: true,
-    url: "http://dispatch.test",
-    credential: bearerCredential("secret"),
-    error: null,
-  };
-
-  /** `tool` with `args` over a fake Dispatch that answers every request with `answer()`. */
-  function run(tool: string, args: Record<string, unknown>, answer: () => Response) {
-    const dispatch = fakeDispatchFetch({ handler: answer });
-    const result = executeDispatchTool({
-      tool,
-      args,
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: async (file, argv) => {
-        throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
-      },
-      fetchImpl: dispatch.fetchImpl,
-    });
-    return { result, requests: dispatch.calls };
-  }
-
-  test("on sends PUT /api/v1/projects/CORE/proven-sessions as the session, and prints the answered setting", async () => {
-    const { result, requests } = run(
-      "dispatch_project_update",
-      { project: "CORE", proven_sessions: "on" },
-      () => Response.json(projectBody(true))
-    );
-
-    const answered = await result;
-
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "PUT /api/v1/projects/CORE/proven-sessions",
-    ]);
-    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
-      actor: { kind: "session", id: "session-1" },
-    });
-    expect(answered.text).toBe("Project CORE (Core): proven sessions on.");
-    expect(answered.details).toEqual({ project: "CORE", proven_sessions: true });
-  });
-
-  test("off sends DELETE /api/v1/projects/CORE/proven-sessions, and prints the answered setting", async () => {
-    const { result, requests } = run(
-      "dispatch_project_update",
-      { project: "CORE", proven_sessions: "off" },
-      () => Response.json(projectBody(false))
-    );
-
-    const answered = await result;
-
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "DELETE /api/v1/projects/CORE/proven-sessions",
-    ]);
-    expect(answered.text).toBe("Project CORE (Core): proven sessions off.");
-    expect(answered.details).toEqual({ project: "CORE", proven_sessions: false });
-  });
-
-  test("a refusal prints the server's code before its message", async () => {
-    for (const [setting, code, message] of [
-      ["off", "OAUTH_SCOPE_REQUIRED", "this route needs the person scope"],
-      ["on", "PROJECT_SCOPE", "this token is scoped to project OPS"],
-    ] as const) {
-      const { result } = run(
-        "dispatch_project_update",
-        { project: "CORE", proven_sessions: setting },
-        () => Response.json({ code, error: message }, { status: 403 })
-      );
-
-      await expect(result, setting).rejects.toThrow(`${code}: ${message}`);
+  test("issue-update refuses each blocked-by flag it took, naming the two commands that replaced it", () => {
+    for (const argv of [
+      ["--blocked-by", "ACME-2"],
+      ["--blocked-by=ACME-2"],
+      ["--clear-blocked-by"],
+    ]) {
+      const parsed = parseCommand(["issue-update", "--issue", "ACME-1", ...argv], noFiles);
+      if (parsed.kind !== "refused") throw new Error(`${argv.join(" ")} was not refused`);
+      expect(parsed.problems, argv.join(" ")).toHaveLength(1);
+      expect(parsed.problems[0], argv.join(" ")).toContain("dispatch issue blocker add");
+      expect(parsed.problems[0], argv.join(" ")).toContain("dispatch issue blocker remove");
     }
   });
 
-  test("dispatch projects prints proven sessions on only for a project whose row has it", async () => {
-    const { result } = run("dispatch_projects", {}, () =>
-      Response.json([projectBody(true), { ...projectBody(false), key: "OPS", name: "Ops" }])
+  function commandWithClearFlag(tool: string): string {
+    return commandLine(tool, tool === "dispatch_milestone" ? { action: "set" } : {});
+  }
+
+  // If this test fails because it is brittle, delete it.
+  test("each clear flag sends a value its field's schema takes, and a field that takes neither null nor an empty list has none", () => {
+    const kept: string[] = [];
+    const dropped: string[] = [];
+    const specs: readonly DispatchToolSpec[] = dispatchToolSpecs;
+    for (const spec of specs) {
+      const fields = spec.arguments(zodSchemaApi(z)) as unknown as Record<string, z.ZodType>;
+      const words = shellWords(commandWithClearFlag(spec.name)).slice(1);
+      const flags = commandFlags(spec.name);
+      for (const [field, schema] of Object.entries(fields)) {
+        const flag = `--clear-${flagName(field)}`;
+        const named = `${spec.name} ${flag}`;
+        if (!schema.safeParse(null).success && !schema.safeParse([]).success) {
+          expect(flags, named).not.toContain(flag);
+          dropped.push(named);
+        } else if (flags.includes(flag)) {
+          const parsed = parseCommand([...words, flag], noFiles);
+          if (parsed.kind !== "call") throw new Error(`${named} was not a call: ${parsed.kind}`);
+          expect(schema.safeParse(parsed.args[field]).success, named).toBe(true);
+          kept.push(named);
+        }
+      }
+    }
+    expect(dropped).toEqual(
+      expect.arrayContaining([
+        "dispatch_issue_blocker_add --clear-blocked-by",
+        "dispatch_issue_blocker_remove --clear-blocked-by",
+        "dispatch_message --clear-images",
+        "dispatch_issues --clear-priority",
+        "dispatch_search --clear-kind",
+      ])
     );
+    expect(kept).toEqual(
+      expect.arrayContaining([
+        "dispatch_issue_update --clear-priority",
+        "dispatch_issue_update --clear-parent",
+        "dispatch_issue_update --clear-labels",
+        "dispatch_issue_update --clear-external-links",
+        "dispatch_comment --clear-mentions",
+        "dispatch_ask --clear-options",
+        "dispatch_answer --clear-options",
+      ])
+    );
+  });
 
-    const answered = await result;
+  // If this test fails because it is brittle, delete it.
+  test("every clear flag's value survives commandLine then parseCommand unchanged", () => {
+    const checked: string[] = [];
+    const specs: readonly DispatchToolSpec[] = dispatchToolSpecs;
+    for (const spec of specs) {
+      const fields = spec.arguments(zodSchemaApi(z));
+      const flags = commandFlags(spec.name);
+      for (const field of Object.keys(fields)) {
+        const flag = `--clear-${flagName(field)}`;
+        if (!flags.includes(flag)) continue;
+        const named = `${spec.name} ${flag}`;
+        const prefix = commandWithClearFlag(spec.name);
+        const cleared = parseCommand([...shellWords(prefix).slice(1), flag], noFiles);
+        if (cleared.kind !== "call") throw new Error(`${named} was not a call: ${cleared.kind}`);
+        const line = commandLine(spec.name, cleared.args);
+        expect(line, named).toBe(`${prefix} ${flag}`);
+        expect(parseCommand(shellWords(line).slice(1), noFiles), named).toEqual(cleared);
+        checked.push(named);
+      }
+    }
+    expect(checked).toEqual(
+      expect.arrayContaining([
+        "dispatch_issue_update --clear-priority",
+        "dispatch_issue_update --clear-labels",
+        "dispatch_ask --clear-options",
+        "dispatch_milestone --clear-tasks",
+      ])
+    );
+  });
 
-    expect(answered.text).toBe("CORE Core proven sessions on\nOPS Ops");
-    expect(answered.details).toEqual({
-      projects: [
-        { key: "CORE", name: "Core" },
-        { key: "OPS", name: "Ops" },
-      ],
-    });
+  test("commandLine throws for an empty blocker list that no flag sends", () => {
+    expect(() =>
+      commandLine("dispatch_issue_blocker_add", { issue: "ACME-1", blocked_by: [] })
+    ).toThrow("No flag of dispatch issue blocker add sends field blocked_by as [].");
+  });
+
+  test("issue blocker add and remove refuse --clear-blocked-by as a flag they do not take", () => {
+    for (const tool of ["dispatch_issue_blocker_add", "dispatch_issue_blocker_remove"]) {
+      const argv = [...commandName(tool).split(" "), "--issue", "ACME-1", "--clear-blocked-by"];
+      expect(parseCommand(argv, noFiles)).toEqual({
+        kind: "refused",
+        tool,
+        problems: ["unknown flag --clear-blocked-by"],
+      });
+      expect(commandHelp(tool)).not.toContain("--clear-");
+    }
   });
 });

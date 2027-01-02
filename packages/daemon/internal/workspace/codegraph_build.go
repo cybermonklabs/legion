@@ -12,46 +12,24 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
-// codegraphMemoryCap is the most memory a warm-up build's process group may hold, read as the
-// launcher's memory guard reads a process (memoryguard.GroupReader), before runCodegraph ends the
-// group with SIGKILL. It was measured on 2026-11-27 in a Job of an issue pod's shape (2 CPUs,
-// 8Gi, gVisor, the worker image with CodeGraph 1.6.4), by `codegraph init` of a fresh checkout
-// read every 250 ms: cybermonklabs/legion peaked at 2,792 MiB at 1 parse worker (2,760 MiB on a
-// repeat), and a second repository of 5,412 indexed files at 2,264 MiB (2,171). The cap is the
-// larger peak at the count the warm-up sets, plus a quarter for the variance between runs and the
-// repositories' growth, rounded up to a multiple of 256 MiB, 3,584 MiB, unless that is above the
-// guard's 85% mark at 8Gi (6,963 MiB) less the median of the guard's hourly reading_high in
-// INFRA's issue pods over the last day; then it is the largest multiple of 256 MiB under that
-// bound. Over the 24 hours to 2026-11-27T08:17Z the median was 3,616 MiB, so the bound is
-// 3,347 MiB and the cap 3,328 MiB, 19% above the larger peak. So a build at the cap on a pod whose
-// roles hold their median leaves the pod under the mark (INFRA-5717 R1). It is a variable so that
-// a test can lower it.
 var codegraphMemoryCap uint64 = 3328 << 20
 
-// codegraphMemoryPoll is how often runCodegraph reads its build's group against the cap: a build
-// past it is ended within one poll and one read.
 const codegraphMemoryPoll = 250 * time.Millisecond
 
-// codegraphParseWorkers is the size of CodeGraph's parse pool in a warm-up build
-// (CODEGRAPH_PARSE_WORKERS, codegraphEnvironment), the count the cap was measured at. CodeGraph's
-// own default is clamp(max(3, CPUs) − 1, 1, 8), 2 in a 2-CPU pod; on CodeGraph 1.6.4 each build's
-// peak at 1 worker was 39 to 56 MiB lower than at 2, legion's builds took the same time (374 s
-// mean against 379 s), and the second repository's 4 s longer (108 s against 104 s).
 const codegraphParseWorkers = "1"
 
-// warmBuildName is the record of the last warm-up build under `.codegraph/`, beside the lease
-// (warmLeaseName): on the issue's disk, so it outlives a container restart and a role's relaunch,
-// and goes with the workspace. CodeGraph's own `.gitignore` there keeps it out of the repository.
 const warmBuildName = "legion-warm.build"
 
-// The outcomes a build record holds. A build that exited 0 leaves no record, and neither does one
-// whose warm-up's own context ended it, nor one that never started. Every other outcome is a
-// build that would end the same way again, and "exit N" names a non-zero status: the build ended
-// itself under the cap and took nothing down, and the one exit this repository knows not to repeat
-// (CodeGraph 1.6.4's `database is locked` when a role's `status` meets a whole-repository build,
-// docs/kubernetes.md) is one of them, so an exit holds only once warmExitsHeld came in a row.
+// warmChildName is the file where the worker image's codegraph writes the PID of CodeGraph's CLI for a build of the
+// warm-up (CODEGRAPH_BUILD_CHILD_FILE). It runs the CLI as its child under the pod's build lock
+// (packages/daemon/docker/codegraph/codegraph-build-lock.py), so CodeGraph's locks name that child, not the process of
+// the build that the record names.
+const warmChildName = "legion-warm.child"
+
 const (
 	warmOutcomeRunning   = "running"
 	warmOutcomeKilled    = "killed"
@@ -59,22 +37,10 @@ const (
 	warmOutcomeTimedOut  = "timed out"
 )
 
-// warmExitsHeld is how many non-zero exits in a row, under one CodeGraph and one cap in one
-// workspace, hold the next warm-up (INFRA-5717 R2, spec v12): the first allows one more build, and
-// the second holds. A deterministic failure costs one more build, which the cap bounds.
 const warmExitsHeld = 2
 
-// warmBuildRecordLimit bounds how much of the record a warm-up reads: one line of a few hundred
-// bytes. A file an agent made larger is no record of a build.
 const warmBuildRecordLimit = 4096
 
-// warmBuild is the record of a warm-up build (INFRA-5717 R2): which subcommand it ran, when it
-// started, how it ended, and the CodeGraph and the cap it ran under. A warm-up writes it
-// `running` before the build starts and rewrites it with the build's end, so a record still
-// `running` while a warm-up holds the lease is a build that died unseen: a pod that ended, the
-// kernel's out-of-memory kill, a shim killed at its stop grace. Exits counts the non-zero exits in
-// a row under that CodeGraph and cap, this build's own included where it ended `exit N`; a
-// `running` record carries the count of the exits before it, so that the build's own exit adds one.
 type warmBuild struct {
 	Subcommand string    `json:"subcommand"`
 	Started    time.Time `json:"started"`
@@ -83,13 +49,13 @@ type warmBuild struct {
 	Cap        uint64    `json:"cap_bytes"`
 	Peak       uint64    `json:"peak_bytes,omitempty"`
 	Exits      int       `json:"exits,omitempty"`
+	Run        string    `json:"run,omitempty"`
+	PID        int       `json:"pid,omitempty"`
+	// child is the process of CodeGraph's CLI that the worker image's codegraph ran for this build, from warmChildName:
+	// withChild reads it, since the build learns it only after the record is written.
+	child int
 }
 
-// sameRun is whether the record speaks of a build under the image's CodeGraph (version) and the
-// cap, in the workspace it ran in, which its creation record (created, createdOK: Created) tells
-// where provisioning kept one. A workspace created after the recorded build started is a new one.
-// Another CodeGraph, an unread one included, or another cap allows one new attempt, whose own end
-// is recorded in turn.
 func (rec warmBuild) sameRun(version string, capBytes uint64, created time.Time, createdOK bool) bool {
 	if createdOK && created.After(rec.Started) {
 		return false
@@ -97,32 +63,54 @@ func (rec warmBuild) sameRun(version string, capBytes uint64, created time.Time,
 	return rec.CodeGraph == version && rec.Cap == capBytes
 }
 
-// exited is whether the recorded build ended on a non-zero status of its own.
 func (rec warmBuild) exited() bool { return strings.HasPrefix(rec.Outcome, "exit ") }
 
-// holds is whether the record holds a warm-up from building again: it is of the same run
-// (sameRun), and its build ended in a way that ends so again. Every outcome but a non-zero exit
-// holds at once; an exit holds once warmExitsHeld of them came in a row.
-func (rec warmBuild) holds(version string, capBytes uint64, created time.Time, createdOK bool) bool {
+func (rec warmBuild) died() bool { return rec.Outcome == warmOutcomeRunning }
+
+// wrote says whether a lock is one of this build: it names the process of the build, or the CLI that the worker image's
+// codegraph ran for it, and was written after the build began. A record that names no process knows no lock as its own.
+func (rec warmBuild) wrote(written time.Time, pid int) bool {
+	return rec.PID != 0 && (pid == rec.PID || rec.child != 0 && pid == rec.child) && !rec.Started.After(written.Add(codegraphHolderSlack))
+}
+
+// withChild is rec with the CLI that the worker image's codegraph wrote to warmChildName in dir for this build. A file
+// written before the build began names the CLI of another build, and counts for none.
+func (rec warmBuild) withChild(dir string) warmBuild {
+	written, pid, err := readCodegraphLock(filepath.Join(dir, ".codegraph", warmChildName))
+	if err == nil && pid > 0 && !rec.Started.After(written.Add(codegraphHolderSlack)) {
+		rec.child = pid
+	}
+	return rec
+}
+
+func removeWarmChild(dir string) error {
+	if err := rolefile.Remove(filepath.Join(dir, ".codegraph", warmChildName)); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (rec warmBuild) failures(run string) int {
+	launcher, _, named := strings.Cut(rec.Run, "/")
+	if rec.died() && !(named && rec.Run != run && strings.HasPrefix(run, launcher+"/")) {
+		return rec.Exits + 1
+	}
+	return rec.Exits
+}
+
+func (rec warmBuild) holds(version string, capBytes uint64, created time.Time, createdOK bool, run string) bool {
 	if !rec.sameRun(version, capBytes, created, createdOK) {
 		return false
 	}
-	return !rec.exited() || rec.Exits >= warmExitsHeld
+	return !rec.exited() && !rec.died() || rec.failures(run) >= warmExitsHeld
 }
 
-// describe is the record as one line names it: the build, its start and how it ended.
 func (rec warmBuild) describe() string {
 	return fmt.Sprintf("codegraph %s started %s, ended %q", rec.Subcommand, rec.Started.UTC().Format(time.RFC3339), rec.Outcome)
 }
 
-// exitOutcome is the outcome of a build that exited with code, a non-zero status.
 func exitOutcome(code int) string { return "exit " + strconv.Itoa(code) }
 
-// readWarmBuild reads the record at path. found is false with a nil error where there is none.
-// A record that cannot be opened, read or parsed answers the error: the caller reads it as none,
-// and says so, since a record that says nothing it can read holds no build. It is opened without
-// following a link and read only up to warmBuildRecordLimit, since every agent of the issue can
-// write the directory it lives in.
 func readWarmBuild(path string) (rec warmBuild, found bool, err error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
@@ -137,33 +125,27 @@ func readWarmBuild(path string) (rec warmBuild, found bool, err error) {
 	} else if !info.Mode().IsRegular() {
 		return warmBuild{}, false, fmt.Errorf("%s is no regular file", path)
 	}
-	body, err := io.ReadAll(io.LimitReader(f, warmBuildRecordLimit+1))
-	if err != nil {
-		return warmBuild{}, false, err
-	}
-	if len(body) > warmBuildRecordLimit {
-		return warmBuild{}, false, fmt.Errorf("%s holds more than %d bytes", path, warmBuildRecordLimit)
-	}
-	if err := json.Unmarshal(body, &rec); err != nil {
-		return warmBuild{}, false, fmt.Errorf("%s does not parse: %w", path, err)
-	}
-	if rec.Subcommand == "" || rec.Outcome == "" || rec.Started.IsZero() {
-		return warmBuild{}, false, fmt.Errorf("%s names no build: %q", path, body)
-	}
-	return rec, true, nil
+	rec, err = parseWarmBuild(f, path)
+	return rec, err == nil, err
 }
 
-// writeWarmBuild writes rec as the record at path, one JSON line, and syncs it before it returns:
-// the record `running` must be on the disk before the build starts, since the build's death can
-// take the pod with it. It writes and syncs a temporary file beside path, then renames it over
-// path, so the record at path is the old one until the new one is whole: a shim killed mid-write,
-// or a write that fails on a full disk (one a sync's log filled, say), leaves the record it
-// found, and a build that died stays held. The temporary file is an exclusive create
-// (os.CreateTemp), and the rename replaces whatever is at path, a link included, without following
-// it. The directory's own sync, which makes the rename durable, is best effort: were its failure
-// an error, a filesystem that cannot sync a directory would stop every warm-up, which builds nothing
-// it could not record. A killed shim can leave a temporary file `.legion-warm.build.*` behind,
-// which no reader takes for the record.
+func parseWarmBuild(file io.Reader, path string) (rec warmBuild, err error) {
+	body, err := io.ReadAll(io.LimitReader(file, warmBuildRecordLimit+1))
+	if err != nil {
+		return warmBuild{}, err
+	}
+	if len(body) > warmBuildRecordLimit {
+		return warmBuild{}, fmt.Errorf("%s holds more than %d bytes", path, warmBuildRecordLimit)
+	}
+	if err := json.Unmarshal(body, &rec); err != nil {
+		return warmBuild{}, fmt.Errorf("%s does not parse: %w", path, err)
+	}
+	if rec.Subcommand == "" || rec.Outcome == "" || rec.Started.IsZero() {
+		return warmBuild{}, fmt.Errorf("%s names no build: %q", path, body)
+	}
+	return rec, nil
+}
+
 func writeWarmBuild(path string, rec warmBuild) error {
 	rec.Started = rec.Started.UTC()
 	line, err := json.Marshal(rec)
@@ -194,18 +176,65 @@ func writeWarmBuild(path string, rec warmBuild) error {
 	return nil
 }
 
-// removeWarmBuild removes the record at path, which a build that exited 0, an orderly stop, a
-// build that never started and a complete index each leave none of.
 func removeWarmBuild(dir, path string) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove its build record: %s\n", dir, err)
 	}
 }
 
-// codegraphVersion is the version of the CodeGraph at codegraphPath, read from the package.json of
-// the bundle it is in (`/opt/codegraph/package.json` for the image's `/opt/codegraph/bin/codegraph`),
-// never by running codegraph: the warm-up runs `status` and its build alone. "" where it cannot
-// be read, which a record compares as one more version.
+// ForgetStoppedCodegraphBuild takes back the build of the index of dir that a stop of run ended, once no process of run
+// is left: its record, so that it is no failed build, and the locks and the lease that it left, so that the next warm-up
+// begins at once. A stop before the record was written leaves only the lease, which names run. Any other build, any
+// other lease and any lock that another process wrote stay as they are. It follows no symlink, since an agent can write
+// in dir.
+func ForgetStoppedCodegraphBuild(dir, run string) error {
+	kept, err := forgetStoppedRecord(dir, run)
+	if kept {
+		return err
+	}
+	return errors.Join(err, forgetRunLease(dir, run))
+}
+
+func forgetStoppedRecord(dir, run string) (kept bool, err error) {
+	record := filepath.Join(dir, ".codegraph", warmBuildName)
+	file, err := rolefile.OpenFile(record, unix.O_RDONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	defer file.Close()
+	rec, err := parseWarmBuild(file, record)
+	if err != nil || !rec.died() || rec.Run != run {
+		return false, nil
+	}
+	if err := rolefile.Remove(record); err != nil {
+		return true, err
+	}
+	return false, errors.Join(removeCodegraphLocks(dir, rec.withChild(dir).wrote), removeWarmChild(dir))
+}
+
+func forgetRunLease(dir, run string) error {
+	path := filepath.Join(dir, ".codegraph", warmLeaseName)
+	lease, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	body, err := rolefile.ReadBounded(lease, path, codegraphLockLimit)
+	_ = lease.Close()
+	if err != nil || !strings.HasPrefix(string(body), run+" ") {
+		return err
+	}
+	if err := rolefile.Remove(path); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func codegraphVersion(codegraphPath string) string {
 	resolved, err := filepath.EvalSymlinks(codegraphPath)
 	if err != nil {

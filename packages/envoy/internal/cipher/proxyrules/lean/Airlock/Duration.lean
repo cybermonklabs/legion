@@ -1,3 +1,5 @@
+import CipherBytes
+
 /-!
 # Go's `time.ParseDuration`
 
@@ -88,7 +90,7 @@ def durationComponents : Nat → List UInt8 → Nat → Option Nat
 /-- Go's `time.ParseDuration`: the duration in nanoseconds, or `none` where the Go returns an
 error. -/
 def parseDuration (str : String) : Option Int :=
-  let bytes := str.toUTF8.toList
+  let bytes := (CipherBytes.toBytes str).toList
   let (neg, s) :=
     match bytes with
     | 45 :: rest => (true, rest)
@@ -101,5 +103,28 @@ def parseDuration (str : String) : Option Int :=
     if neg then some (-(d : Int))
     else if d > 2 ^ 63 - 1 then none
     else some d
+
+private def decimalDuration (whole frac scale : Nat) : String :=
+  if frac == 0 then toString whole
+  else
+    let digits := (toString (scale + frac)).toList.drop 1
+    toString whole ++ "." ++ String.ofList ((digits.reverse.dropWhile (· == '0')).reverse)
+
+def durationString (n : Int) : String :=
+  let u := n.natAbs
+  let sign := if n < 0 then "-" else ""
+  sign ++
+    if u == 0 then "0s"
+    else if u < 1000 then s!"{u}ns"
+    else if u < 1000000 then decimalDuration (u / 1000) (u % 1000) 1000 ++ CipherBytes.fromUnicode "µs"
+    else if u < 1000000000 then
+      decimalDuration (u / 1000000) (u % 1000000) 1000000 ++ "ms"
+    else
+      let s := u / 1000000000
+      let h := s / 3600
+      let m := s / 60 % 60
+      (if h == 0 then "" else s!"{h}h") ++
+      (if s < 60 then "" else s!"{m}m") ++
+      decimalDuration (s % 60) (u % 1000000000) 1000000000 ++ "s"
 
 end Airlock

@@ -1,0 +1,28 @@
+{
+  "properties": {
+    "blocks": {
+      "items": {
+        "$ref": "#/components/schemas/ItemBlock"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "indexed": {
+      "type": "boolean"
+    },
+    "item": {
+      "$ref": "#/components/schemas/GraphNode"
+    },
+    "revision": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "item",
+    "indexed",
+    "blocks"
+  ],
+  "type": "object"
+}

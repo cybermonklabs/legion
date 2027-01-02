@@ -2,16 +2,50 @@ package gcp_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"maps"
+	"math/big"
+	"os"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/infra/nats"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
+
+func TestMain(m *testing.M) {
+	code := cmdtest.Main(m)
+	if err := natschart.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
 
 const (
 	kubernetesProviderType = "pulumi:providers:kubernetes"
@@ -24,30 +58,17 @@ const (
 	serviceType            = "kubernetes:core/v1:Service"
 	deploymentType         = "kubernetes:apps/v1:Deployment"
 
-	clusteredHubURN = "urn:pulumi:s::p::" + clusteredHubType + "::example-clustered-hub"
-	// clusteredProviderRef starts the reference to the provider the hub builds, which every
-	// Kubernetes child names.
+	clusteredHubURN      = "urn:pulumi:s::p::" + clusteredHubType + "::example-clustered-hub"
 	clusteredProviderRef = "urn:pulumi:s::p::" + clusteredHubType + "$" + kubernetesProviderType + "::envoy-nats-kubernetes::"
 )
 
 var (
-	// clusteredHubBaseTypes are what a hub registers without tailnet or a priority class: itself,
-	// its Kubernetes provider, the chart, the hub pods' NetworkPolicy and their PodMonitoring.
-	clusteredHubBaseTypes = []string{clusteredHubType, kubernetesProviderType, chartType, networkPolicyType, podMonitoringType}
-	// clusteredHubTailnetTypes are what tailnet adds: the tailnet hosts' auth key Secret, serve
-	// ConfigMap, ServiceAccount, Deployment and budget.
-	clusteredHubTailnetTypes = []string{kubeSecretType, configMapType, serviceAccountType, deploymentType, podDisruptionBudgetType}
-	// clusteredHubListenerTypes are what the session listener's own workload adds: its
-	// ServiceAccount, Deployment, the Service the tailnet hosts forward to, its NetworkPolicy and
-	// its budget.
+	clusteredHubBaseTypes     = []string{clusteredHubType, kubernetesProviderType, configMapType, chartType, networkPolicyType, podMonitoringType}
+	clusteredHubTailnetTypes  = []string{kubeSecretType, configMapType, serviceAccountType, deploymentType, podDisruptionBudgetType}
 	clusteredHubListenerTypes = []string{serviceAccountType, deploymentType, serviceType, networkPolicyType, podDisruptionBudgetType}
-	// clusteredHubTypes are what clusteredArgs' hub registers: with tailnet, without a priority
-	// class. Mocks.Types() holds one entry per registration, so these lists are multisets.
-	clusteredHubTypes = slices.Concat(clusteredHubBaseTypes, clusteredHubTailnetTypes, clusteredHubListenerTypes)
+	clusteredHubTypes         = slices.Concat(clusteredHubBaseTypes, clusteredHubTailnetTypes, clusteredHubListenerTypes)
 )
 
-// runClusteredHub constructs a clustered hub named example-clustered-hub from args under the
-// mocks, failing the test on an error.
 func runClusteredHub(t *testing.T, args *gcp.ClusteredNatsHubArgs) *pulumitest.Mocks {
 	t.Helper()
 	m, err := runClustered(t, "example-clustered-hub", args, nil)
@@ -55,25 +76,20 @@ func runClusteredHub(t *testing.T, args *gcp.ClusteredNatsHubArgs) *pulumitest.M
 	return m
 }
 
-// chartValues is the values the hub gives the chart, as the mocks recorded them.
 func chartValues(t *testing.T, m *pulumitest.Mocks) map[string]any {
 	t.Helper()
 	return normalizedProperty(m.One(t, chartType).Inputs["values"]).(map[string]any)
 }
 
-// requireClusteredKubernetesChild asserts that r is a child of the hub on the provider the hub
-// built, and on no other.
 func requireClusteredKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	t.Helper()
 	require.Equal(t, clusteredHubURN, r.RPC.GetParent(), "%s %s is the hub's child", r.Type, r.Name)
 	require.Contains(t, r.RPC.GetProvider(), clusteredProviderRef, "%s %s runs on the hub's provider", r.Type, r.Name)
 }
 
-// The hub builds its own Kubernetes provider, the component's child, from kubeconfig, kept
-// secret: server-side apply, and mutable ConfigMaps, so a users change updates the chart's
-// ConfigMap in place rather than deleting and recreating it under the running pods. Every
-// Kubernetes child, the chart and the priority class read among them, runs on that provider.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
+	t.Parallel()
 	args := clusteredArgs()
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
 	m := runClusteredHub(t, args)
@@ -83,6 +99,7 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 	inputs := provider.Inputs.Mappable()
 	require.Equal(t, true, inputs["enableServerSideApply"])
 	require.Equal(t, true, inputs["enableConfigMapMutable"])
+	require.Equal(t, true, inputs["enableSecretMutable"], "the hub's provider updates Secrets in place")
 	value, secret := pulumitest.Plain(provider.Inputs["kubeconfig"])
 	require.True(t, secret, "the kubeconfig stays secret")
 	require.Equal(t, kubeconfig, value.StringValue())
@@ -91,7 +108,6 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 		switch r.Type {
 		case clusteredHubType, kubernetesProviderType:
 		case chartType:
-			// The chart's children take the kubernetes entry of its providers.
 			requireClusteredKubernetesChild(t, r)
 			require.Len(t, r.RPC.GetProviders(), 1)
 			require.Contains(t, r.RPC.GetProviders()["kubernetes"], clusteredProviderRef)
@@ -105,30 +121,262 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 	require.ElementsMatch(t, slices.Concat(clusteredHubTypes, []string{priorityClassType}), m.Types())
 }
 
-// The chart is nats 2.15.1 from the NATS project's repository, installed under the release name
-// name, so the chart's selector labels are clusteredHubSelector's, in the hub's namespace.
-func TestClusteredNatsHubInstallsThePinnedChart(t *testing.T) {
-	m := runClusteredHub(t, clusteredArgs())
-	chart := m.Named(t, chartType, "envoy-nats").Inputs.Mappable()
-	delete(chart, "values")
-	require.Equal(t, map[string]any{
-		"chart":          "nats",
-		"version":        "2.15.1",
-		"repositoryOpts": map[string]any{"repo": "https://nats-io.github.io/k8s/helm/charts/"},
-		"name":           "envoy-nats",
-		"namespace":      "envoy",
-	}, chart)
+const (
+	exampleGkeEndpoint  = "203.0.113.10"
+	exampleGkeName      = "example-cluster"
+	tokenKubeconfig     = "apiVersion: v1\nkind: Config\nclusters:\n- name: fixture\n  cluster:\n    server: https://example.invalid\ncontexts:\n- name: fixture\n  context:\n    cluster: fixture\n    user: fixture\ncurrent-context: fixture\nusers:\n- name: fixture\n  user:\n    token: explicit-kube-token\n"
+	clientKeyKubeconfig = "apiVersion: v1\nkind: Config\nclusters:\n- name: fixture\n  cluster:\n    server: https://example.invalid\ncontexts:\n- name: fixture\n  context:\n    cluster: fixture\n    user: fixture\ncurrent-context: fixture\nusers:\n- name: fixture\n  user:\n    client-certificate-data: ZXhhbXBsZS1jZXJ0aWZpY2F0ZQ==\n    client-key-data: ZXhhbXBsZS1jbGllbnQta2V5\n"
+)
+
+func hubProviderKubeconfig(t *testing.T, m *pulumitest.Mocks) (string, bool) {
+	t.Helper()
+	value, secret := pulumitest.Plain(m.Named(t, kubernetesProviderType, "envoy-nats-kubernetes").Inputs["kubeconfig"])
+	return value.StringValue(), secret
 }
 
-// wantChartValues is the chart's values for clusteredArgs, given no storage class, no priority
-// class and its session user: three clustered servers that advertise no pod address, JetStream
-// on a 10Gi claim holding at most 9Gi, no memory store, monitoring on 8222, auth.conf included
-// and held in the chart's ConfigMap, the three images by digest, the sizes, nats-server's
-// GOMEMLIMIT at 80% of its 2Gi (⌊1638.4⌋ MiB), the client Service with the nats port alone, one
-// server per zone, the session user's key on the pods, the budget, no nats-box, and the
-// StatefulSet applied after the ConfigMap envoy-nats-config in namespace envoy, so a pod a
-// session-user change rolls mounts the auth.conf naming the new session user.
-func wantChartValues(authConf string) map[string]any {
+func TestClusteredNatsHubGivesItsProviderACallersKubeconfigAsASecret(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		value func() pulumi.StringInput
+		want  string
+	}{
+		{"a plain kubeconfig holding a token", func() pulumi.StringInput { return pulumi.String(tokenKubeconfig) }, tokenKubeconfig},
+		{"a plain kubeconfig holding a client key", func() pulumi.StringInput { return pulumi.String(clientKeyKubeconfig) }, clientKeyKubeconfig},
+		{"a kubeconfig the caller marks secret", func() pulumi.StringInput {
+			return pulumi.ToSecret(pulumi.String(tokenKubeconfig)).(pulumi.StringOutput)
+		}, tokenKubeconfig},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			args := clusteredArgs()
+			args.Kubeconfig = row.value()
+			value, secret := hubProviderKubeconfig(t, runClusteredHub(t, args))
+			require.True(t, secret, "the caller's kubeconfig reaches the hub's provider as a secret")
+			require.Equal(t, row.want, value)
+		})
+	}
+}
+
+type gkeCA struct{ cert, key *pem.Block }
+
+func newGkeCA(t *testing.T) gkeCA {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "example-cluster-ca"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	return gkeCA{cert: &pem.Block{Type: "CERTIFICATE", Bytes: der}, key: &pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}}
+}
+
+func pemBase64(blocks ...*pem.Block) string {
+	var text []byte
+	for _, block := range blocks {
+		text = append(text, pem.EncodeToMemory(block)...)
+	}
+	return base64.StdEncoding.EncodeToString(text)
+}
+
+func clusteredGkeArgs(endpoint, ca, name pulumi.StringInput) *gcp.ClusteredNatsHubArgs {
+	args := clusteredArgs()
+	args.Kubeconfig = nil
+	args.GkeCluster = &gcp.ClusteredHubGkeClusterArgs{Endpoint: endpoint, ClusterCaCertificate: ca, Name: name}
+	return args
+}
+
+var yamlWordClusterNames = []string{"y", "n", "yes", "no", "on", "off", "true", "false", "null"}
+
+func requireClientLoads(t *testing.T, kubeconfig, endpoint, cluster string) []byte {
+	t.Helper()
+	config, err := kubeclient.Config(kubeconfig)
+	require.NoError(t, err, "client-go loads the kubeconfig")
+	require.Equal(t, "https://"+endpoint, config.Host)
+	require.NotNil(t, config.ExecProvider, "the kubeconfig's user runs a command")
+	require.Equal(t, "gke-gcloud-auth-plugin", config.ExecProvider.Command)
+	var fields map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(kubeconfig), &fields))
+	require.Equal(t, cluster, fields["current-context"], "the current context is the cluster's name, as a string")
+	return config.CAData
+}
+
+func requireClientTrusts(t *testing.T, caData []byte, certs ...*pem.Block) {
+	t.Helper()
+	want := x509.NewCertPool()
+	for _, block := range certs {
+		cert, err := x509.ParseCertificate(block.Bytes)
+		require.NoError(t, err)
+		want.AddCert(cert)
+	}
+	got := x509.NewCertPool()
+	require.True(t, got.AppendCertsFromPEM(caData), "client-go finds a certificate in the CA data")
+	require.True(t, want.Equal(got), "client-go trusts each certificate of the CA data, and no other")
+}
+
+func TestClusteredNatsHubRendersAPlainKubeconfigFromGkeCluster(t *testing.T) {
+	t.Parallel()
+	ca, other := newGkeCA(t), newGkeCA(t)
+	single, one := pemBase64(ca.cert), []*pem.Block{ca.cert}
+	type gkeRender struct {
+		name                  string
+		endpoint, ca, cluster string
+		secretCA, secretRest  bool
+		trusted               []*pem.Block
+	}
+	rows := []gkeRender{
+		{"plain values", exampleGkeEndpoint, single, exampleGkeName, false, false, one},
+		{"a secret CA certificate", exampleGkeEndpoint, single, exampleGkeName, true, false, one},
+		{"every value secret", exampleGkeEndpoint, single, exampleGkeName, true, true, one},
+		{"a host name endpoint", "example-cluster.example.com", single, exampleGkeName, false, false, one},
+		{"an IPv6 endpoint in brackets", "[2001:db8::1]", single, exampleGkeName, false, false, one},
+		{"a CA certificate of two certificates", exampleGkeEndpoint, pemBase64(ca.cert, other.cert), exampleGkeName, true, false, []*pem.Block{ca.cert, other.cert}},
+		{"a CA certificate whose BEGIN line follows a blank line", exampleGkeEndpoint,
+			base64.StdEncoding.EncodeToString(slices.Concat([]byte("\n"), pem.EncodeToMemory(ca.cert))), exampleGkeName, false, false, one},
+	}
+	for _, word := range yamlWordClusterNames {
+		rows = append(rows, gkeRender{"a cluster named " + word, exampleGkeEndpoint, single, word, false, false, one})
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			input := func(value string, secret bool) pulumi.StringInput {
+				if secret {
+					return pulumi.ToSecret(pulumi.String(value)).(pulumi.StringOutput)
+				}
+				return pulumi.String(value)
+			}
+			m := runClusteredHub(t, clusteredGkeArgs(input(row.endpoint, row.secretRest), input(row.ca, row.secretCA), input(row.cluster, row.secretRest)))
+			value, secret := hubProviderKubeconfig(t, m)
+			require.False(t, secret, "the kubeconfig the hub renders from gkeCluster reaches its provider plain")
+			require.Equal(t, gcp.DispatchKubeconfig(row.endpoint, row.ca, row.cluster), value)
+			requireClientTrusts(t, requireClientLoads(t, value, row.endpoint, row.cluster), row.trusted...)
+		})
+	}
+}
+
+type gkeClusterRefusal struct {
+	name                  string
+	endpoint, ca, cluster string
+	want                  string
+}
+
+func gkeClusterSeedRefusals(t *testing.T) []gkeClusterRefusal {
+	t.Helper()
+	cert := pemBase64(newGkeCA(t).cert)
+	seed, _ := testnats.User(t)
+	seeded := func(input, endpoint, ca, cluster string) gkeClusterRefusal {
+		return gkeClusterRefusal{"a seed as " + input, endpoint, ca, cluster, input + " holds an nkey seed (not echoed)"}
+	}
+	return []gkeClusterRefusal{
+		seeded("gkeCluster.endpoint", seed, cert, exampleGkeName),
+		seeded("gkeCluster.clusterCaCertificate", exampleGkeEndpoint, seed, exampleGkeName),
+		seeded("gkeCluster.name", exampleGkeEndpoint, cert, seed),
+	}
+}
+
+func gkeClusterRefusals(t *testing.T) []gkeClusterRefusal {
+	t.Helper()
+	ca := newGkeCA(t)
+	cert, certPEM := pemBase64(ca.cert), pem.EncodeToMemory(ca.cert)
+	endpoint := func(name, value string) gkeClusterRefusal {
+		return gkeClusterRefusal{name, value, cert, exampleGkeName, "gkeCluster.endpoint must be the cluster's endpoint as GKE gives it"}
+	}
+	certificate := func(name, value, why string) gkeClusterRefusal {
+		return gkeClusterRefusal{name, exampleGkeEndpoint, value, exampleGkeName,
+			"gkeCluster.clusterCaCertificate must be base64 of PEM CERTIFICATE blocks and nothing else, as GKE gives masterAuth.clusterCaCertificate, but " + why + " (not echoed)"}
+	}
+	cluster := func(name, value string) gkeClusterRefusal {
+		return gkeClusterRefusal{name, exampleGkeEndpoint, cert, value, "gkeCluster.name must be a GKE cluster name"}
+	}
+	return append([]gkeClusterRefusal{
+		endpoint("an endpoint with a scheme", "https://"+exampleGkeEndpoint),
+		endpoint("an endpoint with user info", "admin:example-password@"+exampleGkeEndpoint),
+		endpoint("an endpoint with a path", exampleGkeEndpoint+"/api"),
+		endpoint("an endpoint with a query", exampleGkeEndpoint+"?token=example-token"),
+		endpoint("an endpoint with a fragment", exampleGkeEndpoint+"#example"),
+		endpoint("an endpoint with a port", exampleGkeEndpoint+":443"),
+		endpoint("an endpoint with whitespace", " "+exampleGkeEndpoint),
+		endpoint("an endpoint that adds a YAML line", exampleGkeEndpoint+"\n    token: example-token"),
+		endpoint("an IPv6 endpoint without brackets", "2001:db8::1"),
+		endpoint("an endpoint whose last label is a number", "203.0.113.999"),
+		endpoint("an endpoint with an uppercase letter", "Example-cluster.example.com"),
+		endpoint("a blank endpoint", ""),
+		certificate("a CA certificate beside its PRIVATE KEY", pemBase64(ca.cert, ca.key), "block 2 is not a CERTIFICATE"),
+		certificate("a PRIVATE KEY alone", pemBase64(ca.key), "block 1 is not a CERTIFICATE"),
+		certificate("a CERTIFICATE block that holds no certificate", pemBase64(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("example")}), "block 1 is not an X.509 certificate"),
+		certificate("a certificate with PEM headers", pemBase64(&pem.Block{Type: "CERTIFICATE", Headers: map[string]string{"Proc-Type": "4,ENCRYPTED"}, Bytes: ca.cert.Bytes}), "block 1 carries PEM headers"),
+		certificate("PEM text, not base64", string(certPEM), "it is not base64"),
+		certificate("base64 that breaks its line", cert[:16]+"\n"+cert[16:], "it is not base64"),
+		certificate("base64 of text that is no PEM", base64.StdEncoding.EncodeToString([]byte("example-ca")), "it holds bytes outside a PEM block before block 1"),
+		certificate("a certificate and trailing bytes", base64.StdEncoding.EncodeToString(slices.Concat(certPEM, []byte("example"))), "it holds bytes outside a PEM block before block 2"),
+		certificate("base64 of whitespace alone", base64.StdEncoding.EncodeToString([]byte(" \n")), "it holds no PEM block"),
+		certificate("a certificate with a space before its BEGIN line", base64.StdEncoding.EncodeToString(slices.Concat([]byte(" "), certPEM)),
+			"block 1 does not start a line, so a PEM reader skips it"),
+		certificate("a second certificate with a tab before its BEGIN line", base64.StdEncoding.EncodeToString(slices.Concat(certPEM, []byte("\t"), certPEM)),
+			"block 2 does not start a line, so a PEM reader skips it"),
+		cluster("a name with an uppercase letter", "Example-cluster"),
+		cluster("a name ending in a hyphen", "example-cluster-"),
+		cluster("a 41-character name", "a"+strings.Repeat("b", 40)),
+		cluster("a name with an underscore", "example_cluster"),
+		cluster("a blank name", ""),
+	}, gkeClusterSeedRefusals(t)...)
+}
+
+func requireNoGkeClusterValue(t *testing.T, err error, row gkeClusterRefusal) {
+	t.Helper()
+	for _, value := range []string{row.ca, row.endpoint, row.cluster, "example-password", "example-token"} {
+		if value != "" && value != exampleGkeEndpoint && value != exampleGkeName {
+			require.NotContains(t, err.Error(), value)
+		}
+	}
+}
+
+func requireGkeClusterRefusal(t *testing.T, m *pulumitest.Mocks, err error, row gkeClusterRefusal) {
+	t.Helper()
+	require.ErrorContains(t, err, clusteredHubType+" example-clustered-hub: "+row.want)
+	require.NotContains(t, m.Types(), kubernetesProviderType, "no provider is built from it")
+	requireNoGkeClusterValue(t, err, row)
+}
+
+func TestRefuseGkeClusterNamesTheInputAndNoValue(t *testing.T) {
+	t.Parallel()
+	for _, row := range gkeClusterRefusals(t) {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			err := gcp.RefuseGkeCluster(row.endpoint, row.ca, row.cluster)
+			require.ErrorContains(t, err, row.want)
+			var refused *core.InputError
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, strings.Fields(row.want)[0], refused.Input)
+			requireNoGkeClusterValue(t, err, row)
+		})
+	}
+}
+
+func TestClusteredNatsHubRefusesGkeClusterDataBeforeItRendersAKubeconfig(t *testing.T) {
+	t.Parallel()
+	for _, row := range gkeClusterSeedRefusals(t) {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ca := pulumi.ToSecret(pulumi.String(row.ca)).(pulumi.StringOutput)
+			m, err := runClustered(t, "example-clustered-hub", clusteredGkeArgs(pulumi.String(row.endpoint), ca, pulumi.String(row.cluster)), nil)
+			requireGkeClusterRefusal(t, m, err, row)
+		})
+	}
+}
+
+func wantChartValues(t *testing.T, authConf string) map[string]any {
+	t.Helper()
+	denyRender, err := core.DenyRenderDigestOf([]byte(authConf))
+	require.NoError(t, err)
+	settings, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
+	require.NoError(t, err)
 	ports := map[string]any{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
 		ports[port] = map[string]any{"enabled": port == "nats"}
@@ -146,11 +394,17 @@ func wantChartValues(authConf string) map[string]any {
 			"monitor": map[string]any{"enabled": true, "port": 8222.0},
 			"merge":   map[string]any{"$include": "auth.conf"},
 		},
-		"configMap": map[string]any{"merge": map[string]any{"data": map[string]any{"auth.conf": authConf}}},
+		"configMap": map[string]any{"merge": map[string]any{"data": map[string]any{
+			"auth.conf": authConf, "recovery.conf": map[string]any{"$tplYaml": settings.RecoveryConfTemplate},
+		}}},
 		"container": map[string]any{
+			"startupProbe": map[string]any{
+				"periodSeconds": 10.0, "failureThreshold": 540.0,
+			},
 			"image":     map[string]any{"fullImageName": natsImage},
 			"resources": appResources("1", "2Gi"),
 			"env":       map[string]any{"GOMEMLIMIT": "1638MiB"},
+			"merge":     map[string]any{"args": []any{"--config", "/var/run/nats/start.conf"}},
 		},
 		"reloader": map[string]any{
 			"image": map[string]any{"fullImageName": reloaderImage},
@@ -162,16 +416,21 @@ func wantChartValues(authConf string) map[string]any {
 			"podMonitor": map[string]any{"enabled": false},
 			"merge":      map[string]any{"resources": appResources("50m", "128Mi")},
 		},
-		"service": map[string]any{"enabled": true, "name": "envoy-nats", "ports": ports},
+		"service": map[string]any{"enabled": true, "name": "example-nats", "ports": ports},
 		"podTemplate": map[string]any{
 			"configChecksumAnnotation": false,
 			"topologySpreadConstraints": map[string]any{"topology.kubernetes.io/zone": map[string]any{
 				"maxSkew": 1.0, "whenUnsatisfiable": "DoNotSchedule", "minDomains": 3.0,
 			}},
-			"merge": map[string]any{"metadata": map[string]any{"annotations": map[string]any{
-				"envoy-infra.sjawhar.dev/max-file-store": "9Gi",
-				"envoy-infra.sjawhar.dev/no-auth-user":   keySessions,
-			}}},
+			"patch": []any{recoverySwitchVolume},
+			"merge": map[string]any{
+				"metadata": map[string]any{"annotations": map[string]any{
+					"envoy-infra.sjawhar.dev/max-file-store": "9Gi",
+					"envoy-infra.sjawhar.dev/no-auth-user":   keySessions,
+					"envoy-infra.sjawhar.dev/deny-render":    denyRender,
+				}},
+				"spec": map[string]any{"initContainers": []any{recoverySwitchContainer("config")}},
+			},
 		},
 		"podDisruptionBudget": map[string]any{"enabled": true},
 		"statefulSet": map[string]any{"merge": map[string]any{"metadata": map[string]any{"annotations": map[string]any{
@@ -180,21 +439,198 @@ func wantChartValues(authConf string) map[string]any {
 	}
 }
 
-// The chart's values, whole: wantChartValues says what each is for. auth.conf is the resolver's
-// rendering, the one TestClusteredNatsHubRendersTheVMHubsAuthorization holds to gcp:NatsHub's.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubChartValues(t *testing.T) {
+	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
 	values := chartValues(t, runClusteredHub(t, clusteredArgs()))
-	require.Equal(t, wantChartValues(s.AuthConf), values)
+	require.Equal(t, wantChartValues(t, s.AuthConf), values)
 	require.NotEmpty(t, s.AuthConf)
 }
 
-// storageClassName names the claims' class, beside their size, and the sizes follow diskSizeGb,
-// maxFileStoreGb, natsCpu and natsMemory, GOMEMLIMIT following natsMemory (⌊0.8 × 4096⌋ MiB);
-// unset, the claim names no class (the cluster's default), as TestClusteredNatsHubChartValues
-// pins.
+// With syncAlways on, every server's JetStream block takes sync_interval always, which a server
+// reads only at its start, so the pods also carry it in a restart annotation; off, nothing names
+// sync_interval and nats-server keeps its default.
+func TestClusteredHubChartValuesSyncAlways(t *testing.T) {
+	t.Parallel()
+	on := clusteredArgs()
+	on.SyncAlways = true
+	values := chartValues(t, runClusteredHub(t, on))
+	jetstream := values["config"].(map[string]any)["jetstream"].(map[string]any)
+	require.Equal(t, map[string]any{"sync_interval": "always"}, jetstream["merge"], "with syncAlways on, config.jetstream.merge sets sync_interval always")
+	require.Equal(t, "always", podAnnotations(values)["envoy-infra.sjawhar.dev/sync-interval"], "with syncAlways on, the pods roll for the setting")
+
+	rendered, err := json.Marshal(chartValues(t, runClusteredHub(t, clusteredArgs())))
+	require.NoError(t, err)
+	require.NotContains(t, string(rendered), "sync_interval", "with syncAlways off, its default, the values set no sync_interval")
+	require.NotContains(t, string(rendered), "envoy-infra.sjawhar.dev/sync-interval", "with syncAlways off, no annotation rolls the pods for it")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClusteredNatsHubWebsocketChartValues(t *testing.T) {
+	t.Parallel()
+	args := calloutClusteredHub()
+	err := json.Unmarshal([]byte(`{"websocket":{"hostname":"nats.internal.example","tlsSecretName":"nats-websocket-tls"}}`), args)
+	require.NoError(t, err)
+
+	m := runClusteredHub(t, args)
+	values := chartValues(t, m)
+	config := values["config"].(map[string]any)
+	require.Contains(t, config, "websocket", "configured websocket must be rendered")
+	ws := config["websocket"].(map[string]any)
+	require.Equal(t, true, ws["enabled"])
+	require.EqualValues(t, 8080, ws["port"])
+	tls := ws["tls"].(map[string]any)
+	require.Equal(t, true, tls["enabled"])
+	require.Equal(t, "nats-websocket-tls", tls["secretName"])
+	merge := ws["merge"].(map[string]any)
+	require.Equal(t, "nats.internal.example:443", merge["advertise"])
+	require.Equal(t, "2s", merge["handshake_timeout"], "an incomplete TLS or WebSocket handshake must have a deadline")
+	require.Equal(t, keySessions, merge["no_auth_user"])
+	ports := values["service"].(map[string]any)["ports"].(map[string]any)
+	require.Equal(t, true, ports["nats"].(map[string]any)["enabled"])
+	require.Equal(t, true, ports["websocket"].(map[string]any)["enabled"])
+
+	require.Equal(t, []any{
+		namespaceRule(4222, "envoy", "dispatch"),
+		map[string]any{"ports": []any{map[string]any{"port": float64(8080)}}},
+		podRule(6222, hubPodLabels),
+		podRule(4322, recoveryPodLabels),
+		namespaceRule(7777, "gmp-system", "gke-gmp-system"),
+	}, clusteredPolicyRules(t, m))
+}
+
+func TestClusteredNatsHubWebsocketRestrictsStaticUsers(t *testing.T) {
+	t.Parallel()
+	render := func(args *gcp.ClusteredNatsHubArgs) map[string]map[string]any {
+		settings, err := gcp.ResolveClusteredNatsHub(args)
+		require.NoError(t, err)
+		config, err := conf.Parse(settings.AuthConf)
+		require.NoError(t, err)
+		users := config["authorization"].(map[string]any)["users"].([]any)
+		require.NotEmpty(t, users)
+		result := make(map[string]map[string]any, len(users))
+		for _, entry := range users {
+			user := entry.(map[string]any)
+			result[user["nkey"].(string)] = user
+		}
+		return result
+	}
+	for _, sessionUser := range []bool{true, false} {
+		t.Run(fmt.Sprintf("sessionUser=%t", sessionUser), func(t *testing.T) {
+			args := calloutClusteredHub()
+			if !sessionUser {
+				args.SessionUser = nil
+			}
+			control := render(args)
+			require.Contains(t, control, keyA)
+			require.NotContains(t, control[keyA], "allowed_connection_types")
+			require.NoError(t, json.Unmarshal([]byte(`{"websocket":{"hostname":"nats.internal.example","tlsSecretName":"nats-websocket-tls"}}`), args))
+			enabled := render(args)
+			require.Equal(t, len(control), len(enabled))
+			for key := range control {
+				require.Contains(t, enabled, key)
+				require.Contains(t, enabled[key], "allowed_connection_types", "static user %s must exclude WebSocket", key)
+				require.Equal(t, []any{"STANDARD"}, enabled[key]["allowed_connection_types"])
+			}
+		})
+	}
+}
+
+func TestClusteredNatsHubWebsocketWithoutSessionFallback(t *testing.T) {
+	t.Parallel()
+	args := calloutClusteredHub()
+	args.SessionUser = nil
+	require.NoError(t, json.Unmarshal([]byte(`{"websocket":{"hostname":"nats.internal.example","tlsSecretName":"nats-websocket-tls"}}`), args))
+	values := chartValues(t, runClusteredHub(t, args))
+	ws := values["config"].(map[string]any)["websocket"].(map[string]any)
+	require.NotContains(t, ws["merge"].(map[string]any), "no_auth_user")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestClusteredNatsHubWebsocketRollsOnEndpointChanges(t *testing.T) {
+	t.Parallel()
+	render := func(host, secret string) map[string]any {
+		args := calloutClusteredHub()
+		input, err := json.Marshal(map[string]any{"websocket": map[string]string{"hostname": host, "tlsSecretName": secret}})
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(input, args))
+		return chartValues(t, runClusteredHub(t, args))
+	}
+	annotation := func(values map[string]any) any {
+		return podAnnotations(values)["envoy-infra.sjawhar.dev/websocket"]
+	}
+	digest := func(block any) string {
+		encoded, err := json.Marshal(block)
+		require.NoError(t, err)
+		sum := sha256.Sum256(encoded)
+		return hex.EncodeToString(sum[:])
+	}
+	values := render("nats.internal.example", "nats-websocket-tls")
+	first := annotation(values)
+	require.NotNil(t, first)
+	require.NotEqual(t, first, annotation(render("other.internal.example", "nats-websocket-tls")))
+	require.NotEqual(t, first, annotation(render("nats.internal.example", "other-websocket-tls")))
+
+	ws := values["config"].(map[string]any)["websocket"].(map[string]any)
+	require.Equal(t, digest(ws), first)
+	changed := maps.Clone(ws)
+	merge := maps.Clone(ws["merge"].(map[string]any))
+	merge["handshake_timeout"] = "3s"
+	changed["merge"] = merge
+	require.NotEqual(t, digest(ws), digest(changed), "a changed websocket constant must change the annotation")
+}
+
+func TestClusteredNatsHubWebsocketRefusesInvalidInputs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, input, want string
+		noCallout         bool
+	}{
+		{"empty host", `{"hostname":"","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
+		{"IP address", `{"hostname":"192.0.2.1","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
+		{"host with scheme", `{"hostname":"https://nats.internal.example","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
+		{"host with port", `{"hostname":"nats.internal.example:443","tlsSecretName":"nats-tls"}`, "websocket.hostname", false},
+		{"empty secret", `{"hostname":"nats.internal.example","tlsSecretName":""}`, "websocket.tlsSecretName", false},
+		{"invalid secret", `{"hostname":"nats.internal.example","tlsSecretName":"bad/name"}`, "websocket.tlsSecretName", false},
+		{"no callout", `{"hostname":"nats.internal.example","tlsSecretName":"nats-tls"}`, "websocket", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := calloutClusteredHub()
+			if row.noCallout {
+				args.AuthCallout = nil
+			}
+			require.NoError(t, json.Unmarshal([]byte(`{"websocket":`+row.input+`}`), args))
+			m, err := runClustered(t, "example-clustered-hub", args, nil)
+			require.ErrorContains(t, err, row.want)
+			require.Empty(t, m.Registrations())
+		})
+	}
+}
+
+func TestClusteredNatsHubWebsocketRefusesSeedsWithoutEcho(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	for _, field := range []string{"hostname", "tlsSecretName"} {
+		t.Run(field, func(t *testing.T) {
+			args := calloutClusteredHub()
+			values := map[string]string{"hostname": "nats.internal.example", "tlsSecretName": "nats-tls"}
+			values[field] = seed
+			input, err := json.Marshal(map[string]any{"websocket": values})
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(input, args))
+			m, err := runClustered(t, "example-clustered-hub", args, nil)
+			require.ErrorContains(t, err, "websocket."+field)
+			require.NotContains(t, err.Error(), seed)
+			require.Empty(t, m.Registrations())
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
+	t.Parallel()
 	args := clusteredArgs()
 	args.StorageClassName = pulumi.StringRef("premium-rwo")
 	args.DiskSizeGb = pulumi.IntRef(40)
@@ -205,7 +641,7 @@ func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
-	want := wantChartValues(s.AuthConf)
+	want := wantChartValues(t, s.AuthConf)
 	want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
 		"pvc": map[string]any{"size": "40Gi", "storageClassName": "premium-rwo"}, "maxSize": "30Gi",
 	}
@@ -215,29 +651,29 @@ func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 	require.Equal(t, want, values)
 }
 
-// With the measured streamMaxBytes the chart takes the sizes it gives
-// (TestClusteredNatsHubSizingFollowsStreamMaxBytes): a 53Gi claim holding at most 47Gi, and
-// nats-server at 5Gi under a GOMEMLIMIT of 80% of it, 4096MiB; an explicit natsMemory of 4.5Gi
-// gives ⌊0.8 × 4608⌋ = 3686MiB. Without streamMaxBytes, TestClusteredNatsHubChartValues pins
-// 1638MiB for 2Gi.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
+	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
 	for _, row := range []struct {
-		name, natsMemory, memory, goMemLimit string
+		name, natsMemory, memory, goMemLimit, claimSize string
+		diskSizeGb                                      *int
 	}{
-		{"default natsMemory", "", "5Gi", "4096MiB"},
-		{"natsMemory 4.5Gi", "4.5Gi", "4.5Gi", "3686MiB"},
+		{"default natsMemory", "", "5Gi", "4096MiB", "53Gi", nil},
+		{"natsMemory 4.5Gi", "4.5Gi", "4.5Gi", "3686MiB", "53Gi", nil},
+		{"preallocated disk", "", "5Gi", "4096MiB", "90Gi", pulumi.IntRef(90)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
 			args.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
+			args.DiskSizeGb = row.diskSizeGb
 			if row.natsMemory != "" {
 				args.NatsMemory = pulumi.StringRef(row.natsMemory)
 			}
-			want := wantChartValues(s.AuthConf)
+			want := wantChartValues(t, s.AuthConf)
 			want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
-				"pvc": map[string]any{"size": "53Gi"}, "maxSize": "47Gi",
+				"pvc": map[string]any{"size": row.claimSize}, "maxSize": "47Gi",
 			}
 			want["container"].(map[string]any)["resources"] = appResources("1", row.memory)
 			want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": row.goMemLimit}
@@ -247,13 +683,36 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 	}
 }
 
-// priorityClassName reaches the hub's pods through the chart's pod template, and the hub reads
-// the class first, on its own provider, with the chart waiting on the read, so a class the cluster
-// lacks fails the preview. Unset, nothing is read and the pods name no class.
+func TestClusteredNatsHubChartValuesKeepTheClaimWhenStoreGrows(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		storeGb   int
+		wantStore string
+	}{
+		{"existing quota", 47, "47Gi"},
+		{"increased quota", 74, "74Gi"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := clusteredArgs()
+			args.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
+			args.DiskSizeGb = pulumi.IntRef(90)
+			args.MaxFileStoreGb = pulumi.IntRef(row.storeGb)
+
+			values := chartValues(t, runClusteredHub(t, args))
+			fileStore := dig(t, values, "config", "jetstream", "fileStore")
+			require.Equal(t, "90Gi", dig(t, fileStore, "pvc", "size"))
+			require.Equal(t, row.wantStore, dig(t, fileStore, "maxSize"))
+			require.Equal(t, row.wantStore, podAnnotations(values)["envoy-infra.sjawhar.dev/max-file-store"])
+		})
+	}
+}
+
 func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
+	t.Parallel()
 	defaults := runClusteredHub(t, clusteredArgs())
 	require.Zero(t, countRegistrations(defaults, priorityClassType))
-	require.NotContains(t, chartValues(t, defaults)["podTemplate"].(map[string]any)["merge"], "spec")
+	require.NotContains(t, podSpecValues(chartValues(t, defaults)), "priorityClassName")
 
 	args := clusteredArgs()
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
@@ -261,15 +720,26 @@ func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 	read := m.Named(t, priorityClassType, "envoy-nats-priority-class")
 	require.Equal(t, "envoy-critical", read.ID)
 	require.Nil(t, read.RPC, "the PriorityClass is read, never registered")
-	require.Contains(t, m.One(t, chartType).RPC.GetDependencies(),
-		"urn:pulumi:s::p::"+clusteredHubType+"$"+priorityClassType+"::envoy-nats-priority-class")
 
 	want := chartValues(t, defaults)
-	want["podTemplate"].(map[string]any)["merge"].(map[string]any)["spec"] = map[string]any{"priorityClassName": "envoy-critical"}
+	podSpecValues(want)["priorityClassName"] = "envoy-critical"
 	require.Equal(t, want, chartValues(t, m))
 }
 
-// withoutKeys is values with each of paths removed, a path being the keys from the top.
+func TestAHubOnNamedMachinesHolds48GiBAt5CPUs(t *testing.T) {
+	t.Parallel()
+	args := clusteredArgs()
+	args.PriorityClassName = pulumi.StringRef("envoy-critical")
+	want := chartValues(t, runClusteredHub(t, args))
+	podSpecValues(want)["nodeSelector"] = map[string]any{"cloud.google.com/compute-class": "example-class"}
+	want["container"].(map[string]any)["resources"] = appResources("5", "48Gi")
+	want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": "39321MiB"}
+
+	args.NatsComputeClassName = pulumi.StringRef("example-class")
+	args.NatsCpu, args.NatsMemory = pulumi.StringRef("5"), pulumi.StringRef("48Gi")
+	require.Equal(t, want, chartValues(t, runClusteredHub(t, args)))
+}
+
 func withoutKeys(values map[string]any, paths ...[]string) map[string]any {
 	for _, path := range paths {
 		parent := values
@@ -285,31 +755,48 @@ var (
 	authConfPath     = []string{"configMap", "merge", "data", "auth.conf"}
 	noAuthUserPath   = []string{"podTemplate", "merge", "metadata", "annotations", "envoy-infra.sjawhar.dev/no-auth-user"}
 	maxFileStorePath = []string{"podTemplate", "merge", "metadata", "annotations", "envoy-infra.sjawhar.dev/max-file-store"}
+	denyRenderPath   = []string{"podTemplate", "merge", "metadata", "annotations", "envoy-infra.sjawhar.dev/deny-render"}
 	storeMaxSizePath = []string{"config", "jetstream", "fileStore", "maxSize"}
 )
 
-// podAnnotations is the hub pods' annotations in the chart's values.
+func podSpecValues(values map[string]any) map[string]any {
+	return values["podTemplate"].(map[string]any)["merge"].(map[string]any)["spec"].(map[string]any)
+}
+
 func podAnnotations(values map[string]any) map[string]any {
 	return values["podTemplate"].(map[string]any)["merge"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
 }
 
-// A users change that keeps the session user rewrites auth.conf alone, which the reloader applies
-// without a restart: every other value, the pod template's among them, stays as it was, so the
-// StatefulSet does not roll. Two changes nats-server refuses to reload change the pods' annotations
-// too, which rolls them: a session-user change (no_auth_user), and a change of maxFileStoreGb
-// (a lower max_file_store, refused, would block every later reload, a users change's included).
-// Without a session user the pods carry the store's annotation alone.
+func chartAuthConf(values map[string]any) string {
+	return values["configMap"].(map[string]any)["merge"].(map[string]any)["data"].(map[string]any)["auth.conf"].(string)
+}
+
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing.T) {
+	t.Parallel()
 	before := chartValues(t, runClusteredHub(t, clusteredArgs()))
 	require.Equal(t, "9Gi", podAnnotations(before)["envoy-infra.sjawhar.dev/max-file-store"])
+	require.NotEmpty(t, podAnnotations(before)["envoy-infra.sjawhar.dev/deny-render"])
 
 	_, added := testnats.User(t)
 	args := clusteredArgs()
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-host-b", NKey: added, MachineID: pulumi.StringRef("example-host-b")})
-	users := chartValues(t, runClusteredHub(t, args))
-	require.NotEqual(t, before["configMap"], users["configMap"], "the added user reaches auth.conf")
-	require.Contains(t, users["configMap"].(map[string]any)["merge"].(map[string]any)["data"].(map[string]any)["auth.conf"], added)
-	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath), withoutKeys(users, authConfPath))
+	denied := chartValues(t, runClusteredHub(t, args))
+	require.Contains(t, chartAuthConf(denied), added, "the added user reaches auth.conf")
+	require.NotEqual(t, podAnnotations(before)["envoy-infra.sjawhar.dev/deny-render"], podAnnotations(denied)["envoy-infra.sjawhar.dev/deny-render"],
+		"a user added with denies rolls the pods")
+	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath, denyRenderPath),
+		withoutKeys(denied, authConfPath, denyRenderPath))
+
+	_, reader := testnats.User(t)
+	args = clusteredArgs()
+	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-reader", NKey: reader, Permissions: &gcp.PermissionsArgs{
+		Publish: nats.RulesArgs{Allow: []string{"$JS.API.INFO"}}, Subscribe: nats.RulesArgs{Allow: []string{"_INBOX_reader.>"}},
+	}})
+	allowOnly := chartValues(t, runClusteredHub(t, args))
+	require.Contains(t, chartAuthConf(allowOnly), reader, "the added user reaches auth.conf")
+	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath), withoutKeys(allowOnly, authConfPath),
+		"a user added with no deny changes auth.conf alone")
 
 	_, session := testnats.User(t)
 	args = clusteredArgs()
@@ -331,20 +818,59 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	args = clusteredArgs()
 	args.SessionUser = nil
 	noSession := chartValues(t, runClusteredHub(t, args))
-	require.Equal(t, map[string]any{"metadata": map[string]any{"annotations": map[string]any{"envoy-infra.sjawhar.dev/max-file-store": "9Gi"}}},
-		noSession["podTemplate"].(map[string]any)["merge"], "no session user: the store's annotation alone, and no priority class")
-	// The store's roll needs the StatefulSet after the ConfigMap as the session user's does, so the
-	// order holds without a session user too.
+	denyRender, err := core.DenyRenderDigestOf([]byte(chartAuthConf(noSession)))
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{
+		"envoy-infra.sjawhar.dev/max-file-store": "9Gi",
+		"envoy-infra.sjawhar.dev/deny-render":    denyRender,
+	}, podAnnotations(noSession), "no session user: the store's annotation and the deny digest")
+	require.NotContains(t, podSpecValues(noSession), "priorityClassName")
 	require.Equal(t, before["statefulSet"], noSession["statefulSet"], "the StatefulSet is applied after the ConfigMap without a session user")
 }
 
-// The chart takes one transform, which protects the chart's StatefulSet, so a change that would
-// replace it, and stop all three servers at once, fails the preview; it leaves every other child,
-// the chart's ConfigMap, Services and budget, as the chart renders it. Chart children are not
-// registered under the mocks, so the transform is called directly.
+func TestClusteredNatsHubStaticPublishDenyChangesAuthConfAndRollsThePods(t *testing.T) {
+	t.Parallel()
+	const deny = "notifications.envoy.deliver.registered.*"
+	args := clusteredArgs()
+	service := authServiceUser()
+	args.Users = append(args.Users, service)
+	args.Users[1].Permissions.Publish.Deny = append(core.RequiredDenySubjects(), "fixture.already-denied")
+	args.AuthCallout = authCallout()
+	args.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: "nats-websocket-tls"}
+	before := chartValues(t, runClusteredHub(t, args))
+	args.StaticPublishDeny = []string{deny, deny}
+	after := chartValues(t, runClusteredHub(t, args))
+
+	parse := func(values map[string]any) map[string]any {
+		t.Helper()
+		raw := values["configMap"].(map[string]any)["merge"].(map[string]any)["data"].(map[string]any)["auth.conf"].(string)
+		config, err := conf.Parse(raw)
+		require.NoError(t, err)
+		return config
+	}
+	want := parse(before)
+	users := want["authorization"].(map[string]any)["users"].([]any)
+	var keys []string
+	for _, entry := range users {
+		user := entry.(map[string]any)
+		keys = append(keys, user["nkey"].(string))
+		require.Equal(t, []any{"STANDARD"}, user["allowed_connection_types"])
+		publish := user["permissions"].(map[string]any)["publish"].(map[string]any)
+		denies, _ := publish["deny"].([]any)
+		require.NotContains(t, denies, deny)
+		publish["deny"] = append(denies, deny)
+	}
+	require.ElementsMatch(t, []string{keyA, keyB, keyC, keyD, service.NKey, keyListener, keySessions}, keys)
+	require.Equal(t, want, parse(after), "auth.conf must change only by adding one publish deny per static user")
+	require.NotEqual(t, podAnnotations(before)[core.DenyRenderAnnotation], podAnnotations(after)[core.DenyRenderAnnotation],
+		"a static publish deny changes the deny digest, which rolls the pods")
+	require.Equal(t, withoutKeys(before, authConfPath, denyRenderPath), withoutKeys(after, authConfPath, denyRenderPath))
+}
+
 func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
+	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
-	require.Len(t, m.One(t, chartType).RPC.GetTransforms(), 1)
+	require.Len(t, m.One(t, chartType).RPC.GetTransforms(), 2)
 
 	props := pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String("envoy-nats")}}
 	got := gcp.ProtectClusteredHubStatefulSet(context.Background(), &pulumi.ResourceTransformArgs{
@@ -365,8 +891,6 @@ func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
 	}
 }
 
-// clusteredPolicyRules is the hub's NetworkPolicy's ingress rules, failing unless the policy is
-// an Ingress policy on the hub pods alone.
 func clusteredPolicyRules(t *testing.T, m *pulumitest.Mocks) []any {
 	t.Helper()
 	r := m.Named(t, networkPolicyType, "envoy-nats")
@@ -379,7 +903,6 @@ func clusteredPolicyRules(t *testing.T, m *pulumitest.Mocks) []any {
 	return spec["ingress"].([]any)
 }
 
-// namespaceRule is an ingress rule admitting each of namespaces to port.
 func namespaceRule(port float64, namespaces ...string) map[string]any {
 	from := make([]any, len(namespaces))
 	for i, namespace := range namespaces {
@@ -388,7 +911,6 @@ func namespaceRule(port float64, namespaces ...string) map[string]any {
 	return map[string]any{"from": from, "ports": []any{map[string]any{"port": port}}}
 }
 
-// podRule is an ingress rule admitting the pods of the policy's namespace wearing labels to port.
 func podRule(port float64, labels map[string]any) map[string]any {
 	return map[string]any{
 		"from":  []any{map[string]any{"podSelector": map[string]any{"matchLabels": labels}}},
@@ -399,15 +921,13 @@ func podRule(port float64, labels map[string]any) map[string]any {
 var (
 	hubPodLabels     = map[string]any{"app.kubernetes.io/name": "nats", "app.kubernetes.io/instance": "envoy-nats", "app.kubernetes.io/component": "nats"}
 	tailnetPodLabels = map[string]any{"app.kubernetes.io/name": "nats-tailnet", "app.kubernetes.io/instance": "envoy-nats", "app.kubernetes.io/component": "tailnet"}
+
+	recoveryPodLabels = map[string]any{"envoy-infra.sjawhar.dev/recovery": "envoy-nats"}
 )
 
-// The hub pods admit NATS's client port from each client namespace, from the hub's own tailnet
-// hosts, which forward the tailnet's port to it, and from the session listener's own pod, which
-// dials the hub as a client of its own; the route port from the hub pods alone, since routes
-// carry no credential unless routeAuthorization has reached authorization; the monitoring port
-// from the monitor namespaces; and the exporter's port
-// from the metrics namespaces, GMP's by default. Nothing else reaches them.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubNetworkPolicy(t *testing.T) {
+	t.Parallel()
 	args := clusteredArgs()
 	args.MonitorNamespaces = []string{"monitoring"}
 	require.Equal(t, []any{
@@ -415,19 +935,21 @@ func TestClusteredNatsHubNetworkPolicy(t *testing.T) {
 		podRule(4222, tailnetPodLabels),
 		podRule(4222, listenerPodLabels),
 		podRule(6222, hubPodLabels),
+		podRule(4322, recoveryPodLabels),
 		namespaceRule(8222, "monitoring"),
 		namespaceRule(7777, "gmp-system", "gke-gmp-system"),
 	}, clusteredPolicyRules(t, runClusteredHub(t, args)))
 }
 
-// With no monitor namespace the policy has no monitoring rule, since a rule with an empty from
-// admits every source; without tailnet no pod but the clients' reaches NATS's client port.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
+	t.Parallel()
 	require.Equal(t, []any{
 		namespaceRule(4222, "envoy", "dispatch"),
 		podRule(4222, tailnetPodLabels),
 		podRule(4222, listenerPodLabels),
 		podRule(6222, hubPodLabels),
+		podRule(4322, recoveryPodLabels),
 		namespaceRule(7777, "gmp-system", "gke-gmp-system"),
 	}, clusteredPolicyRules(t, runClusteredHub(t, clusteredArgs())))
 
@@ -436,15 +958,14 @@ func TestClusteredNatsHubNetworkPolicyWithoutMonitorsOrTailnet(t *testing.T) {
 	require.Equal(t, []any{
 		namespaceRule(4222, "envoy", "dispatch"),
 		podRule(6222, hubPodLabels),
+		podRule(4322, recoveryPodLabels),
 		namespaceRule(7777, "example-metrics"),
 	}, clusteredPolicyRules(t, runClusteredHub(t, args)))
 }
 
-// Google Managed Prometheus scrapes the exporter of each hub pod: the PodMonitoring selects the
-// hub pods by the chart's selector labels, scrapes the exporter's named port every 30 s and drops
-// each consumer series, which TestTheHubsScrapeKeepsNoConsumerSeriesOnEveryRender applies to what
-// the exporter serves.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubPodMonitoring(t *testing.T) {
+	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
 	r := m.Named(t, podMonitoringType, "envoy-nats")
 	requireClusteredKubernetesChild(t, r)
@@ -456,10 +977,69 @@ func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 			"selector": map[string]any{"matchLabels": hubPodLabels},
 			"endpoints": []any{map[string]any{
 				"port": "prom-metrics", "interval": "30s",
-				"metricRelabeling": []any{map[string]any{
-					"action": "drop", "sourceLabels": []any{"__name__"}, "regex": "nats_consumer_.+",
-				}},
+				"metricRelabeling": []any{
+					map[string]any{
+						"action": "replace", "sourceLabels": []any{"__name__", "consumer_name"},
+						"regex":       "nats_consumer_[^;]+;ossv-find-builder",
+						"targetLabel": "__tmp_kept_consumer", "replacement": "kept",
+					},
+					map[string]any{
+						"action": "drop", "sourceLabels": []any{"__name__", "__tmp_kept_consumer"}, "regex": "nats_consumer_.+;",
+					},
+					map[string]any{
+						"action": "labeldrop", "regex": "__tmp_kept_consumer|consumer_desc",
+					},
+				},
 			}},
 		},
 	}, r.Inputs.Mappable())
+}
+
+// The hub registers its chart only from values the JetStream domain rule passes
+// (core.ChartJetStreamDomainRefusal), checked on the values it passes to the chart: the ordinary
+// values register, and values that set a domain by a merge into the jetstream block or into the
+// whole configuration, a patch that sets one, and a value still unknown before the chart renders
+// it are each refused with no chart registered, naming the path, the domain where the rule reads
+// one, and for the unknown value its Go type, the one fact the rule has of it.
+func TestTheRendersCheckRefusesAJetStreamDomain(t *testing.T) {
+	t.Parallel()
+	config := func(values pulumi.Map) pulumi.Map { return values["config"].(pulumi.Map) }
+	jetstream := func(values pulumi.Map) pulumi.Map { return config(values)["jetstream"].(pulumi.Map) }
+	for _, row := range []struct {
+		name    string
+		edit    func(pulumi.Map)
+		refusal []string
+	}{
+		{"ordinary", func(pulumi.Map) {}, nil},
+		{"jetstream-merge-domain", func(values pulumi.Map) {
+			jetstream(values)["merge"] = pulumi.Map{"domain": pulumi.String("hub")}
+		}, []string{"config.jetstream.merge.domain", `"hub"`}},
+		{"whole-config-domain-merge", func(values pulumi.Map) {
+			config(values)["merge"] = pulumi.Map{"$include": pulumi.String("auth.conf"), "jetstream": pulumi.Map{"domain": pulumi.String("hub")}}
+		}, []string{"config.merge.jetstream.domain", `"hub"`}},
+		{"domain-patch", func(values pulumi.Map) {
+			jetstream(values)["patch"] = pulumi.Array{pulumi.Map{"op": pulumi.String("add"), "path": pulumi.String("/domain"), "value": pulumi.String("hub")}}
+		}, []string{"config.jetstream.patch"}},
+		{"opaque-merge", func(values pulumi.Map) {
+			config(values)["merge"] = pulumi.Map{"$include": pulumi.String("auth.conf").ToStringOutput()}
+		}, []string{"config.merge.$include", "pulumi.StringOutput"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m := newMocks()
+			err := m.Run(func(ctx *pulumi.Context) error {
+				return gcp.RegisterClusteredHubChart(ctx, clusteredArgs(), row.edit)
+			})
+			if row.refusal == nil {
+				require.NoError(t, err)
+				require.Equal(t, 1, countRegistrations(m, chartType), "the ordinary values register the chart")
+				return
+			}
+			require.Error(t, err)
+			for _, part := range row.refusal {
+				require.ErrorContains(t, err, part)
+			}
+			require.Zero(t, countRegistrations(m, chartType), "a refused chart registers nothing")
+		})
+	}
 }

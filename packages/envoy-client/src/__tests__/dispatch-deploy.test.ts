@@ -45,8 +45,6 @@ async function cli(argv: readonly string[]) {
       readText: () => {
         throw new Error("this call reads no file");
       },
-      // The deploy write is keyed, so the stand-in answers behind Dispatch's keyed layer, which
-      // names the write's key back on each 2xx, as Dispatch's own answers do.
       fetchImpl: Object.assign(
         keyedLayer(
           async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
@@ -58,11 +56,11 @@ async function cli(argv: readonly string[]) {
               query: url.search,
               body: request.method === "POST" ? await request.json() : null,
             });
-            if (url.pathname !== "/api/v1/deploys")
+            if (url.pathname !== "/api/v2/deploys")
               return Response.json({ error: "unexpected route" }, { status: 500 });
             return request.method === "POST"
-              ? Response.json({ deploy }, { status: 201 })
-              : Response.json({ repo: deploy.repo, deploys: [deploy] });
+              ? Response.json(deploy, { status: 201 })
+              : Response.json({ items: [deploy], total: 1, limit: 200, offset: 0 });
           }
         ),
         { preconnect: fetch.preconnect }
@@ -72,6 +70,7 @@ async function cli(argv: readonly string[]) {
   return { code, output, requests, ledger: join(root, "sessions", "deploy-cli", "results.jsonl") };
 }
 
+// If this test fails because it is brittle, delete it.
 test("a valid deploy dry-run writes nothing and an invalid one journals its refusal", async () => {
   const result = await cli([...record, "--dry-run"]);
   expect(result.code, result.output).toBe(0);
@@ -95,7 +94,7 @@ test("a valid deploy dry-run writes nothing and an invalid one journals its refu
   }
 });
 
-test("dispatch deploy posts only its five fields and JSON is the whole wire answer", async () => {
+test("dispatch deploy posts only its five fields and JSON is the deploy it recorded", async () => {
   const result = await cli([
     ...record,
     "--deployed-at",
@@ -109,7 +108,7 @@ test("dispatch deploy posts only its five fields and JSON is the whole wire answ
   expect(result.requests).toEqual([
     {
       method: "POST",
-      path: "/api/v1/deploys",
+      path: "/api/v2/deploys",
       query: "",
       body: {
         repo: deploy.repo,
@@ -126,7 +125,12 @@ test("dispatch deploys reads each program's build and prints its source and link
   const result = await cli(["deploys", "--repo", deploy.repo]);
   expect(result.code, result.output).toBe(0);
   expect(result.requests).toEqual([
-    { method: "GET", path: "/api/v1/deploys", query: "?repo=acme%2Fwidgets", body: null },
+    {
+      method: "GET",
+      path: "/api/v2/deploys",
+      query: "?repo=acme%2Fwidgets&limit=200&offset=0",
+      body: null,
+    },
   ]);
   for (const value of [deploy.program, commit, deploy.deployed_at, deploy.source, deploy.url])
     expect(result.output).toContain(value);

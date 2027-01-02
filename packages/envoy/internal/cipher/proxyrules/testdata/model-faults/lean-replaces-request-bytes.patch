@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Link.lean
++++ b/packages/envoy/internal/cipher/proxyrules/lean/Airlock/Link.lean
+@@ -97,6 +97,8 @@
+ def requestJ (r : Request) : J :=
++  let path := String.join ((CipherBytes.utf8Segments r.path).map fun (c, bytes) =>
++    if c.isSome then bytes else CipherBytes.fromUnicode "�")
+   .obj [("connectHost", .str r.connectHost), ("connectPort", .num r.connectPort),
+     ("sni", .str r.sni), ("hostHeader", .str r.hostHeader), ("method", .str r.method),
+-    ("path", .str r.path), ("rawPath", .str r.rawPath),
++    ("path", .str path), ("rawPath", .str r.rawPath),
+     ("headers", .arr (r.headers.map fun (k, v) => .arr [.str k, .str v])),
+     ("query", .str r.query), ("body", .str r.body)]

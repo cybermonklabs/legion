@@ -1,25 +1,56 @@
-/**
- * What `Inbox.test.tsx` and `Inbox.reading-view.test.tsx` both render and read the Inbox page
- * with: the page under a history the test chooses, the rows it lists, the address it writes, and
- * a window width the test can move while it is mounted.
- */
-import { spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, spyOn } from "bun:test";
+import type {
+  InboxRow,
+  Issue,
+  IssueDetails,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
+import { Button } from "@legion/design/ui";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
-import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
+import { MemoryRouter } from "react-router-dom";
 import type { Commits } from "../../__tests__/commits";
 import { api } from "../../api/client";
-import type { InboxRow, Issue, IssueDetails, MyRepliesResponse, MyReplyRow } from "../../api/types";
+import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "../../api/inbox-one-read";
+import { inboxKey, inboxQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { DIALOG_SCOPE } from "../../hooks/keymap";
+import {
+  INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_SPLIT_WIDTH,
+  INBOX_TIGHT_HEAD_QUERY,
+  PHONE_VIEWPORT_QUERY,
+} from "../../hooks/useDialog";
+import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
-import { type InboxRoute, parseInboxSearch } from "../refs/routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { DIALOG_SCOPE } from "../shell/keymap";
-import { READING_PANE_QUERY } from "../shell/useDialog";
+import { PageReadTogether } from "../refs/reference-reads-together";
 import { Inbox } from "./Inbox";
-import { issueAsk } from "./inbox-fixture";
+import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
+import { type InboxRoute, parseInboxSearch } from "./inbox-route";
+
+export function seedAsksReadBefore(client: QueryClient, asks: readonly InboxRow[]): void {
+  client.setQueryDefaults(inboxKey, { staleTime: Number.POSITIVE_INFINITY });
+  for (const waitingOn of [INBOX_WAITING_ON_ME, INBOX_WAITING_ON_ANYONE]) {
+    client.setQueryData(inboxQuery(waitingOn).queryKey, [...asks]);
+  }
+}
+
+export async function openSelectionActions(user: UserEvent) {
+  await user.click(screen.getByRole("button", { name: "More selection actions" }));
+  return within(screen.getByRole("dialog", { name: "More selection actions" }));
+}
+
+export async function selectionActions(user: UserEvent, name: string) {
+  const inLine =
+    screen.queryAllByRole("button", { name }).length > 0 ||
+    screen.queryAllByLabelText(name).length > 0;
+  return inLine ? screen : await openSelectionActions(user);
+}
 
 export function inboxIssue(
   id: string,
@@ -36,7 +67,6 @@ export function inboxIssue(
   });
 }
 
-/** The narrow `Issue` a PATCH answers with, for an inbox row's issue. */
 export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
   return {
     advances: [],
@@ -47,6 +77,7 @@ export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
     closed_at: null,
     created_at: row.created_at,
     created_by: { id: "alice", kind: "user" },
+    due_date: null,
     external_links: [],
     key: row.issue_key ?? "",
     labels: [],
@@ -54,6 +85,7 @@ export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
     number: 3,
     parent: null,
     blocked_by: [],
+    needs: [],
     plan_artifact_id: "artifact-plan",
     decisions_artifact_id: "",
     primary_artifact_id: "artifact-3",
@@ -72,64 +104,89 @@ export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
   };
 }
 
-/** The address the Inbox is on, and a way back through the history it has written. */
 export function RouteProbe() {
-  const location = useLocation();
-  const navigate = useNavigate();
+  const { pathname, search } = usePageAddress();
+  const { back } = useHistoryEntry();
   return (
     <>
-      <output data-testid="location">{`${location.pathname}${location.search}`}</output>
-      <button onClick={() => navigate(-1)} type="button">
-        History back
-      </button>
+      <output data-testid="location">{`${pathname}${search}`}</output>
+      <Button onClick={back}>History back</Button>
     </>
   );
 }
 
-/** One entry of the history `renderInbox` starts from: a path, or a location with its state. */
+export function filterAddress(): string {
+  return (screen.getByTestId("location").textContent ?? "")
+    .replace(/([?&])item=[^&]*(&|$)/, (_, before: string, after: string) =>
+      after === "&" ? before : ""
+    )
+    .replace(/\?$/, "");
+}
+
+function OnlyOnInboxPath({ children }: { children: ReactNode }): ReactNode {
+  const { pathname } = usePageAddress();
+  return pathname === "/" ? children : null;
+}
+
 type InitialEntry = NonNullable<ComponentProps<typeof MemoryRouter>["initialEntries"]>[number];
 
-/** The list of cards as the Peek drawer mounts it (`InboxDrawer`): a filter the host holds
- *  itself, starting from the address the test opens on and never written back to it, every
- *  narrowing reported to that host, and the keys on the dialog's scope. */
 function DrawerHostedInbox(): ReactNode {
-  const { search } = useLocation();
+  const { search } = usePageAddress();
   const [filter, setFilter] = useState<InboxRoute>(() => parseInboxSearch(search));
   return (
     <Inbox filter={filter} keymapScope={DIALOG_SCOPE} onFilterChange={setFilter} pane={false} />
   );
 }
 
-/** `route` is the whole history when it is a list, the last entry being where the reader is:
- *  whether a filter change replaces its entry or pushes one is only visible from a history that
- *  has something underneath it. An entry may carry the state its history entry holds, as one the
- *  reader reloads onto does. `runtime` is for the tests whose reading column opens a
- *  document: that column mounts `ProofDocument`, which wants the document runtime and the
- *  margin the app shell gives it, and every other test's column shows a card and needs
- *  neither. `commits` records each commit of the Inbox; it has no one value a host passes, so
- *  each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
- *  mounts it (`DrawerHostedInbox`): the one screen that draws a question's card in its row, where
- *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
- *  rows that drive a card in its row drive that list. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
+    asksReadBefore,
+    beside,
+    client,
     commits,
+    main = false,
     pane = true,
+    pageReads = false,
+    routed = false,
     runtime,
-  }: { commits?: Commits<null>; pane?: boolean; runtime?: DocumentRuntimeValue } = {}
+  }: {
+    asksReadBefore?: readonly InboxRow[];
+    // biome-ignore lint/plugin/free-element-prop: a test puts an element of its own beside the Inbox, as the render of Testing Library takes any element
+    beside?: ReactNode;
+    client?: QueryClient;
+    commits?: Commits<null>;
+    main?: boolean;
+    pane?: boolean;
+    pageReads?: boolean;
+    routed?: boolean;
+    runtime?: DocumentRuntimeValue;
+  } = {}
 ) {
   const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const list = pane ? <Inbox /> : <DrawerHostedInbox />;
-  const inbox = (
+  const queryClient =
+    client ??
+    new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+  if (asksReadBefore !== undefined) seedAsksReadBefore(queryClient, asksReadBefore);
+  const drawn = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const page = routed ? <OnlyOnInboxPath>{drawn}</OnlyOnInboxPath> : drawn;
+  const list = main ? (
+    <main id="main-content" tabIndex={-1}>
+      {page}
+    </main>
+  ) : (
+    page
+  );
+  const content = (
     <KeymapProvider>
       <RouteProbe />
+      {beside}
       {commits === undefined ? list : <commits.Recorded host={null}>{list}</commits.Recorded>}
     </KeymapProvider>
   );
+  const inbox = pageReads ? <PageReadTogether page="/">{content}</PageReadTogether> : content;
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
       <QueryClientProvider client={queryClient}>
@@ -150,25 +207,64 @@ export function headings(): string[] {
   return screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent ?? "");
 }
 
-/** The rows' ask ids in DOM order: the order the reader sees. */
 export function rowIds(): string[] {
   return [...document.querySelectorAll("[data-inbox-row]")].map(
     (row) => row.getAttribute("data-inbox-row") ?? ""
   );
 }
 
-/** An hour from now, as the server stores it: inside any snooze window the reader can pick. */
 export function soon(hours = 3): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
 }
 
-/** A width the test can move while the Inbox is mounted, which `widenToReadingPane` cannot:
- *  happy-dom answers `matchMedia` from its own window, but it delivers no `change` to a list
- *  made before `setViewport`, so a column already standing never hears the viewport narrow.
- *  This is the stub `__tests__/responsive-shell.test.tsx` installs - one object per query,
- *  answering `matches` for the query it was asked - with the one addition a move needs: it keeps
- *  the listeners `useMediaQuery` registers, so `setWidth` delivers the `change` a browser sends.
- */
+export function setInboxViewport(size: { width: number; height?: number }): () => void {
+  const window_ = window as unknown as {
+    happyDOM: { setViewport(size: { width: number; height?: number }): void };
+    innerWidth: number;
+  };
+  const was = { height: window.innerHeight, width: window_.innerWidth };
+  window_.happyDOM.setViewport(size);
+  return () => window_.happyDOM.setViewport(was);
+}
+
+export const PHONE_LAYOUT_WIDTH = INBOX_SPLIT_WIDTH - 2;
+
+export function inPhoneLayoutByDefault(): void {
+  let restore: (() => void) | undefined;
+  beforeEach(() => {
+    restore = setInboxViewport({ width: PHONE_LAYOUT_WIDTH });
+  });
+  afterEach(() => {
+    cleanup();
+    restore?.();
+  });
+}
+
+export function inColumnsByDefault(): void {
+  let restore: (() => void) | undefined;
+  beforeEach(() => {
+    restore = widenToReadingPane();
+  });
+  afterEach(() => {
+    cleanup();
+    restore?.();
+  });
+}
+
+export function columnPickReadsByDefault(): void {
+  let reads: { mockRestore(): void }[] = [];
+  beforeEach(() => {
+    reads = [mockIssueReads(), mockCommentThreadReads([])];
+  });
+  afterEach(() => {
+    for (const read of reads) read.mockRestore();
+  });
+}
+
+export function widenToReadingPane(): () => void {
+  return setInboxViewport({ width: 1440 });
+}
+
 export function movableReadingPaneWidth(width: number): {
   restore: () => void;
   setWidth: (next: number) => void;
@@ -184,7 +280,11 @@ export function movableReadingPaneWidth(width: number): {
       addListener: () => {},
       dispatchEvent: () => true,
       get matches() {
-        return query === READING_PANE_QUERY && now >= 1280;
+        return (
+          (query === PHONE_VIEWPORT_QUERY && now < 768) ||
+          (query === INBOX_PHONE_VIEWPORT_QUERY && now < INBOX_SPLIT_WIDTH) ||
+          (query === INBOX_TIGHT_HEAD_QUERY && now >= INBOX_SPLIT_WIDTH && now < 1280)
+        );
       },
       media: query,
       onchange: null,
@@ -204,14 +304,17 @@ export function movableReadingPaneWidth(width: number): {
   };
 }
 
-/** One row by its ask id: a short row holds no card, so there is no `ask-<id>` to find it by. */
+export function alertsSaying(words: string): HTMLElement[] {
+  const alerts = screen.queryAllByRole("alert");
+  return alerts.filter((alert) => alert.textContent?.includes(words) === true);
+}
+
 export function shortRow(askId: string): HTMLElement {
   const row = document.querySelector<HTMLElement>(`[data-inbox-row="${askId}"]`);
   if (row === null) throw new Error(`${askId} row missing`);
   return row;
 }
 
-/** The ask ids of the rows marked selected: exactly one, or the test has found a second. */
 export function selectedIds(): string[] {
   return [...document.querySelectorAll('[data-inbox-selected="true"]')].map(
     (row) => row.getAttribute("data-inbox-row") ?? ""
@@ -222,12 +325,21 @@ export function address(): string {
   return screen.getByTestId("location").textContent ?? "";
 }
 
-/** The pane reads one field of the question's issue: whether it is closed. */
-export function mockIssueReads() {
-  return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
+export function onChangeAnswer(): boolean {
+  const focused = document.activeElement;
+  return (
+    focused?.matches("[data-ask-change-answer]") === true &&
+    screen.getByTestId("inbox-pane").contains(focused)
+  );
 }
 
-/** A read of the reader's threads as `GET /api/v1/me/replies` answers it. */
+export function mockIssueReads() {
+  return spyOn(api, "getIssue").mockResolvedValue({
+    assignee: null,
+    closed_at: null,
+  } as unknown as IssueDetails);
+}
+
 function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return {
     as_of: "2026-10-12T02:00:00Z",
@@ -238,17 +350,23 @@ function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
   };
 }
 
-/** The Inbox's own thread read (`inboxThreadsQuery`), held until the test lands it: the read the
- *  page makes once the sign-in read has answered, which a reload or a link can see land after
- *  the asks'. Every other replies read - an owner's unread set - answers at once with nothing. */
-export function holdThreadsRead(): {
+export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
   land: (rows: readonly MyReplyRow[]) => Promise<void>;
+  refuse: (error: Error) => Promise<void>;
+  nextRead: () => {
+    requested: Promise<void>;
+    land: (rows: readonly MyReplyRow[]) => Promise<void>;
+  };
   restore: () => void;
 } {
-  const held = Promise.withResolvers<MyRepliesResponse>();
-  const read = spyOn(api, "listMyReplies").mockImplementation((page) =>
-    page.state === "inbox" ? held.promise : Promise.resolve(threadsReadOf([]))
-  );
+  let held = Promise.withResolvers<MyRepliesResponse>();
+  let handled = held.promise.catch(() => undefined);
+  let requested = Promise.withResolvers<void>();
+  const read = spyOn(api, "listMyReplies").mockImplementation((page) => {
+    if (page.state !== state) return Promise.resolve(threadsReadOf([]));
+    requested.resolve();
+    return held.promise;
+  });
   return {
     land: async (rows) => {
       await act(async () => {
@@ -257,5 +375,50 @@ export function holdThreadsRead(): {
       });
     },
     restore: () => read.mockRestore(),
+    refuse: async (error) => {
+      await act(async () => {
+        held.reject(error);
+        await handled;
+      });
+    },
+    nextRead: () => {
+      held = Promise.withResolvers<MyRepliesResponse>();
+      handled = held.promise.catch(() => undefined);
+      requested = Promise.withResolvers<void>();
+      const response = held;
+      return {
+        requested: requested.promise,
+        land: async (rows) => {
+          await act(async () => {
+            response.resolve(threadsReadOf(rows));
+            await response.promise;
+          });
+        },
+      };
+    },
   };
+}
+
+export function markOf(id: string): HTMLElement {
+  const marks = document.querySelectorAll<HTMLElement>(
+    `[data-inbox-row="${id}"] [role="checkbox"]`
+  );
+  const [mark] = marks;
+  if (mark === undefined || marks.length > 1) throw new Error(`${id} has ${marks.length} marks`);
+  return mark;
+}
+
+export function mockPeople() {
+  return spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }, { login: "bob" }]);
+}
+
+export async function handOnFromMenu(
+  user: UserEvent,
+  scope: HTMLElement,
+  login: string
+): Promise<void> {
+  await user.click(await within(scope).findByRole("button", { name: "More actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: /^Hand this question to/ }));
+  const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
+  await user.click(await within(picker).findByRole("option", { name: new RegExp(`^${login}`) }));
 }

@@ -7,9 +7,6 @@ import (
 	"unicode/utf8"
 )
 
-// Escaped writes each character that does not print as a Go escape and each byte that is not
-// UTF-8 as \xNN, keeps every printable character and a backslash as they are, and with max 0 cuts
-// nothing.
 func TestEscapedWritesEveryCharacterThatDoesNotPrintAsAnEscape(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"plain café.md", "plain café.md"},
@@ -31,8 +28,6 @@ func TestEscapedWritesEveryCharacterThatDoesNotPrintAsAnEscape(t *testing.T) {
 	}
 }
 
-// With max above 0 the text is at most max bytes, cut after the last character or escape that
-// leaves room for the ellipsis, so no escape and no character is cut in two.
 func TestEscapedCutsBetweenEscapesAndCharacters(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
@@ -50,7 +45,6 @@ func TestEscapedCutsBetweenEscapesAndCharacters(t *testing.T) {
 	}
 }
 
-// Every code point comes out printable: no character a terminal acts on passes raw.
 func TestEscapedLeavesNothingThatDoesNotPrint(t *testing.T) {
 	for r := rune(0); r <= unicode.MaxRune; r++ {
 		if r >= 0xd800 && r <= 0xdfff {

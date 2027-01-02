@@ -13,23 +13,14 @@ import (
 	"testing"
 )
 
-// SourceCall is one call in the files a source walk reads, as SourceCalls hands it on: the
-// function that holds it (Owner, a method by its receiver's type), the file and line it stands at
-// (At), the call, and Text, which is a node's source.
 type SourceCall struct {
 	Owner, At string
 	Call      *ast.CallExpr
 	Text      func(ast.Node) string
 }
 
-// shownCallees are how a call of ghroute.Shown reads in the source: by its own name inside
-// internal/ghroute, and by its package's name in cmd/legion.
 var shownCallees = []string{"Shown", "ghroute.Shown"}
 
-// SourceCalls is every call in the non-test files glob matches, in each function's body. It is
-// the one walk every package's refusal paths (shownPaths) and formatting places (FormatSites)
-// read, so a file or a receiver form one of them reaches the other reaches too. A glob matching no
-// non-test file is refused: the walk would have read nothing.
 func SourceCalls(t *testing.T, glob string) []SourceCall {
 	t.Helper()
 	files, err := filepath.Glob(glob)
@@ -92,13 +83,6 @@ func SourceCalls(t *testing.T, glob string) []SourceCall {
 	return calls
 }
 
-// shownPaths is every call of ghroute.Shown in the non-test files glob matches (SourceCalls), the
-// refusal paths that put a value a person gave into a refusal, each keyed by the function that
-// makes it (a method by its receiver's type) and the source of its place argument (a literal, or
-// a variable such as repositoryTarget's kind), with the file and line it stands at. It is read
-// from the source, so a call added to the code is a path here without anyone listing it. A place
-// two calls of one function share would key both as one, and is refused; so is a source holding
-// no call at all, since rows held to it would test nothing.
 func shownPaths(t *testing.T, glob string) map[string]string {
 	t.Helper()
 	paths := map[string]string{}
@@ -121,24 +105,6 @@ func shownPaths(t *testing.T, glob string) map[string]string {
 	return paths
 }
 
-// FormatSites is every place among calls that quotes or formats a value without ghroute.Shown,
-// keyed `fn: <place>`, fn the function that holds it, a method by its receiver's type:
-//   - each strconv.Quote call (`fn: strconv.Quote(<arg>)`);
-//   - each errors.New call whose text is no literal (`fn: errors.New(<arg>)`);
-//   - each fmt call whose format is no literal (`fn: <the call's function> format <format>`), whose
-//     arguments no reading can hold to a verb;
-//   - each argument a %s, %v, %q, %x, %X or %w verb of an fmt call's literal format formats (`fn:
-//     %q <arg>`) but a literal, a ghroute.Shown call or a position (ordinalArgument);
-//   - each cannotPlace call whose name is neither a ghroute.Shown call nor a literal (`fn:
-//     cannotPlace(<name>)`);
-//   - and each piece of a cannotPlace call's why, read as the "+" of its pieces, that is neither a
-//     literal, a ghroute.Shown call nor an fmt.Sprintf call, whose format and arguments the fmt
-//     case reads on its own (`fn: cannotPlace why <piece>`): an fmt.Sprint piece, whose arguments
-//     no format holds to a verb, is reported whole.
-//
-// A format or a text built only of literals joined with "+" is a literal. A place that stands
-// more than once in one function is keyed with its count (`(5 places)`). The value of each key is
-// where the place stands.
 func FormatSites(calls []SourceCall) map[string]string {
 	sites, found := map[string]string{}, map[string][]string{}
 	for _, c := range calls {
@@ -199,9 +165,6 @@ func FormatSites(calls []SourceCall) map[string]string {
 	return sites
 }
 
-// RequireReviewed fails t unless every place sites holds (FormatSites) is one reviewed, the table
-// named table, holds with the reason its value is none a person typed, and every place reviewed
-// holds is still in sites. A sites holding no place at all is refused: the walk read nothing.
 func RequireReviewed(t *testing.T, sites, reviewed map[string]string, table string) {
 	t.Helper()
 	if len(sites) == 0 {
@@ -220,8 +183,6 @@ func RequireReviewed(t *testing.T, sites, reviewed map[string]string, table stri
 	t.Logf("%d places format a value without ghroute.Shown, each reviewed", len(sites))
 }
 
-// literalString is expr's value when expr is a string literal or literals joined with "+", and
-// whether it is.
 func literalString(expr ast.Expr) (string, bool) {
 	switch e := expr.(type) {
 	case *ast.BasicLit:
@@ -246,7 +207,6 @@ func literalString(expr ast.Expr) (string, bool) {
 	return "", false
 }
 
-// sumPieces is expr read as the "+" of its pieces, each piece that is no "+" itself.
 func sumPieces(expr ast.Expr) []ast.Expr {
 	switch e := expr.(type) {
 	case *ast.ParenExpr:
@@ -259,7 +219,6 @@ func sumPieces(expr ast.Expr) []ast.Expr {
 	return []ast.Expr{expr}
 }
 
-// formatVerbs is the verb of each argument format formats, in order; %% takes none.
 func formatVerbs(format string) []rune {
 	var verbs []rune
 	runes := []rune(format)

@@ -1,3 +1,5 @@
+/** @stack real margin comment on the live document, plus the fake registry; lands on the live view,
+ *  whose frames come from the relay; a registry change after load must reach the open page */
 import {
   agentIn,
   expectAgent,
@@ -15,20 +17,13 @@ import {
   untitledShort,
 } from "./agent-name";
 import { setLiveSessions, setSessionLive } from "./agents";
-import { askCard } from "./inbox-pane";
+import { apiPath } from "./api-path";
+import { openedTurnThread } from "./editor";
+import { askCard, openCardMore } from "./inbox-pane";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * One agent component draws every agent the app shows (dispatch://INFRA-440). What is left here
- * is the rows a recording cannot answer: the margin thread on the live document, the registry's
- * own read count, and a rename and a stop arriving while the page watches. What the component
- * draws over one fixed answer is in `agent-name.stub.e2e.ts`, and the three sessions both files
- * are read over are in `agent-name.ts`.
- */
-
 // SLOW(>=2s): the seed's session writes and four page views - the issue, the Conversation, the
-// Inbox and the margin - which are the four places the row holds the component to.
 test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment show the agent's current name, whether it runs, and a live link", async ({
   browser,
 }) => {
@@ -37,8 +32,6 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
   try {
     const page = await alice.newPage();
 
-    // Claimed by: the running holder by its current title with the owner suffix, the stopped
-    // holder by the title it stamped.
     await page.goto(`/issues/${seeded.runIssue}`);
     const runClaim = page.getByTestId("issue-claim");
     await expectAgent(runClaim, runId, { hidden: runStamped, name: runCurrent, running: true });
@@ -49,25 +42,22 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
       running: false,
     });
 
-    // Conversation turns, the untitled agent by its short id.
     await page.goto(`/issues/${seeded.runIssue}/conversation`);
-    await expectAgent(messageTurn(page, seeded.runMessage), runId, {
+    await expectAgent(await openedTurnThread(page, messageTurn(page, seeded.runMessage)), runId, {
       hidden: runStamped,
       name: runCurrent,
       running: true,
     });
-    await expectAgent(messageTurn(page, seeded.stopMessage), stopId, {
+    await expectAgent(await openedTurnThread(page, messageTurn(page, seeded.stopMessage)), stopId, {
       name: stopStamped,
       running: false,
     });
-    await expectAgent(messageTurn(page, seeded.untitledMessage), untitledId, {
-      name: untitledShort,
-      running: false,
-    });
+    await expectAgent(
+      await openedTurnThread(page, messageTurn(page, seeded.untitledMessage)),
+      untitledId,
+      { name: untitledShort, running: false }
+    );
 
-    // Inbox ask cards: the asker's copy-handles button stays, and the live link sits beside it,
-    // never inside it. The card is the pane's, beside the list from 1280 px (INFRA-575) and in
-    // place of it below (INFRA-5200), so each question is read on the card its row opens.
     await page.goto("/");
     for (const [askId, id, name, running] of [
       [seeded.runAsk, runId, runCurrent, true],
@@ -75,21 +65,22 @@ test("Claimed by, a Conversation turn, an Inbox ask card and a margin comment sh
     ] as const) {
       const card = await askCard(page, askId);
       await expectAgent(card, id, { name, running });
-      const live = card.getByRole("link", {
-        exact: true,
-        name: `Open live conversation with ${name}`,
-      });
+      const live = card
+        .locator("[data-ask-byline] [data-byline-name]")
+        .getByRole("link", { exact: true, name });
+      await expect(live).toBeVisible();
       await expect(live).toHaveAttribute("href", livePath(id));
       expect(await live.evaluate((link) => link.closest("button") === null)).toBe(true);
+      const more = card.locator("[data-ask-card-head] [data-ask-more]");
+      await expect(more).toHaveAttribute("aria-expanded", "false");
+      const handles = await openCardMore(card);
       await expect(
-        card.getByRole("button", {
-          expanded: false,
-          name: new RegExp(name.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")),
-        })
+        handles.getByRole("menuitem", { exact: true, name: `Copy session ID ${id}` })
       ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(handles).toBeHidden();
     }
 
-    // Margin comments, each in its opened thread.
     await page.goto(`/issues/${seeded.runIssue}/spec`);
     const runThread = await openMarginThread(page, seeded.runComment);
     await expectAgent(runThread, runId, { hidden: runStamped, name: runCurrent, running: true });
@@ -120,78 +111,68 @@ test("the live link opens that agent's conversation, running or not", async ({ b
     await expect(stopLink).toBeVisible();
     await stopLink.click();
     await expect(page).toHaveURL(new RegExp(`${livePath(stopId)}$`));
-    // The live page knows only the route's id and the registry, so a stopped agent reads by its
-    // short id there; the id in the URL is what says the right conversation opened.
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(stopShort);
   } finally {
     await alice.close();
   }
 });
 
-test("the page reads the agent list once, asks nothing per agent, and shows a rename and a stop without a reload", async ({
+// SLOW(>=2s): the seed's session writes, the Conversation loaded, and two polls moved on the
+test("the page reads its agents' states together, asks nothing per agent, and shows a rename and a stop without a reload", async ({
   browser,
 }) => {
-  // The open page learns of a rename and then of a stop only from the shell's 15 s registry
-  // poll, which this row's page clock fires: no row-level timeout is needed for it.
   const seeded = await seed();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    const registryReads: string[] = [];
+    const statesReads: URL[] = [];
+    const listReads: string[] = [];
     const perAgentReads: string[] = [];
     page.on("request", (request) => {
-      const path = new URL(request.url()).pathname;
-      if (path === "/api/v1/agents") {
-        registryReads.push(path);
-      } else if (path.startsWith("/api/v1/agents/")) {
-        perAgentReads.push(path);
+      const url = new URL(request.url());
+      const path = apiPath(url.pathname);
+      if (path === "agents/states") {
+        statesReads.push(url);
+      } else if (path === "agents") {
+        listReads.push(url.pathname);
+      } else if (path === "known-sessions" || path?.startsWith("agents/")) {
+        perAgentReads.push(url.pathname);
       }
     });
     await page.goto(`/issues/${seeded.runIssue}/conversation`);
     const claim = agentIn(page.getByTestId("issue-claim"), runId);
     await expect(claim).toHaveAttribute("data-agent-state", "running");
-    await expect(agentIn(messageTurn(page, seeded.stopMessage), stopId)).toHaveAttribute(
-      "data-agent-state",
-      "not-running"
-    );
-    await expect(agentIn(messageTurn(page, seeded.untitledMessage), untitledId)).toBeVisible();
-    expect(registryReads).toHaveLength(1);
+    const runTurn = await openedTurnThread(page, messageTurn(page, seeded.runMessage));
+    const stopTurn = await openedTurnThread(page, messageTurn(page, seeded.stopMessage));
+    const untitledTurn = await openedTurnThread(page, messageTurn(page, seeded.untitledMessage));
+    await expect(agentIn(stopTurn, stopId)).toHaveAttribute("data-agent-state", "not-running");
+    await expect(agentIn(untitledTurn, untitledId)).toBeVisible();
+    await expect
+      .poll(() => statesReads.at(-1)?.searchParams.getAll("id").sort())
+      .toEqual([runId, stopId, untitledId].sort());
+    expect(listReads).toEqual([]);
     expect(perAgentReads).toEqual([]);
 
-    // The listener renames the running agent, then drops it: the open page follows both. The page
-    // learns of each only on the shell's 15 s registry poll, which the clock fires rather than
-    // the row waiting it out; each jump also trips the live socket's own 15 s silence check, so
-    // the tab reconnects, which changes neither count below (a reconnect reads no agent).
     await setLiveSessions([{ session_id: runId, title: "Running agent (renamed)" }]);
     await page.clock.fastForward(15_000);
-    // TanStack's notifyManager batches its delivery on a zero-delay page timer.
     await page.clock.runFor(1);
     await expect(claim).toContainText("Running agent (renamed)");
-    await expect(agentIn(messageTurn(page, seeded.runMessage), runId)).toContainText(
-      "Running agent (renamed)"
-    );
+    await expect(agentIn(runTurn, runId)).toContainText("Running agent (renamed)");
     await setSessionLive(runId, false);
     await page.clock.fastForward(15_000);
     await page.clock.runFor(1);
-    await expect(claim).toHaveAttribute("data-agent-state", "not-running");
-    await expect(claim.getByRole("img", { exact: true, name: "Not running" })).toBeVisible();
+    const stopped = agentIn(messageTurn(page, seeded.runMessage), runId);
+    await expect(stopped).toHaveAttribute("data-agent-state", "not-running");
+    await expect(stopped.getByRole("img", { exact: true, name: "Not running" })).toBeVisible();
+    expect(listReads).toEqual([]);
     expect(perAgentReads).toEqual([]);
   } finally {
     await alice.close();
   }
 });
 
-// The ask card's provenance line holds the turn, the asker's copy-handles button with the live
-// link beside it, and the time. On a phone the live link's 44 px touch box and "Waiting on you"
-// leave the asker's name a few letters ("Le…") unless the asker gets a line of its own.
-//
-// It stayed on the real stack after a measurement, not by the exclusion rules: moved to the
-// stubbed layer it read `scrollWidth` 144 against `clientWidth` 116 and failed, because the
-// claim is a text measurement and a stubbed page paints before its web fonts have loaded, where
-// the real stack's server round trips give them the time. A row whose claim is a width needs a
-// settled font, and this layer is faster than that.
-test("on a phone the ask card's asker reads its whole name beside Waiting on you and the live link @phone", async ({
+test("on a phone the ask card's asker reads its whole name beside the live link, and names no turn of the reader's own @phone", async ({
   browser,
 }) => {
   const seeded = await seed();
@@ -199,15 +180,13 @@ test("on a phone the ask card's asker reads its whole name beside Waiting on you
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    // The card of the row the reader opens: below 1280 px it is read in place of the list.
     const card = await askCard(page, seeded.runAsk);
-    await expect(card.getByTestId(`turn-${seeded.runAsk}`)).toHaveText("Waiting on you");
-    await expect(
-      card.getByRole("link", { exact: true, name: `Open live conversation with ${runCurrent}` })
-    ).toBeVisible();
+    await expect(card.getByTestId(`turn-${seeded.runAsk}`)).toHaveCount(0);
     const name = card
-      .getByRole("button", { expanded: false, name: /Running agent \(current\)/ })
-      .locator(`[title="${runCurrent} · ${runId}"]`);
+      .locator("[data-ask-byline] [data-byline-name]")
+      .getByRole("link", { exact: true, name: runCurrent });
+    await expect(name).toBeVisible();
+    await expect(name).toHaveAttribute("href", livePath(runId));
     await expect(name).toHaveText(runCurrent);
     const fits = await name.evaluate((element) => ({
       client: element.clientWidth,

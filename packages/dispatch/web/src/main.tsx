@@ -1,37 +1,42 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import "./first-route";
+import "./features/shell/hear-keys-first";
+
+import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
-import { DispatchQueryClient, queryRetry, queryRetryDelay } from "./api/query-client";
+import { BackgroundBudget } from "./api/background-budget";
+import { oneTaskNotifications } from "./api/notify-scheduler";
+import { exposeQueryActivity, TEST_HOOKS } from "./api/query-activity";
+import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
+import { limitBackgroundReads } from "./api/read-purpose";
 import { App } from "./app";
-import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
+import { KeepIssueParameter, KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
+import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
+import { CONVERSATION_TODAY, THREADS_TAB } from "./features/refs/page-routes";
 import {
   DeploymentResilience,
   installChunkFailureRecovery,
 } from "./features/shell/DeploymentResilience";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
+import { observeBrowserTimings } from "./lib/browser-timings";
+import { observeFirstLoadPresses } from "./lib/first-load";
+import { observeResourceReads } from "./lib/read-observation";
+import { loadRum, readRumConfig } from "./lib/rum";
+import { routeAt } from "./route-loaders";
 import "./styles.css";
 
-// Never two requests in flight for one read: an invalidation during a fetch fetches again once it
-// settles; and a search that ran past the server's bound is sent again only when the reader asks,
-// never on the focus below, a reconnect or a refresh of the live feed (`api/query-client.ts`).
-const queryClient = new DispatchQueryClient({
-  defaultOptions: {
-    queries: {
-      // Two quick retries for a transient failure, none for a 401, and the sign-in check's
-      // EVENT_HEAD_UNAVAILABLE for as long as it lasts (`queryRetry`), each after the wait a
-      // server refusing excess load asks for (`Retry-After`, `queryRetryDelay`), or 500 ms.
-      retry: queryRetry,
-      retryDelay: queryRetryDelay,
-      // The live socket's event feed is the source of freshness; a stale query still gets
-      // invalidated the moment a relevant event arrives. This just avoids an unconditional
-      // refetch-on-mount for data the feed keeps current.
-      refetchOnWindowFocus: true,
-      staleTime: 30_000,
-    },
-  },
-});
+const notifications = oneTaskNotifications();
+notifyManager.setScheduler(notifications);
+
+limitBackgroundReads(new BackgroundBudget());
+
+const queryClient = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+
+if (TEST_HOOKS) {
+  exposeQueryActivity(queryClient, notifications.queued);
+}
 
 const root = document.getElementById("root");
 if (root === null) {
@@ -40,6 +45,16 @@ if (root === null) {
 
 installChunkFailureRecovery();
 
+if (routeAt(window.location.pathname)?.markdown) void warmMarkdownRenderer().catch(() => undefined);
+
+observeFirstLoadPresses();
+observeResourceReads();
+const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
+if (rumConfig !== undefined) {
+  observeBrowserTimings();
+  loadRum(rumConfig);
+}
+
 createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
@@ -47,7 +62,11 @@ createRoot(root).render(
         <DeploymentResilience />
         <ErrorBoundary region="Dispatch">
           <KeepNewIssuePage>
-            <App />
+            <KeepIssueParameter {...THREADS_TAB}>
+              <KeepIssueParameter {...CONVERSATION_TODAY}>
+                <App />
+              </KeepIssueParameter>
+            </KeepIssueParameter>
           </KeepNewIssuePage>
         </ErrorBoundary>
       </BrowserRouter>

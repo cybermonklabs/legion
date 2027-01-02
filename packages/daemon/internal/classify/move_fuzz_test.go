@@ -7,17 +7,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// moveStep is one push of a random history with moves made again, and whether its head arrives:
-// a head the daemon never sees synchronize is skipped, and the next arrival's synchronize names
-// the move from it. These histories name no sender; the release before's digests were made from
-// them (TestAnArrivalThatNamesNoMoveIsJudgedAsTheReleaseBefore).
 type moveStep struct {
 	push   record.ClassifiedPush
 	arrive bool
 }
 
-// movesMadeAgain is one random history: fresh commits, returns that undo the move before them,
-// and moves made again, each push the implementer's or the review App's.
 func movesMadeAgain(rng *rand.Rand) []moveStep {
 	var steps []moveStep
 	cur, visited := "h0", []string{"h0"}
@@ -60,10 +54,6 @@ func containsHead(heads []string, head string) bool {
 	return false
 }
 
-// moveDeliveries is a history's facts: the reference (each push just before its head), one order
-// of delivery, and the oracle's (the reference with each head a move made again reaches renamed
-// as a fresh commit, named its head back by named). r1 is whether two pushes of the same two heads
-// differ; noop whether a head arrives at the head before it.
 type moveDeliveries struct {
 	reference, order, oracle []runFact
 	named                    map[string]string
@@ -101,7 +91,7 @@ func deliveries(rng *rand.Rand, steps []moveStep, bounded bool) moveDeliveries {
 	d.named = map[string]string{"h0": "h0", "": ""}
 	var facts []runFact
 	var pushes []record.ClassifiedPush
-	var after, earlier []int // per push: the facts before it it may follow, and the earlier push of its two heads
+	var after, earlier []int
 	var pending, oraclePending []runFact
 	id, lastArrival, lastHead := int64(2), 0, "h0"
 	for i, s := range steps {

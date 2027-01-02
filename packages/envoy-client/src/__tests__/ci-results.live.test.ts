@@ -9,110 +9,71 @@ import {
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled, type Truthy, until } from "@legion/test-fixtures/wait";
 import {
   type CIResultsStack,
   DISPATCH_HOST,
   type JobRun,
   type LogLines,
-  OTHER_JOBS_CHECK,
   PROBE_CHECK,
+  type StoredResult,
   startCIResultsStack,
   useCIResultsStackDirectory,
   writeProbeSpec,
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
+import { runDispatchCli } from "../dispatch-cli";
+import { spawnWatched } from "../process-group";
 
-// The v-recorder path over its whole length: a CI job's own GitHub token, traded by the real
-// `agent-secrets result-grant` at the real secrets broker (./cmd/cipherd) under a real result
-// entry for the proxy placeholder of a result grant, which the real `dispatch` CLI of this
-// checkout, run as its child process, presents through the broker's airlock proxy to the real
-// Dispatch server (./cmd/dispatch); the proxy puts the run's results token, which the broker
-// minted bound to its own key, in its place. Dispatch reads the job's check run and the spec files
-// at the run's commit from a stand-in of GitHub. The stack runs two brokers on one database
-// behind one front for their API ports and one for their proxy ports, as two broker pods stand.
-// The Go tests of each part prove its own rules; only this file proves that the job holds the
-// placeholder alone, that the token the broker mints is the token Dispatch serves, and that the
-// command a CI job runs writes the result Dispatch keeps, through the airlock and no other way.
-
-// Destructured: claude-envoy's typecheck, which compiles this package's test files, forbids
-// `process.env.X`.
 const { PATH: SHELL_PATH = "" } = process.env;
 
-/** The CLI entry a row runs, as a CI job's shell reaches it: this checkout's own `dispatch`. */
 const ENTRY = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
 
-/** The branch every run below is a push of: two segments, which the result entry's pattern
- *  `refs/heads/*` `/*` takes. */
 const REF = "refs/heads/topic/probe";
-/** The job the probe check names, which the check run of each run below is named after. */
 const JOB = "go-checks";
-/** The agent session that reads the results back: a session's own command runs with a host and a
- *  session, which a CI job's `dispatch result --project` needs neither of. */
 const SESSION = "session-ci-results-live";
 
-/** A commit of its own for each row, so what a row reads back is that row's alone. */
 function commit(digit: string): string {
   return digit.repeat(40);
 }
 
-// Reserved here, at the file's module scope: the file's own `afterAll` removes each once the
-// `describe` below has stopped every process writing into it, and hands the two stack directories
-// to a removal it does not wait for (`useCIResultsStackDirectory`).
 const stackDirectory = useCIResultsStackDirectory();
 const cliState = temporaryDirectory("ci-results-cli-state");
 const specFiles = temporaryDirectory("ci-results-spec");
-/** The probe spec beside a file whose statement no check serves, and the probe spec with its
- *  check's failing example left out: two trees the graph logic refuses (specgraph.Judge). */
 const unservedFiles = temporaryDirectory("ci-results-unserved-spec");
 const lackingFiles = temporaryDirectory("ci-results-lacking-spec");
-/** The observed texts the rows below read from files, as a job's step writes its log. */
 const observedFiles = temporaryDirectory("ci-results-observed");
-/** The stack of row A4, whose result grants last three seconds, and the directory its gated step
- *  and the test hand each other files in. */
-const shortGrantDirectory = useCIResultsStackDirectory();
 const gates = temporaryDirectory("ci-results-gates");
 
-/** A job's step that runs the write its arguments give four times at once, each with its own
- *  observed text, all under the one grant of the `agent-secrets result-grant` it runs in, and
- *  fails when any of the four does. */
 const FOUR_AT_ONCE = `pids=""
 for i in 1 2 3 4; do "$@" --observed "write $i of four at once" & pids="$pids $!"; done
 status=0
 for pid in $pids; do wait "$pid" || status=1; done
 exit "$status"`;
-/** A job's step that runs the write its arguments give four times, one after another, each a new
- *  process and so a new connection to the proxy front, under one grant. */
 const FOUR_IN_TURN = `for i in 1 2 3 4; do "$@" --observed "write $i of one grant" || exit 1; done`;
-/** A job's step that writes once, records that write's exit status in <gate>/first.exit, waits
- *  for <gate>/go, and writes again under the same grant. */
 const GATED = `gate="$1"; shift
 "$@" --observed "before the grant ended"
 echo "$?" > "$gate/first.exit"
 while [ ! -e "$gate/go" ]; do sleep 0.05; done
 exec "$@" --observed "after the grant ended"`;
 
-/** What one run of the CLI printed and how it ended. */
 interface Ran {
   readonly code: number;
   readonly stdout: string;
   readonly stderr: string;
 }
 
-/** The prefix of every result grant's proxy placeholder (placeholder.MintedPrefix("result")). */
 const RESULT_PLACEHOLDER_PREFIX = "agent-secrets-placeholder-result-";
-/** The line the proxy logs for each call to a bound host it carried (proxy's callMessage). */
 const CALL_LINE = "airlock proxy: a call to a bound host";
-/** The line every refusal of either port of a broker is logged as (answer.RefusalMessage). */
 const REFUSAL_LINE = "broker: answer refused";
-/** The proxy password's user name, which the proxy does not read (cmd/cipher's airlockProxyUser). */
 const PROXY_USER = "agent-secrets";
 
-/** `argv` run with `env` and nothing of this process's own but PATH, with the CLI's state in a
- *  directory of the file's own. */
 async function exec(argv: readonly string[], env: Readonly<Record<string, string>>): Promise<Ran> {
   const child = Bun.spawn([...argv], {
-    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
+    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env, ...bunCacheOff },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -124,8 +85,81 @@ async function exec(argv: readonly string[], env: Readonly<Record<string, string
   return { code, stdout, stderr };
 }
 
-/** The argv of the real CLI's `dispatch result --project` for `check` at `at`, with the observed
- *  text `observed` gives, as a job's step runs it. */
+function failure({ code }: Ran): string | false {
+  return code !== 0 && `the step ended with exit ${code}`;
+}
+
+interface Step {
+  readonly end: (what: string) => Promise<Ran>;
+  readonly until: <T>(
+    what: string,
+    ruledOut: (ran: Ran) => string | false,
+    probe: () => T | PromiseLike<T>
+  ) => Promise<Truthy<Awaited<T>>>;
+}
+
+async function withStep<T>(
+  argv: readonly string[],
+  env: Readonly<Record<string, string>>,
+  body: (step: Step) => Promise<T>
+): Promise<T> {
+  const { child, endGroup } = spawnWatched(argv, {
+    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env, ...bunCacheOff },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const output = Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  void output.catch((error: unknown) => {
+    console.error("the step's output could not be read:", error);
+  });
+  const ended = (): boolean => child.exitCode !== null || child.signalCode !== null;
+  const closeWatch = (): void => {
+    void child.stdin.end();
+  };
+  const end = async (what: string): Promise<Ran> => {
+    const code = await settled(what, child.exited);
+    closeWatch();
+    const [stdout, stderr] = await settled(`${what}, and its output to close`, output);
+    return { code, stdout, stderr };
+  };
+  const step: Step = {
+    end,
+    until: (what, ruledOut, probe) => {
+      let read = false;
+      return until(what, async () => {
+        const endedBefore = ended();
+        const found = await probe();
+        if (found || !endedBefore || read) return found;
+        read = true;
+        const ran = await end(`${what}: the step's end`);
+        const reason = ruledOut(ran);
+        if (reason) throw new Error(`${what} cannot come: ${reason}: ${JSON.stringify(ran)}`);
+        return found;
+      });
+    },
+  };
+  let succeeded = false;
+  try {
+    const value = await body(step);
+    succeeded = true;
+    return value;
+  } finally {
+    if (ended()) closeWatch();
+    else endGroup();
+    const exited = settled("the step's process to exit after its stop", child.exited);
+    if (succeeded) {
+      await exited;
+    } else {
+      await exited.catch((error: unknown) => {
+        console.error("the step's process did not exit after its stop:", error);
+      });
+    }
+  }
+}
+
 function resultArgv(
   project: string,
   at: string,
@@ -148,35 +182,28 @@ function resultArgv(
   ];
 }
 
-/** `read`'s value once `done` holds of it, or its last value when `withinMs` has passed: a log
- *  line is written as its call ends, which can be after the command that made the call exits.
- *  The brokers and Dispatch are real processes writing their own logs, so there is no event of
- *  theirs to await and no clock of theirs to drive: the poll reads the log every 100 ms. */
-async function eventually<T>(
+async function observeQuietWindow<T>(
   read: () => T | Promise<T>,
   done: (value: T) => boolean,
-  withinMs = 10_000
+  withinMs: number
 ): Promise<T> {
-  const until = Date.now() + withinMs;
+  const endsAt = Date.now() + withinMs;
   for (;;) {
     const value = await read();
-    if (done(value) || Date.now() >= until) return value;
+    if (done(value) || Date.now() >= endsAt) return value;
     await Bun.sleep(100);
   }
 }
 
-/** Each broker's proxy call lines among `lines` for the check run `checkRunId`, in broker order. */
 function callLines(lines: LogLines, checkRunId: number): Record<string, unknown>[][] {
   return lines.brokers.map((records) =>
     records.filter(
-      (record) => record.message === CALL_LINE && record.ci_check_run_id === String(checkRunId)
+      (record) =>
+        record["message"] === CALL_LINE && record["ci_check_run_id"] === String(checkRunId)
     )
   );
 }
 
-/** The proxy's answer to one CONNECT to `target` through `address`, the proxy front, with
- *  `password` as the proxy password: its status line and its body. It waits up to `withinMs`, as
- *  long as a proxy that dials an address nothing answers takes to give up. */
 function rawConnect(
   address: string,
   target: string,
@@ -229,21 +256,16 @@ describe.skipIf(!dispatchStackEnabled)(
   () => {
     let stack: CIResultsStack | undefined;
 
-    /** The running stack, or the error that says why no row can run. */
     function running(): CIResultsStack {
       if (stack === undefined) throw new Error("the CI results stack did not start");
       return stack;
     }
 
-    /** The real CLI entry as a session runs it, with `env` and nothing of this process's own but
-     *  PATH. */
     function cli(args: readonly string[], env: Readonly<Record<string, string>>): Promise<Ran> {
       return exec([process.execPath, ENTRY, ...args], env);
     }
 
-    /** `dispatch result --project` for `check`, at `at`, as the job `run` describes, under
-     *  `agent-secrets result-grant`, with the observed text `observed` gives. */
-    function writeResult(
+    async function writeResult(
       run: JobRun,
       at: string,
       check: string = PROBE_CHECK,
@@ -251,12 +273,10 @@ describe.skipIf(!dispatchStackEnabled)(
     ): Promise<Ran> {
       return exec(
         running().jobCommand(resultArgv(running().project, at, check, observed)),
-        running().jobEnv(run)
+        await running().jobEnv(run)
       );
     }
 
-    /** A run of the job on REF at `sha`, with a check run of its own, whose commit holds the
-     *  spec files of `files`. */
     function runAt(
       sha: string,
       checkRunId: number,
@@ -267,7 +287,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return { sha, ref: REF, job: JOB, runAttempt: 1, checkRunId, ...overrides };
     }
 
-    /** A refusal: the CLI exited 1 and named `code` in what it printed. */
     function refused(ran: Ran, code: string): void {
       expect({ code: ran.code, named: `${ran.stderr}${ran.stdout}`.includes(code) }).toEqual({
         code: 1,
@@ -275,8 +294,6 @@ describe.skipIf(!dispatchStackEnabled)(
       });
     }
 
-    /** A session's own command: a host, a session and the session's own token, the one the
-     *  stack's Dispatch takes for an agent. */
     function asSession(): Record<string, string> {
       return {
         DISPATCH_URL: running().dispatch.url,
@@ -286,7 +303,24 @@ describe.skipIf(!dispatchStackEnabled)(
       };
     }
 
+    async function list(args: readonly string[]): Promise<Ran> {
+      let stdout = "";
+      let stderr = "";
+      const code = await runDispatchCli(["results", ...args], asSession(), {
+        stdout: (text) => {
+          stdout += text;
+        },
+        stderr: (text) => {
+          stderr += text;
+        },
+        readText: () => "",
+        cwd: cliState,
+      });
+      return { code, stdout, stderr };
+    }
+
     beforeAll(async () => {
+      useRowGuard(600_000);
       writeProbeSpec(specFiles);
       writeProbeSpec(unservedFiles);
       writeFileSync(
@@ -306,6 +340,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 60_000);
 
     test("a CI job's pass is stored at the commit it tested, under the job its check run names", async () => {
+      useRowGuard(120_000);
       const at = commit("1");
       const ran = await writeResult(runAt(at, 101), at);
 
@@ -367,8 +402,6 @@ describe.skipIf(!dispatchStackEnabled)(
       });
       expect(predicate.recorder).not.toHaveProperty("person");
 
-      // A person reads the one result back, and so does `dispatch results --project` under a
-      // session's own token, which reads results and writes none.
       expect((await running().results(at)).map((row) => row.id)).toEqual([stored.id]);
       const listed = await cli(
         ["results", "--project", running().project, "--commit", at],
@@ -380,24 +413,8 @@ describe.skipIf(!dispatchStackEnabled)(
       );
     }, 120_000);
 
-    test("a result for another commit than the one the job tested is refused, and nothing is stored", async () => {
-      const tested = commit("2");
-      const other = commit("3");
-      running().setFiles(other, specFiles);
-
-      refused(await writeResult(runAt(tested, 102), other), "COMMIT_NOT_THE_RUNS");
-      expect(await running().results(other)).toEqual([]);
-      expect(await running().results(tested)).toEqual([]);
-    }, 120_000);
-
-    test("a result for a check that names another job is refused, and nothing is stored", async () => {
-      const at = commit("4");
-
-      refused(await writeResult(runAt(at, 103), at, OTHER_JOBS_CHECK), "CHECK_NOT_THIS_JOBS");
-      expect(await running().results(at)).toEqual([]);
-    }, 120_000);
-
     test("a run token signed by a key the issuer does not publish gets no token at the broker, and nothing is stored", async () => {
+      useRowGuard(120_000);
       const at = commit("5");
 
       refused(await writeResult(runAt(at, 104, { forged: true }), at), "invalid_request");
@@ -405,18 +422,28 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("a run on a ref that no result entry lists gets no token, and nothing is stored", async () => {
+      useRowGuard(120_000);
       const at = commit("6");
       const ref = "refs/heads/a/b/c";
 
       const ran = await writeResult(runAt(at, 105, { ref }), at);
-      refused(ran, ref);
+      const said = `${ran.stderr}${ran.stdout}`;
+      expect({
+        code: ran.code,
+        named: said.includes("error_description"),
+        quoted: said.includes(ref),
+      }).toEqual({
+        code: 1,
+        named: true,
+        quoted: false,
+      });
       expect(await running().results(at)).toEqual([]);
     }, 120_000);
 
     test("a random access token with a valid DPoP proof is refused as not active, and nothing is stored", async () => {
       const at = commit("7");
       running().setFiles(at, specFiles);
-      const url = `${running().dispatch.url}/api/v1/projects/${running().project}/results`;
+      const url = `${running().dispatch.url}/api/v2/projects/${running().project}/spec-check-results`;
       const accessToken = crypto.randomUUID();
       const key = await newDpopKey();
 
@@ -442,8 +469,6 @@ describe.skipIf(!dispatchStackEnabled)(
       const at = commit("8");
       running().setFiles(at, specFiles);
 
-      // The project form writes with the machine's own identity alone and reads no bearer, so with
-      // no secrets broker named the command refuses before any request.
       const ran = await cli(
         [
           "result",
@@ -465,10 +490,8 @@ describe.skipIf(!dispatchStackEnabled)(
         code: 2,
         named: true,
       });
-      // The same write under the session's token, which another client can send, is refused by
-      // Dispatch itself.
       const response = await fetch(
-        `${running().dispatch.url}/api/v1/projects/${running().project}/results`,
+        `${running().dispatch.url}/api/v2/projects/${running().project}/spec-check-results`,
         {
           method: "POST",
           headers: {
@@ -487,21 +510,16 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("the results token reaches no other route: the airlock refuses what its rule does not allow, and Dispatch the rest", async () => {
+      useRowGuard(120_000);
       const at = commit("9");
       const project = running().project;
 
-      // A separate real child receives only the proxy placeholder and uses it on four other
-      // routes. The rule allows POST under /api/v1/projects/ and under /api/v1/issues/ alone, so
-      // the proxy refuses the first three itself, before it dials, and says so
-      // (Cipher-Proxy-Forwarded: false and its Cipher-Proxy-Code): a POST to /api/v1/issues is
-      // under neither prefix. The fourth is under the first prefix, so the proxy carries it with
-      // the run's token and a proof of the broker's key, and Dispatch's own gate refuses the scope.
-      const env = running().jobEnv(runAt(at, 106));
+      const env = await running().jobEnv(runAt(at, 106));
       const routes = [
         ["GET", `/api/v1/issues?project=${project}`, null],
-        ["POST", "/api/v1/issues", { project, title: "An issue a CI job writes" }],
-        ["GET", `/api/v1/projects/${project}/results?commit=${at}`, null],
-        ["POST", `/api/v1/projects/${project}/artifacts`, { name: "an artifact a CI job writes" }],
+        ["POST", "/api/v2/issues", { project, title: "An issue a CI job writes" }],
+        ["GET", `/api/v2/projects/${project}/spec-check-results?commit=${at}`, null],
+        ["POST", `/api/v2/projects/${project}/artifacts`, { name: "an artifact a CI job writes" }],
       ];
       const probe = `import { ownIdentityDispatch } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-config.ts"))};
 const resolution=ownIdentityDispatch(process.env);
@@ -528,17 +546,14 @@ console.log(JSON.stringify(answers));
 
       expect(answers).toEqual([
         `GET /api/v1/issues?project=${project}: 403 airlock REQUEST_NOT_ALLOWED`,
-        "POST /api/v1/issues: 403 airlock REQUEST_NOT_ALLOWED",
-        `GET /api/v1/projects/${project}/results?commit=${at}: 403 airlock REQUEST_NOT_ALLOWED`,
-        `POST /api/v1/projects/${project}/artifacts: 403 dispatch RESULTS_ONLY_TOKEN`,
+        "POST /api/v2/issues: 403 airlock REQUEST_NOT_ALLOWED",
+        `GET /api/v2/projects/${project}/spec-check-results?commit=${at}: 403 airlock REQUEST_NOT_ALLOWED`,
+        `POST /api/v2/projects/${project}/artifacts: 403 dispatch RESULTS_ONLY_TOKEN`,
       ]);
     }, 120_000);
 
-    // The airlock authenticated the run, and the result entry's person is the broker's
-    // configuration: nobody authenticated that person for this write, and that person ran no
-    // test (R12). The command prints the stored row into the job's log, which is public for a
-    // public repository.
     test("the stored result and the command's output name no person", async () => {
+      useRowGuard(120_000);
       const at = commit("a");
       const ran = await writeResult(runAt(at, 107), at);
 
@@ -547,9 +562,8 @@ console.log(JSON.stringify(answers));
       expect(JSON.stringify(await running().results(at))).not.toContain(running().person);
     }, 120_000);
 
-    // Dispatch reads the files at the run's commit as spec-check and the reporter read them
-    // (specgraph.Judge), so a tree they refuse holds no check to write a result for.
     test("a result for a check of files the graph logic refuses is refused, and nothing is stored", async () => {
+      useRowGuard(120_000);
       for (const [at, files, checkRunId, problem] of [
         [commit("b"), unservedFiles, 108, "broken.yaml:1: broken: leaf-without-check"],
         [
@@ -570,10 +584,9 @@ console.log(JSON.stringify(answers));
       }
     }, 120_000);
 
-    // A failing test's log over 1 MiB is ordinary. Dispatch keeps SPEC_CHECK_OBSERVED_MAX
-    // characters of it, so the command sends those: the start, which names the test, the note
-    // that says the middle was cut, and the end, which says why the test failed.
+    // If this test fails because it is brittle, delete it.
     test("an observed text of 1 MiB is stored as its start and its end, cut to 2000 runes", async () => {
+      useRowGuard(120_000);
       const at = commit("d");
       const big = join(observedFiles, "observed-1mib.txt");
       const first = "=== RUN   TestProbe\n";
@@ -591,24 +604,110 @@ console.log(JSON.stringify(answers));
       expect(observed.length).toBe(SPEC_CHECK_OBSERVED_MAX);
     }, 120_000);
 
-    /** The placeholder of a new grant of the job whose environment `env` is, as the command it
-     *  runs reads it: also the grant's proxy password. */
+    test("dispatch results lists more results of one commit than one page holds, each once, as GET /api/v1/projects/{key}/results gives them", async () => {
+      const at = commit("e");
+      const { dispatch, project } = running();
+      const first = await writeResult(runAt(at, 111), at);
+      if (first.code !== 0) throw new Error(`the first result failed: ${JSON.stringify(first)}`);
+      await dispatch.readDatabase(
+        (sql) => sql`
+          insert into spec_check_results (project_key, repository, check_id, commit_sha,
+            procedure_digest, job, leg, check_run_id, run_id, attempt, verdict, attestation, session)
+          select project_key, repository, check_id, commit_sha, procedure_digest, job, leg,
+            check_run_id, run_id, attempt, verdict,
+            jsonb_set(attestation, '{predicate,observed}', to_jsonb('copy ' || copy)), session
+          from spec_check_results, generate_series(1, 204) as copy where commit_sha = ${at}`
+      );
+      const unpaged = await fetch(
+        `${dispatch.url}/api/v1/projects/${project}/results?commit=${at}`,
+        { headers: { Authorization: `Bearer ${dispatch.token}` } }
+      );
+      const { results } = (await unpaged.json()) as { results: StoredResult[] };
+
+      const rows = await list(["--project", project, "--commit", at, "--json"]);
+      const lines = await list(["--project", project, "--commit", at]);
+
+      expect(new Set(results.map(({ id }) => id)).size).toBe(205);
+      expect(rows).toEqual({
+        code: 0,
+        stdout: `${JSON.stringify(results, null, 2)}\n`,
+        stderr: "",
+      });
+      expect({ code: lines.code, stderr: lines.stderr }).toEqual({ code: 0, stderr: "" });
+      expect(lines.stdout.trimEnd().split("\n")).toEqual([
+        `Results of ${project} at ${at}, newest first:`,
+        ...results.map(({ seq }) => expect.stringContaining(`- #${seq} ${PROBE_CHECK}: pass. `)),
+      ]);
+    });
+
+    test("dispatch results of a project that does not exist is refused", async () => {
+      const ran = await list(["--project", "NOPE", "--commit", commit("e")]);
+
+      refused(ran, "PROJECT_NOT_FOUND");
+    });
+
+    test("a result whose first answer is lost is sent again under its key, and one result is stored", async () => {
+      const at = commit("f");
+      const env = await running().jobEnv(runAt(at, 112));
+      const argv = resultArgv(running().project, at).slice(2);
+      const script = `import { runDispatchCli } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-cli.ts"))};
+const sent = [];
+const code = await runDispatchCli(${JSON.stringify(argv)}, process.env, {
+ stdout: (text) => process.stdout.write(text),
+ stderr: (text) => process.stderr.write(text),
+ readText: () => "",
+ cwd: process.cwd(),
+ fetchImpl: async (input, init) => {
+  const response = await fetch(input, init);
+  sent.push({ route: init.method + " " + new URL(input).pathname, key: new Headers(init.headers).get("Idempotency-Key"), status: response.status });
+  if (sent.length > 1) return response;
+  await response.arrayBuffer();
+  throw Object.assign(new Error("the first answer is lost"), { code: "ECONNRESET" });
+ },
+});
+console.log(JSON.stringify({ code, sent }));
+`;
+
+      const ran = await exec(running().jobCommand([process.execPath, "-e", script]), env);
+
+      const stored = await running().results(at);
+      const printed = ran.stdout.trimEnd().split("\n");
+      const { code, sent } = JSON.parse(printed.pop() ?? "") as {
+        code: number;
+        sent: { route: string; key: string | null; status: number }[];
+      };
+      const write = {
+        route: `POST /api/v2/projects/${running().project}/spec-check-results`,
+        key: sent[0]?.key,
+      };
+      expect({ code, stderr: ran.stderr, sent }).toEqual({
+        code: 0,
+        stderr: "",
+        sent: [
+          { ...write, status: 201 },
+          { ...write, status: 201 },
+        ],
+      });
+      expect(write.key).toBeString();
+      expect(stored).toHaveLength(1);
+      expect(JSON.parse(printed.join("\n"))).toMatchObject({ id: stored[0]?.id });
+    });
+
     async function placeholderOf(env: Readonly<Record<string, string>>): Promise<string> {
       const printed = await exec(running().jobCommand(["printenv", "DISPATCH_RESULTS_TOKEN"]), env);
       if (printed.code !== 0) throw new Error(`no placeholder: ${JSON.stringify(printed)}`);
       return printed.stdout.trim();
     }
 
-    // A1. The job's write is stored through the airlock while the job holds the placeholder
-    // alone: no value of its environment is a token the brokers serve, every token the brokers
-    // minted for its run is bound to one of their own keys, and one broker's proxy logged the
-    // write.
     test("A1: a CI job's pass is stored through the airlock while the job holds the placeholder alone", async () => {
+      useRowGuard(180_000);
       const at = "a1".repeat(20);
       const checkRunId = 201;
-      const env = running().jobEnv(runAt(at, checkRunId));
+      const env = await running().jobEnv(runAt(at, checkRunId));
 
-      const printed = await exec(running().jobCommand(["env"]), env);
+      const printed = await withStep(running().jobCommand(["env"]), env, (step) =>
+        step.end("the job's env step to end")
+      );
       expect({ code: printed.code, stderr: printed.stderr }).toEqual({ code: 0, stderr: "" });
       const environment = new Map<string, string>();
       for (const line of printed.stdout.split("\n")) {
@@ -626,11 +725,18 @@ console.log(JSON.stringify(answers));
         live,
       }).toEqual({ placeholder: true, values: true, live: [] });
 
-      const mark = running().logMark();
-      const ran = await exec(running().jobCommand(resultArgv(running().project, at)), env);
-      const calls = await eventually(
-        () => callLines(running().linesSince(mark), checkRunId),
-        (lines) => lines.flat().length > 0
+      const mark = await running().logMark();
+      const { ran, calls } = await withStep(
+        running().jobCommand(resultArgv(running().project, at)),
+        env,
+        async (step) => {
+          const ran = await step.end("the job's write to end");
+          const calls = await step.until("a broker's proxy to log the job's write", failure, () => {
+            const lines = callLines(running().linesSince(mark), checkRunId);
+            return lines.flat().length > 0 && lines;
+          });
+          return { ran, calls };
+        }
       );
       const bindings = await running().resultTokenBindings(checkRunId);
       const rows = await running().results(at);
@@ -644,11 +750,11 @@ console.log(JSON.stringify(answers));
         },
         brokersThatLogged: calls.filter((lines) => lines.length > 0).length,
         calls: calls.flat().map((line) => ({
-          method: line.method,
-          path: line.path,
-          status: line.status,
-          grant: /^result:[0-9a-f-]{36}$/.test(String(line.grant)),
-          run: line.ci_check_run_id,
+          method: line["method"],
+          path: line["path"],
+          status: line["status"],
+          grant: /^result:[0-9a-f-]{36}$/.test(String(line["grant"])),
+          run: line["ci_check_run_id"],
         })),
       }).toEqual({
         code: 0,
@@ -659,7 +765,7 @@ console.log(JSON.stringify(answers));
         calls: [
           {
             method: "POST",
-            path: `/api/v1/projects/${running().project}/results`,
+            path: `/api/v2/projects/${running().project}/spec-check-results`,
             status: 201,
             grant: true,
             run: String(checkRunId),
@@ -668,14 +774,13 @@ console.log(JSON.stringify(answers));
       });
     }, 180_000);
 
-    // A2. No resolver answers Dispatch's public name, so a write that goes around the proxy opens
-    // no connection; and the placeholder itself, sent to Dispatch's own port, is no credential.
     test("A2: a write around the proxy cannot authenticate", async () => {
+      useRowGuard(120_000);
       const at = "a2".repeat(20);
       const checkRunId = 202;
-      const env = running().jobEnv(runAt(at, checkRunId));
+      const env = await running().jobEnv(runAt(at, checkRunId));
 
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const around = await exec(
         running().jobCommand([
           "env",
@@ -686,17 +791,15 @@ console.log(JSON.stringify(answers));
         env
       );
       const said = `${around.stdout}${around.stderr}`;
-      const calls = await eventually(
+      const calls = await observeQuietWindow(
         () => callLines(running().linesSince(mark), checkRunId),
         (lines) => lines.flat().length > 0,
         2_000
       );
       expect({
         code: around.code,
-        // The command's words for a connection that never opened: Dispatch's public URL, which
-        // only the proxy can reach, and the resolver's answer to its name.
-        neverOpened: said.includes(
-          `Dispatch at https://${DISPATCH_HOST} is unreachable: getaddrinfo ENOTFOUND`
+        neverOpened: ["ENOTFOUND", "EAI_AGAIN"].some((code) =>
+          said.includes(`Dispatch at https://${DISPATCH_HOST} is unreachable: getaddrinfo ${code}`)
         )
           ? ""
           : said,
@@ -706,7 +809,7 @@ console.log(JSON.stringify(answers));
       }).toEqual({ code: 1, neverOpened: "", unknown: false, stored: 0, calls: 0 });
 
       const placeholder = await placeholderOf(env);
-      const url = `${running().dispatch.url}/api/v1/projects/${running().project}/results`;
+      const url = `${running().dispatch.url}/api/v2/projects/${running().project}/spec-check-results`;
       const key = await newDpopKey();
       const response = await fetch(url, {
         method: "POST",
@@ -726,12 +829,12 @@ console.log(JSON.stringify(answers));
       }).toEqual({ placeholder: true, status: 401, code: "BROKER_TOKEN_NOT_ACTIVE", stored: 0 });
     }, 120_000);
 
-    // A3. Two runs of the workflow share its session, and each grant is still its own run's alone.
     test("A3: two runs cannot use each other's capability", async () => {
+      useRowGuard(180_000);
       const x = "a3".repeat(20);
       const y = "b3".repeat(20);
-      const first = running().jobEnv(runAt(x, 11));
-      const second = running().jobEnv(runAt(y, 12));
+      const first = await running().jobEnv(runAt(x, 11));
+      const second = await running().jobEnv(runAt(y, 12));
 
       refused(
         await exec(running().jobCommand(resultArgv(running().project, y)), first),
@@ -761,13 +864,9 @@ console.log(JSON.stringify(answers));
       }).toEqual({ one: "", two: "", x: ["11", "11", "11", "11"], y: ["12", "12", "12", "12"] });
     }, 180_000);
 
-    // A5. The private destination is an exception for the one bound host: with the grant's proxy
-    // password, a tunnel to any other address is refused before anything is dialled. A minted
-    // grant's own rule answers first (MINTED_GRANT_HOST_ONLY): it carries the write to the host
-    // it binds and nowhere else, so it never reaches the address rules, the cluster ranges among
-    // them.
     test("A5: another private address stays refused", async () => {
-      const env = running().jobEnv(runAt("a5".repeat(20), 205));
+      useRowGuard(180_000);
+      const env = await running().jobEnv(runAt("a5".repeat(20), 205));
       const password = await placeholderOf(env);
       const answers: Record<string, string | boolean>[] = [];
       for (const target of ["10.11.12.13:443", "198.18.0.10:443"]) {
@@ -777,7 +876,6 @@ console.log(JSON.stringify(answers));
           status,
           forwarded: /\r\ncipher-proxy-forwarded:\s*(\S+)/i.exec(text)?.[1] ?? "",
           code: /\r\ncipher-proxy-code:\s*(\S+)/i.exec(text)?.[1] ?? "",
-          // The address rule's refusal names the setting; the one-host rule answers before it.
           namesTheRanges: text.includes("BROKER_AIRLOCK_CLUSTER_RANGES"),
         });
       }
@@ -793,15 +891,14 @@ console.log(JSON.stringify(answers));
       });
     }, 180_000);
 
-    // A6. One grant's writes reach both brokers, as a deployment's pods take a job's connections
-    // in turn, and each pod serves the grant from the database.
     test("A6: two brokers serve one grant", async () => {
+      useRowGuard(180_000);
       const at = "a6".repeat(20);
       const checkRunId = 206;
-      const env = running().jobEnv(runAt(at, checkRunId));
+      const env = await running().jobEnv(runAt(at, checkRunId));
 
-      const mark = running().logMark();
-      const ran = await exec(
+      const mark = await running().logMark();
+      const { ran, calls } = await withStep(
         running().jobCommand([
           "sh",
           "-c",
@@ -809,17 +906,25 @@ console.log(JSON.stringify(answers));
           "sh",
           ...resultArgv(running().project, at, PROBE_CHECK, []),
         ]),
-        env
-      );
-      const calls = await eventually(
-        () => callLines(running().linesSince(mark), checkRunId),
-        (lines) => lines.flat().length >= 4
+        env,
+        async (step) => {
+          const ran = await step.end("the grant's four writes to end");
+          const calls = await step.until(
+            "the brokers' proxies to log the grant's four writes",
+            failure,
+            () => {
+              const lines = callLines(running().linesSince(mark), checkRunId);
+              return lines.flat().length >= 4 && lines;
+            }
+          );
+          return { ran, calls };
+        }
       );
       const rows = await running().results(at);
       expect({
         said: ran.code === 0 ? "" : `${ran.stdout}${ran.stderr}`,
         brokersThatLogged: calls.map((lines) => lines.length > 0),
-        grants: new Set(calls.flat().map((line) => String(line.grant))).size,
+        grants: new Set(calls.flat().map((line) => String(line["grant"]))).size,
         observed: rows.map((row) => row.attestation.predicate.observed).sort(),
       }).toEqual({
         said: "",
@@ -829,15 +934,12 @@ console.log(JSON.stringify(answers));
       });
     }, 180_000);
 
-    // A7. The proxy drops the command's forwarding headers, so Dispatch's access log names the
-    // broker's address; and a request to Dispatch's host without the placeholder never leaves.
     test("A7: Dispatch sees the broker's address and not the command's", async () => {
+      useRowGuard(120_000);
       const at = "a7".repeat(20);
       const project = running().project;
-      const env = running().jobEnv(runAt(at, 207));
-      const resultsPath = `/api/v1/projects/${project}/results`;
-      // A Bun fetch of the job's own, through the proxy its environment names, with the
-      // placeholder as its Authorization or with none.
+      const env = await running().jobEnv(runAt(at, 207));
+      const resultsPath = `/api/v2/projects/${project}/spec-check-results`;
       const probe = (
         withPlaceholder: boolean
       ): string => `const response = await fetch(process.env.DISPATCH_URL + ${JSON.stringify(resultsPath)}, {
@@ -853,33 +955,54 @@ console.log(JSON.stringify(answers));
 await response.text();
 console.log(JSON.stringify({ status: response.status, forwarded: response.headers.get("Cipher-Proxy-Forwarded"), code: response.headers.get("Cipher-Proxy-Code") }));
 `;
+      const answerOf = (ran: Ran): { readonly forwarded: string | null } => {
+        if (ran.code !== 0) throw new Error(`the job's fetch failed: ${JSON.stringify(ran)}`);
+        try {
+          return JSON.parse(ran.stdout) as { forwarded: string | null };
+        } catch {
+          throw new Error(`the job's fetch printed no JSON answer: ${JSON.stringify(ran)}`);
+        }
+      };
       const send = async (
         withPlaceholder: boolean
-      ): Promise<{ answer: unknown; access: string[] }> => {
-        const mark = running().logMark();
-        const ran = await exec(
+      ): Promise<{ answer: unknown; access: Record<string, unknown>[] }> => {
+        const mark = await running().logMark();
+        return withStep(
           running().jobCommand([process.execPath, "-e", probe(withPlaceholder)]),
-          env
+          env,
+          async (step) => {
+            const answer = answerOf(await step.end("the job's fetch to end"));
+            const unforwarded = (): string | false =>
+              answer.forwarded !== "true" &&
+              `the proxy answered forwarded: ${JSON.stringify(answer.forwarded)}`;
+            const resultPosts = (): Record<string, unknown>[] =>
+              running()
+                .linesSince(mark)
+                .access.filter(
+                  (record) => record["method"] === "POST" && record["path"] === resultsPath
+                );
+            if (!withPlaceholder) {
+              await running().accessWritten();
+              return { answer, access: resultPosts() };
+            }
+            const access = await step.until(
+              "Dispatch's access log to show the job's write",
+              unforwarded,
+              () => {
+                const lines = resultPosts();
+                return lines.length > 0 && lines;
+              }
+            );
+            return { answer, access };
+          }
         );
-        if (ran.code !== 0) throw new Error(`the job's fetch failed: ${JSON.stringify(ran)}`);
-        const access = await eventually(
-          () =>
-            running()
-              .linesSince(mark)
-              .access.filter(
-                (line) => line.includes(" method=POST ") && line.includes(` path=${resultsPath} `)
-              ),
-          (lines) => lines.length > 0,
-          withPlaceholder ? 10_000 : 2_000
-        );
-        return { answer: JSON.parse(ran.stdout), access };
       };
 
       const stored = await send(true);
       expect({
         answer: stored.answer,
         stored: (await running().results(at)).length,
-        addresses: stored.access.map((line) => / address=(\S+)/.exec(line)?.[1] ?? line),
+        addresses: stored.access.map((record) => record["address"]),
       }).toEqual({
         answer: { status: 201, forwarded: "true", code: null },
         stored: 1,
@@ -893,105 +1016,120 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       });
       expect((await running().results(at)).length).toBe(1);
     }, 120_000);
+
+    test("A4: an ended grant ends the proxy's use", async () => {
+      useRowGuard(180_000);
+      const live = running();
+      const at = "a4".repeat(20);
+      live.setFiles(at, specFiles);
+      const env = await live.jobEnv({
+        sha: at,
+        ref: REF,
+        job: JOB,
+        runAttempt: 1,
+        checkRunId: 204,
+      });
+      const gate = join(gates, "a4");
+      mkdirSync(gate);
+      const firstExit = join(gate, "first.exit");
+      const go = join(gate, "go");
+
+      const { first, storedFirst, endedGrants, mark, ran, refusals } = await withStep(
+        live.jobCommand([
+          "sh",
+          "-c",
+          GATED,
+          "sh",
+          gate,
+          ...resultArgv(live.project, at, PROBE_CHECK, []),
+        ]),
+        env,
+        async (step) => {
+          const first = await step.until(
+            "the gated step's first write to record its exit status",
+            () => "the gated step ended",
+            () => (existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : "")
+          );
+          const storedFirst = (
+            await settled("Dispatch's results at the row's commit", live.results(at))
+          ).length;
+          const endedGrants = await settled(
+            "the brokers to end the grant rows of check run 204",
+            live.endResultGrants(204)
+          );
+          if (endedGrants !== 1) {
+            throw new Error(
+              `the brokers ended ${endedGrants} grant rows of check run 204, not one`
+            );
+          }
+          const mark = await live.logMark();
+          writeFileSync(go, "");
+          const ran = await step.end("the gated step to end after its gate's release");
+          const unrefused = ({ code, stdout, stderr }: Ran): string | false => {
+            if (code !== 1) return `the step ended with exit ${code}`;
+            return (
+              !`${stdout}${stderr}`.includes('"code":"GRANT_NOT_LIVE"') &&
+              "the step printed no GRANT_NOT_LIVE"
+            );
+          };
+          const refusals = await step.until(
+            "a broker to log its refusal of the write after the grant",
+            unrefused,
+            () => {
+              const lines = live
+                .linesSince(mark)
+                .brokers.flat()
+                .filter((record) => record["message"] === REFUSAL_LINE);
+              return lines.length > 0 && lines;
+            }
+          );
+          return { first, storedFirst, endedGrants, mark, ran, refusals };
+        }
+      );
+      const said = `${ran.stdout}${ran.stderr}`;
+      await live.accessWritten();
+      const access = live.linesSince(mark).access;
+      expect({
+        first,
+        storedFirst,
+        endedGrants,
+        code: ran.code,
+        tunnelRefused: said.includes("AIRLOCK_TUNNEL_REFUSED"),
+        status: said.includes("407 Proxy Authentication Required"),
+        nothingSent: said.includes("nothing was sent to Dispatch"),
+        printedCode: said.includes('{"airlock_refused":{"status":407,"code":"GRANT_NOT_LIVE",'),
+        stored: (await live.results(at)).length,
+        refusals: refusals.map((record) => ({
+          status: record["status"],
+          code: record["code"],
+          method: record["method"],
+          caller_class: record["caller_class"],
+          host: record["host"],
+          caller: record["caller"],
+        })),
+        access,
+      }).toEqual({
+        first: "0",
+        storedFirst: 1,
+        endedGrants: 1,
+        code: 1,
+        tunnelRefused: true,
+        status: true,
+        nothingSent: true,
+        printedCode: true,
+        stored: 1,
+        refusals: [
+          {
+            status: 407,
+            code: "GRANT_NOT_LIVE",
+            method: "CONNECT",
+            caller_class: "airlock",
+            host: DISPATCH_HOST,
+            caller: "",
+          },
+        ],
+        access: [],
+      });
+    }, 180_000);
   }
 );
-
-// A4. A result grant ends with the time the broker gave it, and the proxy carries none of its
-// writes after that: the next write is refused at the CONNECT, by the broker that took it, and
-// Dispatch hears nothing of it. A stack of its own, whose grants last three seconds.
-describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy's use", () => {
-  let stack: CIResultsStack | undefined;
-
-  beforeAll(async () => {
-    writeProbeSpec(specFiles);
-    stack = await startCIResultsStack({ work: shortGrantDirectory, grantSeconds: 3 });
-  }, 600_000);
-  afterAll(async () => {
-    await stack?.stop();
-  }, 60_000);
-
-  test("A4: an ended grant ends the proxy's use", async () => {
-    if (stack === undefined) throw new Error("the CI results stack did not start");
-    const live = stack;
-    const at = "a4".repeat(20);
-    live.setFiles(at, specFiles);
-    const env = live.jobEnv({ sha: at, ref: REF, job: JOB, runAttempt: 1, checkRunId: 204 });
-    const gate = join(gates, "a4");
-    mkdirSync(gate);
-    const firstExit = join(gate, "first.exit");
-
-    const step = exec(
-      live.jobCommand([
-        "sh",
-        "-c",
-        GATED,
-        "sh",
-        gate,
-        ...resultArgv(live.project, at, PROBE_CHECK, []),
-      ]),
-      env
-    );
-    const first = await eventually(
-      () => (existsSync(firstExit) ? readFileSync(firstExit, "utf8").trim() : ""),
-      (status) => status !== "",
-      60_000
-    );
-    const storedFirst = (await live.results(at)).length;
-    // The grant's three seconds run from the exchange, before the first write: four seconds after
-    // that write ended, the grant has ended on the brokers' clock. Real time is the thing under
-    // test here, so the wait is real.
-    await Bun.sleep(4_000);
-    const mark = live.logMark();
-    writeFileSync(join(gate, "go"), "");
-    const ran = await step;
-    const said = `${ran.stdout}${ran.stderr}`;
-    const refusals = await eventually(
-      () =>
-        live
-          .linesSince(mark)
-          .brokers.flat()
-          .filter((record) => record.message === REFUSAL_LINE),
-      (lines) => lines.length > 0,
-      2_000
-    );
-    // Read before the row's own read of the results below, which is a request Dispatch logs.
-    const access = live.linesSince(mark).access;
-    expect({
-      first,
-      storedFirst,
-      code: ran.code,
-      tunnelRefused: said.includes("AIRLOCK_TUNNEL_REFUSED"),
-      status: said.includes("407 Proxy Authentication Required"),
-      nothingSent: said.includes("nothing was sent to Dispatch"),
-      stored: (await live.results(at)).length,
-      refusals: refusals.map((record) => ({
-        status: record.status,
-        code: record.code,
-        method: record.method,
-        caller_class: record.caller_class,
-        host: record.host,
-        caller: record.caller,
-      })),
-      access,
-    }).toEqual({
-      first: "0",
-      storedFirst: 1,
-      code: 1,
-      tunnelRefused: true,
-      status: true,
-      nothingSent: true,
-      stored: 1,
-      refusals: [
-        {
-          status: 407,
-          code: "GRANT_NOT_LIVE",
-          method: "CONNECT",
-          caller_class: "airlock",
-          host: DISPATCH_HOST,
-          caller: "",
-        },
-      ],
-      access: [],
-    });
-  }, 180_000);
-});

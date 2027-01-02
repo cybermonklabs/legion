@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -11,15 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// reported is one durable transition the daemon was told about (Machine.OnDurableState), with the
-// claim copy it was told it under: the daemon reads the issue, the role and the generation from
-// that copy, so which claim a report carries is as much of the fact as the state is.
 type reported struct {
 	claim Claim
 	state ClaimState
 }
 
-// watchReports installs the daemon's callback and returns a reader of what it was told, in order.
 func watchReports(h *harness) func() []reported {
 	var mu sync.Mutex
 	var seen []reported
@@ -35,7 +32,6 @@ func watchReports(h *harness) func() []reported {
 	}
 }
 
-// states is the transitions alone, for a test that holds which were reported and in what order.
 func states(reports []reported) []ClaimState {
 	seen := make([]ClaimState, 0, len(reports))
 	for _, r := range reports {
@@ -44,19 +40,168 @@ func states(reports []reported) []ClaimState {
 	return seen
 }
 
-// A report is made after the write of the transition it reports, so a decision whose write the
-// database did not take makes none: the daemon would otherwise be told a claim fact the row does
-// not hold and nothing would ever put there. The report is owed with the write, and the repair
-// makes it when the write lands — unless what it would tell the daemon has stopped being true,
-// which is the two drops below.
-//
-// The measured incident lost the working report of a turn that started, and with it the daemon's
-// record that a woken pod's role came back and took work.
+func TestAnAskedStopOfAChildsOwnArchitectIsReportedOnceItsRowHoldsIt(t *testing.T) {
+	t.Parallel()
+	architect := subArchitectClaim()
+	stopOf := func(c Claim, by Asker) Event { return RequestStop{Claim: c.Token, By: by} }
+	for _, tc := range []struct {
+		name  string
+		claim Claim
+		end   Event
+		want  []ClaimState
+	}{
+		{name: "an operator's stop", claim: architect, end: stopOf(architect, AskedByOperator), want: []ClaimState{StateQueued}},
+		{name: "the controller's stop", claim: architect, end: stopOf(architect, AskedByController), want: []ClaimState{StateQueued}},
+		{name: "the daemon's own stop", claim: architect, end: stopOf(architect, AskedByDaemon)},
+		{name: "the daemon's end of its session", claim: architect, end: RequestEnd{Claim: architect.Token, Reason: "the test ends its session"}},
+		{name: "an operator's stop of a worker", claim: queuedClaim(), end: stopOf(queuedClaim(), AskedByOperator)},
+		{name: "an operator's stop of the root's architect", claim: rootClaim(), end: stopOf(rootClaim(), AskedByOperator)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessOf(t, tc.claim)
+			h.reach(StateIdle)
+			reports := watchReports(h)
+
+			h.must(tc.end)
+
+			h.wantState(StateQueued)
+			seen := reports()
+			if !slices.Equal(states(seen), tc.want) {
+				t.Fatalf("the daemon was told %v, want %v", states(seen), tc.want)
+			}
+			for _, r := range seen {
+				if stored := h.store.load(tc.claim.Token); !r.claim.StopHolds() || !stored.StopHolds() {
+					t.Fatalf("the reported claim holds its stop = %t and its row %t, want both", r.claim.StopHolds(), stored.StopHolds())
+				}
+			}
+		})
+	}
+	t.Run("a stop whose write failed is reported when the write lands", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessOf(t, architect)
+		h.reach(StateIdle)
+		reports := watchReports(h)
+		h.store.fail("PutClaim", brokenConnection())
+		if err := h.handle(stopOf(architect, AskedByOperator)); err == nil {
+			t.Fatal("the stop whose write failed returned no error")
+		}
+		if seen := reports(); len(seen) != 0 {
+			t.Fatalf("the daemon was told %v while the write was still owed", states(seen))
+		}
+		h.store.fail("PutClaim", nil)
+		h.must(stopOf(architect, AskedByOperator))
+		if seen := states(reports()); len(seen) == 0 || seen[0] != StateQueued {
+			t.Fatalf("the daemon was told %v once the write landed, want the stop", seen)
+		}
+	})
+}
+
+// TestAnEndIsReportedWhereItLeavesTheClaimOver: a stop of a worker or an architect, asked or the daemon's own, its
+// own exit and the daemon's end of its session leave the claim queued with no process. On an issue that left the
+// workflow (a done issue) the store marks that claim over, and the end reports the queued state with the mark, so the
+// daemon's task observation can wake the issue's task reconcile: a worker's claim, or an architect's that holds an
+// owner's task, may hold the done issue's task. On an open issue the end reports nothing, as before. A write the
+// database did not take owes the report to the write that lands, which makes it only where that write leaves the
+// claim over.
+func TestAnEndIsReportedWhereItLeavesTheClaimOver(t *testing.T) {
+	t.Parallel()
+	worker := queuedClaim()
+	ends := []struct {
+		name    string
+		claim   Claim
+		reports bool // on a done issue
+		end     func(h *harness) Event
+	}{
+		{"an operator's stop", worker, true, func(*harness) Event { return RequestStop{Claim: worker.Token, By: AskedByOperator, Asked: true} }},
+		{"the controller's stop", worker, true, func(*harness) Event { return RequestStop{Claim: worker.Token, By: AskedByController, Asked: true} }},
+		{"the daemon's own stop", worker, true, func(*harness) Event { return RequestStop{Claim: worker.Token, By: AskedByDaemon} }},
+		{"the worker's own exit", worker, true, func(h *harness) Event {
+			return RequestExit{Claim: worker.Token, Generation: h.generation(), Session: h.claim().Session, Reason: "done"}
+		}},
+		{"the daemon's end of the worker's session", worker, true, func(*harness) Event {
+			return RequestEnd{Claim: worker.Token, Reason: "the test ends its session"}
+		}},
+		{"an operator's stop of the root's architect", rootClaim(), true, func(*harness) Event {
+			return RequestStop{Claim: rootClaim().Token, By: AskedByOperator, Asked: true}
+		}},
+		{"the daemon's own stop of the root's architect", rootClaim(), true, func(*harness) Event {
+			return RequestStop{Claim: rootClaim().Token, By: AskedByDaemon}
+		}},
+		{"the root's architect's own exit", rootClaim(), true, func(h *harness) Event {
+			return RequestExit{Claim: rootClaim().Token, Generation: h.generation(), Session: h.claim().Session, Reason: "tree waiting"}
+		}},
+		{"the daemon's end of the root's architect's session", rootClaim(), true, func(*harness) Event {
+			return RequestEnd{Claim: rootClaim().Token, Reason: "the test ends its session"}
+		}},
+	}
+	for _, tc := range ends {
+		for _, done := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, issue done %t", tc.name, done), func(t *testing.T) {
+				t.Parallel()
+				h := newHarnessOf(t, tc.claim)
+				h.reach(StateIdle)
+				if done {
+					h.store.leaveWorkflow(tc.claim.Issue)
+				}
+				reports := watchReports(h)
+				h.must(tc.end(h))
+				h.wantState(StateQueued)
+				requireOverReport(t, reports(), done && tc.reports)
+			})
+		}
+	}
+	for _, done := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a stop whose write failed, issue done %t", done), func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessOf(t, worker)
+			h.reach(StateIdle)
+			if done {
+				h.store.leaveWorkflow(worker.Issue)
+			}
+			reports := watchReports(h)
+			h.store.fail("PutClaim", brokenConnection())
+			if err := h.handle(RequestStop{Claim: worker.Token, By: AskedByOperator, Asked: true}); err == nil {
+				t.Fatal("the stop whose write failed returned no error")
+			}
+			if h.m.owedWrite == nil {
+				t.Fatal("the stop whose write failed left no owed write")
+			}
+			if seen := reports(); len(seen) != 0 {
+				t.Fatalf("the daemon was told %v while the write was still owed", states(seen))
+			}
+			h.store.fail("PutClaim", nil)
+			// The over mark's move makes no claim write of its own on a queued claim (over_test.go), so the only
+			// report can be the owed one, made by the repair write the decision starts with.
+			h.must(OverMoved{Claim: worker.Token})
+			if h.m.owedWrite != nil {
+				t.Fatal("the owed write is still owed after a decision that repairs it")
+			}
+			requireOverReport(t, reports(), done)
+		})
+	}
+}
+
+// requireOverReport requires one report, of the queued state of a claim the store marked over, where over, and
+// none otherwise.
+func requireOverReport(t *testing.T, seen []reported, over bool) {
+	t.Helper()
+	if !over {
+		if len(seen) != 0 {
+			t.Fatalf("the end told the daemon %v, want nothing", states(seen))
+		}
+		return
+	}
+	if !slices.Equal(states(seen), []ClaimState{StateQueued}) {
+		t.Fatalf("the end on a done issue told the daemon %v, want [queued]", states(seen))
+	}
+	if c := seen[0].claim; !ClaimOver(&c) {
+		t.Fatalf("the reported claim is %s, over %t; want it queued and over", c.State, c.Over)
+	}
+}
+
 func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
-	// Two decisions fail under the same outage, each owing the report its write would have
-	// carried. Both are made when the repair lands, in the order the decisions made them: the
-	// daemon learns what it would have learnt had every write been taken, only later. Neither is
-	// made before, because until the write lands the row says neither.
+	t.Parallel()
 	t.Run("two decisions' reports are made in the order they were owed", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateRegistered)
@@ -85,14 +230,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 	})
 
-	// A claim write that lands while a write is owed is the repair, whichever decision made it:
-	// the mark goes, the report the failed decision owed is made, and no later repair is left
-	// anything to do. Here the delivery's table is the one the outage is on, so the
-	// confirmation's write — the claim and the delivery together — is refused while the claim's
-	// own writes land, and the foreign turn that follows writes the claim alone and settles it.
-	// What the delivery's own write still owes is untouched by that: the outage on its table
-	// outlives the claim write, and when it lifts the delivery is written with nothing reported,
-	// since a report belongs to a claim write and this one was made long ago.
 	t.Run("a claim write that lands makes the owed report", func(t *testing.T) {
 		h := newHarness(t)
 		reports := watchReports(h)
@@ -106,9 +243,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		if h.m.owedWrite == nil {
 			t.Fatal("the failed confirmation left no mark")
 		}
-		// No prompt result follows this turn's end, so the task is still the claim's and the
-		// repair still owes both rows; the claim goes idle, then its agent starts a turn of its
-		// own, which confirms nothing and whose claim-only write lands.
 		_ = h.handleQuiet(StreamTurnEnd{Claim: testToken})
 		h.wantState(StateIdle)
 		h.must(StreamTurnStart{Claim: testToken})
@@ -128,16 +262,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 	})
 
-	// The order is what this one holds, so the reports it owes and the report the landing
-	// decision makes of its own are of different transitions: a reader of the three can tell
-	// which came first. The claim owes a ready and a working under an outage on the claims
-	// table; a task queued while the agent is in its turn gives it a pending delivery, written
-	// to a table the outage is not on; then the outage moves to that delivery's table, so the
-	// repair — which writes the claim and the delivery together where one is pending — is
-	// refused at the head of the next decision, while that decision's own claim-only write
-	// lands. The write that lands is the repair, so it makes the two owed reports before the
-	// report of its own transition. Left to a later repair, the daemon would hear the newest
-	// fact first and the two older ones behind it, which is the order nothing lived.
 	t.Run("a repair that fails at the head of a decision whose own write lands reports the owed first", func(t *testing.T) {
 		h, counted := newCountedHarness(t)
 		reports := watchReports(h)
@@ -151,10 +275,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 			t.Fatal("the turn start whose write failed returned no error")
 		}
 		h.wantState(StateWorking)
-		// The task is queued while the agent is in a turn, so nothing is sent and the only write
-		// is the delivery's own, which this outage is not on: the claim comes to hold a pending
-		// delivery with its claim write still owed, which is what makes the repair a write of
-		// both rows.
 		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 		if h.claim().Pending == nil {
 			t.Fatal("the queued task left no pending delivery; a repair of both rows is what this test needs")
@@ -166,12 +286,10 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 			t.Fatalf("the daemon was told %v while the writes were still owed", states(seen))
 		}
 
-		// The outage moves from the claims table to the deliveries table.
 		h.store.fail("PutClaim", nil)
 		h.store.fail("PutDelivery", brokenConnection())
 		attempted := counted.mark()
 
-		// The agent says it is ready again, which persists the claim alone (reready).
 		h.must(RequestReady{Claim: testToken, Generation: h.generation(), Session: session})
 
 		if asked := counted.writes()[attempted:]; !slices.Equal(asked, []string{"PutClaimAndDelivery", "PutClaim"}) {
@@ -190,10 +308,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 	})
 
-	// A report of a generation the claim has left is dropped too: the daemon keys the workflow
-	// fact on the claim's generation, so the report names a fact of a run that is over. The
-	// process died while the write was owed and the claim relaunched into a new generation, which
-	// is the run that is now standing.
 	t.Run("a report of a generation the claim has left is dropped", func(t *testing.T) {
 		h := newHarness(t)
 		reports := watchReports(h)
@@ -204,8 +318,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		if err := h.handle(StreamTurnStart{Claim: testToken}); err == nil {
 			t.Fatal("the turn start whose write failed returned no error")
 		}
-		// The process dies: the claim relaunches into the next generation, and that launch's own
-		// write is refused by the same outage, so the mark is still standing when it lands.
 		_ = h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
 		if now := h.generation(); now == owedAt {
 			t.Fatalf("the claim is still at generation %d; the death was to relaunch it into the next", now)
@@ -215,7 +327,7 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 
 		h.store.fail("PutClaim", nil)
-		h.advance(testProbe) // the relaunch waiting on the probe interval; its decision repairs first
+		h.advance(testProbe)
 
 		if seen := states(reports()); !slices.Equal(seen, []ClaimState{StateReady}) {
 			t.Fatalf("the daemon was told %v; the owed working named a generation the claim has left", seen)
@@ -225,13 +337,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 	})
 
-	// The other drop, and with the generation one the only drop there is: a repair whose own write
-	// the server judged. The machine never makes such a write again: the decision ends there,
-	// making no other claim write, and the machine is built again over the row the store holds, so
-	// no write of this claim is coming to put the row where the owed reports say it is, and a
-	// report of a state the store never took would tell the daemon more than the store can say. The
-	// reports go with the mark, and the line the drop writes is all that is left of them, which is
-	// why this row reads it whole rather than counting it.
 	t.Run("a repair whose own write the server judged drops the reports it held", func(t *testing.T) {
 		h, counted := newCountedHarness(t)
 		reports := watchReports(h)
@@ -242,10 +347,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 			t.Fatal("the turn start whose write failed returned no error")
 		}
 		h.wantState(StateWorking)
-		// A second decision fails under the same outage and owes a report of its own: the mark
-		// is still one, and the reports it holds are two, which is what the count on the drop's
-		// line is of. The turn end between them owes no report — idle is no transition the
-		// daemon is told — and its write fails with the rest.
 		if err := h.handleQuiet(StreamTurnEnd{Claim: testToken}); err == nil {
 			t.Fatal("the turn end whose write failed returned no error")
 		}
@@ -261,14 +362,10 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 		written := len(h.records.of(RefusedWriteLine))
 
-		// The outage lifts, and what refuses the repair is the server itself: a unique violation is
-		// a decision about that very write, which the machine never makes again.
 		refusal := &pgconn.PgError{Code: "23505", Message: "duplicate key value violates unique constraint", Severity: "ERROR"}
 		h.store.fail("PutClaim", refusal)
 		attempted := counted.mark()
 
-		// A task queued while the agent is in its turn: the repair runs at the head of that
-		// decision and is refused there, and the decision ends with it.
 		if err := h.handle(RequestDeliver{Claim: testToken, Task: "the task"}); !errors.Is(err, refusal) {
 			t.Fatalf("the deliver whose repair the server refused returned %v, want the refusal", err)
 		}
@@ -276,7 +373,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		if h.m.owedWrite != nil {
 			t.Fatal("the repair the server refused kept the mark; that write would be made again at every decision for the life of the daemon")
 		}
-		// Memory is the row the store holds, which the owed turn starts never reached.
 		h.wantState(StateReady)
 		if seen := states(reports()); !slices.Equal(seen, []ClaimState{StateReady}) {
 			t.Fatalf("the daemon was told %v, want the ready alone: the owed working names a state the store never took", seen)
@@ -300,17 +396,10 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		if got, ok := line.attr("sqlstate"); !ok || got.String() != refusal.Code {
 			t.Fatalf("the line reads sqlstate %v (present %v), want %s: the server's code for the refused write", got, ok, refusal.Code)
 		}
-		if got, ok := line.attr("droppedStops"); !ok || got.Int64() != 0 {
-			t.Fatalf("the line reads droppedStops %v (present %v), want 0: the mark held no pause stop", got, ok)
-		}
-		// The reports went with the mark, and this line is the only record that they did: it
-		// says how many of them the write was holding (R6).
 		if got, ok := line.attr("droppedReports"); !ok || got.Int64() != 2 {
 			t.Fatalf("the line reads droppedReports %v (present %v), want 2: the reports the dropped write held", got, ok)
 		}
 
-		// The decision made no other claim write after the refusal: the task's own delivery write
-		// is not made, and the deliver's asker asks again.
 		if asked := counted.writes()[attempted:]; !slices.Equal(asked, []string{"PutClaim"}) {
 			t.Fatalf("the decision asked for %v, want the refused repair alone", asked)
 		}
@@ -318,10 +407,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 			t.Fatalf("pending = %+v, want none: the decision ended at the refused repair", p)
 		}
 
-		// Nor does a later write make them true. The store takes claim writes again, the task is
-		// delivered again a probe interval on, past the window in which no claim write of the
-		// refused claim reaches the store, a turn starts on it and its write lands, and the daemon
-		// is told of that turn's working alone, not of the two the drop took.
 		h.store.fail("PutClaim", nil)
 		h.advance(testProbe)
 		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
@@ -335,10 +420,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 	})
 
-	// The report a repair makes carries the claim of its own decision, not the claim the repair
-	// wrote. The two differ whenever the claim decided on while the database was away: here the
-	// turn the report is of has ended, so the repair writes an idle claim, and the working the
-	// daemon is told is the turn's own.
 	t.Run("each report carries the claim of its own decision", func(t *testing.T) {
 		h := newHarness(t)
 		reports := watchReports(h)

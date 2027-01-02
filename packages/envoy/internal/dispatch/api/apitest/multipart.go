@@ -1,22 +1,19 @@
-// Package apitest holds what tests in other packages share to call the API's routes.
 package apitest
 
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"mime/multipart"
 	"net/textproto"
+	"slices"
 )
 
-// MultipartUpload is the body of a multipart upload of content as the file filename beside fields,
-// as POST /api/v1/issues/{key}/artifacts and POST /api/v1/projects/{key}/artifacts take one, and
-// the Content-Type to send it with. The file part carries contentType, or no Content-Type of its
-// own when it is empty.
 func MultipartUpload(fields map[string]string, filename, contentType string, content []byte) (*bytes.Buffer, string, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	for key, value := range fields {
-		if err := writer.WriteField(key, value); err != nil {
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		if err := writer.WriteField(key, fields[key]); err != nil {
 			return nil, "", fmt.Errorf("write multipart field %s: %w", key, err)
 		}
 	}

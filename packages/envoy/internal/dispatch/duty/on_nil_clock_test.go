@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// callWithNilClock runs f, a call of an On form with a nil clock, and fails the test by the
-// form's name when the call panics, rather than crashing the test binary.
 func callWithNilClock(t *testing.T, form string, f func()) {
 	t.Helper()
 	defer func() {
@@ -29,8 +27,6 @@ func callWithNilClock(t *testing.T, form string, f func()) {
 	f()
 }
 
-// LeaseCallOn given a nil clock arms its bound on the wall clock: inside a synctest bubble the
-// deadline is the bubble's now plus LeaseCallTimeout exactly.
 func TestLeaseCallOnANilClockBoundsOnTheWallClock(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -45,7 +41,6 @@ func TestLeaseCallOnANilClockBoundsOnTheWallClock(t *testing.T) {
 	})
 }
 
-// refusedLeases records when a tick tries to take a lease without opening a connection.
 type refusedLeases struct {
 	mu       sync.Mutex
 	attempts []time.Time
@@ -94,15 +89,12 @@ func requireNilClockTicks(t *testing.T, form string, run func(context.Context, *
 			return
 		}
 		requireAttempts(start)
-		time.Sleep(interval)
-		synctest.Wait()
+		synctest.Sleep(interval)
 		requireAttempts(start, start.Add(interval))
 		stop(t, form, cancel, done)
 	})
 }
 
-// RunLeasedOn given a nil clock ticks on the wall clock: its first tick comes at start and the
-// next one interval later on the bubble's clock.
 func TestRunLeasedOnANilClockTicksOnTheWallClock(t *testing.T) {
 	t.Parallel()
 	requireNilClockTicks(t, "RunLeasedOn", func(ctx context.Context, logger *slog.Logger, leases duty.Leases, name string, interval time.Duration, pass func(context.Context)) {
@@ -110,32 +102,28 @@ func TestRunLeasedOnANilClockTicksOnTheWallClock(t *testing.T) {
 	})
 }
 
-// RunLeasedAfterEachPassOn given a nil clock waits on the wall clock: its first tick comes at
-// start and, the lease refused, the next one interval later on the bubble's clock.
 func TestRunLeasedAfterEachPassOnANilClockTicksOnTheWallClock(t *testing.T) {
 	t.Parallel()
 	requireNilClockTicks(t, "RunLeasedAfterEachPassOn", func(ctx context.Context, logger *slog.Logger, leases duty.Leases, name string, interval time.Duration, pass func(context.Context)) {
-		duty.RunLeasedAfterEachPassOn(ctx, nil, logger, leases, name, interval, func(ctx context.Context, _ time.Duration) time.Duration {
+		duty.RunLeasedAfterEachPassOn(ctx, nil, logger, leases, name, interval, duty.BetweenTicks{}, func(ctx context.Context, _ time.Duration) time.Duration {
 			pass(ctx)
 			return interval
 		})
 	})
 }
 
-// FreeSessionLockOn given a nil clock does not panic, and gives the lock back.
-func TestFreeSessionLockOnANilClockGivesBackTheLock(t *testing.T) {
+func TestFreeSessionUnlockOnANilClockGivesBackTheLock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	const key int64 = 7010
-	conn := heldSessionLock(t, leasesOf(t, database), key)
+	conn, take := heldSessionLock(t, leasesOf(t, database), "session-lock-7010")
 	defer conn.Release()
 
-	callWithNilClock(t, "FreeSessionLockOn", func() {
-		if err := duty.FreeSessionLockOn(nil, conn, `select pg_advisory_unlock($1)`, key); err != nil {
-			t.Fatalf("FreeSessionLockOn of a held lock: %v", err)
+	callWithNilClock(t, "FreeSessionUnlockOn", func() {
+		if err := duty.FreeSessionUnlockOn(nil, conn, take.Unlock()); err != nil {
+			t.Fatalf("FreeSessionUnlockOn of a held lock: %v", err)
 		}
 	})
 	if !t.Failed() {
-		requireLockFree(t, database.Pool, key)
+		requireLockFree(t, database.Pool, "session-lock-7010")
 	}
 }

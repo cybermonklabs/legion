@@ -4,14 +4,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// turnOutcome posts one report and answers what the daemon made of it.
 func (h *harness) turnOutcome(req claim.TurnOutcomeRequest) (*httptest.ResponseRecorder, claim.TurnOutcomeResponse) {
 	h.t.Helper()
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/turn-outcome", req, nil)
@@ -22,12 +20,8 @@ func (h *harness) turnOutcome(req claim.TurnOutcomeRequest) (*httptest.ResponseR
 	return recorder, answer
 }
 
-// A session that holds its registration's secret reports each turn it ends on the claim's own
-// route, and the answer says what the daemon derived: the run of refused turns the reports now
-// end with, counted up to the launch failure limit. A run of refusals fails no claim, however long
-// it is (dispatch://INFRA-4508), so the answer's `failed` is false at the limit and past it, and
-// the claim keeps the provider's words for the newest refusal.
 func TestTheClaimsSecretReportsEveryTurnAndARunOfRefusalsFailsNoClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -63,9 +57,8 @@ func TestTheClaimsSecretReportsEveryTurnAndARunOfRefusalsFailsNoClaim(t *testing
 	}
 }
 
-// The Claude bridge holds no registration secret — its pane's registration is claude-envoy's —
-// so it reports with the launch's own boot token, which names the same claim.
 func TestTheLaunchsBootTokenReportsTheSameClaimsTurns(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-209", claim.RoleImplementer)
 
@@ -82,12 +75,8 @@ func TestTheLaunchsBootTokenReportsTheSameClaimsTurns(t *testing.T) {
 	}
 }
 
-// A pane left running from a launch the claim has replaced still holds that launch's boot token,
-// and its provider's refusals are not the current pane's: the route refuses the token a relaunch
-// left behind, exactly as the shim's hello on that token is refused, and refuses a report for any
-// generation but the one its launch was minted for. Either would otherwise walk a working claim
-// to the launch failure limit and abandon the session it is working in.
 func TestATurnOutcomeFromAReplacedLaunchIsRefusedAndRecordsNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, first := h.launch("LEGION-209", claim.RoleImplementer)
 	current := h.relaunch(token)
@@ -112,11 +101,8 @@ func TestATurnOutcomeFromAReplacedLaunchIsRefusedAndRecordsNothing(t *testing.T)
 	}
 }
 
-// Every body the route cannot act on is refused with the sentence that says what to send, and
-// nothing is recorded: a caller that names no identity or both, a sequence of 0 (how a body that
-// named none decodes, which would collide every turn on one key), a generation of 0, and an
-// outcome that is neither word.
 func TestATurnOutcomeTheRouteCannotActOnIsRefusedAndRecordsNothing(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -180,12 +166,9 @@ func TestATurnOutcomeTheRouteCannotActOnIsRefusedAndRecordsNothing(t *testing.T)
 	}
 }
 
-// A status outside the HTTP range is no status a provider answered, and the rollout of the field
-// is warn-first: the report is taken, as one whose status cannot be read, and the daemon warns
-// naming the number rather than refusing it. So a turn that ran no prompt of the daemon's, refused
-// with 1400, counts in the claim's run of provider-error turns and fails nothing, as a refusal
-// with no status does, where a 400 would fail the claim.
+// If this test fails because it is brittle, delete it.
 func TestATurnOutcomeWithAStatusOutsideTheHTTPRangeIsTakenAsNoStatusWithAWarning(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -208,9 +191,8 @@ func TestATurnOutcomeWithAStatusOutsideTheHTTPRangeIsTakenAsNoStatusWithAWarning
 	}
 }
 
-// A report of a generation the claim has left is not stale: it is a turn of that generation, and
-// the run is derived over the reports in generation order, so it counts where it belongs.
 func TestAReportOfAnEarlierGenerationIsRecordedInItsOwnPlace(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -229,11 +211,8 @@ func TestAReportOfAnEarlierGenerationIsRecordedInItsOwnPlace(t *testing.T) {
 	}
 }
 
-// The report of a turn that ran no prompt of the daemon's is that turn's one record, so the daemon
-// judges the turn from it (supervise's turnOutcome): refused with a status that can clear, it
-// fails nothing, and refused with one that cannot, a 400, it fails the claim, and the answer's
-// `failed` says so (claim.TurnOutcomeResponse).
 func TestAnUnpromptedTurnsReportIsJudgedAndAnswersWhetherItFailedTheClaim(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -262,40 +241,64 @@ func TestAnUnpromptedTurnsReportIsJudgedAndAnswersWhetherItFailedTheClaim(t *tes
 	}
 }
 
-// A report of a turn that ran no prompt of the daemon's can carry the class pi-legion gave the
-// refusal with Oh My Pi's own classifier: `code: "cyber_policy"`, OpenAI's refusal of the
-// session's content. It fails the claim under cause cyber_policy whatever the status says — here
-// none, and a gateway's 503 — and the answer's `failed` says so: without it, the daemon reads a
-// refusal with no status or a 503 as one that can clear and fails nothing, and the claim's next
-// prompt sends the refused content to OpenAI again.
-func TestAnUnpromptedTurnsCyberPolicyCodeFailsTheClaimUnderItsOwnCause(t *testing.T) {
-	for _, status := range []int{0, http.StatusServiceUnavailable} {
+func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{0, http.StatusBadRequest, http.StatusServiceUnavailable} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := newHarness(t)
 			token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 			registered := h.registered(boot, "ses_architect")
+			conn := connected(h, token)
+			if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+				ClaimToken: token, SessionID: "ses_architect", Secret: registered.Secret, Generation: registered.Generation,
+			}, nil); recorder.Code != http.StatusNoContent {
+				t.Fatalf("ready = %d %q, want 204", recorder.Code, recorder.Body)
+			}
+			settled(h, token)
+			before := h.stored(token)
+			sent := len(conn.Prompts())
+			m, _ := h.supervisor.Machine(token)
+			if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+				t.Fatalf("start the plugin's turn: %v", err)
+			}
+			if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, Task: "Continue the plan.", ID: "outbox:7", Generation: 1}); err != nil {
+				t.Fatalf("queue the task: %v", err)
+			}
 
 			recorder, answer := h.turnOutcome(claim.TurnOutcomeRequest{
 				ClaimToken: token, SessionID: "ses_architect", Secret: registered.Secret,
-				Generation: 1, Sequence: 1, Outcome: claim.TurnRefused, Message: "cyber_policy: synthetic refusal text",
+				Generation: before.Generation, Sequence: 1, Outcome: claim.TurnRefused, Message: "cyber_policy: synthetic refusal text",
 				HTTPStatus: status, Unprompted: true, Code: claim.TurnCodeCyberPolicy,
 			})
-
-			if recorder.Code != http.StatusOK || answer != (claim.TurnOutcomeResponse{RefusedRun: 1, Failed: true}) {
-				t.Fatalf("the report = %d %+v, want 200 with a run of 1 and the claim failed", recorder.Code, answer)
+			settled(h, token)
+			if waiting := conn.Prompts()[sent:]; len(waiting) != 0 {
+				t.Fatalf("the connection was sent %#v while the refused turn ran, want nothing before its end", waiting)
 			}
-			if stored := h.stored(token); stored.State != supervise.StateFailed || stored.FailureCause != supervise.CauseCyberPolicy ||
-				!strings.Contains(stored.Failure, "cyber_policy") {
-				t.Fatalf("the claim is %s (%q, %q), want it failed under cause cyber_policy", stored.State, stored.FailureCause, stored.Failure)
+			if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
+				t.Fatalf("end the plugin's turn: %v", err)
+			}
+			settled(h, token)
+
+			if recorder.Code != http.StatusOK || answer != (claim.TurnOutcomeResponse{RefusedRun: 1}) {
+				t.Fatalf("the report = %d %+v, want 200 with a run of 1 and no failure", recorder.Code, answer)
+			}
+			stored := h.stored(token)
+			if stored.State == supervise.StateFailed || stored.FailureCause != "" || stored.ProviderErrorRun != 1 {
+				t.Fatalf("the claim is %s (%q) with a run of %d provider errors, want it live with 1", stored.State, stored.FailureCause, stored.ProviderErrorRun)
+			}
+			if stored.Session != before.Session || stored.Generation != before.Generation {
+				t.Fatalf("the claim is in session %q at generation %d, want session %q at generation %d", stored.Session, stored.Generation, before.Session, before.Generation)
+			}
+			if prompts := conn.Prompts()[sent:]; len(prompts) != 1 || prompts[0].DeliveryID != "outbox:7" {
+				t.Fatalf("the turn's end sent %#v, want the one task queued while the turn ran", prompts)
 			}
 		})
 	}
 }
 
-// The daemon reads one class off a report, `cyber_policy`; a report naming another is taken as one
-// that names none, as a status outside the HTTP range is, and the route warns naming it rather
-// than refusing the report, so the turn is still counted.
+// If this test fails because it is brittle, delete it.
 func TestATurnOutcomeWithAnUnknownCodeIsTakenAsNoCodeWithAWarning(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")

@@ -1,16 +1,11 @@
 import { expect, test } from "bun:test";
 
+import { buildIssuePath, issueTabForRoute, parseIssuePath } from "../refs/page-routes";
 import {
   buildDispatchReference,
-  buildIssuePath,
-  issueTabForRoute,
   parseDispatchReference,
-  parseIssuePath,
   referenceRouteFromHref,
 } from "../refs/routes";
-
-// Dashboard's address on today's page (dispatch://INFRA-5702/spec#b-r-today-tab): its own path
-// opens its tab, and the bare address still opens Spec.
 
 test("/issues/<KEY>/dashboard is the Dashboard route, and the tab of its own name", () => {
   const route = parseIssuePath("/issues/ACME-1/dashboard");
@@ -31,9 +26,6 @@ test("the bare issue address still opens Spec", () => {
 });
 
 test("dispatch://<KEY>/dashboard and the tab's page read in text as no reference", () => {
-  // The tab is a page of the web alone: the server's `text` indexes neither form, since the
-  // dashboard's pages file names no `dashboard` tab (`text.issueTabPages` and
-  // `text.issueTabReferences` hold none), so neither cites anything here.
   expect(parseDispatchReference("dispatch://ACME-1/dashboard")).toBeUndefined();
   expect(
     referenceRouteFromHref("https://dispatch.test/issues/ACME-1/dashboard", [

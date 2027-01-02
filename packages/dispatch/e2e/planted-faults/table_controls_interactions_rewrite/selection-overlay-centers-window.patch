@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/components/SelectionBar.tsx b/packages/dispatch/web/src/components/SelectionBar.tsx
+index c26580bf433a..2caec7909ae2 100644
+--- a/packages/dispatch/web/src/components/SelectionBar.tsx
++++ b/packages/dispatch/web/src/components/SelectionBar.tsx
+@@ -737,7 +737,7 @@ function DrawnBar({
+   const sm = useMediaQuery(SM_VIEWPORT_QUERY);
+   const atFoot = standsAtFoot(phone !== undefined, sm);
+   useFootInset(ref, atFoot, "page", roomProperty);
+-  useFloatEdges(ref, phone === undefined);
++  useFloatEdges(ref, false);
+   const [more, setMore] = useState<"closed" | "notice" | "actions">("closed");
+   const overflowContent = useRef<HTMLDivElement>(null);
+   useImperativeHandle(

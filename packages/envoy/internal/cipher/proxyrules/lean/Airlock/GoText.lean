@@ -1,14 +1,6 @@
 import Airlock.PrintTable
+import CipherBytes
 
-/-!
-# Go's text, as the airlock's refusals write it
-
-`Validate` and `CheckKind` name the value they refuse with `fmt`'s `%q`, which is
-`strconv.Quote`: a double-quoted Go string literal. These are exact copies of it, and of the
-`strconv.IsPrint` it reads, for every Lean `String`. A Lean `String` is valid UTF-8, so the branch
-of `strconv.Quote` that writes a byte that is no rune as `\x..` is never taken here, and neither is
-the one for a rune that is no valid code point.
--/
 namespace Airlock
 
 /-- `strconv.IsPrint`: whether code point `r` is one of the ranges `printRanges` holds, which
@@ -42,6 +34,10 @@ def escapeRune (c : Char) : String :=
   else "\\U" ++ hexDigits 8 r
 
 /-- `strconv.Quote`, and so `fmt`'s `%q` of a string. -/
-def goQuote (s : String) : String := "\"" ++ String.join (s.toList.map escapeRune) ++ "\""
+def goQuote (s : String) : String :=
+  "\"" ++ String.join ((CipherBytes.utf8Segments s).map fun (c, bytes) =>
+    match c with
+    | some c => CipherBytes.fromUnicode (escapeRune c)
+    | none => "\\x" ++ hexDigits 2 ((bytes.toList.headD '0').toNat)) ++ "\""
 
 end Airlock

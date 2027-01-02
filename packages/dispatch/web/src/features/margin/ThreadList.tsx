@@ -1,9 +1,24 @@
-import { type ReactNode, useCallback, useMemo } from "react";
+import { DisclosureButton } from "@legion/design/ui";
+import {
+  type ReactNode,
+  type RefCallback,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
+import { ownStopOf } from "../../components/focus-place";
+import { useFocusHandOff, useHandOn } from "../../hooks/useFocusHandOff";
+import { placeInView } from "../../lib/readers-place";
 import type { SaveCommentEdit } from "../conversation/send-request";
+import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { useCardStack } from "./card-stack";
-import { marginReplySendKey } from "./margin-context";
+import { useMarginHeldReplyIds } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
+import { cardInMargin } from "./useCardHold";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   type MarginItemAction,
@@ -12,9 +27,10 @@ import {
   type Thread,
   threadMarkId,
 } from "./useMarginItems";
+import { useListedReplies } from "./useMarginReply";
 
 interface ThreadListProps {
-  actionFailure: CommentActionFailure | undefined;
+  actionFailures: ReadonlyMap<string, CommentActionFailure>;
   artifactSlug: string;
   expandedThreadKey: string | undefined;
   editingCommentId: string | undefined;
@@ -34,7 +50,6 @@ interface ThreadListProps {
   onToggleResolved(): void;
   pendingActionIds: ReadonlySet<string>;
   resolvedThreads: Thread[];
-  /** Hidden retracted and withdrawn asks; counted in the toggle so a reader can reveal them too. */
   foldedAskCount: number;
   selectedItemId?: string;
   showResolved: boolean;
@@ -72,18 +87,47 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
   if (thread.anchor.orphaned) {
     return typeof thread.anchor.block_id === "string"
       ? document.querySelector<HTMLElement>(
-          `[data-block-id="${CSS.escape(thread.anchor.block_id)}"]`
+          `[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(thread.anchor.block_id)}"]`
         )
       : null;
   }
   return document.querySelector<HTMLElement>(`[data-id="${CSS.escape(thread.anchor.mark_id)}"]`);
 }
 
-/** A thread's key in the anchored region's stack (`useCardStack`). */
 const threadKey = (thread: Thread): string => thread.key;
 
+interface LeftReplyBox {
+  readonly direction: HTMLTextAreaElement["selectionDirection"];
+  readonly end: number;
+  readonly post: string;
+  readonly start: number;
+}
+
+function useReplyBoxHandOff(list: RefObject<HTMLElement | null>): RefCallback<HTMLElement> {
+  const handOn = useHandOn(({ direction, end, post, start }: LeftReplyBox) => {
+    const box = list.current?.querySelector<HTMLTextAreaElement>(
+      `[data-thread-reply-editor="${CSS.escape(post)}"] textarea`
+    );
+    box?.setSelectionRange(start, end, direction);
+    return box;
+  });
+  return useCallback(
+    (element: HTMLElement | null) => {
+      if (element === null) return undefined;
+      return () => {
+        const box = element.querySelector("textarea");
+        const post = element.firstElementChild?.getAttribute("data-thread-reply-editor");
+        if (box === null || post == null || !element.contains(document.activeElement)) return;
+        const { selectionDirection: direction, selectionEnd: end, selectionStart: start } = box;
+        handOn({ direction, end, post, start });
+      };
+    },
+    [handOn]
+  );
+}
+
 export function ThreadList({
-  actionFailure,
+  actionFailures,
   artifactSlug,
   expandedThreadKey,
   editingCommentId,
@@ -109,12 +153,16 @@ export function ThreadList({
   threads,
   viewerLogin,
 }: ThreadListProps): ReactNode {
-  // Which section a thread lives in is a property of its data - it has a live (non-orphaned)
-  // anchor or it does not - never of whether its mark has been measured yet. Placements arrive
-  // after the document renders; deciding membership by them moved a card from Discussion into
-  // Anchored once its placement landed, and React remounts a card that changes parents, dropping
-  // its open editor's draft. An anchored thread without a placement yet stacks below the previous
-  // card (`useCardStack`) until its mark can be located.
+  const expandedThread = useMemo(
+    () =>
+      expandedThreadKey === undefined
+        ? undefined
+        : [...threads, ...resolvedThreads].find((thread) => thread.key === expandedThreadKey),
+    [expandedThreadKey, resolvedThreads, threads]
+  );
+  const replyIn = useListedReplies(expandedThread, useMarginHeldReplyIds());
+  const list = useRef<HTMLDivElement>(null);
+  const replyBoxMoved = useReplyBoxHandOff(list);
   const { anchored, discussion } = useMemo(
     () => ({
       anchored: threads.filter((thread) => isAnchoredThread(thread)),
@@ -122,52 +170,69 @@ export function ThreadList({
     }),
     [threads]
   );
-  // A thread wants its mark's height in the document, or its block's for one whose mark is
-  // gone; one whose placement has not been measured yet stacks below the card before it.
-  const wantedTop = useCallback(
-    (thread: Thread, origin: number) => {
-      const placement = placementFor(thread, markPlacements, blockPlacements);
-      if (placement === undefined) {
-        return undefined;
-      }
-      const mark = anchorElementFor(thread);
-      if (mark === null) {
-        return placement.top;
-      }
-      return mark.getBoundingClientRect().top - origin;
-    },
-    [blockPlacements, markPlacements]
+  const placementOf = (thread: Thread) => placementFor(thread, markPlacements, blockPlacements);
+  const { cardRef, height, region, topOf } = useCardStack(
+    anchored,
+    threadKey,
+    placementOf,
+    anchorElementFor
   );
-  const { cardRef, height, region, topOf } = useCardStack(anchored, threadKey, wantedTop);
 
-  const card = (thread: Thread, composerClassName?: string) => (
-    <ThreadCard
-      actionFailure={actionFailure?.id === thread.key ? actionFailure : undefined}
-      artifactSlug={artifactSlug}
-      composerClassName={composerClassName}
-      expanded={expandedThreadKey === thread.key}
-      editingCommentId={editingCommentId}
-      savingCommentEditId={savingCommentEditId}
-      onEditingChange={onEditingChange}
-      hovered={hoveredItemId === thread.key || hoveredMarkId === threadMarkId(thread)}
-      isClosed={isClosed}
-      key={thread.key}
-      onAction={onAction}
-      onEdit={onEdit}
-      onRetryAction={onRetryAction}
-      onSelect={() => onSelect(thread.key, thread.anchor?.block_id ?? undefined)}
-      onToggle={() => onToggle(thread.key)}
-      owner={owner}
-      selected={selectedItemId === thread.key}
-      pendingAction={pendingActionIds.has(thread.key)}
-      replyMutationKey={marginReplySendKey(thread.key)}
-      thread={thread}
-      viewerLogin={viewerLogin}
-    />
+  const [arrived, setArrived] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (arrived !== null) placeInView(arrived, { block: "nearest" });
+  }, [arrived]);
+  const cardMoved = useFocusHandOff((left) => {
+    const key = left.dataset.threadPlace;
+    const moved =
+      list.current === null || key === undefined ? null : cardInMargin(list.current, key);
+    if (moved === null) return undefined;
+    setArrived(moved);
+    return moved.contains(document.activeElement) ? undefined : ownStopOf(moved);
+  });
+
+  const card = (thread: Thread, composerClassName?: string) => {
+    const expanded = expandedThreadKey === thread.key;
+    const reply = replyIn(thread);
+    return (
+      <ThreadCard
+        actionFailure={actionFailures.get(thread.key)}
+        artifactSlug={artifactSlug}
+        composerClassName={composerClassName}
+        expanded={expanded}
+        editingCommentId={editingCommentId}
+        savingCommentEditId={savingCommentEditId}
+        onEditingChange={onEditingChange}
+        hovered={hoveredItemId === thread.key || hoveredMarkId === threadMarkId(thread)}
+        isClosed={isClosed}
+        key={thread.key}
+        onAction={onAction}
+        onEdit={onEdit}
+        onRetryAction={onRetryAction}
+        onSelect={() => onSelect(thread.key, thread.anchor?.block_id ?? undefined)}
+        onToggle={() => {
+          if (!expanded && reply.post !== undefined) reply.open(reply.post.id);
+          onToggle(thread.key);
+        }}
+        owner={owner}
+        selected={selectedItemId === thread.key}
+        pendingAction={pendingActionIds.has(thread.key)}
+        reply={reply}
+        replyBoxRef={replyBoxMoved}
+        thread={thread}
+        viewerLogin={viewerLogin}
+      />
+    );
+  };
+
+  const inPlace = (thread: Thread, drawn: ReactNode = card(thread)) => (
+    <div data-thread-place={thread.key} key={thread.key} ref={cardMoved}>
+      {drawn}
+    </div>
   );
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" ref={list}>
       {anchored.length === 0 ? null : (
         <section
           aria-label="Anchored comments"
@@ -177,42 +242,43 @@ export function ThreadList({
             minHeight: height,
           }}
         >
-          {anchored.map((thread) => (
-            <div
-              key={thread.key}
-              ref={cardRef(thread.key)}
-              style={{
-                left: 0,
-                position: "absolute",
-                right: 0,
-                top: topOf(thread.key),
-              }}
-            >
-              {card(thread)}
-            </div>
-          ))}
+          {anchored.map((thread) =>
+            inPlace(
+              thread,
+              <div
+                ref={cardRef(thread.key)}
+                style={{
+                  left: 0,
+                  position: "absolute",
+                  right: 0,
+                  top: topOf(thread.key),
+                }}
+              >
+                {card(thread)}
+              </div>
+            )
+          )}
         </section>
       )}
       {discussion.length === 0 ? null : (
         <section aria-label="Discussion" className="space-y-3">
-          {discussion.map((thread) => card(thread))}
+          {discussion.map((thread) => inPlace(thread))}
         </section>
       )}
       {resolvedThreads.length + foldedAskCount === 0 ? null : (
         <>
-          <button
-            aria-expanded={showResolved}
-            className="min-h-11 text-sm font-medium"
-            onClick={onToggleResolved}
-            type="button"
-          >
-            Resolved ({resolvedThreads.length + foldedAskCount})
-          </button>
+          <DisclosureButton onClick={onToggleResolved} open={showResolved}>
+            {`Resolved (${resolvedThreads.length + foldedAskCount})`}
+          </DisclosureButton>
           {showResolved ? (
             <section aria-label="Resolved" className="space-y-3">
-              {resolvedThreads.map((thread) => card(thread))}
+              {resolvedThreads.map((thread) => inPlace(thread))}
             </section>
-          ) : null}
+          ) : (
+            resolvedThreads
+              .filter((thread) => actionFailures.has(thread.key))
+              .map((thread) => inPlace(thread))
+          )}
         </>
       )}
     </div>

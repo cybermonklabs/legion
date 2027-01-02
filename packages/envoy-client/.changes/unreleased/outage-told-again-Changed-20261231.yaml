@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An outage of a session's records that goes on is told again when the session is taken up again.
+time: 2026-12-31T05:20:00Z
+custom:
+  Issue: INFRA-8612

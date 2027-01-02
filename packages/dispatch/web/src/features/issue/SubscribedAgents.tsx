@@ -1,58 +1,65 @@
-import { type ReactNode, useState } from "react";
-
-import type { Subscriber } from "../../api/types";
+import type { Subscriber } from "@legion/contracts";
+import { type ReactNode, useId, useState } from "react";
+import { Timestamp } from "../../components/list/age";
+import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
-import { pageLabelChip, pageMutedText, textSecondaryOnSurface } from "../../theme/classes";
+import { pageLabelChip } from "../../theme/classes";
+import {
+  pageMutedText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
-import { Timestamp } from "../refs/Timestamp";
+import { sessionChipClassName } from "../refs/SessionChip";
 import { UnsubscribeDialog } from "./UnsubscribeDialog";
+import {
+  UNSUBSCRIBE,
+  UNSUBSCRIBE_REQUESTED,
+  UNSUBSCRIBE_REQUESTED_NOTE,
+  UNSUBSCRIBE_SENDING,
+  UNSUBSCRIBE_WIDER,
+  unsubscribeQuestion,
+  unsubscribeWiderTooltip,
+} from "./unsubscribe-words";
 
-/** A session's chip and its remove control inside `NoTooltips`, in the new issue page's colours,
- *  on `SessionChip`'s shapes: the page's label chip, and muted words that turn the failed red
- *  under the pointer, as `main`'s turn the danger red. */
 const PAGE_SESSION_CHIP = `flex items-center gap-2 rounded-full px-3 py-1 text-sm ${pageLabelChip}`;
-const PAGE_SESSION_REMOVE = `font-medium ${pageMutedText} hover:text-page-failed disabled:cursor-not-allowed disabled:opacity-50`;
 
-export interface SubscribedAgentsProps {
-  onUnsubscribe: (sessionId: string) => void;
-  /** The issue key, or `<project>/<slug>` for a project document — named in the confirm
-   * dialog's message and nowhere else, so callers pass a precomputed string rather than an
-   * issue/document union this component would have to branch on. */
-  ownerLabel: string;
-  subscribers: readonly Subscriber[];
+export function subscriberProperty(sessionId: string): string {
+  return `subscriber:${sessionId}`;
 }
 
-/**
- * The "Subscribed agents" header section shared by an issue's header and a project
- * document's page: sessions whose persisted Envoy interests include this owner's topic
- * family, each drawn by `AgentName` (its name, its state from the agent registry - running,
- * unresponsive or not running - and a link to its live conversation), how long ago it was last
- * seen, and an Unsubscribe control that confirms before telling the session it was removed.
- * That state is the registry's alone: the subscribers endpoint's `live` (`Subscriber.live`) is
- * a second snapshot taken at another time, and it knows only two states where the registry
- * knows three, so it is deliberately ignored and one agent never shows two states on one page.
- *
- * Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page) the session's own id is no
- * tooltip, and a subscription wider than this owner says so in the page's words in place of
- * "via" and its topic, because a disabled Unsubscribe raises no tooltip that could say why.
- */
+export function requestedFirst(subscribers: readonly Subscriber[]): Subscriber[] {
+  const requested = subscribers.filter((one) => one.unsubscribe_requested === true);
+  return [...requested, ...subscribers.filter((one) => one.unsubscribe_requested !== true)];
+}
+
+export interface SubscribedAgentsProps {
+  drawn?: number;
+  onUnsubscribe: (sessionId: string) => void;
+  ownerLabel: string;
+  subscribers: readonly Subscriber[];
+  unsubscribing?: string | undefined;
+}
+
 export function SubscribedAgents({
+  drawn,
   onUnsubscribe,
   ownerLabel,
   subscribers,
+  unsubscribing,
 }: SubscribedAgentsProps): ReactNode {
   const [confirming, setConfirming] = useState<Subscriber | undefined>(undefined);
-  const text = useAgentText();
+  const text = useAgentText(confirming?.session_id, subscribers.length === 0);
   const tooltips = useTooltips();
   const page = usePageWords();
-  // The question names the session as its chip above draws it on this surface.
+  const widerId = useId();
   const confirmingLabel =
     confirming === undefined ? "" : text.sessionShown(confirming.session_id, confirming.title);
 
   if (subscribers.length === 0) {
     return null;
   }
+  const shown = requestedFirst(subscribers).slice(0, drawn);
 
   return (
     <section aria-label="Subscribed agents" className="mt-2">
@@ -62,9 +69,10 @@ export function SubscribedAgents({
         Subscribed agents
       </h2>
       <ul className="mt-2 flex flex-wrap gap-2">
-        {subscribers.map((subscriber) => (
+        {shown.map((subscriber) => (
           <li
             className={page === null ? sessionChipClassName : PAGE_SESSION_CHIP}
+            data-details-property={subscriberProperty(subscriber.session_id)}
             key={subscriber.session_id}
           >
             <span title={tooltips ? subscriber.session_id : undefined}>
@@ -74,29 +82,44 @@ export function SubscribedAgents({
             {subscriber.removable ? null : page === null ? (
               <span className="text-xs italic">via {subscriber.via}</span>
             ) : (
-              <span className="text-xs italic" {...page.pageChrome}>
-                {page.STATE_LINES.subscription_wider}
+              <span
+                className="text-xs italic"
+                id={`${widerId}-${subscriber.session_id}`}
+                {...page.pageChrome}
+              >
+                {UNSUBSCRIBE_WIDER}
               </span>
             )}
-            <button
-              className={page === null ? sessionRemoveButtonClassName : PAGE_SESSION_REMOVE}
-              disabled={!subscriber.removable}
-              onClick={() => setConfirming(subscriber)}
-              title={
-                subscriber.removable || !tooltips
-                  ? undefined
-                  : `Subscribed only via ${subscriber.via}, which also covers other issues and documents — cannot unsubscribe just this one`
-              }
-              type="button"
-            >
-              Unsubscribe
-            </button>
+            {subscriber.unsubscribe_requested === true ? (
+              <span className="text-xs italic" {...page?.pageChrome}>
+                {UNSUBSCRIBE_REQUESTED}
+              </span>
+            ) : (
+              <RefusableButton
+                held={unsubscribing !== undefined}
+                look="chip-remove"
+                onPress={() => setConfirming(subscriber)}
+                refusal={subscriber.removable ? null : unsubscribeWiderTooltip(subscriber.via)}
+                refusalShownBy={page === null ? undefined : `${widerId}-${subscriber.session_id}`}
+                tabIndex={subscriber.removable ? undefined : -1}
+              >
+                {unsubscribing === subscriber.session_id ? UNSUBSCRIBE_SENDING : UNSUBSCRIBE}
+              </RefusableButton>
+            )}
           </li>
         ))}
       </ul>
+      {subscribers.some((subscriber) => subscriber.unsubscribe_requested === true) ? (
+        <p
+          className={`mt-2 text-xs ${page === null ? textMutedOnSurface : pageMutedText}`}
+          {...page?.pageChrome}
+        >
+          {UNSUBSCRIBE_REQUESTED_NOTE}
+        </p>
+      ) : null}
       {confirming === undefined ? null : (
         <UnsubscribeDialog
-          message={`Unsubscribe ${confirmingLabel} from ${ownerLabel}? They will be told.`}
+          message={unsubscribeQuestion(confirmingLabel, ownerLabel)}
           onCancel={() => setConfirming(undefined)}
           onConfirm={() => {
             onUnsubscribe(confirming.session_id);

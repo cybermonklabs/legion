@@ -27,7 +27,7 @@ def readAllow (j : J) (at_ : String) : Except String Allow := do
     | _ => throw s!"{at_}.host: expected a string"
   return { method := ← (j.get "method").str? s!"{at_}.method",
            pathPrefix := ← (j.get "pathPrefix").str? s!"{at_}.pathPrefix",
-           host }
+           host, operation := ← (j.get "operation").strOr s!"{at_}.operation" }
 
 def readStr (j : J) (at_ : String) : Except String String := j.str? at_
 
@@ -76,12 +76,33 @@ def readRequest (j : J) (at_ : String) : Except String Request := do
            query := ← (j.get "query").str? s!"{at_}.query",
            body := ← (j.get "body").str? s!"{at_}.body" }
 
+private def unusedRequest : Request := ⟨"", 0, "", "", "", "", "", [], "", ""⟩
+
+private def readAdmissionRequest (rules : Rules) (g : Grant) (j : J) (at_ : String) :
+    Except String Request :=
+  match j with
+  | .null =>
+    if g.placeholder.isEmpty || (kindOfRef rules (lookup rules g.secret)).all (·.hostList.isEmpty)
+    then .ok unusedRequest
+    else .error s!"{at_}: nil request"
+  | _ => readRequest j at_
+
+private def readOperationRequest (rules : Rules) (g : Grant) (j : J) (at_ : String) :
+    Except String Request :=
+  match j with
+  | .null =>
+    if (lookup rules g.secret).all fun b =>
+      (b.allow.getD []).isEmpty && (kindOf rules b).all (fun k => (k.allow.getD []).isEmpty)
+    then .ok unusedRequest
+    else .error s!"{at_}: nil request"
+  | _ => readRequest j at_
+
 /-! ## Writing the Go types, as `encoding/json` writes them -/
 
 def allowJ (a : Allow) : J :=
   let host := a.host.getD ""
   .object [("method", .str a.method, true), ("pathPrefix", .str a.pathPrefix, true),
-    ("host", .str host, !host.isEmpty)]
+    ("host", .str host, !host.isEmpty), ("operation", .str a.operation, !a.operation.isEmpty)]
 
 def kindJ (k : Kind) : J :=
   .object [("name", .str k.name, true), ("hosts", .ofSlice .str k.hosts, true),
@@ -112,6 +133,14 @@ def dispatch (call : J) : Except String J := do
   match fn with
   | "Validate" => return errorJ (validateError (← arg "rules" readRules))
   | "CheckKind" => return errorJ (checkKind (← arg "kind" readKind))
+  | "CheckRow" => return errorJ (checkRow (← arg "row" readAllow))
+  | "ShellName" => return .bool (shellName (← arg "name" readStr))
+  | "CanonicalScope" => return kindJ (canonicalScope (← arg "kind" readKind))
+  | "Operation" =>
+    let rules ← arg "rules" readRules
+    let grant ← arg "grant" readGrant
+    return .str (operationFor rules grant (← arg "request" (readOperationRequest rules grant)))
+  | "PathUnder" => return .bool (pathUnder (← arg "prefix" readStr) (← arg "request" readRequest))
   | "Lookup" => return .ofOption bindingJ (lookup (← arg "rules" readRules) (← arg "name" readStr))
   | "Kind" => return .ofOption kindJ (rulesKind (← arg "rules" readRules) (← arg "name" readStr))
   | "KindOf" =>
@@ -133,19 +162,25 @@ def dispatch (call : J) : Except String J := do
     return .ofSlice allowJ (outside (← arg "old" fun j at_ => j.slice? at_ readAllow)
       (← arg "rows" fun j at_ => j.list? at_ readAllow))
   | "Admit" =>
-    let (kind, reason) := match admit (← arg "rules" readRules) (← arg "grant" readGrant) (← arg "request" readRequest) with
+    let rules ← arg "rules" readRules
+    let grant ← arg "grant" readGrant
+    let (kind, reason) := match admit rules grant (← arg "request" (readAdmissionRequest rules grant)) with
       | .ok (_, k) => (kindJ k, "")
       | .error e => (.null, e)
     return .obj [("kind", kind), ("reason", .str reason)]
   | "Decide" =>
+    let rules ← arg "rules" readRules
+    let grant ← arg "grant" readGrant
     let (allow, reason) :=
-      match decideReq (← arg "rules" readRules) (← arg "grant" readGrant) (← arg "value" readStr) (← arg "request" readRequest) with
+      match decideReq rules grant (← arg "value" readStr) (← arg "request" (readAdmissionRequest rules grant)) with
       | .allow => (true, "")
       | .refuse e => (false, e)
     return .obj [("allow", .bool allow), ("reason", .str reason)]
   | "Rewrite" =>
+    let rules ← arg "rules" readRules
+    let grant ← arg "grant" readGrant
     return .ofOption requestJ
-      (rewriteReq (← arg "rules" readRules) (← arg "grant" readGrant) (← arg "value" readStr) (← arg "request" readRequest))
+      (rewriteReq rules grant (← arg "value" readStr) (← arg "request" (readAdmissionRequest rules grant)))
   | "SwapForScan" =>
     return requestJ (swapForScan (← arg "kind" readKind) (← arg "placeholder" readStr) (← arg "request" readRequest))
   | "Carries" => return .bool (carries (← arg "value" readStr) (← arg "v" readStr))

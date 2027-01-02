@@ -1,9 +1,16 @@
-import { expect, type Mock, spyOn, test } from "bun:test";
-import { render, screen, waitFor } from "@testing-library/react";
+import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
+import { untilAttempted } from "../../__tests__/stop-late-write";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { captureUploadBase, ReplacingUploadNote } from "./ArtifactUpload";
+import { watchPicturePath } from "../refs/reference-target";
+import { captureUploadBase, refreshOwnerArtifacts } from "./ArtifactUpload";
 import { renderHarness, UPLOADED } from "./artifact-upload-fixture";
 
 test("choosing a file stages it behind a summary field instead of uploading immediately", async () => {
@@ -14,7 +21,6 @@ test("choosing a file stages it behind a summary field instead of uploading imme
   try {
     const file = new File(["content"], "notes.md", { type: "text/markdown" });
     const input = screen.getByLabelText("Upload artifact");
-    // Only a refused upload (a closed issue) disables the chooser.
     expect(input instanceof HTMLInputElement && input.disabled).toBe(false);
     await user.upload(input, [file]);
 
@@ -52,7 +58,6 @@ test("confirming the staged file uploads it with the typed summary", async () =>
       summary: "First draft",
     },
   });
-  // The issue holds no notes.md yet, so this upload has no base to name.
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
   );
@@ -66,8 +71,6 @@ test("confirming the staged file uploads it with the typed summary", async () =>
     await user.paste("First draft");
     await user.click(screen.getByRole("button", { name: "Upload" }));
 
-    // The upload goes out once its file is kept in IndexedDB (`features/writes/write-store.ts`),
-    // which is not the press's own tick, so the row waits for the call.
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
     await screen.findByText("Upload");
     const [, input] = uploadArtifact.mock.calls[0] ?? [];
@@ -80,9 +83,320 @@ test("confirming the staged file uploads it with the typed summary", async () =>
   }
 });
 
-/** Stages `notes.md` and presses Upload, waiting until `text` has answered the base read, which
- *  the choice of the file starts. It drives the control as a person does (`userEvent`), as every
- *  other case in this file does. */
+test("while a staged file's upload is out, its Upload and Cancel are held and a press of either does nothing", async () => {
+  const user = userEvent.setup();
+  const uploaded = Promise.withResolvers<typeof UPLOADED>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(uploaded.promise);
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+  );
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    for (const name of ["Upload", "Cancel"]) {
+      const control = screen.getByRole("button", { name });
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      await user.click(control);
+      await user.keyboard("{Enter}");
+      expect(control).toHaveFocus();
+    }
+    expect(screen.getByText("notes.md")).toBeInTheDocument();
+
+    await act(async () => uploaded.resolve(UPLOADED));
+    await waitFor(() => expect(screen.queryByText("notes.md")).not.toBeInTheDocument());
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+  } finally {
+    uploaded.resolve(UPLOADED);
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
+test("while the document a pressed file would replace is still read, its Upload and Cancel are held and the file goes", async () => {
+  const user = userEvent.setup();
+  const base = Promise.withResolvers<never>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(UPLOADED);
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockReturnValue(base.promise);
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    for (const name of ["Upload", "Cancel"]) {
+      const control = screen.getByRole("button", { name });
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      await user.click(control);
+    }
+    expect(screen.getByText("notes.md")).toBeInTheDocument();
+    expect(uploadArtifact).not.toHaveBeenCalled();
+
+    await act(async () =>
+      base.reject(new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }))
+    );
+    await waitFor(() => expect(screen.queryByText("notes.md")).not.toBeInTheDocument());
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+  } finally {
+    base.reject(new Error("the row is over"));
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
+test.each(["second.md", "first.md"])(
+  "%s staged while first.md is uploading stays, with its own summary, when that upload succeeds",
+  async (name) => {
+    const user = userEvent.setup();
+    const uploaded = Promise.withResolvers<typeof UPLOADED>();
+    const uploadArtifact = spyOn(api, "uploadArtifact")
+      .mockReturnValueOnce(uploaded.promise)
+      .mockResolvedValue(UPLOADED);
+    const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+      new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+    );
+    const view = renderHarness();
+
+    try {
+      const first = new File(["first"], "first.md", { type: "text/markdown" });
+      await user.upload(screen.getByLabelText("Upload artifact"), [first]);
+      await user.type(await screen.findByLabelText("Summary (optional)"), "Of the first");
+      await user.click(screen.getByRole("button", { name: "Upload" }));
+      await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+
+      const second = new File(["second"], name, { type: "text/markdown" });
+      await user.upload(screen.getByLabelText("Upload artifact"), [second]);
+      expect(screen.getByText(name)).toBeInTheDocument();
+      expect(screen.getByLabelText("Summary (optional)")).toHaveValue("");
+      await user.type(screen.getByLabelText("Summary (optional)"), "Of the second");
+      await act(async () => uploaded.resolve(UPLOADED));
+      await waitFor(() =>
+        expect(screen.queryByText("Uploading artifact…")).not.toBeInTheDocument()
+      );
+
+      expect(screen.getByText(name)).toBeInTheDocument();
+      expect(screen.getByLabelText("Summary (optional)")).toHaveValue("Of the second");
+
+      await user.click(screen.getByRole("button", { name: "Upload" }));
+      await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(2));
+      expect(uploadArtifact.mock.calls.map(([, input]) => input.summary)).toEqual([
+        "Of the first",
+        "Of the second",
+      ]);
+      expect(uploadArtifact.mock.calls[1]?.[1].file).toBe(second);
+      await waitFor(() => expect(screen.queryByText(name)).not.toBeInTheDocument());
+    } finally {
+      uploaded.resolve(UPLOADED);
+      view.unmount();
+      uploadArtifact.mockRestore();
+      ownerArtifactText.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { lost: 0, said: "first.md: This attempt was forbidden", what: "a refusal" },
+  {
+    lost: 1,
+    said:
+      "Dispatch has not confirmed the upload of first.md: it may have been stored. " +
+      'Dispatch\'s last answer: "This attempt was forbidden". ' +
+      "Uploading the file again is a new upload, which Dispatch may store a second time.",
+    what: "a refusal after a lost answer",
+  },
+])(
+  "$what that comes while another file is on the line is told there with its file's name, until the next file is chosen",
+  async ({ lost, said }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const last = Promise.withResolvers<never>();
+    const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
+      (_owner, _input, bounds) => {
+        bounds?.sent?.({ method: "POST", path: "/api/v1/issues/CORE-1/artifacts" });
+        return uploadArtifact.mock.calls.length > lost
+          ? last.promise
+          : Promise.reject(
+              new NetworkError("/api/v1/issues/CORE-1/artifacts", new TypeError("Failed to fetch"))
+            );
+      }
+    );
+    const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+      new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+    );
+    const view = renderHarness();
+    const choose = async (name: string) => {
+      const file = new File([name], name, { type: "text/markdown" });
+      await user.upload(screen.getByLabelText("Upload artifact"), [file]);
+      await tick(0);
+      expect(screen.getByText(name)).toBeInTheDocument();
+    };
+
+    try {
+      await choose("first.md");
+      await user.click(screen.getByRole("button", { name: "Upload" }));
+      await untilAttempted(uploadArtifact, 1);
+      await tick(lost * 1_000);
+      await untilAttempted(uploadArtifact, lost + 1);
+
+      await choose("second.md");
+      last.reject(refusedBeforeKey());
+      await tick(0);
+      expect(screen.getByRole("alert").textContent).toBe(said);
+      expect(screen.getByText("second.md")).toBeInTheDocument();
+
+      await choose("third.md");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(uploadArtifact).toHaveBeenCalledTimes(lost + 1);
+    } finally {
+      view.unmount();
+      uploadArtifact.mockRestore();
+      ownerArtifactText.mockRestore();
+      realClock();
+    }
+  }
+);
+
+test("a summary typed for a file that was not pressed stays when a third file takes the line while the first is out", async () => {
+  const user = userEvent.setup();
+  const uploaded = Promise.withResolvers<typeof UPLOADED>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(uploaded.promise);
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+  );
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+
+    await user.upload(screen.getByLabelText("Upload artifact"), [new File(["2"], "second.md")]);
+    await user.type(await screen.findByLabelText("Summary (optional)"), "Typed meanwhile");
+    await user.upload(screen.getByLabelText("Upload artifact"), [new File(["3"], "third.md")]);
+    expect(await screen.findByText("third.md")).toBeInTheDocument();
+    expect(screen.getByLabelText("Summary (optional)")).toHaveValue("Typed meanwhile");
+  } finally {
+    uploaded.resolve(UPLOADED);
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
+test.each([
+  { refusals: 0, what: "the first press" },
+  { refusals: 1, what: "a press after a refusal" },
+])(
+  "a file that takes the line while $what still reads what it replaces starts with no summary",
+  async ({ refusals }) => {
+    const user = userEvent.setup();
+    const uploadArtifact = spyOn(api, "uploadArtifact")
+      .mockResolvedValue(UPLOADED)
+      .mockImplementationOnce(() =>
+        refusals === 0
+          ? Promise.resolve(UPLOADED)
+          : Promise.reject(new ApiError(400, { code: "ARTIFACT_INPUT", error: "try it again" }))
+      );
+    const text = { markdown: "# First\n", token: "sha256:first", unsettled: false, version: 1 };
+    const read = Promise.withResolvers<typeof text>();
+    const ownerArtifactText = spyOn(api, "ownerArtifactText").mockImplementation(() =>
+      ownerArtifactText.mock.calls.length > refusals ? read.promise : Promise.resolve(text)
+    );
+    const view = renderHarness();
+
+    try {
+      const first = new File(["first"], "first.md", { type: "text/markdown" });
+      await user.upload(screen.getByLabelText("Upload artifact"), [first]);
+      await user.type(await screen.findByLabelText("Summary (optional)"), "Of the first");
+      await user.click(screen.getByRole("button", { name: "Upload" }));
+      if (refusals > 0) {
+        expect((await screen.findByRole("alert")).textContent).toBe("try it again");
+        await user.click(screen.getByRole("button", { name: "Upload" }));
+      }
+      expect(ownerArtifactText).toHaveBeenCalledTimes(refusals + 1);
+
+      const second = new File(["second"], "second.txt", { type: "text/plain" });
+      await user.upload(screen.getByLabelText("Upload artifact"), [second]);
+      expect(uploadArtifact).toHaveBeenCalledTimes(refusals);
+      expect(screen.getByText("second.txt")).toBeInTheDocument();
+      expect(screen.getByLabelText("Summary (optional)")).toHaveValue("");
+
+      await act(async () => read.resolve(text));
+      await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(refusals + 1));
+      expect(uploadArtifact.mock.calls.at(-1)?.[1]).toMatchObject({
+        file: first,
+        summary: "Of the first",
+      });
+    } finally {
+      read.resolve(text);
+      view.unmount();
+      uploadArtifact.mockRestore();
+      ownerArtifactText.mockRestore();
+    }
+  }
+);
+
+test("after a delete took the document, the line says to press Upload again, and that sends the file with its summary", async () => {
+  const user = userEvent.setup();
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockRejectedValueOnce(new ApiError(409, { code: "PRECONDITION_FAILED", error: "it is gone" }))
+    .mockResolvedValue(UPLOADED);
+  const ownerArtifactText = spyOn(api, "ownerArtifactText")
+    .mockResolvedValueOnce({
+      markdown: "# Notes\n",
+      token: "sha256:before-the-delete",
+      unsettled: false,
+      version: 1,
+    })
+    .mockRejectedValue(
+      new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+    );
+  const view = renderHarness();
+
+  try {
+    const file = new File(["content"], "notes.md", { type: "text/markdown" });
+    await user.upload(screen.getByLabelText("Upload artifact"), [file]);
+    await user.type(await screen.findByLabelText("Summary (optional)"), "First draft");
+    await user.click(screen.getByRole("button", { name: "Upload" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Press Upload again. it is gone");
+    expect(screen.getByLabelText("Summary (optional)")).toHaveValue("First draft");
+
+    await user.click(screen.getByRole("button", { name: "Upload" }));
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(2));
+    const [first, again] = uploadArtifact.mock.calls.map(([, input]) => input);
+    expect(first).toMatchObject({ precondition: { document: "sha256:before-the-delete" } });
+    expect(again).toMatchObject({ file, summary: "First draft" });
+    expect(again).not.toHaveProperty("precondition");
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
+test("a summary stays when another file is chosen after a refusal", async () => {
+  const user = userEvent.setup();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new ApiError(413, { code: "TOO_LARGE", error: "the file is too large" })
+  );
+  const view = renderHarness();
+
+  try {
+    const input = screen.getByLabelText("Upload artifact");
+    await user.upload(input, [new File(["bytes"], "large.bin")]);
+    await user.type(await screen.findByLabelText("Summary (optional)"), "First draft");
+    await user.click(screen.getByRole("button", { name: "Upload" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("the file is too large");
+
+    await user.upload(input, [new File(["b"], "small.bin")]);
+    expect(await screen.findByText("small.bin")).toBeInTheDocument();
+    expect(screen.getByLabelText("Summary (optional)")).toHaveValue("First draft");
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
 async function uploadNotes(text: Mock<typeof api.ownerArtifactText>): Promise<void> {
   const user = userEvent.setup();
   const file = new File(["content"], "notes.md", { type: "text/markdown" });
@@ -93,6 +407,31 @@ async function uploadNotes(text: Mock<typeof api.ownerArtifactText>): Promise<vo
 }
 
 test("an upload over a document the issue already holds names the base it replaces", async () => {
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
+    delete_count: 2,
+    markdown: "# Notes\n",
+    token: "sha256:live-notes",
+    version: 1,
+    unsettled: false,
+  });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(UPLOADED);
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    expect(ownerArtifactText.mock.calls[0]).toEqual([{ issue: "CORE-1" }, "notes.md"]);
+    const [, input] = uploadArtifact.mock.calls[0] ?? [];
+    expect(input?.precondition).toEqual({ document: "sha256:live-notes" });
+    expect(input?.delete_count).toBe(2);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
+test("a base read that answers no count of deletes names none", async () => {
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
     markdown: "# Notes\n",
     token: "sha256:live-notes",
@@ -105,10 +444,9 @@ test("an upload over a document the issue already holds names the base it replac
   try {
     await uploadNotes(ownerArtifactText);
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
-    // The name is read as Dispatch resolves an upload's: by the owner's own artifact route.
-    expect(ownerArtifactText.mock.calls[0]).toEqual([{ issue: "CORE-1" }, "notes.md"]);
     const [, input] = uploadArtifact.mock.calls[0] ?? [];
     expect(input?.precondition).toEqual({ document: "sha256:live-notes" });
+    expect(input?.delete_count).toBeUndefined();
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
@@ -128,6 +466,7 @@ test("the first upload of a name has no base to name, and names none", async () 
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
     const [, input] = uploadArtifact.mock.calls[0] ?? [];
     expect(input?.precondition).toBeUndefined();
+    expect(input?.delete_count).toBeUndefined();
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
@@ -135,19 +474,18 @@ test("the first upload of a name has no base to name, and names none", async () 
   }
 });
 
-// The window this upload guards runs from the choice of the file to the post: the token is read
-// when the person picks what to upload, so a write landing while they type a summary is refused
-// rather than written over. A read at the press would guard that press and nothing more.
 test("the base is read when the file is chosen, and the press sends that one", async () => {
   const user = userEvent.setup();
   const ownerArtifactText = spyOn(api, "ownerArtifactText")
     .mockResolvedValueOnce({
+      delete_count: 1,
       markdown: "# Notes\n",
       token: "sha256:chosen",
       version: 1,
       unsettled: false,
     })
     .mockResolvedValue({
+      delete_count: 2,
       markdown: "# Notes\n",
       token: "sha256:moved-on",
       version: 2,
@@ -168,6 +506,7 @@ test("the base is read when the file is chosen, and the press sends that one", a
     expect(ownerArtifactText).toHaveBeenCalledTimes(1);
     const [, input] = uploadArtifact.mock.calls[0] ?? [];
     expect(input?.precondition).toEqual({ document: "sha256:chosen" });
+    expect(input?.delete_count).toBe(1);
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
@@ -175,10 +514,6 @@ test("the base is read when the file is chosen, and the press sends that one", a
   }
 });
 
-// Dispatch decides a document by the media type alone, as `mime.ParseMediaType` reads it
-// (`artifactKind` in the server's `api/artifacts.go`): `text/markdown; charset=utf-8`, which a
-// browser does declare, is `text/markdown` there. A page comparing the string the browser gave
-// would read no base for it and replace the document naming nothing.
 test("a markdown file whose declared type carries a charset names its base", async () => {
   const user = userEvent.setup();
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
@@ -207,10 +542,6 @@ test("a markdown file whose declared type carries a charset names its base", asy
   }
 });
 
-// Two answers mean there is no base to name, and no others: the owner holds no document under
-// that name, and the document's tree is outside the Proof schema, which an upload repairs. A
-// read that failed any other way is carried back, because an upload naming no base replaces the
-// document, and "the page could not read it" is no reason to do that.
 test("only a missing document and a tree outside the Proof schema mean no base to name", async () => {
   const file = new File(["content"], "notes.md", { type: "text/markdown" });
   const owner = { issue: "CORE-1" };
@@ -220,16 +551,25 @@ test("only a missing document and a tree outside the Proof schema mean no base t
     text.mockRejectedValueOnce(
       new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
     );
-    expect(await captureUploadBase(owner, file)).toEqual({ token: undefined });
+    expect(await captureUploadBase(owner, file)).toEqual({
+      deleteCount: undefined,
+      token: undefined,
+    });
 
-    text.mockRejectedValueOnce(
-      new ApiError(409, {
-        code: "DOC_SCHEMA",
-        error:
-          "document is outside the Proof schema; replace the document from markdown to repair it",
-      })
-    );
-    expect(await captureUploadBase(owner, file)).toEqual({ token: undefined });
+    const outsideSchema = {
+      code: "DOC_SCHEMA",
+      error:
+        "document is outside the Proof schema; replace the document from markdown to repair it",
+    };
+    const counted = { ...outsideSchema, delete_count: 2 };
+    text.mockRejectedValueOnce(new ApiError(409, counted));
+    expect(await captureUploadBase(owner, file)).toEqual({ deleteCount: 2, token: undefined });
+
+    text.mockRejectedValueOnce(new ApiError(409, outsideSchema));
+    expect(await captureUploadBase(owner, file)).toEqual({
+      deleteCount: undefined,
+      token: undefined,
+    });
 
     const unreachable = new NetworkError(
       "/api/v1/issues/CORE-1/artifacts/notes.md/text",
@@ -250,9 +590,31 @@ test("only a missing document and a tree outside the Proof schema mean no base t
   }
 });
 
-// What the row says when that read failed: nothing was uploaded, and what Dispatch said of the
-// read, which here names the two documents the filename answers to. The staged file stays, so
-// the next press reads the token again.
+test("a repair of a document outside the Proof schema sends the count its refusal answered", async () => {
+  const refusal = {
+    code: "DOC_SCHEMA",
+    delete_count: 2,
+    error: "document is outside the Proof schema; replace the document from markdown to repair it",
+  };
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(409, refusal)
+  );
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(UPLOADED);
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
+    const [, input] = uploadArtifact.mock.calls[0] ?? [];
+    expect(input?.precondition).toBeUndefined();
+    expect(input?.delete_count).toBe(2);
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
 test("a base read Dispatch refused ends the upload with its own message and posts nothing", async () => {
   const ambiguous =
     '"notes.md" names 2 documents on this issue; use a slug: notes-md (notes.md), ' +
@@ -278,12 +640,6 @@ test("a base read Dispatch refused ends the upload with its own message and post
   }
 });
 
-// The base the dashboard reads for itself can be behind the live document by the time the upload
-// lands — an agent writing that document, or another person uploading it — which is the race the
-// base exists to catch, and the dashboard is now a caller that meets it. What the person reads
-// then is whatever the server wrote, and the server writes for a caller holding the `dispatch`
-// command: a person uploading in the browser has no command to run and no token to paste, so the
-// row must say the document changed under them and what to do in the dashboard.
 test("a refused upload tells the person the document changed, not a command to run", async () => {
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
     markdown: "# Notes\n",
@@ -291,17 +647,15 @@ test("a refused upload tells the person the document changed, not a command to r
     version: 1,
     unsettled: false,
   });
-  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    // The sentence the server sends, read from a live Dispatch at this head:
-    // POST /api/v1/issues/CORE-11/artifacts with a base behind the live document.
-    new ApiError(409, {
-      code: "PRECONDITION_FAILED",
-      error:
-        "document edit precondition failed: document changed; read the document with " +
-        "`dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming " +
-        'that token as `--precondition-json \'{"document":"sha256:…"}\'`',
-    })
-  );
+  const changed = {
+    code: "PRECONDITION_FAILED",
+    current: { document: "sha256:live-notes", version: 2 },
+    error:
+      "document edit precondition failed: document changed; read the document with " +
+      "`dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming " +
+      'that token as `--precondition-json \'{"document":"sha256:…"}\'`',
+  };
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(new ApiError(409, changed));
   const view = renderHarness();
 
   try {
@@ -317,18 +671,11 @@ test("a refused upload tells the person the document changed, not a command to r
   }
 });
 
-// `PRECONDITION_REQUIRED` means this upload named no base, not that the document changed under
-// it. The page names one for every document whose token it could read and ends the upload where
-// that read failed, so what reaches this is a document created between the page's read and its
-// post. Told "this document changed while you were uploading it", a person whose upload was the
-// first of that name would be told something untrue.
 test("an upload Dispatch required a version of is told it named none, not that the document changed", async () => {
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
   );
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    // The sentence the server sends when a replacement names no version, which it refuses
-    // whatever the deployment (`api/artifacts.go` in the server).
     new ApiError(400, {
       code: "PRECONDITION_REQUIRED",
       error:
@@ -354,24 +701,6 @@ test("an upload Dispatch required a version of is told it named none, not that t
   }
 });
 
-// The words of this note live here and are asserted here, once. The Plan tab and the
-// Verification tab both render it and their cases ask only that it is there, so this is the
-// case that fails when the sentence a person reads changes - including the flag, which is the
-// one thing in it a person types.
-test("the replacing-upload note says a later upload names the version it replaces, and how", () => {
-  const view = render(<ReplacingUploadNote />);
-
-  try {
-    expect(screen.getByTestId("replacing-upload-note").textContent).toBe(
-      "A later upload under that name replaces the document, so it names the token of the " +
-        "version it replaces: add --precondition-json with the document token " +
-        "dispatch doc-read prints."
-    );
-  } finally {
-    view.unmount();
-  }
-});
-
 test("cancel discards the staged file without uploading", async () => {
   const user = userEvent.setup();
   const uploadArtifact = spyOn(api, "uploadArtifact");
@@ -389,5 +718,72 @@ test("cancel discards the staged file without uploading", async () => {
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
+  }
+});
+
+test("an upload over a document a delete took says that Dispatch gave no reason, where the reason is blank", async () => {
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
+    markdown: "# Notes\n",
+    token: "sha256:before-the-delete",
+    version: 1,
+    unsettled: false,
+  });
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new ApiError(409, { code: "PRECONDITION_FAILED", error: "  " })
+  );
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Press Upload again. Dispatch gave no reason."
+    );
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
+test("an upload refused with an empty reason still says that it failed", async () => {
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
+    new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" })
+  );
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
+    new ApiError(400, { code: "ARTIFACT_INPUT", error: "" })
+  );
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    expect((await screen.findByRole("alert")).textContent).toBe("Could not upload the artifact.");
+  } finally {
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
+test("a picture that names the file of an upload has its address once the upload answers, also where the page read the issue before", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+  const reported: (string | undefined)[] = [];
+  const stop = watchPicturePath(
+    queryClient,
+    { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 1 },
+    (path) => reported.push(path)
+  );
+  try {
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(reported.at(-1)).toBeUndefined();
+    getIssueSummary.mockResolvedValue(issueSummary([pictureDocument("shot-png")]));
+
+    await refreshOwnerArtifacts(queryClient, { issue: "CORE-1" });
+
+    expect(reported.at(-1)).toBe("/api/v2/artifacts/artifact-shot-png/versions/1");
+  } finally {
+    stop();
+    queryClient.clear();
+    getIssueSummary.mockRestore();
   }
 });

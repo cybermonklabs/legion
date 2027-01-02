@@ -3,90 +3,37 @@ package delivery
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"net/url"
-	"regexp"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/attributiontext"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A pull request's issue is named by the first of its five ranked sources that names an issue
-// Dispatch holds: of the issues that source names, the first that resolves to the repository the
-// pull request is in. The walk stops at that source whatever repository its issues resolve to, so
-// where it names only issues of another repository, or of no repository at all, the pull request
-// is attributed to nobody, with the source "none", and no later source is consulted. A key that
-// names no issue Dispatch holds names nothing, and the walk goes on to the next source. Every
-// candidate of one source ranks above any of the next (attributionCandidates):
-//
-//  1. the issue whose external link is the pull request's own URL;
-//  2. the issue whose external link is a GitHub issue the body cites, a full
-//     github.com/<owner>/<repo>/issues/<n> URL or a bare #N in the pull request's own repository,
-//     the first such citation in body order;
-//  3. a key in its head branch name, whatever its case;
-//  4. a key in its title or body, title first;
-//  5. a key in its commit messages, in commit order.
-//
-// Sources 4 and 5 each read their `Dispatch:` trailer lines first (dispatchTrailer): a key on such
-// a line ranks above every key the same text only mentions, as a source of its own. In the body
-// any line can be a trailer; in a commit message only a line below its subject line can
-// (commitTrailerKeys), since a subject is the commit's title, so a commit titled
-// "dispatch: keep the rows" declares nothing and its subject's keys are mentions. A trailer is the
-// pull request's own statement of its issue, so where a trailer names an issue the walk stops
-// there, and a key the body or the commits only mention is never reached: a body whose trailer
-// names an issue of another repository is credited to nobody, not to an issue of this repository
-// its prose mentions, and a merge commit's prose does not outrank the last commit's trailer
-// (dispatch://INFRA-3992/ask/27e8000f-5a0b-417b-a855-f824dc7054c5). Trailer keys keep the order
-// they were read in, the commits' in commit order.
-//
-// The prototype's collector/attribution.py tried the title and the body first, and ranks 1 to 3
-// below them. R8 of INFRA-1522 moved them above: a branch name and a link are acts that name the
-// issue — someone branched for it, someone linked it — while a key in a title or a body is a
-// mention, which a pull request that reverts, follows or merely cites another issue's work
-// carries as readily as one that does that work. The commit messages stay last: they are the
-// weakest mention of all, and the only source that costs a GitHub call to read (attributeHead).
-//
-// The walk stops at the first source that names an issue because a later source is weaker
-// evidence about the same pull request, never evidence that the pull request belongs to another
-// issue. A pull request whose body declares an issue of another repository is that issue's work,
-// and rules 1 to 8, which passed such an issue over for the next candidate, gave the pull request
-// to whatever issue of its own repository a later source happened to mention: a merge commit's
-// prose naming an unrelated issue was enough (dispatch://INFRA-3992/artifact/attribution-fallthrough-md).
-// An issue of another repository claims a pull request through its external link instead
-// (linked_pull_requests.go).
-//
-// The holding to the repository is the server's one repository-resolution rule, spliced into the
-// same statement as the candidates (refs.IssueRepoTerms, attributionHeld), so what an
-// attribution believes an issue's repository is can never disagree with the issue page.
-//
-// Sources 2, 3, 4 and 5 read what GitHub says about the pull request, which after its merge
-// changes only when someone edits its title or body, so those inputs (AttributionInputs) are read
-// from GitHub at the merge, and again after each such edit (ForgetAttributionInputs), and stored
-// on its row. Sources 1 and 2 also read Dispatch's external links, which change whenever someone
-// links an issue, every source reads whether the issue it names exists, and the holding reads
-// where that issue sits — a reparent, or a change of its project's default repository, moves it —
-// so a stored row's issue is resolved again from the database alone (AttributePullRequests), a
-// batch of rows a pass, the rows checked longest ago first: an issue that links a pull request
-// tomorrow credits it within one walk of the table, with no GitHub call. Nothing in the schema
-// says which rows a change could affect (a link carries no time, and adding or removing one
-// leaves its issue's updated_at alone), so the walk visits them all in turn.
-
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
-// the five above, that names an issue, and of that source's issues the first whose issue resolves
-// to the repository the pull request is in. pull_request_heads.attribution_rule records the rule
-// that last judged a row, and the reconcile re-judges a merged row once when the rule that judged
-// it is older than this one (ListStalePullRequestHeads, pull_request_heads.go). 0 is what a row
-// written before that column has: the rule that took the first candidate outright, whatever
-// repository its issue resolved to. 1 held every candidate to the pull request's repository and
-// ranked the title and the body first. 2 is the order above, with the two links and the head
-// branch over the title and the body. 6 is the rule of 2, with each merged row's merge commit and
-// merge time stored: raising it offers each merged row stored before once more, and that refresh
-// stores both from GitHub's answer (RefreshPullRequestHead, headRow). It is 6, not 3, because
-// cybermonklabs/legion#4230 numbers its own rules 3 to 5.
+// the five above, that names an issue as above, and of that source's issues the first that is held
+// for the repository the pull request is in (attributionCandidateHeld). pull_request_heads.attribution_rule records
+// the rule that last judged a row, and the reconcile re-judges an open or merged row once when the
+// rule that judged it is older than this one (StalePullRequestHeads, stale_heads.go).
+// 0 is what a row written before that column has: the rule that took the first candidate
+// outright, whatever repository its issue resolved to. 1 held every candidate to the pull request's
+// repository and ranked the title and the body first. 2 is the order above, with the two links and
+// the head branch over the title and the body. 6 is the rule of 2, with each merged row's merge
+// commit and merge time stored: raising it offers each merged row stored before once more, and
+// that refresh stores both from GitHub's answer (RefreshPullRequestHead, headRow). It is 6, not 3,
+// because cybermonklabs/legion#4230 numbers its own rules 3 to 5.
 // 8 is the rule of 6 with a tie between candidates broken by issue key in byte order
 // (collate "C"). It is 8, not 7, because cybermonklabs/legion#4230 numbers its own rule 7.
 // 10 is the rule of 8 with the walk stopped at the first source that names an issue (above): where
@@ -94,70 +41,175 @@ import (
 // issue a later source names, and the commit messages are read only where no earlier source names
 // an issue; a `Dispatch:` trailer line ranks above every key its own source only mentions. It is
 // 10, not 9, because cybermonklabs/legion#4230 numbers its own rule 9.
+// 12 is the rule of 10 with a cited GitHub issue whose linking issue resolves to another
+// repository, or to none, no candidate, so the walk goes on to the branch and the trailers: under
+// 10 an edit that added a bare #N such an issue links moved a pull request to nobody. It is 12,
+// not 11, because cybermonklabs/legion#4230 numbers its own rule 11.
+// 14 is the rule of 12 with commit trailers above title and body mentions: quoted evidence in a
+// body must not outrank a commit's own statement of its issue.
+// 16 is the rule of 14 with one answer for a key that names no issue and a key of an issue of
+// another repository: a branch's or a mention's key of such an issue is no candidate, so the walk
+// goes on past it, and a trailer's key that names no issue is one, so the walk stops there and
+// credits nobody. It is 16, not 15, because cybermonklabs/legion#4230 numbers its own rules odd.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
-// the merged rows already stored. Nothing else revisits one — an open row comes round at every
-// reconcile pass of one process, each starting at most five minutes after the one before it
-// ended (PullRequestHeadStaleAfter), but a merged row is read again only by that arm — so a
-// change made without raising it leaves every pull request merged before it judged by the rule
-// of its day for good.
-const AttributionRuleVersion = 10
+// the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
+// row a read has stamped again only when a write leaves it unread (StalePullRequestHeads), a
+// merged row is written once more at most, and the walk of the stored rows (AttributePullRequests)
+// judges only the delivery population's merged pull requests, from their stored inputs — so a
+// change made without raising it leaves every other pull request judged before it by the rule of
+// its day until its next event, and a merged one for good.
+//
+// A change that alters the keys a merged row stores (what attributionInputsFrom takes from the
+// title, body, branch and commits) must also mark those stored inputs unread, as migration
+// 20261128154633 did for the trailer keys and 20261215043907 for the head repository
+// (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
+// moves it, with its events, and the walk then judges the old stored keys and moves it back, with
+// its own; the head row now carries the new rule, so nothing reads it again.
+// Two other stores of such inputs record the parser that read them instead, attributiontext.Version, and
+// read as none at another: the commit keys a head write stores (pull_request_heads.commit_keys and
+// commit_trailer_keys beside commit_keys_version, storedCommitKeys), and the body inputs a
+// listener carries in a cut envelope (`body_inputs`, attributiontext.ParseBodyInputs). The digest of a
+// read's other inputs (read_inputs_digest, readInputsDigest) folds the version in, so a digest of
+// another version equals no event's. A change to the parser's readings raises attributiontext.Version, and those
+// inputs are read again from GitHub rather than judged by this rule.
+// Rule 20 also refreshes stored pull requests to collect the repository and pull request IDs, and
+// holds an issue only for the GitHub repository id its project recorded (attributionHeld).
+// 22 is the rule of 20 with the head branch's one key, the title's one key, and an issue's exact
+// external link to the pull request, held by any repository id the issue's project recorded, not
+// only the id of the repository the issue resolves to (attributionProjectHeld): an issue's
+// repository is often only its project's default, and one issue's work spans its project's
+// repositories, so the key a branch or a title names wins over a key that only the body or a commit
+// names. A branch that names two such keys is held as under 20. A key of an issue whose project
+// recorded no such id or names its repository no more, and a private project's key where a public
+// merge window check shows the pull request, still answer as a key that names no issue (rule 16).
+// An issue its project holds this way is kept for an unknown id of its own repository only while a
+// trailer, a mention or a citation names it (storedIssueUnidentified). It is 22, not 21, because
+// cybermonklabs/legion#4230 numbers its own rules odd.
+//
+// A pull request already credited to an issue keeps it while an id that would hold it is unknown:
+// the pull request's own, or the one the issue's project records. Dispatch learns each id from a
+// read of its own, so a verdict reached before both are known says nothing about the stored issue,
+// and applying it would take the issue from a merged pull request that no later event restores.
+// The issue is only kept, never given: a pull request credited to nobody stays so until its ids
+// hold an issue. A row whose ids stay unknown, as one written before Dispatch kept them, keeps its
+// issue by its name alone. A results read that crosses names takes no row without an id (api/core's
+// mergedIn, workflowstore's sameRepository), and one that does not takes its walk's rows by name, as
+// main does, so neither tells a repository that took the name from the one that had it by such a row. The rule a head write stores follows from the issue the row ends with
+// (PullRequestHead.attributionRules), since a write that did not read every source keeps the row's.
+// A row that keeps an issue this way stores attributionRuleUnidentified. A row that ends with no
+// issue and that an id recorded later could credit stores attributionRuleUncredited: it names an
+// issue key, or no project had recorded its repository's id, so its commits were not read. The
+// reconcile judges each again once the id is recorded (StalePullRequestHeads).
+// attributionRuleUnidentified on a row with no issue waits for nothing: the row owes a read.
+//
+// An id counts as recorded after the row's last read by facts_at and not by checked_at, which a read
+// that GitHub did not answer moves too, and with a minute to spare (headAwaitsRepositoryID): an id's
+// record can commit while a read is judged without it, and the database's clock stamps the id while
+// the server's stamps the read.
+//
+// A stored issue is kept only for the pull request it was given to (anotherPullRequest): a
+// repository that takes the name of another gives its pull requests the other's numbers. The write
+// compares the id that it names, also where the row stores none, as for a merge without its commit.
+// The issue is read before the ids that judge it (headAttribution), so an id recorded between the two
+// credits the issue at once or leaves it kept and the row due, where the other order would miss it.
+const AttributionRuleVersion = 22
 
-// attributionSource names the source a pull request's issue came from.
+const (
+	attributionRuleUnidentified = 0
+	attributionRuleUncredited   = -1
+)
+
 type attributionSource string
 
 const (
 	sourceTitleBody       attributionSource = "title_body"
 	sourceExternalLink    attributionSource = "external_link"
+	sourceTaskBinding     attributionSource = "task_binding"
 	sourceGitHubIssueLink attributionSource = "github_issue_link"
 	sourceBranch          attributionSource = "branch"
 	sourceCommitMessage   attributionSource = "commit_message"
 	sourceNone            attributionSource = "none"
 )
 
+const (
+	rankExternalLink = iota
+	rankCitedIssue
+	rankBranch
+	rankSingleTitle
+	rankBodyTrailer
+	rankCommitTrailer
+	rankTitleBodyMention
+	rankCommitMention
+)
+
+const rankTaskBinding = -1
+
 // AttributionInputs is what the attribution reads from GitHub, as stored on the pull request's
 // row: the issue keys its title and body name, the GitHub issue URLs its body cites, the keys its
 // head branch names and the keys its commit messages name, each deduplicated in first-seen order,
-// and of those the keys the body's and the commits' `Dispatch:` trailer lines name
-// (dispatchTrailer). Nil on a DeliveryPullRequest means they have not been read; a row stored
-// before the trailer keys were holds nil trailer keys, which the attribution reads as no trailer.
+//
+// HeadRepo is the repository GitHub named for the head branch at the same read, "" where it named
+// none (a deleted fork), and nil where it was not read: attributionInputsFrom leaves it nil, and
+// the two writers of a delivery row's inputs set it from their read (completePullRequest,
+// readAttributionInputs). The walk of the stored rows holds a pull request whose head is in
+// another repository to nobody by it, as a read of GitHub does (headInOwnRepository,
+// AttributePullRequests).
 type AttributionInputs struct {
+	TitleOnlyKeys     []string
 	TitleKeys         []string
 	CitedIssues       []string
 	BranchKeys        []string
 	CommitKeys        []string
 	BodyTrailerKeys   []string
 	CommitTrailerKeys []string
+	HeadRepo          *string
+	pull              PullRequestKey
+	ids               pullIdentity
 }
 
-// dispatchTrailer matches a `Dispatch:` trailer line, whatever its case and its indentation, and
-// captures what follows the colon. The colon must be followed by a space or a tab, so a line that
-// starts with a dispatch:// reference is no trailer. It reads every line of the text it is given:
-// a body whole, and a commit message below its subject line alone (commitTrailerKeys).
-var dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
+// pullIdentity is GitHub's ids of a pull request as the read or envelope gave them, zero where it
+// gave none. They outlive a rename of the repository, so a task binding follows the pull request
+// by them to a name it was not bound under (attributionBindings).
+//
+// heldToHead marks a pull request held to its head repository rather than its own, a parent's pull
+// request read through the fork its head is in (heldIdentity), and headRepositoryID is then GitHub's
+// id of that head repository, 0 where the read named none.
+type pullIdentity struct {
+	repositoryID, pullID int64
+	heldToHead           bool
+	headRepositoryID     int64
+}
 
-// trailerKeys is every key text's `Dispatch:` trailer lines name, deduplicated in first-seen order.
-func trailerKeys(text string) []string {
-	keys := []string{}
-	for _, line := range dispatchTrailer.FindAllStringSubmatch(text, -1) {
-		keys = appendUnique(keys, issueKeyCandidate.FindAllString(line[1], -1)...)
+// heldID is the repository id attributionHeld holds the pull request by: its head repository's
+// where it is held to its head repository, 0 (holding nothing) where the read named no id of the
+// head, and its own repository's otherwise.
+func (p pullIdentity) heldID() int64 {
+	if p.heldToHead {
+		return p.headRepositoryID
 	}
-	return keys
+	return p.repositoryID
 }
 
-// commitTrailerKeys is trailerKeys over each commit message below its subject line, in commit
-// order: a subject is no trailer, whatever word it begins with, so a commit titled "dispatch: …"
-// does not declare the issue its subject mentions.
+// storedHeldID is what pull_request_heads.held_repository_id stores of p (PullRequestHead.
+// HeldRepositoryID): the head repository's id where the pull request is held to its head
+// repository, and 0, stored as null, otherwise, so the pass over stored rows reads the row's own
+// pull_repository_id for it (attributionRowColumns).
+func (p pullIdentity) storedHeldID() int64 {
+	if p.heldToHead {
+		return p.headRepositoryID
+	}
+	return 0
+}
+
 func commitTrailerKeys(messages []string) []string {
-	keys := []string{}
-	for _, message := range messages {
-		_, below, _ := strings.Cut(message, "\n")
-		keys = appendUnique(keys, trailerKeys(below)...)
+	belows := make([]string, len(messages))
+	for i, message := range messages {
+		_, belows[i], _ = strings.Cut(message, "\n")
 	}
-	return keys
+	return attributiontext.TrailerKeys(belows...)
 }
 
-// attributionFacts is what GitHub says about one pull request that the attribution reads.
 type attributionFacts struct {
 	Repo           string
 	URL            string
@@ -165,445 +217,579 @@ type attributionFacts struct {
 	Body           string
 	HeadRef        string
 	CommitMessages []string
+	body           *attributiontext.BodyInputs
+	commits        *commitKeys
+	pull           PullRequestKey
+	row            PullRequestKey
+	ids            pullIdentity
 }
 
-// githubIssuePath matches the path a citation carries, `/<owner>/<repo>/issues/<n>`, and no host
-// at all; githubBareReference matches a bare #N of two to six digits (the prototype's reference
-// shape), which GitHub reads as an issue or pull request of the same repository. A # after a word
-// character, `&` (an HTML character reference), `/` (a URL fragment) or another # (a heading) is
-// not a reference.
-//
-// The host is no part of the pattern. A pattern that matched `github.com` would have to say where
-// a host ends, and an expression matching a host name unanchored is itself the kind of defect
-// this file was changed to fix. citesGitHubIssue decides instead, from what stands before the
-// path, and net/url reads the host.
-var (
-	githubIssuePath     = regexp.MustCompile(`/([\w.-]+)/([\w.-]+)/issues/([1-9][0-9]*)\b`)
-	githubBareReference = regexp.MustCompile(`(?:^|[^\w&/#])#([1-9][0-9]{1,5})\b`)
-)
-
-const (
-	// maxHostName is the longest run of host bytes read before the path: a DNS name is at most
-	// 253 bytes (RFC 1035), so a longer run is no host. It bounds the digits of a port too,
-	// since the digits a writer puts between a colon and the path name no host: a port no URL
-	// may carry is still github.com, and measuring those digits against 65535 would only lose
-	// citations to a typo.
-	maxHostName = 253
-	// citationReach is the most of a body before an issue path that citesGitHubIssue reads: up to
-	// maxHostName digits of a port, the colon before them, and up to maxHostName bytes of the run
-	// before that (authorityBefore). citedIssues hands each decision no more of the body than
-	// that and the path itself, so citesGitHubIssue, as it is or as a later change makes it, reads
-	// no more than citationReach bytes before a path however long the body is.
-	citationReach = 2*maxHostName + 1
-)
-
-// citesGitHubIssue says whether the issue path running from pathAt to the end of text belongs
-// to a URL whose host is github.com. text is the part of a body that ends where the path does and
-// starts at most citationReach bytes before the path (citedIssues). It asks one question, and
-// it is the question the alert this file was changed for asks: what is the host of the URL this
-// path hangs off?
-//
-// authorityBefore answers it by reading the run of host bytes immediately before the path, and
-// that read is what refuses most of the names that look like github.com: `@` and `%` are no host
-// bytes, so `github.com@evil.test` and a percent-escaped name end the run elsewhere, and a run
-// that is longer than github.com — `evilgithub.com`, `www.github.com`, `my-github.com`,
-// `Seegithub.com` — is simply another name; userinfo stops the run at its `@` the same way, so
-// `https://user@github.com/…` reads the host after it. net/url then separates a port from that
-// run and says what host it names, and the comparison refuses every name but github.com, however
-// the body spells its case. A github.com URL whose path is not an issue's is refused by the same
-// read: the bytes before `/main/docs/issues/12` in a blob URL are `blob`, not a host. The path
-// comparison states what that leaves true, that the authority runs to where the match begins.
-//
-// What stands further left decides nothing. The default branch reads less than this — the bytes
-// `github.com/` wherever they fall — and credits every lower-case, portless shape a reader
-// writes; a rule for the bytes before the host credited some of those shapes and dropped others,
-// which is why there is none. So a citation inside another URL's path, query or fragment is
-// credited here as it is there, and what this change does to attribution is to refuse a host
-// that is not github.com and to credit a host spelled in any case or carrying a port.
-func citesGitHubIssue(text string, pathAt int) bool {
-	host := authorityBefore(text, pathAt)
-	if host < 0 {
-		return false
-	}
-	parsed, err := url.Parse("//" + text[host:])
-	return err == nil && strings.EqualFold(parsed.Hostname(), "github.com") &&
-		parsed.EscapedPath() == text[pathAt:]
+type commitKeys struct {
+	keys, trailerKeys []string
 }
 
-// authorityBefore is where the authority owning the path at pathAt begins, or -1 where no host
-// stands before the path at all. It reads the port's digits and then the run of host bytes, each
-// bounded by a host name's length, so it reads no byte more than citationReach before the path.
-func authorityBefore(body string, pathAt int) int {
-	at := pathAt
-	digits := at
-	for digits > 0 && at-digits < maxHostName && isDigitByte(body[digits-1]) {
-		digits--
-	}
-	if digits < at && digits > 0 && body[digits-1] == ':' {
-		at = digits - 1 // a port, which belongs to the authority
-	}
-	start := at
-	for start > 0 && at-start < maxHostName && isHostByte(body[start-1]) {
-		start--
-	}
-	if start == at || at-start >= maxHostName {
-		return -1 // no host before the path, or a run too long to be one
-	}
-	return start
+// checkRepo is the repository whose merge window check shows the pull request of f, its head row's
+// (attributionColumns.CheckRepo), and f's own where f names no row.
+func (f *attributionFacts) checkRepo() string {
+	return cmp.Or(f.row.Repo, f.Repo)
 }
 
-func isDigitByte(b byte) bool { return b >= '0' && b <= '9' }
-
-func isHostByte(b byte) bool {
-	return isDigitByte(b) || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '.' || b == '-'
+func (f *attributionFacts) bodyInputs() attributiontext.BodyInputs {
+	if f.body != nil {
+		return *f.body
+	}
+	return attributiontext.ReadBody(f.Repo, f.Body)
 }
 
-func (a *Attributor) attributionInputsFrom(facts attributionFacts) AttributionInputs {
-	commits := strings.Join(facts.CommitMessages, "\n")
-	return AttributionInputs{
-		TitleKeys:         uniqueKeys(facts.Title + "\n" + facts.Body),
-		CitedIssues:       citedIssues(a.renames, facts.Repo, citebody.New(facts.Body, nil)),
-		BranchKeys:        uniqueKeys(strings.ToUpper(facts.HeadRef)),
-		CommitKeys:        uniqueKeys(commits),
-		BodyTrailerKeys:   trailerKeys(facts.Body),
+func (f *attributionFacts) bodyTrailerLines() []string {
+	if f.body != nil {
+		return f.body.Trailers
+	}
+	return attributiontext.TrailerLines(f.Body)
+}
+
+func attributionInputsFrom(facts attributionFacts) AttributionInputs {
+	body := facts.bodyInputs()
+	titleAndBody := distinct.New()
+	titleAndBody.Add(attributiontext.Keys(facts.Title)...)
+	titleAndBody.Add(body.Keys...)
+	inputs := AttributionInputs{
+		TitleOnlyKeys:     attributiontext.Keys(facts.Title),
+		TitleKeys:         titleAndBody.List(),
+		CitedIssues:       body.Cites,
+		BranchKeys:        attributiontext.Keys(strings.ToUpper(facts.HeadRef)),
+		CommitKeys:        attributiontext.Keys(facts.CommitMessages...),
+		BodyTrailerKeys:   attributiontext.TrailerKeys(body.Trailers...),
 		CommitTrailerKeys: commitTrailerKeys(facts.CommitMessages),
+		pull:              facts.pull,
+		ids:               facts.ids,
 	}
+	if facts.commits != nil {
+		inputs.CommitKeys, inputs.CommitTrailerKeys = facts.commits.keys, facts.commits.trailerKeys
+	}
+	return inputs
 }
 
-func uniqueKeys(text string) []string {
-	return appendUnique([]string{}, issueKeyCandidate.FindAllString(text, -1)...)
+func (i AttributionInputs) nameAnIssue() bool {
+	return len(i.TitleKeys)+len(i.BranchKeys)+len(i.BodyTrailerKeys)+len(i.CitedIssues)+len(i.CommitKeys)+len(i.CommitTrailerKeys) > 0
 }
 
-func appendUnique(list []string, values ...string) []string {
-	for _, value := range values {
-		if !slices.Contains(list, value) {
-			list = append(list, value)
-		}
-	}
-	return list
+func readInputsDigest(inputs AttributionInputs) string {
+	encoded, _ := json.Marshal(struct {
+		Version                                                 int
+		TitleOnly, TitleAndBody, Cited, Branch, BodyTrailerKeys []string
+	}{attributiontext.Version, inputs.TitleOnlyKeys, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.BodyTrailerKeys})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
 }
 
-// citedIssues is every GitHub issue body cites, as https://github.com/<owner>/<repo>/issues/<n>,
-// in the order the citations appear; a bare #N names an issue of repo. Each URL is under its
-// repository's new name where a rename pair renames it away (refs.Renames.CanonicalURL), as every
-// stored URL is, so a citation of an old name and one of the new name are one URL here, kept once.
-// It reaches the body only through citebody's counted reads, so the cost tests can count every
-// byte it reads (citebody.Reads); its production caller wraps the body with no counter, which
-// counts nothing. Each path's decision gets the body from citationReach bytes before the path to
-// the path's end, the most it reads, so its cost is bounded per path whatever the body holds
-// before it.
-func citedIssues(renames refs.Renames, repo string, body citebody.Body) []string {
-	type citation struct {
-		at  int
-		url string
-	}
-	citations := []citation{}
-	for _, match := range body.Find(githubIssuePath) {
-		from := max(0, match[0]-citationReach)
-		if !citesGitHubIssue(body.Span(from, match[1]), match[0]-from) {
-			continue
-		}
-		citations = append(citations, citation{match[0], "https://github.com/" + body.Span(match[2], match[3]) + "/" + body.Span(match[4], match[5]) + "/issues/" + body.Span(match[6], match[7])})
-	}
-	for _, match := range body.Find(githubBareReference) {
-		citations = append(citations, citation{match[2], "https://github.com/" + repo + "/issues/" + body.Span(match[2], match[3])})
-	}
-	slices.SortStableFunc(citations, func(a, b citation) int { return cmp.Compare(a.at, b.at) })
-	urls := []string{}
-	for _, c := range citations {
-		urls = appendUnique(urls, renames.CanonicalURL(c.url))
-	}
-	return urls
-}
-
-// attributionColumns are the SQL expressions attributionCandidates reads a pull request's URL
-// and its six stored inputs from: bound parameters for one pull request
-// (resolveAttributionCandidates), or a stored row's own columns (attributionRowColumns, which
-// AttributePullRequests and ResolvedCandidates read). Named, so the callers cannot hand the six
-// text[] inputs over in another order. The repository the candidates are held to is not read
-// here: it reaches the SQL through attributionHeld alone, from attributionOneRepo or the batch's
-// own c.pr_repo.
 type attributionColumns struct {
 	URL, TitleKeys, CitedIssues, BranchKeys, CommitKeys, BodyTrailerKeys, CommitTrailerKeys string
+	TitleOnlyKeys                                                                           string
+
+	Repo, Number, From, CitedKeys, CitedNs, HeldKeys string
+	// DeclaredKeys is the keys of HeldKeys and the keys held by any repository id their issue's
+	// project recorded (attributionKeysHeld, attributionProjectHeld): the head branch and the title
+	// read it, the mentions HeldKeys alone.
+	DeclaredKeys string
+	// PullID and RepositoryID are GitHub's ids of the pull request, 0 where none is known: a task
+	// binding names its pull request by them (attributionBindings). HeldRepositoryID is the
+	// repository id attributionHeld holds the pull request by (pullIdentity.heldID): its head
+	// repository's for a pull request held to its head repository, else RepositoryID.
+	PullID, RepositoryID, HeldRepositoryID string
+	// CheckRepo is the repository whose merge window check shows the pull request, its head row's:
+	// the privacy gate of the project hold reads it (attributionProjectHeld). It is Repo but for a
+	// parent's pull request read through the fork its head is in, which is named under the fork and
+	// held by the fork's id (HeldRepositoryID) while the parent's check shows its row.
+	CheckRepo string
 }
 
-// attributionCandidateBound is how many ranked candidates one attribution carries out of the
-// union. Every candidate costs a repository resolution now — a walk up its parent chain and its
-// project's default repository (refs.IssueRepoTerms) — and a title and a body together can name
-// many keys: a Legion pull request names one or two, while a body listing a tree's issues can
-// name a dozen, so 25 is room for the shapes that occur and a bound on the work a pathological
-// body can ask for. The bound drops only candidates ranked below it, so it decides an attribution
-// alone only where the first source that names an issue names more than 25 and none of the first
-// 25 is held to the pull request's repository.
 const attributionCandidateBound = 25
 
-// attributionCandidates is the issues the first of a pull request's five sources that names an
-// issue names, best first. The union below ranks every candidate of a source before any of the
-// next, in the file's order, and the statement answers the candidates of the best rank alone: that
-// rank is read with a window over the whole union (`min(u.rank) over ()`) before the bound, so
-// the bound keeps the first source's own candidates, and the rank stays inside the statement, since
-// every candidate it answers has the same one. The source is chosen here, once, so no reader of the
-// answer can pick from a later source. Within the source the candidates keep the order the keys
-// were read in (n), and the issues one place names together — the issues whose link is the pull
-// request's URL, or those whose link is the GitHub issue one citation names — rank by key in byte
-// order (`collate "C"`), as do the statements that order the candidates again, so two databases
-// holding the same links rank them alike whatever order the links were stored in: the first held
-// candidate is the pull request's issue, and ResolvedCandidates returns the whole answer. The
-// union's arms are written in that ranked order, so the text reads as the list at the top of this
-// file reads.
-// The two link sources compare URLs lowercased on both sides: GitHub's owner and repository names
-// are case-insensitive, its answers spell them as their owners do (`Acme/Widgets`), and Dispatch
-// stores an issue's GitHub link lowercased (refs.ExternalRepo) or as a person typed it
-// (issue_external_links_url_lower serves the comparison).
-//
-// Each link source compares a link with every spelling of the URL it looks for: the URL itself,
-// and the URL under the other name of each rename pair that names it (refs.URLSpellingsSQL). So
-// a link stored under a repository's old name still credits a pull request on the new name, and
-// a link stored under the new name credits one Dispatch stored under the old name. The
-// comparison is `lower(l.url) = any(…)`, which issue_external_links_url_lower still serves.
-func attributionCandidates(renames refs.Renames, c attributionColumns) string {
-	return `select s.key, s.source, s.n from (
-	select u.key, u.source, u.n, u.rank = min(u.rank) over () as first_source from (
-		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, 0 as rank, 0 as n
-			from issue_external_links l where lower(l.url) = any(` + refs.URLSpellingsSQL(renames, c.URL) + `)
+func attributionCandidates(c attributionColumns) string {
+	return `select s.key, s.source, s.rank, s.n from (
+	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
+		` + attributionBindings(c) + `
 		union all
-		select l.issue_key, '` + string(sourceGitHubIssueLink) + `', 1, c.n
-			from unnest(` + c.CitedIssues + `) with ordinality c(url, n)
-			join issue_external_links l on lower(l.url) = any(` + refs.URLSpellingsSQL(renames, "c.url") + `)
+		select l.issue_key as key, '` + string(sourceExternalLink) + `' as source, ` + strconv.Itoa(rankExternalLink) + ` as rank, 0 as n
+			from issue_external_links l where lower(l.url) = any(array[lower(` + c.URL + `)])
 		union all
-		select b.key, '` + string(sourceBranch) + `', 2, b.n
-			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) join issues i on i.key = b.key
+		select k.key, '` + string(sourceGitHubIssueLink) + `', ` + strconv.Itoa(rankCitedIssue) + `, k.n
+			from unnest(` + c.CitedKeys + `, ` + c.CitedNs + `) k(key, n)
 		union all
-		select t.key, '` + string(sourceTitleBody) + `', 3, t.n
-			from unnest(` + c.BodyTrailerKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
+		select b.key, '` + string(sourceBranch) + `', ` + strconv.Itoa(rankBranch) + `, b.n
+			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) where b.key = any(case
+				when (select count(distinct d.key) from unnest(` + c.BranchKeys + `) d(key) where d.key = any(` + c.DeclaredKeys + `)) = 1
+				then ` + c.DeclaredKeys + ` else ` + c.HeldKeys + ` end)
 		union all
-		select t.key, '` + string(sourceTitleBody) + `', 4, t.n
-			from unnest(` + c.TitleKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
+		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankSingleTitle) + `, 1
+			from (select coalesce(
+				(select min(d.key) from unnest(` + c.TitleOnlyKeys + `) d(key) where d.key = any(` + c.DeclaredKeys + `) having count(*) = 1),
+				(select min(h.key) from unnest(` + c.TitleOnlyKeys + `) h(key) where h.key = any(` + c.HeldKeys + `) having count(*) = 1)) as key) t
+			where t.key is not null
 		union all
-		select m.key, '` + string(sourceCommitMessage) + `', 5, m.n
-			from unnest(` + c.CommitTrailerKeys + `) with ordinality m(key, n) join issues i on i.key = m.key
+		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankBodyTrailer) + `, t.n
+			from unnest(` + c.BodyTrailerKeys + `) with ordinality t(key, n)
 		union all
-		select m.key, '` + string(sourceCommitMessage) + `', 6, m.n
-			from unnest(` + c.CommitKeys + `) with ordinality m(key, n) join issues i on i.key = m.key
+		select m.key, '` + string(sourceCommitMessage) + `', ` + strconv.Itoa(rankCommitTrailer) + `, m.n
+			from unnest(` + c.CommitTrailerKeys + `) with ordinality m(key, n)
+		union all
+		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankTitleBodyMention) + `, t.n
+			from unnest(` + c.TitleKeys + `) with ordinality t(key, n) where t.key = any(` + c.HeldKeys + `)
+		union all
+		select m.key, '` + string(sourceCommitMessage) + `', ` + strconv.Itoa(rankCommitMention) + `, m.n
+			from unnest(` + c.CommitKeys + `) with ordinality m(key, n) where m.key = any(` + c.HeldKeys + `)
 	) u
 	) s where s.first_source order by s.n, s.key collate "C" limit ` + strconv.Itoa(attributionCandidateBound)
 }
 
-// attributionHeld is the condition a candidate of the first source passes to be the pull
-// request's issue: it resolves, through the server's one repository-resolution rule
-// (refs.IssueRepoTerms, joined by refs.IssueRepoJoin in the enclosing statement), to the
-// repository the expression repo reads. It is never null — a candidate whose issue row is
-// missing, and one whose parent chain ran out of depth, is simply not held — so a caller may read
-// it as a plain boolean and a `where` over it drops exactly the candidates that are not held. The
-// comparison is lowercased on both sides because GitHub spells an owner and a repository as their
-// owners do (`Acme/Widgets`), and a stored repository may be spelled either way.
-//
-// Both sides go through the server's one repository-renaming rule first
-// (refs.CanonicalRepoSQL over renames), so one repository under two names is one repository
-// here: an issue recorded under a name that was renamed away is held to a pull request on the
-// new name, and an issue recorded under the new name to a pull request Dispatch stored under the
-// old one. A repository with no rename pair is its own canonical name, so it is compared by that
-// name alone.
-func attributionHeld(renames refs.Renames, repo string) string {
-	return `coalesce(not ` + refs.IssueRepoTooDeep +
-		` and lower(` + refs.CanonicalRepoSQL(renames, refs.IssueRepoResolved) + `) = lower(` + refs.CanonicalRepoSQL(renames, repo) + `), false)`
+// attributionBindings is the task binding's source. A binding names a pull request through GitHub's
+// immutable ids alone (R34): the stored head its binding credited, under the binding's name, holds
+// the pull request's id, and no other repository id where both are known. A name names nothing, so
+// the same name with other ids, or a stored head holding none, is no match; a rename keeps both
+// ids, so it keeps the binding. An id that reaches bindings of two issues names neither.
+func attributionBindings(c attributionColumns) string {
+	source := `'` + string(sourceTaskBinding) + `'`
+	return `select min(d.issue_key) as key, ` + source + ` as source, ` + strconv.Itoa(rankTaskBinding) + ` as rank, 0 as n
+		from (
+			select distinct b.issue_key from workflow_task_pull_requests b
+				join pull_request_heads o on lower(o.repo) = b.repo and o.number = b.number
+			where ` + c.PullID + ` > 0 and o.pull_request_id = ` + c.PullID + `
+				and o.attribution_source = ` + source + ` and o.issue_key = b.issue_key
+				and not (` + c.RepositoryID + ` > 0 and coalesce(o.pull_repository_id, 0) > 0
+					and o.pull_repository_id <> ` + c.RepositoryID + `)
+		) d having count(*) = 1`
 }
 
-// attributionOneColumns are the bound parameters one pull request's candidates are read from:
-// its URL, then its first four inputs; attributionOneRepo, the sixth parameter, is the repository
-// the pull request is in, which attributionHeld reads; the seventh and the eighth are the two
-// trailer inputs. resolveAttributionCandidates binds the eight in that order.
+func attributionCitedHeld(c attributionColumns) string {
+	return `cited_held as materialized (
+		with recursive cited as (
+			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, ` + c.HeldRepositoryID + ` as pr_repo_id, u.n, l.issue_key as key
+			from ` + c.From + ` unnest(` + c.CitedIssues + `) with ordinality u(url, n)
+				cross join lateral unnest(array[lower(u.url)]) s(spelling)
+				join issue_external_links l on lower(l.url) = s.spelling
+		), subjects as (select distinct key from cited), ` + refs.IssueRepoTerms + `
+		select c.pr_repo, c.pr_number,
+			pg_catalog.array_agg(c.key order by c.n, c.key collate "C") as keys,
+			pg_catalog.array_agg(c.n order by c.n, c.key collate "C") as ns
+		from cited c
+			left join issues i on i.key = c.key
+			` + refs.IssueRepoJoin + `
+		where ` + attributionHeld("c.pr_repo", "c.pr_repo_id") + `
+		group by c.pr_repo, c.pr_number
+	)`
+}
+
+// attributionKeysHeld is each pull request's named keys whose issue holds it: keys, by the repository
+// the issue resolves to (attributionHeld), which every key source reads, and declared, by that or by
+// any repository id the issue's project recorded (attributionProjectHeld), which the head branch and
+// the title read (attributionColumns.DeclaredKeys).
+func attributionKeysHeld(c attributionColumns) string {
+	held := attributionHeld("n.pr_repo", "n.pr_repo_id")
+	return `keys_held as materialized (
+		with recursive named as (
+			select distinct ` + c.Repo + ` as pr_repo, ` + c.CheckRepo + ` as pr_check_repo, ` + c.Number + ` as pr_number, ` + c.HeldRepositoryID + ` as pr_repo_id, u.key
+			from ` + c.From + ` unnest(` + c.BranchKeys + ` || ` + c.TitleKeys + ` || ` + c.CommitKeys + `) u(key)
+		), subjects as (select distinct key from named), ` + refs.IssueRepoTerms + `, holding as (
+			select n.pr_repo, n.pr_number, n.key, ` + held + ` as held
+			from named n
+				join issues i on i.key = n.key
+				` + refs.IssueRepoJoin + `
+			where ` + held + ` or ` + attributionProjectHeld("n.pr_check_repo", "n.pr_repo_id") + `
+		)
+		select h.pr_repo, h.pr_number, pg_catalog.array_agg(h.key) filter (where h.held) as keys,
+			pg_catalog.array_agg(h.key) as declared
+		from holding h
+		group by h.pr_repo, h.pr_number
+	)`
+}
+
+// attributionHeld holds an issue's key for a pull request by GitHub's repository id alone: the
+// pull's held id (pullIdentity.heldID: its own repository's, or for a parent's pull request held to
+// the fork its head is in, the head repository's) must be the one the issue's project recorded
+// from a GitHub answer naming the repository the issue resolves to (project_repository_ids,
+// recordProjectRepositoryIDs). A rename keeps the id, so it keeps the hold; a repository that
+// reuses the name has another. A missing id on either side holds nothing, and the primary key
+// leaves the project one id for the name.
+func attributionHeld(_, repoID string) string {
+	return `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + repoID + ` > 0 and ` + repoID + ` = (
+		select b.repository_id from project_repository_ids b
+		where b.project = i.project_key and b.repo = lower(` + refs.IssueRepoResolved + `)), false)`
+}
+
+func issueUnidentified(repoID string) string {
+	return `(` + issueNamesRepository + ` and (` + repoID + ` <= 0 or ` + issueRepositoryIDUnrecorded + `))`
+}
+
+// storedIssueUnidentified is issueUnidentified for the issue a pull request is credited to, which
+// the pull request keeps while it holds (AttributionRuleVersion). Where a public merge window check
+// of repo, the repository whose check shows the pull request, would hide that issue
+// (attributionPublicCheckHides), it keeps the issue only where storedID, the repository id the
+// stored head row holds the pull request by, holds it by the issue's own repository
+// (attributionHeld): that hold credits a private project's issue whatever the check, so a verdict
+// with the id known would credit it again. A credit only the project hold gave is not kept there,
+// since that hold refuses the key where the check is public: keeping it would show the check an
+// issue the same check shows nothing of for a key that names no issue, also once the project names
+// the repository no more (INFRA-6481). Where the issue's project records the pull request's
+// repository id (attributionProjectRecords), the id still unknown, that of the issue's own
+// repository, holds the issue only for a trailer, a mention or a citation: narrowKeys, the keys of
+// the title's and body's mentions, of both trailers and of the commits, and citedURLs, the GitHub
+// issues the body cites. An issue none of them names is judged by the verdict as it is. A branch, a
+// title or a link that names another held issue replaces the issue whatever this answers
+// (declaresIssue).
+func storedIssueUnidentified(repo, repoID, storedID, narrowKeys, citedURLs string) string {
+	return `(` + issueUnidentified(repoID) + ` and not (` + attributionPublicCheckHides(repo) + ` and not ` + attributionHeld("", storedID) + `)
+		and (not ` + attributionProjectRecords(repoID) + ` or i.key = any(` + narrowKeys + `)
+			or exists (select from issue_external_links l where l.issue_key = i.key
+				and lower(l.url) = any(array(select lower(u.url) from unnest(` + citedURLs + `) u(url))))))`
+}
+
+var issueNamesRepository = `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is not null, false)`
+
+var issueRepositoryIDUnrecorded = `not exists (select from project_repository_ids b
+		where b.project = i.project_key and b.repo = lower(` + refs.IssueRepoResolved + `) and b.repository_id > 0)`
+
+var issuesAwaitingRepositoryID = `subjects as (
+		select distinct issue_key as key from pull_request_heads
+		where state in ('open', 'merged') and attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null
+	), ` + refs.IssueRepoTerms + `, awaiting as (
+		select i.key from issues i join subjects s on s.key = i.key ` + refs.IssueRepoJoin + `
+		where ` + issueNamesRepository + ` and ` + issueRepositoryIDUnrecorded + `
+	)`
+
+var headAwaitsRepositoryID = `(attribution_rule = ` + strconv.Itoa(attributionRuleUnidentified) + ` and issue_key is not null and issue_key in (select key from awaiting)
+	or attribution_rule = ` + strconv.Itoa(attributionRuleUncredited) + ` and issue_key is null and pull_repository_id is not null and not exists (
+		select from project_repository_ids b
+		where b.repository_id = coalesce(held_repository_id, pull_repository_id)
+			and coalesce(b.recorded_at > facts_at - interval '1 minute', true)))`
+
+// attributionNamed holds a repository by its name alone, for links that attribute nothing.
+func attributionNamed(repo string) string {
+	return `coalesce(not ` + refs.IssueRepoTooDeep +
+		` and lower(` + refs.IssueRepoResolved + `) = lower(` + repo + `), false)`
+}
+
+// attributionProjectHeld holds an issue's key for a pull request of repo whose held id
+// (attributionHeld) is any repository id the issue's project recorded, whatever repository the
+// issue resolves to, while the project still names the repository it recorded the id for: as its
+// default repository or as an issue's own, which is how it came to record the id
+// (recordProjectRepositoryIDs). So the hold tells a pull request's author nothing of a project that
+// does not name the repository, or names it no more: a key of such a project's issue answers as a
+// key that names no issue, as under attributionHeld.
+//
+// It holds no key of a private project's issue for a pull request of a merge window repository
+// that no read found private: GitHub shows that repository's merge window check to anyone, and the
+// check prints the same words for an issue of a private project as for no issue (rule 16,
+// mergewindow readsAsNoPublicIssue), so a key the hold credits there would tell the author that the
+// key names an issue. A merge window repository no read has recorded as private counts as public,
+// as the check counts it.
+func attributionProjectHeld(repo, repoID string) string {
+	return `(` + attributionProjectRecords(repoID) + ` and not ` + attributionPublicCheckHides(repo) + `)`
+}
+
+// attributionProjectRecords answers whether the issue's project recorded repoID, a pull request's
+// held id, for a repository it still names (attributionProjectHeld without its privacy gate).
+func attributionProjectRecords(repoID string) string {
+	return `coalesce(not ` + refs.IssueRepoTooDeep + ` and ` + repoID + ` > 0 and exists (
+		select from project_repository_ids b where b.project = i.project_key and b.repository_id = ` + repoID + `
+			and (exists (select from projects p where p.key = b.project and lower(p.default_repo) = b.repo)
+				or exists (select from issues j where j.project_key = b.project and lower(j.repo) = b.repo))), false)`
+}
+
+// attributionPublicCheckHides answers whether a public merge window check of repo would show the
+// issue as no issue: the issue's project is private and repo is a merge window repository that no
+// read found private (attributionProjectHeld).
+func attributionPublicCheckHides(repo string) string {
+	return `(not exists (select from projects p where p.key = i.project_key and p.visibility <> 'private')
+		and exists (select from merge_window_repositories w where lower(w.repo) = lower(` + repo + `) and w.private is not true))`
+}
+
+// declaresIssue answers whether picked, the held candidate a verdict credits, is an issue's exact
+// external link, the head branch's key or the title's one key. Such a verdict is reached with the
+// GitHub ids that hold its issue, so it replaces a stored issue that an unknown id would keep
+// (storedIssueUnidentified): a key the branch or the title names wins over one only the body or a
+// commit names (INFRA-6481).
+func declaresIssue(picked *attributionCandidate) bool {
+	return picked != nil && (picked.rank == rankExternalLink || picked.rank == rankBranch || picked.rank == rankSingleTitle)
+}
+
+// declaredRanks are the sources whose key attributionProjectHeld holds: an issue's exact external
+// link to the pull request, the head branch and the title's single key. The other sources hold a key
+// by the repository its issue resolves to alone.
+var declaredRanks = strconv.Itoa(rankExternalLink) + `, ` + strconv.Itoa(rankBranch) + `, ` + strconv.Itoa(rankSingleTitle)
+
+// attributionCandidateHeld holds every candidate, a task binding's included, by the repository id
+// its issue's project recorded for the repository the issue resolves to (attributionHeld): a binding
+// names its pull request by GitHub's ids, and those ids credit the bound issue only where the pull's
+// repository is the project's own. A candidate of declaredRanks, rank being its rank's column, is
+// held by any repository id its issue's project recorded too (attributionProjectHeld).
+func attributionCandidateHeld(repo, repoID, rank string) string {
+	return `(` + attributionHeld(repo, repoID) + ` or ` + rank + ` in (` + declaredRanks + `) and ` + attributionProjectHeld(repo, repoID) + `)`
+}
+
+// RepositoryIDHeld answers whether issue's project recorded repositoryID, GitHub's id of a pull
+// request's repository, for the repository the issue resolves to, as attributionHeld holds it,
+// and where it did not, why (unheldIdentityReasons). A plan binds a pull request to a task only
+// under that match.
+func RepositoryIDHeld(ctx context.Context, q store.Queryer, issue string, repositoryID int64) (bool, string, error) {
+	var held bool
+	err := q.QueryRow(ctx, `with recursive subjects as (select $1::text as key), `+refs.IssueRepoTerms+`
+		select `+attributionHeld("", "$2::bigint")+` from issues i `+refs.IssueRepoJoin+` where i.key = $1`,
+		issue, repositoryID).Scan(&held)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, "", fmt.Errorf("read whether %s's project recorded GitHub repository id %d: %w", issue, repositoryID, err)
+	}
+	if held {
+		return true, "", nil
+	}
+	reasons, err := unheldIdentityReasons(ctx, q, repositoryID, []string{issue})
+	if err != nil {
+		return false, "", fmt.Errorf("read why %s's project holds no GitHub repository id %d: %w", issue, repositoryID, err)
+	}
+	return false, cmp.Or(reasons[issue], "the issue "+issue+" is not stored"), nil
+}
+
+// IssueRepositoryID is GitHub's id that issue's project recorded for the repository the issue
+// resolves to (project_repository_ids, recordProjectRepositoryIDs), the id attributionHeld holds
+// the issue's pull requests by, and 0 where it recorded none or the issue resolves to none.
+func IssueRepositoryID(ctx context.Context, q store.Queryer, issue string) (int64, error) {
+	var id int64
+	err := q.QueryRow(ctx, `with recursive subjects as (select $1::text as key), `+refs.IssueRepoTerms+`
+		select coalesce((select b.repository_id from project_repository_ids b
+			where not `+refs.IssueRepoTooDeep+` and b.project = i.project_key and b.repo = lower(`+refs.IssueRepoResolved+`)), 0)
+		from issues i `+refs.IssueRepoJoin+` where i.key = $1`, issue).Scan(&id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("read the GitHub repository id %s's project recorded: %w", issue, err)
+	}
+	return id, nil
+}
+
 var attributionOneColumns = attributionColumns{
 	URL: "$1", TitleKeys: "$2::text[]", CitedIssues: "$3::text[]",
 	BranchKeys: "$4::text[]", CommitKeys: "$5::text[]",
 	BodyTrailerKeys: "$7::text[]", CommitTrailerKeys: "$8::text[]",
+	TitleOnlyKeys: "$9::text[]",
+	Repo:          attributionOneRepo, Number: "$11::integer",
+	CitedKeys: "(select h.keys from cited_held h)", CitedNs: "(select h.ns from cited_held h)",
+	HeldKeys:         "(select k.keys from keys_held k)::text[]",
+	DeclaredKeys:     "(select k.declared from keys_held k)::text[]",
+	PullID:           "$10::bigint",
+	RepositoryID:     "$12::bigint",
+	HeldRepositoryID: "$13::bigint",
+	CheckRepo:        "$14::text",
 }
 
 const attributionOneRepo = "$6"
 
-// attributionSubjects is the `subjects` term the three statements below splice: the distinct
-// keys their candidates name, which is the set refs.IssueRepoTerms walks. One text, spliced
-// three times, because the statements must ask the walk about exactly the same keys — a term
-// that differed between them would resolve one statement's candidates and not another's. `where
-// key is not null` because the two statements over stored rows read their candidates through a
-// `left join lateral`, which answers one null-keyed row for a pull request whose five sources
-// name nothing at all.
 const attributionSubjects = `subjects as (
 	select distinct key from candidates where key is not null
 )`
 
-// attributionCandidatesQuery is the one statement that resolves a pull request's candidates from
-// stored inputs: every candidate the first source that names an issue names, best first, each
-// marked whether it is held to the pull request's own repository. The repository rule is spliced
-// in over the candidate keys the way refs.IssueRepository splices it over one key, so one walk
-// resolves them all together. `left join issues`, not `join`: a candidate whose issue row has
-// gone stays in the answer, unheld, so a caller can name the candidates it passed over.
-// NewAttributor builds the text once, rather than each read: the concatenation is work a read
-// would repeat for a statement that never differs within a process, and pgx caches a prepared
-// plan per statement text.
-func attributionCandidatesQuery(renames refs.Renames) string {
-	return `with recursive candidates as (
-	` + attributionCandidates(renames, attributionOneColumns) + `
+const candidateAndStoredSubjects = `subjects as (
+	select key from candidates where key is not null
+	union
+	select key from stored where key is not null
+)`
+
+var attributionCandidatesQuery = `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
+	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
-select c.key, c.source, ` + attributionHeld(renames, attributionOneRepo) + ` as held
+select c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld(attributionOneColumns.CheckRepo, attributionOneColumns.HeldRepositoryID, "c.rank") + ` as held
 from candidates c
 	left join issues i on i.key = c.key
 	` + refs.IssueRepoJoin + `
 order by c.n, c.key collate "C"`
-}
 
-// attributionRowColumns are a stored row's own columns, aliased src, which the two statements over
-// stored rows read the candidates from (attributionBatchQuery, resolvedCandidatesQuery).
 var attributionRowColumns = attributionColumns{
 	URL: "src.url", TitleKeys: "src.attribution_title_keys", CitedIssues: "src.attribution_cited_issues",
 	BranchKeys: "src.attribution_branch_keys", CommitKeys: "src.attribution_commit_keys",
 	BodyTrailerKeys: "src.attribution_body_trailer_keys", CommitTrailerKeys: "src.attribution_commit_trailer_keys",
+	TitleOnlyKeys: "src.attribution_title_only_keys",
+	Repo:          "src.repo", Number: "src.number", From: "batch src cross join lateral",
+	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys", DeclaredKeys: "k.declared",
+	PullID:           attributionStoredIdentity("h.pull_request_id"),
+	RepositoryID:     attributionStoredIdentity("h.pull_repository_id"),
+	HeldRepositoryID: attributionStoredIdentity("coalesce(h.held_repository_id, h.pull_repository_id)"),
+	CheckRepo:        "src.repo",
 }
 
-// attributionRowTerms is the terms the two statements over stored rows splice after their batch
-// (attributionBatchQuery, resolvedCandidatesQuery): `candidates`, each batch row's (src) candidates
-// read from its own columns (attributionRowColumns), with the row's repository and number
-// (pr_repo, pr_number), then attributionSubjects and the repository walk over their keys
-// (refs.IssueRepoTerms). One text, for attributionSubjects' reason: the two statements must resolve
-// the same candidates alike.
-func attributionRowTerms(renames refs.Renames) string {
-	return `candidates as (
-			select src.repo as pr_repo, src.number as pr_number, f.key, f.n
+// attributionStoredIdentity is the id a stored row's own head holds, of the expression column over
+// its head row h: a pass over stored rows has no incoming pull request, so it names again only the
+// binding credit a write gave the head by its ids, and holds a key by the repository id the head's
+// write held the pull request by (held_repository_id, a parent's pull request's head repository's)
+// or, where it stored none, by the pull request's own (pull_repository_id).
+func attributionStoredIdentity(column string) string {
+	return `coalesce((select max(` + column + `) from pull_request_heads h
+		where lower(h.repo) = lower(src.repo) and h.number = src.number), 0)`
+}
+
+func attributionRowTerms() string {
+	return attributionCitedHeld(attributionRowColumns) + `, ` + attributionKeysHeld(attributionRowColumns) + `, candidates as (
+			select src.repo as pr_repo, src.number as pr_number, ` + attributionRowColumns.HeldRepositoryID + ` as pr_repo_id,
+				f.key, f.source, f.rank, f.n
 			from batch src
-			left join lateral (` + attributionCandidates(renames, attributionRowColumns) + `) f on true
-		), ` + attributionSubjects + `, ` + refs.IssueRepoTerms
+			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
+			left join keys_held k on k.pr_repo = src.repo and k.pr_number = src.number
+			left join lateral (` + attributionCandidates(attributionRowColumns) + `) f on true
+		), ` + candidateAndStoredSubjects + `, ` + refs.IssueRepoTerms
 }
 
-// attributionBatchQuery is the statement AttributePullRequests resolves a whole batch of stored
-// rows with: the same five sources, the same first source and the same holding as
-// attributionCandidatesQuery above, read from each row's own columns instead of bound
-// parameters, with the batch's size the one parameter. NewAttributor builds it once, for that
-// statement's reason: the concatenation never differs between passes, and pgx caches a prepared
-// plan per statement text.
-func attributionBatchQuery(renames refs.Renames) string {
+func attributionBatchQuery() string {
 	return `
 		with recursive batch as (
-			select repo, number, url, issue_key, attribution_title_keys, attribution_cited_issues,
+			select repo, number, url, issue_key, updated_at, attribution_title_keys, attribution_cited_issues,
 				attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
-				attribution_commit_trailer_keys
+				attribution_commit_trailer_keys, attribution_head_repo, attribution_title_only_keys, ` + attributionInputsUnread + ` as unread
 			from delivery_pull_requests
 			where attribution_title_keys is not null
 			order by attribution_checked_at nulls first, repo, number
 			limit $1
-		), ` + attributionRowTerms(renames) + `, held as (
-			select c.pr_repo, c.pr_number, c.key, c.n
+		), stored as (
+			select src.repo, src.number, case when h.repo is null then src.issue_key else h.issue_key end as key
+			from batch src ` + followedHeadJoin("src") + `
+		), ` + attributionRowTerms() + `, unidentified as (
+			select src.repo, src.number
+			from batch src
+				join stored s on s.repo = src.repo and s.number = src.number
+				join issues i on i.key = s.key
+				` + refs.IssueRepoJoin + `
+			where ` + storedIssueUnidentified("src.repo", attributionRowColumns.HeldRepositoryID, attributionRowColumns.HeldRepositoryID, storedNarrowKeys, "src.attribution_cited_issues") + `
+		), judged as (
+			select c.pr_repo, c.pr_number, c.key, c.source, c.rank, c.n, ` + attributionCandidateHeld("c.pr_repo", "c.pr_repo_id", "c.rank") + ` as held
 			from candidates c
 				left join issues i on i.key = c.key
 				` + refs.IssueRepoJoin + `
-			where ` + attributionHeld(renames, "c.pr_repo") + `
+			where c.key is not null
 		), picked as (
-			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key
-			from held order by pr_repo, pr_number, n, key collate "C"
-		), resolved as (
-			select src.repo, src.number, p.key, src.issue_key is distinct from p.key as changed
-			from batch src
-			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
-		), written as (
-			update delivery_pull_requests pr
-			set issue_key = resolved.key,
-				updated_at = case when resolved.changed then now() else pr.updated_at end,
-				attribution_checked_at = now()
-			from resolved
-			where pr.repo = resolved.repo and pr.number = resolved.number
-			returning resolved.changed
+			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key, source, rank, n
+			from judged where held order by pr_repo, pr_number, n, key collate "C"
+		), passed as (
+			select distinct on (pr_repo, pr_number) pr_repo, pr_number, key, rank, n
+			from judged order by pr_repo, pr_number, n, key collate "C"
 		)
-		select count(*) filter (where changed) from written
+		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
+			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
+			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, ` + headRowIDs + `, r.repo, r.issue_key,
+			u.repo is not null
+		from batch src
+			left join unidentified u on u.repo = src.repo and u.number = src.number
+			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
+			left join passed f on f.pr_repo = src.repo and f.pr_number = src.number
+			` + followedHeadJoin("src") + `
+			` + ownerRowJoin("src") + `
+		order by lower(src.repo), src.number, ` + spellingOrder("src.repo", "") + `
 	`
 }
 
-// resolvedCandidatesQuery is the statement ResolvedCandidates reads named stored rows' candidates
-// with: the same five sources over each row's own columns as attributionBatchQuery, of the rows
-// of the pull requests its two arrays name (repositories, then numbers) whose attribution inputs
-// are stored, and the same repository walk over every key they name. Where the batch holds each
-// candidate to the live default of its issue's project, this answers what that holding is made
-// of, so a reader can hold the candidates to the defaults it reads by: for each candidate, best
-// first, its issue's project, the repository its own chain names (repo.owned of
-// refs.IssueRepoTerms) under its canonical name, whether that repository is the pull request's,
-// compared as attributionHeld compares them (both canonical, without case), and whether the walk
-// ran out of depth. A row whose five sources name nothing answers one row of no key, the
-// lateral's null row, so a reader can tell a row whose inputs name no issue from one whose inputs
-// are not stored, which answers no row. NewAttributor builds it once, for the batch's reason.
-func resolvedCandidatesQuery(renames refs.Renames) string {
-	owned := refs.CanonicalRepoSQL(renames, "repo.owned")
-	return `
-		with recursive batch as (
-			select pr.repo, pr.number, pr.url, pr.attribution_title_keys, pr.attribution_cited_issues,
-				pr.attribution_branch_keys, pr.attribution_commit_keys, pr.attribution_body_trailer_keys,
-				pr.attribution_commit_trailer_keys
-			from unnest($1::text[], $2::int[]) as given(repo, number)
-			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
-			where pr.attribution_title_keys is not null
-		), ` + attributionRowTerms(renames) + `
-		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(` + owned + `, ''),
-			coalesce(lower(` + owned + `) = lower(` + refs.CanonicalRepoSQL(renames, "c.pr_repo") + `), false),
-			` + refs.IssueRepoTooDeep + `
-		from candidates c
-			left join issues i on i.key = c.key
-			` + refs.IssueRepoJoin + `
-		order by c.pr_repo, c.pr_number, c.n, c.key collate "C"`
+// storedNarrowKeys is a stored pull request's keys that hold an issue by the repository it resolves
+// to alone (storedIssueUnidentified): its title's and body's mentions, both trailers and its commits.
+const storedNarrowKeys = `coalesce(src.attribution_title_keys || src.attribution_body_trailer_keys ||
+	src.attribution_commit_trailer_keys || src.attribution_commit_keys, '{}')`
+
+func spellingOrder(column, anchor string) string {
+	if anchor == "" {
+		return column + ` collate "C"`
+	}
+	return column + ` = ` + anchor + ` desc, ` + column + ` collate "C"`
 }
 
-// Attributor attributes pull requests to issues by the rename pairs this process read at boot
-// (refs.Renames), keys every pull_request_heads row it writes by the canonical name of the row's
-// repository (canonical), and reads the heads an issue's results are compared with, its linked
-// pull requests' included (linked_pull_requests.go), by the same pairs. NewAttributor builds its
-// statements once from those pairs. cmd/dispatch's main builds one Attributor and gives it to
-// the delivery reconcile (NewReconcile) and the intakes (StartIntakes). The API builds its own
-// from the same pairs (api.NewDeps). No package variable holds the pairs, so a test builds an
-// Attributor from pairs of its own.
+func followedHeadJoin(alias string) string {
+	return `left join lateral (
+				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete, h.reopen_event_at,
+					h.pull_request_id, h.pull_repository_id, h.held_repository_id
+				from pull_request_heads h
+				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
+				order by ` + spellingOrder("h.repo", alias+".repo") + ` limit 1
+			) h on true`
+}
+
+const headRowIDs = `(h.pull_request_id, h.pull_repository_id, h.held_repository_id)::text`
+
+func anotherPullRequest(stored, named string) string {
+	return `coalesce(` + stored + ` > 0 and ` + named + ` > 0 and ` + stored + ` <> ` + named + `, false)`
+}
+
+func ownerRowJoin(alias string) string {
+	return deliveryRowJoin(alias, `and d.attribution_title_keys is not null`, spellingOrder("d.repo", "h.repo"))
+}
+
+func recordRowJoin(alias string) string {
+	return deliveryRowJoin(alias, ``, `d.attribution_title_keys is null, `+spellingOrder("d.repo", "h.repo"))
+}
+
+func deliveryRowJoin(alias, only, order string) string {
+	return `left join lateral (
+				select d.repo, d.issue_key from delivery_pull_requests d
+				where lower(d.repo) = lower(` + alias + `.repo) and d.number = ` + alias + `.number
+					` + only + `
+				order by ` + order + ` limit 1
+			) r on true`
+}
+
+// Attributor attributes pull requests to issues, writes the pull_request_heads rows, reads the
+// heads an issue's results are compared with, its linked pull requests' included
+// (linked_pull_requests.go), and loads the merge window's snapshot (LoadWindowSnapshot).
+// NewAttributor builds its statements once. cmd/dispatch's main builds one Attributor and gives
+// it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
+// (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
+// (api.NewDeps). WithMergeWindow selects the repositories the window observes.
 type Attributor struct {
-	renames         refs.Renames
-	candidatesQuery string
-	batchQuery      string
-	resolvedQuery   string
-	linkedQuery     string
-	headQuery       string
-	headsRead       headsStatement
-	mergeInRead     headsStatement
+	mergeWindow       []string
+	mergeBotClaims    []string
+	batchQuery        string
+	headQuery         string
+	windowQuery       string
+	windowClaimsQuery string
+	waits             pageClock
 }
 
-// NewAttributor is the Attributor of renames.
-func NewAttributor(renames refs.Renames) *Attributor {
+// NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
+func NewAttributor() *Attributor {
 	return &Attributor{
-		renames:         renames,
-		candidatesQuery: attributionCandidatesQuery(renames),
-		batchQuery:      attributionBatchQuery(renames),
-		resolvedQuery:   resolvedCandidatesQuery(renames),
-		linkedQuery:     linkedPullRequestsQuery(renames),
-		headQuery:       headAttributedQuery(renames),
-		headsRead:       headsAttributedRead(renames),
-		mergeInRead:     mergeInRead(renames),
+		batchQuery:        attributionBatchQuery(),
+		headQuery:         headAttributedQuery(),
+		windowQuery:       windowPullRequestsQuery("case when h.issue_key is null then merge_bot_linked_issue(h.url) end", false),
+		windowClaimsQuery: windowPullRequestsQuery("null::text", true),
+		waits:             clock.Real(),
 	}
 }
 
-// canonical is repo under the name it is called today (refs.Renames.Canonical).
-func (a *Attributor) canonical(repo string) string {
-	return a.renames.Canonical(repo)
+// WithMergeWindow gives a the repositories the merge window runs for: the boot's
+// DISPATCH_MERGE_WINDOW_REPOS, each `owner/name` lowercased, where the window runs, and none where
+// it does not. They are the one list that says which open pull requests a link change owes the
+// window a read of (QueueLinkedReads), so the API's Attributor and the process's own are given the
+// same list (cmd/dispatch's main, api.NewDeps). It answers a.
+func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
+	a.mergeWindow = slices.Clone(repos)
+	return a
 }
 
-// attributionCandidate is one issue the first source that names an issue names: the key, the
-// source that named it, and whether it resolves to the repository the pull request is in. Only a
-// held candidate may be the pull request's issue; the unheld ones above it are what a caller names
-// when it reports what it passed over (headAttribution).
+// WithMergeBotClaims gives the repositories where the window needs the current pull request body.
+func (a *Attributor) WithMergeBotClaims(repos []string) *Attributor {
+	a.mergeBotClaims = slices.Clone(repos)
+	return a
+}
+
+func (a *Attributor) readsMergeBotClaims(repo string) bool {
+	return slices.ContainsFunc(a.mergeBotClaims, func(configured string) bool { return strings.EqualFold(configured, repo) })
+}
+
 type attributionCandidate struct {
 	key    string
 	source attributionSource
+	rank   int
+	n      int
 	held   bool
 }
 
-// resolveAttributionCandidates is every issue the first source that names an issue names, of the
-// stored inputs of the pull request at url, in repo, best first, each marked held or not: the
-// whole ranked list of that source, so a caller that must skip a candidate can take the next
-// rather than make a second read.
-func (a *Attributor) resolveAttributionCandidates(ctx context.Context, pool *store.Pool, repo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
-	rows, err := pool.Query(ctx, a.candidatesQuery,
+// resolveAttributionCandidates judges the candidates of the pull request url names, read with
+// inputs, named under repo, and shown by the merge window check of checkRepo, its head row's
+// repository (attributionColumns.CheckRepo).
+func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.Queryer, repo, checkRepo, url string, inputs AttributionInputs) ([]attributionCandidate, error) {
+	rows, err := db.Query(ctx, attributionCandidatesQuery,
 		url, inputs.TitleKeys, inputs.CitedIssues, inputs.BranchKeys, inputs.CommitKeys, repo,
-		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys)
+		inputs.BodyTrailerKeys, inputs.CommitTrailerKeys, inputs.TitleOnlyKeys, inputs.ids.pullID, inputs.pull.Number,
+		inputs.ids.repositoryID, inputs.ids.heldID(), checkRepo)
 	if err != nil {
 		return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 	}
@@ -611,7 +797,7 @@ func (a *Attributor) resolveAttributionCandidates(ctx context.Context, pool *sto
 	var candidates []attributionCandidate
 	for rows.Next() {
 		var candidate attributionCandidate
-		if err := rows.Scan(&candidate.key, &candidate.source, &candidate.held); err != nil {
+		if err := rows.Scan(&candidate.key, &candidate.source, &candidate.rank, &candidate.n, &candidate.held); err != nil {
 			return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 		}
 		candidates = append(candidates, candidate)
@@ -619,40 +805,45 @@ func (a *Attributor) resolveAttributionCandidates(ctx context.Context, pool *sto
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
 	}
+	var unheld []string
+	for _, candidate := range candidates {
+		if !candidate.held {
+			unheld = append(unheld, candidate.key)
+		}
+	}
+	if len(unheld) > 0 {
+		reasons, err := unheldIdentityReasons(ctx, db, inputs.ids.heldID(), unheld)
+		if err != nil {
+			return nil, fmt.Errorf("resolve the issue of %s: %w", url, err)
+		}
+		for key, reason := range reasons {
+			slog.Default().Warn("attribution: the pull request's GitHub repository id holds no issue", "repo", repo, "issue", key, "reason", reason)
+		}
+	}
 	return candidates, nil
 }
 
-// resolveStoredIssueKey is the issue a pull request's stored inputs name: the first candidate of
-// the first source that names an issue held to repo, the repository the pull request is in, and
-// nobody with the source "none" when that source names none (firstHeldCandidate). Its callers
-// hand over the repository they already hold — completePullRequest its repoFull,
-// readAttributionInputs its row's own repo.
-func (a *Attributor) resolveStoredIssueKey(ctx context.Context, pool *store.Pool, repo, url string, inputs AttributionInputs) (*string, attributionSource, error) {
-	candidates, err := a.resolveAttributionCandidates(ctx, pool, repo, url, inputs)
+// unheldIdentityReasons answers, for each of keys an issue holds, why attributionHeld holds it for
+// no pull request whose GitHub repository id is repositoryID.
+func unheldIdentityReasons(ctx context.Context, db store.Queryer, repositoryID int64, keys []string) (map[string]string, error) {
+	resolved := `lower(` + refs.IssueRepoResolved + `)`
+	rows, err := db.Query(ctx, `with recursive subjects as (select distinct unnest($1::text[]) as key), `+refs.IssueRepoTerms+`
+		select i.key, case when `+refs.IssueRepoTooDeep+` then 'the issue''s repository chain runs too deep'
+			when $2::bigint <= 0 then 'the pull request carries no GitHub repository id'
+			when b.repository_id is null then 'project ' || i.project_key || ' recorded no GitHub repository id for ' || coalesce(`+resolved+`, 'no repository')
+			else 'project ' || i.project_key || ' recorded GitHub repository id ' || b.repository_id || ' for ' || b.repo end
+		from issues i `+refs.IssueRepoJoin+`
+			left join project_repository_ids b on b.project = i.project_key and b.repo = `+resolved+`
+		where i.key = any($1::text[])`, keys, repositoryID)
 	if err != nil {
-		return nil, sourceNone, err
+		return nil, err
 	}
-	if i := firstHeldCandidate(candidates); i >= 0 {
-		key := candidates[i].key
-		return &key, candidates[i].source, nil
-	}
-	return nil, sourceNone, nil
+	reasons := map[string]string{}
+	var key, reason string
+	_, err = pgx.ForEachRow(rows, []any{&key, &reason}, func() error { reasons[key] = reason; return nil })
+	return reasons, err
 }
 
-// firstHeldCandidate is the index of the first candidate held to the pull request's own
-// repository, -1 when none is: the pick made over one pull request's ranked list, which both
-// readers of that list share — resolveStoredIssueKey and headAttribution
-// (pull_request_heads.go), the second of which also needs the index to name what it passed
-// over — so the two cannot come to answer one list differently. The list holds the first source
-// that names an issue alone (attributionCandidates), so a later source is never reached.
-//
-// The pick is made in two places, not one: a whole batch of stored rows is picked for in SQL
-// instead, by attributionBatchQuery's `distinct on (pr_repo, pr_number) … order by … n, key`
-// over its `held` term, since resolving a batch row by row would pay for a repository walk per
-// row (AttributePullRequests). The two are one rule because they read one ranked list and one
-// holding: attributionCandidates ranks and keeps the first source that names an issue,
-// attributionHeld holds, attributionSubjects names the keys the walk resolves, and all three are
-// spliced into both statements.
 func firstHeldCandidate(candidates []attributionCandidate) int {
 	return slices.IndexFunc(candidates, func(candidate attributionCandidate) bool { return candidate.held })
 }
@@ -663,92 +854,8 @@ func firstHeldCandidate(candidates []attributionCandidate) int {
 // handful of passes at today's size.
 const AttributionResolveBatch = 1000
 
-// AttributePullRequests resolves again, from the database alone, the issue of up to limit stored
-// pull requests whose inputs have been read, those checked longest ago first, and writes each
-// one that changed: an issue that links a pull request, or cites one of its GitHub issues,
-// credits it here; one that no longer does, and one that has moved to another repository,
-// uncredits it. Every row it reads is marked checked now, so the next pass takes the rows after
-// it. Answers how many rows it changed.
-//
-// One statement and one set-based update, whatever the batch's size: the candidates of every row
-// are collected first, then one repository walk resolves all of their issues together
-// (refs.IssueRepoTerms over the batch's whole candidate list), then each row takes its own best
-// held candidate. Resolving inside the lateral instead would pay for a recursive walk per row —
-// AttributionResolveBatch of them a pass.
-func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, limit int) (int64, error) {
-	var changed int64
-	err := pool.QueryRow(ctx, a.batchQuery, limit).Scan(&changed)
-	if err != nil {
-		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
-	}
-	return changed, nil
-}
-
 // PullRequestKey names one stored pull request: its repository and its number.
 type PullRequestKey struct {
 	Repo   string
 	Number int
-}
-
-// ResolvedCandidate is one issue a stored pull request's sources name, as ResolvedCandidates
-// answers it: the issue's key and its project ("" where no issue row holds the key); the
-// repository the issue's own chain names (repo.owned of refs.IssueRepoTerms: itself or the
-// nearest ancestor of its project that names one), under its canonical name, "" where none does,
-// so the issue resolves to its project's default repository; whether that repository is the pull
-// request's, as attributionHeld compares them; and whether the chain's walk ran out of depth,
-// which every reader of a resolved repository refuses.
-type ResolvedCandidate struct {
-	Key, Project, Owned string
-	OwnedHere, TooDeep  bool
-}
-
-// ResolvedCandidates reads through q, from the database alone, the ranked candidates of each of
-// pulls whose attribution inputs are stored (resolvedCandidatesQuery), by pull request: every
-// candidate the first of its sources that names an issue names, best first, with what its holding
-// is made of (ResolvedCandidate). A pull request whose inputs name no issue has no candidate, and
-// one whose inputs are not stored, or that no row holds, is not in the answer.
-// AttributePullRequests picks an issue using the project's current default repository.
-// ResolvedCandidates returns the information a caller needs to make the pick against a different
-// set of project defaults, without rewriting stored attribution. One statement, whatever the
-// number of pull requests: one walk resolves every candidate's issue together, as the batch's
-// does.
-func (a *Attributor) ResolvedCandidates(ctx context.Context, q Querier, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
-	resolved := map[PullRequestKey][]ResolvedCandidate{}
-	if len(pulls) == 0 {
-		return resolved, nil
-	}
-	repos, numbers := make([]string, 0, len(pulls)), make([]int32, 0, len(pulls))
-	named := make(map[PullRequestKey]bool, len(pulls))
-	for _, pull := range pulls {
-		if !named[pull] {
-			named[pull] = true
-			repos, numbers = append(repos, pull.Repo), append(numbers, int32(pull.Number))
-		}
-	}
-	rows, err := q.Query(ctx, a.resolvedQuery, repos, numbers)
-	if err != nil {
-		return nil, fmt.Errorf("read the candidates of %d stored pull requests: %w", len(repos), err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var pull PullRequestKey
-		var key, project *string
-		var candidate ResolvedCandidate
-		if err := rows.Scan(&pull.Repo, &pull.Number, &key, &project, &candidate.Owned, &candidate.OwnedHere, &candidate.TooDeep); err != nil {
-			return nil, fmt.Errorf("read the candidates of %d stored pull requests: %w", len(repos), err)
-		}
-		if key == nil {
-			resolved[pull] = nil
-			continue
-		}
-		candidate.Key = *key
-		if project != nil {
-			candidate.Project = *project
-		}
-		resolved[pull] = append(resolved[pull], candidate)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the candidates of %d stored pull requests: %w", len(repos), err)
-	}
-	return resolved, nil
 }

@@ -1,6 +1,3 @@
-// These tests live in the external test package so that they can read the state route's own
-// projection (internal/projection), which imports this package: each state event is held to the
-// view GET /legion/v1/state serves of the same store before and after the write.
 package record_test
 
 import (
@@ -15,27 +12,22 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
-	// changeProject is the Dispatch project of every issue these tests write, and so the issue
-	// column of every state row they queue.
 	changeProject = "LEGION"
-	// changeRun is the run id the publishing store of these tests stamps on its rows.
-	changeRun = "5e0c8a7d-2b4f-4d61-9c3e-8f1a6b2d7e94"
+	changeRun     = "5e0c8a7d-2b4f-4d61-9c3e-8f1a6b2d7e94"
 )
 
-// routeFields is the four fields Dispatch observes of an issue, by field, each as the state route
-// serves it at the issue: the JSON value, or null where the route serves none.
 type routeFields map[record.StateField]string
 
-// changeRig is one migrated store, and the record store that writes through it with the state
-// events on (record.Postgres.PublishState).
 type changeRig struct {
 	st      *store.Store
 	records *record.Postgres
@@ -48,22 +40,16 @@ func newChangeRig(t *testing.T) *changeRig {
 	return &changeRig{st: testpg.CloneStore(t, "legion_record_test"), records: records}
 }
 
-// moved is what one transaction did: the route's view of its issue before and after it, and the
-// state changes of that issue it queued, in the order it queued them.
 type moved struct {
 	before, after routeFields
 	changes       []record.StateChange
 }
 
-// commit runs write in a transaction of its own and commits it, whatever write answers: a write
-// the store refused (PutIssue's checks of the record it is handed) is committed too, so the test
-// reads what such a write leaves in a transaction that goes on to commit.
 func (r *changeRig) commit(t *testing.T, key string, write func(ctx context.Context, tx pgx.Tx)) moved {
 	t.Helper()
 	return r.run(t, key, write, true)
 }
 
-// rollBack runs write in a transaction of its own and rolls it back.
 func (r *changeRig) rollBack(t *testing.T, key string, write func(ctx context.Context, tx pgx.Tx)) moved {
 	t.Helper()
 	return r.run(t, key, write, false)
@@ -74,8 +60,6 @@ func (r *changeRig) run(t *testing.T, key string, write func(ctx context.Context
 	return r.runOver(t, []string{key}, write, commit)[key]
 }
 
-// runOver runs write in a transaction of its own, which it commits or rolls back, and answers what
-// that one transaction did to each issue of keys.
 func (r *changeRig) runOver(t *testing.T, keys []string, write func(ctx context.Context, tx pgx.Tx), commit bool) map[string]moved {
 	t.Helper()
 	ctx := context.Background()
@@ -103,25 +87,20 @@ func (r *changeRig) runOver(t *testing.T, keys []string, write func(ctx context.
 	return got
 }
 
-// put is a write of issue through the publishing store, which a step expects to succeed.
 func (r *changeRig) put(t *testing.T, issue record.Issue) func(context.Context, pgx.Tx) {
 	return func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+		if err := r.records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}); err != nil {
 			t.Fatalf("put %s: %v", issue.Key, err)
 		}
 	}
 }
 
-// view is what the state route serves of key, field by field: the route's projection over the
-// store (projection.Project, as the daemon's state source runs it, in a repeatable-read
-// transaction), the issue's view encoded as the route encodes it, and each field read off that
-// encoding — the slot as its index — null where the view carries none, and every field null for an
-// issue the view does not hold.
 func (r *changeRig) view(t *testing.T, key string) routeFields {
 	t.Helper()
 	ctx := context.Background()
-	fields := routeFields{record.StateFieldPhase: "null", record.StateFieldTree: "null", record.StateFieldSlot: "null", record.StateFieldWaitingOn: "null"}
+	fields := routeFields{record.StateFieldPhase: "null", record.StateFieldTree: "null", record.StateFieldSlot: "null", record.StateFieldWaitingOn: "null",
+		stepRoleField: "null", "generation": "null"}
 	var state api.State
 	if err := pgx.BeginTxFunc(ctx, r.st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
@@ -142,8 +121,12 @@ func (r *changeRig) view(t *testing.T, key string) routeFields {
 	if err := json.Unmarshal(encoded, &wire); err != nil {
 		t.Fatalf("decode the view of %s: %v", key, err)
 	}
-	for field, name := range map[record.StateField]string{record.StateFieldPhase: "phase", record.StateFieldTree: "tree", record.StateFieldWaitingOn: "waitingOn"} {
+	for field, name := range map[record.StateField]string{record.StateFieldPhase: "phase", record.StateFieldTree: "tree", record.StateFieldWaitingOn: "waitingOn",
+		stepRoleField: "stepRole", "generation": "generation"} {
 		if value, ok := wire[name]; ok {
+			if field == "generation" && string(value) == "0" {
+				continue
+			}
 			fields[field] = canonical(t, value)
 		}
 	}
@@ -159,8 +142,6 @@ func (r *changeRig) view(t *testing.T, key string) routeFields {
 	return fields
 }
 
-// changesOf is every state change of key the outbox holds, in the order it was queued, each read
-// back through the outbox's own decoder from a row whose issue column is the bare project key.
 func (r *changeRig) changesOf(t *testing.T, key string) []record.StateChange {
 	t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select kind, issue, payload from outbox
@@ -190,8 +171,6 @@ func (r *changeRig) changesOf(t *testing.T, key string) []record.StateChange {
 	return changes
 }
 
-// canonical is raw as one canonical JSON text, so two encodings of one value — the route's, and
-// the one Postgres stores a payload's jsonb in — compare equal.
 func canonical(t *testing.T, raw json.RawMessage) string {
 	t.Helper()
 	var value any
@@ -205,15 +184,9 @@ func canonical(t *testing.T, raw json.RawMessage) string {
 	return string(out)
 }
 
-// assertMoved holds one transaction's state changes of key to the route's view of key. A
-// transaction that moves no field of want queues none, and the route's view of every field is
-// what it was. Otherwise it queues exactly one change, of the project, from the run, naming the
-// fields of want in want's order, each from the value the route served before the transaction to
-// the value it serves after it; every field want does not name the route still serves as it did.
-// It answers the change's values, field by field: where each named field went from, and to.
 func assertMoved(t *testing.T, key string, got moved, want ...record.StateField) (from, to routeFields) {
 	t.Helper()
-	for _, field := range []record.StateField{record.StateFieldPhase, record.StateFieldTree, record.StateFieldSlot, record.StateFieldWaitingOn} {
+	for _, field := range []record.StateField{record.StateFieldPhase, record.StateFieldTree, record.StateFieldSlot, record.StateFieldWaitingOn, stepRoleField, "generation"} {
 		if slices.Contains(want, field) == (got.before[field] == got.after[field]) {
 			t.Fatalf("the route serves %s's %s as %s before and %s after the write, want it moved exactly when the test names it (%v): the test's premise",
 				key, field, got.before[field], got.after[field], want)
@@ -253,8 +226,6 @@ func assertMoved(t *testing.T, key string, got moved, want ...record.StateField)
 	return from, to
 }
 
-// slotMoved holds one transaction's state changes of key to one change naming the slot alone
-// (assertMoved), from the index from to the index to, each as its JSON: null for no slot.
 func slotMoved(t *testing.T, key string, got moved, from, to string) {
 	t.Helper()
 	gotOld, gotNew := assertMoved(t, key, got, record.StateFieldSlot)
@@ -263,39 +234,31 @@ func slotMoved(t *testing.T, key string, got moved, from, to string) {
 	}
 }
 
-// changeIssue is a recorded root of the project in phase p.
 func changeIssue(key string, p phase.Phase) record.Issue {
 	return record.Issue{Key: key, Tree: key, Project: changeProject, Title: key, Phase: p, Generation: 1, Status: "in_progress",
 		Rank: "A", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 }
 
-// A write of an issue queues, in its own transaction, one state change naming each field Dispatch
-// observes that the write moved (record.ObservationOf): its phase, its tree and what it waits on
-// from a person, in that order, each from the value the state route served before the write to the
-// value it serves after it, as the route encodes them — a time at the microsecond Postgres stores
-// it at, not the nanosecond the write was handed. A first write names each field it gives a value
-// from null, and no field it leaves null. A write that moves none of them queues nothing, whatever
-// else it writes — a status, a rank, the detail of an answer, the sequence a wait began at — and so
-// does a write the store refused, a write that rolled back, and every write of a store whose state
-// events are off.
 func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	since := time.Date(2026, 11, 18, 9, 30, 0, 0, time.UTC)
 
 	t.Run("a first insert names old null for each field it gives a value", func(t *testing.T) {
 		root := changeIssue("LEGION-1", phase.Admitted)
-		from, _ := assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)), record.StateFieldPhase, record.StateFieldTree)
-		if from[record.StateFieldPhase] != "null" || from[record.StateFieldTree] != "null" {
+		from, to := assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)), record.StateFieldPhase, record.StateFieldTree, "generation")
+		if from[record.StateFieldPhase] != "null" || from[record.StateFieldTree] != "null" || from["generation"] != "null" {
 			t.Fatalf("the first write of %s names its old values %v, want null for each", root.Key, from)
 		}
-		// An issue that names no tree is served none, so its first write names its phase alone.
+		if to["generation"] != "1" {
+			t.Fatalf("the first write of %s names generation %s, want 1", root.Key, to["generation"])
+		}
 		treeless := changeIssue("LEGION-2", phase.Planning)
 		treeless.Tree = ""
-		assertMoved(t, treeless.Key, r.commit(t, treeless.Key, r.put(t, treeless)), record.StateFieldPhase)
-		// A root recorded in awaiting_person names what it waits on from null as well.
+		assertMoved(t, treeless.Key, r.commit(t, treeless.Key, r.put(t, treeless)), record.StateFieldPhase, "generation")
 		waiting := changeIssue("LEGION-3", phase.AwaitingPerson)
 		waiting.Awaiting = &record.Awaiting{Ask: "ask-3", Since: record.EventMark{Seq: 4, At: since}}
-		from, _ = assertMoved(t, waiting.Key, r.commit(t, waiting.Key, r.put(t, waiting)), record.StateFieldPhase, record.StateFieldTree, record.StateFieldWaitingOn)
+		from, _ = assertMoved(t, waiting.Key, r.commit(t, waiting.Key, r.put(t, waiting)), record.StateFieldPhase, record.StateFieldTree, record.StateFieldWaitingOn, "generation")
 		if from[record.StateFieldWaitingOn] != "null" {
 			t.Fatalf("the first write of %s names its old waitingOn %s, want null", waiting.Key, from[record.StateFieldWaitingOn])
 		}
@@ -308,6 +271,16 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		_, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, r.put(t, issue)), record.StateFieldPhase)
 		if to[record.StateFieldPhase] != `"planning"` {
 			t.Fatalf("the phase change of %s goes to %s, want \"planning\"", issue.Key, to[record.StateFieldPhase])
+		}
+	})
+
+	t.Run("generation moves without a phase change", func(t *testing.T) {
+		issue := changeIssue("LEGION-30", phase.Admitted)
+		r.commit(t, issue.Key, r.put(t, issue))
+		issue.Generation = 2
+		from, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, r.put(t, issue)), "generation")
+		if from["generation"] != "1" || to["generation"] != "2" {
+			t.Fatalf("generation of %s moved from %s to %s, want 1 to 2", issue.Key, from["generation"], to["generation"])
 		}
 	})
 
@@ -346,8 +319,6 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		root := changeIssue("LEGION-40", phase.AwaitingPerson)
 		root.Awaiting = &record.Awaiting{Ask: "ask-40", Since: record.EventMark{Seq: 3, At: since}}
 		r.commit(t, root.Key, r.put(t, root))
-		// The answer is handed in at a nanosecond, which Postgres stores at the microsecond: the
-		// event carries the stored time, the one the route serves, not the value handed in.
 		answered := time.Date(2026, 11, 18, 10, 0, 0, 123456789, time.UTC)
 		root.Awaiting.AnsweredAt, root.Awaiting.AnsweredBy, root.Awaiting.AnsweredDetail = &answered, record.AnsweredByAsk, "ask-40"
 		_, to := assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)), record.StateFieldWaitingOn)
@@ -368,18 +339,13 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		root.Awaiting = &record.Awaiting{Ask: "ask-50", AnsweredAt: &answered, AnsweredBy: record.AnsweredByReply,
 			AnsweredDetail: "ask-51", Since: record.EventMark{Seq: 6, At: since}}
 		r.commit(t, root.Key, r.put(t, root))
-		// The same record written again.
 		assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)))
-		// Columns Dispatch observes nothing of.
 		root.Status, root.Rank, root.Title, root.LastDispatchSeq = "todo", "B", "retitled", 2
 		assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)))
-		// awaiting_answered_detail alone, which the waitingOn view does not carry.
 		root.Awaiting.AnsweredDetail = "ask-52"
 		assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)))
-		// awaiting_since_seq alone, which the view does not carry either: it carries the time.
 		root.Awaiting.Since.Seq = 7
 		assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)))
-		// An answer handed in at another nanosecond of the microsecond Postgres stores.
 		again := answered.Add(100)
 		root.Awaiting.AnsweredAt = &again
 		assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)))
@@ -391,9 +357,9 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		refused := issue
 		refused.Phase, refused.GitHubRepo = phase.Planning, "acme/gadgets"
 		assertMoved(t, issue.Key, r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
-			err := r.records.PutIssue(ctx, tx, refused)
+			err := recordtest.WriteIssue(ctx, tx, r.records, refused)
 			if err == nil || !strings.Contains(err.Error(), "GitHub's spelling acme/gadgets names another repository than acme/widgets") {
-				t.Fatalf("the write of %s naming GitHub's spelling of another repository = %v, want it refused by PutIssue's checks: the test's premise", issue.Key, err)
+				t.Fatalf("the write of %s naming GitHub's spelling of another repository = %v, want it refused by PutStanding's checks: the test's premise", issue.Key, err)
 			}
 		}))
 	})
@@ -403,7 +369,6 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		r.commit(t, issue.Key, r.put(t, issue))
 		issue.Phase = phase.Planning
 		assertMoved(t, issue.Key, r.rollBack(t, issue.Key, r.put(t, issue)))
-		// A first insert rolled back leaves nothing either.
 		fresh := changeIssue("LEGION-71", phase.Admitted)
 		assertMoved(t, fresh.Key, r.rollBack(t, fresh.Key, r.put(t, fresh)))
 	})
@@ -414,7 +379,7 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		put := func(issue record.Issue) func(context.Context, pgx.Tx) {
 			return func(ctx context.Context, tx pgx.Tx) {
 				t.Helper()
-				if err := off.PutIssue(ctx, tx, issue); err != nil {
+				if err := off.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}); err != nil {
 					t.Fatalf("put %s: %v", issue.Key, err)
 				}
 			}
@@ -429,20 +394,134 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 	})
 }
 
-// A write of a slot queues, in its own transaction, one state change naming the slot when it moved
-// the index the state route serves at the slot's issue: from null to the index for a grant, from
-// one index to the other for a move, and from the index to null for a release, whether ordinary
-// (ReleaseSlot) or for what the issue waits on (ReleaseSlotForWait). The same index granted again
-// queues nothing, and so do a release of an issue that holds no slot and a write that rolled
-// back. The issues are recorded through a store with its state events off, so every state change
-// these steps read is a slot's.
+const stepRoleField = record.StateFieldStepRole
+
+func TestAMoveFromOnePlanRoleStepToAnotherQueuesTheStepRoleItMoved(t *testing.T) {
+	t.Parallel()
+	r := newChangeRig(t)
+	issue := changeIssue("LEGION-50", phase.Step)
+	at := func(position int) record.TaskPlace {
+		return record.TaskPlace{Kind: record.PlaceStep, Position: position}
+	}
+	var open record.Run
+	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
+		t.Helper()
+		r.put(t, issue)(ctx, tx)
+		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-50",
+			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-50-architect", GivenAt: time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)}
+		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
+			State: record.TaskRunning, Place: at(2)}}
+		var steps []record.PlanStep
+		for position, role := range []string{"implementer", "checker", "linter"} {
+			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: position + 1, Role: role, Type: "testing"})
+		}
+		steps[0].Type = "implementation"
+		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			t.Fatalf("put the plan of %s: %v", issue.Key, err)
+		}
+		open = startStep(t, ctx, tx, issue, at(2), "checker")
+		r.put(t, issue)(ctx, tx)
+	})
+	moveTo := func(p phase.Phase, place record.TaskPlace, role string) func(context.Context, pgx.Tx) {
+		return func(ctx context.Context, tx pgx.Tx) {
+			t.Helper()
+			if err := r.records.MoveTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, place, record.TaskRunning); err != nil {
+				t.Fatalf("move the task of %s to %+v: %v", issue.Key, place, err)
+			}
+			endStep(t, ctx, tx, open)
+			if place.Kind == record.PlaceStep {
+				open = startStep(t, ctx, tx, issue, place, role)
+			}
+			issue.Phase = p
+			r.put(t, issue)(ctx, tx)
+		}
+	}
+
+	from, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, moveTo(phase.Step, at(3), "linter")), stepRoleField)
+	if from[stepRoleField] != `"checker"` || to[stepRoleField] != `"linter"` {
+		t.Fatalf("the move of %s from the checker's step to the linter's names its step role from %s to %s, want \"checker\" to \"linter\"",
+			issue.Key, from[stepRoleField], to[stepRoleField])
+	}
+	assertMoved(t, issue.Key, r.commit(t, issue.Key, r.put(t, issue)))
+	from, to = assertMoved(t, issue.Key, r.commit(t, issue.Key, moveTo(phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, "")),
+		record.StateFieldPhase, stepRoleField)
+	if from[stepRoleField] != `"linter"` || to[stepRoleField] != "null" {
+		t.Fatalf("the move of %s out of the linter's step names its step role from %s to %s, want \"linter\" to null",
+			issue.Key, from[stepRoleField], to[stepRoleField])
+	}
+}
+
+func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) {
+	t.Parallel()
+	r := newChangeRig(t)
+	issue := changeIssue("LEGION-51", phase.Step)
+	checkerStep := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
+	var open record.Run
+	r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
+		t.Helper()
+		r.put(t, issue)(ctx, tx)
+		version := record.PlanVersion{Issue: issue.Key, Generation: issue.Generation, Version: 1, ArtifactID: "artifact-plan-51",
+			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-51-architect", GivenAt: time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)}
+		tasks := []record.PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
+			State: record.TaskRunning, Place: checkerStep}}
+		var steps []record.PlanStep
+		for position, role := range []string{"implementer", "checker", "linter"} {
+			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "a", Position: position + 1, Role: role, Type: "testing"})
+		}
+		steps[0].Type = "implementation"
+		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			t.Fatalf("put the plan of %s: %v", issue.Key, err)
+		}
+		open = startStep(t, ctx, tx, issue, checkerStep, "checker")
+		r.put(t, issue)(ctx, tx)
+	})
+	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
+		t.Fatalf("premise: the route serves %s's step role as %s with its task running at the checker's step, want \"checker\"", issue.Key, served)
+	}
+
+	stop := func(ctx context.Context, tx pgx.Tx) {
+		t.Helper()
+		if err := r.records.StopTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, "the owner stopped it"); err != nil {
+			t.Fatalf("stop the task of %s: %v", issue.Key, err)
+		}
+		endStep(t, ctx, tx, open)
+		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
+		r.put(t, issue)(ctx, tx)
+	}
+	assertMoved(t, issue.Key, r.commit(t, issue.Key, stop), record.StateFieldPhase)
+	if served := r.view(t, issue.Key)[stepRoleField]; served != `"checker"` {
+		t.Fatalf("after the stop the route serves %s's step role as %s, want \"checker\", the role the state events name", issue.Key, served)
+	}
+}
+
+func startStep(t *testing.T, ctx context.Context, tx pgx.Tx, issue record.Issue, place record.TaskPlace, role string) record.Run {
+	t.Helper()
+	token, err := claim.AgentToken("legion", issue.Key, claim.Agent(role))
+	must(t, err)
+	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
+	run, err := startTestRun(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID, place, token, role, record.RunEntry{}, at)
+	if err != nil {
+		t.Fatalf("start the run of %s at %+v: %v", issue.Key, place, err)
+	}
+	return run
+}
+
+func endStep(t *testing.T, ctx context.Context, tx pgx.Tx, run record.Run) {
+	t.Helper()
+	if ended, err := endTestRun(ctx, tx, run.Ref); err != nil || !ended {
+		t.Fatalf("end the run %+v = %t, %v; want it ended", run.Ref, ended, err)
+	}
+}
+
 func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	admitted := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	recordIssue := func(t *testing.T, key string) {
 		t.Helper()
 		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().PutIssue(ctx, tx, changeIssue(key, phase.Implementing))
+			seedAt(t, tx, changeIssue(key, phase.Implementing), phase.Implementing)
+			return nil
 		}); err != nil {
 			t.Fatalf("record %s: %v", key, err)
 		}
@@ -492,7 +571,6 @@ func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
 		const key = "LEGION-103"
 		recordIssue(t, key)
 		r.commit(t, key, grant(t, key, 30))
-		// The same index granted again, at another moment: the index is all Dispatch observes.
 		assertMoved(t, key, r.commit(t, key, grantAt(t, key, 30, admitted.Add(time.Minute))))
 	})
 
@@ -508,7 +586,6 @@ func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
 		recordIssue(t, key)
 		r.commit(t, key, grant(t, key, 50))
 		slotMoved(t, key, r.commit(t, key, releaseForWait(t, key)), "50", "null")
-		// The mark is written with the release, in the same statement.
 		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			issue, err := record.NewStore().Issue(ctx, tx, key)
 			if err != nil {
@@ -541,19 +618,10 @@ func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
 	})
 }
 
-// A release of a tree's slots (ReleaseTreeSlots, the re-admission of the tree's own root) queues,
-// in its own transaction, one state change for each slot it frees, as a release of one slot does:
-// each naming the slot of its issue, from the index the state route served before the release to
-// null, in the order of the slots' indexes, which is the order the release answers its issues in.
-// An issue of the tree that holds no slot, and an issue of another tree, get none. A release of a
-// tree holding no slot queues nothing, and so do a release that rolled back and a release through
-// a store whose state events are off. The issues are recorded and granted their slots through a
-// store with its state events off, so every state change these steps read is a release's.
 func TestATreeReleaseQueuesOneStateEventForEachSlotItFrees(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	admitted := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
-	// seed records root and each of members in root's tree, and grants each issue of slots its
-	// index.
 	seed := func(t *testing.T, root string, members []string, slots map[string]int) {
 		t.Helper()
 		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -561,9 +629,7 @@ func TestATreeReleaseQueuesOneStateEventForEachSlotItFrees(t *testing.T) {
 			for _, key := range append([]string{root}, members...) {
 				issue := changeIssue(key, phase.Implementing)
 				issue.Tree = root
-				if err := records.PutIssue(ctx, tx, issue); err != nil {
-					return err
-				}
+				seedAt(t, tx, issue, issue.Phase)
 			}
 			for key, index := range slots {
 				if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: admitted}); err != nil {
@@ -575,7 +641,6 @@ func TestATreeReleaseQueuesOneStateEventForEachSlotItFrees(t *testing.T) {
 			t.Fatalf("record the tree of %s: %v", root, err)
 		}
 	}
-	// release frees the slots of tree through records and holds the issues it answers to want.
 	release := func(t *testing.T, records *record.Postgres, tree string, want ...string) func(context.Context, pgx.Tx) {
 		return func(ctx context.Context, tx pgx.Tx) {
 			t.Helper()
@@ -588,7 +653,6 @@ func TestATreeReleaseQueuesOneStateEventForEachSlotItFrees(t *testing.T) {
 			}
 		}
 	}
-	// queued is the issue of every state change the outbox holds, in the order it was queued.
 	queued := func(t *testing.T) []string {
 		t.Helper()
 		rows, err := r.st.Pool().Query(context.Background(), `select payload->>'issue' from outbox where kind = $1 order by id`,

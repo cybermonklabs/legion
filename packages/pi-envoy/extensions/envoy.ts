@@ -1,109 +1,245 @@
-import { existsSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
+  AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_INTERVAL_MS,
   type AgentStreamCommand,
   type AgentStreamControlMessage,
+  type AgentStreamInterruptAnswer,
   agentStreamControlSubject,
   agentStreamFramesSubject,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
-  isGithubDefaultBranchWorkflowSubject,
+  GITHUB_TOPIC_PREFIX,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
+  legacyTwin,
+  normalizeSubscriptionTopic,
   type OpenAsk,
   type OpenAsksResponse,
+  parseAgentStreamHistoryRequest,
+  parseAgentStreamInterrupt,
+  publicForm,
   ROLE_TOPIC_PREFIX,
+  SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
+  topicForms,
   zodSchemaApi,
 } from "@legion/contracts";
+import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
+import { ENVOY_PRESENCE_PROTOCOL, type EnvoyPresence } from "@legion/contracts/envoy-native";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import {
-  type AskgateOwner,
-  closeStore,
-  dropAskgateRecord,
-  keepStore,
-  recordedOwnerMode,
-  STORE_BEAT_MS,
-  selfOwner,
-  writeAskgateRecord,
-} from "@legion/envoy-client/askgate-marker";
+import { outage } from "@legion/contracts/http-status";
 import {
   type BrokerSessionName,
   forgetBrokerSession,
 } from "@legion/envoy-client/broker-credential";
 import {
+  type CloseRefusal,
   type ConsumerDelivery,
+  type ConsumerDeliveryHost,
   type ConsumerFrame,
   type ConsumerGapNotice,
   createConsumerDelivery,
   gapNoticeText,
+  type RefusalClass,
 } from "@legion/envoy-client/consumer-delivery";
 import {
-  createDeliveryDedupe,
-  type DedupeIdentity,
-  DedupeIdentitySchema,
-  type DeliveryClaim,
+  type DeliveryReplyArgs,
   type DispatchDelivery,
-  inboundTimestamp,
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
+  renderWithWholeBody,
   senderLabel,
+  WHOLE_BODY_TIMEOUT_MS,
+  type WholeBody,
   wholeCarriedBody,
 } from "@legion/envoy-client/delivery";
 import {
-  closeReplayedRemoval,
   createDeliveryLedger,
   type DeliveryLedger,
   envoyNoticeText,
+  FOLLOW_NOT_SAVED,
   failureNoticeFields,
   ledgerIdentity,
+  releasedOnResume,
   storedText,
 } from "@legion/envoy-client/delivery-ledger";
-import { commandName } from "@legion/envoy-client/dispatch-command";
 import {
   type ActiveDispatchConfig,
   activeDispatchSettings,
-  dispatchSettings,
 } from "@legion/envoy-client/dispatch-config";
 import { defaultExec } from "@legion/envoy-client/dispatch-cwd";
 import {
   dispatchFirstSkillFile,
   readDispatchFirstContext,
 } from "@legion/envoy-client/dispatch-first";
-import { DispatchServiceError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http";
+import {
+  type DispatchClientOptions,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+  refusedForGood,
+} from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures";
 import {
   sessionDirectory as dispatchSessionDirectory,
   sessionStateRoot,
+  writeAtomically,
 } from "@legion/envoy-client/dispatch-session-directory";
 import {
   readResultsSince,
   resultsEnd,
   writeSessionTitle,
 } from "@legion/envoy-client/dispatch-session-state";
-import { askgateSetting, readEnvoyConfig } from "@legion/envoy-client/envoy-config";
+import { askNudgeSetting, type SessionSwitchSetting } from "@legion/envoy-client/envoy-config";
 import {
   DEFAULT_TMUX_PLACE_CACHE_MS,
-  heartbeatRetryDelayMs,
   MIN_PASS_DEADLINE_MS,
+  type PathServers,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
 } from "@legion/envoy-client/envoy-settings";
-import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors";
+import {
+  hasErrnoCode,
+  LoggableError,
+  messageFor,
+  natsFailureReason,
+} from "@legion/envoy-client/errors";
+import {
+  type DispatchAnswerEnd,
+  sendDispatchAnswer,
+} from "@legion/envoy-client/host/dispatch-answer";
+import {
+  type FollowTool,
+  followRefusal,
+  inboundOffText,
+  NO_LONGER_LISTED,
+  RefusedFollows,
+  type SubscribeAnswer,
+  subscribeAnswer,
+  type UnsubscribeAnswer,
+  unsubscribeAnswer,
+} from "@legion/envoy-client/host/follow-answers";
+import {
+  endedTopics,
+  FollowedTopics,
+  removalTopics,
+} from "@legion/envoy-client/host/followed-topics";
+import {
+  FOLLOW_CLOCK_ALLOWANCE_MS,
+  type Follow,
+  isFollowedMail,
+  isForMainConversation,
+  type StoredMail,
+} from "@legion/envoy-client/host/follows";
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
+import { type HeldMessages, heldMessagesOfSessions } from "@legion/envoy-client/host/held-messages";
+import {
+  decideDelivery,
+  type HandledIdentity,
+  heldAs,
+  isSameAttempt,
+  isSameMessage,
+  MAY_BE_A_REPEAT,
+  mayRepeat,
+  repeats,
+  STILL_HELD,
+  wordsKey,
+} from "@legion/envoy-client/host/identity";
+import { decideCommand, queuedCommand } from "@legion/envoy-client/host/legacy-takeover";
+import {
+  type NativeBuild,
+  nativeWayServers,
+  releasedNative,
+  signInOnDemand,
+} from "@legion/envoy-client/host/native-build";
+import {
+  createNativeRegistry,
+  type NativeRegistry,
+} from "@legion/envoy-client/host/native-registry";
+import {
+  type BeginCommand,
+  COMMAND_LATE_REPLY,
+  COMMAND_START_LIMIT_MS,
+  isStartLate,
+  StartRefusedError,
+  type StartWait,
+} from "@legion/envoy-client/host/record-delivery";
+import {
+  gapEvent,
+  noticeIdentity,
+  type RecordRuntime,
+} from "@legion/envoy-client/host/record-runtime";
+import type { DeliveryWork, RecordView } from "@legion/envoy-client/host/records";
+import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
+import {
+  createRemovals,
+  createTopicTurns,
+  type OwnRemoval,
+  type RemovalHost,
+  type RemovalRequest,
+  type RemovalResult,
+  type Removals,
+  removalRequest,
+  removeTopics,
+  savedRemovals,
+  type UnfollowAnswer,
+  unfollowRefusal,
+} from "@legion/envoy-client/host/removals";
+import {
+  ASKED_FILE_VAR,
+  type SavedFollows,
+  savedFollows,
+  takeFollowsOfEnvoyAgent,
+} from "@legion/envoy-client/host/saved-follows";
+import { createSessionInbox } from "@legion/envoy-client/host/session-inbox";
+import type {
+  HandedOn,
+  SessionMailHarness,
+  StoppedMessage,
+} from "@legion/envoy-client/host/session-mail-host";
+import { wishesOnRelay } from "@legion/envoy-client/host/session-mail-news";
+import { createToldSilences } from "@legion/envoy-client/host/session-outage";
+import type {
+  RegistrationAnswer,
+  SessionRegistry,
+} from "@legion/envoy-client/host/session-registry";
+import type {
+  NativeRemovalHost,
+  NativeSession,
+  SessionTransport,
+} from "@legion/envoy-client/host/session-transport";
+import { noPathYet, relayAlone } from "@legion/envoy-client/host/transport-path";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import {
-  inboundRestoredNoticeText,
-  inboundUnavailable,
+  type InboundUnavailable,
   inboundUnavailableNoticeText,
+  inboundUnavailableWithTopics,
+  UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage";
 import { connectListenerRelay } from "@legion/envoy-client/listener-relay";
-import { machineID } from "@legion/envoy-client/machine";
+import { machineID, machineLabel } from "@legion/envoy-client/machine";
+import { systemClock } from "@legion/envoy-client/native/clock";
 import {
   clientBuild,
   clientConnectionName,
@@ -115,32 +251,63 @@ import {
   natsConnectionOptions,
   natsDialBudget,
 } from "@legion/envoy-client/nats-connection";
-import { followNatsCredential, keepNatsCredential } from "@legion/envoy-client/nats-credential";
+import {
+  brokerNatsCredential,
+  followNatsCredential,
+  keepNatsCredential,
+} from "@legion/envoy-client/nats-credential";
+import { logNatsOutages } from "@legion/envoy-client/nats-outage";
+import {
+  type RegistrationLane,
+  type RegistrationSend,
+  RegistrationSessionChangedError,
+  type RegistrationVisit,
+  registrationLane,
+  settledWithin,
+} from "@legion/envoy-client/registration-lane";
 import {
   NoRelaySubjectError,
   RegistrationStoppingError,
   refusedTopicsNoticeText,
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
+import { ServerClock } from "@legion/envoy-client/server-clock";
 import {
-  readSessionAnswers,
-  sessionAnswersFailureLine,
-} from "@legion/envoy-client/session-answers";
-import {
-  type SessionConfigFile,
+  handedConfigFile,
+  type SessionSettings,
   sessionConfigFile,
   sessionDispatchSettings,
   sessionSettings,
 } from "@legion/envoy-client/session-settings";
+import {
+  createCommandScope,
+  SHELL_COMMAND_LIMIT_MS as DEFAULT_SHELL_COMMAND_LIMIT_MS,
+  type RunningShellCommand,
+} from "@legion/envoy-client/shell-host";
 import { postSlackReply } from "@legion/envoy-client/slack-post";
-import { refuseUncapturedTopics, replayFollowedSubjects } from "@legion/envoy-client/stream-topics";
+import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
+import {
+  isInboxOrRoleTopic,
+  namedShortRegistryRemovals,
+  reachesPrivateStreamSubject,
+  refusingEmptyTopics,
+  registrationTopics,
+  registrySubscriptionTopics,
+  rememberedTopics,
+  replayFollowedSubjects,
+  shortKeysForRetry,
+  warningsForNamedTopics,
+} from "@legion/envoy-client/stream-topics";
 import { readTmuxPlace } from "@legion/envoy-client/tmux-place";
 import { createTmuxPlaceCache } from "@legion/envoy-client/tmux-place-cache";
 import {
   EnvoyToolOperation,
   envoyToolSpecs,
+  heldRoleText,
   keyTakenDetails,
   keyTakenText,
+  legionRoleStaysText,
+  lostRoleText,
   type MessageMetadataArguments,
   parseEnvoyToolArguments,
   publishConfirmationText,
@@ -149,23 +316,39 @@ import {
   sessionsOnMachine,
   toMessageMetadata,
 } from "@legion/envoy-client/tool-contract";
+import { isOperatorCredentialFailure } from "@legion/envoy-client/trade-failure";
 import {
   createEnvoyClient,
+  EnvoyApiError,
+  EnvoyUnreachedError,
   expandSubscriptionTopics,
   holderStateOf,
   type Interest,
   isBusUnanswered,
+  isTaskSubagentAddress,
+  LATE_ROLE_CLAIM_MS,
+  listenerRoleKey,
   mayActOnRoleRecord,
   mergeInterestSources,
+  roleClaimMayLand,
   type SubscribeResult,
+  taskSubagentAddress,
+  taskSubagentParts,
+  withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport";
-import { type AcceptedUserTurnDelivery, acceptUserTurn } from "@legion/pi-shared/accept-user-turn";
+import {
+  type AcceptedUserTurnDelivery,
+  isUserTurnCandidate,
+  type UserTurnRefusal,
+} from "@legion/pi-shared/accept-user-turn";
 import {
   AgentStreamPublisher,
   type AgentStreamSettingsState,
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
+import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children";
+import { isHandoffPrompt, isSideTurn } from "@legion/pi-shared/context-request";
 import {
   liveContext,
   transcriptPictures,
@@ -174,11 +357,18 @@ import {
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import {
   type AcceptedUserTurn,
-  HANDLED_ATTEMPT_ENTRY,
-  handledAttempts,
+  handledAttemptKey,
   handledMessages,
+  isTargetedPost,
+  MOVED_BTW_REFUSAL,
+  MOVED_COMMAND_REFUSAL,
+  SHOWN_BEFORE_UPDATE_REFUSAL,
+  slashCommandFrom,
+  type TypedInputOutcome,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn";
+import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
+import { withoutHostIntent } from "@legion/pi-shared/host-intent";
 import {
   dropInjectedUserTurn,
   endInjectedUserTurns,
@@ -188,9 +378,16 @@ import {
   noteInjectedUserTurn,
   noteTypedUserTurn,
 } from "@legion/pi-shared/injected-user-turns";
-import { LOCAL_ENVOY_NOTICE, publishEnvoyPluginInterface } from "@legion/pi-shared/interface";
+import {
+  type EnvoyPluginInterface,
+  LOCAL_ENVOY_NOTICE,
+  publishEnvoyPluginInterface,
+} from "@legion/pi-shared/interface";
 import type {
+  AgentEndEvent,
   ContentBlock,
+  ContextEvent,
+  ContextEventResult,
   ContextUsage,
   ImageContent,
   PiApi,
@@ -199,6 +396,7 @@ import type {
   SideTurn,
   ToolResult,
 } from "@legion/pi-shared/pi-types";
+import { storedTag, stringField } from "@legion/pi-shared/read-once";
 import {
   type LegionNoticeSubscription,
   type LegionRoleClaim,
@@ -207,90 +405,253 @@ import {
   RoleNotHeldError,
 } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
+import { everyRowSkills } from "@legion/pi-shared/role-skills";
 import { dispatchCommandHead } from "@legion/pi-shared/shell-command";
+import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import {
+  acceptUnlessStopped,
+  isBeforeStop,
+  OMP_STOP_NOT_KNOWN,
+  readAttempt,
+  returnsLog,
+  type ShownAttempt,
+  STOP_NOT_SAVED,
+  STOP_NOT_SAVED_COMMAND,
+  type StoppedUserTurn,
+  StopUnreadError,
+  stopOutcome,
+  tellUnmarkedWithdrawn,
+  type UntoldWithdrawals,
+  type UntoldWithdrawalsHost,
+  untoldStops,
+  untoldWithdrawals,
+  type WithdrawnAttempts,
+  withdrawnNatively,
+} from "@legion/pi-shared/stop-told";
+import {
+  confirmSessionSave,
+  hostAgentRoster,
+  type LiveAgentSession,
+  liveAgentSession,
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
+import { TaskReportStore } from "@legion/pi-shared/task-report-store";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
-import * as host from "@oh-my-pi/pi-coding-agent";
+import { connect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
-import { connect, Events, StringCodec } from "nats";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
-import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
-import { CardWake, cardWakeRecord, type EnvoyCardMarker } from "../src/card-wake";
+import {
+  type SessionWork as ActorSessionWork,
+  type ActorWorkWatch,
+  joinActorWork,
+  watchActorWork,
+} from "../src/actor-work";
+import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
+import {
+  endsEval,
+  PLAN_REREAD_MS,
+  runsTodoCommand,
+  SessionWork,
+  SUBAGENT_LIFECYCLE,
+  SUBAGENT_PROGRESS,
+} from "../src/agent-stream-work";
+import {
+  type AskedRole,
+  type EndedRoleNote,
+  type LeftRole,
+  lastRoleNote,
+  type OpenRoleNote,
+  openRoleNote,
+  ROLE_ASKED_ENTRY,
+  type RoleAsked,
+  roleNoteAfterEnd,
+  rolesLeftBefore,
+} from "../src/asked-role";
+import {
+  BORROWED_FOLLOWS_ENTRY,
+  type BorrowedFollows,
+  borrowedFollows,
+  NOTHING_BORROWED,
+  ownFollows,
+  unlistedFollows,
+  withoutFollowed,
+} from "../src/borrowed-follows";
+import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
+import {
+  CardWake,
+  cardWakeRecord,
+  type EnvoyCardMarker,
+  STARTUP_TURN_CAP_MS,
+  startupTurnCap,
+} from "../src/card-wake";
+import { controllerInbound } from "../src/controller-inbound";
+import {
+  COMMAND_RECEIPT_ENTRY,
+  type CommandAddress,
+  type CommandReceipt,
+  commandReceipts,
+  readLateCommandReceipt,
+  startedReceipt,
+} from "../src/dispatch-command-receipts";
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
-import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
+import {
+  childRefusalOf,
+  ENDED_SUBAGENT_MAIL_ENTRY,
+  EndedSubagentMail,
+  type SubagentMessage,
+  subagentMailKey,
+  subagentMessage,
+} from "../src/ended-subagent-mail";
+import {
+  createWorkerDirectReplyLink,
+  reattachWorkerDirectReplyTarget,
+  recordEnvoySession,
+  resolveEnvoySession,
+  resolveSubagentTopicRelay,
+  type SubagentTopicFrame,
+  type SubagentTopicRelay,
+  type SubagentTopicTarget,
+  type WorkerDirectReplyLink,
+} from "../src/envoy-session";
+import { FollowSaves } from "../src/follow-saves";
+import { appendOrHold, type HeldEntries, writeHeldEntries } from "../src/held-entries";
+import {
+  cardIdentity,
+  type HandledOutcome,
+  isCardTag,
+  isUnreadRow,
+  newCardTag,
+} from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import {
-  CONSUMER_STATE_ENTRY,
-  consumerSnapshot,
-  heldReplayNotices,
-  REPLAY_DELIVERED_ENTRY,
+  type ControllerWord,
+  createMailHarness,
+  type MailHarnessHost,
+  type PreparedContent,
+  type TypedInputEnd,
+} from "../src/mail-harness";
+import {
+  ENVOY_MESSAGE,
   REPLAY_NOTICE_ENTRY,
-  REPLAY_STATE_ENTRY,
-  rememberedSubjects,
-  replaySnapshot,
+  replayNotices,
+  withRepeatNote,
 } from "../src/missed-messages";
+import { hostJob } from "../src/omp-job-ends";
+import { ompToolDescriber, readToolStartsAhead } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
+import { createPiShellAdapter } from "../src/pi-shell-adapter";
+import {
+  PROGRAM_SOCKET_VAR,
+  type ProgramBeside,
+  programBesideAt,
+  registryBeside,
+  subscribeNoticeBeside,
+  unsubscribeBeside,
+} from "../src/program-beside";
+import { createEntryRuntime, noticeDetails } from "../src/record-runtime";
+import { registrationProofStore } from "../src/registration-proof";
 import {
   createRegistrationState,
   type DialLimit,
   type RegistrationInput,
+  type RegistrationState,
+  type RegistrationStateDeps,
+  type RoleClaimOutcome,
   type TaskHandle,
 } from "../src/registration-state";
-import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/role-topics";
-import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
-import { ServerClock } from "../src/server-clock";
 import {
-  ANSWERS_SENT_ENTRY,
-  type CarriedAnswers,
-  carriedAnswers,
-  withSessionAnswers,
-} from "../src/session-answers-context";
+  REPLACED_SESSIONS_ENTRY,
+  type ReplacedSessions,
+  replacedSessionsIn,
+} from "../src/replaced-sessions";
+import {
+  createRoleTopicFollows,
+  ROLE_TOPICS_VAR,
+  type RoleTopicFollows,
+  readRoleTopics,
+} from "../src/role-topics";
+import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
+import { bindServiceRequester } from "../src/service-requester";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
+import { recordBeside, wasOnNative } from "../src/session-record";
 import {
   deregisterAndDrain,
   SHUTDOWN_DEADLINE_MS,
   SHUTDOWN_RELEASE_MS,
 } from "../src/session-shutdown";
+import {
+  countedInterval,
+  passiveInterval,
+  passiveTimeout,
+  plainTimers,
+} from "../src/session-timers";
+import { openSessionWay, relayLease, type SessionWay } from "../src/session-way";
 import { sideTurn } from "../src/side-turn";
+import { registerStaleAsksStop } from "../src/stale-asks-stop";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
-import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
-import { transcriptMessages } from "../src/transcript-messages";
+import { SubagentInbox, showSubagentNotice } from "../src/subagent-inbox";
+import { SubagentTranscripts } from "../src/subagent-transcripts";
+import { refuseStep, stepWasRefused, taskWasAbandoned } from "../src/task-queue";
+import {
+  AGENT_STREAM_BRANCH_ENTRY,
+  type TranscriptBranchPosition,
+  type TranscriptBranchRebuild,
+  transcriptBranchDecision,
+  transcriptBranchId,
+  transcriptBranchLeaf,
+  transcriptHistoryStart,
+  transcriptMayHaveHistory,
+} from "../src/transcript-branch";
+import {
+  DISPATCH_FIRST_ENTRY,
+  isControllerStartTurn,
+  journalMessageFingerprint,
+  journalUserTurn,
+  keptBranchProjection,
+  type LegionTurnOrigin,
+  type NativeUserTurn,
+  nativeMessageFingerprint,
+  nativeRuntimeContext,
+  nativeUserTurn,
+  ordinaryStreamMessage,
+  RUNTIME_CONTEXT_ENTRY,
+  replyFailure,
+  runtimeTranscriptOrder,
+  transcriptEntryId,
+  transcriptMessage,
+  transcriptMessages,
+  USER_TURN_ORIGIN_ENTRY,
+  type UserTurnOrigin,
+  type UserTurnOriginRecord,
+  UserTurnOrigins,
+} from "../src/transcript-messages";
+import { createTranscriptSources } from "../src/transcript-sources";
 import { TypedPictures } from "../src/typed-pictures";
 import {
-  MOVED_SESSION_REASON,
-  runShellCommand,
-  shellCommandBusyReport,
-  shellCommandFrom,
   shellCommandMessage,
   shellCommandMovedReport,
-  shellCommandReport,
   shellCommandShutdownReport,
-  shellCommandWithheldReport,
 } from "../src/typed-shell";
-import { type CardDelivery, UnwrittenFrames } from "../src/unwritten-frames";
-import { type AskGateRegistration, registerAskGate } from "./askgate/askgate";
 import {
-  ADVISOR_GATE_ENTRY_TYPE,
-  ADVISOR_GATE_RECORD_ENTRY_TYPE,
-  type GateEntry,
-  type GateRecordEntry,
-} from "./askgate/askgate-core";
+  type CardDelivery,
+  type FrameClaim,
+  type HandedTurn,
+  STOP_SAVE_WAIT_MS,
+  type StoppedFrame,
+  type TurnClaim,
+  UnwrittenFrames,
+} from "../src/unwritten-frames";
+import { CHECK_IN_MESSAGE, CheckInReminders } from "./check-in-reminders";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
 
-// The host's built-in slash commands, each marked when only its terminal runs it, which our fork
-// exports beside `sendUserInput` (can1357/oh-my-pi#14323). Loaded once and never awaited, through
-// a dynamic import because a static one would fail the whole extension's load on a host without
-// the module; such a host lists no built-ins.
 let hostBuiltinCommands: (() => readonly UserInputBuiltinCommand[]) | undefined;
 void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler").then(
   (module) => {
@@ -299,26 +660,10 @@ void import("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-
   () => undefined
 );
 
-/** The host's live `AgentSession`, as far as this extension reads it. */
-type LiveAgentSession = NonNullable<host.AgentRef["session"]>;
+type NativeSessionEvents = {
+  subscribe(listener: (event: { type: string; message?: unknown }) => void): () => void;
+};
 
-// The live `AgentSession` under `session`, its live id, found in the host's roster
-// (`AgentRegistry`) at every call, since the host keeps one `AgentSession` across `/new`, `/resume`
-// and a fork and changes its id. Undefined on a host without the registry export, or listing no
-// live session under that id.
-function liveAgentSession(session: string): LiveAgentSession | undefined {
-  return (
-    host.AgentRegistry?.global()
-      .list()
-      .find((ref) => ref.session?.sessionManager.getSessionId() === session)?.session ?? undefined
-  );
-}
-
-// The model and thinking level the live session reports, read through the same getters the host's
-// `/model` and `/effort` read: `model`, `getAvailableModels()`, `configuredThinkingLevel()` (what
-// `/effort` reports, undefined for the model's default) and `getAvailableEffortSelectors()` (what
-// `/effort` offers, empty for a model with no adjustable thinking). Unreported with no live session,
-// or on a build that lacks any of the four. A model whose provider or id is empty is skipped.
 function liveSessionSettings(live: LiveAgentSession | undefined): AgentStreamSettingsState {
   if (
     live === undefined ||
@@ -343,25 +688,18 @@ function liveSessionSettings(live: LiveAgentSession | undefined): AgentStreamSet
   };
 }
 
-const codec = StringCodec();
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const codec = {
+  encode: (text: string) => encoder.encode(text),
+  decode: (bytes: Uint8Array) => decoder.decode(bytes),
+};
 
-/**
- * The dial `dialNats` opens this session's NATS connection with: nats.js's own `connect` with the
- * redials every plugin makes (`NATS_DIAL_PLAN`), unless a test put a stand-in in its place, which
- * dials once unless the test gives it a plan of its own. Production never sets one.
- *
- * The stand-in lives on `globalThis` under a process-wide symbol rather than in a binding of this
- * module, because a suite loads this entry many times over — each `import("./envoy.ts?<row>")` is
- * a module of its own, with a closure of its own — and one setter call has to reach every
- * instance. It is the rule the Envoy session record is kept under for the same reason
- * (`src/envoy-session.ts`).
- */
 const NATS_CONNECT = Symbol.for("legion.pi-envoy.nats-connect");
 
 interface NatsDialStandIn {
   readonly connect: typeof connect;
   readonly plan: NatsDialPlan;
-  /** How the stand-in's dials wait between them, where its test sets that. */
   readonly waits: Pick<NatsDialHooks, "delay" | "random">;
 }
 
@@ -371,8 +709,6 @@ interface GlobalNatsConnect {
 
 const natsConnectStore = globalThis as unknown as GlobalNatsConnect;
 
-/** A stand-in's plan unless its test gives one: one dial, so a row that holds NATS down fails
- *  each pass's dial at once. */
 const DIAL_ONCE: NatsDialPlan = { firstDelayMs: 0, maxDelayMs: 0, budgetMs: 0 };
 
 export function setNatsConnectForTests(
@@ -383,23 +719,28 @@ export function setNatsConnectForTests(
   natsConnectStore[NATS_CONNECT] = { connect: dial, plan, waits };
 }
 
-// The slot outlives every instance of this entry in the process, so a file that set a stand-in
-// clears it when it ends; otherwise every later file of the same `bun test` process dials that
-// file's stand-in, with that file's state. Production callers never call this.
 export function resetNatsConnectForTests(): void {
   delete natsConnectStore[NATS_CONNECT];
 }
 
-/** The directory of this module: `dist/` in a packed build (`dist/envoy.js`), `extensions/` when
- *  it runs from source. */
+const LISTENER_RETRY_DELAY = Symbol.for("legion.pi-envoy.listener-retry-delay");
+
+interface GlobalListenerRetryDelay {
+  [key: symbol]: number | undefined;
+}
+
+const listenerRetryDelayStore = globalThis as unknown as GlobalListenerRetryDelay;
+
+export function setListenerRetryDelayForTests(delayMs: number): void {
+  listenerRetryDelayStore[LISTENER_RETRY_DELAY] = delayMs;
+}
+
+export function resetListenerRetryDelayForTests(): void {
+  delete listenerRetryDelayStore[LISTENER_RETRY_DELAY];
+}
+
 const MODULE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 
-/**
- * What this plugin's NATS connection names as its build after its name (`clientConnectionName`),
- * which legacy-subjects-gate.sh reads from the hub's census of connections: the build-commit stamp
- * the worker image writes beside the packed bundle, else, for a packed build, the release version
- * its manifest carries, else none (a plugin run from its source). A test replaces it.
- */
 let buildSource: { readonly stamp: string; readonly packed: boolean } = {
   stamp: join(MODULE_DIRECTORY, "build-commit"),
   packed: basename(MODULE_DIRECTORY) === "dist",
@@ -412,7 +753,6 @@ export function setBuildSourceForTests(source: {
   buildSource = source;
 }
 
-/** This plugin's build as its NATS connection names it, read at each dial. */
 function connectionBuild(): string | undefined {
   return clientBuild(
     buildSource.stamp,
@@ -420,13 +760,6 @@ function connectionBuild(): string | undefined {
   );
 }
 
-/**
- * Whether this process has logged that a session it decides for is not the one a session pod's
- * launch named for its role (`sessionRoleRefusal` in the entry). The line is logged once per
- * process, whichever extension instance of it decides first, and an instance may come from a
- * later load of this entry (each top-level session of an ACP host), so the mark lives on
- * `globalThis`, as the NATS stand-in above does.
- */
 const SESSION_ROLE_LOGGED = Symbol.for("legion.pi-envoy.session-role-logged");
 
 interface GlobalSessionRoleLogged {
@@ -435,141 +768,107 @@ interface GlobalSessionRoleLogged {
 
 const sessionRoleLoggedStore = globalThis as unknown as GlobalSessionRoleLogged;
 
-// The mark outlives every instance of this entry in the process, so a suite clears it between
-// rows, as it clears the NATS stand-in above. Production callers never call this.
 export function resetSessionRoleLoggedForTests(): void {
   delete sessionRoleLoggedStore[SESSION_ROLE_LOGGED];
 }
 
 const NATS_RETRY_INTERVAL_MS = 15_000;
-/** Why the session's relay subject went when nats.js closed its connection and named no error. */
+const FIRST_LIST_WITHIN_MS = 10_000;
+const WAY_LEAVES_WITHIN_MS = 5_000;
 const RELAY_CONNECTION_CLOSED = "the NATS connection closed";
-/** How long a delivery waits for the pictures it embeds before it goes out as text alone. */
 const DELIVERY_PICTURES_TIMEOUT_MS = 20_000;
-/** How long a delivery waits on the whole body of an item an event carried only in part before
- *  it goes out with that part and the note saying so. */
-const WHOLE_BODY_TIMEOUT_MS = 10_000;
-/** The most BTW event ids an instance remembers, so a failure notice naming one stays inert. */
 const BTW_EVENTS_LIMIT = 1_000;
-/** The line a late BTW's card ends with: it runs nothing and asks for nothing. */
 const LATE_BTW_NOTE =
   "This BTW was asked while this session was not taking messages. It is shown for your " +
   "information only: it runs no side turn and needs no answer. Dispatch shows whether it was " +
   "answered.";
-/** What a person is told when the session their message was addressed to is no longer the one
- *  open here: a `/new`, a `/resume`, or a move the host made with no event for it put the host
- *  on another conversation, and that conversation is neither the one the person wrote to nor
- *  the one that may answer for it. The `!` path says the same of the command it did not run
- *  (`shellCommandMovedReport` in `../src/typed-shell.ts`), from the one sentence both read
- *  here (`MOVED_SESSION_REASON`), so one sentence meets a person wherever a delivery stops
- *  for this. */
-const MOVED_SESSION_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
+const CONTROLLER_UNMATCHED_REQUEST =
+  "The message was not sent: it does not match the request Dispatch stored for this controller.";
 
-/**
- * Aside and Steer go through `pi.sendMessage` on every OMP build; BTW only where the host has a
- * side turn (`sideTurn` in src/side-turn.ts), so a host without one advertises every capability
- * but that one. So every registration of this extension advertises at least `aside` and `steer`,
- * and a plain send to its session never reads `no_receiver`: the listener gives that answer only
- * to a running session that advertises no delivery mode.
- */
+function commandReply(
+  body: string,
+  outcome: DeliveryReplyArgs["command_outcome"]
+): DeliveryReplyArgs {
+  return {
+    body,
+    ...(outcome === undefined ? {} : { command_outcome: outcome }),
+  };
+}
+
+function typedInputAnswer(
+  turn: AcceptedUserTurn,
+  result: TypedInputOutcome
+): DeliveryReplyArgs | undefined {
+  const body = typedInputReply(turn.body, result);
+  if (body === undefined) return undefined;
+  const command = slashCommandFrom(turn.body);
+  if (command === undefined) return { body };
+  if (
+    "error" in result ||
+    "hostVersion" in result ||
+    result.handled === "terminal-only" ||
+    result.handled === "unavailable"
+  ) {
+    return { body, command_outcome: "refused" };
+  }
+  const name = command.split(":", 1)[0];
+  if (name === "/model" || name === "/models" || name === "/effort") {
+    if (result.handled !== "command") return { body };
+    const querying = turn.body.slice(name.length).replace(/^:/, "").trim() === "";
+    if (name === "/effort") {
+      if (body.startsWith("Unknown thinking level: ")) return commandReply(body, "refused");
+      const ran =
+        /^Thinking set to .+\.$/s.test(body) ||
+        (querying && /^Thinking: [^\r\n]+\nAvailable: [^\r\n]+$/.test(body));
+      return commandReply(body, ran ? "ran" : undefined);
+    }
+    if (body.startsWith("Failed to set model: ") || body.startsWith("Unknown model: ")) {
+      return commandReply(body, "refused");
+    }
+    const ran =
+      /^Model set to .+\.$/s.test(body) || (querying && body.startsWith("Current model: "));
+    return commandReply(body, ran ? "ran" : undefined);
+  }
+  return commandReply(body, "ran");
+}
+
 const CAPABILITIES_WITHOUT_BTW: readonly DeliveryCapability[] = DELIVERY_CAPABILITIES.filter(
   (capability) => capability !== "btw"
 );
 
-/**
- * The identity a delivery is claimed under, each field read on its own by the shared rule for it
- * (`DedupeIdentitySchema`): a field the rule refuses identifies nothing, and a valid sibling still
- * does. `renderInbound` renders a frame whose `dedupe_key` is empty, and that frame's `event_id`
- * must still recognise its second copy.
- */
-const ClaimIdentitySchema = DedupeIdentitySchema.extend({
-  event_id: DedupeIdentitySchema.shape.event_id.catch(undefined),
-  dedupe_key: DedupeIdentitySchema.shape.dedupe_key.catch(undefined),
-  source: DedupeIdentitySchema.shape.source.catch(undefined),
-  source_event_id: DedupeIdentitySchema.shape.source_event_id.catch(undefined),
-});
+const REGISTRATION_CAPABILITIES = {
+  withBtw: {
+    modes: DELIVERY_CAPABILITIES,
+    withShell: [...DELIVERY_CAPABILITIES, SHELL_INPUT_CAPABILITY],
+  },
+  withoutBtw: {
+    modes: CAPABILITIES_WITHOUT_BTW,
+    withShell: [...CAPABILITIES_WITHOUT_BTW, SHELL_INPUT_CAPABILITY],
+  },
+} as const;
 
-/**
- * Transcript entry recording the role this session holds. A successful claim writes
- * `{ role, session_id, client_instance_id }`: the role, the session it was claimed for and the
- * process that claimed it, since one transcript can be read by two processes at once (a
- * continuation resuming a live session's id) and only the process that wrote a record acts on
- * it while it holds a role. A `{ role: null }` release record, and any record from a build
- * before the two fields existed, names no process and is read as this process's own, exactly as
- * it was read then.
- */
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
 
 const OPEN_ASKS_TIMEOUT_MS = 3_000;
 
-/**
- * How long a person's direct message waits on Dispatch's acceptance before it arrives as a card
- * instead: the frames on the agent subject are delivered one at a time, so a hung Dispatch must
- * not hold every message behind this one for the client's own minute.
- */
-const USER_TURN_ACCEPT_TIMEOUT_MS = 10_000;
-
-/**
- * Transcript entry marking a session Legion drives. The process-wide bridge knows the same
- * thing until the process ends; this is what a resumed session reads.
- */
 const LEGION_MANAGED_ENTRY = "legion-managed-session";
 
-/** Custom-message type of the run-end nudge itself; never displayed. */
 const ASK_REMINDER_MESSAGE = "dispatch-ask-reminder";
-/** Unicode line separators that terminate a displayed ask question. */
-const ASK_PROMPT_LINE_SEPARATOR = /\r\n|[\r\n\u0085\u2028\u2029]/;
 
-/**
- * Return the first display line while keeping all other C0/C1 controls visibly inert. The
- * separator search handles CRLF, bare CR/LF, NEL, and Unicode line separators; every other
- * control becomes one space before the bounded prompt line is formed.
- */
-function askPromptQuestionHead(question: string): string {
-  const firstLineEnd = question.search(ASK_PROMPT_LINE_SEPARATOR);
-  const firstLine = firstLineEnd === -1 ? question : question.slice(0, firstLineEnd);
-  let normalized: string[] | undefined;
-  let segmentStart = 0;
-  for (let index = 0; index < firstLine.length; index += 1) {
-    const codePoint = firstLine.charCodeAt(index);
-    if (codePoint > 0x1f && (codePoint < 0x7f || codePoint > 0x9f)) continue;
-    normalized ??= [];
-    normalized.push(firstLine.slice(segmentStart, index), " ");
-    segmentStart = index + 1;
-  }
-  return (
-    normalized === undefined ? firstLine : `${normalized.join("")}${firstLine.slice(segmentStart)}`
-  ).trim();
-}
-/**
- * What the hidden self-check asks the agent, over a snapshot of its own conversation. It names
- * the session's own open asks, then asks whether the agent is waiting on a human for something
- * those asks do not cover. With none it says the session has none, not that Dispatch has none:
- * another session's open ask can cover the wait, and a line denying that ask exists drew WAITING.
- * One word comes back; only WAITING buys the visible turn.
- * A reply a human already said they will send and that is on its way, such as a go-ahead message
- * the user promised, is an event, so PROCEEDING: WAITING would buy a steer to ask for it.
- * Something a human put off for later ("I'll take a look later") or promised and then did not
- * send is not on its way, so it stays WAITING: an agent waits on a human only through an open
- * ask. WAITING excludes a wait the listed asks cover, and PROCEEDING counts a wait any open ask
- * covers, another session's included.
- */
-const ASK_SELF_CHECK_PROMPT = (asks: readonly Pick<OpenAsk, "question">[]): string => {
+const ASK_SELF_CHECK_PROMPT = (
+  asks: readonly Pick<OpenAsk, "question" | "age_seconds">[]
+): string => {
   const askLimit = 5;
-  const questionLimit = 120;
   const promptAsks =
     asks.length === 0
       ? "You have no open asks in Dispatch."
       : [
           "Your open asks in Dispatch:",
-          ...asks.slice(0, askLimit).map((ask) => {
-            const firstLine = askPromptQuestionHead(ask.question);
-            const question =
-              firstLine.length <= questionLimit
-                ? firstLine
-                : `${firstLine.slice(0, questionLimit - 1)}…`;
-            return `- ${question}`;
-          }),
+          ...asks
+            .slice(0, askLimit)
+            .map(
+              (ask) => `- ${openAskAge(ask.age_seconds)} · ${sanitizeAskQuestionHead(ask.question)}`
+            ),
           ...(asks.length > askLimit ? [`+${asks.length - askLimit} more`] : []),
         ].join("\n");
 
@@ -588,60 +887,22 @@ const ASK_SELF_CHECK_PROMPT = (asks: readonly Pick<OpenAsk, "question">[]): stri
   );
 };
 
-/**
- * A verdict whose first word is WAITING, after any markdown emphasis or quoting — the reply
- * convention the Legion phase-stall follow-up already uses (`packages/pi-legion/src/phase-stall.ts`).
- * Case-sensitive and first-word-only on purpose: "NOT WAITING", "I am WAITING on Sami" and
- * "Waiting." are all PROCEEDING here, because a false WAITING is the expensive error — the
- * steer it buys asserts the agent said it is waiting, which sends it to page a human with a
- * question nobody had, while a false PROCEEDING is only the silence of the status quo.
- */
 const WAITING_VERDICT = /^\W*WAITING\b/;
 
-/** The other choice, named anywhere in the reply: the model echoing the question, not answering it. */
 const ECHOED_CHOICE = /\bPROCEEDING\b/;
 
 const isWaitingVerdict = (reply: string): boolean =>
   WAITING_VERDICT.test(reply) && !ECHOED_CHOICE.test(reply);
 
-/**
- * Bound on the self-check, imposed by the extension's own clock rather than the host's: it is a
- * whole-context model call on the session's own model, so it costs what a short turn costs; a
- * minute is long enough for a large context on a slow provider and short enough that a wedged
- * one does not hold the stop window open all night. `ENVOY_SELF_CHECK_TIMEOUT_MS` moves it for a
- * deployment whose provider is slower than that — past the bound the check is simply silent, so
- * one set too low turns the nudge off rather than making it wrong.
- */
 const ASK_SELF_CHECK_TIMEOUT_MS = 60_000;
 
-/**
- * Most self-checks one armed period pays for. Work re-arms the check, so an unattended run that
- * keeps working would otherwise buy a hidden model call after every settle; five bounds that.
- */
 const ASK_CHECKS_PER_PERIOD = 5;
 
 const UNASKED_WAIT_REMINDER =
   "You just said you are waiting on a human for something no open ask in Dispatch covers. " +
-  "Open it now: a decision block in the document it concerns (dispatch doc-edit with an ask block), or " +
+  "Open it now: an ask block in the document it concerns (dispatch doc-edit), or " +
   "dispatch ask for a to-do only a human can do, naming exactly what you need and from whom.";
 
-/**
- * One arming period of the run-end nudge. A person's typed input or Dispatch card arms a period.
- * `check_due` is the outstanding check, in the shape of the host's own todo reminder: arming owes
- * one, a completed check spends it, the agent's next real work — a successful tool call that ran
- * anything but `dispatch` commands the ledger records — owes another, and opening the ask itself
- * spends it, since the nudge has nothing left to say about that stop. A turn that only replies and
- * stops does no work, so the nudge's own continuation can never owe one, which is what keeps it
- * from nudging itself forever. `checks` counts the ones spent, capped at `ASK_CHECKS_PER_PERIOD`.
- *
- * `baseline_as_of` is the server clock the period's next Dispatch read asks from, and it moves
- * after every self-check to that snapshot's `as_of`. This keeps the check's view current while the
- * session works between settles.
- *
- * In-memory only, for the life of this process's session. A cold start or a session change begins
- * at period 0, which the stop guard refuses, so nothing nudges before the next person-authored
- * input arms a period — no transcript entry buys anything beyond that.
- */
 interface AskAwarenessState {
   readonly session_id: string;
   readonly period: number;
@@ -650,11 +911,6 @@ interface AskAwarenessState {
   readonly checks: number;
 }
 
-/**
- * A settle the stop-time check is about: its context and the side turn that context offers, how
- * many runs had started by then, and the awareness generation then, so a user turn between the
- * settle and its check is caught.
- */
 interface AskSettle {
   readonly context: SessionContext;
   readonly ask: SideTurn;
@@ -681,35 +937,42 @@ interface RoleClaimEntry {
   readonly customType: typeof ROLE_CLAIM_ENTRY;
   readonly data: {
     readonly role: string | null;
-    /** The session the claim was made for; absent on a record a build before it wrote. */
     readonly session_id?: string;
-    /** The client instance that wrote the record: one Oh My Pi Envoy extension instance, the
-     *  same id its registrations carry. Absent on a record a build before it wrote. */
     readonly client_instance_id?: string;
+    readonly launch_role?: string;
   };
 }
 
-// A claim refused, or handed back, because the session it was decided for was no longer open:
-// told apart from a claim that failed, since the session may be open again by the time its caller
-// reads (a resume Oh My Pi rolled back during the hand-back).
 class SessionLeftError extends Error {}
 
-// A registration failure inside a reconcile pass, told apart from a failed role read: only the
-// former warrants a `"reregistered"` regain on the next healthy tick.
 class RegistrationError extends Error {}
 
-// A subject this pass could not open (NATS unavailable). The registration needs the relay
-// subject, so a pass that opened none fails its registration too and reports that instead
-// (`RegistrationError`); this is left for a subject opened beside it, the agent-stream control
-// subject, in a pass that did register the session and settle its role, as `decided` says: a
-// bridge call goes on with its claim, a heartbeat counts the registration, and the next pass
-// opens the subject.
 class InboundError extends Error {
   readonly decided: boolean;
   constructor(message: string, decided: boolean, options?: ErrorOptions) {
     super(message, options);
     this.decided = decided;
   }
+}
+
+class RecordsUnavailableError extends LoggableError {}
+
+function needsOperatorNotice(error: unknown): boolean {
+  if (error instanceof RegistrationError) {
+    const cause = error.cause;
+    if (cause instanceof LoggableError) return isOperatorCredentialFailure(cause.cause);
+    if (cause instanceof EnvoyApiError) {
+      const status = cause.details.status;
+      return status >= 400 && status < 500 && !outage(status);
+    }
+    return false;
+  }
+  if (error instanceof InboundError) {
+    const loggable = error.cause;
+    if (!(loggable instanceof LoggableError)) return false;
+    return isOperatorCredentialFailure(loggable.cause);
+  }
+  return false;
 }
 
 function isRoleClaimEntry(entry: unknown): entry is RoleClaimEntry {
@@ -719,26 +982,18 @@ function isRoleClaimEntry(entry: unknown): entry is RoleClaimEntry {
   if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) return false;
   if (!("role" in entry.data)) return false;
   if (!(entry.data.role === null || typeof entry.data.role === "string")) return false;
-  // Both are absent on a record written before they existed, and a record that carries either as
-  // something other than a string names neither session nor process: it records nothing this
-  // process can read, so it is no claim record at all.
   if ("session_id" in entry.data && typeof entry.data.session_id !== "string") return false;
   if ("client_instance_id" in entry.data && typeof entry.data.client_instance_id !== "string") {
     return false;
   }
+  if ("launch_role" in entry.data && typeof entry.data.launch_role !== "string") return false;
   return true;
 }
 
+const PACKED_SKILLS_DIRECTORY = resolve(MODULE_DIRECTORY, "skills");
+
 function resolveSkillsDirectory(): string {
-  const moduleDirectory = dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    // Packed layout: this file is bundled to dist/envoy.js and prepack stages
-    // the repo skills/ directory beside it at dist/skills.
-    resolve(moduleDirectory, "skills"),
-    // Repo layout: this file runs from packages/pi-envoy/extensions/ and the
-    // skills live at the repo root.
-    resolve(moduleDirectory, "../../../skills"),
-  ];
+  const candidates = [PACKED_SKILLS_DIRECTORY, resolve(MODULE_DIRECTORY, "../../../skills")];
   const found = candidates.find((directory) => existsSync(directory));
   if (!found) {
     throw new Error(`legion skills directory not found; tried: ${candidates.join(", ")}`);
@@ -746,18 +1001,48 @@ function resolveSkillsDirectory(): string {
   return found;
 }
 const SKILLS_DIRECTORY = resolveSkillsDirectory();
-// Read once at load, so a plugin packed without the skill fails to load naming the file. A throw
-// inside the `context` handler would not do that: Oh My Pi catches it and sends the request anyway.
+let checkoutEnvoySkills: string | undefined;
+
+function envoySkillsDirectory(): string {
+  if (SKILLS_DIRECTORY === PACKED_SKILLS_DIRECTORY) return PACKED_SKILLS_DIRECTORY;
+  if (checkoutEnvoySkills !== undefined) return checkoutEnvoySkills;
+
+  const legion = new Set(everyRowSkills().legion);
+  const directory = mkdtempSync(join(tmpdir(), "envoy-skills-"));
+  try {
+    for (const name of readdirSync(SKILLS_DIRECTORY)) {
+      const skill = join(SKILLS_DIRECTORY, name);
+      if (!legion.has(name) && existsSync(join(skill, "SKILL.md"))) {
+        symlinkSync(skill, join(directory, name), "dir");
+      }
+    }
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  }
+  process.once("exit", () => rmSync(directory, { recursive: true, force: true }));
+  checkoutEnvoySkills = directory;
+  return directory;
+}
+
 const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
-// The `dispatch` command this plugin ships: `bin/` is one directory above this module in both
-// layouts (`<pkg>/dist/envoy.js` packed, `<pkg>/extensions/envoy.ts` in the repository). Oh My Pi
-// snapshots `process.env` for its shell when it first runs one, after every extension has loaded,
-// so `PATH`, `DISPATCH_HOST` and `ENVOY_CONFIG_FILE` below reach every shell command.
-// The manifest's `omp.bin` has an Oh My Pi that supports it put `bin/` on `PATH` before this
-// module loads, under the plugin's installed path. This module's own location is its realpath, and
-// a realpath entry dies with its directory when a symlinked plugins root is re-pointed and the old
-// target removed, so the plugin adds `bin/` itself only when no `PATH` entry already names it.
+const NATIVE_ASK_OFF =
+  "Dispatch is set up in this session, so Oh My Pi's ask tool is off: ask a person with `dispatch ask`. If that cannot post the question, ask the person in your reply.";
+
+async function dispatchSetUpInAgentShell(cwd: string): Promise<boolean> {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([, value]) => value));
+  const session = env.DISPATCH_SESSION_ID;
+  if (session === undefined) return false;
+  const file = handedConfigFile(env) ?? sessionConfigFile("omp", env);
+  const { dispatch } = await sessionDispatchSettings(file, env, {
+    cwd,
+    session,
+    tokenFiles: true,
+  });
+  return dispatch.enabled || dispatch.error !== null;
+}
+
 const PLUGIN_BIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "bin");
 const pluginBinOnPath = (process.env.PATH ?? "").split(delimiter).some((entry) => {
   try {
@@ -770,63 +1055,59 @@ if (!pluginBinOnPath) {
   process.env.PATH = `${PLUGIN_BIN}${delimiter}${process.env.PATH ?? ""}`;
 }
 process.env.DISPATCH_HOST = "omp";
-// The session's envoy.json, by Oh My Pi's rule: a named profile's `$PI_CODING_AGENT_DIR/envoy.json`,
-// else the file `ENVOY_CONFIG_FILE` names, else the neutral file. The commands the session runs
-// are handed the same file, so a `dispatch` command reads what this session reads. A location that
-// cannot be worked out (a relative XDG_CONFIG_HOME, ENVOY_CONFIG_FILE or PI_CODING_AGENT_DIR) hands
-// nothing on and turns both sections off.
 const CONFIG_FILE = sessionConfigFile("omp", process.env);
 if (CONFIG_FILE.path !== null) process.env.ENVOY_CONFIG_FILE = CONFIG_FILE.path;
-/** What Dispatch requests this plugin makes on its own name it as: the program and the
- *  release it ships in. The `dispatch` command its sessions run names itself apart. */
 const PI_ENVOY_USER_AGENT = `pi-envoy/${packageVersion}`;
-/**
- * The session's Dispatch for one request of this extension's own, which has `ms` to answer: the
- * one builder (`sessionDispatchClient`), resolved again per call, so a Dispatch that moved takes
- * effect without a reload. Undefined when the session has no Dispatch configuration. `session` is
- * the session the request is made as, which is what a broker trade writes under: a caller acting
- * for one session hands that session in, since the live read moves to whichever session the host
- * is on by the time the request goes out.
- */
-const timedDispatchClient = async (ms: number, session: () => string = currentSessionID) =>
+const timedDispatchClient = async (
+  ms: number,
+  session: () => string = currentSessionID,
+  prefer: { readonly brokerFirst?: boolean } = {}
+) =>
   (
     await sessionDispatchClient(
       CONFIG_FILE,
       process.cwd(),
       { deadlineMs: ms },
       session,
-      PI_ENVOY_USER_AGENT
+      PI_ENVOY_USER_AGENT,
+      prefer
     )
   )?.client;
+const ownDispatchClient = (ms: number, session: () => string) =>
+  timedDispatchClient(ms, session, { brokerFirst: true });
 
-/** The host's logger, every message and field it is handed passing the scrub of the secrets this
- *  process holds (`../src/scrubbed-host`). Each extension instance writes through its own tell
- *  gate over it (`logger`, below), and only the stop's own lines are written to it directly
- *  (`releaseRoleClaims`). */
 const scrubbedHostLogger = scrubbedLogger(hostLogger);
 
-/** What `envoy_unsubscribe` answers once the session's stop has begun: it drops no topic. */
-const STOPPING_UNSUBSCRIBES_NOTHING = "this session is stopping, so it unsubscribes nothing";
+const serviceRequesterUnnamed = bindServiceRequester();
+if (serviceRequesterUnnamed !== undefined) {
+  scrubbedHostLogger.warn(
+    "envoy: OMP_SERVICE_REQUESTER cannot name this process, so agent-secrets-helper signs for none of the services Oh My Pi's service broker runs for this session",
+    { detail: messageFor(serviceRequesterUnnamed) }
+  );
+}
 
-/**
- * The warning for a request to take `what` out of the listener's registry that the listener's
- * message bus did not answer (`isBusUnanswered`). The listener writes the record before it sets
- * the filter of the session's consumer, and it gives that answer also when only the filter update
- * met a NATS reconnect, so the record may already be without what the request named. The error
- * logged beside the warning says whether NATS was reconnecting. A registration sets the
- * consumer's filter to the topics it stores in the record (the listener's `registerPass`), so the
- * session's next one brings the filter in line with the record either way.
- */
+interface FollowRelease
+  extends Pick<OwnRemoval, "topics">,
+    Partial<Pick<OwnRemoval, "shortKeys" | "isFollowed" | "cleared">> {
+  readonly warnings?: { readonly failed: string; readonly what: string };
+}
+
+interface FollowReleased extends RemovalResult {
+  readonly error?: unknown;
+}
+
 const busUnansweredRemoval = (what: string): string =>
   `envoy: the listener's message bus did not answer a request to take ${what} out of the registry. ` +
   "The registry may already be without them. " +
   "The session's next registration sets its consumer's filter to the topics the registry holds.";
 
-/**
- * Records `pending` as the latest promise of `key` in `latest`, settled either way, so whoever
- * waits for it waits for it to end without taking on its rejection. It leaves `latest` once it
- * has ended, unless a later one took its place by then.
- */
+const controllerSlackMention = (topic: string): boolean => {
+  const segments = topic.split(".");
+  return (
+    segments.length === 5 && segments[4] === "mention" && slackTopicChannel(topic) !== undefined
+  );
+};
+
 function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise<unknown>): void {
   const settled = pending.then(
     () => undefined,
@@ -838,131 +1119,732 @@ function recordLatest<K>(latest: Map<K, Promise<void>>, key: K, pending: Promise
   });
 }
 
-export default async function envoyExtension(hostApi: PiApi): Promise<void> {
-  // Every notice, tool answer and tool error this extension gives the host passes the scrub of
-  // the secrets this process holds, the backstop under the rules that name no peer's text.
+const AGENT_STREAM_STOP_REPLY_LIMIT = 16;
+const NO_AGENT_STREAM_ABORT = "This Oh My Pi build gives its extensions no abort.";
+
+interface AgentStreamStopReply {
+  readonly send: (answer: Uint8Array) => void;
+}
+
+interface AgentStreamOrder {
+  readonly stopsUnanswered: boolean;
+  readonly data: Uint8Array;
+  readonly reply: AgentStreamStopReply | undefined;
+  readonly isCurrent: () => boolean;
+  readonly canAnswer: () => boolean;
+}
+
+interface AgentStreamView {
+  isFirstWatch: boolean;
+}
+
+const refusedOutcome = (reason: string): HandledOutcome => ({
+  kind: "refused",
+  shown: false,
+  reason,
+});
+
+const failedOutcome = (reason: string): HandledOutcome => ({
+  kind: "failed",
+  shown: false,
+  reason,
+});
+
+const COMMAND_NOT_KNOWN_REPLY =
+  "This session cannot tell whether the command ran before, so its result is unknown. Pi did not run it now. Ask the session first, since it may have the output. To run the command again, send it as a new message.";
+
+class FrameReturnedError extends Error {
+  constructor(readonly refusal: RefusalClass) {
+    super("the frame went back to the stream");
+  }
+}
+
+class CommandLateError extends Error {
+  override readonly name = "CommandLateError";
+
+  constructor() {
+    super("the session could not start the command in time");
+  }
+}
+
+interface HandledFrame extends Omit<ConsumerFrame, "done"> {
+  readonly savedKind: Promise<string | undefined>;
+  complete(outcome: HandledOutcome): void;
+  correct(told: Promise<HandledOutcome>): void;
+}
+
+interface RelayDeliveryClaim extends TurnClaim {
+  releaseReservation(): void;
+  handoff(work: () => Promise<void>): Promise<void>;
+}
+
+const WITHDRAWN_UNHANDED = "a Stop withdrew the message before Oh My Pi took it";
+
+type CommandKind = "shell" | "slash";
+type StartCommand = (kind: CommandKind, text: string) => Promise<void>;
+
+type ControllerRequest =
+  | { readonly kind: "found"; readonly whole: WholeBody }
+  | { readonly kind: "refused"; readonly error: string }
+  | { readonly kind: "later"; readonly error: unknown };
+
+interface ShellTurnEnd {
+  readonly report: string;
+  readonly outcome: "ran" | "refused" | "not_sent";
+  readonly failure?: string;
+}
+
+interface HandoffAcceptance extends AcceptedUserTurnDelivery {
+  readonly resumed?: true;
+}
+
+interface FrameCommand {
+  readonly isCommand: boolean;
+  readonly start: StartCommand;
+}
+
+interface MovableBtw {
+  readonly delivery: DispatchDelivery;
+  readonly file: string;
+}
+
+type PossibleRepeat = "no" | "until-read" | "yes";
+
+interface PendingDispatchInput {
+  readonly address: CommandAddress;
+  readonly cancellation: AbortController;
+  readonly withdrawn: Promise<undefined>;
+  readonly claim: RelayDeliveryClaim;
+  readonly identity: HandledIdentity;
+  readonly delivery: DispatchDelivery;
+  readonly work: DeliveryWork<unknown>;
+  mayBeRepeat: PossibleRepeat;
+  isShell: boolean;
+  startWait: StartWait;
+  state: "reserved" | "accepted" | "handed";
+  takeEnded?: () => void;
+}
+
+type AgentStreamTurn = {
+  readonly id: string;
+  readonly session: string;
+  stop?: {
+    readonly replies: (AgentStreamStopReply & { readonly expiresAt: number })[];
+    withdrawn: () => WithdrawnAttempts;
+    openWithdrawals: number;
+    hasEnded: boolean;
+    timer?: NodeJS.Timeout;
+    failure?: string;
+  };
+};
+
+function isBeingStopped({ stop }: AgentStreamTurn): boolean {
+  return stop !== undefined && stop.failure === undefined;
+}
+
+function abortFailure(error: unknown): string {
+  const reason = `Oh My Pi's abort failed: ${messageFor(error)}`;
+  let end = 0;
+  let chars = 0;
+  for (const char of reason) {
+    if (chars === AGENT_STREAM_LIMITS.stopReasonChars) break;
+    end += char.length;
+    chars += 1;
+  }
+  return reason.slice(0, end);
+}
+
+interface EnvoyExtensionState {
+  shuttingDown: boolean;
+  connection: SessionInbound | undefined;
+  stopInboundKeeper: () => void;
+  sessionDirectory: string;
+  sessionID: string;
+  recordedSessionKey: string | undefined;
+  extraTick: (() => void) | undefined;
+  announced:
+    | {
+        readonly from: string;
+        readonly reason: SessionSwitchReason | undefined;
+      }
+    | undefined;
+  runUnderAnnouncement: EnvoyExtensionState["announced"];
+  activeSessionContext: SessionContext | undefined;
+  askAwareness: AskAwarenessState;
+  awarenessGeneration: number;
+  settledDuringCheck: AskSettle | undefined;
+  askCheckAbort: AbortController | undefined;
+  legionManagedTranscript: boolean;
+  heldEntries: HeldEntries;
+  olderCommands: ReadonlyMap<string, CommandReceipt>;
+  stopDirectRosterWatch: (() => void) | undefined;
+  hasRelayedSubagentTopics: boolean;
+  shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
+  relay: Relay | undefined;
+  listReadFor: RegistrationVisit | undefined;
+  stoppedRelay: Relay | undefined;
+  openingRecords: RecordRuntime | undefined;
+  topicsUnreadOf: string | undefined;
+  releasedStart:
+    | { readonly sessionID: string; readonly opened: Promise<string | undefined> }
+    | undefined;
+  way: SessionWay | undefined;
+  nativeMail: NativeMail | undefined;
+  readonly nativeSessions: Set<string>;
+  listenerAdvertisedSubagentDirect: boolean;
+  passFailure:
+    | { readonly sessionID: string; readonly text: string; readonly error: unknown }
+    | undefined;
+  unsubscribeRuntime: (() => void) | undefined;
+  agentStreamControl: InboundSubscription | undefined;
+  agentStreamControlSession: string;
+  agentStreamCommandsRefreshedOnWatchAt: number;
+  agentStreamViewerAttached: boolean;
+  agentStreamTurn: AgentStreamTurn | undefined;
+  lastHeard: string;
+  parentTopicRelay: SubagentTopicRelay | undefined;
+  subagentID: string;
+  subagentContext: SessionContext | undefined;
+  workerDirectReply: WorkerDirectReplyLink | undefined;
+  /** When input last reached this session, on `process.hrtime.bigint()`'s clock. */
+  lastInputAt: bigint | undefined;
+}
+
+function newEnvoyExtensionState(): EnvoyExtensionState {
+  return {
+    shuttingDown: false,
+    connection: undefined,
+    stopInboundKeeper: (): void => {},
+    sessionDirectory: "",
+    sessionID: "",
+    recordedSessionKey: undefined,
+    extraTick: undefined,
+    announced: undefined,
+    runUnderAnnouncement: undefined,
+    activeSessionContext: undefined,
+    askAwareness: {
+      session_id: "",
+      period: 0,
+      baseline_as_of: null,
+      check_due: false,
+      checks: 0,
+    },
+    awarenessGeneration: 0,
+    settledDuringCheck: undefined,
+    askCheckAbort: undefined,
+    legionManagedTranscript: false,
+    heldEntries: new Map(),
+    olderCommands: new Map<string, CommandReceipt>(),
+    stopDirectRosterWatch: undefined,
+    hasRelayedSubagentTopics: false,
+    shortRegistry: undefined,
+    relay: undefined,
+    listReadFor: undefined,
+    stoppedRelay: undefined,
+    openingRecords: undefined,
+    topicsUnreadOf: undefined,
+    releasedStart: undefined,
+    way: undefined,
+    nativeMail: undefined,
+    nativeSessions: new Set(),
+    listenerAdvertisedSubagentDirect: false,
+    passFailure: undefined,
+    unsubscribeRuntime: undefined,
+    agentStreamControl: undefined,
+    agentStreamControlSession: "",
+    agentStreamCommandsRefreshedOnWatchAt: -Infinity,
+    agentStreamViewerAttached: false,
+    agentStreamTurn: undefined,
+    lastHeard: "",
+    parentTopicRelay: undefined,
+    subagentID: "",
+    subagentContext: undefined,
+    workerDirectReply: undefined,
+    lastInputAt: undefined,
+  };
+}
+
+interface EnvoyExtensionSetup {
+  readonly nativePath: NativeBuild;
+  readonly pi: PiApi;
+  readonly logger: typeof scrubbedHostLogger;
+  readonly notify: (
+    context: Pick<SessionContext, "ui"> | undefined,
+    message: string,
+    level: "info" | "warning"
+  ) => void;
+  readonly publishedInterface: EnvoyPluginInterface | undefined;
+  readonly atStart: SessionSettings;
+  readonly envoy: SessionSettings["envoy"];
+  readonly dispatchConfigFor: (session: BrokerSessionName) => Promise<ActiveDispatchConfig>;
+  readonly inbound: boolean;
+  readonly program: ProgramBeside | undefined;
+  readonly startNotice: string;
+  readonly askNudge: SessionSwitchSetting;
+  readonly admission: AdmissionGate;
+}
+
+interface EnvoyExtensionLater {
+  typedPictures: TypedPictures;
+  cardWake: CardWake;
+  checkIns: CheckInReminders;
+  unwritten: UnwrittenFrames;
+  leaveSubagentTopics: () => void;
+  undoPendingFollows: () => void;
+  pendingFollowSubjects: () => {
+    readonly undone: readonly string[];
+    readonly owed: readonly string[];
+  };
+  moveOwnFollows: (isContinued: boolean) => void;
+  PASS_AFTER_DIAL_MS: number;
+  unanswered: Set<SessionInbound>;
+  disconnected: WeakSet<SessionInbound>;
+  transcriptSessionID: () => string | undefined;
+  ledger: DeliveryLedger | undefined;
+  relayOpen: (owner: SubagentMailOwner) => boolean;
+  closedRelayRefusal: () => CloseRefusal;
+  renewRelayEpoch: () => void;
+  commandKind: (body: string) => "shell" | "slash" | undefined;
+  agentStreamOf: (session: string) => AgentStreamPublisher;
+  matchStreamTurn: (session: string, message: unknown, daemonRpc: boolean) => string | undefined;
+  refreshAgentStreamBranch: (
+    session: string,
+    context: SessionContext,
+    known?: {
+      readonly branch: readonly unknown[];
+      readonly live: readonly unknown[];
+      readonly entries: readonly unknown[];
+    },
+    navigated?: boolean
+  ) => void;
+  bindStreamRuntimeContext: (context: SessionContext) => void;
+  refreshAgentStreamSettings: (session: string) => void;
+  publishAgentStreamTurn: (session: string, turnId?: string) => void;
+  settleAgentStreamTurn: (unseen?: string) => void;
+  agentStreamWork: SessionWork;
+  rereadPlanSoon: (context: SessionContext) => void;
+  hostSessionID: () => string;
+  sessionOpen: (id: string) => boolean;
+  roleTopicFollows: RoleTopicFollows;
+  registrationState: RegistrationState;
+  deregisterSession: (id: string, settleMs?: number, endsAt?: number) => Promise<void>;
+  inboundOutage: InboundUnavailable;
+  registrations: RegistrationLane<RegistrationAnswer>;
+  registerSession: () => Promise<RegistrationAnswer>;
+  pathMoved: (context: SessionContext) => Promise<void>;
+  ensureHeartbeat: (context: SessionContext) => void;
+  /** Takes the topics that the agent followed by itself off what is there only for a role or a subagent. */
+  followedByItself: (records: RecordRuntime, followed: readonly string[]) => Promise<void>;
+  transcriptRoleRecord: (branch: readonly unknown[]) => RoleClaimEntry["data"] | undefined;
+  sharedInterestTurns: Map<string, Promise<void>>;
+  inTopicTurns: <T>(
+    topics: readonly string[],
+    subscribe: () => Promise<T>,
+    turns?: Map<string, Promise<void>>,
+    saves?: FollowSaves
+  ) => Promise<T>;
+  makeSubagentTopicRelay: (parentID: string) => SubagentTopicRelay;
+  removeSubagentTopics: (
+    target: SubagentTopicTarget,
+    topics: readonly string[]
+  ) => Promise<string[]>;
+  releaseSubagentInterests: (
+    parentID: string,
+    topics: readonly string[],
+    saves?: FollowSaves
+  ) => Promise<void>;
+  releaseEndedSubagent: (topic: string) => void;
+  nameDirectSubagent: (route: DirectSubagent) => void;
+  subagentInbox: SubagentInbox;
+  carriesSession: (reason: SessionSwitchReason | undefined) => boolean;
+  admission: {
+    readonly started: (context: SessionContext, subagent: boolean) => Promise<void>;
+    readonly switched: (context: SessionContext) => void;
+    readonly stopped: () => void;
+  };
+  armAskAwarenessForPersonInput: (
+    context: SessionContext | undefined,
+    expectedSession?: string
+  ) => Promise<void>;
+  execute: (
+    operation: EnvoyToolOperation,
+    rawParameters: Record<string, unknown>,
+    context: SessionContext,
+    signal: AbortSignal | undefined
+  ) => Promise<ToolResult>;
+}
+
+async function dispatchConfigForSession(session: BrokerSessionName): Promise<ActiveDispatchConfig> {
+  const resolution = (
+    await sessionDispatchSettings(CONFIG_FILE, process.env, {
+      cwd: process.cwd(),
+      session,
+      namesPath: true,
+    })
+  ).dispatch;
+  const config = activeDispatchSettings(resolution);
+  if (config === null) {
+    throw new Error(
+      `Dispatch is no longer configured: ${resolution.enabled ? "" : resolution.notice}`
+    );
+  }
+  return config;
+}
+
+function askNudgeSettingFor(): SessionSwitchSetting | Promise<SessionSwitchSetting> {
+  const configFile = CONFIG_FILE.error === null ? CONFIG_FILE : null;
+  return configFile === null ? { enabled: true, error: null } : askNudgeSetting(configFile.path);
+}
+
+const processCommands = new Map<string, RunningShellCommand>();
+
+export default async function envoyExtension(
+  hostApi: PiApi,
+  nativePath: NativeBuild = releasedNative
+): Promise<void> {
   const pi = scrubbedHost(hostApi);
-  // Whether this session's stop has begun (`shutDownSession`), the one stop reading every gate
-  // and every control-flow read below takes.
-  let shuttingDown = false;
-  // The stop gates (R24 of dispatch://INFRA-3589, `../src/stop-gates`). Once the stop has begun,
-  // the tell gate drops every pane notice (`notify`), held notice (`sendNotice`), notice to the
-  // model and log line (`logger`) of this extension's own; the write gate refuses every ledger
-  // entry and role record; and the client sends no call of the session's registration or role
-  // state (`createEnvoyClient`'s `stopping`). Each reads `shuttingDown`. The stop's own lines go to
-  // `scrubbedHostLogger`, which no gate holds. A relay frame already past `deliverRelayed`'s read
-  // is a delivered message, not a notice: its card, its records and its answer pass no gate.
-  const logger = gatedLogger(() => shuttingDown, scrubbedHostLogger);
-  // A pane notice of the extension's own, through the tell gate: every `ui.notify` here goes
-  // through this.
+  const vars = newEnvoyExtensionState();
+  const logger = gatedLogger(() => vars.shuttingDown, scrubbedHostLogger);
   const notify = (
     context: Pick<SessionContext, "ui"> | undefined,
     message: string,
     level: "info" | "warning"
   ): void => {
-    if (!shuttingDown) context?.ui.notify(message, level);
+    if (!vars.shuttingDown) context?.ui.notify(message, level);
   };
   logger.debug("extension instance loaded", { extension: import.meta.url });
-  // The interface the Legion plugin reads (`@legion/pi-shared/interface`). `undefined` when an
-  // Envoy entry at another interface version published first: that entry's object stays the one
-  // Legion finds, and this instance pushes no claim instance onto it (first wins).
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
-  // Dispatch and Envoy as this session starts with them, each resolved on its own from the
-  // session's envoy.json (`CONFIG_FILE`) and the variables over it. The dispatch-first context is
-  // injected only where Dispatch is on at load. Dispatch's URL and token are re-read on every use
-  // (`dispatchConfigFor`), so a Dispatch that moved - a new dispatch.serverUrl in envoy.json -
-  // takes effect without /reload-plugins, and a file that has since broken fails with its own
-  // error instead of quietly using the stale endpoint.
+  const later = {} as EnvoyExtensionLater;
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
+    relayAlone: relayAlone({
+      tell(text) {
+        if (!vars.shuttingDown) later.unwritten.sendNotice(envoyNoticeText({ notice: text }));
+      },
+      async wasNative() {
+        const manager = vars.activeSessionContext?.sessionManager;
+        return manager !== undefined && (await wasOnNative(manager));
+      },
+      waits: false,
+    }),
   });
   const { envoy } = atStart;
-  // Dispatch for a caller acting as the session `session` names. The file and the variables are
-  // read at this call, whoever the caller acts as, so only the session identity is pinned by the
-  // name handed in: that name says which session a broker trade writes under, and the listener
-  // answers 403 to a session presenting another's token. Every reply to a person's message
-  // resolves through here for the session that reply names (`postDispatchReply`), so the actor a
-  // reply names and the configuration it goes out under are one session and never two.
-  const dispatchConfigFor = async (session: BrokerSessionName): Promise<ActiveDispatchConfig> => {
-    const resolution = (
-      await sessionDispatchSettings(CONFIG_FILE, process.env, {
-        cwd: process.cwd(),
-        session,
-      })
-    ).dispatch;
-    const config = activeDispatchSettings(resolution);
-    if (config === null) {
-      throw new Error(
-        `Dispatch is no longer configured: ${resolution.enabled ? "" : resolution.notice}`
-      );
-    }
-    return config;
-  };
-  // Inbound messages arrive over NATS, or through the listener's relay socket where the settings
-  // say `ENVOY_INBOUND=listener`: an Envoy with neither (no NATS server, a seed that was refused, or
-  // a relay socket its settings cannot open) takes none, and its tools, which call the listener,
-  // still work. The start notice says so (`sessionSettings`), with why a section is off, once, and
-  // `envoy_subscribe` and the Legion interface's `claim` and `subscribe` refuse naming why
-  // (`requireInbound`).
+  const dispatchConfigFor = (session: BrokerSessionName) => dispatchConfigForSession(session);
   const inbound = envoy.enabled && !("off" in envoy.inbound);
+  const program =
+    envoy.enabled && "off" in envoy.inbound && envoy.inbound.chosen === true
+      ? programBesideAt(process.env[PROGRAM_SOCKET_VAR] ?? "")
+      : undefined;
   const startNotice = atStart.notice ?? "";
-  // AskGate (extensions/askgate/) reviews each gated Dispatch write before it posts, in a session
-  // that has Dispatch: its own envoy.json and the variables over it name one. A session or pod
-  // with no Dispatch has no write to review, so the gate binds nothing there and says nothing. A
-  // checkout's file is left out of that test: it can turn off the Dispatch of its own checkout,
-  // but not the gate, which a later shell command can still pass with DISPATCH_URL. The session's
-  // own envoy.json is the gate's only switch. Its one `tool_call` handler registers with this
-  // factory's own handlers (after this entry's handler, below) and waits for the Oh My Pi modules
-  // the gate loads. A switch that cannot be read, and a gate that did not load, are said at every
-  // session start; a gate that did not load refuses each write it would review.
-  const askgateNotices: string[] = [];
-  let askgateLoad: Promise<void> = Promise.resolve();
-  // The gate's registration, while it is bound: the load, which the start notice reads, and what
-  // publishes the Dispatch record of a write that reached the CLI outside the form the gate reads
-  // (`recordUnmarked`). The records' shutdown is the recorder's own, registered where the gate
-  // binds (`askgate.ts`), so this entry holds no cut of its own.
-  let askgateRecorder: AskGateRegistration | undefined;
-  // The session's envoy.json as the gate's own reads go through it, set only where the switch is
-  // on: the file object the session resolved, not a path rebuilt from it.
-  let askgateFile: Extract<SessionConfigFile, { error: null }> | null = null;
-  const configFile = CONFIG_FILE.error === null ? CONFIG_FILE : null;
-  const ownDispatch = async (file: string): Promise<boolean> => {
-    const own = await readEnvoyConfig(file, process.env, { cwd: process.cwd() });
-    return (
-      await dispatchSettings(process.env, own.kind === "read" ? { ...own, checkout: null } : own)
-    ).enabled;
+  const askNudgeRead = askNudgeSettingFor();
+  const askNudge = askNudgeRead instanceof Promise ? await askNudgeRead : askNudgeRead;
+  const setup: EnvoyExtensionSetup = {
+    nativePath,
+    pi,
+    logger,
+    notify,
+    publishedInterface,
+    atStart,
+    envoy,
+    dispatchConfigFor,
+    inbound,
+    program,
+    startNotice,
+    askNudge,
+    admission: new AdmissionGate((error) =>
+      logger.warn("envoy: turn admission could not hold or let go", { error: messageFor(error) })
+    ),
   };
-  if (configFile !== null && (atStart.dispatch.enabled || (await ownDispatch(configFile.path)))) {
-    const setting = await askgateSetting(configFile.path);
-    if (setting.error !== null) askgateNotices.push(setting.error);
-    if (setting.enabled) askgateFile = configFile;
-  }
-  // The record that makes the `dispatch` CLI require AskGate's marker for a gated write
-  // (`@legion/envoy-client/askgate-marker`): written, while the gate is bound, for each session id
-  // this top-level instance binds (`bindDispatchSession`; a subagent's instance binds none), and
-  // kept for every one of them until shutdown, since a shell or kernel started before a switch
-  // still acts as the session it started in. A gate that did not load refuses each literal call at
-  // the hook (`loadFailureGate`), so those never reach the CLI; it mints no marker and records no
-  // mode, so every gated write that does reach the CLI — one outside the literal form, and a
-  // subagent's literal one — is refused where the session chose block (`OMP_ASKGATE=block`, which
-  // `bindDispatchSession` writes beside the record), and at the warn default posts with a warning
-  // and an `unmarked` entry.
-  const askgateOwner: AskgateOwner | undefined =
-    askgateFile === null ? undefined : selfOwner(sessionStateRoot(process.env));
-  const askgateRecords = new Set<string>();
-  // While this instance keeps a record, it touches its store every STORE_BEAT_MS (`keepStore`). A
-  // process of another pid namespace that shares the state directory (the host, or another agent
-  // box, while this process runs in one) cannot look this process up by its pid, so it counts the
-  // record live, and its prune keeps the store, only while the store keeps changing. A beat also
-  // makes the store again when another process removed it.
-  let askgateBeat: Timer | undefined;
-  // The listener client exists only while Envoy is on. The listener calls and the NATS connection
-  // reach it through `requireEnvoy`, which refuses, saying why Envoy is off, so this session
-  // reaches no listener and no NATS server its configuration does not name. Tools, `/whoami`,
-  // inbound messages and the heartbeat exist only with Envoy on, so only the Legion interface's
-  // `claim` and `subscribe` can meet that refusal. Every reply's `Date` tells how far this
-  // machine's clock runs from the listener's, which each card's age states (`../src/server-clock`).
+  const askNudgeSettingsPart = installAskNudgeSettings(setup);
+  const envoyClientPart = installEnvoyClient(setup, vars);
+  const askAwarenessPart = installAskAwareness(vars);
+  const legionManagedPart = installLegionManaged(vars);
+  later.checkIns = new CheckInReminders({
+    pi,
+    logger,
+    ownDispatchClient,
+    cardDelivery: () => later.cardWake.deliveryFor(false, vars.activeSessionContext),
+    ...legionManagedPart,
+  });
+  const dispatchTurnsAndAsksPart = installDispatchTurnsAndAsks(setup, vars);
+  const markLegionManagedPart = installMarkLegionManaged({ ...setup, ...envoyClientPart }, vars);
+  const shownPicturesPart = installShownPictures();
+  const sessionRestorePart = installSessionRestore(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...askAwarenessPart,
+      ...dispatchTurnsAndAsksPart,
+      ...shownPicturesPart,
+    },
+    vars,
+    later
+  );
+  const dispatchSessionPart = installDispatchSession(setup);
+  installSkills(setup);
+  const inboundDialPart = installInboundDial({ ...setup, ...envoyClientPart }, vars, later);
+  const dispatchReplyPart = installDispatchReply(setup, vars, later);
+  const cardsPart = installCards({ ...setup, ...envoyClientPart }, vars, later);
+  const writtenMessagesPart = installWrittenMessages(setup);
+  const unwrittenFramesPart = installUnwrittenFrames(
+    { ...setup, ...dispatchReplyPart, ...cardsPart },
+    vars,
+    later
+  );
+  const personTurnsPart = installPersonTurns(
+    {
+      ...setup,
+      ...dispatchTurnsAndAsksPart,
+      ...inboundDialPart,
+      ...dispatchReplyPart,
+      ...unwrittenFramesPart,
+    },
+    vars,
+    later
+  );
+  const controllerRequestsPart = installControllerRequests(
+    { ...setup, ...inboundDialPart, ...dispatchReplyPart, ...personTurnsPart },
+    later
+  );
+  const deliveryPart = installDelivery(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...dispatchTurnsAndAsksPart,
+      ...shownPicturesPart,
+      ...inboundDialPart,
+      ...dispatchReplyPart,
+      ...cardsPart,
+      ...unwrittenFramesPart,
+      ...personTurnsPart,
+      ...controllerRequestsPart,
+    },
+    vars,
+    later
+  );
+  const agentStreamPublishersPart = installAgentStreamPublishers(setup, vars, later);
+  const managedStreamSessionPart = installManagedStreamSession(legionManagedPart, vars);
+  const agentStreamPart = installAgentStream(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...legionManagedPart,
+      ...shownPicturesPart,
+      ...inboundDialPart,
+      ...dispatchReplyPart,
+      ...cardsPart,
+      ...writtenMessagesPart,
+      ...unwrittenFramesPart,
+      ...personTurnsPart,
+      ...deliveryPart,
+      ...agentStreamPublishersPart,
+      ...managedStreamSessionPart,
+    },
+    vars,
+    later
+  );
+  const hostSessionPart = installHostSession(vars, later);
+  const roleClaimErrorsPart = installRoleClaimErrors(hostSessionPart, vars);
+  const bridgeStopGuardPart = installBridgeStopGuard(hostSessionPart, vars);
+  const registrationPart = installRegistration(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...inboundDialPart,
+      ...unwrittenFramesPart,
+      ...deliveryPart,
+      ...agentStreamPublishersPart,
+      ...hostSessionPart,
+    },
+    vars,
+    later
+  );
+  const dispatchTitlePart = installDispatchTitle(setup);
+  const mailHarnessPart = installMailHarness(
+    {
+      ...setup,
+      ...shownPicturesPart,
+      ...inboundDialPart,
+      ...dispatchReplyPart,
+      ...unwrittenFramesPart,
+      ...personTurnsPart,
+      ...controllerRequestsPart,
+      ...deliveryPart,
+    },
+    vars,
+    later
+  );
+  const sessionWaysPart = installSessionWays(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...inboundDialPart,
+      ...unwrittenFramesPart,
+      ...personTurnsPart,
+      ...deliveryPart,
+      ...agentStreamPart,
+      ...registrationPart,
+      ...mailHarnessPart,
+    },
+    vars,
+    later
+  );
+  const reconcilePart = installReconcile(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...sessionRestorePart,
+      ...dispatchSessionPart,
+      ...inboundDialPart,
+      ...dispatchReplyPart,
+      ...unwrittenFramesPart,
+      ...deliveryPart,
+      ...agentStreamPublishersPart,
+      ...agentStreamPart,
+      ...registrationPart,
+      ...sessionWaysPart,
+      ...dispatchTitlePart,
+    },
+    vars,
+    later
+  );
+  const roleClaimBridgePart = installRoleClaimBridge(
+    {
+      ...setup,
+      ...markLegionManagedPart,
+      ...inboundDialPart,
+      ...deliveryPart,
+      ...hostSessionPart,
+      ...roleClaimErrorsPart,
+      ...bridgeStopGuardPart,
+      ...registrationPart,
+      ...reconcilePart,
+    },
+    vars
+  );
+  const topicTurnsPart = installTopicTurns(later);
+  const roleClaimInstancePart = installRoleClaimInstance({
+    ...setup,
+    ...hostSessionPart,
+    ...roleClaimBridgePart,
+    ...topicTurnsPart,
+  });
+  const subagentRelaysPart = installSubagentRelays(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...deliveryPart,
+      ...hostSessionPart,
+      ...registrationPart,
+      ...topicTurnsPart,
+    },
+    vars,
+    later
+  );
+  installSessionLifecycle(
+    {
+      ...setup,
+      ...askNudgeSettingsPart,
+      ...envoyClientPart,
+      ...dispatchTurnsAndAsksPart,
+      ...sessionRestorePart,
+      ...dispatchSessionPart,
+      ...cardsPart,
+      ...personTurnsPart,
+      ...deliveryPart,
+      ...agentStreamPublishersPart,
+      ...agentStreamPart,
+      ...hostSessionPart,
+      ...registrationPart,
+      ...reconcilePart,
+      ...sessionWaysPart,
+      ...roleClaimInstancePart,
+      ...subagentRelaysPart,
+    },
+    vars,
+    later
+  );
+  const envoyToolsAndCardTimesPart = installEnvoyToolsAndCardTimes(
+    { ...setup, ...subagentRelaysPart },
+    later
+  );
+  installContextHook(
+    {
+      ...setup,
+      ...cardsPart,
+      ...agentStreamPart,
+      ...envoyToolsAndCardTimesPart,
+    },
+    vars
+  );
+  const runHooksPart = installRunHooks(
+    {
+      ...setup,
+      ...askNudgeSettingsPart,
+      ...askAwarenessPart,
+      ...legionManagedPart,
+      ...dispatchTurnsAndAsksPart,
+      ...dispatchSessionPart,
+      ...cardsPart,
+      ...writtenMessagesPart,
+      ...unwrittenFramesPart,
+      ...agentStreamPart,
+      ...dispatchTitlePart,
+      ...subagentRelaysPart,
+    },
+    vars,
+    later
+  );
+  installAdmissionSocket(
+    {
+      ...setup,
+      ...inboundDialPart,
+      ...unwrittenFramesPart,
+      ...runHooksPart,
+      ...subagentRelaysPart,
+    },
+    vars,
+    later
+  );
+  installEnvoyToolExecute(
+    {
+      ...setup,
+      ...envoyClientPart,
+      ...markLegionManagedPart,
+      ...inboundDialPart,
+      ...deliveryPart,
+      ...roleClaimErrorsPart,
+      ...registrationPart,
+      ...reconcilePart,
+      ...topicTurnsPart,
+      ...subagentRelaysPart,
+    },
+    vars,
+    later
+  );
+}
+
+function installAskNudgeSettings(scope: EnvoyExtensionSetup) {
+  const { askNudge } = scope;
+  const askNudgeEnvironment = process.env.ENVOY_ASK_NUDGE?.trim() ?? "";
+  const askNudgeEnabled = askNudge.enabled && askNudgeEnvironment !== "off";
+  const askNudgeState = askNudgeEnabled
+    ? "the run-end self-check stays on"
+    : askNudgeEnvironment === "off"
+      ? "ENVOY_ASK_NUDGE=off turns the run-end self-check off"
+      : "askNudge.enabled=false turns the run-end self-check off";
+  const askNudgeEnvironmentError =
+    askNudgeEnvironment === "" || askNudgeEnvironment === "on" || askNudgeEnvironment === "off"
+      ? null
+      : `ENVOY_ASK_NUDGE=${JSON.stringify(askNudgeEnvironment)} is not read; accepted values are off, on, or empty`;
+  return { askNudgeEnabled, askNudgeState, askNudgeEnvironmentError };
+}
+
+type AskNudgeSettingsPart = ReturnType<typeof installAskNudgeSettings>;
+
+function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
+  const { logger, envoy, program } = scope;
   const serverClock = new ServerClock(() => Date.now());
   const active = envoy.enabled
     ? {
@@ -970,10 +1852,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         client: createEnvoyClient({
           baseUrl: envoy.url,
           fetch: serverClock.observing(fetch),
+          retryDelayMs: listenerRetryDelayStore[LISTENER_RETRY_DELAY],
           credential: envoy.credential,
-          // The stop gate of the session's listener calls: once the stop has begun, no call of
-          // its registration or role state is sent, its own hand-back and DELETE apart.
-          stopping: () => shuttingDown,
+          noCredential: envoy.noCredential,
+          withoutCredential: withoutCredentialOncePerSession(
+            (line) => logger.warn(`envoy: ${line}`),
+            () => vars.sessionID
+          ),
+          stopping: () => vars.shuttingDown,
         }),
       }
     : undefined;
@@ -985,40 +1871,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     return active;
   };
-  // The deadline each queued task gets, read afresh at every task start. Tolerant of Envoy being
-  // off, unlike `requireEnvoy`, which throws: the queues exist whatever the session resolved, and
-  // a queue cannot answer a throw with a deadline.
+  const inbound = active?.settings.inbound;
+  const brokerServers = nativeWayServers(inbound);
+  const lacksRelay = (): boolean => brokerServers !== undefined && vars.way?.relay === undefined;
+  const beside = program && registryBeside(program, () => vars.sessionID);
+  const sessionRegistry = (): SessionRegistry => {
+    if (beside !== undefined) return beside;
+    if (!lacksRelay()) return requireEnvoy().client;
+    const native = nativeOf(vars);
+    if (native === undefined) throw withoutPath(vars);
+    return native.registry;
+  };
   const passDeadlineMs = (): number => active?.settings.passDeadlineMs ?? MIN_PASS_DEADLINE_MS;
-  const delivered = createDeliveryDedupe();
-  let connection: SessionInbound | undefined;
-  // Stops what keeps `connection` for its life (`SessionInbound.keep`: a NATS connection's broker
-  // token keeper): one per connection, replaced with the connection and stopped at shutdown.
-  let stopInboundKeeper = (): void => {};
-  let sessionDirectory = "";
-  let sessionID = "";
-  // The key this instance last published its session under, so a switch that changes the id or
-  // the transcript path leaves no entry behind for a subagent to resolve (`src/envoy-session.ts`).
-  let recordedSessionKey: string | undefined;
-  let heartbeatRegistered = false;
-  // The session the host last announced it was leaving (`session_before_switch`,
-  // `session_before_branch`) and why: read until the next pass sees where the host went, to learn
-  // whether the session it went to continues the one it left, and by the frame drop meanwhile. A
-  // session event ends it wherever it lands (a `/reload` lands on the session it announced
-  // leaving), and so does a run that started on that session under it and ended unaborted there:
-  // a switch that goes ahead aborts a run still going, so that switch was cancelled. (A run that
-  // starts and ends while another extension's announcement handler still runs reads the same, and
-  // no host event tells the two apart.)
-  let announced:
-    | { readonly from: string; readonly reason: SessionSwitchReason | undefined }
-    | undefined;
-  // The announcement the current run started under, on the session it announced leaving.
-  let runUnderAnnouncement: typeof announced;
-  // The session each host session continues, for a session a fork or a branch opened from another:
-  // its records are a copy of that session's, so that session's role and listener rows are its
-  // own when its own records name none. A session opened any other way (`/new`, a resume, or a
-  // move the host made with no word) continues nothing.
+  const registrationProof = registrationProofStore();
+  const recordOwner = {};
   const continues = new Map<string, string>();
-  // `id`, then the sessions it continues (a fork's or a branch's parent, and so on).
   const continuedBy = (id: string): readonly string[] => {
     const lineage = [id];
     for (let at = continues.get(id); at !== undefined && !lineage.includes(at); ) {
@@ -1027,85 +1894,58 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     return lineage;
   };
-  // The sessions the agent was told it now lives under (`session id changed`), each once.
   const notifiedSessions = new Set<string>();
-  let activeSessionContext: SessionContext | undefined;
-  const inbox: {
-    event_id: string;
-    at: string;
-    from: string;
-    summary: string;
-  }[] = [];
+  const inbox = createSessionInbox();
 
-  let askAwareness: AskAwarenessState = {
-    session_id: "",
-    period: 0,
-    baseline_as_of: null,
-    check_due: false,
-    checks: 0,
+  return {
+    serverClock,
+    active,
+    requireEnvoy,
+    brokerServers,
+    lacksRelay,
+    sessionRegistry,
+    passDeadlineMs,
+    registrationProof,
+    recordOwner,
+    continues,
+    continuedBy,
+    notifiedSessions,
+    inbox,
   };
-  // Bumped by everything that invalidates a stop-time check already in flight: a new user turn,
-  // and a session change. The period alone cannot carry that — a rebound session's restored
-  // period may equal the one the pending check read.
-  let awarenessGeneration = 0;
-  // The person input whose open-asks read is still out, when it is the newest awareness
-  // generation. A stop that lands in that read, on that session, belongs to a run the person's
-  // input supersedes, so it owes no check: it would otherwise take the bumped generation with the
-  // old period's `check_due` and pass every staleness test. A read a newer input or a session
-  // change superseded holds nothing back, since the generation has moved past it.
-  let armingPersonInput: { readonly session: string; readonly generation: number } | undefined;
-  // One stop-time check at a time. `agent_end` handlers are not awaited by the host, so a second
-  // stop can arrive while the first one's Dispatch round trip or self-check is open — it clears
-  // every guard below, because `check_due` is not spent until both answers are back. The
-  // re-checks after each await then make it silent, but only after it has spent a round trip and
-  // a model call on an answer that can change nothing. This makes "one check per stop window"
-  // the structure rather than an ordering a re-check happens to win: held from before the query
-  // until after `check_due` is spent.
-  let askCheckInFlight = false;
-  // A settle that arrived while a check was open, and passed every guard but that one: its run
-  // started after the check's settle, so the open check will not steer, and it runs again for
-  // this settle once it is done. Dropped, the newer settle's check would be lost whenever that
-  // run finished inside the check's window — the usual case for an agent that acts on a reply
-  // and stops within seconds. It carries the run count read at its own settle: the loop drops
-  // it when a run has started since, so the re-check pays no Dispatch read for a settle the
-  // session has moved past, and `checkAtSettle` judges staleness against that settle rather
-  // than trusting its caller to have done so.
-  let settledDuringCheck: AskSettle | undefined;
+}
+
+type EnvoyClientPart = ReturnType<typeof installEnvoyClient>;
+
+function installAskAwareness(vars: EnvoyExtensionState) {
   const takeSettledDuringCheck = (): AskSettle | undefined => {
-    const settle = settledDuringCheck;
-    settledDuringCheck = undefined;
+    const settle = vars.settledDuringCheck;
+    vars.settledDuringCheck = undefined;
     return settle;
   };
-  // The self-check in flight, so whatever invalidates it can stop it. Dropping the verdict is
-  // not enough: the call is a whole-context request on the session's own model, and one the
-  // user superseded by typing competes with the turn they are waiting on for the same provider.
-  let askCheckAbort: AbortController | undefined;
   const abortSelfCheck = (reason: string): void => {
-    askCheckAbort?.abort(new Error(reason));
-    askCheckAbort = undefined;
+    vars.askCheckAbort?.abort(new Error(reason));
+    vars.askCheckAbort = undefined;
   };
-  // Every run the session has started, which is what a stop-time check compares with the value
-  // it read at its settle. A run that starts while the check is open — an Envoy delivery woke
-  // the session, or another extension continued it — means the verdict no longer describes
-  // where the session is, and any work that run does owes the period a check of its own.
-  let runSeq = 0;
-  // Whether this session's transcript records Legion driving it. Not matched against the id the
-  // guard runs under: `/fork` and `/handoff` mint a new id and carry the transcript, and the
-  // session stays Legion-driven across one — the role-claim reader beside it is id-agnostic for
-  // the same reason. `/new` and `/resume` install a transcript that is their own, so an empty or
-  // replaced branch still reads as not-managed.
-  let legionManagedTranscript = false;
-  /** The bridge set is the process-local record; the transcript is what a fresh process reads. */
+  return { takeSettledDuringCheck, abortSelfCheck };
+}
+
+type AskAwarenessPart = ReturnType<typeof installAskAwareness>;
+
+function installLegionManaged(vars: EnvoyExtensionState) {
   const legionManaged = (id: string): boolean =>
-    legionManagedTranscript || legionRoleClaimBridge().managedSessions.has(id);
-  // The attempts of a person's direct message this session delivered, as a card or as a turn
-  // (`HANDLED_ATTEMPT_ENTRY`): read from every entry of the session file, so a resume, a switch to
-  // another branch of the tree, or both keep a delivered attempt from being accepted again.
-  let handledDispatchAttempts = new Set<string>();
-  // The session ids this instance noted a person's turn under (`noteTypedUserTurn`,
-  // `noteInjectedUserTurn`). The record is process-wide, and an ACP host serves several top-level
-  // sessions in one process, each with its own instance: leaving an id forgets only the turns
-  // this instance sent in there, never another instance's.
+    vars.legionManagedTranscript || legionRoleClaimBridge().managedSessions.has(id);
+  return { legionManaged };
+}
+
+type LegionManagedPart = ReturnType<typeof installLegionManaged>;
+
+function installDispatchTurnsAndAsks(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
+  const { pi, logger, notify } = scope;
+  const acceptingDispatchAttempts = new Map<
+    string,
+    Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined>
+  >();
+  const movedSendReplies = new Set<Promise<void>>();
   const notedSessionIDs = new Set<string>();
 
   const availabilityWarningSessionIDs = new Set<string>();
@@ -1128,7 +1968,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       : ASK_SELF_CHECK_TIMEOUT_MS;
   const selfCheckWarningSessionIDs = new Set<string>();
 
-  /** A self-check that failed is silent by design; only the log says it happened. */
   const logSelfCheckFailure = (failedSessionID: string, error: unknown): void => {
     if (selfCheckWarningSessionIDs.has(failedSessionID)) return;
     selfCheckWarningSessionIDs.add(failedSessionID);
@@ -1149,91 +1988,239 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return snapshot;
   };
 
-  // The transcript's record that Legion drives this session, written through the write gate:
-  // a stopping session writes none (R24 of dispatch://INFRA-3589).
+  registerStaleAsksStop(pi, {
+    readOpenAsks: async (session, signal) => {
+      const dispatch = await sessionDispatchClient(
+        CONFIG_FILE,
+        process.cwd(),
+        { signal, deadlineMs: OPEN_ASKS_TIMEOUT_MS },
+        () => session,
+        PI_ENVOY_USER_AGENT
+      );
+      if (dispatch === undefined) return null;
+      return {
+        snapshot: await dispatch.client.openAsks(session),
+        linkBase: dispatch.linkBase,
+      };
+    },
+    shuttingDown: () => vars.shuttingDown,
+    env: process.env,
+    now: Date.now,
+    logger,
+  });
+
+  return {
+    acceptingDispatchAttempts,
+    movedSendReplies,
+    notedSessionIDs,
+    warnAskAvailability,
+    selfCheckTimeoutMs,
+    logSelfCheckFailure,
+    queryOpenAsks,
+  };
+}
+
+type DispatchTurnsAndAsksPart = ReturnType<typeof installDispatchTurnsAndAsks>;
+
+function installMarkLegionManaged(
+  scope: EnvoyExtensionSetup & EnvoyClientPart,
+  vars: EnvoyExtensionState
+) {
+  const { pi, continuedBy } = scope;
   const markLegionManagedSession = (targetSessionID: string): void => {
     legionRoleClaimBridge().managedSessions.add(targetSessionID);
-    if (legionManagedTranscript || shuttingDown) return;
-    legionManagedTranscript = true;
-    pi.appendEntry(LEGION_MANAGED_ENTRY, { session_id: targetSessionID });
+    if (vars.legionManagedTranscript || vars.shuttingDown) return;
+    vars.legionManagedTranscript = true;
+    appendOrHold(
+      (customType, data) => pi.appendEntry(customType, data),
+      vars.heldEntries,
+      targetSessionID,
+      LEGION_MANAGED_ENTRY,
+      { session_id: targetSessionID }
+    );
   };
 
-  // Adds `addresses` to `shown`, a session's set of pictures it was shown (`shownPictures`),
-  // which later reads and deliveries name instead of sending again: the pictures a delivery
-  // showed once the host took it, and those the live context of the transcript the session moved
-  // onto, or compacted, already shows.
+  const legionRoles = new Map<string, string>();
+  const noteLegionRole = (targetSessionID: string, role: string): void => {
+    legionRoles.set(targetSessionID, role);
+  };
+  const refuseLegionRoleMove = (targetSessionID: string, role: string): void => {
+    const given = continuedBy(targetSessionID)
+      .map((id) => legionRoles.get(id))
+      .find((known) => known !== undefined);
+    if (given === undefined || listenerRoleKey(given) === listenerRoleKey(role)) return;
+    throw new Error(legionRoleStaysText(given));
+  };
+
+  return { markLegionManagedSession, noteLegionRole, refuseLegionRoleMove };
+}
+
+type MarkLegionManagedPart = ReturnType<typeof installMarkLegionManaged>;
+
+function installShownPictures() {
   const markPicturesShown = (shown: Set<string>, addresses: readonly string[]): void => {
     for (const address of addresses) shown.add(address);
   };
 
-  const restoreLocalSessionState = (context: SessionContext): void => {
-    const previousSessionID = sessionID;
-    sessionDirectory = context.cwd;
-    sessionID = context.sessionManager.getSessionId();
-    // Only a top-level instance reaches here — a subagent's session_start and switch events
-    // return early — so this publishes the session this process registered, whatever moved the
-    // id: a start, a switch, or the heartbeat's drift heal. The subagent instances in this
-    // process resolve it from their own transcript path as their reply address.
-    recordedSessionKey = recordEnvoySession({
-      previousKey: recordedSessionKey,
-      sessionFile: context.sessionManager.getSessionFile(),
-      sessionID,
-    });
-    activeSessionContext = context;
-    const branch = context.sessionManager.getBranch?.() ?? [];
-    // Only a genuine session change clears the armed period — a `/fork`, `/handoff`, resume or
-    // switch, each of which mints a different id and leaves the period describing a
-    // conversation this session is no longer in. Re-establishing the *same* session is not one:
-    // the heartbeat's drift heal runs this for every fresh TUI once the host mints its id, and
-    // the `session_start` NATS retry runs it every 15 s for the length of an Envoy outage.
-    // Clearing on those disabled the nudge for exactly the sessions it was opened up for.
-    if (askAwareness.session_id !== sessionID) {
-      abortSelfCheck(`session changed from ${askAwareness.session_id || "none"} to ${sessionID}`);
-      askAwareness = {
-        session_id: sessionID,
-        period: 0,
-        baseline_as_of: null,
-        check_due: false,
-        checks: 0,
-      };
-      awarenessGeneration++;
+  return { markPicturesShown };
+}
+
+type ShownPicturesPart = ReturnType<typeof installShownPictures>;
+
+function settleAgentStreamTurnForRestore(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly settleAgentStreamTurn: EnvoyExtensionLater["settleAgentStreamTurn"];
+  readonly starting: boolean;
+  readonly previousSessionID: string;
+}): boolean {
+  const { vars, settleAgentStreamTurn, starting, previousSessionID } = scope;
+  const resetTurn =
+    starting ||
+    (previousSessionID !== vars.sessionID && vars.agentStreamTurn?.session !== vars.sessionID);
+  if (resetTurn) settleAgentStreamTurn();
+  return resetTurn;
+}
+
+function resetAskAwarenessForSession(
+  scope: Pick<AskAwarenessPart, "abortSelfCheck"> & {
+    readonly vars: EnvoyExtensionState;
+  }
+): void {
+  const { vars, abortSelfCheck } = scope;
+  if (vars.askAwareness.session_id !== vars.sessionID) {
+    abortSelfCheck(
+      `session changed from ${vars.askAwareness.session_id || "none"} to ${vars.sessionID}`
+    );
+    vars.askAwareness = {
+      session_id: vars.sessionID,
+      period: 0,
+      baseline_as_of: null,
+      check_due: false,
+      checks: 0,
+    };
+    vars.awarenessGeneration++;
+  }
+}
+
+function restoreLegionManagedTranscript(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly branch: readonly unknown[];
+}): void {
+  const { vars, branch } = scope;
+  vars.legionManagedTranscript = branch.some(isLegionManagedEntry);
+}
+
+function restoreDispatchTranscript(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly refreshAgentStreamBranch: EnvoyExtensionLater["refreshAgentStreamBranch"];
+  readonly bindStreamRuntimeContext: EnvoyExtensionLater["bindStreamRuntimeContext"];
+  readonly context: SessionContext;
+  readonly branch: readonly unknown[];
+  readonly entries: readonly unknown[];
+}): readonly unknown[] {
+  const { vars, refreshAgentStreamBranch, bindStreamRuntimeContext, context, branch, entries } =
+    scope;
+  vars.olderCommands = commandReceipts(entries, vars.sessionID);
+  const live = liveContext(branch);
+  refreshAgentStreamBranch(vars.sessionID, context, { branch, live, entries });
+  bindStreamRuntimeContext(context);
+  return live;
+}
+
+function forgetDispatchSession(
+  scope: Pick<DispatchTurnsAndAsksPart, "notedSessionIDs"> & {
+    readonly vars: EnvoyExtensionState;
+    readonly typedPictures: TypedPictures;
+    readonly previousSessionID: string;
+  }
+): void {
+  const { vars, notedSessionIDs, typedPictures, previousSessionID } = scope;
+  forgetShownPictures(previousSessionID);
+  if (notedSessionIDs.delete(previousSessionID)) forgetInjectedUserTurns(previousSessionID);
+  typedPictures.dropOtherSessions(vars.sessionID);
+}
+
+function installSessionRestore(
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
+    AskAwarenessPart &
+    DispatchTurnsAndAsksPart &
+    ShownPicturesPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const { logger, recordOwner, continues, abortSelfCheck, notedSessionIDs, markPicturesShown } =
+    scope;
+  const undoPendingFollows: EnvoyExtensionLater["undoPendingFollows"] = (...args) =>
+    later.undoPendingFollows(...args);
+  const moveOwnFollows: EnvoyExtensionLater["moveOwnFollows"] = (...args) =>
+    later.moveOwnFollows(...args);
+  const refreshAgentStreamBranch: EnvoyExtensionLater["refreshAgentStreamBranch"] = (...args) =>
+    later.refreshAgentStreamBranch(...args);
+  const bindStreamRuntimeContext: EnvoyExtensionLater["bindStreamRuntimeContext"] = (...args) =>
+    later.bindStreamRuntimeContext(...args);
+  const publishAgentStreamTurn: EnvoyExtensionLater["publishAgentStreamTurn"] = (...args) =>
+    later.publishAgentStreamTurn(...args);
+  const settleAgentStreamTurn: EnvoyExtensionLater["settleAgentStreamTurn"] = (...args) =>
+    later.settleAgentStreamTurn(...args);
+  const deregisterSession: EnvoyExtensionLater["deregisterSession"] = (...args) =>
+    later.deregisterSession(...args);
+  const makeSubagentTopicRelay: EnvoyExtensionLater["makeSubagentTopicRelay"] = (...args) =>
+    later.makeSubagentTopicRelay(...args);
+  const restoreLocalSessionState = (context: SessionContext, starting = false): void => {
+    const previousSessionID = vars.sessionID;
+    vars.sessionDirectory = context.cwd;
+    vars.sessionID = context.sessionManager.getSessionId();
+    if (previousSessionID !== vars.sessionID) {
+      undoPendingFollows();
+      const continuing =
+        previousSessionID === "" || continues.get(vars.sessionID) === previousSessionID;
+      moveOwnFollows(continuing);
+      if (!continuing) later.inboundOutage.sessionChanged();
+      later.leaveSubagentTopics();
     }
-    legionManagedTranscript = branch.some(isLegionManagedEntry);
+    const resetTurn = settleAgentStreamTurnForRestore({
+      vars,
+      settleAgentStreamTurn,
+      starting,
+      previousSessionID,
+    });
+    vars.recordedSessionKey = recordEnvoySession({
+      previousKey: vars.recordedSessionKey,
+      sessionFile: context.sessionManager.getSessionFile(),
+      sessionID: vars.sessionID,
+      hostRoster: hostAgentRoster,
+      owner: recordOwner,
+      topicRelay: makeSubagentTopicRelay(vars.sessionID),
+    });
+    vars.activeSessionContext = context;
+    if (resetTurn) publishAgentStreamTurn(vars.sessionID);
+    let read: readonly unknown[] | undefined;
+    const readBranch = () => (read ??= context.sessionManager.getBranch?.() ?? []);
+    later.agentStreamWork.restore(readBranch, starting || previousSessionID !== vars.sessionID);
+    const branch = readBranch();
+    resetAskAwarenessForSession({ vars, abortSelfCheck });
+    restoreLegionManagedTranscript({ vars, branch });
     const entries = context.sessionManager.getEntries();
-    handledDispatchAttempts = handledAttempts(entries);
-    // The turns of the conversation the session's terminal shows, for a viewer who opens the
-    // session: a process that takes a session up records none of them itself
-    // (`restoreAgentStream`). That is its live context: Oh My Pi draws a resumed session from the
-    // latest compaction's cut on (`display.collapseCompacted`, on by default), and no body before
-    // the cut is read (`liveContext`).
-    const live = liveContext(branch);
-    restoreAgentStream(sessionID, live, entries);
-    // The delivery ledger, from every entry of the session file as handled attempts are: what
-    // this session was shown, on any branch, with the cards the host wrote, and the topics it
-    // follows. The notices it records held and not handed, which a
-    // restart or a session change cut short, are held again for the first settled heartbeat.
-    ledger?.restore(replaySnapshot(entries));
-    unwritten.requeueNotices(heldReplayNotices(entries));
-    // The pictures the live context of the transcript the session is now on already shows (a
-    // fork's, a handoff's, a resume's, a restart's) are in the history every request sends, so
-    // they count as shown; one a compaction or a `/clear` cut off is no longer sent, so it does
-    // not, and no entry before that cut is read (`liveContext`). The id the session left is no
-    // longer served: what it was shown is forgotten, and so are the turns this instance sent into
-    // it (every match asks under the live id; another instance in the process may still serve the
-    // id) and its typed turns already handed their pictures (`TypedPictures.dropOtherSessions`
-    // says which survive).
-    markPicturesShown(shownPictures(sessionID), transcriptPictures(live));
-    if (previousSessionID !== sessionID) {
-      forgetShownPictures(previousSessionID);
-      if (notedSessionIDs.delete(previousSessionID)) forgetInjectedUserTurns(previousSessionID);
-      typedPictures.dropOtherSessions(sessionID);
-      // What the session left was handed and has not written is no longer waited on.
-      unwritten.releaseOtherSessions(sessionID);
-      // A `/new`, a fork or a branch mints a new id, and nothing heartbeats the one it left from
-      // here on. Left in the registry that id reads as live for the live window and as
-      // unresponsive for the gone horizon after it, so peers go on sending to a session that no
-      // longer exists (dispatch://INFRA-392). The DELETE goes out behind that id's own
-      // registration (`deregisterSession`) and off this chain: no session event waits on it.
+    const live = restoreDispatchTranscript({
+      vars,
+      refreshAgentStreamBranch,
+      bindStreamRuntimeContext,
+      context,
+      branch,
+      entries,
+    });
+    later.ledger?.restore({ ledger: [] });
+    later.unwritten.restoreNotices(replayNotices(entries));
+    markPicturesShown(shownPictures(vars.sessionID), transcriptPictures(live));
+    if (previousSessionID !== vars.sessionID) {
+      forgetDispatchSession({
+        vars,
+        notedSessionIDs,
+        typedPictures: later.typedPictures,
+        previousSessionID,
+      });
+      later.unwritten.releaseOtherSessions(vars.sessionID);
       if (previousSessionID !== "") {
         void deregisterSession(previousSessionID).catch((error: unknown) => {
           logger.warn("envoy: the session this process left could not be deregistered", {
@@ -1245,24 +2232,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // Where this instance has read the `dispatch` command's ledger to (`results.jsonl` in the
-  // session's state directory, a line per call, none for `dispatch proxy` or `dispatch login`), so
-  // the run-end check sees each call once.
+  return { restoreLocalSessionState };
+}
+
+type SessionRestorePart = ReturnType<typeof installSessionRestore>;
+
+function installDispatchSession(scope: EnvoyExtensionSetup) {
+  const { logger } = scope;
   let dispatchLedger: { readonly sessionID: string; offset: number } | undefined;
 
-  // Names the top-level session in the environment every later shell command takes, and starts
-  // its ledger at the end, so a resumed or switched session never reads an earlier run's calls.
-  // It also names the CLI state root (`DISPATCH_STATE_DIR`, unless it is already set), so a
-  // command that changes HOME or XDG_STATE_HOME still finds the session's ledger and AskGate
-  // record. Oh My Pi refreshes the shell's environment after `session_start`, `session_switch`
-  // and `session_branch`; any other caller refreshes it itself. A caller after `session_start`
-  // passes `ui`, so a record it cannot write is a notice at once: the start notices are shown once.
-  // A session with no id yet names none, as "" rather than a delete: a delete reaches
-  // `process.env` alone, and the C environment the process started with keeps a value it
-  // inherited (an omp started from another session's shell), which a child Oh My Pi starts in a
-  // PTY begins from with the variables built from `Bun.env` laid over it. "" lies over that value,
-  // and every reader takes "" as unset (the `dispatch` CLI, `legion git`, this file, AskGate).
-  const bindDispatchSession = (id: string, ui?: SessionContext["ui"]): void => {
+  const bindDispatchSession = (id: string): void => {
     process.env.DISPATCH_STATE_DIR ||= sessionStateRoot(process.env);
     if (id === "") {
       process.env.DISPATCH_SESSION_ID = "";
@@ -1270,52 +2249,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     process.env.DISPATCH_SESSION_ID = id;
-    if (askgateOwner !== undefined) {
-      const dir = dispatchSessionDirectory(process.env, id);
-      try {
-        // The session's own check mode at the bind: block when it chose block through OMP_ASKGATE,
-        // which survives a gate that does not load, or when this process already recorded block for
-        // this session id. The gate reads an arm per call and records it in the owner file, so a
-        // rebind (a start, a switch, a branch, a host move) keeps a recorded block rather than turn
-        // it back to warn before the gate's next call; the gate's call still sets warn when the arm
-        // is off. Kept per session in its owner file, so a switch never changes another session's.
-        // The write makes this process's store first, so the record never names a missing one.
-        const recorded = recordedOwnerMode(dir, askgateOwner);
-        writeAskgateRecord(
-          dir,
-          askgateOwner,
-          process.env.OMP_ASKGATE?.trim() === "block" || recorded === "block" ? "block" : "warn"
-        );
-        askgateRecords.add(dir);
-        if (askgateBeat === undefined) {
-          const { store } = askgateOwner;
-          askgateBeat = setInterval(() => {
-            try {
-              keepStore(store, Date.now());
-            } catch (error) {
-              logger.warn(
-                `AskGate could not touch its marker store ${store}: ${messageFor(error)}`
-              );
-            }
-          }, STORE_BEAT_MS);
-          askgateBeat.unref();
-        }
-      } catch (error) {
-        const notice = `AskGate could not write its record for session ${id} (${messageFor(error)}), so the dispatch CLI does not ask for AskGate's marker there: a Dispatch write AskGate cannot read posts unreviewed.`;
-        logger.warn(notice);
-        if (ui === undefined) askgateNotices.push(notice);
-        else notify({ ui }, `envoy: ${notice}`, "warning");
-      }
-    }
     dispatchLedger = {
       sessionID: id,
       offset: resultsEnd(dispatchSessionDirectory(process.env, id)),
     };
   };
 
-  // The ledger lines appended since the last read, under the id the `dispatch` command writes
-  // under, which is the environment's and not a fresh `getSessionId()`. A line that is not JSON is
-  // logged with its file and line number and skipped, so it never stalls the run-end check.
   const readNewDispatchResults = () => {
     const id = process.env.DISPATCH_SESSION_ID;
     if (id === undefined || id === "") return [];
@@ -1331,56 +2270,52 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return read.entries;
   };
 
-  pi.on("resources_discover", async () => ({ skillPaths: [SKILLS_DIRECTORY] }));
+  return { bindDispatchSession, readNewDispatchResults };
+}
+
+type DispatchSessionPart = ReturnType<typeof installDispatchSession>;
+
+function installSkills(scope: EnvoyExtensionSetup) {
+  const { pi } = scope;
+  pi.on("resources_discover", async () => ({
+    skillPaths: [envoySkillsDirectory()],
+  }));
+}
+
+function installInboundDial(
+  scope: EnvoyExtensionSetup & EnvoyClientPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const { pi, logger, notify, requireEnvoy, lacksRelay, passDeadlineMs } = scope;
+  const renewRelayEpoch: EnvoyExtensionLater["renewRelayEpoch"] = (...args) =>
+    later.renewRelayEpoch(...args);
   registerEnvoyMessageRenderer(pi);
 
-  // Refuses, saying why inbound messages are off (`inbound.off`: no NATS server, the seed's
-  // refusal, or a relay socket the settings cannot open). A subscription and a Legion claim both
-  // ask it first: nats.js dials 127.0.0.1:4222 when handed no server, which would attach this
-  // session to whatever NATS runs there, and a role's every task and notice reaches its holder
-  // only over its inbound connection.
   const requireInbound = () => {
     const { inbound } = requireEnvoy().settings;
     if ("off" in inbound) {
-      throw new LoggableError(`inbound messages are off for this session: ${inbound.off}`);
+      throw new LoggableError(inboundOffText(inbound.off));
     }
     return inbound;
   };
 
-  // Opens this session's inbound connection and stores nothing: `ensureConnection` keeps the one
-  // this session uses, and a queued task dials through its handle, which closes a connection the
-  // task was refused while the dial was in flight rather than leave it dangling. Which of the two
-  // it is is decided here, once, from the settings, and travels with the connection
-  // (`SessionInbound`): its name, whether it carries a live view, how it follows the session the
-  // host moves to, and what keeps it.
-  //
-  // Under `ENVOY_INBOUND=listener` it is the listener's relay socket for the session this process
-  // runs now, presenting that session's broker token (`connectListenerRelay`), answered once a
-  // socket is open within the same bound a NATS start's trade waits, and within what a queued
-  // task (`limit`) has left before it must confirm a subscription and register; the socket opens
-  // again on its own after a close, and a token the broker refuses is this session's inbound
-  // outage, told once (`inboundOutage`).
-  //
-  // A NATS dial that fails is dialed again (`connectNats`): the hub closes a dial whose CONNECT the
-  // host's busy start delayed past its 2 s authentication timeout, and answers the next one. A
-  // queued task's dial (`limit`) redials only while the task can still confirm a subscription and
-  // register after it (`PASS_AFTER_DIAL_MS`), and stops once the task stops acting.
   const dialInbound = async (limit?: DialLimit): Promise<SessionInbound> => {
     const inbound = requireInbound();
     if ("relaySetting" in inbound) {
       const boundMs = startTradeBoundMs(passDeadlineMs());
       const leftMs =
-        limit === undefined ? boundMs : limit.deadlineAt - performance.now() - PASS_AFTER_DIAL_MS;
+        limit === undefined
+          ? boundMs
+          : limit.deadlineAt - performance.now() - later.PASS_AFTER_DIAL_MS;
       const socket = await connectListenerRelay(
         {
           url: requireEnvoy().settings.url,
-          session: () => sessionID,
+          session: () => vars.sessionID,
           credential: inbound.relayCredential,
-          outage: inboundOutage,
+          outage: later.inboundOutage,
           log: (line) => logger.warn(`envoy: ${line}`),
-          // A socket that closes once the stop has begun is not opened again: the stop drains
-          // the connection only after its hand-back.
-          stopping: () => shuttingDown,
+          stopping: () => vars.shuttingDown,
         },
         AbortSignal.timeout(Math.max(0, Math.min(boundMs, leftMs)))
       );
@@ -1391,13 +2326,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         keep: () => () => undefined,
       });
     }
-    const { natsUrls, natsCredential } = inbound;
-    // A broker token is signed into the CONNECT itself, so a live one is taken before the dial.
-    // The start has nothing to do until it holds one, so it waits for ready within its bound
-    // (`TRADE_DEADLINE_MS`, or the pass deadline less the 10 s the rest of the pass needs where
-    // that is shorter, or half a pass shorter than 20 s, `startTradeBoundMs`): a first trade's
-    // prompt 503 is traded again inside it rather than costing the session its registration until
-    // the next heartbeat, and a broker that never grants fails the start naming the trade's cause.
+    const { way } = vars;
+    const relay = way?.relay;
+    const tokens = relay?.tokens;
+    const natsCredential =
+      way === undefined || tokens === undefined
+        ? inbound.natsCredential
+        : ({
+            kind: "broker",
+            broker: brokerNatsCredential(process.env, way.sessionID, undefined, undefined, tokens),
+          } as const);
     const broker = natsCredential.kind === "broker" ? natsCredential.broker : undefined;
     if (broker !== undefined) {
       await broker.ready({
@@ -1407,98 +2345,97 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     const standIn = natsConnectStore[NATS_CONNECT];
     const plan = standIn?.plan ?? NATS_DIAL_PLAN;
-    // What the task has left once the token is held, which the wait for it spent from.
     const left = limit === undefined ? Infinity : limit.deadlineAt - performance.now();
-    // nats.js re-subscribes existing subscriptions on its own once reconnected.
     const nats = await connectNats(
       standIn?.connect ?? connect,
       natsConnectionOptions({
-        servers: natsUrls,
-        name: clientConnectionName(`omp-${sessionID || "unknown"}`, connectionBuild()),
+        servers: relay?.servers.urls ?? inbound.natsUrls,
+        name: clientConnectionName(`omp-${vars.sessionID || "unknown"}`, connectionBuild()),
         credential: natsCredential,
       }),
-      { ...plan, budgetMs: natsDialBudget(left, PASS_AFTER_DIAL_MS, plan) },
+      {
+        ...plan,
+        budgetMs: natsDialBudget(left, later.PASS_AFTER_DIAL_MS, plan),
+      },
       {
         ...standIn?.waits,
         firstBoundMs: left,
-        stopped: () => shuttingDown || limit?.stopped() === true,
-        // A broker token the hub refuses twice is dropped and another trade started at once, once
-        // for the session until a dial is admitted, as the keeper does once the connection is open.
+        stopped: () => vars.shuttingDown || limit?.stopped() === true,
         credential: natsCredential,
-        // Said at the drop, so a drop at the last dial the pass can afford is logged too.
         onTokenDropped: (_error, attempt) =>
           logger.warn(`envoy: NATS dial ${attempt}: ${NATS_DIAL_TOKEN_DROPPED}`),
-        // Said before the wait: a pass that stops, or runs out of time, during it dials no more,
-        // so the line says the next dial waits on that.
-        onRetry: (error, delayMs, attempt) =>
+        onRetry: (error, delayMs, attempt) => {
           logger.warn(
             `envoy: NATS dial ${attempt} failed (${natsFailureReason(error)}); dialing again in ${delayMs} ms, unless the pass stops or runs out of time first`
-          ),
+          );
+          limit?.redialed?.();
+        },
       }
     );
     return sessionInbound(nats, {
       name: "NATS connection",
       liveView: true,
-      // The auth service grants a session's token that session's subjects alone, so a NATS
-      // connection presenting a broker token is admitted again with the token of the session the
-      // host switched to (`followNatsCredential`).
       follow: async (followMs) => {
         if (broker !== undefined) await followNatsCredential(nats, broker, followMs);
       },
-      // Told as every other inbound outage is, in the log and as a notice: a token that cannot be
-      // renewed, or that the server refuses, is a session that stops receiving. The keeper says
-      // each cause once and again every 30 minutes while it lasts, so the notice does too.
-      keep: () =>
-        broker === undefined
-          ? () => undefined
-          : keepNatsCredential(nats, broker, (text) => {
-              logger.warn(`envoy: ${text}`);
-              notify(activeSessionContext, `envoy: ${text}`, "warning");
-            }),
+      keep: () => {
+        const log = (text: string): void => logger.warn(`envoy: ${text}`);
+        const stopOutages = logNatsOutages(nats, { session: () => vars.sessionID, log });
+        if (broker === undefined) return stopOutages;
+        const warn = (text: string): void => {
+          log(text);
+          notify(vars.activeSessionContext, `envoy: ${text}`, "warning");
+        };
+        const stopKeeper = keepNatsCredential(nats, broker, warn, log);
+        return () => {
+          stopOutages();
+          stopKeeper();
+        };
+      },
     });
   };
 
-  // The session's one inbound connection, dialled if it has none. A queued task reaches it through
-  // its handle's `connect`, which hands in the task's own fenced dial and checks the task again
-  // once this whole call has answered: the wait below, after a dial another caller's connection
-  // beat, is inside the step rather than after it.
   const ensureConnection = async (
     dial: () => Promise<SessionInbound> = dialInbound
   ): Promise<SessionInbound> => {
-    if (connection?.isClosed() === false) return connection;
+    if (vars.connection?.isClosed() === false) return vars.connection;
+    if (lacksRelay()) throw new LoggableError(NO_RELAY);
     const dialled = await dial();
-    // Another pass can establish the connection, and the session's shutdown drop it, while this
-    // dial is in flight: cleanup drains `connection` alone, and `maxReconnectAttempts: -1` keeps
-    // anything else alive for the process's life. The loser of either race is this dial, closed
-    // here rather than left dangling.
-    if (shuttingDown || connection?.isClosed() === false) {
+    if (vars.shuttingDown || vars.connection?.isClosed() === false) {
       await dialled.close().catch(() => {});
-      if (!shuttingDown && connection?.isClosed() === false) return connection;
+      if (!vars.shuttingDown && vars.connection?.isClosed() === false) return vars.connection;
       throw new LoggableError(
         `the session shut down while its ${dialled.name} was being opened; the connection it opened was closed`
       );
     }
-    connection = dialled;
+    vars.connection = dialled;
+    vars.way?.relay?.connection(true);
+    later.checkIns.connected();
     void watchReconnects(dialled);
-    stopInboundKeeper();
-    stopInboundKeeper = dialled.keep();
-    return connection;
+    vars.stopInboundKeeper();
+    vars.stopInboundKeeper = dialled.keep();
+    return vars.connection;
   };
 
-  // nats.js resubscribes every subscription once it reconnects, and the relay socket takes every
-  // one again on each socket it opens, but nothing published while it was away is kept for it:
-  // each reconnect begins a new epoch and registers it at once, so the listener restarts the
-  // session's relay at its ack floor and redelivers what the session never acknowledged
-  // (`renewRelayEpoch`). The reader ends with the connection, and stops acting once another
-  // connection replaced it.
+  const disconnected = new WeakSet<SessionInbound>();
+  later.disconnected = disconnected;
+
   const watchReconnects = async (watched: SessionInbound): Promise<void> => {
+    void watched.closed().then(() => {
+      if (vars.connection === watched) vars.way?.relay?.connection(false);
+    });
     try {
       for await (const status of watched.status()) {
-        if (connection !== watched) return;
-        if (status.type !== Events.Reconnect) continue;
-        // The connection answers again, and nats.js has sent every live subscription on it afresh,
-        // so the next open pays its own bound rather than going on unconfirmed.
-        unanswered.delete(watched);
+        if (vars.connection !== watched) return;
+        if (status.type === "disconnect") {
+          disconnected.add(watched);
+          vars.way?.relay?.connection(false);
+        }
+        if (status.type !== "reconnect") continue;
+        later.checkIns.connected();
+        disconnected.delete(watched);
+        vars.way?.relay?.connection(true);
+        later.unanswered.delete(watched);
         renewRelayEpoch();
       }
     } catch (error) {
@@ -1508,55 +2445,54 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // The sessions a delivery is under way for, each with how many: a delivery's Dispatch calls -
-  // the read of its body whole, the accept, the picture reads, the reply - resolve its session's
-  // broker client and present that client's token, and the work between them (a person's
-  // `!command`, a side turn, the host's run of a typed input) can outlast a move away from the
-  // session. A pass that forgot the client meanwhile (`leftSessions`) would have the next call
-  // trade again under a session this process has left. So the session a delivery is addressed to
-  // is held from the delivery's start (`deliverRelayed`) until the last work it handed off ends
-  // (`offWorker`, the shell and typed-input runners), and the pass leaves a held session in
-  // `leftSessions` for a later pass, which forgets it once nothing holds it.
   const heldSessions = new Map<string, number>();
-  const underWay = async <T>(session: string, call: () => Promise<T>): Promise<T> => {
+  const holdSession = (session: string): void => {
     heldSessions.set(session, (heldSessions.get(session) ?? 0) + 1);
+  };
+  const releaseSession = (session: string): void => {
+    const remaining = (heldSessions.get(session) ?? 1) - 1;
+    if (remaining > 0) heldSessions.set(session, remaining);
+    else heldSessions.delete(session);
+  };
+  const underWay = async <T>(session: string, call: () => Promise<T>): Promise<T> => {
+    holdSession(session);
     try {
       return await call();
     } finally {
-      const remaining = (heldSessions.get(session) ?? 1) - 1;
-      if (remaining > 0) heldSessions.set(session, remaining);
-      else heldSessions.delete(session);
+      releaseSession(session);
     }
   };
 
-  // Posts one reply to a person's message, as the session `replySessionID` names and under the
-  // Dispatch resolved here for that same session: the two halves of a reply - the actor it
-  // names and the configuration it goes out under - are read from the one argument, so they
-  // cannot name two different sessions.
-  //
-  // A reply names the session its message reached - the one the frame was addressed to, or,
-  // for a frame that addressed none, the session that took it - whether or not the host still
-  // has that session open: a configuration resolved for the session open when the reply goes
-  // out would sign one person's answer with the conversation the host moved to. A session this
-  // host has left is logged here, so every reply to one says so - twice for a reply whose
-  // first text Dispatch refuses (`postTypedInputReply`) - since the broker may refuse a token
-  // for a session this machine no longer runs and the refusal would otherwise read as a plain
-  // reply failure.
-  //
-  // A reply Dispatch made and gave no copy of its answer for (`DispatchWriteLandedError`: `409
-  // KEY_COMMITTED`, or a replay of an answer it kept none of) is posted: the attempt is answered
-  // with it, so it resolves as any posted reply does, and its line says it landed. Every caller
-  // then goes on as after a post - a BTW's side turn is taken, a person's turn is settled - and
-  // none answers the same attempt again with an error, or says the delivery failed.
-  const postDispatchReply = async (
+  return {
+    requireInbound,
+    dialInbound,
+    ensureConnection,
+    heldSessions,
+    holdSession,
+    releaseSession,
+    underWay,
+  };
+}
+
+type InboundDialPart = ReturnType<typeof installInboundDial>;
+
+function installDispatchReply(
+  scope: EnvoyExtensionSetup,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const { pi, logger, dispatchConfigFor } = scope;
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+  const postReply = async (
     delivery: DispatchDelivery,
-    result: { readonly body?: string; readonly error?: string },
-    replySessionID: string
+    result: DeliveryReplyArgs,
+    replySessionID: string,
+    client?: DispatchClientOptions
   ): Promise<void> => {
     if (!sessionOpen(replySessionID)) {
       logger.warn("envoy: a reply is signed as the session its message reached, which is closed", {
         addressed: replySessionID,
-        open: sessionID,
+        open: vars.sessionID,
       });
     }
     try {
@@ -1565,61 +2501,123 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         replySessionID,
         delivery,
         result,
-        PI_ENVOY_USER_AGENT
+        PI_ENVOY_USER_AGENT,
+        client
       );
     } catch (error) {
+      if (error instanceof DispatchWriteLandedError) {
+        logger.warn("envoy: a reply landed on Dispatch, which gave no copy of its answer", {
+          resource: delivery.resource,
+          id: delivery.id,
+          attempt: delivery.attempt,
+          error: error.message,
+        });
+      }
+      throw error;
+    }
+  };
+  const postDispatchReply = async (
+    delivery: DispatchDelivery,
+    result: DeliveryReplyArgs,
+    replySessionID: string
+  ): Promise<void> => {
+    try {
+      await postReply(delivery, result, replySessionID);
+    } catch (error) {
       if (!(error instanceof DispatchWriteLandedError)) throw error;
-      logger.warn("envoy: a reply landed on Dispatch, which gave no copy of its answer", {
-        resource: delivery.resource,
-        id: delivery.id,
-        attempt: delivery.attempt,
-        error: error.message,
-      });
     }
   };
 
-  // A typed input's pictures, until the host's message carrying its Dispatch id starts
-  // (`src/typed-pictures.ts`).
   const typedPictures = new TypedPictures();
+  later.typedPictures = typedPictures;
   pi.on("input", async (event, context) => {
-    // An input that finds the host idle is a prompt sent from idle: any run, one the host dropped
-    // with no `agent_end` included, is over (`../src/card-wake`).
-    cardWake.noteIfIdle(context);
+    vars.lastInputAt = process.hrtime.bigint();
+    later.cardWake.noteIfIdle(context);
+    later.unwritten.handNotices();
+    if (runsTodoCommand(event.text)) later.rereadPlanSoon(context);
     if (event.source !== "extension") return undefined;
     const images = typedPictures.handOver(event.text);
     return images === undefined ? undefined : { images: [...(event.images ?? []), ...images] };
   });
 
-  // How a card that starts a turn goes, and the wake for one the host folds into the context with
-  // no turn (`../src/card-wake`). A card the host's dispose flushes at shutdown wakes nothing. The
-  // start-turn mark the Legion entry keeps, as published at this build's interface version, holds
-  // the startup phase while it names the session open here (`sessionOpen`: this instance's own and
-  // the host's live one), never a `task` subagent's.
+  const stopping = new AbortController();
+  const sessionsAwaited = new Map<string, PromiseWithResolvers<void>>();
+  const untilOpen = async (session: string): Promise<void> => {
+    while (!sessionOpen(session)) {
+      stopping.signal.throwIfAborted();
+      const back = sessionsAwaited.get(session) ?? Promise.withResolvers<void>();
+      sessionsAwaited.set(session, back);
+      await back.promise;
+    }
+  };
+  const sessionBack = (session: string): void => {
+    sessionsAwaited.get(session)?.resolve();
+    sessionsAwaited.delete(session);
+  };
+  const stopAnswers = (): void => {
+    stopping.abort(new Error("the process is stopping"));
+    for (const session of [...sessionsAwaited.keys()]) sessionBack(session);
+  };
+  const sendAnswer = (
+    delivery: DispatchDelivery,
+    session: string,
+    result: DeliveryReplyArgs
+  ): Promise<DispatchAnswerEnd> =>
+    sendDispatchAnswer({
+      delivery,
+      result,
+      post: (client) => postReply(delivery, result, session, client),
+      signal: stopping.signal,
+      tell: async ({ id, text, beforeRecord }) => {
+        if (beforeRecord) await untilOpen(session);
+        if (vars.shuttingDown || !sessionOpen(session)) {
+          throw new Error("the session that Dispatch's refusal concerns is closed");
+        }
+        if (!later.unwritten.sendNotice(text, id)) {
+          throw new Error("the session could neither show nor save the notice");
+        }
+      },
+      log: (line) => logger.warn(`envoy: ${line}`),
+    });
+
+  return { postReply, postDispatchReply, sendAnswer, sessionBack, stopAnswers, typedPictures };
+}
+
+type DispatchReplyPart = ReturnType<typeof installDispatchReply>;
+
+function installCards(
+  scope: EnvoyExtensionSetup & EnvoyClientPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const { pi, logger, publishedInterface, serverClock, admission } = scope;
+  const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+    later.hostSessionID(...args);
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const cardWake = new CardWake({
     now: () => Date.now(),
-    sendMessage: (message, options) => pi.sendMessage(message, options),
+    sendMessage: (message, options) => {
+      const session = hostSessionID();
+      const isLeft = (): boolean => vars.shuttingDown || hostSessionID() !== session;
+      void admission
+        .admit(() => (isLeft() ? undefined : pi.sendMessage(message, options)))
+        .catch((error: unknown) =>
+          logger.warn("envoy: Oh My Pi refused the wake for unread Envoy messages", {
+            error: messageFor(error),
+          })
+        );
+    },
     startupTurn: () => publishedInterface?.startupTurn,
     isOwnSession: (session) => sessionOpen(session),
-    // The tests' record of the startup phase, written only where ENVOY_CARD_WAKE_RECORD_FILE
-    // names a file.
+    startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
     record: cardWakeRecord(process.env),
+    cardTypes: [ENVOY_MESSAGE, CHECK_IN_MESSAGE],
   });
+  later.cardWake = cardWake;
 
-  // When each card reached each session this process serves, which every model request shows
-  // beside the card's send time (`../src/card-age`): a card's delivery in a session is the one the
-  // session records for it, else what that session's own `message_end`, ledger record or entry
-  // position gives, so a session the host moves to reads when it was shown the card itself. The
-  // listener's clock, from its replies, says how much of the gap this machine's clock made.
   const cardAges = new CardAges({
     now: () => Date.now(),
     clockOffset: () => serverClock.offset(),
-    // The delivery a session first gives a card goes into its file, so every later request, and
-    // the first of a process that resumes the session, shows the card with the same bytes.
-    // `CardAges` calls this synchronously while the request or the card's `message_end` is
-    // handled, so the session it names is the one the host is on and no guard is needed, unlike
-    // the answers record, which is written after an await. A write that throws is logged; the
-    // request still shows the card's time, and a process that resumes the session takes it from
-    // the card's ledger record or its place in the session.
     record: (session, entry) => {
       try {
         pi.appendEntry(CARD_DELIVERED_ENTRY, entry);
@@ -1632,103 +2630,241 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     },
   });
 
-  // A card's message: its `details` name the frame (`ledgerIdentity`), which the host keeps
-  // on the message it writes, beside the wake's card marker, and the Dispatch message the card
-  // delivers to the session, if it delivers one: the live view draws that message from Dispatch's
-  // store, so the agent stream leaves its card out (`DispatchMessageCardDetails`). An `inert` card
-  // is a steer that starts no turn on an idle host; a turn streaming when it is handed takes it and
-  // runs another model turn for it, so `UnwrittenFrames` hands an inert card only to a settled host
-  // (`hostSettled`). It carries `details` of its own all the same, the hand-over state `inert`, so
-  // a reading of the stored transcripts says which state held every waiting card; it carries no
-  // `envoyCard`, since the wake tracks no inert card and an id there would name nothing.
-  // Every other card goes as the wake says (`CardWake.deliveryFor`): an aside with `triggerTurn`,
-  // never a steer, so no card waits in the steering queue a person's typed message uses; the wake
-  // records a startup card, which goes as a follow-up, before the host has it.
   const handCard = (
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
-    identity: DedupeIdentity | undefined,
-    dispatchMessageId: string | undefined
+    identity: HandledIdentity,
+    dispatchMessageId: string | undefined,
+    tag: string | undefined
   ): void => {
     const known = {
-      ...(identity === undefined ? {} : ledgerIdentity(identity)),
+      ...ledgerIdentity({
+        event_id: identity.eventId,
+        dedupe_key: identity.dedupeKey,
+        source: identity.source,
+        source_event_id: identity.sourceEventId,
+      }),
+      envoyIdentity: identity,
+      ...(deliverAs === "notice" ? LOCAL_ENVOY_NOTICE : {}),
       ...(dispatchMessageId === undefined
         ? {}
         : ({ dispatchMessageId } satisfies DispatchMessageCardDetails)),
     };
-    if (deliverAs === "inert") {
-      pi.sendMessage(
-        {
-          customType: "envoy-message",
-          content,
-          display: true,
-          details: { ...known, handOver: "inert" } satisfies Pick<EnvoyCardMarker, "handOver">,
-        },
-        { deliverAs: "steer", triggerTurn: false }
-      );
-      return;
-    }
-    const { details, ...options } = cardWake.deliveryFor(
-      deliverAs === "aside",
-      activeSessionContext
-    );
-    pi.sendMessage(
-      { customType: "envoy-message", content, display: true, details: { ...known, ...details } },
-      options
+    const { details, ...options } =
+      deliverAs === "inert" || deliverAs === "notice"
+        ? {
+            details: { handOver: "inert" } satisfies Pick<EnvoyCardMarker, "handOver">,
+            deliverAs: "steer" as const,
+            triggerTurn: false,
+          }
+        : cardWake.deliveryFor(deliverAs === "aside", vars.activeSessionContext);
+    const message = {
+      customType: ENVOY_MESSAGE,
+      content,
+      display: true,
+      details: { ...known, ...details },
+      ...(tag === undefined ? {} : { tag }),
+    };
+    void Promise.resolve(pi.sendMessage(message, options)).catch((error: unknown) =>
+      logger.warn("envoy: Oh My Pi refused an Envoy card after it took it", {
+        eventID: identity.eventId,
+        error: messageFor(error),
+      })
     );
   };
 
-  // The host is idle, holds no message, is not shutting down, and is on the session this instance
-  // serves: only then is an inert card handed, or a withdrawn card handed back (`UnwrittenFrames`).
   const hostSettled = (): boolean => {
-    const hostContext = activeSessionContext;
+    const hostContext = vars.activeSessionContext;
     return (
       hostContext?.isIdle?.() === true &&
       hostContext.hasPendingMessages?.() === false &&
-      !shuttingDown &&
-      hostSessionID() === sessionID
+      !vars.shuttingDown &&
+      hostSessionID() === vars.sessionID
     );
   };
 
+  const cardNotShown = (card: string, identity: HandledIdentity): void => {
+    logger.warn("envoy: a card was not shown here; the session it names is closed", {
+      addressed: card,
+      eventID: identity.eventId,
+      open: vars.sessionID,
+    });
+  };
+
+  return { cardWake, cardAges, handCard, hostSettled, cardNotShown };
+}
+
+type CardsPart = ReturnType<typeof installCards>;
+
+function installWrittenMessages(scope: EnvoyExtensionSetup) {
+  const { logger } = scope;
+  const settleWritten = (session: string, writing: Promise<void>): void => {
+    writing.catch((error: unknown) => {
+      logger.warn("envoy: a written message could not be settled", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    });
+  };
+
+  return { settleWritten };
+}
+
+type WrittenMessagesPart = ReturnType<typeof installWrittenMessages>;
+
+function withdrawDispatchTurn(
+  scope: Pick<DispatchReplyPart, "typedPictures"> & {
+    readonly turnSessionID: string;
+    readonly messageID: string;
+  }
+): void {
+  const { typedPictures, turnSessionID, messageID } = scope;
+  dropInjectedUserTurn(turnSessionID, messageID);
+  typedPictures.withdraw(messageID);
+}
+
+type KeyedPost = (
+  identity: HandledIdentity,
+  error: string,
+  post: (key: string) => Promise<void>
+) => Promise<void>;
+
+function stopNoticePoster(): KeyedPost {
+  const refusals = new Map<string, number>();
+  return async (identity, error, post) => {
+    const name = JSON.stringify([wordsKey(identity), error]);
+    const refused = refusals.get(name) ?? 0;
+    const key = createHash("sha256").update(`stop-notice:${refused}:${name}`).digest("hex");
+    try {
+      await post(key);
+    } catch (failure) {
+      if (refusedForGood(failure)) refusals.set(name, refused + 1);
+      throw failure;
+    }
+  };
+}
+
+async function tellStoppedTurn(
+  scope: Pick<DispatchReplyPart, "postDispatchReply"> & {
+    readonly vars: EnvoyExtensionState;
+    readonly commandKind: EnvoyExtensionLater["commandKind"];
+    readonly postKeyed: KeyedPost;
+    readonly identity: HandledIdentity;
+    readonly delivery: DispatchDelivery;
+    readonly stopped: string;
+    readonly withdrawn: boolean;
+    readonly isCard: boolean;
+  }
+): Promise<HandledOutcome> {
+  const { postDispatchReply, postKeyed, vars, commandKind, identity, delivery } = scope;
+  const { stopped, withdrawn, isCard } = scope;
+  const records = recordsFor({ vars, session: stopped });
+  if (records === undefined) throw new Error("the records of its session are closed");
+  if (!withdrawn && !isCard) {
+    const placed = await records.shown(identity);
+    if (placed !== undefined) return placed;
+  }
+  const error = !withdrawn
+    ? OMP_STOP_NOT_KNOWN
+    : commandKind(delivery.body) === undefined
+      ? STOP_NOT_SAVED
+      : STOP_NOT_SAVED_COMMAND;
+  await postKeyed(identity, error, (key) => postDispatchReply(delivery, { error, key }, stopped));
+  return { kind: "stop-not-known", shown: false, answer: records.answered(delivery) };
+}
+
+function installUnwrittenFrames(
+  scope: EnvoyExtensionSetup & DispatchReplyPart & CardsPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    envoy,
+    postDispatchReply,
+    typedPictures,
+    handCard,
+    hostSettled,
+    cardNotShown,
+  } = scope;
+  const matchStreamTurn: EnvoyExtensionLater["matchStreamTurn"] = (...args) =>
+    later.matchStreamTurn(...args);
+  const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+    later.hostSessionID(...args);
+  const commandKind: EnvoyExtensionLater["commandKind"] = (...args) => later.commandKind(...args);
+  const postKeyed = stopNoticePoster();
   const unwritten = new UnwrittenFrames({
-    sessionID: () => sessionID,
-    // Whether the host is on `card`, the conversation a card handed now reaches: a card for any
-    // other session is handed to nobody. The host's live id alone, not `sessionOpen`'s two
-    // halves: between the host's move and the switch event that tells this instance of it, a
-    // frame addressed to the session the host moved to - a fork carries its parent's subject on
-    // - is still that session's to be shown.
+    sessionID: () => vars.sessionID,
     hostIsOn: (card) => hostSessionID() === card,
     settled: hostSettled,
-    recordDelivered: async (card, identity) => {
-      await ledger?.recordDeliveredFor(card, identity);
+    scheduleHandBack: (run) => {
+      const context = vars.activeSessionContext;
+      if (vars.shuttingDown || !envoy.enabled || context === undefined) return undefined;
+      return countedInterval(context, run, envoy.heartbeatMs);
     },
+    admitsTurns: () => !scope.admission.closed,
+    recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() !== false,
     handCard,
-    // A card the host would be handed in the conversation it moved to: nothing was handed, and
-    // nothing of the frame counts as shown. Only a Dispatch delivery is named for a session the
-    // host can have left (`cardSession`), and that frame is sent to that session again: the
-    // claim goes back with nothing recorded, so the relay answers `nak` and the listener hands
-    // the frame to whoever takes the session next (`deliverRelayed`).
-    cardNotShown: (card, identity) => {
-      logger.warn("envoy: a card was not shown here; the session it names is closed", {
-        addressed: card,
-        eventID: identity?.event_id,
-        open: sessionID,
+    cardNotShown,
+    handNotice: (notice) =>
+      pi.sendMessage(
+        {
+          customType: "envoy-message",
+          content: notice.content,
+          display: true,
+          details: noticeDetails(vars.sessionID, notice),
+        },
+        { deliverAs: "steer", triggerTurn: false }
+      ),
+    matchTurn: (message) => matchStreamTurn(vars.sessionID, message, false),
+    turnWithdrawn: (turnSessionID, messageID) =>
+      withdrawDispatchTurn({ typedPictures, turnSessionID, messageID }),
+    cardOf: (message) =>
+      typeof message === "object" && message !== null
+        ? cardIdentity(vars.sessionID, message)
+        : undefined,
+    written: async (identity) => {
+      const records = recordsFor({ vars, session: identity.sessionId });
+      if (records === undefined) throw new Error("the records of its session are closed");
+      return records.written(identity);
+    },
+    takesCardsBack: () => takesCardsBack(vars),
+    cardTag: () => (takesCardsBack(vars) ? newCardTag() : undefined),
+    withdraw: (tag, forStop) => {
+      const asked = vars.activeSessionContext?.withdrawQueued?.([tag], { forInterrupt: forStop });
+      if (asked?.taken.includes(tag) === true) return "taken";
+      return asked?.withdrawn.some((queued) => queued.tag === tag) === true ? "given-back" : "gone";
+    },
+    linesUnder: (tag) =>
+      (vars.activeSessionContext?.sessionManager.getEntries() ?? []).filter(
+        (entry) => storedTag(entry) === tag
+      ),
+    tellStopped: ({ identity, delivery, sessionID: stopped, isCard }, withdrawn) =>
+      tellStoppedTurn({
+        postDispatchReply,
+        postKeyed,
+        vars,
+        commandKind,
+        identity,
+        delivery,
+        stopped,
+        withdrawn,
+        isCard: isCard === true,
+      }),
+    tellUnreadStopped: ({ identity, delivery, sessionID: stopped }) =>
+      postKeyed(identity, OMP_STOP_NOT_KNOWN, (key) =>
+        postDispatchReply(delivery, { error: OMP_STOP_NOT_KNOWN, key }, stopped)
+      ),
+    tellStoppedFailed: (messageID, error) => {
+      logger.warn("envoy: Dispatch was not told that a stopped message's outcome is not known", {
+        error: messageFor(error),
+        messageID,
       });
     },
-    handNotice: (content) => {
-      pi.sendMessage(
-        { customType: "envoy-message", content, display: true, details: LOCAL_ENVOY_NOTICE },
-        { deliverAs: "steer", triggerTurn: false }
-      );
-    },
-    matchTurn: (message) => matchInjectedUserTurn(sessionID, message),
-    turnWithdrawn: (turnSessionID, messageID) => {
-      dropInjectedUserTurn(turnSessionID, messageID);
-      typedPictures.withdraw(messageID);
-    },
     handBackFailed: (identity, error) => {
-      logger.warn("envoy: a card waiting for a settled host could not be handed", {
-        eventID: identity.event_id,
+      logger.warn("envoy: a waiting message could not be taken back or handed again", {
+        eventID: identity.eventId,
         error: messageFor(error),
       });
     },
@@ -1737,11 +2873,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         error: messageFor(error),
       });
     },
-    // A held notice goes to the transcript of the session it was raised for, which the host is on
-    // while this instance serves it.
-    recordNotice: (id, content) => {
-      if (hostSessionID() !== sessionID) throw new Error("the host is on another session");
-      pi.appendEntry(REPLAY_NOTICE_ENTRY, { id, content });
+    recordNotice: ({ id, content, once }) => {
+      if (hostSessionID() !== vars.sessionID) throw new Error("the host is on another session");
+      pi.appendEntry(REPLAY_NOTICE_ENTRY, { id, content, ...(once ? { once } : {}) });
     },
     noticeHanded: (id) => {
       pi.appendEntry(REPLAY_NOTICE_ENTRY, { id, handed: true });
@@ -1752,44 +2886,97 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     },
   });
-  // A held notice of the extension's own (`UnwrittenFrames.sendNotice`), through the tell gate:
-  // every replay, outage and refusal notice goes through this.
-  const sendNotice = (content: string): void => {
-    if (!shuttingDown) unwritten.sendNotice(content);
+  later.unwritten = unwritten;
+  const sendNotice = (content: string, onceAs?: string) => {
+    if (!vars.shuttingDown) return unwritten.sendNotice(content, onceAs);
   };
 
-  // Shows `session` a card the delivery ledger asked for (a failure notice naming a frame the
-  // session was never shown) under a claim of that frame, so a live copy arriving meanwhile is
-  // a repeat: `queued` while it waits to be written (`UnwrittenFrames.sendCard`), `shown` when
-  // it does not wait, and `failed` when that session is closed, which is the word for a card
-  // nobody was shown: nothing was handed and nothing is recorded, and the ledger reports it as
-  // a notice that could not be shown (`failureNoticeFailed`). A frame the live path is
-  // delivering now is that path's to show and record, and one whose card waits already is that
-  // card's. A frame the dedupe let go of that the open session's ledger does not hold (one
-  // shown before the host moved to this session, say) is handed with no claim, and waits on
-  // its card's write all the same: nothing records it until the host writes it.
-  const showReplayCard = (
-    session: string,
-    content: string,
-    envelope: unknown,
-    deliverAs: CardDelivery = "card"
-  ): "shown" | "queued" | "failed" => {
-    const parsed = ClaimIdentitySchema.safeParse(envelope);
-    const identity = parsed.success ? parsed.data : undefined;
-    const claim = delivered.claim(identity);
-    if (
-      claim === undefined &&
-      identity !== undefined &&
-      (delivered.pending(identity) || unwritten.waitsOnCard(identity))
-    ) {
-      return "queued";
-    }
-    const outcome = unwritten.sendCard(session, content, deliverAs, identity, claim);
-    return outcome === "closed" ? "failed" : outcome;
-  };
+  return { unwritten, sendNotice };
+}
 
-  // The event ids of BTW frames this process met, live or replayed, so a failure notice naming one
-  // is inert too: a BTW never starts a turn. Bounded: the oldest is forgotten first.
+type UnwrittenFramesPart = ReturnType<typeof installUnwrittenFrames>;
+
+type MovedBtwReceipt = "pending" | "answered";
+
+function releaseWaitingHandoff(scope: {
+  readonly owner: Relay;
+  readonly claim: FrameClaim;
+}): boolean {
+  const { owner, claim } = scope;
+  return owner.waitingHandoffs.delete(claim);
+}
+
+function holdWaitingHandoff(scope: {
+  readonly owner: Relay;
+  readonly claim: FrameClaim;
+  readonly onReturn: (() => void) | undefined;
+}): void {
+  const { owner, claim, onReturn } = scope;
+  owner.waitingHandoffs.set(claim, onReturn);
+}
+
+function takeWaitingHandoff(scope: {
+  readonly owner: Relay;
+  readonly claim: FrameClaim;
+}): (() => void) | undefined {
+  const { owner, claim } = scope;
+  const onReturn = owner.waitingHandoffs.get(claim);
+  owner.waitingHandoffs.delete(claim);
+  return onReturn;
+}
+
+function pendingInputCount(scope: { readonly owner: Relay }): number {
+  const { owner } = scope;
+  let count = 0;
+  for (const input of owner.pendingInputs.values()) {
+    if (!input.isShell) count += 1;
+  }
+  return count;
+}
+
+function reservePendingInput(scope: {
+  readonly owner: Relay;
+  readonly claim: FrameClaim;
+  readonly reserved: PendingDispatchInput;
+}): void {
+  const { owner, claim, reserved } = scope;
+  owner.pendingInputs.set(claim, reserved);
+}
+
+function installPersonTurns(
+  scope: EnvoyExtensionSetup &
+    DispatchTurnsAndAsksPart &
+    InboundDialPart &
+    DispatchReplyPart &
+    UnwrittenFramesPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    movedSendReplies,
+    notedSessionIDs,
+    holdSession,
+    releaseSession,
+    underWay,
+    postDispatchReply,
+    sendAnswer,
+    typedPictures,
+    unwritten,
+  } = scope;
+  const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
+  const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
+    later.closedRelayRefusal(...args);
+  const agentStreamOf: EnvoyExtensionLater["agentStreamOf"] = (...args) =>
+    later.agentStreamOf(...args);
+  const refreshAgentStreamSettings: EnvoyExtensionLater["refreshAgentStreamSettings"] = (...args) =>
+    later.refreshAgentStreamSettings(...args);
+  const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+    later.hostSessionID(...args);
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+  const sessionStays = (owner: Relay): boolean =>
+    owner.isMoved && !vars.shuttingDown && sessionOpen(owner.sessionID);
   const btwEvents = new Set<string>();
   const noteBtw = (eventID: string | undefined): void => {
     if (eventID === undefined) return;
@@ -1801,465 +2988,2518 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // How long a person's `!command` may run in this session before it is stopped, with what it
-  // printed kept. Read inline, as this file's other knobs are.
-  const SHELL_COMMAND_LIMIT_MS = Number(process.env.ENVOY_SHELL_COMMAND_LIMIT_MS ?? "") || 120_000;
+  const SHELL_COMMAND_LIMIT_MS =
+    Number(process.env.ENVOY_SHELL_COMMAND_LIMIT_MS ?? "") || DEFAULT_SHELL_COMMAND_LIMIT_MS;
 
-  // The `!command` running now for each session, and the kill of its process group. The key is
-  // the session the command was addressed to, which is the session it runs for and answers as:
-  // one command runs for each session at a time, so a second `!` sent to the SAME session is
-  // answered naming that session's running command rather than queued behind it, while a `!`
-  // sent to another session runs on its own - the host moves between conversations (`/new`,
-  // `/resume`) while a command runs, and the conversation it moved to is running nothing. A
-  // single slot for the whole instance answered a `!` to the session the host moved to with
-  // the command of the session it left, which was neither that session's command nor a command
-  // that session was running. The kill is what the shutdown stops each of them with, since a
-  // command's group is its own and would otherwise outlive the session (`stop`, set as the
-  // command starts).
-  const runningShellCommands = new Map<string, { readonly command: string; stop: () => void }>();
+  const shellScope = createCommandScope(processCommands);
 
-  // Posts the session's answer to a person's typed line, and falls back on Dispatch's own words
-  // when Dispatch refuses it. Nothing cuts the reply here, so a reply Dispatch refuses - one
-  // holding a block longer than it takes, or output it cannot store - would otherwise leave the
-  // person who sent the line with no answer at all; Dispatch's words say why, and they are short
-  // enough to post in its place. Both the typed path and the `!command` path post through here,
-  // so the fallback exists once. Both texts name the one session, so the fallback is signed as
-  // the reply it replaces was.
-  const postTypedInputReply = async (
+  const sendCommandOutcome = async (
     delivery: DispatchDelivery,
-    replySessionID: string,
-    body: string
-  ): Promise<void> => {
-    try {
-      await postDispatchReply(delivery, { body }, replySessionID);
-    } catch (error) {
-      if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
-      await postDispatchReply(
-        delivery,
-        { body: `Your command ran, and Dispatch refused its output: ${error.message}` },
-        replySessionID
-      );
-    }
-  };
-
-  // Runs a person's `!command` for them (`../src/typed-shell`). The host is handed nothing: the
-  // session runs the rest of the line under the host's own shell configuration, in its own
-  // working directory (what still differs from the CLI's own bang command is listed in
-  // `../src/typed-shell`'s header), and what it printed goes three ways - the live view's
-  // conversation, as the person's own user message, since they ran it and the host wrote
-  // nothing; their message on Dispatch, as its reply, which every
-  // such message gets; and the agent's transcript, which it reads at its next turn with no turn
-  // started for it. The command runs on this detached promise and never inside the queued delivery
-  // task, which takes a pass deadline a two-minute command would blow, holding every other Dispatch
-  // message for the session behind it.
-  const runShellCommandTurn = (
-    delivery: DispatchDelivery,
-    replySessionID: string,
-    turn: AcceptedUserTurn,
-    command: string,
-    taken: () => Promise<void>
-  ): void => {
-    // The host is handed nothing, so this message's pictures are released, as every other
-    // non-submitted typed input releases them.
-    typedPictures.withdraw(turn.messageId);
-    // The session the message was accepted for, which every answer to it names: the stream
-    // frame, the agent's copy and the reply on Dispatch. Never `sessionID`, which is read here
-    // after the delivery has awaited the Dispatch accept and the picture load: a `/new` or a
-    // `/resume` whose `session_switch` lands inside that wait has moved it to another
-    // conversation, and this command was asked of neither that conversation nor its directory.
-    const session = replySessionID;
-    // The command this session is running now, if it is running one. Read under the addressed
-    // session and no other: a command another session runs is not this session's, and says
-    // nothing about whether this session can run a `!`.
-    const running = runningShellCommands.get(session);
-    // Read before anything is claimed, so a refusal leaves no claim behind: a session the host
-    // has left runs nothing, and the directory below is that other conversation's by then.
-    const open = sessionOpen(session);
-    // The directory this instance recorded beside the session id it is on
-    // (`restoreLocalSessionState` writes the two together), so wherever `open` holds - this
-    // instance and the host alike still name the addressed session - it is that session's own
-    // directory. A `session_tree` move keeps the session id and so skips
-    // `restoreLocalSessionState`: a navigation that moved the directory leaves this one behind,
-    // and this plugin cannot reach a session's own context by id to do better.
-    const cwd = sessionDirectory || process.cwd();
-    // Every text this message is answered with opens with the person's line as they sent it and
-    // as Dispatch stored it, never the trimmed command: that is what the live view reads a
-    // report back against (`isShellCommandReport` in `@legion/contracts`), and an opening it
-    // cannot match leaves `! ls` drawn twice, the person's line and then the report.
-    const line = turn.body;
-    // Why this session runs no command, read once here: the claim below is taken only when there
-    // is no answer, and `ran` answers the person with the one read here rather than reading the
-    // three conditions again.
-    const refusalFor = (): string | undefined => {
-      // A session shutting down starts no command: what it started would outlive the session it
-      // was asked of, and nothing here would be left to answer for it.
-      if (shuttingDown) return shellCommandShutdownReport(line);
-      // The session this message was addressed to is not the one open here any more, by this
-      // instance's own id or by the host's live one. The command would run in the conversation
-      // the host moved to, in its directory, so nothing is run and the person is told that.
-      if (!open) return shellCommandMovedReport(line);
-      // This session is running a command already, so this one is refused naming that command
-      // rather than queued behind it.
-      if (running !== undefined) return shellCommandBusyReport(line, running.command);
-      return undefined;
-    };
-    const refusal = refusalFor();
-    // Claimed before the command starts rather than from inside it, so a second `!` handed to
-    // this session in the same tick is answered naming this one, and claimed only for a command
-    // that will run, so a refusal leaves none behind. The claim is this session's alone: a
-    // command another session is running leaves this one free to run its own.
-    const claim = { command, stop: () => {} };
-    if (refusal === undefined) runningShellCommands.set(session, claim);
-    const ran = async (): Promise<string> => {
-      if (refusal !== undefined) return refusal;
-      // No await stands between the `open` read above, the directory read for it, the refusal
-      // read from them and the spawn this call makes: `ran` is called in the same run that read
-      // them and reaches here in one synchronous run, and `runShellCommand` spawns before its
-      // own first await (`src/typed-shell.ts`). That is what makes the guard and the
-      // directory describe the same moment as the spawn. One await inserted anywhere on that
-      // path lets a `/new` or a `/resume` land inside it, and the whole command then runs for
-      // the conversation the host moved to, in its directory.
-      try {
-        const result = await runShellCommand(command, {
-          cwd,
-          limitMs: SHELL_COMMAND_LIMIT_MS,
-          started: (stop) => {
-            claim.stop = stop;
-          },
-        });
-        // Whether the agent of the session the command was asked of is handed a copy: that
-        // session counts as open only while this instance and the host alike still name it. A
-        // host that moved on is handed nothing, and the report the person and the live view
-        // read says so rather than leaving them to assume the agent read the output.
-        const handed = sessionOpen(session);
-        const printed = shellCommandReport(line, result);
-        const report = handed ? printed : shellCommandWithheldReport(printed);
-        // The frame carries the Dispatch message id, so the live view re-keys it over the
-        // person's Dispatch turn instead of drawing the line twice.
-        if (session !== "") {
-          agentStreamOf(session).record(
-            agentStreamFramesSubject(session),
-            {
-              content: [{ text: report, type: "text" }],
-              role: "user",
-              tag: turn.messageId,
-              timestamp: Date.now(),
-            },
-            false,
-            turn.messageId
-          );
-        }
-        // The agent's copy names the person's message it answers: a host busy with a turn writes
-        // it at its next prompt and fires `message_end` for it then, and the live view already
-        // holds the report above, keyed on that message, so the stream leaves the copy out
-        // (`DispatchMessageCardDetails`).
-        if (handed) {
-          pi.sendMessage(
-            {
-              content: shellCommandMessage(report),
-              customType: "envoy-message",
-              details: {
-                ...LOCAL_ENVOY_NOTICE,
-                ...({ dispatchMessageId: turn.messageId } satisfies DispatchMessageCardDetails),
-              },
-              display: true,
-            },
-            { deliverAs: "nextTurn", triggerTurn: false }
-          );
-        }
-        return report;
-      } finally {
-        if (runningShellCommands.get(session) === claim) runningShellCommands.delete(session);
-      }
-    };
-    const answer = async (): Promise<void> => {
-      try {
-        // Posted for the session the message was addressed to, under that session's own
-        // Dispatch (`postDispatchReply` resolves it): a configuration resolved for the session
-        // open when the command ends would have a `/new` or a `/resume` in this window write
-        // the reply to the person's message under the conversation the host moved to.
-        await postTypedInputReply(delivery, session, await ran());
-      } catch (error: unknown) {
-        logger.warn("envoy: a person's shell command from Dispatch was not answered", {
-          attempt: delivery.attempt,
-          error: messageFor(error),
-          messageID: delivery.id,
-        });
-      } finally {
-        // The host writes nothing for this line, so no turn is awaited: the ledger is asked to
-        // record the message here and its claim settles. The record is asked for whether or not
-        // the command ran, the frame was published or the reply reached Dispatch, since a
-        // redelivery would run the command again. It reaches the transcript only while the
-        // addressed session is still the one this process writes to; where it is not, the claim
-        // settles all the same and the delivery the transcript lost is logged (`taken`).
-        await taken();
-      }
-    };
-    // Held for the addressed session until the reply is posted (`underWay`): the command can
-    // outlast a move away from it.
-    void underWay(session, answer).catch((error: unknown) => {
-      logger.warn("envoy: a person's shell command from Dispatch was not recorded as taken", {
+    session: string,
+    result: DeliveryReplyArgs
+  ): Promise<HandledOutcome | undefined> => {
+    const end = await sendAnswer(delivery, session, result);
+    if (end.kind === "stored") return undefined;
+    await postDispatchReply(
+      delivery,
+      { ...result, body: `Dispatch refused the command report: ${end.error.message}` },
+      session
+    ).catch((error: unknown) => {
+      logger.warn("envoy: the person was not told that Dispatch refused a command report", {
         attempt: delivery.attempt,
         error: messageFor(error),
         messageID: delivery.id,
       });
     });
+    return failedOutcome(messageFor(end.error));
   };
 
-  // Runs a person's accepted Send or Aside as if typed at the terminal (`pi.sendUserInput`): a
-  // command, a skill, a template, or a prompt. Never awaited here: on an idle session the host
-  // answers only once the run it starts ends, and the pump that called `deliver` must keep taking
-  // frames meanwhile, the person's next Send included. What a command printed, or why it did not
-  // run, is the session's reply on Dispatch, which the conversation shows. The turn is noted under
-  // its tag before the send, and dropped once the host answers that the input submitted no message
-  // (a command, a terminal-only built-in, a refusal, a failure): no message will carry its tag, so
-  // the frame is done with then, and otherwise once the host writes the message that carries it.
-  //
-  // A body whose first character is `!` never reaches here: the caller reads it before this and
-  // only there, so a line typed at the session's own terminal keeps the host's shell mode (the
-  // plugin's one `input` handler passes on every line whose source is not `extension`). The
-  // session runs that line itself (`runShellCommandTurn`), and the host is handed nothing. A BTW
-  // never reaches this path, and a broadcast is no user turn at all (`isUserTurnCandidate`), so
-  // neither runs a command.
-  const runTypedInput = (
-    sendUserInput: NonNullable<PiApi["sendUserInput"]>,
-    delivery: DispatchDelivery,
-    // The session the reply below names and is signed as, however long the host takes to
-    // answer the input: `postDispatchReply` reads both halves of the reply from it.
-    replySessionID: string,
-    turn: AcceptedUserTurn,
-    content: string | readonly ContentBlock[],
-    pictureAddresses: readonly string[]
+  const answers = new Map<string, Promise<HandledOutcome>>();
+  const answerKey = (address: CommandAddress): string =>
+    `${address.session_id}\0${handledAttemptKey(address.message_id, address.attempt)}`;
+  const answerOnce = (
+    address: CommandAddress,
+    post: () => Promise<HandledOutcome>
+  ): Promise<HandledOutcome> => {
+    const key = answerKey(address);
+    const existing = answers.get(key);
+    if (existing !== undefined) return existing;
+    const owner = relayOf({ vars, session: address.session_id });
+    const answer = underWay(address.session_id, post);
+    answers.set(key, answer);
+    const forget = (): void => {
+      answers.delete(key);
+    };
+    answer.then(() => {
+      if (owner !== undefined && relayOpen(owner)) forget();
+    }, forget);
+    return answer;
+  };
+
+  const typedCommands = new Map<
+    string,
+    { readonly identity: HandledIdentity; readonly outcome: Promise<HandledOutcome> }
+  >();
+  const keyOf = ({ sessionId, person }: HandledIdentity): string | undefined =>
+    person && answerKey({ session_id: sessionId, message_id: person.id, attempt: person.attempt });
+  const rememberTyped = (
+    owner: Relay,
+    identity: HandledIdentity,
+    typed: Promise<HandledOutcome | undefined>
   ): void => {
+    const key = keyOf(identity);
+    if (key === undefined) return;
+    const outcome = typed.then((ended) => {
+      if (ended === undefined) throw new Error("the command has no outcome of its own");
+      return ended;
+    });
+    typedCommands.set(key, { identity, outcome });
+    const forget = (): void => {
+      if (typedCommands.get(key)?.outcome === outcome) typedCommands.delete(key);
+    };
+    outcome.then(() => {
+      if (relayOpen(owner)) forget();
+    }, forget);
+  };
+  const keepTypedCommands = (owner: Relay): void => {
+    for (const { identity, end } of unwritten.takeCommands(owner.sessionID))
+      rememberTyped(owner, identity, end);
+  };
+  const stillHandling = (identity: HandledIdentity): Promise<HandledOutcome> | undefined => {
+    const key = keyOf(identity);
+    if (key === undefined) return undefined;
+    const typed = typedCommands.get(key);
+    const isItsText = typed !== undefined && isSameMessage(typed.identity, identity);
+    return answers.get(key) ?? (isItsText ? typed.outcome : undefined);
+  };
+
+  const refuseCommand = (
+    delivery: DispatchDelivery,
+    address: CommandAddress,
+    body: string,
+    outcome: DeliveryReplyArgs["command_outcome"]
+  ): Promise<HandledOutcome> =>
+    answerOnce(address, async () => {
+      typedPictures.withdraw(address.message_id);
+      const failed = await sendCommandOutcome(
+        delivery,
+        address.session_id,
+        commandReply(body, outcome)
+      );
+      return failed ?? refusedOutcome(body);
+    });
+
+  const returnedCommandReplies = new Set<Promise<void>>();
+  const refuseReturnedCommand = (
+    delivery: DispatchDelivery,
+    address: CommandAddress,
+    body: string
+  ): Promise<void> => {
+    const reply: Promise<void> = refuseCommand(delivery, address, body, "not_sent")
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          logger.warn("envoy: could not reply to a command returned by a closed relay", {
+            attempt: address.attempt,
+            error: messageFor(error),
+            messageID: address.message_id,
+          });
+        }
+      )
+      .finally(() => returnedCommandReplies.delete(reply));
+    returnedCommandReplies.add(reply);
+    return reply;
+  };
+
+  const returnedShells = new Map<
+    string,
+    { readonly sessionID: string; readonly timer: NodeJS.Timeout }
+  >();
+  const commandTimeLeft = (owner: Relay, address: CommandAddress): number => {
+    const acceptedAt = owner.attempts.get(handledAttemptKey(address.message_id, address.attempt));
+    return (acceptedAt ?? 0) + COMMAND_START_LIMIT_MS - Date.now();
+  };
+  const checkCommandTime = (owner: Relay, input: PendingDispatchInput | undefined): void => {
+    if (input === undefined) return;
+    if (isStartLate(owner.records.hold, input.startWait)) throw new CommandLateError();
+  };
+  const cancelReturnedShell = (key: string): void => {
+    const returned = returnedShells.get(key);
+    if (returned === undefined) return;
+    returnedShells.delete(key);
+    clearTimeout(returned.timer);
+    releaseSession(returned.sessionID);
+  };
+  const returnCommand = (
+    owner: Relay,
+    delivery: DispatchDelivery,
+    address: CommandAddress,
+    kind: CommandKind
+  ): void => {
+    if (sessionStays(owner)) return;
+    if (kind === "slash") {
+      void refuseReturnedCommand(delivery, address, MOVED_COMMAND_REFUSAL);
+      return;
+    }
+    if (vars.shuttingDown) return;
+    const remaining = commandTimeLeft(owner, address);
+    if (remaining <= 0) {
+      void refuseReturnedCommand(delivery, address, COMMAND_LATE_REPLY);
+      return;
+    }
+    const scoped = answerKey(address);
+    holdSession(address.session_id);
+    const timer = setTimeout(
+      () => {
+        void refuseReturnedCommand(delivery, address, COMMAND_LATE_REPLY);
+        cancelReturnedShell(scoped);
+      },
+      Math.min(remaining, COMMAND_START_LIMIT_MS)
+    );
+    timer.unref();
+    returnedShells.set(scoped, { sessionID: address.session_id, timer });
+  };
+  const holdCommand = (
+    owner: Relay,
+    claim: FrameClaim,
+    delivery: DispatchDelivery,
+    address: CommandAddress,
+    kind: CommandKind
+  ): void =>
+    holdWaitingHandoff({
+      owner,
+      claim,
+      onReturn: () => returnCommand(owner, delivery, address, kind),
+    });
+
+  const runShellTurn = async (turn: {
+    readonly session: string;
+    readonly identity: HandledIdentity;
+    readonly records: Pick<RecordRuntime, "hold" | "save">;
+    readonly messageID: string;
+    readonly line: string;
+    readonly command: string;
+    readonly closed: () => string | undefined;
+    readonly hasMoved: () => boolean;
+    readonly start: BeginCommand;
+  }): Promise<ShellTurnEnd> => {
+    const { session, identity, records, messageID, line, command, closed, hasMoved, start } = turn;
+    const before = closed();
+    if (before !== undefined) return { report: before, outcome: "not_sent" };
+    let isLate = false;
+    const wait = { since: Date.now(), waitedMs: 0 };
+    const startAfterMove = async (error: unknown): Promise<void> => {
+      const wasLate = error instanceof Error && error.name === "CommandLateError";
+      const isFinal = error instanceof StartRefusedError || wasLate;
+      if (isFinal || closed() !== undefined || !hasMoved()) throw error;
+      await records.save("command-state", { identity, command: line, state: "started" });
+      isLate = isStartLate(records.hold, wait);
+    };
+    const adapter = createPiShellAdapter(
+      {
+        sessionId: () => session,
+        isShuttingDown: () => vars.shuttingDown,
+        isSessionOpen: () => sessionOpen(session),
+        isSessionCurrent: () => closed() === undefined && !isLate,
+        workingDirectory: () => vars.sessionDirectory || process.cwd(),
+      },
+      {
+        beforeExecute: async () => {
+          await start(line)
+            .catch(startAfterMove)
+            .catch((error: unknown) => {
+              if (closed() === undefined || error instanceof StartRefusedError) throw error;
+            });
+        },
+        onReport: (sid, report, mid) => {
+          if (sid !== "") {
+            agentStreamOf(sid).record(
+              agentStreamFramesSubject(sid),
+              {
+                content: [{ text: report, type: "text" }],
+                role: "user",
+                tag: mid,
+                timestamp: Date.now(),
+              },
+              false,
+              mid,
+              undefined,
+              false
+            );
+          }
+        },
+        warn: (message) => logger.warn(message),
+        onContextInject: async (_sid, report, mid) => {
+          await pi.sendMessage(
+            {
+              content: shellCommandMessage(report),
+              customType: "envoy-message",
+              details: {
+                ...LOCAL_ENVOY_NOTICE,
+                ...({ dispatchMessageId: mid } satisfies DispatchMessageCardDetails),
+              },
+              display: true,
+            },
+            { deliverAs: "nextTurn", triggerTurn: false }
+          );
+        },
+      }
+    );
+    const result = await shellScope.executeCommand(adapter, session, command, line, {
+      limitMs: SHELL_COMMAND_LIMIT_MS,
+      messageId: messageID,
+    });
+    if (result.refusal === "busy") return { report: result.report, outcome: "refused" };
+    if (result.refusal !== undefined) {
+      const late = isLate && result.refusal === "stale";
+      return {
+        report: closed() ?? (late ? COMMAND_LATE_REPLY : result.report),
+        outcome: "not_sent",
+      };
+    }
+    return result.started
+      ? { report: result.report, outcome: "ran" }
+      : { report: result.report, outcome: "refused", failure: "the shell did not start" };
+  };
+
+  const answerShellCommand = async (
+    { answered }: Pick<RecordRuntime, "answered">,
+    delivery: DispatchDelivery,
+    session: string,
+    { report, outcome, failure }: ShellTurnEnd
+  ): Promise<HandledOutcome> => {
+    const failed = await sendCommandOutcome(delivery, session, commandReply(report, outcome));
+    if (failed !== undefined) return failed;
+    if (failure !== undefined) return failedOutcome(failure);
+    if (outcome !== "ran") return refusedOutcome(report);
+    return {
+      kind: "answered-command",
+      shown: false,
+      answer: { ...answered(delivery), commandOutcome: "completed" },
+    };
+  };
+
+  const runShellCommandTurn = async (
+    owner: Relay,
+    identity: HandledIdentity,
+    waiting: FrameClaim,
+    { delivery, turn, resumed }: HandoffAcceptance,
+    command: string,
+    start: StartCommand,
+    input: PendingDispatchInput | undefined
+  ): Promise<HandledOutcome | undefined> => {
+    const session = owner.sessionID;
+    while (resumed === true && relayOpen(owner)) {
+      const running = shellScope.getRunning(session);
+      if (running === undefined) break;
+      await running.finished;
+      if (inputWithdrawn({ input })) return undefined;
+    }
+    const onReturn = takeWaitingHandoff({ owner, claim: waiting });
+    if (!relayOpen(owner)) {
+      onReturn?.();
+      return undefined;
+    }
+    const { messageId, body: line } = turn;
+    typedPictures.withdraw(messageId);
+    const address = { session_id: session, message_id: messageId, attempt: delivery.attempt };
+    return await answerOnce(address, async () => {
+      const closed = (): string | undefined =>
+        vars.shuttingDown
+          ? shellCommandShutdownReport(line)
+          : relayOpen(owner) || sessionStays(owner)
+            ? undefined
+            : shellCommandMovedReport(line);
+      const end = await runShellTurn({
+        session,
+        identity,
+        records: owner.records,
+        messageID: messageId,
+        line,
+        command,
+        closed,
+        hasMoved: () => !relayOpen(owner),
+        start: (text) => start("shell", text),
+      });
+      return await answerShellCommand(owner.records, delivery, session, end);
+    });
+  };
+
+  const typeInput = async (
+    sendUserInput: NonNullable<PiApi["sendUserInput"]>,
+    session: string,
+    turn: AcceptedUserTurn,
+    prepared: PreparedContent,
+    isWithdrawn: () => boolean
+  ): Promise<TypedInputEnd | undefined> => {
+    const { messageId, body, mode } = turn;
+    const { content, pictures } = prepared;
     const images =
       typeof content === "string"
         ? []
         : content.filter((block): block is ImageContent => block.type === "image");
-    const noted = sessionID;
+    const noted = vars.sessionID;
     if (images.length > 0) {
-      typedPictures.admit(turn.messageId, {
-        addresses: pictureAddresses,
-        body: turn.body,
-        images,
-        sessionID: noted,
-      });
+      typedPictures.admit(messageId, { addresses: pictures, body, images, sessionID: noted });
     }
-    noteTypedUserTurn(noted, turn.messageId);
+    noteTypedUserTurn(noted, messageId);
     notedSessionIDs.add(noted);
-    // Held for the addressed session until the reply is posted (`underWay`): the host's run of
-    // the input can outlast a move away from it.
-    void underWay(replySessionID, () =>
-      Promise.resolve()
-        .then(() =>
-          sendUserInput(turn.body, {
-            ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-            tag: turn.messageId,
-            // The person's own turn, from outside the session: like a line typed at the terminal,
-            // it ends a cyber-policy hold the session is under (`PiApi.sendUserInput`'s `origin`).
-            origin: "outside",
-          })
-        )
-        .then(
-          (result) => {
-            const submitted = result.handled === "prompt" || result.handled === "skill";
-            if (submitted) {
-              // Every input handler has run: pictures never handed over never will be.
-              typedPictures.inputPassed(turn.messageId);
-              // In the host's queue from now on, unless its message was written already.
-              unwritten.turnSubmitted(turn.messageId);
-            } else {
-              dropInjectedUserTurn(noted, turn.messageId);
-              typedPictures.withdraw(turn.messageId);
-              void unwritten.turnHandled(turn.messageId);
-            }
-            return typedInputReply(turn.body, result);
-          },
-          (error: unknown) => {
-            dropInjectedUserTurn(noted, turn.messageId);
-            typedPictures.withdraw(turn.messageId);
-            void unwritten.turnHandled(turn.messageId);
-            return typedInputReply(turn.body, { error: messageFor(error) });
-          }
-        )
-        .then(async (reply) => {
-          // A `/model` or `/effort` has run by now: the viewer's header shows its result before
-          // the reply that names it reaches the page.
-          refreshAgentStreamSettings(hostSessionID());
-          if (reply === undefined) return;
-          await postTypedInputReply(delivery, replySessionID, reply);
-        })
-        .catch((error: unknown) => {
-          logger.warn("envoy: the reply to a person's typed input did not reach Dispatch", {
-            attempt: delivery.attempt,
-            error: messageFor(error),
-            messageID: delivery.id,
-          });
-        })
-    );
+    const send = async () =>
+      sendUserInput(body, {
+        ...(mode === "aside" && { deliverAs: "aside" as const }),
+        tag: messageId,
+      });
+    const result: TypedInputOutcome = await send().catch((error: unknown) => ({
+      error: messageFor(error),
+    }));
+    if (isWithdrawn()) return undefined;
+    const handled = "handled" in result ? result.handled : undefined;
+    const isSubmitted = handled === "prompt" || handled === "skill";
+    if (isSubmitted) {
+      const typeAgain = async (): Promise<void> => {
+        const end = await typeInput(sendUserInput, session, turn, prepared, isWithdrawn);
+        if (end?.isSubmitted === false && end.reply !== undefined) throw new Error(end.reply.body);
+      };
+      typedPictures.inputPassed(messageId);
+      unwritten.turnSubmitted(messageId, handled === "skill" ? typeAgain : undefined);
+      logger.info("envoy: typed input submitted", { messageID: messageId, sessionID: session });
+    } else {
+      dropInjectedUserTurn(noted, messageId);
+      typedPictures.withdraw(messageId);
+    }
+    refreshAgentStreamSettings(hostSessionID());
+    return { isSubmitted, handled, reply: typedInputAnswer(turn, result) };
   };
 
-  // A Dispatch actor is a person only when it has no `act`: Dispatch marks a credential that
-  // acted for its person with the agent or personal token in that field. An agent-attributed
-  // event must not buy a new nudge period.
+  const runTypedInput = (
+    owner: Relay,
+    sendUserInput: NonNullable<PiApi["sendUserInput"]>,
+    identity: HandledIdentity,
+    delivery: DispatchDelivery,
+    turn: AcceptedUserTurn,
+    prepared: PreparedContent,
+    input: PendingDispatchInput | undefined
+  ): void => {
+    const replySessionID = owner.sessionID;
+    const command = slashCommandFrom(turn.body) !== undefined;
+    const isWithdrawn = () => input?.cancellation.signal.aborted === true;
+    const address = {
+      session_id: replySessionID,
+      message_id: delivery.id,
+      attempt: delivery.attempt,
+    };
+    const typed = underWay(replySessionID, async (): Promise<HandledOutcome | undefined> => {
+      const end = await typeInput(sendUserInput, replySessionID, turn, prepared, isWithdrawn);
+      if (end === undefined) return undefined;
+      const { isSubmitted: submitted, handled, reply } = end;
+      if (reply === undefined) {
+        if (submitted) return undefined;
+        const unanswered: HandledOutcome = {
+          kind: handled === "withdrawn" ? "withdrawn" : "passed-over",
+          shown: false,
+          reason: `Oh My Pi handled the input as ${handled ?? "nothing"} and had no answer`,
+        };
+        await unwritten.turnEnded(turn.messageId, unanswered);
+        return handled === "withdrawn" ? undefined : unanswered;
+      }
+      let outcome: HandledOutcome;
+      try {
+        if (submitted) {
+          await sendCommandOutcome(delivery, replySessionID, reply);
+          return undefined;
+        }
+        outcome = await answerOnce(address, async () => {
+          const failed = await sendCommandOutcome(delivery, replySessionID, reply);
+          if (failed !== undefined) return failed;
+          const said = reply.body ?? "Oh My Pi did not run the input";
+          if (!command) return failedOutcome(said);
+          if (reply.command_outcome === "refused") return refusedOutcome(said);
+          return {
+            kind: "answered-command",
+            shown: false,
+            answer: {
+              ...owner.records.answered(delivery),
+              commandOutcome: reply.command_outcome === "ran" ? "completed" : "not-known",
+            },
+          };
+        });
+      } catch (error) {
+        logger.warn("envoy: the reply to a person's typed input did not reach Dispatch", {
+          attempt: delivery.attempt,
+          error: messageFor(error),
+          messageID: delivery.id,
+        });
+        if (!submitted) unwritten.releaseTurn(turn.messageId);
+        return undefined;
+      }
+      await unwritten.turnEnded(turn.messageId, outcome);
+      return outcome;
+    });
+    if (command) rememberTyped(owner, identity, typed);
+  };
+
   const isHumanDispatchCard = (rendered: RenderInboundResult): boolean => {
     const actor = rendered.dispatchActor;
     return actor?.kind === "user" && actor.act === undefined;
   };
 
-  // The user turn a person's direct Send or Aside becomes: only one whose acceptance by this
-  // session Dispatch records, as the body and mode Dispatch answers. The step itself is shared
-  // with the Claude Code plugin (`acceptUserTurn`, `@legion/pi-shared/accept-user-turn`, which
-  // `packages/claude-envoy/src/user-turn-router.ts` calls too), so a fix to the accept rule
-  // lands in both hosts; the order of its steps, and why the attempt is recorded as handled
-  // before Dispatch is asked - a 404 included - is stated there. Undefined for every frame that
-  // is not a turn; the caller then delivers today's card, which is the delivery, and posts
-  // nothing.
-  //
-  // What this host puts into it: the attempts it holds in memory and writes to its transcript
-  // (`HANDLED_ATTEMPT_ENTRY`, read back on every start, so a restart or a switch to another
-  // branch of the tree keeps a delivered attempt from being accepted again), its Dispatch
-  // bounded by `USER_TURN_ACCEPT_TIMEOUT_MS`, and these log lines. The entry goes to the
-  // transcript the host has open, the only one this host can write. Every frame is addressed to
-  // the session whose consumer relayed it, and that is that session's transcript:
-  // `acceptUserTurn` calls `handle` before its first await, and `deliver` calls this in the same
-  // run as its `addressedSessionOpen()` check. An entry that lands in another conversation all
-  // the same, where that session's next start will not read it, is logged. A forged
-  // frame can name an attempt before Dispatch's frame does and so spend it; what that costs is
-  // the record's limit (`packages/pi-envoy/README.md`, "A person's message from Dispatch").
+  const commandKind = (body: string): "shell" | "slash" | undefined => {
+    if (pi.sendUserInput !== undefined && shellCommandFrom(body) !== undefined) return "shell";
+    if (slashCommandFrom(body) !== undefined) return "slash";
+    return undefined;
+  };
+  later.commandKind = commandKind;
+
+  const heldByRecords = async <T>(
+    owner: Relay,
+    input: PendingDispatchInput,
+    wait: () => Promise<T>
+  ): Promise<T> => {
+    const alreadyHeld = owner.heldInputs.has(input.claim);
+    owner.heldInputs.set(input.claim, input);
+    const unheld = owner.held.holds(input.claim);
+    try {
+      return await wait();
+    } finally {
+      unheld();
+      if (!alreadyHeld) owner.heldInputs.delete(input.claim);
+    }
+  };
+
+  const relayDispatch = (owner: SubagentMailOwner, timeoutMs: number) => {
+    if (!relayOpen(owner)) throw new Error("this way of the session to Envoy is closed");
+    return timedDispatchClient(timeoutMs, () => owner.sessionID);
+  };
+
+  const shownAttemptOf = (
+    owner: Relay,
+    delivery: DispatchDelivery
+  ): Promise<ShownAttempt | undefined> =>
+    readAttempt(async (timeoutMs) => relayDispatch(owner, timeoutMs), owner.sessionID, delivery);
+
+  const warnNotTaken = (refusal: UserTurnRefusal): void => {
+    const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
+    if (refusal.reason === "handled") {
+      logger.warn(
+        "envoy: a frame names a Dispatch attempt this session already delivered; it arrives as a card",
+        fields
+      );
+      return;
+    }
+    if (refusal.reason === "withdrawn") {
+      logger.warn(
+        "envoy: Dispatch refused the take of a direct message because a Stop of this session withdrew it; it is dropped",
+        fields
+      );
+      return;
+    }
+    if (refusal.reason === "no-body") {
+      logger.warn(
+        "envoy: Dispatch accepted a direct message without the stored body and mode to inject; it arrives as a card",
+        fields
+      );
+      return;
+    }
+    if (refusal.reason === "landed") {
+      logger.warn(
+        "envoy: Dispatch recorded this session's accept of a direct message and gave no copy of its answer, so no turn follows; it arrives as a card",
+        { ...fields, error: refusal.error.message }
+      );
+      return;
+    }
+    logger.warn(
+      "envoy: Dispatch did not accept a direct message as this session's turn; it arrives as a card",
+      { ...fields, error: messageFor(refusal.error) }
+    );
+  };
+
   const acceptedUserTurn = (
-    rendered: RenderInboundResult,
-    acceptedSessionID: string
-  ): Promise<AcceptedUserTurnDelivery | undefined> =>
-    acceptUserTurn({
-      actorId: acceptedSessionID,
-      // Asked as the session the accept names as its actor, never as the session open here: the
-      // two halves of one accept must not name two sessions.
-      dispatch: () => timedDispatchClient(USER_TURN_ACCEPT_TIMEOUT_MS, () => acceptedSessionID),
-      handle: (key, delivery) => {
-        handledDispatchAttempts.add(key);
-        pi.appendEntry(HANDLED_ATTEMPT_ENTRY, {
-          attempt: delivery.attempt,
-          message_id: delivery.id,
-        });
-        const open = hostSessionID();
-        if (open !== acceptedSessionID) {
-          logger.warn("envoy: a handled attempt was written to another session's transcript", {
-            addressed: acceptedSessionID,
-            attempt: delivery.attempt,
-            messageID: delivery.id,
-            open,
-          });
-        }
+    rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
+    owner: Relay,
+    input: PendingDispatchInput,
+    frame: HandledFrame
+  ): Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined> =>
+    acceptUnlessStopped({
+      actorId: owner.sessionID,
+      checkRecipient: () => {
+        if (relayOpen(owner)) return;
+        throw new Error("the accepting session's relay is closed");
       },
-      handled: (key) => handledDispatchAttempts.has(key),
-      rendered,
-      warn: (refusal) => {
-        const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
-        if (refusal.reason === "handled") {
-          logger.warn(
-            "envoy: a frame names a Dispatch attempt this session already delivered; it arrives as a card",
-            fields
-          );
-          return;
-        }
-        if (refusal.reason === "no-body") {
-          logger.warn(
-            "envoy: Dispatch accepted a direct message without the stored body and mode to inject; it arrives as a card",
-            fields
-          );
-          return;
-        }
-        if (refusal.reason === "landed") {
-          logger.warn(
-            "envoy: Dispatch recorded this session's accept of a direct message and gave no copy of its answer, so no turn follows; it arrives as a card",
-            { ...fields, error: refusal.error.message }
-          );
-          return;
-        }
-        logger.warn(
-          "envoy: Dispatch did not accept a direct message as this session's turn; it arrives as a card",
-          { ...fields, error: messageFor(refusal.error) }
+      dispatch: async (timeoutMs) =>
+        input.cancellation.signal.aborted
+          ? undefined
+          : timedDispatchClient(timeoutMs, () => owner.sessionID),
+      frame,
+      handle: async (key) => {
+        const acceptedAt = Date.now();
+        input.startWait = { ...input.startWait, since: acceptedAt };
+        await heldByRecords(owner, input, () =>
+          owner.records.save("acceptance-attempt", { identity: input.identity, acceptedAt })
         );
+        owner.attempts.set(key, acceptedAt);
+        owner.asking.add(key);
       },
+      handled: (key) => owner.attempts.has(key),
+      stoppedAt: () => owner.stoppedAt,
+      rendered,
+      warn: warnNotTaken,
     });
 
-  // `session` is the session the frame is addressed to, which every answer to it names and is
-  // signed as: the relay reads it off its owner, before anything here awaits, since every frame
-  // reaches the session through its own consumer's relay. `subject` is the subject the frame
-  // was published on, and `relayed` the relay frame it came as. A relay frame is
-  // answered `done` once it is written, or skipped,
-  // suppressed, a repeat, or rejected (after the rejection reply is posted), and `nak` once the
-  // host dropped it unwritten. A BTW's side turn and every Dispatch reply run off the caller
-  // (`offWorker`), so the frames after one never wait on a model call or a reply.
-  const deliver = async (
-    session: string,
-    subject: string,
-    raw: string,
-    relayed: ConsumerFrame
+  const replyToMovedSend = (owner: Relay, delivery: DispatchDelivery): void => {
+    if (sessionStays(owner)) return;
+    const reply = underWay(owner.sessionID, async () => {
+      const end = await sendAnswer(delivery, owner.sessionID, { body: MOVED_ACCEPTED_SEND_REPLY });
+      if (end.kind === "refused") throw end.error;
+    })
+      .catch((error: unknown) => {
+        logger.warn("envoy: could not reply to an accepted message returned by a closed relay", {
+          attempt: delivery.attempt,
+          error: messageFor(error),
+          messageID: delivery.id,
+        });
+      })
+      .finally(() => movedSendReplies.delete(reply));
+    movedSendReplies.add(reply);
+  };
+
+  const movedBtwFile = (session: string, event: string): string =>
+    join(
+      dispatchSessionDirectory(process.env, session),
+      "moved-btw",
+      createHash("sha256").update(event).digest("hex")
+    );
+  const movedBtwReplies = new Map<string, Promise<boolean>>();
+  const unwrittenBtwReceipts = new Map<string, MovedBtwReceipt>();
+  const readMovedBtw = (file: string): MovedBtwReceipt | undefined => {
+    const unwritten = unwrittenBtwReceipts.get(file);
+    if (unwritten !== undefined) return unwritten;
+    try {
+      return readFileSync(file, "utf8") === "answered" ? "answered" : "pending";
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) throw error;
+      return undefined;
+    }
+  };
+  const rememberMovedBtw = (file: string, state: MovedBtwReceipt): void => {
+    try {
+      if (state === "pending") mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeAtomically(file, state);
+      unwrittenBtwReceipts.delete(file);
+    } catch (error) {
+      unwrittenBtwReceipts.set(file, state);
+      logger.warn("envoy: could not record a moved BTW", {
+        error: messageFor(error),
+      });
+    }
+  };
+  const replyToMovedBtw = (session: string, delivery: DispatchDelivery, file: string) => {
+    const inFlight = movedBtwReplies.get(file);
+    if (inFlight !== undefined) return inFlight;
+    const reply = underWay(session, async () => {
+      await sendAnswer(delivery, session, { error: MOVED_BTW_REFUSAL });
+      rememberMovedBtw(file, "answered");
+      return true;
+    })
+      .catch((error: unknown) => {
+        logger.warn("envoy: could not refuse a BTW returned by a closed relay", {
+          attempt: delivery.attempt,
+          error: messageFor(error),
+          messageID: delivery.id,
+        });
+        return false;
+      })
+      .finally(() => movedBtwReplies.delete(file));
+    movedBtwReplies.set(file, reply);
+    return reply;
+  };
+  const settleMovedBtw = async (
+    owner: Relay,
+    frame: ConsumerFrame,
+    answered: Promise<boolean>
   ): Promise<void> => {
-    // Whether the session this frame was addressed to is still the one open here, read by this
-    // instance's own id and by the host's live one. Every branch that spends the person's
-    // attempt or asks the model for them reads this before it acts, since each await before it
-    // - the read of the body whole, the accept, the picture load - is a window a `/new` or a
-    // `/resume` lands in, and the work would then be another conversation's. A delivery's card
-    // needs no such read: `cardSession` below hands `UnwrittenFrames.sendCard` the session the
-    // delivery names, and that hands the card to nobody once the host has left that session.
-    const addressedSessionOpen = (): boolean => sessionOpen(session);
-    // Every reply to this frame names `session` and is signed as it, and `postDispatchReply`
-    // reads both halves from that one argument.
-    let rendered = renderInbound(raw, session, subject);
-    // The session a card of this frame is for, read as that card goes out. A Dispatch delivery
-    // is the one frame held to the session it names: the person wrote to that session, and a
-    // card handed to nobody leaves its claim released, so the relay naks the frame and the
-    // listener sends it again to that session (`deliverRelayed`). Every other frame - a peer's
-    // card, a Dispatch notification, a role forward - goes to the conversation the host has
-    // open then, the one that took it: nobody addressed a session to hold such a frame to, and
-    // the conversation the host wrote it into is the one whose transcript now records it
-    // (`writtenCardIdentity`, in `../src/missed-messages`).
-    const cardSession = (): string => (rendered.delivery !== undefined ? session : hostSessionID());
-    // A human unsubscribed one of our topics: drop it locally too, the same way
-    // envoy_unsubscribe does. The event also reaches the issue's own topic (every subscriber,
-    // not just the removed session), so this only fires for a removal naming us, and only when
-    // the stream stored it after this session started following the topic it names
-    // (`closeReplayedRemoval`): a removal the stream kept while the session was away must not
-    // close a topic followed again since.
-    await closeRemovedSubscriptions(raw, relayed.storedAtMs);
-    const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
-    const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
-    const held = rendered.skip ? undefined : delivered.claim(identity);
-    if (held === undefined) {
-      // Skipped for this session, or a copy of a frame this process shows or has shown: nothing
-      relayed.done();
+    frame.release();
+    if (!(await answered)) {
+      frame.nak(relayOpen(owner) ? "other" : closedRelayRefusal());
       return;
     }
-    // A relay frame's claim answers the listener as the claim ends: `done` once it settles (the
-    // host wrote the frame, or handled it with nothing to write, the ledger recording it first),
-    // `nak` once it is released with nothing recorded (the host dropped the frame unwritten: a
-    // session change, an interrupt that withdrew a person's turn), so the listener sends it again.
-    // A release while this call still runs answers only once the call returns: a throw is the
-    // relay's own to count (its failure notice comes from `createConsumerDelivery`).
-    let handing = true;
+    frame.done();
+    if (relayOpen(owner)) owner.delivery.persist();
+  };
+
+  const acceptForHandoff = async (
+    owner: Relay,
+    rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
+    input: PendingDispatchInput,
+    frame: HandledFrame
+  ): Promise<HandoffAcceptance | StoppedUserTurn | undefined> => {
+    const { address, claim, identity } = input;
+    const accepted = await acceptedUserTurn(rendered, owner, input, frame).finally(() =>
+      owner.asking.delete(handledAttemptKey(address.message_id, address.attempt))
+    );
+    if (accepted === undefined || "stopped" in accepted) return accepted;
+    const { turn, delivery } = accepted;
+    if (turn.messageId !== address.message_id) {
+      logger.warn("envoy: Dispatch's accept answered for another message", {
+        messageID: address.message_id,
+      });
+      return undefined;
+    }
+    owner.records.took(identity);
+    const kind = commandKind(turn.body);
+    if (kind === undefined) {
+      if (relayOpen(owner))
+        holdWaitingHandoff({ owner, claim, onReturn: () => replyToMovedSend(owner, delivery) });
+      else replyToMovedSend(owner, delivery);
+      return accepted;
+    }
+
+    const isQueued = await heldByRecords(owner, input, () =>
+      owner.records.save("command-state", { identity, command: turn.body, state: "queued" })
+    ).then(
+      () => true,
+      (error: unknown) => {
+        if (relayOpen(owner)) throw error;
+        return false;
+      }
+    );
+    if (input.cancellation.signal.aborted) return undefined;
+    if (isQueued && relayOpen(owner)) {
+      holdCommand(owner, claim, delivery, address, kind);
+      return accepted;
+    }
+    if (sessionStays(owner)) return accepted;
+    await refuseReturnedCommand(
+      delivery,
+      address,
+      kind === "slash"
+        ? MOVED_COMMAND_REFUSAL
+        : vars.shuttingDown
+          ? shellCommandShutdownReport(turn.body)
+          : shellCommandMovedReport(turn.body)
+    );
+    return accepted;
+  };
+
+  const olderReceiptOf = (address: CommandAddress): CommandReceipt | undefined => {
+    const receipt =
+      readLateCommandReceipt(process.env, address) ??
+      vars.olderCommands.get(handledAttemptKey(address.message_id, address.attempt));
+    return receipt?.host_records === true ? undefined : receipt;
+  };
+
+  const olderRefusalOf = (
+    receipt: CommandReceipt | undefined
+  ):
+    | { readonly body: string; readonly outcome: DeliveryReplyArgs["command_outcome"] }
+    | undefined => {
+    switch (receipt?.state) {
+      case "refuse":
+        return { body: MOVED_COMMAND_REFUSAL, outcome: receipt.command_outcome };
+      case "shell-too-late":
+        return { body: COMMAND_LATE_REPLY, outcome: receipt.command_outcome };
+      case "shell-refused":
+        return { body: "The shell command was not run.", outcome: receipt.command_outcome };
+      case "pending":
+        if (commandKind(receipt.body) === "slash")
+          return { body: MOVED_COMMAND_REFUSAL, outcome: "not_sent" };
+        return receipt.confirmed_at_ms + COMMAND_START_LIMIT_MS <= Date.now()
+          ? { body: COMMAND_LATE_REPLY, outcome: "not_sent" }
+          : undefined;
+      default:
+        return undefined;
+    }
+  };
+
+  const recoverCommand = async (
+    owner: Relay,
+    delivery: DispatchDelivery | undefined
+  ): Promise<HandledOutcome> => {
+    if (delivery === undefined) throw new Error("a recorded command names no Dispatch message");
+    const address = {
+      session_id: owner.sessionID,
+      message_id: delivery.id,
+      attempt: delivery.attempt,
+    };
+    const answered: HandledOutcome = {
+      kind: "answered-command",
+      shown: false,
+      answer: owner.records.answered(delivery),
+    };
+    try {
+      const answering = answers.get(answerKey(address));
+      if (answering !== undefined) return await answering;
+      const older = olderReceiptOf(address);
+      if (older?.state === "answered") return answered;
+      const refusal = olderRefusalOf(older);
+      if (refusal !== undefined)
+        return await refuseCommand(delivery, address, refusal.body, refusal.outcome);
+      const shown = await shownAttemptOf(owner, delivery);
+      const stopped =
+        shown === undefined ? undefined : stopOutcome(shown, owner.sessionID, delivery);
+      if (stopped !== undefined) return stopped;
+      if (shown?.delivery.reply_id != null) return answered;
+      return await answerOnce(
+        address,
+        async () =>
+          (await sendCommandOutcome(delivery, owner.sessionID, {
+            body: COMMAND_NOT_KNOWN_REPLY,
+            followUp: true,
+          })) ?? {
+            kind: "answered-command",
+            shown: false,
+            answer: { ...owner.records.answered(delivery), commandOutcome: "not-known" },
+          }
+      );
+    } catch (error) {
+      if (error instanceof StopUnreadError) throw error;
+      logger.warn("envoy: a command from Dispatch could not be settled", {
+        error: messageFor(error),
+        messageID: delivery.id,
+      });
+      throw new FrameReturnedError("other");
+    }
+  };
+
+  return {
+    btwEvents,
+    noteBtw,
+    shellScope,
+    stopRunningShellCommands: () => shellScope.stopAll(),
+    answers,
+    answerKey,
+    answerOnce,
+    keepTypedCommands,
+    stillHandling,
+    refuseCommand,
+    sendCommandOutcome,
+    returnedCommandReplies,
+    returnedShells,
+    commandTimeLeft,
+    checkCommandTime,
+    cancelReturnedShell,
+    holdCommand,
+    runShellTurn,
+    answerShellCommand,
+    runShellCommandTurn,
+    typeInput,
+    runTypedInput,
+    isHumanDispatchCard,
+    commandKind,
+    heldByRecords,
+    relayDispatch,
+    shownAttemptOf,
+    movedBtwFile,
+    movedBtwReplies,
+    readMovedBtw,
+    rememberMovedBtw,
+    replyToMovedBtw,
+    settleMovedBtw,
+    warnNotTaken,
+    sessionStays,
+    acceptForHandoff,
+    recoverCommand,
+  };
+}
+
+type PersonTurnsPart = ReturnType<typeof installPersonTurns>;
+
+function installControllerRequests(
+  scope: EnvoyExtensionSetup &
+    InboundDialPart &
+    DispatchReplyPart &
+    Pick<PersonTurnsPart, "answerOnce">,
+  later: EnvoyExtensionLater
+) {
+  const { logger, publishedInterface, underWay, sendAnswer, answerOnce } = scope;
+  const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
+  const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
+    later.closedRelayRefusal(...args);
+  const readControllerRequest = async (
+    session: string,
+    person: string,
+    delivery: DispatchDelivery
+  ): Promise<ControllerRequest> => {
+    const readStored = async () => {
+      const client = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
+      if (client === undefined) throw new Error("the controller cannot read the Dispatch request");
+      if (delivery.resource === "message") {
+        const thread = await client.getMessageThread(delivery.id, session);
+        const stored =
+          thread.message.id === delivery.id
+            ? thread.message
+            : thread.replies?.find((message) => message.id === delivery.id);
+        return { stored, replacedSession: thread.replaced_session };
+      }
+      const thread = await client.getComment(
+        delivery.id,
+        {},
+        { session, target: delivery.replyFields.target, attempt: delivery.attempt },
+        delivery.direct === true ? session : undefined
+      );
+      const stored =
+        thread.comment.id === delivery.id
+          ? thread.comment
+          : thread.replies?.find((comment) => comment.id === delivery.id);
+      return { stored, replacedSession: thread.replaced_session };
+    };
+    let found: Awaited<ReturnType<typeof readStored>>;
+    try {
+      found = await readStored();
+    } catch (error) {
+      const isGone =
+        error instanceof DispatchServiceError &&
+        error.fromDispatch &&
+        (error.status === 403 || error.status === 404);
+      return isGone
+        ? { kind: "refused", error: "The controller could not read your request in Dispatch." }
+        : { kind: "later", error };
+    }
+    const { stored, replacedSession } = found;
+    if (
+      stored === undefined ||
+      stored.deleted_at != null ||
+      stored.author.kind !== "user" ||
+      stored.author.act != null ||
+      `user:${stored.author.id}` !== person ||
+      !stored.deliveries?.some(
+        (item) =>
+          (item.session_id === session ||
+            (replacedSession !== undefined && item.session_id === replacedSession)) &&
+          item.attempt === delivery.attempt &&
+          item.delivery === delivery.mode &&
+          (delivery.resource === "message" ||
+            ("target" in item && item.target === delivery.replyFields.target))
+      )
+    ) {
+      return { kind: "refused", error: CONTROLLER_UNMATCHED_REQUEST };
+    }
+    const { body, edited_at: editedAt } = stored;
+    return { kind: "found", whole: editedAt == null ? { body } : { body, editedAt } };
+  };
+  const isStartupTurn = (session: string): boolean => {
+    const startup = publishedInterface?.startupTurn;
+    return (
+      startup?.session === session &&
+      (startup.sentAt === undefined || Date.now() - startup.sentAt < STARTUP_TURN_CAP_MS)
+    );
+  };
+
+  const checkControllerRequest = async (
+    owner: Relay,
+    relayed: HandledFrame,
+    claim: FrameClaim,
+    person: string,
+    delivery: DispatchDelivery,
+    input: PendingDispatchInput | undefined
+  ): Promise<WholeBody | undefined> => {
+    const session = owner.sessionID;
+    const sendAgain = (refusal: RefusalClass): undefined => {
+      releaseWaitingHandoff({ owner, claim });
+      relayed.nak(refusal);
+      return undefined;
+    };
+    const retry = (error: unknown): undefined => {
+      logger.warn("envoy: the controller request is still pending in the relay", {
+        request: delivery.id,
+        error: messageFor(error),
+      });
+      return sendAgain("other");
+    };
+    const refuse = (error: string): undefined => {
+      refuseOffWorker({
+        answerOnce,
+        sendAnswer,
+        underWay,
+        logger,
+        owner,
+        relayed,
+        claim,
+        delivery,
+        error,
+      });
+      return undefined;
+    };
+    if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
+    const request = await readControllerRequest(session, person, delivery);
+    if (inputWithdrawn({ input })) return undefined;
+    if (request.kind === "refused") return refuse(request.error);
+    if (request.kind === "later") return retry(request.error);
+    if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
+    if (delivery.mode !== "btw" && isStartupTurn(session)) return sendAgain("startup_deferral");
+    return request.whole;
+  };
+
+  return { readControllerRequest, isStartupTurn, checkControllerRequest };
+}
+
+type ControllerRequestsPart = ReturnType<typeof installControllerRequests>;
+
+const CHILD_TOOK_MAIL = "a task subagent took this message";
+const PARENT_WAS_TOLD = "the parent of the subagent was told of this message";
+const CHILD_OR_PARENT_HAS_MAIL = "a task subagent took this message, or its parent was told of it";
+
+interface SubagentMailAnswer {
+  readonly isFirst: boolean;
+  readonly taken: () => void;
+  readonly refuse: () => void;
+}
+
+function subagentAddressIn(subject: string): string | undefined {
+  const agentPrefix = legacyAgentSubject("");
+  const address = subject.startsWith(agentPrefix) ? subject.slice(agentPrefix.length) : "";
+  return isTaskSubagentAddress(address) ? address : undefined;
+}
+
+function subagentEnvelope({
+  skip,
+  delivery,
+  envelope,
+}: RenderInboundResult): RenderInboundResult["envelope"] {
+  return !skip &&
+    delivery === undefined &&
+    envelope?.source === "agent" &&
+    envelope.role === undefined
+    ? envelope
+    : undefined;
+}
+
+const isStillSaving = (result: PromiseSettledResult<void>): boolean =>
+  result.status === "rejected" && childRefusalOf(result.reason) === "at-work";
+
+interface DirectSubagent {
+  target: SubagentTopicTarget | undefined;
+  readonly childID: string;
+  agentID: string | undefined;
+  sessionFile: string | null | undefined;
+  opening: Promise<string | undefined> | undefined;
+}
+
+interface PendingFollow {
+  readonly visit: RegistrationVisit;
+  readonly subjects: Set<string>;
+  readonly claimed: Set<string>;
+}
+
+interface SeenAttempt {
+  readonly madeAt: number | undefined;
+  copiesNotWithdrawn: number;
+}
+
+type SeenAttempts = Map<string, Map<number, SeenAttempt>>;
+
+function holdAttempt(
+  seen: SeenAttempts,
+  { id, attempt }: { readonly id: string; readonly attempt: number },
+  madeAt: number | undefined
+): () => void {
+  const attempts = seen.get(id) ?? new Map<number, SeenAttempt>();
+  seen.set(id, attempts);
+  const held = attempts.get(attempt) ?? { madeAt, copiesNotWithdrawn: 0 };
+  attempts.set(attempt, held);
+  held.copiesNotWithdrawn += 1;
+  return () => {
+    held.copiesNotWithdrawn -= 1;
+  };
+}
+
+function seenAttemptsOf(view: RecordView): SeenAttempts {
+  const seen: SeenAttempts = new Map();
+  for (const { payload } of view.attempts.values()) {
+    const { person } = payload.identity;
+    if (isTargetedPost(person)) holdAttempt(seen, person, undefined)();
+  }
+  for (const { identity, outcome } of view.completions) {
+    const { person } = identity;
+    if (!isTargetedPost(person)) continue;
+    const end = holdAttempt(seen, person, undefined);
+    if (outcome.kind === "withdrawn") end();
+  }
+  return seen;
+}
+
+interface EarlierHandOvers {
+  readonly cards: readonly HandledIdentity[];
+  readonly attempts: readonly HandledIdentity[];
+}
+
+function earlierHandOvers(view: RecordView): EarlierHandOvers {
+  const isOpen = (identity: HandledIdentity): boolean =>
+    decideDelivery(view, identity, undefined, Date.now()).kind === "unseen";
+  const attempts = [...view.attempts.values()].map(({ payload: { identity } }) => identity);
+  return {
+    cards: view.handOvers.filter(isOpen),
+    attempts: attempts.filter((identity) => isTargetedPost(identity.person) && isOpen(identity)),
+  };
+}
+
+interface SubagentMailOwner {
+  readonly sessionID: string;
+  readonly records: RecordRuntime;
+  readonly earlier: Pick<EarlierHandOvers, "cards">;
+  readonly directMail: Map<string, { readonly identity: HandledIdentity; ended: boolean }>;
+  readonly passOver: (identity: HandledIdentity, reason: string) => Promise<void>;
+  readonly tellUntold: UntoldWithdrawals;
+}
+
+interface NativeMail extends SubagentMailOwner {
+  readonly earlier: { readonly cards: HandledIdentity[] };
+  readonly session: NativeSession;
+  readonly registry: NativeRegistry;
+  isAttached: boolean;
+}
+
+const LIST_HAS_GAPS =
+  "A session that is missing from this list can still be live: the listener does not know every session.";
+const NO_RELAY = "this session's messages do not come over the relay";
+
+function nativeOf({ way, nativeMail }: EnvoyExtensionState): NativeMail | undefined {
+  return nativeMail !== undefined &&
+    way?.hasLeft === false &&
+    way.transport.native() === nativeMail.session
+    ? nativeMail
+    : undefined;
+}
+
+function withoutPath({ way }: EnvoyExtensionState): LoggableError {
+  return noPathYet(way?.transport.status());
+}
+
+function mailOwner(vars: EnvoyExtensionState): SubagentMailOwner | undefined {
+  return vars.relay ?? nativeOf(vars);
+}
+
+interface Relay extends SubagentMailOwner {
+  readonly delivery: ConsumerDelivery;
+  readonly restored: SavedFollows;
+  unlisted: SavedFollows["state"];
+  untoldFollows: readonly string[];
+  readonly closing: AbortController;
+  readonly removals: Removals;
+  readonly followsBack: PromiseWithResolvers<void>;
+  readonly attempts: Map<string, number>;
+  readonly seen: SeenAttempts;
+  readonly stoppedAttempts: Set<string>;
+  readonly earlier: EarlierHandOvers;
+  readonly asking: Set<string>;
+  stoppedAt: number | undefined;
+  handoff: Promise<void>;
+  readonly waitingHandoffs: Map<FrameClaim, (() => void) | undefined>;
+  readonly pendingInputs: Map<FrameClaim, PendingDispatchInput>;
+  readonly heldInputs: Map<FrameClaim, PendingDispatchInput>;
+  readonly held: HeldMessages;
+  readonly works: WeakSet<DeliveryWork<unknown>>;
+  subscription: InboundSubscription | undefined;
+  subagentDirect: boolean | undefined;
+  missing: string | undefined;
+  isMoved: boolean;
+  /** The epoch of the registration the listener accepted last, until a refusal or a new epoch. */
+  attachedEpoch: ReturnType<ConsumerDelivery["epoch"]> | undefined;
+}
+
+function mayRepeatCard(owner: SubagentMailOwner, identity: HandledIdentity): boolean {
+  return owner.earlier.cards.some((card) => mayRepeat(card, identity));
+}
+
+function earlierAttempts(
+  { attempts, earlier }: Pick<Relay, "attempts" | "earlier">,
+  identity: HandledIdentity
+): readonly number[] {
+  const { person } = identity;
+  if (person === undefined) return [];
+  const isKept = attempts.has(handledAttemptKey(person.id, person.attempt));
+  return earlier.attempts.flatMap((held) =>
+    held.person !== undefined &&
+    ((isKept && isSameAttempt(held, identity)) ||
+      (held.person.attempt < person.attempt && mayRepeat(held, identity)))
+      ? [held.person.attempt]
+      : []
+  );
+}
+
+interface OpenedRecords {
+  readonly records: RecordRuntime;
+  readonly view: RecordView;
+  readonly startsFirst: boolean;
+}
+
+interface RelayScope {
+  readonly vars: EnvoyExtensionState;
+  readonly session: string;
+}
+
+function relayOf(scope: RelayScope): Relay | undefined {
+  const { vars, session } = scope;
+  return [vars.relay, vars.stoppedRelay].find((owner) => owner?.sessionID === session);
+}
+
+function recordsFor(scope: RelayScope): RecordRuntime | undefined {
+  const { way } = scope.vars;
+  return way?.sessionID === scope.session ? way.records : relayOf(scope)?.records;
+}
+
+function sessionRecords(scope: RelayScope): RecordRuntime | undefined {
+  const opening = scope.vars.openingRecords;
+  return recordsFor(scope) ?? (opening?.binding.sessionId === scope.session ? opening : undefined);
+}
+
+function movedBtwFor(
+  scope: Pick<PersonTurnsPart, "movedBtwFile"> & {
+    readonly rendered: RenderInboundResult;
+    readonly relayed: ConsumerFrame;
+    readonly session: string;
+  }
+): MovableBtw | undefined {
+  const { movedBtwFile, rendered, relayed, session } = scope;
+  if (rendered.skip || rendered.delivery?.mode !== "btw") return undefined;
+  const eventID = rendered.envelope?.event_id;
+  const file = movedBtwFile(
+    session,
+    eventID === undefined ? `frame:${relayed.streamID}:${relayed.streamSeq}` : `event:${eventID}`
+  );
+  return { delivery: rendered.delivery, file };
+}
+
+function movedBtwReceiptStep(
+  scope: Pick<PersonTurnsPart, "readMovedBtw" | "replyToMovedBtw" | "settleMovedBtw"> & {
+    readonly logger: EnvoyExtensionSetup["logger"];
+    readonly owner: Relay;
+    readonly relayed: ConsumerFrame;
+    readonly session: string;
+    readonly movable: MovableBtw | undefined;
+  }
+): { readonly result: Promise<void> | undefined } | undefined {
+  const {
+    readMovedBtw,
+    replyToMovedBtw,
+    settleMovedBtw,
+    logger,
+    owner,
+    relayed,
+    session,
+    movable,
+  } = scope;
+  if (movable !== undefined) {
+    const { delivery, file } = movable;
+    let receipt: MovedBtwReceipt | undefined;
+    try {
+      receipt = readMovedBtw(file);
+    } catch (error) {
+      logger.warn("envoy: could not read a moved BTW receipt", {
+        error: messageFor(error),
+      });
+      relayed.nak("other");
+      return { result: undefined };
+    }
+    if (receipt === "answered") {
+      relayed.done();
+      owner.delivery.persist();
+      return { result: undefined };
+    }
+    if (receipt === "pending") {
+      return { result: settleMovedBtw(owner, relayed, replyToMovedBtw(session, delivery, file)) };
+    }
+  }
+  return undefined;
+}
+
+function movedBtwReturn(
+  scope: Pick<PersonTurnsPart, "rememberMovedBtw" | "replyToMovedBtw"> & {
+    readonly relayOpen: (owner: Relay) => boolean;
+    readonly sessionStays: (owner: Relay) => boolean;
+    readonly owner: Relay;
+    readonly relayed: HandledFrame;
+    readonly session: string;
+    readonly claim: RelayDeliveryClaim | undefined;
+    readonly movable: MovableBtw | undefined;
+  }
+): (() => boolean) | undefined {
+  const {
+    rememberMovedBtw,
+    replyToMovedBtw,
+    relayOpen,
+    sessionStays,
+    owner,
+    relayed,
+    session,
+    claim,
+    movable,
+  } = scope;
+  return claim !== undefined && movable !== undefined && !relayed.late
+    ? () => {
+        if (relayOpen(owner)) return false;
+        if (releaseWaitingHandoff({ owner, claim }) && !sessionStays(owner)) {
+          rememberMovedBtw(movable.file, "pending");
+          void replyToMovedBtw(session, movable.delivery, movable.file);
+        }
+        return true;
+      }
+    : undefined;
+}
+
+function controllerPerson(
+  publishedInterface: EnvoyExtensionSetup["publishedInterface"],
+  rendered: RenderInboundResult
+): string | undefined {
+  return publishedInterface?.roleClaim.controllerProcess === true &&
+    controllerInbound(rendered).kind === "person"
+    ? `user:${rendered.dispatchActor?.id}`
+    : undefined;
+}
+
+function controllerRequestCheck(
+  scope: Pick<ControllerRequestsPart, "checkControllerRequest"> & {
+    readonly publishedInterface: EnvoyExtensionSetup["publishedInterface"];
+    readonly owner: Relay;
+    readonly relayed: HandledFrame;
+    readonly claim: RelayDeliveryClaim | undefined;
+    readonly rendered: RenderInboundResult;
+    readonly input: PendingDispatchInput | undefined;
+  }
+): Promise<WholeBody | undefined> | undefined {
+  const { checkControllerRequest, publishedInterface, owner, relayed, claim, rendered, input } =
+    scope;
+  const person = controllerPerson(publishedInterface, rendered);
+  if (claim !== undefined && person !== undefined && rendered.delivery !== undefined) {
+    return checkControllerRequest(owner, relayed, claim, person, rendered.delivery, input);
+  }
+  return undefined;
+}
+
+function* awaited<T>(value: T): Generator<T, Awaited<T>, unknown> {
+  return (yield value) as Awaited<T>;
+}
+
+interface PersonTurnOutcome {
+  accepted: HandoffAcceptance | undefined;
+  input: PendingDispatchInput | undefined;
+  settledHere: boolean;
+}
+
+function newPendingInput(scope: {
+  readonly session: string;
+  readonly delivery: DispatchDelivery;
+  readonly identity: HandledIdentity;
+  readonly claim: RelayDeliveryClaim;
+  readonly work: DeliveryWork<unknown>;
+  readonly mayBeRepeat: PossibleRepeat;
+}): PendingDispatchInput {
+  const { session, delivery, identity, claim, work } = scope;
+  const cancellation = new AbortController();
+  const withdrawn = Promise.withResolvers<undefined>();
+  cancellation.signal.addEventListener("abort", () => withdrawn.resolve(undefined), {
+    once: true,
+  });
+  return {
+    address: { session_id: session, message_id: delivery.id, attempt: delivery.attempt },
+    cancellation,
+    withdrawn: withdrawn.promise,
+    claim,
+    identity,
+    delivery,
+    work,
+    mayBeRepeat: scope.mayBeRepeat,
+    isShell: false,
+    startWait: { since: Date.now(), waitedMs: 0 },
+    state: "reserved",
+  };
+}
+
+function takesCardsBack({ activeSessionContext }: EnvoyExtensionState): boolean {
+  return activeSessionContext?.withdrawsQueuedCards === true;
+}
+
+function handedTurn(input: PendingDispatchInput, via: HandedTurn["via"]): HandedTurn {
+  const { address, claim, identity, delivery, mayBeRepeat } = input;
+  return {
+    sessionID: address.session_id,
+    claim,
+    identity,
+    delivery,
+    via,
+    mayBeRepeat: mayBeRepeat !== "no",
+  };
+}
+
+const LINE_OF_UNKNOWN_ATTEMPT: HandledOutcome = {
+  kind: "passed-over",
+  shown: false,
+  reason: "the conversation holds this message, and Dispatch does not say in which attempt",
+};
+
+function* acceptPersonTurn(
+  scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts"> &
+    Pick<InboundDialPart, "underWay"> &
+    Pick<UnwrittenFramesPart, "unwritten"> &
+    Pick<DispatchReplyPart, "sendAnswer"> &
+    Pick<
+      PersonTurnsPart,
+      | "answers"
+      | "answerKey"
+      | "answerOnce"
+      | "refuseCommand"
+      | "holdCommand"
+      | "commandTimeLeft"
+      | "cancelReturnedShell"
+      | "commandKind"
+      | "shownAttemptOf"
+      | "recoverCommand"
+      | "acceptForHandoff"
+    > & {
+      readonly logger: EnvoyExtensionSetup["logger"];
+      readonly vars: EnvoyExtensionState;
+      readonly relayOpen: (owner: Relay) => boolean;
+      readonly closedRelayRefusal: () => CloseRefusal;
+      readonly owner: Relay;
+      readonly relayed: HandledFrame;
+      readonly rendered: RenderInboundResult;
+      readonly identity: HandledIdentity;
+      readonly session: string;
+      readonly held: PendingDispatchInput | undefined;
+      readonly claim: RelayDeliveryClaim | undefined;
+      readonly command: FrameCommand;
+    }
+): Generator<
+  unknown,
+  | {
+      readonly outcome: PersonTurnOutcome;
+      readonly acceptance: Promise<void> | undefined;
+    }
+  | undefined,
+  unknown
+> {
+  const {
+    acceptingDispatchAttempts,
+    underWay,
+    sendAnswer,
+    answers,
+    answerKey,
+    answerOnce,
+    refuseCommand,
+    holdCommand,
+    commandTimeLeft,
+    cancelReturnedShell,
+    commandKind,
+    shownAttemptOf,
+    recoverCommand,
+    acceptForHandoff,
+    unwritten,
+    logger,
+    vars,
+    relayOpen,
+    closedRelayRefusal,
+    owner,
+    relayed,
+    rendered,
+    identity,
+    session,
+    held,
+    claim,
+    command: { isCommand },
+  } = scope;
+  const outcome: PersonTurnOutcome = {
+    accepted: undefined,
+    input: undefined,
+    settledHere: false,
+  };
+  let acceptance: Promise<void> | undefined;
+  if (claim !== undefined && held !== undefined && isUserTurnCandidate(rendered)) {
+    const { address } = held;
+    const { delivery } = rendered;
+    const key = handledAttemptKey(address.message_id, address.attempt);
+    const scoped = answerKey(address);
+    const canWithdraw = typeof vars.activeSessionContext?.withdrawQueued === "function";
+    const endAs = (ended: HandledOutcome): void => {
+      releaseWaitingHandoff({ owner, claim });
+      void claim.settle(ended);
+    };
+    const readRecorded = async () => {
+      const mayOwnLine = await owner.records.mayOwnLine(identity);
+      const shown = await shownAttemptOf(owner, delivery).catch((error: unknown) => {
+        if (mayOwnLine && error instanceof StopUnreadError && error.refused) return undefined;
+        throw error;
+      });
+      const view = await owner.records.view();
+      if (!mayOwnLine) return { shown, view };
+      if (shown === undefined) return { shown, view, ended: LINE_OF_UNKNOWN_ATTEMPT };
+      if (shown.delivery.accepted_at == null) return { shown, view };
+      owner.records.took(identity);
+      const isTyped = !isCommand && queuedCommand(view, identity) === undefined;
+      return { shown, view, ended: isTyped ? await owner.records.shown(identity) : undefined };
+    };
+    const launches = (view: RecordView): boolean =>
+      isCommand || decideCommand(view, identity, rendered.envelope?.issued_at).kind === "launch";
+    const finishCommand = (answer: Promise<HandledOutcome>): void => {
+      relayed.release();
+      commandFinishFor({ logger, owner, claim, rendered, input: held })(answer);
+    };
+    const takeCommand = (accepted: HandoffAcceptance, kind: CommandKind): void => {
+      outcome.accepted = accepted;
+      holdCommand(owner, claim, accepted.delivery, address, kind);
+      if (!canWithdraw) return;
+      held.isShell = kind === "shell";
+      held.state = "accepted";
+      outcome.input = held;
+      reservePendingInput({ owner, claim, reserved: held });
+    };
+    const inFlight = acceptingDispatchAttempts.get(scoped);
+    if (inFlight !== undefined && !answers.has(scoped)) yield* awaited(inFlight);
+    if (held.cancellation.signal.aborted) return undefined;
+    const answering = answers.get(scoped);
+    if (answering !== undefined) {
+      finishCommand(answering);
+      return undefined;
+    }
+    const earlier = earlierAttempts(owner, identity);
+    const wasTaken = ({ accepted }: ShownAttempt): boolean =>
+      earlier.some((attempt) => accepted.includes(attempt));
+    if (
+      relayOpen(owner) &&
+      !owner.attempts.has(key) &&
+      held.mayBeRepeat === "until-read" &&
+      earlier.length > 0
+    ) {
+      const shown = yield* awaited(shownAttemptOf(owner, delivery).catch(() => undefined));
+      if (held.cancellation.signal.aborted) return undefined;
+      held.mayBeRepeat = shown === undefined || wasTaken(shown) ? "yes" : "no";
+    }
+    if (relayOpen(owner) && owner.attempts.has(key)) {
+      const { shown, view, ended } = yield* awaited(readRecorded());
+      if (held.cancellation.signal.aborted) return undefined;
+      const endedAs =
+        ended ?? (shown === undefined ? undefined : stopOutcome(shown, session, delivery));
+      if (shown !== undefined && held.mayBeRepeat !== "yes") {
+        held.mayBeRepeat = wasTaken(shown) ? "yes" : "no";
+      }
+      if (endedAs !== undefined) {
+        endAs(endedAs);
+        return undefined;
+      }
+      if (owner.stoppedAttempts.has(key)) {
+        if (shown?.delivery.reply_id != null) {
+          endAs({ kind: "withdrawn", shown: false, reason: WITHDRAWN_UNHANDED });
+          return undefined;
+        }
+        releaseWaitingHandoff({ owner, claim });
+        relayed.release();
+        yield* awaited(
+          unwritten.tellWithdrawn(address.message_id, {
+            sessionID: session,
+            claim,
+            identity,
+            delivery,
+            via: "typed",
+            mayBeRepeat: held.mayBeRepeat === "yes",
+          })
+        );
+        return undefined;
+      }
+      const queued = queuedCommand(view, identity);
+      const taken = shown?.delivery.accepted_at != null ? shown.body : undefined;
+      const body = queued?.command ?? taken ?? delivery.body;
+      const kind = commandKind(body);
+      const notAccepted = shown !== undefined && taken === undefined && queued === undefined;
+      if (notAccepted && !owner.earlier.cards.some((card) => isSameAttempt(card, identity))) {
+        owner.attempts.delete(key);
+      }
+      if (kind !== undefined && !notAccepted) {
+        const replying = answers.get(scoped);
+        cancelReturnedShell(scoped);
+        if (replying !== undefined) {
+          finishCommand(replying);
+        } else if (shown?.delivery.reply_id != null) {
+          releaseWaitingHandoff({ owner, claim });
+          void claim.settle({
+            kind: "answered-command",
+            shown: false,
+            answer: owner.records.answered(delivery),
+          });
+        } else if (queued === undefined && taken === undefined) {
+          return { outcome, acceptance };
+        } else if (!launches(view)) {
+          releaseWaitingHandoff({ owner, claim });
+          finishCommand(recoverCommand(owner, delivery));
+        } else if (commandTimeLeft(owner, address) <= 0) {
+          finishCommand(refuseCommand(delivery, address, COMMAND_LATE_REPLY, "not_sent"));
+        } else {
+          const waitedMs = COMMAND_START_LIMIT_MS - commandTimeLeft(owner, address);
+          held.startWait = { since: Date.now(), waitedMs };
+          const mode = queued?.identity.person?.mode ?? delivery.mode;
+          takeCommand(
+            {
+              delivery,
+              turn: { messageId: delivery.id, body, mode: mode === "aside" ? "aside" : "steer" },
+              resumed: true,
+            },
+            kind
+          );
+          return { outcome, acceptance };
+        }
+        return undefined;
+      }
+    }
+    if (relayOpen(owner)) {
+      const needsReservation = canWithdraw && !owner.attempts.has(key);
+      let storedShell = false;
+      if (needsReservation && commandKind(delivery.body) === "shell") {
+        const dispatch = yield* awaited(timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session));
+        const body =
+          dispatch === undefined
+            ? undefined
+            : yield* awaited(wholeCarriedBody(dispatch, delivery, session));
+        if (held.cancellation.signal.aborted) return undefined;
+        if (!relayOpen(owner)) {
+          releaseWaitingHandoff({ owner, claim });
+          relayed.nak(closedRelayRefusal());
+          return undefined;
+        }
+        storedShell = body !== undefined && commandKind(body.body) === "shell";
+      }
+      if (needsReservation) {
+        const isFull = pendingInputCount({ owner }) >= AGENT_STREAM_LIMITS.withdrawnMessages;
+        if (isFull && !storedShell) {
+          const error = `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`;
+          refuseOffWorker({
+            answerOnce,
+            sendAnswer,
+            underWay,
+            logger,
+            owner,
+            relayed,
+            claim,
+            delivery,
+            error,
+          });
+          return undefined;
+        }
+        held.isShell = storedShell;
+        outcome.input = held;
+        reservePendingInput({ owner, claim, reserved: held });
+      }
+      const accepting = acceptForHandoff(owner, rendered, held, relayed);
+      acceptingDispatchAttempts.set(scoped, accepting);
+      acceptance = (async () => {
+        try {
+          const result = await accepting;
+          if (held.cancellation.signal.aborted) {
+            outcome.settledHere = true;
+            return;
+          }
+          if (result !== undefined && "stopped" in result) {
+            outcome.settledHere = true;
+            endAs(result.stopped);
+            return;
+          }
+          outcome.accepted = result;
+          if (result === undefined) {
+            claim.releaseReservation();
+            owner.heldInputs.set(claim, held);
+            outcome.input = undefined;
+          } else if (outcome.input !== undefined && relayOpen(owner)) {
+            outcome.input.isShell = commandKind(result.turn.body) === "shell";
+            outcome.input.state = "accepted";
+          }
+        } finally {
+          acceptingDispatchAttempts.delete(scoped);
+          held.takeEnded?.();
+        }
+        const { accepted } = outcome;
+        if (held.cancellation.signal.aborted) {
+          outcome.settledHere = true;
+          return;
+        }
+        if (accepted === undefined || commandKind(accepted.turn.body) === undefined) return;
+        if (!relayOpen(owner)) return;
+        const launched = launches(await owner.records.view());
+        if (launched || held.cancellation.signal.aborted) return;
+        outcome.settledHere = true;
+        releaseWaitingHandoff({ owner, claim });
+        finishCommand(recoverCommand(owner, accepted.delivery));
+      })();
+      void acceptance.catch(() => undefined);
+    }
+  }
+  return { outcome, acceptance };
+}
+
+type RefusalScope = Pick<DispatchReplyPart, "sendAnswer"> &
+  Pick<PersonTurnsPart, "answerOnce"> & { readonly session: string };
+
+function postRefusal(
+  { answerOnce, sendAnswer, session }: RefusalScope,
+  delivery: DispatchDelivery,
+  error: string
+): Promise<HandledOutcome> {
+  const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
+  return answerOnce(address, async () => {
+    const end = await sendAnswer(delivery, session, { error });
+    return end.kind === "refused" ? failedOutcome(messageFor(end.error)) : refusedOutcome(error);
+  });
+}
+
+function dispatchRefusalFor(
+  scope: RefusalScope & { readonly claim: FrameClaim }
+): (delivery: DispatchDelivery, error: string) => Promise<void> {
+  return async (delivery: DispatchDelivery, error: string): Promise<void> => {
+    void scope.claim.settle(await postRefusal(scope, delivery, error));
+  };
+}
+
+function refuseOffWorker(
+  scope: Pick<DispatchReplyPart, "sendAnswer"> &
+    Pick<PersonTurnsPart, "answerOnce"> &
+    Pick<InboundDialPart, "underWay"> & {
+      readonly logger: EnvoyExtensionSetup["logger"];
+      readonly owner: Relay;
+      readonly relayed: HandledFrame;
+      readonly claim: FrameClaim;
+      readonly delivery: DispatchDelivery;
+      readonly error: string;
+    }
+): void {
+  const { answerOnce, sendAnswer, underWay, logger, owner, relayed, claim, delivery, error } =
+    scope;
+  const session = owner.sessionID;
+  releaseWaitingHandoff({ owner, claim });
+  relayed.release();
+  const refuse = dispatchRefusalFor({ answerOnce, sendAnswer, claim, session });
+  void underWay(session, () => refuse(delivery, error)).catch((failure: unknown) => {
+    logger.warn("envoy: the refusal of a person's message did not reach Dispatch", {
+      error: messageFor(failure),
+      messageID: delivery.id,
+    });
+    claim.release();
+  });
+}
+
+function commandFinishFor(scope: {
+  readonly logger: EnvoyExtensionSetup["logger"];
+  readonly owner: Relay;
+  readonly claim: RelayDeliveryClaim;
+  readonly rendered: RenderInboundResult;
+  readonly input: PendingDispatchInput | undefined;
+}): (answer: Promise<HandledOutcome | undefined>) => void {
+  const { logger, owner, claim, rendered, input } = scope;
+  return (answer: Promise<HandledOutcome | undefined>): void => {
+    void answer
+      .then((outcome) => {
+        if (outcome !== undefined) void claim.settle(outcome);
+        else if (!inputWithdrawn({ input })) claim.release();
+      })
+      .catch((error: unknown) => {
+        logger.warn("envoy: a command from Dispatch could not be settled", {
+          error: messageFor(error),
+          messageID: rendered.delivery?.id,
+        });
+        claim.release();
+      })
+      .finally(() => releaseWaitingHandoff({ owner, claim }));
+  };
+}
+
+function refusedDispatchDelivery(scope: {
+  readonly logger: EnvoyExtensionSetup["logger"];
+  readonly publishedInterface: EnvoyExtensionSetup["publishedInterface"];
+  readonly rendered: RenderInboundResult;
+  readonly claim: RelayDeliveryClaim;
+  readonly offWorker: (work: () => Promise<void>) => void;
+  readonly refuse: (delivery: DispatchDelivery, error: string) => Promise<void>;
+}): boolean {
+  const { logger, publishedInterface, rendered, claim, offWorker, refuse } = scope;
+  if (rendered.rejectedDelivery !== undefined) {
+    logger.warn(
+      `envoy: rejecting malformed Dispatch targeted delivery ${rendered.rejectedDelivery.id}`
+    );
+    const rejected = rendered.rejectedDelivery;
+    offWorker(() => refuse(rejected, "Invalid Dispatch targeted delivery frame"));
+  } else if (
+    rendered.malformedDelivery === true &&
+    publishedInterface?.roleClaim.controllerProcess !== true
+  ) {
+    logger.warn("envoy: dropping malformed Dispatch targeted delivery without a reply address");
+    void claim.settle({
+      kind: "passed-over",
+      shown: false,
+      reason: "the targeted delivery names no reply address",
+    });
+  } else {
+    return false;
+  }
+  return true;
+}
+
+async function sideQuestionAnswered(session: string, delivery: DispatchDelivery): Promise<boolean> {
+  try {
+    const shown = await readAttempt(
+      (timeoutMs) => timedDispatchClient(timeoutMs, () => session),
+      session,
+      delivery
+    );
+    return shown?.delivery.reply_id != null;
+  } catch (error) {
+    if (error instanceof StopUnreadError && error.refused) return false;
+    throw error;
+  }
+}
+
+function showLateBtw(
+  scope: Pick<PersonTurnsPart, "noteBtw"> & {
+    readonly vars: EnvoyExtensionState;
+    readonly relayed: HandledFrame;
+    readonly rendered: RenderInboundResult;
+    readonly envelope: RenderInboundResult["envelope"];
+    readonly showCard: (
+      content: string | readonly ContentBlock[],
+      deliverAs: CardDelivery
+    ) => "queued" | "closed";
+  }
+): void {
+  const { noteBtw, vars, relayed, rendered, envelope, showCard } = scope;
+  if (vars.shuttingDown) {
+    relayed.nak("shutdown");
+    return;
+  }
+  noteBtw(envelope?.event_id);
+  showCard(`${storedText(rendered.content, relayed.storedAt)}\n${LATE_BTW_NOTE}`, "inert");
+}
+
+function startBtwSideTurn(
+  scope: Pick<DispatchReplyPart, "sendAnswer"> &
+    Pick<PersonTurnsPart, "answerOnce"> & {
+      readonly vars: EnvoyExtensionState;
+      readonly owner: Relay;
+      readonly claim: RelayDeliveryClaim;
+      readonly session: string;
+      readonly delivery: DispatchDelivery;
+      readonly noted: Promise<boolean>;
+      readonly offWorker: (work: () => Promise<void>) => void;
+      readonly refuse: (delivery: DispatchDelivery, error: string) => Promise<void>;
+    }
+): void {
+  const {
+    answerOnce,
+    sendAnswer,
+    vars,
+    owner,
+    claim,
+    session,
+    delivery,
+    noted,
+    offWorker,
+    refuse,
+  } = scope;
+  const answer = sideTurn(vars.activeSessionContext);
+  if (answer === undefined) {
+    offWorker(() => refuse(delivery, "This OMP host does not support BTW delivery"));
+  } else {
+    offWorker(async () => {
+      const address = {
+        session_id: session,
+        message_id: delivery.id,
+        attempt: delivery.attempt,
+      };
+      const answering = answerOnce(address, async () => {
+        if (!(await noted))
+          throw new Error("the session was left before its side question was asked");
+        const ask = sideTurn(vars.activeSessionContext) ?? answer;
+        const result = await ask({ prompt: delivery.body }).then(
+          ({ replyText }) => ({ body: replyText }),
+          (error: unknown) => ({ error: messageFor(error) })
+        );
+        const end = await sendAnswer(delivery, session, result);
+        if (end.kind === "refused") return failedOutcome(messageFor(end.error));
+        if ("error" in result) return refusedOutcome(result.error);
+        return {
+          kind: "answered-side-question",
+          shown: true,
+          answer: owner.records.answered(delivery),
+        };
+      });
+      if (await noted.catch(() => false)) void claim.settle(await answering);
+    });
+  }
+}
+
+function cardPictures(scope: {
+  readonly rendered: RenderInboundResult;
+  readonly session: string;
+}): ReturnType<typeof withDeliveredPictures> {
+  const { rendered, session } = scope;
+  return withDeliveredPictures(
+    rendered.content,
+    rendered.pictures ?? [],
+    () => timedDispatchClient(DELIVERY_PICTURES_TIMEOUT_MS, () => session),
+    true,
+    shownPictures(session)
+  );
+}
+
+function* askArmingFor(
+  scope: Pick<PersonTurnsPart, "isHumanDispatchCard"> & {
+    readonly vars: EnvoyExtensionState;
+    readonly rendered: RenderInboundResult;
+    readonly session: string;
+    readonly armAskAwarenessForPersonInput: EnvoyExtensionLater["armAskAwarenessForPersonInput"];
+  }
+): Generator<ReturnType<EnvoyExtensionLater["armAskAwarenessForPersonInput"]>, void, unknown> {
+  const { isHumanDispatchCard, vars, rendered, session, armAskAwarenessForPersonInput } = scope;
+  if (isHumanDispatchCard(rendered)) {
+    yield armAskAwarenessForPersonInput(vars.activeSessionContext, session);
+  }
+}
+
+function inputWithdrawn(scope: {
+  readonly input: PendingDispatchInput | undefined;
+}): boolean | undefined {
+  const { input } = scope;
+  return input?.cancellation.signal.aborted;
+}
+
+function personTurnPictures(scope: {
+  readonly relayOpen: (owner: Relay) => boolean;
+  readonly owner: Relay;
+  readonly turn: AcceptedUserTurn;
+  readonly session: string;
+  readonly input: PendingDispatchInput | undefined;
+}): Promise<Awaited<ReturnType<typeof withDeliveredPictures>> | undefined> | undefined {
+  const { relayOpen, owner, turn, session, input } = scope;
+  const pictures = relayOpen(owner)
+    ? withDeliveredPictures(
+        turn.body,
+        pictureAddresses(turn.body),
+        () => timedDispatchClient(DELIVERY_PICTURES_TIMEOUT_MS, () => session),
+        false,
+        shownPictures(session)
+      )
+    : undefined;
+  return pictures === undefined
+    ? undefined
+    : input === undefined
+      ? pictures
+      : Promise.race([pictures, input.withdrawn]);
+}
+
+function* handPersonTurn(
+  scope: Pick<PersonTurnsPart, "commandKind" | "runTypedInput" | "sendCommandOutcome"> &
+    Pick<DispatchTurnsAndAsksPart, "notedSessionIDs"> &
+    Pick<ShownPicturesPart, "markPicturesShown"> &
+    Pick<UnwrittenFramesPart, "unwritten"> & {
+      readonly pi: EnvoyExtensionSetup["pi"];
+      readonly logger: EnvoyExtensionSetup["logger"];
+      readonly relayOpen: (owner: Relay) => boolean;
+      readonly owner: Relay;
+      readonly session: string;
+      readonly identity: HandledIdentity;
+      readonly claim: RelayDeliveryClaim;
+      readonly accepted: AcceptedUserTurnDelivery;
+      readonly turn: AcceptedUserTurn;
+      readonly input: PendingDispatchInput | undefined;
+      readonly mayBeRepeat: boolean;
+      readonly startCommand: StartCommand;
+      readonly delivery: Awaited<ReturnType<typeof withDeliveredPictures>> | undefined;
+      readonly returnSend: (() => void) | undefined;
+      readonly open: boolean;
+      readonly sendUserInput: EnvoyExtensionSetup["pi"]["sendUserInput"];
+      readonly goBack: () => void;
+      readonly offWorker: (work: () => Promise<void>) => void;
+    }
+): Generator<Promise<void>, void, unknown> {
+  const {
+    commandKind,
+    runTypedInput,
+    sendCommandOutcome,
+    notedSessionIDs,
+    markPicturesShown,
+    unwritten,
+    pi,
+    logger,
+    relayOpen,
+    owner,
+    session,
+    identity,
+    claim,
+    accepted,
+    turn,
+    input,
+    mayBeRepeat,
+    startCommand,
+    delivery,
+    returnSend,
+    open,
+    sendUserInput,
+    goBack,
+    offWorker,
+  } = scope;
+  if (delivery === undefined || !open) {
+    returnSend?.();
+    goBack();
+    return;
+  }
+  if (sendUserInput !== undefined && commandKind(turn.body) === "slash") {
+    holdWaitingHandoff({ owner, claim, onReturn: returnSend });
+    yield startCommand("slash", turn.body);
+    if (inputWithdrawn({ input })) return;
+    const onReturn = takeWaitingHandoff({ owner, claim });
+    if (!relayOpen(owner)) {
+      onReturn?.();
+      goBack();
+      return;
+    }
+  }
+  owner.heldInputs.delete(claim);
+  if (input !== undefined) input.state = "handed";
+  const isCommand = commandKind(turn.body) !== undefined;
+  const isRepeat = mayBeRepeat && !isCommand;
+  const said = isRepeat ? `${turn.body}\n${MAY_BE_A_REPEAT}` : turn.body;
+  const content = isRepeat ? withRepeatNote(delivery.content) : delivery.content;
+  if (sendUserInput === undefined) {
+    const refusal = typedInputAnswer(turn, { hostVersion: VERSION });
+    if (refusal !== undefined) {
+      offWorker(async () => {
+        const failed = await sendCommandOutcome(accepted.delivery, session, refusal);
+        void claim.settle(
+          failed ?? refusedOutcome(refusal.body ?? "this host cannot run commands")
+        );
+      });
+      return;
+    }
+    noteInjectedUserTurn(session, said, turn.messageId);
+    notedSessionIDs.add(session);
+    void Promise.resolve(
+      pi.sendUserMessage(content, {
+        ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
+      })
+    ).catch((error: unknown) =>
+      logger.warn(`envoy: Oh My Pi dropped the message ${turn.messageId} before its turn began`, {
+        error: messageFor(error),
+      })
+    );
+    markPicturesShown(shownPictures(session), delivery.shown);
+    unwritten.awaitTurn(turn.messageId, {
+      sessionID: session,
+      identity,
+      claim,
+      via: "text",
+      delivery: accepted.delivery,
+      mayBeRepeat,
+    });
+  } else {
+    unwritten.awaitTurn(turn.messageId, {
+      sessionID: session,
+      identity,
+      claim,
+      via: "typed",
+      delivery: accepted.delivery,
+      mayBeRepeat,
+      isCommand,
+    });
+    runTypedInput(
+      owner,
+      sendUserInput,
+      identity,
+      accepted.delivery,
+      isRepeat ? { ...turn, body: said } : turn,
+      { content, pictures: delivery.shown },
+      input
+    );
+  }
+}
+
+function btwEventSeen(
+  scope: Pick<PersonTurnsPart, "btwEvents"> & { readonly eventID: string }
+): boolean {
+  const { btwEvents, eventID } = scope;
+  return btwEvents.has(eventID);
+}
+
+function installDelivery(
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
+    DispatchTurnsAndAsksPart &
+    ShownPicturesPart &
+    InboundDialPart &
+    DispatchReplyPart &
+    CardsPart &
+    UnwrittenFramesPart &
+    PersonTurnsPart &
+    ControllerRequestsPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    continuedBy,
+    pi,
+    logger,
+    notify,
+    publishedInterface,
+    inbound,
+    active,
+    requireEnvoy,
+    sessionRegistry,
+    recordOwner,
+    inbox,
+    acceptingDispatchAttempts,
+    notedSessionIDs,
+    markPicturesShown,
+    ensureConnection,
+    underWay,
+    postDispatchReply,
+    sendAnswer,
+    stopAnswers,
+    sendCommandOutcome,
+    cardNotShown,
+    unwritten,
+    sendNotice,
+    btwEvents,
+    noteBtw,
+    answers,
+    answerKey,
+    answerOnce,
+    refuseCommand,
+    commandTimeLeft,
+    checkCommandTime,
+    cancelReturnedShell,
+    holdCommand,
+    runShellCommandTurn,
+    runTypedInput,
+    isHumanDispatchCard,
+    commandKind,
+    heldByRecords,
+    relayDispatch,
+    shownAttemptOf,
+    movedBtwFile,
+    readMovedBtw,
+    rememberMovedBtw,
+    replyToMovedBtw,
+    settleMovedBtw,
+    sessionStays,
+    acceptForHandoff,
+    recoverCommand,
+    checkControllerRequest,
+  } = scope;
+  const heldMessagesOf = heldMessagesOfSessions();
+  const heldBy = (sessionID: string): HeldMessages =>
+    heldMessagesOf({
+      sessionID,
+      dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => sessionID),
+      log: (message, detail) => logger.warn(message, detail),
+      startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
+    });
+  const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+    later.hostSessionID(...args);
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+  const registerSession: EnvoyExtensionLater["registerSession"] = (...args) =>
+    later.registerSession(...args);
+  const inTopicTurns: EnvoyExtensionLater["inTopicTurns"] = (...args) =>
+    later.inTopicTurns(...args);
+  const armAskAwarenessForPersonInput: EnvoyExtensionLater["armAskAwarenessForPersonInput"] = (
+    ...args
+  ) => later.armAskAwarenessForPersonInput(...args);
+  const createRelayDeliveryClaim = (owner: Relay, relayed: HandledFrame): RelayDeliveryClaim => {
+    let handing = false;
     let releasedWhileHanding = false;
-    const claim: DeliveryClaim = {
-      settle: () => {
-        held.settle();
-        relayed.done();
-        relay?.delivery.persist();
+    let finished = false;
+    let correction: PromiseWithResolvers<HandledOutcome> | undefined;
+    const claim: RelayDeliveryClaim = {
+      releaseReservation: () => {
+        owner.pendingInputs.delete(claim);
+        owner.heldInputs.delete(claim);
+      },
+      settle: async (outcome) => {
+        claim.releaseReservation();
+        correction?.resolve(outcome);
+        if (!finished) {
+          finished = true;
+          relayed.complete(outcome);
+        }
+        return (await relayed.savedKind) === outcome.kind;
+      },
+      reopen: () => {
+        correction = Promise.withResolvers<HandledOutcome>();
+        relayed.correct(correction.promise);
       },
       release: () => {
-        held.release();
+        claim.releaseReservation();
+        correction?.reject(new FrameReturnedError("claim_release"));
+        if (finished) return;
+        finished = true;
         if (handing) releasedWhileHanding = true;
-        else relayed.nak();
+        else relayed.nak("claim_release");
+      },
+      handoff: async (work) => {
+        handing = true;
+        try {
+          await work();
+        } catch (error) {
+          releasedWhileHanding = false;
+          throw error;
+        } finally {
+          handing = false;
+          if (releasedWhileHanding) relayed.nak("claim_release");
+        }
       },
     };
-    // A repeat of a frame this session was shown before a restart, which the in-memory claim
-    // cannot know of: the delivery ledger, rebuilt from the transcript, holds it.
-    if (identity !== undefined && ledger?.delivered(identity) === true) {
-      claim.settle();
-      return;
+    return claim;
+  };
+
+  const renderFrame = (
+    { data, subject, late }: Pick<ConsumerFrame, "data" | "subject" | "late">,
+    session: string,
+    wholeBody?: WholeBody
+  ) =>
+    renderInbound(data, session, subject, wholeBody, {
+      skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
+      late,
+    });
+
+  const wentBack = returnsLog((line) => logger.warn(`envoy: ${line}`));
+  const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
+    const session = owner.sessionID;
+    later.checkIns.inbound(relayed.data, session);
+    const rendered = renderFrame(relayed, session);
+    const eventID = rendered.envelope?.event_id;
+    const movable = movedBtwFor({ movedBtwFile, rendered, relayed, session });
+    const movedBtw = movedBtwReceiptStep({
+      readMovedBtw,
+      replyToMovedBtw,
+      settleMovedBtw,
+      logger,
+      owner,
+      relayed,
+      session,
+      movable,
+    });
+    const endCopy = isTargetedPost(rendered.delivery)
+      ? holdAttempt(owner.seen, rendered.delivery, rendered.envelope?.issued_at)
+      : undefined;
+    if (movedBtw !== undefined) return movedBtw.result;
+    const identity = frameIdentity(session, rendered, relayed);
+    const onNative = vars.way?.transport.untilEnded(identity);
+    if (onNative !== undefined) {
+      relayed.release();
+      await onNative;
     }
-    // A payload the card could not lay out is shown as the text its sender sent: said once, for
-    // the frame this session is shown, and never for a repeat the checks above answered.
+    const placed = Promise.withResolvers<void>();
+    const admitted = Promise.withResolvers<void>();
+    const effect = Promise.withResolvers<HandledOutcome>();
+    for (const { promise } of [admitted, effect]) promise.catch(() => undefined);
+    let handed = false;
+    let ended = false;
+    let corrected: Promise<void> | undefined;
+    const fail = (error: unknown): void => {
+      ended = true;
+      admitted.reject(error);
+      effect.reject(error);
+    };
+    let begin: BeginCommand | undefined;
+    const command: FrameCommand = {
+      isCommand:
+        !rendered.skip &&
+        isUserTurnCandidate(rendered) &&
+        commandKind(rendered.delivery.body) !== undefined,
+      start: async (kind, text) => {
+        const { delivery } = rendered;
+        if (delivery === undefined || begin === undefined)
+          throw new Error("only a person's message starts a command");
+        const address = {
+          session_id: session,
+          message_id: delivery.id,
+          attempt: delivery.attempt,
+        };
+        checkCommandTime(owner, input);
+        await begin(text);
+        if (kind === "shell") claim?.releaseReservation();
+        await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
+        checkCommandTime(owner, input);
+      },
+    };
+    const handOver = (begins: BeginCommand): DeliveryWork<HandledOutcome> => {
+      begin = begins;
+      if (!ended) {
+        void underWay(session, () =>
+          handFrame(owner, frame, rendered, identity, claim, input, movable, command)
+        ).then(() => {
+          handed = true;
+          frame.release();
+          placed.resolve();
+        }, fail);
+      }
+      return { admitted: admitted.promise, effect: effect.promise };
+    };
+    const work = owner.records.deliver({
+      identity,
+      signal: owner.closing.signal,
+      effect: handOver,
+      waitsForRecords: () =>
+        input === undefined ? () => undefined : owner.held.holds(input.claim),
+      ...(command.isCommand && {
+        command: {
+          text: rendered.delivery?.body ?? "",
+          authoritativeCreatedAt: rendered.envelope?.issued_at,
+          withStart: async (reserve: () => Promise<void>) => handOver(reserve),
+        },
+      }),
+      recoverCommand: () => ({
+        admitted: Promise.resolve(),
+        effect: recoverCommand(owner, rendered.delivery),
+      }),
+      ...(isUserTurnCandidate(rendered) && {
+        tellHidden: () =>
+          postRefusal(
+            { answerOnce, sendAnswer, session },
+            rendered.delivery,
+            SHOWN_BEFORE_UPDATE_REFUSAL
+          ),
+      }),
+    });
+    void work.effect.then(
+      ({ kind }) => {
+        if (kind === "withdrawn") endCopy?.();
+      },
+      () => endCopy?.()
+    );
+    const frame: HandledFrame = {
+      ...relayed,
+      savedKind: work.effect.then(
+        ({ kind }) => kind,
+        () => undefined
+      ),
+      release: () => admitted.resolve(),
+      complete: (outcome) => {
+        ended = true;
+        admitted.resolve();
+        effect.resolve(outcome);
+        if (vars.stoppedRelay === owner && transcriptSessionID() === session) {
+          void owner.records.complete(identity, outcome).catch(() => undefined);
+        }
+      },
+      correct: (told) => {
+        told.catch(() => undefined);
+        corrected = work.effect.then(async ({ kind }) => {
+          if (kind === "withdrawn") await owner.records.complete(identity, await told);
+        });
+        corrected.catch(() => undefined);
+      },
+      nak: (refusal = "other") => {
+        relayed.nak(refusal);
+        fail(new FrameReturnedError(refusal));
+      },
+    };
+    const claim = rendered.skip ? undefined : createRelayDeliveryClaim(owner, frame);
+    let input: PendingDispatchInput | undefined;
+    if (claim !== undefined && isUserTurnCandidate(rendered)) {
+      const { delivery } = rendered;
+      input = newPendingInput({
+        session,
+        delivery,
+        identity,
+        claim,
+        work,
+        mayBeRepeat: mayRepeatCard(owner, identity)
+          ? "yes"
+          : earlierAttempts(owner, identity).length > 0
+            ? "until-read"
+            : "no",
+      });
+      if (!owner.works.has(work)) {
+        owner.heldInputs.set(claim, input);
+        const unqueued = owner.held.queued(claim);
+        void admitted.promise.then(unqueued, unqueued);
+        void work.effect.then(unqueued, unqueued);
+      }
+    }
+    owner.works.add(work);
+    relayed.release();
+    void work.effect
+      .finally(() => {
+        if (claim !== undefined) owner.heldInputs.delete(claim);
+      })
+      .then(() => corrected)
+      .then(
+        () => {
+          failedFrames.delete(eventID ?? "");
+          relayed.done();
+          if (handed) owner.delivery.persist();
+          placed.resolve();
+        },
+        (error: unknown) => {
+          if (owner.closing.signal.aborted) relayed.nak(closedRelayRefusal());
+          else if (error instanceof FrameReturnedError) relayed.nak(error.refusal);
+          else if (error instanceof StopUnreadError && !error.refused) {
+            wentBack(session, error);
+            relayed.nak("other");
+          } else if (handed) relayed.nak("other");
+          else {
+            failedFrames.set(eventID ?? "", identity);
+            placed.reject(error);
+            return;
+          }
+          placed.resolve();
+        }
+      );
+    await placed.promise;
+  };
+
+  const handFrame = async (
+    owner: Relay,
+    relayed: HandledFrame,
+    first: RenderInboundResult,
+    identity: HandledIdentity,
+    claim: RelayDeliveryClaim | undefined,
+    held: PendingDispatchInput | undefined,
+    movable: MovableBtw | undefined,
+    command: FrameCommand
+  ): Promise<void> => {
+    const session = owner.sessionID;
+    let rendered = first;
+    const returnBtw = movedBtwReturn({
+      rememberMovedBtw,
+      replyToMovedBtw,
+      relayOpen,
+      sessionStays,
+      owner,
+      relayed,
+      session,
+      claim,
+      movable,
+    });
+    if (claim !== undefined) owner.waitingHandoffs.set(claim, returnBtw);
+    try {
+      const checking = controllerRequestCheck({
+        checkControllerRequest,
+        publishedInterface,
+        owner,
+        relayed,
+        claim,
+        rendered,
+        input: held,
+      });
+      if (checking !== undefined) {
+        const checked = await checking;
+        if (inputWithdrawn({ input: held })) return;
+        if (checked === undefined) {
+          if (claim !== undefined) owner.heldInputs.delete(claim);
+          return;
+        }
+        rendered = renderFrame(relayed, session, checked);
+      }
+      const turnSteps = acceptPersonTurn({
+        acceptingDispatchAttempts,
+        underWay,
+        sendAnswer,
+        answers,
+        answerKey,
+        answerOnce,
+        refuseCommand,
+        holdCommand,
+        commandTimeLeft,
+        cancelReturnedShell,
+        commandKind,
+        shownAttemptOf,
+        recoverCommand,
+        acceptForHandoff,
+        unwritten,
+        logger,
+        vars,
+        relayOpen,
+        closedRelayRefusal,
+        owner,
+        relayed,
+        rendered,
+        identity,
+        session,
+        held,
+        claim,
+        command,
+      });
+      let step = turnSteps.next();
+      while (step.done !== true) {
+        let sent: unknown;
+        try {
+          sent = await step.value;
+        } catch (error) {
+          step = turnSteps.throw(error);
+          continue;
+        }
+        step = turnSteps.next(sent);
+      }
+      if (step.value === undefined) {
+        if (claim !== undefined) owner.heldInputs.delete(claim);
+        return;
+      }
+      const { outcome, acceptance } = step.value;
+      const removal = removalIn(rendered, relayed);
+      if (removal !== undefined) {
+        relayed.release();
+        await owner.followsBack.promise;
+      }
+      const handoff = owner.handoff.then(async () => {
+        await acceptance;
+        if (outcome.settledHere) return;
+        if (returnBtw?.() === true) return;
+        if (removal !== undefined && relayOpen(owner)) await owner.removals.carryOut(removal);
+        if (outcome.accepted === undefined && !relayOpen(owner)) {
+          if (claim !== undefined) owner.waitingHandoffs.delete(claim);
+          relayed.nak(closedRelayRefusal());
+          if (!vars.shuttingDown && claim !== undefined && rendered.delivery !== undefined) {
+            cardNotShown(session, identity);
+          }
+          return;
+        }
+        if (claim === undefined) {
+          relayed.complete({
+            kind: "passed-over",
+            shown: false,
+            reason: "the event shows to nobody in this session",
+          });
+          return;
+        }
+        if (outcome.accepted === undefined && returnBtw === undefined)
+          owner.waitingHandoffs.delete(claim);
+        return handDelivery(
+          owner,
+          relayed,
+          rendered,
+          identity,
+          claim,
+          outcome.accepted,
+          command.start,
+          returnBtw,
+          outcome.input,
+          held,
+          held === undefined ? mayRepeatCard(owner, identity) : held.mayBeRepeat === "yes"
+        );
+      });
+      owner.handoff = handoff.catch(() => undefined);
+      relayed.release();
+      await handoff;
+    } catch (error) {
+      if (claim !== undefined) {
+        owner.waitingHandoffs.delete(claim);
+        claim.releaseReservation();
+      }
+      logger.warn(`envoy: failed to deliver envelope ${rendered.envelope?.event_id ?? "unknown"}`, {
+        error: messageFor(error),
+      });
+      throw error;
+    }
+  };
+
+  const handDelivery = async (
+    owner: Relay,
+    relayed: HandledFrame,
+    initial: RenderInboundResult,
+    identity: HandledIdentity,
+    claim: RelayDeliveryClaim,
+    accepted: HandoffAcceptance | undefined,
+    startCommand: StartCommand,
+    returnBtw: (() => boolean) | undefined,
+    input: PendingDispatchInput | undefined,
+    held: PendingDispatchInput | undefined,
+    mayBeRepeat: boolean
+  ): Promise<void> => {
+    const session = owner.sessionID;
+    let rendered = initial;
+    const envelope = rendered.envelope;
     if (rendered.payloadShownAsText !== undefined) {
       logger.warn(
         "envoy: a message's payload is shown as its text; the card could not lay it out",
@@ -2269,374 +5509,572 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       );
     }
-    // A body is bounded block by block, so one event can carry its first part alone, and an
-    // event the bus refused carries none of it (`cutItem`). The agent is prompted with the
-    // whole body the comment or message route answers, read as the session the frame is
-    // addressed to and through that session's own Dispatch; with no Dispatch configured, or a
-    // read that fails, it keeps what the event carried and the note that says so. This runs
-    // after the receipt and after every drop above, so no acknowledgement waits on it and no
-    // frame nobody sees costs a read. A switch landing in that read must not have this session
-    // read one person's message as another conversation, with that conversation's credential.
-    if (rendered.cutItem !== undefined) {
-      const dispatch = await timedDispatchClient(WHOLE_BODY_TIMEOUT_MS, () => session);
-      const body =
-        dispatch === undefined
-          ? undefined
-          : await wholeCarriedBody(dispatch, rendered.cutItem, session);
-      if (body !== undefined) rendered = renderInbound(raw, session, subject, body);
-    }
-    const envelope = rendered.envelope;
-    // The Dispatch message a card of this frame delivers to the session, which its `details` name
-    // (`handCard`): a targeted message's delivery, which Dispatch stores for the session. A
-    // targeted comment is no message the session's message list holds.
-    const deliveredMessage =
-      rendered.delivery?.resource === "message" ? rendered.delivery.id : undefined;
-    if (envelope !== undefined) noteInbox(envelope);
-    // The host wrote the frame, or handled it without writing anything: the ledger records it,
-    // so no redelivery shows it again, here or after a restart, and the claim is settled, so
-    // nothing waits on it. The record reaches the transcript of the session
-    // it was delivered in even while that session shuts down (`recordDeliveredFor`): a BTW
-    // answered as the session stops must not come back from a redelivery after its resume.
-    //
-    // That write lands only while the addressed session is the one this process writes its
-    // transcript to (`writeSessionID`); `recordDeliveredFor` makes that test itself, and answers
-    // false when the write it queued did not reach the host - the host moved while the write
-    // waited behind the writes before it, or the write failed - which would settle the claim
-    // with nothing written: the session's transcript would lose the delivery, and its resume
-    // would show the person's line again as a card. The write cannot be made from the
-    // conversation the host moved to, so the loss is logged instead of settled in silence.
-    const recordTaken = async (frame: DedupeIdentity): Promise<void> => {
-      // With no ledger at all, no session's record loses anything.
-      if (ledger === undefined || (await ledger.recordDeliveredFor(session, frame))) return;
-      logger.warn("envoy: a delivery was not recorded in the session it was addressed to", {
-        addressed: session,
-        eventID: frame.event_id,
-        open: sessionID,
-      });
-    };
-    const taken = async (): Promise<void> => {
-      if (identity !== undefined) await recordTaken(identity);
-      claim.settle();
-    };
-    // A delivery whose session is not the one open here any more: the accept below would spend
-    // the person's attempt, and whatever Dispatch then answered would be run and shown in the
-    // conversation the host moved to. So nothing is accepted and nothing is posted - Dispatch
-    // never recorded this attempt as taken - and the claim goes back: the relay answers `nak`,
-    // so the listener sends the frame again to the session it names and to no other, never
-    // answered by another session. The line below is what says here that a person's message
-    // went back unanswered.
-    // A card of such a frame goes back the same way, inside `UnwrittenFrames.sendCard`, which
-    // hands none to a session that is not open and leaves the pictures it carries unshown.
     const goBack = (): void => {
       logger.warn("envoy: a delivery was not taken here; the session it names is closed", {
         addressed: session,
         eventID: envelope?.event_id,
-        open: sessionID,
+        open: vars.sessionID,
       });
       claim.release();
     };
-    // An error reply means the agent was not handed the frame: Dispatch records the attempt
-    // failed, and a same-mode re-send of it must reach this session again, so the claim is
-    // released before the reply goes out. A BTW side turn adds nothing to the transcript, so
-    // running it again for that re-send repeats no work the session kept. A relay frame is done
-    // once the reply is posted: the re-send is a new frame.
-    const refuse = async (delivery: DispatchDelivery, error: string): Promise<void> => {
-      held.release();
-      await postDispatchReply(delivery, { error }, session);
-      relayed.done();
+    const showCard = (
+      content: string | readonly ContentBlock[],
+      deliverAs: CardDelivery
+    ): "queued" | "closed" => {
+      if (!relayOpen(owner)) {
+        cardNotShown(session, identity);
+        claim.release();
+        return "closed";
+      }
+      return unwritten.sendCard(
+        session,
+        content,
+        deliverAs,
+        identity,
+        claim,
+        rendered.delivery,
+        isUserTurnCandidate(rendered),
+        held === undefined || !takesCardsBack(vars) ? undefined : handedTurn(held, "card")
+      );
     };
-    // Runs a side turn or a Dispatch reply off the caller (the relay's queue), so the next frame
-    // is handed without waiting on it, held for the addressed session until it ends
-    // (`underWay`). One that throws is handled as a delivery that throws: its claim is released
-    // and the relay frame is done (a BTW is in the ledger already, so its redelivery would be
-    // dropped). Its warning, as each warning of this delivery's own, goes through the tell gate
-    // (`logger`), so a reply that fails once the stop has begun writes no line.
+    const untilAnswering = (): Promise<void> =>
+      owner.records.untilAnswering().catch((error: unknown) => {
+        if (relayOpen(owner)) throw error;
+      });
+    const refuse = dispatchRefusalFor({ answerOnce, sendAnswer, claim, session });
     const offWorker = (work: () => Promise<void>): void => {
-      relayed.release();
       void underWay(session, work).catch((error: unknown) => {
-        held.release();
         logger.warn(`envoy: failed to deliver envelope ${envelope?.event_id ?? "unknown"}`, {
           error: messageFor(error),
         });
-        relayed.done();
+        claim.release();
       });
     };
-    try {
-      if (rendered.rejectedDelivery !== undefined) {
-        logger.warn(
-          `envoy: rejecting malformed Dispatch targeted delivery ${rendered.rejectedDelivery.id}`
+    const finishCommand = commandFinishFor({ logger, owner, claim, rendered, input });
+    const endRefusedStart = async (
+      error: unknown,
+      delivery: DispatchDelivery
+    ): Promise<HandledOutcome | undefined> => {
+      const isRefused = error instanceof StartRefusedError;
+      if (!isRefused && !(error instanceof CommandLateError)) throw error;
+      if (isRefused && error.isTakenBack && inputWithdrawn({ input })) return undefined;
+      claim.releaseReservation();
+      releaseWaitingHandoff({ owner, claim });
+      if (isRefused && error.isTakenBack)
+        return { kind: "withdrawn", shown: false, reason: WITHDRAWN_UNHANDED };
+      if (isRefused) return await recoverCommand(owner, delivery);
+      const address = { session_id: session, message_id: delivery.id, attempt: delivery.attempt };
+      return await refuseCommand(delivery, address, COMMAND_LATE_REPLY, "not_sent");
+    };
+    return claim.handoff(async () => {
+      if (inputWithdrawn({ input })) return;
+      const shell =
+        accepted !== undefined && commandKind(accepted.turn.body) === "shell"
+          ? shellCommandFrom(accepted.turn.body)
+          : undefined;
+      if (accepted !== undefined && shell !== undefined) {
+        if (!relayOpen(owner)) {
+          takeWaitingHandoff({ owner, claim })?.();
+          goBack();
+          return;
+        }
+        if (envelope !== undefined) noteInbox(envelope);
+        finishCommand(
+          underWay(session, () =>
+            runShellCommandTurn(owner, identity, claim, accepted, shell, startCommand, input)
+          ).catch((error: unknown) => endRefusedStart(error, accepted.delivery))
         );
-        const rejected = rendered.rejectedDelivery;
-        offWorker(() => refuse(rejected, "Invalid Dispatch targeted delivery frame"));
-      } else if (rendered.malformedDelivery === true) {
-        logger.warn("envoy: dropping malformed Dispatch targeted delivery without a reply address");
-        claim.settle();
-      } else if (rendered.delivery?.mode === "btw" && relayed.late === true) {
-        // A BTW that arrives late (delivered before, or stored before this connection's epoch
-        // began) never starts a side turn: it is one inert card, as a replayed BTW is, written to
-        // the transcript and done then. Its answer, if any, is on Dispatch.
-        noteBtw(identity?.event_id);
-        unwritten.sendCard(
-          cardSession(),
-          `${storedText(rendered.content, relayed.storedAt)}\n${LATE_BTW_NOTE}`,
-          "inert",
-          identity,
+        return;
+      }
+      const cut = accepted === undefined ? rendered.cutItem : undefined;
+      const wasOpen = sessionOpen(session);
+      if (accepted === undefined) {
+        rendered = await renderWithWholeBody(
+          rendered,
+          session,
+          (ms) => timedDispatchClient(ms, () => session),
+          (whole) => renderFrame(relayed, session, whole)
+        );
+        if (!relayOpen(owner)) {
+          cardNotShown(session, identity);
+          claim.release();
+          return;
+        }
+        if (inputWithdrawn({ input: held })) return;
+        await untilAnswering();
+        if (inputWithdrawn({ input: held })) return;
+      }
+      if (returnBtw?.() === true) return;
+      if (envelope !== undefined && accepted === undefined) {
+        noteInbox(envelope);
+      }
+      if (
+        refusedDispatchDelivery({
+          logger,
+          publishedInterface,
+          rendered,
           claim,
-          deliveredMessage
+          offWorker,
+          refuse,
+        })
+      )
+        return;
+      const isAnswering =
+        rendered.delivery !== undefined &&
+        answers.has(
+          answerKey({
+            session_id: session,
+            message_id: rendered.delivery.id,
+            attempt: rendered.delivery.attempt,
+          })
         );
-      } else if (rendered.delivery?.mode === "btw") {
-        // A BTW is answered on Dispatch or refused there, never shown as a card: a redelivery
-        // must never come back as a card that starts a turn. The ledger
-        // records it by its event id alone before the side turn and before any reply is posted,
-        // so it is never left unrecorded whatever happens after (a reply that fails, a
-        // redelivery while the POST is in flight, the process ending mid-turn or mid-POST), and
-        // the record reaches the transcript of the session it was delivered in even while that
-        // session shuts down (`recordDeliveredFor`), so a resume of it passes the copy over too.
-        // A same-mode Retry carries a new event id under the same dedupe key, and still reaches
-        // the session once a refusal released the claim. The side turn and the reply run off the
-        // caller: the next frame does not wait for the model.
-        noteBtw(identity?.event_id);
-        if (identity?.event_id !== undefined) {
-          await recordTaken({ event_id: identity.event_id });
-        }
-        const delivery = rendered.delivery;
-        const answer = sideTurn(activeSessionContext);
-        if (!addressedSessionOpen()) {
-          // The session this BTW was asked of is not the one open here any more: the side turn
-          // reads the context the host has now, so the conversation it moved to would answer a
-          // question nobody asked it, under the name of the session the person wrote to.
-          // Nothing is asked: the person is answered with the refusal, the claim is released, and
-          // the BTW is asked again only if they send it again.
-          offWorker(() => refuse(delivery, MOVED_SESSION_REFUSAL));
-        } else if (shuttingDown) {
-          // A session that is shutting down starts no model call, but a frame can still drain in.
-          offWorker(() => refuse(delivery, "This OMP session is shutting down"));
-        } else if (answer === undefined) {
-          offWorker(() => refuse(delivery, "This OMP host does not support BTW delivery"));
-        } else {
-          offWorker(async () => {
-            try {
-              const reply = await answer({ prompt: delivery.body });
-              await postDispatchReply(delivery, { body: reply.replyText }, session);
-              await taken();
-            } catch (error) {
-              await refuse(delivery, messageFor(error));
-            }
+      if (rendered.delivery?.mode === "btw" && relayed.late === true && !isAnswering) {
+        if (relayOpen(owner) && (await sideQuestionAnswered(session, rendered.delivery))) {
+          void claim.settle({
+            kind: "answered-side-question",
+            shown: true,
+            answer: owner.records.answered(rendered.delivery),
           });
+          return;
         }
-      } else if (rendered.delivery !== undefined && !addressedSessionOpen()) {
+        if (inputWithdrawn({ input: held })) return;
+        await owner.records.save("hand-over", { identity });
+        if (inputWithdrawn({ input: held })) return;
+        showLateBtw({
+          noteBtw,
+          vars,
+          relayed,
+          rendered,
+          envelope,
+          showCard: (content, deliverAs) =>
+            showCard(mayBeRepeat ? withRepeatNote(content) : content, deliverAs),
+        });
+        owner.heldInputs.delete(claim);
+      } else if (rendered.delivery?.mode === "btw") {
+        const delivery = rendered.delivery;
+        const noteSideQuestion = async (): Promise<boolean> => {
+          await owner.records.save("hand-over", { identity }).catch((error: unknown) => {
+            if (relayOpen(owner)) throw error;
+          });
+          return sessionStays(owner) || returnBtw?.() !== true;
+        };
+        const noted =
+          isAnswering || sideTurn(vars.activeSessionContext) === undefined
+            ? Promise.resolve(true)
+            : noteSideQuestion();
+        startBtwSideTurn({
+          answerOnce,
+          sendAnswer,
+          vars,
+          owner,
+          claim,
+          session,
+          delivery,
+          noted,
+          offWorker,
+          refuse,
+        });
+        if (!(await noted)) return;
+        noteBtw(envelope?.event_id);
+        owner.waitingHandoffs.delete(claim);
+      } else if (
+        cut !== undefined &&
+        rendered.delivery !== undefined &&
+        wasOpen &&
+        !sessionOpen(session)
+      ) {
         goBack();
       } else {
-        const accepted = await acceptedUserTurn(rendered, session);
-        // The pictures the delivered text embeds reach the model beside it, read with the
-        // addressed session's own Dispatch bearer, each picture once in this session. They count
-        // as shown only once the host took the send: one that throws releases the claim, and the
-        // delivery Dispatch retries must carry them again. `session` names the accept, the reads
-        // and the replies. The set below is read live, after the accept, so a `/new` or a
-        // `/resume` inside the accept has this text built against the set of the conversation
-        // the host moved to: a picture that conversation was shown is left out of it, and one it
-        // was not is carried again. Nothing is marked from it - each branch below marks the set
-        // it reads for itself, once the host was handed the card or the turn: a card for a
-        // session that is not the open one is handed to nobody (`UnwrittenFrames.sendCard`),
-        // and a turn is sent only past its own check. Both compare session ids, so a host that
-        // left this session and came back to it inside the accept reads as one that never left.
-        const shown = shownPictures(sessionID);
+        if (rendered.malformedDelivery === true) {
+          logger.warn(
+            "envoy: showing a Legion controller a malformed Dispatch targeted delivery without a reply address"
+          );
+        }
         if (accepted === undefined) {
-          const card = await withDeliveredPictures(
-            rendered.content,
-            rendered.pictures ?? [],
-            () => timedDispatchClient(DELIVERY_PICTURES_TIMEOUT_MS, () => session),
-            true,
-            shown
-          );
-          // Only an event attributed directly to a person can make this card a fresh awareness
-          // period. Dispatch marks an agent acting for a person in `actor.act`, so it shares the
-          // bounded agent-card path instead. This runs after every picture is ready but before
-          // the card's agent-initiated run can begin, for the session the card goes to: a frame
-          // that is no delivery follows the conversation the host has open (`cardSession`), so a
-          // `/new` or a `/resume` during the arming read arms the session it moved to as well.
-          if (isHumanDispatchCard(rendered)) {
-            let destination = cardSession();
-            await armAskAwarenessForPersonInput(activeSessionContext, destination);
-            while (cardSession() !== destination) {
-              destination = cardSession();
-              await armAskAwarenessForPersonInput(activeSessionContext, destination);
-            }
+          const card = await cardPictures({ rendered, session });
+          if (inputWithdrawn({ input: held })) return;
+          for (const arming of askArmingFor({
+            isHumanDispatchCard,
+            vars,
+            rendered,
+            session,
+            armAskAwarenessForPersonInput,
+          })) {
+            await arming;
+            if (inputWithdrawn({ input: held })) return;
           }
-          // Settled once the host writes the card, or at once when nothing waits on that. How
-          // the card goes, and why, is the wake's (`handCard`, `../src/card-wake`). The accept,
-          // the picture load, or both, may have run across a `/new` or a `/resume`: a delivery's
-          // card is then for a session open nowhere here, so it is handed to nobody (`closed`)
-          // and its pictures stay unshown, which is what the copy the relay sends that session
-          // again carries. A frame that is no delivery has its card in the conversation the
-          // host moved to, the one that took it (`cardSession`).
-          const outcome = unwritten.sendCard(
-            cardSession(),
-            card.content,
-            rendered.delivery?.mode === "aside" ? "aside" : "card",
-            identity,
-            claim,
-            deliveredMessage
+          const note = () => owner.records.save("hand-over", { identity });
+          const noted = held === undefined ? note() : heldByRecords(owner, held, note);
+          await noted.catch((error: unknown) => {
+            if (relayOpen(owner)) throw error;
+          });
+          if (inputWithdrawn({ input: held })) return;
+          if (vars.shuttingDown) {
+            relayed.nak("shutdown");
+            return;
+          }
+          const outcome = showCard(
+            mayBeRepeat ? withRepeatNote(card.content) : card.content,
+            rendered.delivery?.mode === "aside" ? "aside" : "card"
           );
-          if (outcome !== "closed") markPicturesShown(shownPictures(sessionID), card.shown);
+          if (outcome !== "closed") owner.heldInputs.delete(claim);
+          if (outcome !== "closed") markPicturesShown(shownPictures(session), card.shown);
         } else {
           const { turn } = accepted;
-          // Sent exactly as Enter, or an aside, at the terminal sends it, the person's pictures
-          // beside their text.
-          const delivery = await withDeliveredPictures(
-            turn.body,
-            pictureAddresses(turn.body),
-            () => timedDispatchClient(DELIVERY_PICTURES_TIMEOUT_MS, () => session),
-            false,
-            shown
-          );
-          // The person's answer, and the end of their attempt with it. The accept spent the
-          // attempt, so each answer below settles rather than releases - Dispatch holds the
-          // message delivered and refuses a re-send of it - and the reply is what tells the
-          // person what became of their line.
-          const answerAndSettle = (body: string): void => {
-            offWorker(async () => {
-              await postDispatchReply(accepted.delivery, { body }, session);
-              await taken();
-            });
-          };
+          if (inputWithdrawn({ input })) return;
+          const pictures = personTurnPictures({
+            relayOpen,
+            owner,
+            turn,
+            session,
+            input,
+          });
+          const delivery = pictures === undefined ? undefined : await pictures;
+          await untilAnswering();
+          if (inputWithdrawn({ input })) return;
+          const returnSend = owner.waitingHandoffs.get(claim);
+          owner.waitingHandoffs.delete(claim);
+          const open = relayOpen(owner);
+          if (open && envelope !== undefined) noteInbox(envelope);
           const sendUserInput = pi.sendUserInput;
-          // Why this host sends nothing, on a host that cannot run typed input: a command it
-          // was handed would reach the model as words, so the person is answered that nothing
-          // was sent. Plain text there has no refusal and goes to the model as before.
-          const refusal =
-            sendUserInput === undefined
-              ? typedInputReply(turn.body, { hostVersion: VERSION })
-              : undefined;
-          // A `!command` is the session's own to run: nothing is written for it and the host
-          // never sees it, which is why it is read here rather than inside the send, where the
-          // wait for the host's own message of this turn is armed. A host without typed input
-          // runs none, and its lines reach the model as they always did.
-          const command = sendUserInput === undefined ? undefined : shellCommandFrom(turn.body);
-          if (refusal !== undefined) {
-            answerAndSettle(refusal);
-          } else if (command !== undefined) {
-            runShellCommandTurn(accepted.delivery, session, turn, command, taken);
-          } else if (!addressedSessionOpen()) {
-            // The session this message was accepted for stopped being the one open here while
-            // the accept ran or the pictures loaded. The host is handed nothing: the line would
-            // run as the conversation it moved to, and that conversation's answer would be
-            // posted under the name of the session the person wrote to. The reply is what tells
-            // the person their message is still theirs to send again.
-            answerAndSettle(MOVED_SESSION_REFUSAL);
-          } else if (sendUserInput === undefined) {
-            // Noted right before the send, after the pictures load: a run that ends while they
-            // load clears every text note (endInjectedUserTurns), and this turn must still be found.
-            const injectionSessionID = sessionID;
-            noteInjectedUserTurn(injectionSessionID, turn.body, turn.messageId);
-            notedSessionIDs.add(injectionSessionID);
-            pi.sendUserMessage(delivery.content, {
-              ...(turn.mode === "aside" && { deliverAs: "aside" as const }),
-              // The person's own turn, from outside the session, as `runTypedInput` sends it.
-              origin: "outside",
-            });
-            markPicturesShown(shownPictures(injectionSessionID), delivery.shown);
-            // Done once the host writes the user message its text is found as, or at the run's
-            // end, which stops that search (`endInjectedUserTurns`).
-            unwritten.awaitTurn(turn.messageId, {
-              sessionID: injectionSessionID,
+          try {
+            for (const saving of handPersonTurn({
+              commandKind,
+              runTypedInput,
+              sendCommandOutcome,
+              notedSessionIDs,
+              markPicturesShown,
+              unwritten,
+              pi,
+              logger,
+              relayOpen,
+              owner,
+              session,
               identity,
               claim,
-              via: "text",
-            });
-          } else {
-            unwritten.awaitTurn(turn.messageId, { sessionID, identity, claim, via: "typed" });
-            runTypedInput(
-              sendUserInput,
-              accepted.delivery,
-              session,
+              accepted,
               turn,
-              delivery.content,
-              delivery.shown
-            );
+              input,
+              mayBeRepeat,
+              startCommand,
+              delivery,
+              returnSend,
+              open,
+              sendUserInput,
+              goBack,
+              offWorker,
+            }))
+              await saving;
+          } catch (error) {
+            const isRefused =
+              error instanceof StartRefusedError || error instanceof CommandLateError;
+            if (!isRefused) throw error;
+            finishCommand(endRefusedStart(error, accepted.delivery));
           }
         }
       }
-    } catch (error) {
-      handing = false;
-      held.release();
-      logger.warn(`envoy: failed to deliver envelope ${envelope?.event_id ?? "unknown"}`, {
-        error: messageFor(error),
-      });
-      // The failure is the relay's to count: the frame comes again, or, from its third delivery
-      // on, the relay shows its failure notice (`createConsumerDelivery`).
-      throw error;
-    }
-    handing = false;
-    if (releasedWhileHanding) relayed.nak();
+    });
   };
 
   const RESUBSCRIBE_DELAY_MS = Number(process.env.ENVOY_RESUBSCRIBE_DELAY_MS ?? "") || 5_000;
 
-  // The topics this session follows, as the concrete subjects a registration carries
-  // (`expandSubscriptionTopics`). The listener relays every one of them from the session's own
-  // durable consumer, so the plugin holds no NATS subscription on any of them: after a
-  // registration its connection holds exactly its relay subject and its agent-stream control
-  // subject.
-  const followed = new Set<string>();
-
-  // Follows `topic`; answers each subject it newly followed, so a caller registers only a change
-  // and a role's claim knows which of its subjects the session did not follow already
-  // (`createRoleTopicFollows`).
-  const followNew = (topic: string): string[] => {
-    const added: string[] = [];
-    for (const subject of expandSubscriptionTopics([topic])) {
-      if (followed.has(subject)) continue;
-      followed.add(subject);
-      added.push(subject);
-    }
-    return added;
+  const followed = new FollowedTopics(
+    [],
+    (topic) => isOpening() && ledger?.state().asked?.includes(topic) === true
+  );
+  const subagentTargets = new Map<SubagentTopicTarget, string>();
+  const openTargets = (): readonly SubagentTopicTarget[] => {
+    const lineage = continuedBy(vars.sessionID);
+    return [...subagentTargets].flatMap(([target, parentID]) =>
+      lineage.includes(parentID) ? [target] : []
+    );
   };
+  const directSubagents = new Map<string, DirectSubagent>();
+  const attachedSubagents = new Map<string, SubagentTopicTarget>();
+  const parentFollowSince = new Map<string, number>();
+  const pendingSubagentRemovals = new Set<string>();
+  const refusedFollows = new RefusedFollows();
+  const pendingFollows = new Set<PendingFollow>();
+  const releasesOnWire = new Map<string, Promise<void>>();
+  const releaseAtListener = async (
+    id: string,
+    topics: readonly string[],
+    exactShortKeys: readonly string[] = [],
+    warnings?: FollowRelease["warnings"]
+  ): Promise<{ readonly answer: UnfollowAnswer; readonly error?: unknown }> => {
+    if (active === undefined) return { answer: "unanswered" };
+    const observed = shortRegistryKeysFor(id);
+    const isNative = nativeOf(vars)?.sessionID === id;
+    try {
+      const release = sessionRegistry().unsubscribe({
+        sessionID: id,
+        topics: isNative ? [...new Set(topics.flatMap(topicForms))] : topics,
+        exactTopics: true,
+        shortRegistryKeys: observed,
+        exactShortKeys,
+      });
+      recordLatest(releasesOnWire, id, Promise.allSettled([releasesOnWire.get(id), release]));
+      await release;
+    } catch (error) {
+      if (warnings !== undefined) {
+        logger.warn(
+          isBusUnanswered(error) ? busUnansweredRemoval(warnings.what) : warnings.failed,
+          { topics, sessionID: id, error: messageFor(error) }
+        );
+      }
+      return { answer: unfollowRefusal(error), error };
+    }
+    for (const topic of [...topics, ...exactShortKeys]) {
+      observed?.delete(normalizeSubscriptionTopic(topic));
+    }
+    return { answer: "committed" };
+  };
+  const releasedFollows = async (
+    id: string,
+    topics: readonly string[],
+    shortKeys?: readonly string[],
+    saves = new FollowSaves()
+  ): Promise<void> => {
+    if (!sessionOpen(id)) return;
+    const held = new Set(registrationFollows());
+    vars.relay?.delivery.unfollow(topics.filter((topic) => !held.has(topic)));
+    await saves.settle(ledger?.released(topics, shortKeys));
+  };
+  const releaseFollows = async (
+    id: string,
+    { warnings, ...removal }: FollowRelease,
+    saves = new FollowSaves()
+  ): Promise<FollowReleased> => {
+    let error: unknown;
+    const released = await removeTopics(topicTurns, {
+      isFollowed: (topic) =>
+        id === vars.sessionID &&
+        (parentTopicHeld(topic) || childTopicHeld(topic) || topicTurns.isAwaited(topic)),
+      cleared: (topics) => releasedFollows(id, topics, removal.shortKeys, saves),
+      ...removal,
+      send: async (topics) => {
+        const sent = await releaseAtListener(id, topics, removal.shortKeys, warnings);
+        error = sent.error;
+        return sent.answer;
+      },
+    });
+    return { ...released, error };
+  };
+  const childTopicHeld = (topic: string): boolean => {
+    const interest = legacyTwin(topic) ?? topic;
+    if (directSubagents.has(interest)) return true;
+    for (const target of openTargets()) {
+      for (const candidate of target.topics.keys()) {
+        if ((legacyTwin(candidate) ?? candidate) === interest) return true;
+      }
+    }
+    return false;
+  };
+  const parentTopicHeld = (topic: string, topics: Iterable<string> = followed): boolean => {
+    if (topics === followed && followed.has(topic)) return true;
+    const interest = legacyTwin(topic) ?? topic;
+    for (const candidate of topics) {
+      if ((legacyTwin(candidate) ?? candidate) === interest) return true;
+    }
+    return false;
+  };
+  function* registrationFollows(): Iterable<string> {
+    yield* followed;
+    for (const topic of drainingFollows) if (!followed.has(topic)) yield topic;
+    for (const target of openTargets()) {
+      if (target.open()) yield* target.topics.keys();
+    }
+  }
+  const releaseReturned = (id: string, row: readonly string[]): void => {
+    if (vars.shuttingDown || !sessionOpen(id)) return;
+    const returned = topicTurns.returned(row);
+    const isFollowed = (topic: string): boolean =>
+      childTopicHeld(topic) || parentTopicHeld(topic, registrationFollows());
+    if (returned.every(isFollowed)) return;
+    const warnings = {
+      failed:
+        "envoy: could not take out topics that came back after the session left them; the next resume takes them out",
+      what: "topics that came back after the session left them",
+    };
+    later
+      .inTopicTurns(
+        returned,
+        async () => {
+          await later.registrations.onWire(id);
+          if (vars.shuttingDown || !sessionOpen(id)) return;
+          await releaseFollows(id, { topics: returned, isFollowed, warnings });
+        },
+        later.sharedInterestTurns
+      )
+      .catch((error: unknown) => logger.warn(warnings.failed, { error: messageFor(error) }));
+  };
+  function* parentFollows(delivery?: ConsumerDelivery): Iterable<Follow> {
+    for (const topic of followed) yield [topic, { since: parentFollowSince.get(topic) ?? 0 }];
+    if (delivery === undefined || drainingFollows.size === 0) return;
+    const { follows, ended } = delivery.snapshot();
+    for (const topic of drainingFollows) {
+      const since = follows[topic];
+      if (since !== undefined) yield [topic, { since, until: ended?.[topic] }];
+    }
+  }
+  function* subagentFollows({ topics }: SubagentTopicTarget): Iterable<Follow> {
+    for (const [topic, { since }] of topics) yield [topic, { since }];
+  }
+  const endedOfSubagent = (
+    { topics }: SubagentTopicTarget,
+    named: readonly string[],
+    askedAt = Number.POSITIVE_INFINITY
+  ): readonly string[] =>
+    endedTopics(named, (topic) => topics.get(topic)?.isAsked === true).filter((topic) => {
+      const followedAt = topics.get(topic)?.askedAt ?? Number.NEGATIVE_INFINITY;
+      return askedAt >= followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
+    });
+  const followingSubagents = (mail: StoredMail): readonly SubagentTopicTarget[] =>
+    reachesPrivateStreamSubject("", mail.subject)
+      ? []
+      : openTargets().filter(
+          (target) => target.open() && isFollowedMail(subagentFollows(target), mail)
+        );
+  const leaveSubagentTopics = (): void => {
+    directSubagents.clear();
+    subagentMail.clear();
+    vars.stopDirectRosterWatch?.();
+    vars.stopDirectRosterWatch = undefined;
+    pendingSubagentRemovals.clear();
+    vars.hasRelayedSubagentTopics = openTargets().length > 0;
+    parentFollowSince.clear();
+  };
+  const clearSubagentTopics = (): void => {
+    for (const target of subagentTargets.keys()) target.topics.clear();
+    subagentTargets.clear();
+    leaveSubagentTopics();
+  };
+  later.leaveSubagentTopics = leaveSubagentTopics;
+  const shortRegistryKeysFor = (id: string) =>
+    vars.shortRegistry?.sessionID === id ? vars.shortRegistry.keys : undefined;
+
+  const topicTurns = createTopicTurns();
+  const drainingFollows = new Set<string>();
+  const askedFollowSince = (subject: string): number | undefined => {
+    if (vars.relay === undefined || !drainingFollows.has(subject)) return undefined;
+    const { follows, ended } = vars.relay.delivery.snapshot();
+    return ended?.[subject] === undefined ? follows[subject] : undefined;
+  };
+  const followOnly = (subject: string, at?: number, asked?: number): boolean => {
+    const since = askedFollowSince(subject) ?? Date.now();
+    topicTurns.follow([subject], at ?? since, asked);
+    if (drainingFollows.delete(subject)) vars.relay?.delivery.resumeFollows([subject]);
+    if (followed.has(subject)) return false;
+    followed.add(subject);
+    if (vars.hasRelayedSubagentTopics) parentFollowSince.set(subject, Math.min(at ?? since, since));
+    return true;
+  };
+  const followSaved = (subject: string, saved: SavedFollows | undefined): void => {
+    const since = saved?.position?.follows[subject] ?? 0;
+    followOnly(subject, since);
+    const askedAt = saved?.lastAskAt.get(subject);
+    if (askedAt !== undefined)
+      topicTurns.follow([subject], Math.max(since, Math.min(askedAt, Date.now())));
+  };
+  const followNew = (topic: string): readonly string[] =>
+    expandSubscriptionTopics([topic]).filter((subject) => followOnly(subject));
   const follow = (topic: string): boolean => followNew(topic).length > 0;
+  const dropFollow = (subject: string): boolean => {
+    parentFollowSince.delete(subject);
+    for (const pending of pendingFollows) pending.subjects.delete(subject);
+    return followed.delete(subject);
+  };
+  const followAnew = (subject: string, at: number, asked: number): boolean => {
+    const lasts =
+      followed.has(subject) ||
+      drainingFollows.has(subject) ||
+      childTopicHeld(subject) ||
+      savedWhileOpening().includes(subject);
+    if (!lasts) vars.relay?.delivery.unfollow([subject]);
+    const isNew = followOnly(subject, at, asked);
+    if (isNew) vars.relay?.delivery.adoptFollows([subject], at);
+    return isNew;
+  };
+  const moveOwnFollows = (isContinued: boolean): void => {
+    if (!isContinued) topicTurns.forgetFollowTimes();
+    topicTurns.moveTo(vars.sessionID, isContinued);
+    if (isContinued) return;
+    const notices = new Set(later.registrationState.pluginRoleSubjects());
+    for (const subject of [...followed]) {
+      followed.unask(subject);
+      if (notices.has(subject)) later.registrationState.releaseNotice(subject);
+      else if (later.roleTopicFollows.has(subject)) later.roleTopicFollows.releaseOwn(subject);
+      else dropFollow(subject);
+    }
+  };
+  later.moveOwnFollows = moveOwnFollows;
+  const settlePendingFollows = (visit: RegistrationVisit, carried: readonly string[]): void => {
+    let ended = false;
+    for (const pending of pendingFollows) {
+      if (pending.visit !== visit) continue;
+      for (const subject of carried) {
+        if (pending.subjects.delete(subject)) ended = true;
+        if (pending.claimed.delete(subject)) ended = true;
+      }
+      if (pending.subjects.size === 0 && pending.claimed.size === 0) pendingFollows.delete(pending);
+    }
+    if (!ended) return;
+    ledgerFollowedChanged().catch((error: unknown) => {
+      logger.warn(
+        "envoy: the topics a registration of this visit carried stay out of the ledger until it is written next",
+        { error: messageFor(error) }
+      );
+    });
+  };
+  const undoPendingFollows = (): void => {
+    const notices = new Set(later.registrationState.pluginRoleSubjects());
+    const undone = [...pendingFollows].flatMap(({ subjects, claimed }) => [
+      ...subjects,
+      ...claimed,
+    ]);
+    for (const subject of [...undone, ...topicTurns.leftToWaiting()]) {
+      followed.unask(subject);
+      if (notices.has(subject)) later.registrationState.releaseNotice(subject);
+      else if (later.roleTopicFollows.has(subject)) later.roleTopicFollows.releaseOwn(subject);
+      else dropFollow(subject);
+    }
+    pendingFollows.clear();
+  };
+  later.undoPendingFollows = undoPendingFollows;
+  later.pendingFollowSubjects = () => {
+    const notices = new Set(later.registrationState.pluginRoleSubjects());
+    const undone = [...pendingFollows].flatMap(({ subjects, claimed }) => [
+      ...subjects,
+      ...claimed,
+    ]);
+    return {
+      undone,
+      owed: undone.filter(
+        (subject) => !notices.has(subject) && !later.roleTopicFollows.has(subject)
+      ),
+    };
+  };
 
-  // Whether taking `subjects` out of the registry takes a subject the session still follows with
-  // them: the client's unsubscribe expands a closed `X.>` to `X` too (`expandSubscriptionTopics` in
-  // `transport.ts`), and `X` can be the session's own, which then needs registering again.
-  const takesFollowedBase = (subjects: readonly string[]): boolean =>
-    expandSubscriptionTopics(subjects).some((subject) => followed.has(subject));
-
-  // Stops following `topic`; false when the session did not follow it, so nothing closed.
   const unfollow = (topic: string): boolean => {
     let dropped = false;
     for (const subject of expandSubscriptionTopics([topic])) {
-      if (followed.delete(subject)) dropped = true;
+      if (dropFollow(subject)) dropped = true;
     }
     return dropped;
   };
 
-  // How long one open waits for the server to confirm it (the bound claude-envoy's handoff flush
-  // uses for the same round trip), and the whole wait a pass pays: the first open that is not
-  // answered within it marks the connection unanswered, and every later open on that connection
-  // goes on without waiting (`unanswered`).
   const SUBSCRIBE_FLUSH_TIMEOUT_MS =
     Number(process.env.ENVOY_SUBSCRIBE_FLUSH_TIMEOUT_MS ?? "") || 10_000;
 
-  // The time a pass may still need once its NATS dial answers: the first subscription's
-  // confirmation, then one listener call for the registration with its retry. A dial's redials end
-  // this long before the pass's deadline (`dialNats`), so a connection that answers late still
-  // leaves the pass time to register. 10 + 2 x 5 + 0.25 = 20.25 s at the defaults.
   const PASS_AFTER_DIAL_MS =
     SUBSCRIBE_FLUSH_TIMEOUT_MS +
     LISTENER_CALL_ATTEMPTS * LISTENER_CALL_TIMEOUT_MS +
     (LISTENER_CALL_ATTEMPTS - 1) * LISTENER_CALL_RETRY_DELAY_MS;
+  later.PASS_AFTER_DIAL_MS = PASS_AFTER_DIAL_MS;
 
-  // The connections that have not answered a round trip since they last did. A background
-  // confirmation asks each of them for that answer and clears the mark however it ends - on the
-  // answer, on a connection closed for good, on a shutdown, or at its cap; a reconnect
-  // clears it too (`watchReconnects`), since a reconnected connection answers again and nats.js
-  // has sent every live subscription on it afresh. While a mark stands, an open on that connection
-  // pays no bound at all: the reconcile pass opens this session's relay subject and its
-  // agent-stream control subject one after another before it registers, so a bound paid per open
-  // would hold the session's registration for ten seconds times the subjects it opened.
   const unanswered = new Set<SessionInbound>();
+  later.unanswered = unanswered;
 
-  // `promise`, or a rejection naming `what`, once `ms` pass. Its text is this plugin's own, so a
-  // NATS failure notice prints it whole (`LoggableError`).
   const within = async <T>(promise: Promise<T>, ms: number, what: string): Promise<T> => {
     const expired = Promise.withResolvers<never>();
     const timer = setTimeout(
@@ -2650,74 +6088,29 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // How long the background confirmation goes on asking a connection that answers nowhere; it
-  // waits RESUBSCRIBE_DELAY_MS after each unanswered ask, and each ask waits up to
-  // SUBSCRIBE_FLUSH_TIMEOUT_MS for its answer, so with the defaults one ask comes up to 15 s after
-  // the one before. Reaching the cap ends the loop, which clears the connection's mark on its way
-  // out as every other exit does, so the next open pays a bound of its own rather than going on
-  // unconfirmed for the life of a connection that never answers.
   const BACKGROUND_CONFIRM_CAP_MS = 10 * 60_000;
 
-  // The round trip that makes a subject this session opened live rather than merely written:
-  // `connection.subscribe` only writes SUB into the connection's out buffer, and core NATS drops
-  // a publish no subscription matches yet, so without it the registration can name this session's
-  // relay subject — which the listener relays the session's consumer to at once — while the
-  // server still has nothing to route to. The window is the whole gap between the write and the
-  // next flush, and it is the one `notifications.legion.<project>.controller` lost a triage
-  // notice in. claude-envoy's channel flushes before every registration for the same reason.
-  //
-  // It is bounded, and the bound is paid once per connection, not once per open. A connection that
-  // is reconnecting rejects every pending round trip (`resetOutbound`,
-  // `nats/lib/nats-base-client/protocol.js`) and answers none until it is back, and with
-  // `maxReconnectAttempts: -1` it is never closed, so a confirmation that waited such a rejection
-  // out would wait for the whole outage — and the reconcile pass's own contract (above its
-  // `openRelay` call) is that only opening the relay needs NATS, while the registration and the
-  // role go over HTTP and an outage stops neither. So one bound is awaited:
-  // answered, the caller registers a subject the server has, which is the ordering this file
-  // exists for; unanswered, the subjects stay open — nats.js sends every live subscription again
-  // on each connect (`sendSubscriptions`, before `flushPending`) — the caller goes on exactly as
-  // it did before this file took a round trip at all, and the confirmation runs on in the
-  // background so the server's answer is still asked for, with nothing waiting on it. The
-  // connection is marked unanswered meanwhile (`unanswered`), so a pass that opens both its
-  // subjects waits once rather than once per subject. A notice published during the outage is
-  // lost, as it is without this file's round trip at all.
-  //
-  // It throws only on a connection closed for good, or a session shutting down: either way this
-  // connection carries nothing more, and the subjects it opened are the caller's to close.
   const confirmSubscribed = async (connection: SessionInbound, what: string): Promise<void> => {
-    // This connection has not answered its last round trip, and the background confirmation is
-    // already asking: waiting again would pay the bound once per open, where a pass pays it once.
     if (unanswered.has(connection)) return;
     try {
       await within(connection.flush(), SUBSCRIBE_FLUSH_TIMEOUT_MS, `confirming ${what}`);
     } catch (error) {
-      if (shuttingDown || connection.isClosed()) throw error;
-      // Marked before the loop starts, which is the order its own clear assumes: the loop clears
-      // the mark however it ends, and this line is reached only with the connection open and the
-      // session running, so its first sleep always comes before that clear.
+      if (vars.shuttingDown || connection.isClosed()) throw error;
       unanswered.add(connection);
       void confirmInBackground(connection, what);
     }
   };
 
-  // Asks for the server's answer again, on a connection that has not given one, until it answers,
-  // the connection is closed for good, the session shuts down, or BACKGROUND_CONFIRM_CAP_MS pass.
-  // Nothing waits on it; what it is for is the entry in `unanswered` it clears, which is what lets
-  // the open that failed, and every open after it, go on without paying the bound again. Once it
-  // clears the entry the next open pays one bound of its own, which is how a connection that
-  // started answering again is noticed.
   const confirmInBackground = async (connection: SessionInbound, what: string): Promise<void> => {
     const until = Date.now() + BACKGROUND_CONFIRM_CAP_MS;
     try {
-      while (!shuttingDown && !connection.isClosed() && Date.now() < until) {
+      while (!vars.shuttingDown && !connection.isClosed() && Date.now() < until) {
         await new Promise((resolve) => setTimeout(resolve, RESUBSCRIBE_DELAY_MS));
-        if (shuttingDown || connection.isClosed()) return;
+        if (vars.shuttingDown || connection.isClosed()) return;
         try {
           await within(connection.flush(), SUBSCRIBE_FLUSH_TIMEOUT_MS, `confirming ${what}`);
           return;
-        } catch {
-          // Still no answer: ask again, until this connection is gone or the cap is reached.
-        }
+        } catch {}
       }
     } finally {
       unanswered.delete(connection);
@@ -2725,103 +6118,148 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const noteInbox = (envelope: NonNullable<RenderInboundResult["envelope"]>): void => {
-    inbox.unshift({
-      event_id: envelope.event_id ?? "unknown",
-      at: inboundTimestamp(envelope.issued_at),
-      from: senderLabel(envelope),
-      summary: envelope.payload_summary ?? "unknown",
-    });
-    if (inbox.length > 50) inbox.pop();
+    inbox.note(envelope, senderLabel(envelope));
   };
 
-  // What the ledger persists, so a restart follows it again (`replayFollowedSubjects`): the
-  // session's own agent subject and every followed topic the session wants for a reason of its
-  // own (`registrationState.isRoleBound`). A subject only the held role wants is the role claim's
-  // to open again, which a restored process without the role never does.
   const followedSubjects = (): string[] => {
-    if (sessionID === "") return [];
+    if (vars.sessionID === "") return [];
+    const leftToWaiting = new Set(topicTurns.leftToWaiting());
     return replayFollowedSubjects(
-      legacyAgentSubject(sessionID),
+      legacyAgentSubject(vars.sessionID),
       followed,
-      registrationState.isRoleBound
+      (subject) => leftToWaiting.has(subject) || later.registrationState.isRoleBound(subject)
     );
   };
 
-  // Acts on a `subscription.removed` naming this session, which the relay delivers like any
-  // other frame: the topics it names are dropped locally, the same way envoy_unsubscribe does,
-  // and taken out of the listener's registry, but only those this session followed before the
-  // stream stored the frame (`closeReplayedRemoval`), so a removal the stream kept while the
-  // session was away never closes a topic followed again since. Registered again without them,
-  // the session's consumer stops relaying them at once.
-  const closeRemovedSubscriptions = async (raw: string, storedAtMs: number): Promise<void> => {
-    const closed = await closeReplayedRemoval(
-      { data: raw, storedAtMs },
-      {
-        sessionID,
-        relay: relay?.sessionID === sessionID ? relay.delivery : undefined,
-        close: unfollow,
-        unregister: async (topics) => {
-          await active?.client
-            .unsubscribe({ sessionID, topics })
-            .catch((error: unknown) =>
-              logger.warn(
-                isBusUnanswered(error)
-                  ? busUnansweredRemoval("the topics of a subscription removal")
-                  : "envoy: a subscription removal was not taken out of the registry",
-                { topics, error: messageFor(error) }
-              )
-            );
-        },
-        followedChanged: ledgerFollowedChanged,
+  const removalIn = (
+    { delivery, envelope }: RenderInboundResult,
+    frame: Pick<ConsumerFrame, "data" | "storedAtMs">
+  ): RemovalRequest | undefined =>
+    delivery === undefined && envelope?.source === "dispatch"
+      ? removalRequest(frame, vars.sessionID, (line) => logger.warn(`envoy: ${line}`))
+      : undefined;
+
+  const nativeRemovals = (id: string): NativeRemovalHost => ({
+    dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
+    followed,
+    turns: topicTurns,
+    isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
+    isFollowedAfter: (topic, askedAt) => topicTurns.isFollowedAfter(topic, askedAt),
+    async takeOut(topics, named, askedAt) {
+      for (const topic of topics) dropFollow(topic);
+      for (const target of openTargets()) {
+        const ends = endedOfSubagent(target, named, askedAt);
+        const held = ends.filter((topic) => target.topics.has(topic));
+        if (held.length === 0) continue;
+        later.removeSubagentTopics(target, held).catch((error: unknown) => {
+          logger.warn("envoy: a subagent's follow was not taken out of the registry", {
+            topics: held,
+            error: messageFor(error),
+          });
+        });
+        if (!target.open()) continue;
+        const ended = held.filter((topic) => !held.includes(`${topic}.>`)).join(", ");
+        target.notice?.(
+          envoyNoticeText({ notice: `A person ended your subscription to ${ended}.` })
+        );
       }
-    );
-    if (closed.length === 0) return;
-    void Promise.resolve()
-      .then(() => registerSession())
-      .catch(() => undefined);
-  };
+      await ledgerFollowedChanged(topics);
+      void Promise.resolve()
+        .then(() => registerSession())
+        .catch(() => undefined);
+    },
+    inTurn: (topics, ask) =>
+      inTopicTurns(
+        topics,
+        async () => {
+          await later.registrations.onWire(id);
+          return await ask();
+        },
+        later.sharedInterestTurns
+      ),
+    log: (line) => logger.warn(`envoy: ${line}`),
+  });
 
-  // The session this instance and the host are both on: an entry appended now lands in its
-  // transcript.
+  const removalHost = (
+    id: string,
+    records: RecordRuntime,
+    signal: AbortSignal,
+    followsBack: Promise<void>
+  ): RemovalHost => ({
+    ...nativeRemovals(id),
+    sessionID: id,
+    signal,
+    followsBack,
+    async claim(request, isKept) {
+      await ledgerFollowedChanged();
+      return await records.claimRemoval(request, isKept);
+    },
+    save: (removal) => records.saveRemoval(removal),
+    async unfollow(topics) {
+      if (!sessionOpen(id)) return "unanswered";
+      const { answer } = await releaseAtListener(id, topics, undefined, {
+        failed: "envoy: a subscription removal was not taken out of the registry",
+        what: "the topics of a subscription removal",
+      });
+      return answer;
+    },
+    cleared: (topics) => releasedFollows(id, topics),
+    async tell(text, eventId) {
+      if (!sendNotice(envoyNoticeText({ notice: text }), `removal-refused.${eventId}`)) {
+        throw new Error("the session could neither show nor save the notice of a refusal");
+      }
+    },
+  });
+
   const transcriptSessionID = (): string | undefined => {
     const host = hostSessionID();
-    return host !== "" && host === sessionID ? host : undefined;
+    return host !== "" && host === vars.sessionID ? host : undefined;
   };
+  later.transcriptSessionID = transcriptSessionID;
 
-  // Tells the session a gap notice: a card held until the host is settled
-  // (`UnwrittenFrames.sendNotice`), which the transcript records held, so a restart holds it
-  // again.
-  const tellGapNotice = (notice: ConsumerGapNotice): void => {
+  const tellGapNotice = (notice: ConsumerGapNotice): "stored" | undefined => {
     logger.warn(`envoy: ${notice.message}`);
-    sendNotice(gapNoticeText(notice));
+    const outcome = sendNotice(
+      gapNoticeText(notice),
+      notice.key === undefined ? notice.id : gapEvent(notice.key)
+    );
+    return outcome === "stored" ? outcome : undefined;
   };
 
-  // What this session was already shown, and the notice naming a frame it could not be shown
-  // (`@legion/envoy-client/delivery-ledger`). Its sessions are this instance's: work started for
-  // one session stops once the host, or this instance, is on another.
   const ledger: DeliveryLedger | undefined =
     active === undefined || !inbound
       ? undefined
       : createDeliveryLedger({
           host: {
-            sessionID: () => (shuttingDown ? undefined : transcriptSessionID()),
-            // A session shutting down starts no new work, but the host still writes its
-            // transcript, so a refused BTW's record still reaches it (`recordDeliveredFor`).
-            writeSessionID: transcriptSessionID,
+            sessionID: () => (vars.shuttingDown ? undefined : transcriptSessionID()),
             followedSubjects,
-            // The notice goes to the session the ledger addresses it to, which is the session
-            // the frame it names was relayed to; `showReplayCard` hands it to that session and
-            // to no other (`UnwrittenFrames.sendCard`). One the open session is not handed is
-            // thrown back at the ledger, which reports it as a notice that could not be shown
-            // (`failureNoticeFailed`), as it does for a notice the host refused.
+            askedSubjects: () => followed.asked(),
+            relayedSubjects: () => [
+              ...pendingSubagentRemovals,
+              ...openTargets().flatMap(({ topics }) => [...topics.keys()]),
+            ],
             showFailureNotice: async (addressed, notice) => {
-              const outcome = showReplayCard(
+              await scope.admission.wait();
+              if (vars.shuttingDown) throw new Error("the session is stopping");
+              const identity = failedFrames.get(notice.envelope.event_id ?? "");
+              if (identity === undefined) throw new Error("the message it names is not known here");
+              const saved = Promise.withResolvers<void>();
+              saved.promise.catch(() => undefined);
+              const outcome = unwritten.sendCard(
                 addressed,
                 envoyNoticeText(failureNoticeFields(notice)),
-                notice.envelope,
-                btwEvents.has(notice.eventId) ? "inert" : "card"
+                btwEventSeen({ btwEvents, eventID: notice.eventId }) ? "inert" : "card",
+                identity,
+                {
+                  settle: async () => {
+                    saved.resolve();
+                    return true;
+                  },
+                  release: () => saved.reject(new Error("the notice came back unsaved")),
+                }
               );
-              if (outcome === "failed") throw new Error("the session it names is closed");
+              if (outcome === "closed") throw new Error("the session it names is closed");
+              await saved.promise;
               return outcome;
             },
             failureNoticeFailed: (notice, error) => {
@@ -2830,7 +6268,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 error: messageFor(error),
               });
               notify(
-                activeSessionContext,
+                vars.activeSessionContext,
                 `envoy: message ${notice.eventId} from ${notice.sender} was not shown, nor was the notice naming it (${messageFor(error)})`,
                 "warning"
               );
@@ -2840,74 +6278,596 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 `envoy: ${message}`,
                 error === undefined ? undefined : { error: messageFor(error) }
               ),
-            write: (change) => {
-              for (const entry of change.delivered) pi.appendEntry(REPLAY_DELIVERED_ENTRY, entry);
-              if (change.state !== undefined) pi.appendEntry(REPLAY_STATE_ENTRY, change.state);
+            write: async (change) => {
+              if (change.state === undefined || nativeOf(vars) !== undefined) return undefined;
+              const records = recordsFor({ vars, session: vars.sessionID });
+              if (records === undefined) throw new Error("this session's records are not open");
+              return await records.saveFollows(change.state);
             },
           },
         });
+  later.ledger = ledger;
 
-  // The ledger's followed topics are written once a pass has opened the session's inbound: before
-  // that, a topic restored from the transcript is not followed again yet, and the write would
-  // drop it. A stopping session writes none (the write gate).
   const ledgerOpen = (): boolean =>
-    !shuttingDown && sessionID !== "" && registrationState.inboundOpenSession() === sessionID;
-  const ledgerFollowedChanged = async (): Promise<void> => {
-    if (ledger !== undefined && ledgerOpen()) await ledger.followedChanged();
+    !vars.shuttingDown &&
+    vars.sessionID !== "" &&
+    later.registrationState.inboundOpenVisit() === later.registrations.visit();
+  const isListUnread = (): boolean =>
+    vars.listReadFor !== later.registrations.visit() && ledger?.state().rowTaken !== true;
+  let savedBorrowed: { readonly sessionID: string; readonly words: string } | undefined;
+  const saveBorrowed = async (records: RecordRuntime, borrowed: BorrowedFollows): Promise<void> => {
+    const { sessionId: sessionID } = records.binding;
+    if (savedBorrowed?.sessionID !== sessionID) {
+      const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
+      savedBorrowed = { sessionID, words: JSON.stringify(borrowedFollows(entries, sessionID)) };
+    }
+    const words = JSON.stringify(borrowed);
+    if (savedBorrowed.words === words) return;
+    await records.saveEntry(BORROWED_FOLLOWS_ENTRY, { sessionID, ...borrowed });
+    savedBorrowed = { sessionID, words };
   };
-
-  // Consumer delivery (`@legion/envoy-client/consumer-delivery`). While a pass holds the
-  // session's inbound open, it holds the session's relay subject open, subscribed before any
-  // registration, and every registration asks the listener for consumer delivery. The listener
-  // relays the session's durable consumer on that subject — its agent subject and every followed
-  // topic — each frame handed to `deliver` in stream order and answered `done` once written; a
-  // registration it can give no consumer is refused, and the session has no inbound at all until
-  // a later heartbeat's registration is answered.
-  interface Relay {
-    readonly sessionID: string;
-    readonly delivery: ConsumerDelivery;
-    subscription: InboundSubscription | undefined;
-    /** Why the last open of the relay subject failed, or why its subscription ended, in words a
-     *  notice may hold (`natsFailureReason`): a registration sent while the subject is missing
-     *  names it, whoever sends it. */
-    missing: string | undefined;
-  }
-  let relay: Relay | undefined;
-  /** Why the last pass could not open its session's inbound, for a registration sent outside a
-   *  pass while that session has no relay yet (the start's dial failed before one existed). */
-  let passFailure: { readonly sessionID: string; readonly text: string } | undefined;
-
-  // A relay frame for a session the host is no longer on (a switch, before the next pass closes
-  // its relay), or one that drains in while the session shuts down, is one the session cannot
-  // take: `nak`, so the listener sends it again to whoever takes the session next.
-  const deliverRelayed = async (delivery: ConsumerDelivery, frame: ConsumerFrame) => {
-    const owner = relay;
-    if (shuttingDown || owner?.delivery !== delivery || !sessionOpen(owner.sessionID)) {
-      frame.nak();
+  later.followedByItself = async (records, followed) => {
+    const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
+    const borrowed = borrowedFollows(entries, records.binding.sessionId);
+    await saveBorrowed(records, withoutFollowed(borrowed, followed));
+  };
+  const nativeFollowedChanged = async ({ records, session }: NativeMail): Promise<void> => {
+    const own = new Set(followedSubjects());
+    const bySubagents = openTargets()
+      .flatMap(({ topics }) => [...topics.keys()])
+      .filter((topic) => !own.has(topic));
+    const byRole = [...followed].filter((topic) => later.registrationState.isRoleBound(topic));
+    await saveBorrowed(records, {
+      bySubagents: [...new Set(bySubagents)].sort(),
+      byRole: byRole.sort(),
+    });
+    await session.saveAsked(followed.asked());
+  };
+  const isOpening = (): boolean =>
+    !vars.shuttingDown &&
+    vars.sessionID !== "" &&
+    vars.relay?.sessionID === vars.sessionID &&
+    !ledgerOpen();
+  const savedWhileOpening = (): readonly string[] =>
+    isOpening() ? (ledger?.state().topics ?? []) : [];
+  const ledgerFollowedChanged = async (
+    unfollowed?: readonly string[],
+    exactShortKeys?: readonly string[]
+  ): Promise<boolean | undefined> => {
+    if (ledger === undefined || !ledgerOpen()) return undefined;
+    const native = nativeOf(vars);
+    if (native === undefined) return await saveRelayFollows(unfollowed, exactShortKeys);
+    await nativeFollowedChanged(native);
+    return undefined;
+  };
+  const saveRelayFollows = async (
+    unfollowed?: readonly string[],
+    exactShortKeys?: readonly string[]
+  ): Promise<boolean | undefined> => {
+    if (ledger === undefined) return undefined;
+    const isSaved = await ledger.followedChanged(unfollowed, exactShortKeys);
+    const records = recordsFor({ vars, session: vars.sessionID });
+    if (isSaved && records !== undefined) await saveBorrowed(records, NOTHING_BORROWED);
+    return isSaved;
+  };
+  const saveFollows = async (
+    saves: FollowSaves,
+    unfollowed?: readonly string[],
+    exactShortKeys?: readonly string[]
+  ): Promise<void> => {
+    if (ledger === undefined || ledgerOpen()) {
+      await saves.settle(ledgerFollowedChanged(unfollowed, exactShortKeys));
+    } else if (unfollowed !== undefined && isOpening()) {
+      await saves.settle(ledger.unfollow(unfollowed, exactShortKeys));
+    } else saves.recordsAreShut();
+  };
+  const saveRepeatedFollows = async (
+    saves: FollowSaves,
+    relay: Relay | undefined,
+    topics: readonly string[],
+    named: readonly string[]
+  ): Promise<void> => {
+    if (relay === undefined || topics.length === 0) return;
+    if (vars.relay !== relay || !ledgerOpen()) {
+      saves.recordsAreShut();
       return;
     }
-    // The relay's own session, proven open on the line above: the frame is this session's and
-    // every answer to it names that session, whatever the host does while it is delivered. The
-    // session is held from here, in the same run as that check, until the delivery and the work
-    // it hands off end (`underWay`).
-    await underWay(owner.sessionID, () =>
-      deliver(owner.sessionID, frame.subject, frame.data, frame)
+    const saving = relay.records.followAlways(topics, named, () => relay.delivery.snapshot());
+    await saves.settle(
+      saving.then(
+        () => true,
+        (error: unknown) => {
+          logger.warn("envoy: a repeated follow was not saved", { error: messageFor(error) });
+          return false;
+        }
+      )
     );
   };
-  // The relay of session `id`, its snapshot restored from `entries` (before any `setFollowed`),
-  // and every later change of it appended to the transcript of the session it is for
-  // (`CONSUMER_STATE_ENTRY`): after a frame is written, after the followed topics change, and
-  // after a registration answer moves the stream. The follows map goes with an entry only when it
-  // changed, so a written frame costs one resume point beside the frame's own entries; what the
-  // relay restored is stored already and is not appended again.
-  const createRelay = (id: string, entries: readonly unknown[], ledger: DeliveryLedger): Relay => {
-    let persistedFollows = "";
+
+  const failedFrames = new Map<string, HandledIdentity>();
+  const relayOpen = (owner: SubagentMailOwner): boolean =>
+    !vars.shuttingDown && mailOwner(vars) === owner && sessionOpen(owner.sessionID);
+  later.relayOpen = relayOpen;
+  const closedRelayRefusal = (): CloseRefusal => (vars.shuttingDown ? "shutdown" : "switch");
+  later.closedRelayRefusal = closedRelayRefusal;
+
+  const endSubagentMail = async (
+    owner: SubagentMailOwner,
+    key: string,
+    reason: string
+  ): Promise<void> => {
+    const mail = owner.directMail.get(key);
+    if (mail === undefined) return;
+    await owner.passOver(mail.identity, reason);
+    mail.ended = true;
+  };
+
+  const childTookMail = async (owner: SubagentMailOwner, key: string): Promise<void> => {
+    try {
+      await endSubagentMail(owner, key, CHILD_TOOK_MAIL);
+    } catch (error) {
+      if (relayOpen(owner)) throw error;
+      subagentMail.rememberWrittenAfterClose(key);
+    }
+  };
+
+  const subagentMail = new EndedSubagentMail({
+    sessionFile: () => vars.activeSessionContext?.sessionManager.getSessionFile(),
+    delivered: (identity) =>
+      mailOwner(vars)?.directMail.get(subagentMailKey(identity))?.ended === true,
+    mayBeRepeat: (identity) => {
+      const owner = mailOwner(vars);
+      return owner !== undefined && mayRepeatCard(owner, identity);
+    },
+    tell: async ({ text, cutMessages }, messages) => {
+      const owner = mailOwner(vars);
+      if (owner === undefined || !relayOpen(owner)) return false;
+      const { sessionID: session, records } = owner;
+      if (transcriptSessionID() !== session) return false;
+      const stands = Promise.withResolvers<boolean>();
+      try {
+        if (cutMessages.length > 0) {
+          await records.saveEntry(ENDED_SUBAGENT_MAIL_ENTRY, {
+            messages: cutMessages.map(({ identity, from, title, text }) => ({
+              event_id: identity.eventId,
+              from,
+              title,
+              text,
+            })),
+          });
+        }
+        const identities = messages.map(({ identity }) => identity);
+        for (const identity of identities) await records.save("hand-over", { identity });
+        const eventId = `ended-subagent.${createHash("sha256")
+          .update(JSON.stringify(identities.map(subagentMailKey).sort()))
+          .digest("hex")}`;
+        unwritten.sendCard(
+          session,
+          text,
+          "card",
+          { ...noticeIdentity(session, eventId, text), endedSubagentMessages: identities },
+          {
+            settle: async () => {
+              stands.resolve(true);
+              return true;
+            },
+            release: () => stands.resolve(false),
+          }
+        );
+        if (!(await stands.promise)) return false;
+        for (const { key } of messages) {
+          await endSubagentMail(owner, key, PARENT_WAS_TOLD);
+        }
+        return true;
+      } catch (error) {
+        logger.warn("envoy: the mail of an ended subagent could not be shown; it is tried again", {
+          error: messageFor(error),
+        });
+        return false;
+      }
+    },
+    connectedEpoch: () => {
+      const native = nativeOf(vars);
+      if (native !== undefined) {
+        return vars.way?.transport.status().kind === "connected" &&
+          later.registrationState.establishedFor() === vars.sessionID
+          ? native.session
+          : undefined;
+      }
+      const { connection, relay } = vars;
+      return connection !== undefined &&
+        !later.disconnected.has(connection) &&
+        relay?.subscription !== undefined &&
+        later.registrationState.establishedFor() === vars.sessionID
+        ? relay.delivery.epoch()
+        : undefined;
+    },
+    release: (topic) => later.releaseEndedSubagent(topic),
+  });
+
+  const deliverToSubagent = async (
+    owner: SubagentMailOwner,
+    frame: SubagentTopicFrame,
+    topic: string,
+    rendered: RenderInboundResult,
+    message: SubagentMessage,
+    { isFirst, taken, refuse }: SubagentMailAnswer
+  ): Promise<void> => {
+    const { identity } = message;
+    let isEnded: boolean;
+    try {
+      const view = await owner.records.view();
+      isEnded = decideDelivery(view, identity, undefined, Date.now()).kind === "handled";
+      if (!isEnded && subagentMail.writtenAfterClose(message.key)) {
+        await owner.passOver(identity, CHILD_TOOK_MAIL);
+        subagentMail.forgetWrittenAfterClose(message.key);
+        isEnded = true;
+      }
+      if (!isEnded && (await owner.records.shown(identity)) !== undefined) {
+        await owner.passOver(identity, PARENT_WAS_TOLD);
+        isEnded = true;
+      }
+    } catch (error) {
+      if (relayOpen(owner)) throw error;
+      refuse();
+      return;
+    }
+    if (isEnded) {
+      taken();
+      return;
+    }
+    if (!owner.directMail.has(message.key)) {
+      owner.directMail.set(message.key, { identity, ended: false });
+    }
+    const address = topic.slice(legacyAgentSubject("").length);
+    const route = directSubagents.get(topic);
+    await subagentMail.deliver({
+      topic,
+      name: route?.agentID ?? address,
+      message,
+      subagent: route && {
+        wake: async () => {
+          if (route.agentID === undefined) return;
+          await scope.admission.wait();
+          if (!relayOpen(owner)) throw new Error("the parent closed before the child woke");
+          const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
+          try {
+            await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
+          } catch (error) {
+            if (route.target?.open() !== true) throw error;
+          }
+          if (route.target === undefined && relayOpen(owner)) {
+            reattachWorkerDirectReplyTarget(route.childID, recordOwner);
+          }
+        },
+        attached: () => route.target?.open() === true,
+        write: async (writtenLate, mayBeRepeat) => {
+          await scope.admission.wait();
+          if (route.target === undefined || !route.target.open()) {
+            throw new Error("the task subagent could not take its direct Envoy message");
+          }
+          await owner.records.save("hand-over", { identity });
+          if (!relayOpen(owner))
+            throw new Error("the parent closed before the child took its message");
+          await route.target.deliver(
+            frame,
+            { ...rendered, subagentIdentity: identity, mayBeRepeat },
+            () =>
+              writtenLate(childTookMail(owner, message.key)).catch((error: unknown) =>
+                logger.warn("envoy: a child message written late could not be recorded", {
+                  error: messageFor(error),
+                })
+              )
+          );
+          await childTookMail(owner, message.key);
+        },
+      },
+      sessionOpen: () => relayOpen(owner),
+      failed: (error) => {
+        if (!isFirst) return;
+        logger.warn("envoy: a task subagent could not take its direct Envoy message", {
+          subject: topic,
+          error: messageFor(error),
+        });
+      },
+      taken,
+      refuse,
+    });
+  };
+
+  const deliverRelayed = async (
+    delivery: ConsumerDelivery,
+    relayed: ConsumerFrame
+  ): Promise<void> => {
+    const owner = vars.relay;
+    if (owner?.delivery !== delivery || !relayOpen(owner)) {
+      relayed.nak(closedRelayRefusal());
+      return;
+    }
+    const answered = Promise.withResolvers<void>();
+    const answer = (send: () => void): void => {
+      send();
+      answered.resolve();
+    };
+    const frame: ConsumerFrame = {
+      ...relayed,
+      done: () => answer(relayed.done),
+      nak: (refusal) => answer(() => relayed.nak(refusal)),
+    };
+    const routed = routeRelayed(owner, frame);
+    owner.records.waits(routed.then(() => answered.promise));
+    await routed;
+  };
+
+  const routeRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
+    await underWay(owner.sessionID, async () => {
+      const subject = legacyTwin(frame.subject) ?? frame.subject;
+      const address = subagentAddressIn(subject);
+      if (address !== undefined) {
+        const rendered = renderInbound(frame.data, address, subject);
+        const envelope = subagentEnvelope(rendered);
+        if (envelope !== undefined) {
+          frame.release();
+          const message = subagentMessage(
+            envelope,
+            frameIdentity(owner.sessionID, rendered, frame)
+          );
+          await deliverToSubagent(owner, frame, subject, rendered, message, {
+            isFirst: frame.delivered === 1,
+            taken: () => {
+              frame.done();
+              if (relayOpen(owner)) owner.delivery.persist();
+            },
+            refuse: () => frame.nak(relayOpen(owner) ? undefined : closedRelayRefusal()),
+          });
+          return;
+        }
+        frame.done();
+        owner.delivery.persist();
+        return;
+      }
+      if (vars.hasRelayedSubagentTopics) {
+        const mail = {
+          subject: publicForm(frame.subject),
+          storedAtMs: frame.storedAtMs,
+        };
+        const forParent = isForMainConversation(
+          owner.sessionID,
+          parentFollows(owner.delivery),
+          mail
+        );
+        let pending: Promise<void>[] | undefined;
+        for (const target of followingSubagents(mail)) {
+          const writing = target.deliver(frame);
+          if (writing !== undefined) {
+            pending ??= [];
+            pending.push(writing);
+          }
+        }
+        const childrenSettled = pending === undefined ? undefined : Promise.allSettled(pending);
+        const answer = async (): Promise<void> => {
+          if ((await childrenSettled)?.some(isStillSaving)) {
+            frame.nak(relayOpen(owner) ? undefined : closedRelayRefusal());
+            return;
+          }
+          frame.done();
+          if (!forParent || relayOpen(owner)) owner.delivery.persist();
+        };
+        if (!forParent) {
+          if (childrenSettled !== undefined) frame.release();
+          await answer();
+          return;
+        }
+        if (childrenSettled !== undefined) {
+          try {
+            await deliver(owner, {
+              ...frame,
+              done: () => void answer(),
+              nak: (refusal) => {
+                void childrenSettled.then(() => frame.nak(refusal));
+              },
+            });
+          } catch (error) {
+            await childrenSettled;
+            throw error;
+          }
+          return;
+        }
+      }
+      await deliver(owner, frame);
+    });
+  };
+  const handOnNative = (
+    owner: NativeMail,
+    {
+      identity,
+      subject: given,
+      role,
+      body,
+      storedAt,
+      lines,
+    }: Parameters<NonNullable<SessionMailHarness["handOn"]>>[0]
+  ): HandedOn | undefined => {
+    const subject = legacyTwin(given) ?? given;
+    const frame = {
+      data: body,
+      subject,
+      streamID: `native:${identity.eventId}`,
+      streamSeq: 1,
+    };
+    const address = subagentAddressIn(subject);
+    if (address !== undefined) {
+      const { cards } = owner.earlier;
+      if (lines.length > 0 && !cards.some(({ eventId }) => eventId === identity.eventId)) {
+        cards.push(identity);
+      }
+      const rendered = renderInbound(body, address, subject);
+      const envelope = subagentEnvelope(rendered);
+      if (envelope === undefined) {
+        return {
+          showsHere: false,
+          taken: Promise.resolve("a task subagent takes no such message"),
+        };
+      }
+      if (!directSubagents.has(subject)) restoreDirectSubagent(owner.sessionID, subject);
+      const taken = Promise.withResolvers<string>();
+      void underWay(owner.sessionID, () =>
+        deliverToSubagent(owner, frame, subject, rendered, subagentMessage(envelope, identity), {
+          isFirst: lines.length === 0,
+          taken: () => taken.resolve(CHILD_OR_PARENT_HAS_MAIL),
+          refuse: () => taken.reject(new Error("the subagent's message came back")),
+        })
+      ).catch(taken.reject);
+      return { showsHere: false, taken: taken.promise };
+    }
+    if (role !== undefined) return undefined;
+    if (!vars.hasRelayedSubagentTopics) return undefined;
+    const mail = { subject, storedAtMs: storedAt };
+    const written = followingSubagents(mail).map(async (target) => target.deliver(frame));
+    if (written.length === 0) return undefined;
+    const showsHere = isForMainConversation(owner.sessionID, parentFollows(), mail);
+    const taken = Promise.allSettled(written).then((results) => {
+      if (results.some(isStillSaving)) throw new Error("a task subagent still saves this message");
+      return "this message was for the task subagents that follow its topic";
+    });
+    return { showsHere, taken };
+  };
+
+  const restoreDirectSubagent = (id: string, topic: string): void => {
+    const address = subagentAddressIn(topic);
+    const parts = address === undefined ? undefined : taskSubagentParts(address);
+    if (address === undefined || parts?.parent !== id) return;
+    const route: DirectSubagent = {
+      target: undefined,
+      childID: parts.child,
+      agentID: undefined,
+      sessionFile: undefined,
+      opening: undefined,
+    };
+    later.nameDirectSubagent(route);
+    if (route.agentID !== undefined) route.target = attachedSubagents.get(parts.child);
+    directSubagents.set(topic, route);
+    if (route.target === undefined) subagentMail.end(topic, route.agentID ?? address);
+  };
+
+  const untoldHost = (
+    session: string,
+    records: RecordRuntime,
+    owner: () => SubagentMailOwner
+  ): UntoldWithdrawalsHost => ({
+    sessionId: session,
+    dispatch: async (timeoutMs) => relayDispatch(owner(), timeoutMs),
+    isCommand: (body) => commandKind(body) !== undefined,
+    tell: (delivery, error) => postDispatchReply(delivery, { error }, session),
+    save: (identity, outcome) => records.complete(identity, outcome),
+    failed: (messageID, error) => {
+      if (!relayOpen(owner())) return;
+      logger.warn("envoy: a person was not told of what an earlier Stop did to a message", {
+        error: messageFor(error),
+        messageID,
+      });
+    },
+  });
+
+  const stopsUntoldIn = (
+    session: string,
+    records: RecordRuntime,
+    owner: () => SubagentMailOwner
+  ): UntoldWithdrawals =>
+    untoldStops({
+      ...untoldHost(session, records, owner),
+      view: records.view,
+      now: () => Date.now(),
+      wasUnnamed: ({ id, attempt }) =>
+        vars.way?.unnamedStops.has(handledAttemptKey(id, attempt)) === true,
+      notKnown: OMP_STOP_NOT_KNOWN,
+    });
+
+  let savesUntoldLogged = false;
+  const createRelay = (
+    id: string,
+    records: RecordRuntime,
+    view: RecordView,
+    ledger: DeliveryLedger
+  ): Relay => {
+    const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
+    const borrowed = borrowedFollows(entries, id);
+    const restored = ownFollows(savedFollows(view), borrowed);
+    const unlisted = unlistedFollows(view, borrowed);
+    ledger.restore({
+      ledger: [],
+      ...(restored.state === undefined ? {} : { state: restored.state }),
+    });
+    if (!records.tellsSaves && !savesUntoldLogged) {
+      savesUntoldLogged = true;
+      logger.info(
+        "envoy: this Oh My Pi cannot say when a line is saved, so each line of this session counts as saved once it is written"
+      );
+    }
+    let gapRegistrationPending = false;
+    const showNotice = (identity: HandledIdentity, content: string): Promise<HandledOutcome> => {
+      const shown = Promise.withResolvers<HandledOutcome>();
+      unwritten.sendCard(id, content, "notice", identity, {
+        settle: async (outcome) => {
+          shown.resolve(outcome);
+          return true;
+        },
+        release: () => shown.reject(new Error("the notice came back unwritten")),
+      });
+      return shown.promise;
+    };
+    const durableGap: ConsumerDeliveryHost["durableGap"] = async (notice) => {
+      logger.warn(`envoy: ${notice.message}`);
+      await records.gap(notice, showNotice);
+      gapRegistrationPending = true;
+      owner.removals.ask();
+    };
+    const tellingFailure = new Set<HandledIdentity>();
+    const isTelling = (identity: HandledIdentity): boolean =>
+      [...tellingFailure].some((told) => repeats(heldAs(told, STILL_HELD), identity, 0));
     const delivery: ConsumerDelivery = createConsumerDelivery({
       sessionID: id,
-      ledger,
+      ledger: {
+        delivered: () => false,
+        liveFailed: async (addressed, envelope, error) => {
+          const identity = failedFrames.get(envelope.event_id ?? "");
+          if (identity === undefined) return await ledger.liveFailed(addressed, envelope, error);
+          if (isTelling(identity)) return false;
+          tellingFailure.add(identity);
+          try {
+            if (!(await ledger.liveFailed(addressed, envelope, error))) return false;
+            await records.complete(identity, failedOutcome(messageFor(error)));
+          } finally {
+            tellingFailure.delete(identity);
+          }
+          failedFrames.delete(envelope.event_id ?? "");
+          return true;
+        },
+      },
       host: {
-        deliver: (frame) => deliverRelayed(delivery, frame),
-        gap: tellGapNotice,
+        deliver: (frame) => {
+          vars.lastInputAt = process.hrtime.bigint();
+          return deliverRelayed(delivery, frame);
+        },
+        withheld: () => {
+          vars.lastInputAt = process.hrtime.bigint();
+        },
+        gap: (notice) => {
+          owner.removals.ask();
+          return tellGapNotice(notice);
+        },
+        isForSubagent: (mail) => followingSubagents(mail).length > 0,
+        mayBeListed(mail) {
+          const left = ledger?.state().unfollowed ?? [];
+          return (
+            isListUnread() &&
+            !isFollowedMail(
+              left.map((topic): Follow => [topic, { since: 0 }]),
+              mail
+            )
+          );
+        },
+        durableGap,
         log: (message, error) =>
           logger.warn(
             `envoy: ${message}`,
@@ -2915,33 +6875,110 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ),
       },
       publish: (reply, body) => {
-        if (connection === undefined) throw new Error("no NATS connection");
-        connection.publish(reply, codec.encode(body));
+        if (vars.connection === undefined) throw new Error("no NATS connection");
+        vars.connection.publish(reply, codec.encode(body));
       },
       persist: (snapshot) => {
-        // Another session's transcript is not this relay's to write to: the change is appended
-        // once the host records in this session again.
-        if (relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
-        const follows = JSON.stringify(snapshot.follows);
-        pi.appendEntry(CONSUMER_STATE_ENTRY, {
-          session_id: id,
-          ...(snapshot.resume === undefined ? {} : { resume: snapshot.resume }),
-          ...(follows === persistedFollows ? {} : { follows: snapshot.follows }),
-        });
-        persistedFollows = follows;
-        return true;
+        if (vars.relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
+        const saved = records.savePosition(snapshot);
+        if (gapRegistrationPending) {
+          gapRegistrationPending = false;
+          void registerSession().catch(() => undefined);
+        }
+        return snapshot.waiting_gap === undefined ? true : saved;
       },
     });
-    const restored = consumerSnapshot(entries, id);
-    if (restored !== undefined) delivery.restore(restored);
-    persistedFollows = JSON.stringify(delivery.snapshot().follows);
-    return { sessionID: id, delivery, subscription: undefined, missing: undefined };
+    if (scope.admission.closed) delivery.hold();
+    if (restored.position !== undefined) delivery.restore(restored.position);
+    drainingFollows.clear();
+    for (const topic of Object.keys(restored.position?.ended ?? {})) drainingFollows.add(topic);
+    for (const topic of Object.keys(restored.position?.follows ?? {})) {
+      if (!directSubagents.has(topic)) restoreDirectSubagent(id, topic);
+    }
+    const closing = new AbortController();
+    const followsBack = Promise.withResolvers<void>();
+    closing.signal.addEventListener("abort", () => followsBack.resolve(), { once: true });
+    const owner: Relay = {
+      sessionID: id,
+      records,
+      passOver: (identity, reason) =>
+        records.complete(identity, { kind: "passed-over", shown: false, reason }),
+      restored: { ...restored, state: restored.state ?? unlisted },
+      unlisted,
+      untoldFollows: [],
+      closing,
+      removals: createRemovals(
+        removalHost(id, records, closing.signal, followsBack.promise),
+        savedRemovals(view)
+      ),
+      followsBack,
+      attempts: new Map(
+        [...view.attempts.values()].flatMap(({ payload: { identity, acceptedAt } }) => {
+          const { person } = identity;
+          return isTargetedPost(person)
+            ? [[handledAttemptKey(person.id, person.attempt), acceptedAt] as const]
+            : [];
+        })
+      ),
+      seen: seenAttemptsOf(view),
+      earlier: earlierHandOvers(view),
+      stoppedAttempts: new Set(
+        [...view.attempts.values()].flatMap(({ payload: { identity, stoppedAt } }) => {
+          const { person } = identity;
+          return isTargetedPost(person) && stoppedAt !== undefined
+            ? [handledAttemptKey(person.id, person.attempt)]
+            : [];
+        })
+      ),
+      directMail: new Map(),
+      asking: new Set(),
+      stoppedAt: undefined,
+      delivery,
+      handoff: Promise.resolve(),
+      waitingHandoffs: new Map(),
+      pendingInputs: new Map(),
+      heldInputs: new Map(),
+      held: vars.way?.sessionID === id ? vars.way.held : heldBy(id),
+      works: new WeakSet(),
+      subscription: undefined,
+      subagentDirect: undefined,
+      missing: undefined,
+      isMoved: false,
+      attachedEpoch: undefined,
+      tellUntold:
+        view.native.connectedAt === undefined
+          ? untoldWithdrawals(
+              view,
+              Date.now(),
+              untoldHost(id, records, () => owner)
+            )
+          : stopsUntoldIn(id, records, () => owner),
+    };
+    return owner;
   };
 
-  // Subscribes the relay subject, unless it is open: a subscription on a connection the listener
-  // has not been told of begins a new epoch, which the next registration carries. A queued task
-  // hands in its own fenced `connect`, so a task the host outran opens no relay subject: the
-  // acquisition refuses and this call throws out of the task.
+  let cancelTelling: (() => void) | undefined;
+  const stopTelling = (): void => {
+    cancelTelling?.();
+    cancelTelling = undefined;
+  };
+  const tellAgain = (): void => {
+    const owner = mailOwner(vars);
+    if (owner === undefined) stopTelling();
+    else tellUntold(owner);
+  };
+  const tellUntold = (owner: SubagentMailOwner): void => {
+    const follow = (): void => {
+      if (mailOwner(vars) !== owner) return;
+      const context = vars.activeSessionContext;
+      if (vars.shuttingDown || context === undefined || !owner.tellUntold.untold()) stopTelling();
+      else
+        cancelTelling ??= countedInterval(context, tellAgain, requireEnvoy().settings.heartbeatMs);
+    };
+    follow();
+    void owner.tellUntold().finally(follow);
+  };
+
   const subscribeRelay = async (
     owner: Relay,
     connect: () => Promise<SessionInbound> = ensureConnection
@@ -2951,27 +6988,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     try {
       connected = await connect();
     } catch (error) {
-      // A step the task refused (its pass was abandoned, or its session moved) is no reason the
-      // subject is missing: the reason recorded before it stands.
-      if (relay === owner && !stepWasRefused(error) && !taskWasAbandoned(error)) {
+      if (vars.relay === owner && !stepWasRefused(error) && !taskWasAbandoned(error)) {
         owner.missing = natsFailureReason(error);
       }
       throw error;
     }
-    if (relay !== owner || owner.subscription !== undefined) return;
+    if (vars.relay !== owner || owner.subscription !== undefined) return;
     const subscription = connected.subscribe(owner.delivery.subject);
     owner.subscription = subscription;
     owner.missing = undefined;
     owner.delivery.beginEpoch();
+    owner.removals.connected();
     void pumpRelay(owner, subscription, connected);
-    // The relay's own registration names this session's delivery subject the moment this returns,
-    // and the listener publishes to it at once, so a SUB still in the out buffer costs the first
-    // frames. A round trip this connection can still answer later does not fail the open, so only
-    // a connection closed for good gets past the confirmation, and then this subject goes with it:
-    // `retryRelay` bails while `owner.subscription` is set, and `pumpRelay` starts no retry of its
-    // own for a subscription whose owner no longer names it, so the caller - the reconcile pass,
-    // or `retryRelay` behind a later pump end - opens the relay again only because this throws
-    // with the field cleared.
     try {
       await confirmSubscribed(connected, `the relay subscription for ${owner.sessionID}`);
     } catch (error) {
@@ -2984,36 +7012,31 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // Opens session `id`'s relay subject, closing another session's relay first.
-  const openRelay = async (
-    context: SessionContext,
-    id: string,
-    connect: () => Promise<SessionInbound>
-  ): Promise<void> => {
-    if (ledger === undefined) return;
-    if (relay?.sessionID !== id) {
-      closeRelay();
-      relay = createRelay(id, context.sessionManager.getEntries(), ledger);
-    }
-    await subscribeRelay(relay, connect);
-  };
-
-  // The session left (or shut down): its unsettled frames are answered `nak` and its relay
-  // subject is closed. Nothing is relayed until the next registration is answered.
   const closeRelay = (): void => {
-    const owner = relay;
+    if (vars.shuttingDown || nativeOf(vars) === undefined) stopTelling();
+    if (vars.shuttingDown) stopAnswers();
+    vars.openingRecords?.close();
+    vars.openingRecords = undefined;
+    const owner = vars.relay;
     if (owner === undefined) return;
-    relay = undefined;
-    owner.delivery.close();
+    vars.relay = undefined;
+    if (owner.held !== vars.way?.held) void owner.held.end();
+    if (vars.shuttingDown) vars.stoppedRelay = owner;
+    for (const [claim, onReturn] of owner.waitingHandoffs) {
+      onReturn?.();
+      owner.pendingInputs.get(claim)?.claim.release();
+    }
+    owner.waitingHandoffs.clear();
+    for (const input of owner.pendingInputs.values()) input.claim.release();
+    const refusal = closedRelayRefusal();
+    owner.delivery.close(refusal);
+    owner.closing.abort(new Error("the relay closed"));
+    if (!vars.shuttingDown) owner.records.close();
     const subscription = owner.subscription;
     owner.subscription = undefined;
     subscription?.unsubscribe();
   };
 
-  // Hands each relay message to the session's consumer delivery, which answers `received` at once
-  // and queues the frame in stream order. A subscription that ends under the session (its
-  // connection closed) is opened again after the resubscribe delay, on a new epoch, and
-  // registered, so the listener restarts the relay at its ack floor.
   const pumpRelay = async (
     owner: Relay,
     subscription: InboundSubscription,
@@ -3025,30 +7048,27 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         owner.delivery.receive(message);
       }
     } catch (error) {
-      // Iterator failure falls through to the resubscribe path below.
       failure = error;
     }
     if (owner.subscription !== subscription) return;
     owner.subscription = undefined;
     if (failure !== undefined) owner.missing = natsFailureReason(failure);
-    else if (connected.isClosed()) {
-      // nats.js ends each subscription of a connection it closes with no error of its own, so the
-      // close is why the subject went: in the plugin's own words at once, then in the close's own
-      // error where it had one.
-      owner.missing = RELAY_CONNECTION_CLOSED;
+    else {
+      if (connected.isClosed()) owner.missing = RELAY_CONNECTION_CLOSED;
+      const { missing } = owner;
       void connected.closed().then((closedWith) => {
-        if (!(closedWith instanceof Error) || relay !== owner) return;
-        if (owner.subscription === undefined && owner.missing === RELAY_CONNECTION_CLOSED) {
-          owner.missing = natsFailureReason(closedWith);
-        }
+        if (vars.relay !== owner || owner.subscription !== undefined || owner.missing !== missing)
+          return;
+        owner.missing =
+          closedWith instanceof Error ? natsFailureReason(closedWith) : RELAY_CONNECTION_CLOSED;
       });
     }
-    if (!shuttingDown && relay === owner) retryRelay(owner, RESUBSCRIBE_DELAY_MS);
+    if (!vars.shuttingDown && vars.relay === owner) retryRelay(owner, RESUBSCRIBE_DELAY_MS);
   };
 
   const retryRelay = (owner: Relay, delayMs: number): void => {
     setTimeout(() => {
-      if (shuttingDown || relay !== owner || owner.subscription !== undefined) return;
+      if (vars.shuttingDown || vars.relay !== owner || owner.subscription !== undefined) return;
       subscribeRelay(owner).then(
         () =>
           void Promise.resolve()
@@ -3059,98 +7079,738 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }, delayMs);
   };
 
-  // nats.js reconnected: the relay subscription is the same object, but the listener must restart
-  // the relay at its ack floor, so a new epoch is registered at once.
   const renewRelayEpoch = (): void => {
-    if (shuttingDown || relay?.subscription === undefined || relay.sessionID !== sessionID) return;
-    relay.delivery.beginEpoch();
+    if (
+      vars.shuttingDown ||
+      vars.relay?.subscription === undefined ||
+      vars.relay.sessionID !== vars.sessionID
+    )
+      return;
+    vars.relay.delivery.beginEpoch();
+    vars.relay.removals.connected();
     void Promise.resolve()
       .then(() => registerSession())
       .catch(() => undefined);
   };
+  later.renewRelayEpoch = renewRelayEpoch;
 
-  // What a registration's answer says of consumer delivery, for the session it registered and
-  // the relay it asked for. An answer for a session this instance has left, or for a relay since
-  // closed, changes nothing.
   const takeDeliveryAnswer = (
     registeredSession: string,
     asked: Relay,
     result: SubscribeResult
   ): void => {
-    if (sessionID !== registeredSession || relay !== asked) return;
+    if (vars.sessionID !== registeredSession || vars.relay !== asked) return;
+    vars.listenerAdvertisedSubagentDirect ||= result.subagentDirect === true;
+    asked.subagentDirect = vars.listenerAdvertisedSubagentDirect;
     asked.delivery.answered(result.delivery);
   };
 
-  // The live agent conversation stream (LEGION-232). This session's own turns, tool calls and
-  // streamed output become frames on a core-NATS subject the notification stream does not
-  // capture, so nothing is retained by the bus; the Dispatch relay forwards them to a human
-  // watching the session and writes none of it down. The publisher stays silent unless a viewer
-  // is attached, so a session nobody has open puts no conversation on the wire at all.
-  //
-  // Each session has a ring of its own, so a replay answers its session's turns alone, however
-  // the host's moves and this process's passes interleave: a turn is kept in the ring of the
-  // session the host records it under (`recordAgentStreamMessage`), and a control subject replays
-  // and arms its own session's ring alone. A ring whose viewer still watches is kept after the
-  // host moves on, so what that session still records (a person's shell command it ran) reaches
-  // that viewer on its own subject; every other ring of a session this process no longer serves
-  // is dropped (`pruneAgentStreams`) when a ring is made and when the control subject moves. So at
-  // most the served session's, the host's live one and the rings still watched are held, and a
-  // watch lapses within AGENT_STREAM_WATCH_TTL_MS of its viewer's last ping.
+  return {
+    RESUBSCRIBE_DELAY_MS,
+    followed,
+    openTargets,
+    subagentTargets,
+    directSubagents,
+    attachedSubagents,
+    subagentMail,
+    parentFollowSince,
+    pendingSubagentRemovals,
+    refusedFollows,
+    pendingFollows,
+    releasesOnWire,
+    releaseFollows,
+    childTopicHeld,
+    parentTopicHeld,
+    registrationFollows,
+    clearSubagentTopics,
+    endedOfSubagent,
+    shortRegistryKeysFor,
+    topicTurns,
+    drainingFollows,
+    askedFollowSince,
+    followOnly,
+    followSaved,
+    followAnew,
+    followNew,
+    follow,
+    dropFollow,
+    settlePendingFollows,
+    releaseReturned,
+    unfollow,
+    unanswered,
+    within,
+    confirmSubscribed,
+    noteInbox,
+    ledger,
+    ledgerOpen,
+    isListUnread,
+    isOpening,
+    savedWhileOpening,
+    ledgerFollowedChanged,
+    saveFollows,
+    saveRelayFollows,
+    saveRepeatedFollows,
+    handOnNative,
+    nativeRemovals,
+    stopsUntoldIn,
+    createRelay,
+    tellUntold,
+    subscribeRelay,
+    closeRelay,
+    heldBy,
+    takeDeliveryAnswer,
+  };
+}
+
+type DeliveryPart = ReturnType<typeof installDelivery>;
+
+function publishOnConnection(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly subject: string;
+  readonly payload: string;
+}): ReturnType<SessionInbound["publish"]> | undefined {
+  const { vars, subject, payload } = scope;
+  const { way } = vars;
+  if (nativeOf(vars) === undefined) return vars.connection?.publish(subject, codec.encode(payload));
+  if (way !== undefined && subject === agentStreamFramesSubject(way.sessionID)) {
+    way.transport.sendFrame(codec.encode(payload));
+  }
+  return undefined;
+}
+
+function liveViewOff(scope: { readonly vars: EnvoyExtensionState }): boolean {
+  const { vars } = scope;
+  return vars.connection?.liveView === false;
+}
+
+function installAgentStreamPublishers(
+  scope: EnvoyExtensionSetup,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const { logger, pi } = scope;
   const agentStreams = new Map<string, AgentStreamPublisher>();
-  /** The sessions whose ring was filled from their transcript (`restoreAgentStream`). A ring
-   *  alone does not say so: the host can record a turn under a session before a pass has taken
-   *  that session up, and that ring holds the one turn and none before it. */
-  const restoredAgentStreams = new Set<string>();
-  /** Forgets the ring of every session but the `kept` ones, and those a viewer still watches. */
+  const restoredAgentStreams = new Map<string, TranscriptBranchPosition>();
+  const agentStreamTip = new WeakMap<AgentStreamPublisher, string>();
+  const agentStreamUserOrigins = new WeakMap<AgentStreamPublisher, UserTurnOrigins>();
+  const agentStreamDispatchFirst = new WeakSet<AgentStreamPublisher>();
   const pruneAgentStreams = (...kept: string[]): void => {
     for (const [session, ring] of agentStreams) {
       if (kept.includes(session) || ring.watched) continue;
       agentStreams.delete(session);
-      // The ring it was filled into is gone, so the session is filled again when it is taken up.
       restoredAgentStreams.delete(session);
     }
   };
+  const transcriptSources = createTranscriptSources({
+    changed: (session) => {
+      try {
+        agentStreams.get(session)?.publishState(agentStreamFramesSubject(session));
+      } catch (error) {
+        logger.warn("envoy: could not tell a viewer which sessions the transcript comes from", {
+          error: messageFor(error),
+        });
+      }
+      if (vars.sessionID !== session) return;
+      later.registerSession().catch((error: unknown) => {
+        logger.warn("envoy: could not register again with the sessions the transcript comes from", {
+          error: messageFor(error),
+        });
+      });
+    },
+    files: () => pi.pi,
+    session: () => vars.activeSessionContext?.sessionManager,
+  });
   const agentStreamOf = (session: string): AgentStreamPublisher => {
     let ring = agentStreams.get(session);
     if (ring === undefined) {
-      pruneAgentStreams(agentStreamControlSession);
+      pruneAgentStreams(vars.agentStreamControlSession);
       ring = new AgentStreamPublisher({
         now: () => Date.now(),
-        publish: (subject, payload) => connection?.publish(subject, codec.encode(payload)),
+        describeFailure: replyFailure,
+        describeTools: ompToolDescriber({
+          branch: () => {
+            const manager = vars.activeSessionContext?.sessionManager;
+            return manager?.getSessionId() === session ? manager.getBranch?.() : undefined;
+          },
+        }),
+        journalOrder: true,
+        publish: (subject, payload) => publishOnConnection({ vars, subject, payload }),
+        transcriptSources: () => transcriptSources.current(session),
+        failed: (error, work) =>
+          logger.warn(
+            work === "starts"
+              ? "envoy: the agent stream could not send again the calls that started"
+              : "envoy: the agent stream could not order the whole transcript",
+            { error: messageFor(error), sessionID: session }
+          ),
       });
+      agentStreamUserOrigins.set(ring, new UserTurnOrigins());
       agentStreams.set(session, ring);
     }
     return ring;
   };
-  // A session this process takes up with turns already in its transcript (its start on a session
-  // it resumes: a pod's restart, `omp --continue`, `--resume`; a `/resume`; a fork) gets a ring
-  // that holds none of them, so a viewer who opened it was replayed none of what its terminal
-  // shows (dispatch://INFRA-5990). The ring a session is first given here is filled from its live
-  // context (`liveContext`) instead, as the process that ran those turns recorded them. A person's
-  // Send the session took as its typed turn carries its Dispatch message as it did then: the
-  // turn's tag, where the transcript records that the session handled that message
-  // (`handledMessages`), which is the turn `matchInjectedUserTurn` finds live. A session whose
-  // ring is held already keeps it, and records its turns as they end.
+  later.agentStreamOf = agentStreamOf;
+  return {
+    agentStreams,
+    restoredAgentStreams,
+    agentStreamTip,
+    agentStreamUserOrigins,
+    agentStreamDispatchFirst,
+    pruneAgentStreams,
+    transcriptSources,
+    agentStreamOf,
+  };
+}
+
+type AgentStreamPublishersPart = ReturnType<typeof installAgentStreamPublishers>;
+
+function installManagedStreamSession(scope: LegionManagedPart, vars: EnvoyExtensionState) {
+  const { legionManaged } = scope;
+  const managedStreamSession = (session: string, readBranch: () => readonly unknown[]): boolean =>
+    session === vars.sessionID
+      ? legionManaged(session)
+      : legionRoleClaimBridge().managedSessions.has(session) ||
+        readBranch().some(isLegionManagedEntry);
+
+  return { managedStreamSession };
+}
+
+type ManagedStreamSessionPart = ReturnType<typeof installManagedStreamSession>;
+
+function pendingInputsIn(scope: {
+  readonly owner: Relay | undefined;
+}): Iterable<PendingDispatchInput> {
+  const { owner } = scope;
+  return owner?.pendingInputs.values() ?? [];
+}
+
+function heldInputsIn(scope: {
+  readonly owner: Relay | undefined;
+}): Iterable<PendingDispatchInput> {
+  const { owner } = scope;
+  return owner?.heldInputs.values() ?? [];
+}
+
+function relayFor(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly session: string;
+}): Relay | undefined {
+  const { vars, session } = scope;
+  return vars.relay?.sessionID === session ? vars.relay : undefined;
+}
+
+function dropWaitingHandoff(scope: {
+  readonly owner: Relay | undefined;
+  readonly claim: FrameClaim;
+}): void {
+  const { owner, claim } = scope;
+  owner?.waitingHandoffs.delete(claim);
+}
+
+function natsConnectionReplaced(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly transport: SessionInbound;
+}): boolean {
+  const { vars, transport } = scope;
+  return vars.connection !== transport;
+}
+
+interface RemovedAttempt {
+  readonly delivery: DispatchDelivery;
+  readonly from: PendingDispatchInput | { readonly tag: string };
+}
+
+interface StopWithdrawal {
+  readonly owner: Relay | undefined;
+  readonly pressedAt: number;
+  readonly removed: RemovedAttempt[];
+  readonly unplaced: string[];
+  readonly saved: DispatchDelivery[];
+}
+
+const NOTHING_WITHDRAWN: WithdrawnAttempts = { attempts: [], names: [] };
+
+function withdrawnAttempts(
+  seen: SeenAttempts | undefined,
+  { pressedAt, saved }: Pick<StopWithdrawal, "pressedAt" | "saved">,
+  onNative: readonly StoppedMessage[]
+): WithdrawnAttempts {
+  const attempts = [
+    ...withdrawnNatively(onNative).attempts,
+    ...saved.filter(({ id, attempt }) => seen?.get(id)?.get(attempt)?.copiesNotWithdrawn === 0),
+  ];
+  const isNewest = ({ id, attempt }: DispatchDelivery): boolean =>
+    !onNative.some(({ delivery }) => delivery.id === id && delivery.attempt > attempt) &&
+    ![...(seen?.get(id) ?? [])].some(
+      ([other, { madeAt }]) => other > attempt && isBeforeStop(madeAt, pressedAt)
+    );
+  const named = new Set(attempts.filter(isNewest).map(({ id }) => id));
+  const names = [...named].slice(0, AGENT_STREAM_LIMITS.withdrawnMessages);
+  return { attempts, names };
+}
+
+function takeBack(owner: Relay | undefined, input: PendingDispatchInput): void {
+  owner?.records.takeBack(input.work);
+  input.cancellation.abort();
+  input.claim.releaseReservation();
+  dropWaitingHandoff({ owner, claim: input.claim });
+}
+
+function installAgentStream(
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
+    LegionManagedPart &
+    ShownPicturesPart &
+    InboundDialPart &
+    DispatchReplyPart &
+    CardsPart &
+    WrittenMessagesPart &
+    UnwrittenFramesPart &
+    PersonTurnsPart &
+    DeliveryPart &
+    AgentStreamPublishersPart &
+    ManagedStreamSessionPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    legionManaged,
+    markPicturesShown,
+    ensureConnection,
+    postDispatchReply,
+    typedPictures,
+    cardWake,
+    cardAges,
+    settleWritten,
+    unwritten,
+    tellUntold,
+    shellScope,
+    answers,
+    answerKey,
+    within,
+    RESUBSCRIBE_DELAY_MS,
+    confirmSubscribed,
+    agentStreams,
+    restoredAgentStreams,
+    agentStreamTip,
+    agentStreamUserOrigins,
+    agentStreamDispatchFirst,
+    pruneAgentStreams,
+    transcriptSources,
+    agentStreamOf,
+    managedStreamSession,
+    serverClock,
+  } = scope;
+  const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
+    later.hostSessionID(...args);
+  const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
+  const matchStreamTurn = (session: string, message: unknown, daemonRpc: boolean) => {
+    const tag = storedTag(message);
+    if (tag === CONTROLLER_START_TAG) return undefined;
+    if (daemonRpc && tag === undefined && nativeUserTurn(message)) return undefined;
+    return matchInjectedUserTurn(session, message);
+  };
+  later.matchStreamTurn = matchStreamTurn;
+
+  const recordedDispatchTurn = (handled: ReadonlySet<string>, message: unknown) => {
+    const tag = storedTag(message);
+    return tag !== undefined && tag !== CONTROLLER_START_TAG && handled.has(tag) ? tag : undefined;
+  };
+
+  const writeUserTurnOrigin = (
+    context: SessionContext,
+    session: string,
+    data: UserTurnOriginRecord
+  ): void => {
+    if (vars.shuttingDown || context.sessionManager.getSessionId() !== session) return;
+    try {
+      pi.appendEntry(USER_TURN_ORIGIN_ENTRY, data);
+    } catch (error) {
+      logger.warn("envoy: could not record the user turn origin", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  };
+
+  const legionTurnOrigin = (
+    stream: AgentStreamPublisher,
+    context: SessionContext,
+    session: string,
+    entry: unknown,
+    turn: NativeUserTurn,
+    daemonRpc: boolean,
+    dispatch: boolean
+  ): LegionTurnOrigin | undefined => {
+    const origin = agentStreamUserOrigins
+      .get(stream)
+      ?.originOf(entry, turn, (data) => writeUserTurnOrigin(context, session, data), dispatch);
+    if (origin === "legion-controller" || origin === "legion-daemon") return origin;
+    return origin === undefined && daemonRpc ? "legion-daemon" : undefined;
+  };
+
+  const streamTurnOrigins = (
+    stream: AgentStreamPublisher,
+    branch: readonly unknown[],
+    context: SessionContext,
+    session: string,
+    dispatchIdOf: (message: unknown) => string | undefined
+  ): ((entry: unknown) => LegionTurnOrigin | undefined) => {
+    const daemonRpc = context.mode === "rpc" && managedStreamSession(session, () => branch);
+    return (entry) => {
+      const turn = journalUserTurn(entry);
+      if (turn === undefined) return undefined;
+      return legionTurnOrigin(
+        stream,
+        context,
+        session,
+        entry,
+        turn,
+        daemonRpc,
+        dispatchIdOf(turn) !== undefined
+      );
+    };
+  };
+
+  const projectStreamBranch = (
+    stream: AgentStreamPublisher,
+    branch: readonly unknown[],
+    live: readonly unknown[],
+    context: SessionContext,
+    session: string,
+    dispatchIdOf: (message: unknown) => string | undefined
+  ): unknown[] => {
+    const { hasDispatchFirst, messages } = transcriptMessages(
+      branch,
+      live,
+      streamTurnOrigins(stream, branch, context, session, dispatchIdOf)
+    );
+    if (hasDispatchFirst) agentStreamDispatchFirst.add(stream);
+    else agentStreamDispatchFirst.delete(stream);
+    return messages;
+  };
   const restoreAgentStream = (
     session: string,
-    live: readonly unknown[],
-    entries: readonly unknown[]
+    context: SessionContext,
+    { branch, kind, position }: TranscriptBranchRebuild,
+    known?: {
+      readonly live: readonly unknown[];
+      readonly entries: readonly unknown[];
+    }
   ): void => {
-    if (session === "" || restoredAgentStreams.has(session)) return;
-    restoredAgentStreams.add(session);
+    const manager = context.sessionManager;
+    const replace = kind !== "initial";
+    const { historyStart, resetId } = position;
+    const ring = agentStreamOf(session);
+    const subject = agentStreamFramesSubject(session);
+    if (replace) {
+      ring.resetConversation();
+      ring.replaceConversation(subject, undefined, undefined, false);
+    }
+    const entries = known?.entries ?? manager.getEntries();
+    agentStreamUserOrigins
+      .get(ring)
+      ?.restore(entries, context.mode === "tui" && legionManaged(session));
     const handled = handledMessages(entries);
-    agentStreamOf(session).restore(transcriptMessages(live), (message) => {
-      const tag = messageTag(message);
-      return tag !== undefined && handled.has(tag) ? tag : undefined;
-    });
+    const dispatchIdOf = (message: unknown) => recordedDispatchTurn(handled, message);
+    const live = known?.live ?? liveContext(branch);
+    const liveStart = Math.max(historyStart, branch.length - live.length);
+    let whole: (() => Iterable<unknown> | undefined) | undefined;
+    if (manager.getBranch !== undefined) {
+      let conversationId: string;
+      if (kind === "navigation") {
+        const id = crypto.randomUUID();
+        pi.appendEntry(AGENT_STREAM_BRANCH_ENTRY, { id });
+        conversationId = `branch:${id}`;
+        position.leaf =
+          manager.getLeafId === undefined
+            ? transcriptBranchLeaf(manager.getBranch())
+            : manager.getLeafId();
+      } else {
+        conversationId =
+          transcriptBranchId(branch, historyStart) ?? resetId ?? `session:${session}`;
+      }
+      ring.setConversation(subject, conversationId, replace);
+      const hasEarlier = transcriptMayHaveHistory(branch, historyStart, liveStart);
+      const projection = keptBranchProjection((hasDispatchFirst) => {
+        if (hasDispatchFirst) agentStreamDispatchFirst.add(ring);
+        else agentStreamDispatchFirst.delete(ring);
+      });
+      const readActive = <T>(
+        project: (
+          active: readonly unknown[],
+          start: number,
+          origins: (entry: unknown) => LegionTurnOrigin | undefined
+        ) => T
+      ): T | undefined => {
+        const current = vars.activeSessionContext?.sessionManager;
+        if (!sessionOpen(session) || current?.getBranch === undefined) return undefined;
+        const active = current.getBranch();
+        const start = transcriptHistoryStart(active);
+        let activeHandled: ReadonlySet<string> | undefined;
+        const dispatchIdOf = (message: unknown) => {
+          activeHandled ??= handledMessages(current.getEntries());
+          return recordedDispatchTurn(activeHandled, message);
+        };
+        return project(
+          active,
+          start,
+          streamTurnOrigins(ring, active, context, session, dispatchIdOf)
+        );
+      };
+      if (hasEarlier) whole = () => readActive(projection.read);
+      ring.attachHistory(
+        session,
+        {
+          read: () => {
+            const messages = readActive(projection.messages);
+            if (messages === undefined) return undefined;
+            let handledOnBranch: ReadonlySet<string> | undefined;
+            return {
+              messages,
+              dispatchMessageIdOf: (message) => {
+                handledOnBranch ??= handledMessages(manager.getEntries());
+                return recordedDispatchTurn(handledOnBranch, message);
+              },
+              withMessageBodies: (use) => use(async (message) => message),
+            };
+          },
+        },
+        () => hasEarlier
+      );
+    }
+    restoredAgentStreams.set(session, position);
+    const tip = transcriptEntryId(branch.at(-1));
+    if (tip !== undefined) agentStreamTip.set(ring, tip);
+    else agentStreamTip.delete(ring);
+    const jobs = context.getAsyncJobSnapshot?.();
+    if (jobs) ring.hostJobs(subject, () => [...jobs.recent, ...jobs.running].map(hostJob), true);
+    const announced = ring.restore(
+      projectStreamBranch(ring, branch, branch.slice(liveStart), context, session, dispatchIdOf),
+      dispatchIdOf,
+      whole
+    );
+    if (replace && !announced) ring.publishReplacement(subject);
+    if (vars.agentStreamTurn?.session !== session && context.isIdle?.() === true) {
+      ring.turnEnded(subject);
+    }
   };
-  // The control subscription this session currently holds, and the id it was opened for.
-  let agentStreamControl: InboundSubscription | undefined;
-  let agentStreamControlSession = "";
-  let agentStreamCommandsRefreshedOnWatchAt = -Infinity;
-  // When this session last put its context usage on the wire, which bounds how often it sends
-  // one, the number of the interval that publish opened, and the reading a turn's last message is
-  // owed, waiting for that interval to be up (`refreshAgentStreamContext`).
+
+  const refreshAgentStreamBranch = (
+    session: string,
+    context: SessionContext,
+    known?: {
+      readonly branch: readonly unknown[];
+      readonly live: readonly unknown[];
+      readonly entries: readonly unknown[];
+    },
+    navigated = false
+  ): void => {
+    if (session === "") return;
+    const manager = context.sessionManager;
+    const previous = restoredAgentStreams.get(session);
+    if (known === undefined && (previous === undefined || manager.getBranch === undefined)) return;
+    const decision = transcriptBranchDecision(manager, previous, known?.branch, navigated);
+    if (decision === undefined) return;
+    if (decision.kind === "continued") {
+      if (previous !== undefined) previous.leaf = decision.leaf;
+    } else {
+      restoreAgentStream(session, context, decision, known);
+    }
+  };
+  later.refreshAgentStreamBranch = refreshAgentStreamBranch;
+
+  const recordStreamBranchEvents = (
+    session: string,
+    context: SessionContext,
+    readBranch = () =>
+      context.sessionManager.getBranchView?.() ?? context.sessionManager.getBranch?.() ?? [],
+    settled = false
+  ): void => {
+    if (
+      vars.sessionID === "" ||
+      session === "" ||
+      context.sessionManager.getSessionId() !== session
+    ) {
+      return;
+    }
+    try {
+      const stream = agentStreamOf(session);
+      const previous = agentStreamTip.get(stream);
+      if (previous !== undefined && previous === context.sessionManager.getLeafId?.()) return;
+      const branch = readBranch();
+      const tip = transcriptEntryId(branch.at(-1));
+      if (tip === previous) return;
+      const from =
+        previous === undefined
+          ? -1
+          : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous);
+      let replace = previous !== undefined && from === -1;
+      for (let index = from + 1; !replace && index < branch.length; index += 1) {
+        const entry = branch[index];
+        replace =
+          entry !== null &&
+          typeof entry === "object" &&
+          "type" in entry &&
+          entry.type === "reset_boundary";
+      }
+      if (replace) {
+        const held = branch.slice();
+        refreshAgentStreamBranch(session, context, {
+          branch: held,
+          live: liveContext(held),
+          entries: context.sessionManager.getEntries(),
+        });
+        return;
+      }
+      const subject = agentStreamFramesSubject(session);
+      const order = runtimeTranscriptOrder(branch, from + 1, settled);
+      const end = order?.end ?? branch.length;
+      const managed = managedStreamSession(session, () => branch);
+      const daemonRpc = managed && context.mode === "rpc";
+      let handled: ReadonlySet<string> | undefined;
+      if (from === -1) {
+        const entries = context.sessionManager.getEntries();
+        handled = handledMessages(entries);
+        agentStreamUserOrigins.get(stream)?.restore(entries, managed && context.mode === "tui");
+      }
+      const dispatchIdOf = (message: unknown) => {
+        const live = matchStreamTurn(session, message, daemonRpc);
+        const tag = storedTag(message);
+        if (live !== undefined || tag === undefined || tag === CONTROLLER_START_TAG) return live;
+        handled ??= handledMessages(context.sessionManager.getEntries());
+        return recordedDispatchTurn(handled, message);
+      };
+      if (from === -1) {
+        const inspectedBranch = branch.slice(0, end);
+        const messages = projectStreamBranch(
+          stream,
+          inspectedBranch,
+          liveContext(inspectedBranch),
+          context,
+          session,
+          dispatchIdOf
+        );
+        for (const message of messages) {
+          stream.record(subject, message, false, dispatchIdOf(message), "journal");
+        }
+      } else {
+        for (let index = from + 1; index < end; index += 1) {
+          const entry = order === undefined ? branch[index] : order.entries[index - from - 1];
+          const turn = journalUserTurn(entry);
+          const dispatch = turn === undefined ? undefined : dispatchIdOf(turn);
+          const origin =
+            turn === undefined
+              ? undefined
+              : legionTurnOrigin(
+                  stream,
+                  context,
+                  session,
+                  entry,
+                  turn,
+                  daemonRpc,
+                  dispatch !== undefined
+                );
+          const message = transcriptMessage(entry, origin);
+          if (message === undefined) continue;
+          stream.record(
+            subject,
+            message,
+            false,
+            turn === undefined ? dispatchIdOf(message) : dispatch,
+            "journal"
+          );
+        }
+      }
+      const inspected = end === branch.length ? tip : transcriptEntryId(branch[end - 1]);
+      if (inspected === undefined) agentStreamTip.delete(stream);
+      else agentStreamTip.set(stream, inspected);
+    } catch (error) {
+      logger.warn("envoy: could not stream agent conversation events", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  };
+
+  let runtimeSession: LiveAgentSession | undefined;
+  const bindStreamRuntimeContext = (context: SessionContext): void => {
+    const live = liveAgentSession(context.sessionManager.getSessionId());
+    if (live === runtimeSession) return;
+    vars.unsubscribeRuntime?.();
+    vars.unsubscribeRuntime = undefined;
+    runtimeSession = live;
+    if (live === undefined || !("subscribe" in live) || typeof live.subscribe !== "function") {
+      return;
+    }
+    let prior: { session: string; leaf: string | undefined; message: unknown } | undefined;
+    vars.unsubscribeRuntime = (live as LiveAgentSession & NativeSessionEvents).subscribe(
+      (event) => {
+        if (event.type !== "message_end" || vars.shuttingDown) return;
+        const current = vars.activeSessionContext ?? context;
+        const manager = current.sessionManager;
+        const session = live.sessionManager.getSessionId();
+        if (session === "" || session !== manager.getSessionId()) return;
+        const note = nativeRuntimeContext(event.message);
+        if (note === undefined) {
+          prior = {
+            session,
+            leaf: manager.getLeafId?.() ?? undefined,
+            message: event.message,
+          };
+          return;
+        }
+        try {
+          const branch = manager.getBranch?.() ?? [];
+          let after: string | undefined;
+          if (prior?.session === session) {
+            const preceding = nativeMessageFingerprint(prior.message);
+            if (preceding !== undefined) {
+              const boundary = prior.leaf;
+              const index =
+                boundary === undefined
+                  ? 0
+                  : branch.findLastIndex((entry) => transcriptEntryId(entry) === boundary);
+              if (index !== -1) {
+                after = preceding;
+                for (let position = branch.length - 1; position >= index; position -= 1) {
+                  if (journalMessageFingerprint(branch[position]) !== preceding) continue;
+                  after = undefined;
+                  break;
+                }
+              }
+            }
+          }
+          pi.appendEntry(RUNTIME_CONTEXT_ENTRY, after === undefined ? note : { ...note, after });
+        } catch (error) {
+          logger.warn("envoy: could not record a runtime context event", {
+            error: messageFor(error),
+            sessionID: session,
+          });
+        }
+      }
+    );
+  };
+  later.bindStreamRuntimeContext = bindStreamRuntimeContext;
+
+  const recordStreamDispatchFirst = (session: string, context: SessionContext): void => {
+    const stream = agentStreamOf(session);
+    if (agentStreamDispatchFirst.has(stream)) return;
+    if (context.sessionManager.getSessionId() !== session) return;
+    try {
+      pi.appendEntry(DISPATCH_FIRST_ENTRY, { content: DISPATCH_FIRST_CONTEXT });
+      agentStreamDispatchFirst.add(stream);
+      recordStreamBranchEvents(session, context);
+    } catch (error) {
+      logger.warn("envoy: could not stream the Dispatch instructions origin", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  };
+
   let agentStreamContextRefreshedAt = -Infinity;
   let agentStreamContextInterval = 0;
   let agentStreamContextTrailing: Timer | undefined;
@@ -3161,18 +7821,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         readonly readAt: number;
       }
     | undefined;
-  let agentStreamViewerAttached = false;
 
-  // The slash commands a viewer can send this session, in its terminal picker's order
-  // (`#rebuildSlashCommandAutocomplete` in the host's `modes/interactive-mode.ts`): the host's
-  // built-ins, each marked when only the terminal runs it; its extension, custom and skill commands
-  // (`pi.getCommands`); then the file commands and prompt templates the live session expands in
-  // `prompt()`, read from the host's own `AgentSession` (`slashCommands`, `promptTemplates`); a
-  // host that lists no live session under this id (`liveAgentSession`) lists none of the two.
-  // The host runs a built-in by its name or any alias before anything else, so those names
-  // are reserved first; a name repeated among the rest runs its first source, and the publisher
-  // keeps the first. Only a host that can run typed input from an extension offers any; one that
-  // cannot sends no list, and its viewer offers no completion.
   const refreshAgentStreamCommands = (session: string): void => {
     if (typeof pi.sendUserInput !== "function") return;
     const builtins = hostBuiltinCommands?.() ?? [];
@@ -3204,12 +7853,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     agentStreamOf(session).setCommands(agentStreamFramesSubject(session), commands);
   };
 
-  // The model and thinking level a viewer's header shows (`liveSessionSettings`). The host fires no
-  // event when either is set (`/model`, `/effort`, its terminal's selector), so they are re-read on
-  // every control message, on each turn's start, on a retry's fallback to another model, and after
-  // a person's typed input runs. The reads are in-memory getters and the publisher sends only a
-  // change, so nothing throttles them. A getter that throws must not suppress the replay answer, a
-  // turn or a typed input's reply, so it is logged and the last frame stands.
   const refreshAgentStreamSettings = (session: string): void => {
     if (session === "") return;
     try {
@@ -3224,37 +7867,80 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
     }
   };
+  later.refreshAgentStreamSettings = refreshAgentStreamSettings;
 
-  // How often one session may put its context usage on the wire. The figures move with every
-  // message of a turn, and a viewer draws a ring from them, so a second or two of lag costs
-  // nothing while a frame per message of a storm would be noise.
+  const agentStreamChildren = new AgentStreamChildren({
+    describeFailure: replyFailure,
+    describeTools: () => ompToolDescriber({ branch: () => undefined }),
+    ended: (record) =>
+      hostAgentRegistry !== undefined &&
+      !hostAgentRoster().some(
+        (agent) => agent.sessionFile === record && agent.status === "running"
+      ),
+  });
+  const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
+  const subagentTranscripts = new SubagentTranscripts({
+    sessionFile,
+    sources: (signs) => transcriptSources.subagent(signs),
+    storage: () => vars.activeSessionContext?.sessionManager.getStorage?.(),
+  });
+  const agentStreamWork = new SessionWork({
+    publish: (plan, subagents, children = []) => {
+      const session = vars.sessionID;
+      if (session === "") return;
+      const ring = agentStreamOf(session);
+      ring.setPlan(agentStreamFramesSubject(session), plan);
+      ring.noteSubagents(children);
+      ring.setSubagents(agentStreamFramesSubject(session), subagents);
+    },
+    sessionFile,
+    hostMoved: () => !sessionOpen(vars.sessionID),
+    failed: (action, error) =>
+      logger.warn(
+        action === "read"
+          ? "envoy: could not read the session's to-do list and subagents for the agent stream"
+          : "envoy: could not publish the agent stream's to-do list and subagents",
+        { error: messageFor(error), sessionID: vars.sessionID }
+      ),
+    transcriptCursor: (file) => agentStreamChildren.cursor(file, subagentTranscripts.source(file)),
+    cleared: () => {
+      agentStreamChildren.clear();
+      subagentTranscripts.clear();
+    },
+    agents: () => hostAgentRoster().filter(({ kind }) => kind === "sub"),
+    settledJobs: () => vars.activeSessionContext?.getAsyncJobSnapshot?.()?.recent ?? [],
+  });
+  later.agentStreamWork = agentStreamWork;
+  const rereadPlanSoon = (context: SessionContext): void => {
+    const session = context.sessionManager.getSessionId();
+    passiveTimeout(
+      () => {
+        if (!sessionOpen(session)) return;
+        agentStreamWork.refresh(() => context.sessionManager.getBranch?.() ?? []);
+      },
+      PLAN_REREAD_MS,
+      (error) =>
+        logger.warn("envoy: could not reread the session's to-do list for the agent stream", {
+          error: messageFor(error),
+          sessionID: session,
+        })
+    );
+  };
+  later.rereadPlanSoon = rereadPlanSoon;
+  const subagentEvents = [SUBAGENT_LIFECYCLE, SUBAGENT_PROGRESS].map((channel) =>
+    pi.events?.on(channel, (data) => {
+      const parent = vars.subagentID === "" ? undefined : vars.parentTopicRelay;
+      if (parent?.subagentEvent === undefined) agentStreamWork.heard(channel, data);
+      else parent.subagentEvent(channel, data);
+    })
+  );
+  const stopAgentStreamWork = (): void => {
+    agentStreamWork.stop();
+    for (const off of subagentEvents) off?.();
+  };
+
   const CONTEXT_FRAME_INTERVAL_MS =
     Number(process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS ?? "") || 2_000;
-  // The context window's filling, as a viewer's ring shows it (INFRA-812). The host fires no event
-  // for it either, so it is re-read after each message of a turn, at each turn's start and after a
-  // compaction, and put on the wire at most once per interval. The read is an in-memory getter
-  // over the session's own breakdown; a host too old to have it (`getContextUsage`, read behind
-  // the same guard the host's own callers use) publishes nothing. A getter that throws must not
-  // fail the handler it runs under, so it is logged and the last frame stands.
-  //
-  // The interval holds the frame back, never the read: a reading a turn's last message is owed -
-  // a short reply, a quick tool round - is taken here and published when the interval is up, so
-  // the ring follows the turn rather than holding the figure before its last message for as long
-  // as the session then stays idle. The read cannot wait for the timer, because the host answers
-  // for the turn that is running: measured on the pinned binary, a session whose turn read 7,661
-  // tokens answers 5 two seconds later, with the turn over, and a ring drawn from that would show
-  // a full session as empty.
-  //
-  // Each frame carries the session's own record of when it read and published: the number of the
-  // interval it went out in (`interval`), when it went out under that number (`at`), and when its
-  // reading was taken (`readAt`), which a reader checks the frames' order against without a clock
-  // of its own. A frame that goes out at once is numbered on from the interval the last publish
-  // opened by every whole interval since, so an interval that sent nothing is a number no frame
-  // carries; the held reading goes out at the moment its interval is up, which its timer is armed
-  // for, so it is the next interval's whatever the timer's own lateness. The next interval opens
-  // when the frame went out (`sentAt`): at `at` for a frame that went out at once, and when the
-  // timer ran for a held one, never before its interval was up. The count runs on across the
-  // sessions this process serves, as the stream's `seq` does.
   const publishAgentStreamContext = (
     session: string,
     usage: ContextUsage | undefined,
@@ -3262,7 +7948,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     at: number,
     sentAt: number
   ): void => {
-    // Infinite before this process's first publish, and after the session it served was left.
     const since = at - agentStreamContextRefreshedAt;
     agentStreamContextInterval += Number.isFinite(since)
       ? Math.floor(since / CONTEXT_FRAME_INTERVAL_MS)
@@ -3283,7 +7968,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   const refreshAgentStreamContext = (session: string): void => {
     if (session === "") return;
-    const context = activeSessionContext;
+    const context = vars.activeSessionContext;
+    const settled = () => (context?.getAsyncJobSnapshot?.()?.recent ?? []).map(hostJob);
+    for (const [id, ring] of agentStreams) ring.hostJobs(agentStreamFramesSubject(id), settled);
     if (context === undefined || typeof context.getContextUsage !== "function") return;
     let usage: ContextUsage | undefined;
     try {
@@ -3296,40 +7983,39 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       return;
     }
     const now = Date.now();
-    // The end of the interval the last publish opened.
     const dueAt = agentStreamContextRefreshedAt + CONTEXT_FRAME_INTERVAL_MS;
     if (now >= dueAt) {
-      // A trailing frame still owed is due by now and holds the older reading: it is dropped
-      // before this one goes out, or its callback would publish after this frame and leave a
-      // session that then stays idle showing the earlier figure.
       clearTimeout(agentStreamContextTrailing);
       agentStreamContextTrailing = undefined;
       agentStreamContextHeld = undefined;
       publishAgentStreamContext(session, usage, now, now, now);
       return;
     }
-    // Held rather than dropped, and the newest reading is the one that goes out.
     agentStreamContextHeld = { session, usage, readAt: now };
     if (agentStreamContextTrailing !== undefined) return;
-    agentStreamContextTrailing = setTimeout(() => {
-      agentStreamContextTrailing = undefined;
-      const held = agentStreamContextHeld;
-      agentStreamContextHeld = undefined;
-      if (held === undefined) return;
-      publishAgentStreamContext(
-        held.session,
-        held.usage,
-        held.readAt,
-        dueAt,
-        Math.max(Date.now(), dueAt)
-      );
-    }, dueAt - now);
-    // A frame nobody is waiting on must not hold this process open at its end.
-    agentStreamContextTrailing.unref?.();
+    agentStreamContextTrailing = passiveTimeout(
+      () => {
+        agentStreamContextTrailing = undefined;
+        const held = agentStreamContextHeld;
+        agentStreamContextHeld = undefined;
+        if (held === undefined) return;
+        publishAgentStreamContext(
+          held.session,
+          held.usage,
+          held.readAt,
+          dueAt,
+          Math.max(Date.now(), dueAt)
+        );
+      },
+      dueAt - now,
+      (error) =>
+        logger.warn("envoy: could not publish agent stream context", {
+          error: messageFor(error),
+          sessionID: session,
+        })
+    );
   };
 
-  // Drops the held reading and the frame it was owed: the session it was read from is no longer
-  // the one this publisher serves, so its figures are no longer the ones a viewer would draw.
   const forgetAgentStreamContext = (): void => {
     clearTimeout(agentStreamContextTrailing);
     agentStreamContextTrailing = undefined;
@@ -3337,211 +8023,792 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     agentStreamContextRefreshedAt = -Infinity;
   };
 
-  const pumpAgentStreamControl = async (
-    subscription: InboundSubscription,
-    session: string
+  const answerAgentStreamHistory = async (
+    session: string,
+    before: string,
+    { send }: AgentStreamStopReply,
+    canAnswer: () => boolean
   ): Promise<void> => {
+    const context = vars.activeSessionContext;
+    const ring = agentStreams.get(session);
+    const branch = restoredAgentStreams.get(session);
+    if (
+      context?.sessionManager.getBranch === undefined ||
+      ring === undefined ||
+      branch === undefined
+    ) {
+      return;
+    }
+    const current = (): boolean => {
+      if (
+        vars.shuttingDown ||
+        !canAnswer() ||
+        vars.agentStreamControlSession !== session ||
+        vars.activeSessionContext !== context ||
+        !sessionOpen(session) ||
+        agentStreams.get(session) !== ring ||
+        restoredAgentStreams.get(session) !== branch ||
+        !ring.watched
+      ) {
+        return false;
+      }
+      const decision = transcriptBranchDecision(context.sessionManager, branch);
+      return decision === undefined || decision.kind === "continued";
+    };
+    if (!current()) return;
+    const answer = agentStreamChildren.owns(before)
+      ? await agentStreamChildren.history(session, before)
+      : await ring.history(session, before);
+    if (answer !== undefined && current()) {
+      send(codec.encode(JSON.stringify(answer)));
+    }
+  };
+
+  const publishAgentStreamTurn = (session: string, turnId?: string): void => {
+    if (vars.shuttingDown || session === "" || liveViewOff({ vars })) return;
     try {
-      for await (const message of subscription) {
-        // Everything a control message can do runs inside this guard. Any client on the bus can
-        // publish here, and an unhandled throw ends the `for await` — nats.js unsubscribes, and
-        // the session goes deaf to watch and replay until the resubscribe delay below. A `null`
-        // payload parses cleanly and then throws on `.type`; a reply over the server's
-        // max_payload throws out of the publish.
-        try {
-          const parsed: unknown = JSON.parse(codec.decode(message.data));
-          if (typeof parsed !== "object" || parsed === null) continue;
-          const request = parsed as AgentStreamControlMessage;
-          if (request.type !== "replay" && request.type !== "watch") continue;
-          // A message already queued when the control subject moved belongs to a session whose
-          // ring was dropped: answered, it would make that ring again and arm it.
-          if (agentStreamControlSession !== session) continue;
-          refreshAgentStreamSettings(session);
-          const attached = agentStreamViewerAttached;
-          if (
-            request.type === "replay" ||
-            !attached ||
-            Date.now() - agentStreamCommandsRefreshedOnWatchAt >= AGENT_STREAM_WATCH_INTERVAL_MS
-          ) {
-            // A list is optional. A host getter or a third-party command with an invalid description
-            // must not suppress the replay answer or leave this viewer unarmed.
-            try {
-              refreshAgentStreamCommands(session);
-            } catch (error) {
-              logger.warn("envoy: could not refresh agent stream commands", {
-                error: messageFor(error),
-                sessionID: session,
-              });
-            }
-            if (request.type === "watch" && attached) {
-              agentStreamCommandsRefreshedOnWatchAt = Date.now();
-            }
+      agentStreamOf(session).setTurn(agentStreamFramesSubject(session), {
+        ...(turnId === undefined
+          ? { running: false as const }
+          : { running: true as const, turnId }),
+        ...(typeof vars.activeSessionContext?.abort === "function"
+          ? { stoppable: true as const }
+          : { stoppable: false as const, reason: NO_AGENT_STREAM_ABORT }),
+      });
+    } catch (error) {
+      logger.warn("envoy: could not publish the agent stream's turn frame", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  };
+  later.publishAgentStreamTurn = publishAgentStreamTurn;
+
+  const encodeAgentStreamInterruptAnswer = (answer: AgentStreamInterruptAnswer): Uint8Array =>
+    codec.encode(JSON.stringify(answer));
+
+  const answerAgentStreamInterrupt = (
+    session: string,
+    reply: AgentStreamStopReply | undefined,
+    data: Uint8Array
+  ): void => {
+    try {
+      reply?.send(data);
+    } catch (error) {
+      logger.warn("envoy: could not publish the agent stream's stop answer", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  };
+
+  const expireAgentStreamInterrupts = (
+    turn: AgentStreamTurn,
+    stop: NonNullable<AgentStreamTurn["stop"]>
+  ): void => {
+    const now = performance.now();
+    while (stop.replies[0] !== undefined && stop.replies[0].expiresAt <= now) {
+      stop.replies.shift();
+      const withdrawn = stop.withdrawn().names;
+      logger.warn(
+        "envoy: an agent stream stop reply expired",
+        withdrawn.length === 0
+          ? { sessionID: turn.session }
+          : { sessionID: turn.session, withdrawn }
+      );
+    }
+  };
+
+  const timeAgentStreamInterrupts = (
+    turn: AgentStreamTurn,
+    stop: NonNullable<AgentStreamTurn["stop"]>
+  ): void => {
+    const next = stop.replies[0];
+    if (stop.timer !== undefined || next === undefined) return;
+    stop.timer = setTimeout(
+      () => {
+        stop.timer = undefined;
+        expireAgentStreamInterrupts(turn, stop);
+        timeAgentStreamInterrupts(turn, stop);
+      },
+      Math.max(0, Math.ceil(next.expiresAt - performance.now()))
+    );
+  };
+
+  const answerStop = (turn: AgentStreamTurn, stop: NonNullable<AgentStreamTurn["stop"]>): void => {
+    if (!stop.hasEnded || stop.openWithdrawals > 0) return;
+    clearTimeout(stop.timer);
+    if (vars.shuttingDown) return;
+    expireAgentStreamInterrupts(turn, stop);
+    const { attempts, names } = stop.withdrawn();
+    const answer = encodeAgentStreamInterruptAnswer({
+      v: AGENT_STREAM_PROTOCOL,
+      outcome: "stopped",
+      withdrawn: names,
+    });
+    for (const reply of stop.replies) answerAgentStreamInterrupt(turn.session, reply, answer);
+    if (!takesCardsBack(vars)) return;
+    void tellUnmarkedWithdrawn(
+      {
+        tell: (delivery, error) => postDispatchReply(delivery, { error }, turn.session),
+        failed: (messageID, error) =>
+          logger.warn("envoy: could not tell Dispatch of an attempt that a Stop withdrew", {
+            error: messageFor(error),
+            messageID,
+            sessionID: turn.session,
+          }),
+      },
+      attempts,
+      names
+    );
+  };
+
+  const settleAgentStreamTurn = (unseen?: string): void => {
+    const turn = vars.agentStreamTurn;
+    if (turn === undefined) {
+      if (unseen !== undefined)
+        agentStreams.get(unseen)?.turnEnded(agentStreamFramesSubject(unseen));
+      return;
+    }
+    vars.agentStreamTurn = undefined;
+    agentStreamWork.turnEnded();
+    agentStreams.get(turn.session)?.turnEnded(agentStreamFramesSubject(turn.session));
+    if (!vars.shuttingDown) publishAgentStreamTurn(turn.session);
+    if (turn.stop === undefined) return;
+    turn.stop.hasEnded = true;
+    answerStop(turn, turn.stop);
+  };
+  later.settleAgentStreamTurn = settleAgentStreamTurn;
+
+  const withdrawForStop = (
+    context: SessionContext | undefined,
+    turn: AgentStreamTurn
+  ): StopWithdrawal => {
+    const owner = relayFor({ vars, session: turn.session });
+    const pressedAt = Date.now() - (serverClock.offset() ?? 0);
+    const withdrawal: StopWithdrawal = { owner, pressedAt, removed: [], unplaced: [], saved: [] };
+    const { removed, unplaced } = withdrawal;
+    try {
+      if (typeof context?.withdrawQueued !== "function") return withdrawal;
+      if (owner !== undefined) owner.stoppedAt = pressedAt;
+      const tagged = unwritten.taggedTurns(turn.session);
+      const pending = [...pendingInputsIn({ owner })];
+      const held = [...heldInputsIn({ owner })];
+      const inputs = new Set([
+        ...pending.filter(
+          (input) =>
+            input.state === "accepted" ||
+            (input.state === "handed" && tagged.has(input.address.message_id))
+        ),
+        ...held.filter(
+          ({ address, work }) =>
+            !answers.has(answerKey(address)) &&
+            owner?.asking.has(handledAttemptKey(address.message_id, address.attempt)) !== true &&
+            owner?.records.takeBack(work) === true
+        ),
+      ]);
+      const tags = [
+        ...new Set([...[...inputs].map((input) => input.address.message_id), ...tagged.keys()]),
+      ];
+      const queue = context.withdrawQueued(tags, { forInterrupt: true });
+      const withdrawn = new Set(queue.withdrawn.map(({ tag }) => tag));
+      for (const input of inputs) {
+        const { message_id: tag } = input.address;
+        if (input.state === "handed" && !withdrawn.has(tag)) continue;
+        const from = input.state === "handed" ? { tag } : input;
+        removed.push({ delivery: input.delivery, from });
+        takeBack(owner, input);
+      }
+      for (const [tag, { delivery, via }] of tagged) {
+        if (removed.some(({ from }) => "tag" in from && from.tag === tag)) continue;
+        const isTaken = queue.taken.includes(tag);
+        const isBack = withdrawn.has(tag) && !(via === "card" && isTaken);
+        if (isBack) removed.push({ delivery, from: { tag } });
+        else if (via === "typed" || isTaken) unplaced.push(tag);
+      }
+    } catch (error) {
+      logger.warn("envoy: could not withdraw queued Dispatch inputs for Stop", {
+        error: messageFor(error),
+        sessionID: turn.session,
+      });
+    }
+    return withdrawal;
+  };
+
+  const saveStop = async (
+    owner: Relay,
+    { identity, delivery }: Pick<PendingDispatchInput, "identity" | "delivery">,
+    stoppedAt: number
+  ): Promise<void> => {
+    const acceptedAt = owner.attempts.get(handledAttemptKey(delivery.id, delivery.attempt));
+    try {
+      await owner.records.save("acceptance-attempt", {
+        identity,
+        acceptedAt: acceptedAt ?? stoppedAt,
+        stoppedAt,
+      });
+    } catch (error) {
+      logger.warn("envoy: a Stop was not saved on the message it met", {
+        error: messageFor(error),
+        messageID: delivery.id,
+        sessionID: owner.sessionID,
+      });
+    }
+  };
+
+  const stopSaver =
+    (owner: Relay | undefined, pressedAt: number) =>
+    async (met: Pick<StoppedFrame, "identity" | "delivery">): Promise<void> => {
+      if (owner === undefined) return;
+      owner.stoppedAttempts.add(handledAttemptKey(met.delivery.id, met.delivery.attempt));
+      await within(saveStop(owner, met, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop").catch(
+        () => undefined
+      );
+    };
+
+  const finishStopWithdrawal = (
+    turn: AgentStreamTurn,
+    withdrawal: StopWithdrawal,
+    aborted: boolean
+  ): Promise<void> => {
+    const { owner, pressedAt, removed, unplaced, saved } = withdrawal;
+    const failed = (messageID: string, error: unknown): void => {
+      logger.warn("envoy: a withdrawn Dispatch input could not be recorded or released", {
+        error: messageFor(error),
+        messageID,
+        sessionID: turn.session,
+      });
+    };
+    const save = stopSaver(owner, pressedAt);
+    const saves = (aborted ? unplaced : []).map((tag) => unwritten.turnStopped(tag, save));
+    for (const { delivery, from } of removed) {
+      const messageID = delivery.id;
+      try {
+        if (!aborted) {
+          if ("tag" in from) unwritten.releaseTurn(from.tag);
+          else from.claim.release();
+          continue;
+        }
+        const recorded =
+          "tag" in from
+            ? unwritten.turnWithdrawn(from.tag, WITHDRAWN_UNHANDED, save)
+            : unwritten.withdrawUnhanded(
+                messageID,
+                handedTurn(from, "typed"),
+                WITHDRAWN_UNHANDED,
+                save
+              );
+        saves.push(
+          recorded.then(
+            (isSaved) => {
+              if (isSaved) saved.push(delivery);
+            },
+            (error: unknown) => failed(messageID, error)
+          )
+        );
+      } catch (error) {
+        failed(messageID, error);
+      }
+    }
+    return Promise.all(saves).then(() => undefined);
+  };
+
+  const interruptAgentStreamTurn = (
+    session: string,
+    turnId: string,
+    reply: AgentStreamStopReply | undefined
+  ): void => {
+    const context = vars.activeSessionContext;
+    if (vars.agentStreamTurn?.session === session && context?.isIdle?.() === true) {
+      settleAgentStreamTurn();
+    }
+    const turn = vars.agentStreamTurn;
+    if (turn?.session !== session || turn.id !== turnId) {
+      answerAgentStreamInterrupt(
+        session,
+        reply,
+        encodeAgentStreamInterruptAnswer({
+          v: AGENT_STREAM_PROTOCOL,
+          outcome: "nothing_to_stop",
+        })
+      );
+      return;
+    }
+    const abort = context?.abort;
+    const failure = turn.stop?.failure;
+    if (typeof abort !== "function" || failure !== undefined) {
+      answerAgentStreamInterrupt(
+        session,
+        reply,
+        encodeAgentStreamInterruptAnswer({
+          v: AGENT_STREAM_PROTOCOL,
+          outcome: "cannot_stop",
+          reason: failure ?? NO_AGENT_STREAM_ABORT,
+        })
+      );
+      return;
+    }
+    const abortCalled = isBeingStopped(turn);
+    turn.stop ??= {
+      replies: [],
+      withdrawn: () => NOTHING_WITHDRAWN,
+      openWithdrawals: 1,
+      hasEnded: false,
+    };
+    const stop = turn.stop;
+    expireAgentStreamInterrupts(turn, stop);
+    if (stop.replies.length === AGENT_STREAM_STOP_REPLY_LIMIT) {
+      stop.replies.shift();
+      logger.warn("envoy: dropped the oldest agent stream stop reply", {
+        sessionID: session,
+      });
+    }
+    if (reply !== undefined) {
+      stop.replies.push({
+        ...reply,
+        expiresAt:
+          performance.now() +
+          AGENT_STREAM_INTERRUPT_ANSWER_MS +
+          AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
+      });
+    }
+    timeAgentStreamInterrupts(turn, stop);
+    if (abortCalled) return;
+    const closeWithdrawal = (): void => {
+      stop.openWithdrawals -= 1;
+      answerStop(turn, stop);
+    };
+    const failStop = (error: unknown): void => {
+      stop.withdrawn = () => NOTHING_WITHDRAWN;
+      stop.openWithdrawals = 0;
+      clearTimeout(stop.timer);
+      stop.timer = undefined;
+      stop.replies.length = 0;
+      stop.failure = abortFailure(error);
+      answerAgentStreamInterrupt(
+        session,
+        reply,
+        encodeAgentStreamInterruptAnswer({
+          v: AGENT_STREAM_PROTOCOL,
+          outcome: "cannot_stop",
+          reason: stop.failure,
+        })
+      );
+    };
+    const abortTurn = (): void => {
+      const pending = abort.call(context);
+      unwritten.unreadStopped(session);
+      shellScope.getRunning(session)?.stopStart();
+      void pending
+        ?.catch((error: unknown) => {
+          stop.failure = abortFailure(error);
+          logger.warn("envoy: Oh My Pi's abort rejected", {
+            error: messageFor(error),
+            sessionID: session,
+          });
+        })
+        .then(() => {
+          const now = vars.agentStreamTurn;
+          if (now !== turn && now?.stop !== undefined) return;
+          const hasEnded = now === turn && isBeingStopped(turn);
+          if (hasEnded || context?.isIdle?.() === true) settleAgentStreamTurn();
+        });
+    };
+    let isAborted = true;
+    const unnamedStops = vars.way?.unnamedStops;
+    const stoppedNatively = (
+      ends: Promise<readonly StoppedMessage[]>,
+      teller: SubagentMailOwner | undefined
+    ): Promise<readonly StoppedMessage[]> =>
+      ends.then(
+        (messages) => {
+          const unsure = messages.filter(({ end }) => end === "not-known");
+          for (const { delivery } of unsure) {
+            unnamedStops?.add(handledAttemptKey(delivery.id, delivery.attempt));
           }
-          // The answer is taken before this message arms anything, so a bare replay request
-          // from a client that never attached a viewer gets an empty history, not the ring. It is
-          // this session's own ring, which holds this session's turns alone.
-          const ring = agentStreamOf(session);
-          const reply = message.reply;
-          const answer =
-            request.type === "replay" && reply !== undefined
-              ? JSON.stringify(ring.replay(session))
-              : undefined;
-          // A viewer arming a session nobody was watching is sent the settings and commands as
-          // they stand: what was read before it arrived was kept unpublished, and a page held open
-          // while this session was relaunched gets no replay from this process (`publishState`).
-          const arming = !ring.watched;
-          ring.noteViewer();
-          agentStreamViewerAttached = true;
-          if (arming) ring.publishState(agentStreamFramesSubject(session));
-          if (answer === undefined || reply === undefined) continue;
-          connection?.publish(reply, codec.encode(answer));
+          if (unsure.length > 0 && teller !== undefined) tellUntold(teller);
+          return messages;
+        },
+        (error: unknown) => {
+          logger.warn("envoy: a Stop could not take this session's messages back", {
+            error: messageFor(error),
+            sessionID: session,
+          });
+          return [];
+        }
+      );
+    const namesIfAborted = (withdrawn: WithdrawnAttempts): WithdrawnAttempts =>
+      isAborted ? withdrawn : { ...withdrawn, names: [] };
+    const native = nativeOf(vars);
+    if (native !== undefined) {
+      const pressedAt = Date.now();
+      const seen = native.records.view().then(seenAttemptsOf, (): SeenAttempts => new Map());
+      const ends = stoppedNatively(native.session.stop(), native);
+      const stopped = ends.then(async (messages) => {
+        if (messages.every(({ end }) => end === "not-known")) return;
+        const withdrawn = withdrawnAttempts(await seen, { pressedAt, saved: [] }, messages);
+        stop.withdrawn = () => namesIfAborted(withdrawn);
+      });
+      try {
+        abortTurn();
+        void stopped.then(closeWithdrawal);
+      } catch (error) {
+        isAborted = false;
+        failStop(error);
+      }
+      return;
+    }
+    const unfinished = vars.way?.transport.stopUnfinished();
+    const withdrawal = withdrawForStop(context, turn);
+    const { owner, pressedAt } = withdrawal;
+    stop.withdrawn = () => withdrawnAttempts(owner?.seen, withdrawal, []);
+    const onNative =
+      unfinished &&
+      stoppedNatively(unfinished, owner).then((messages) => {
+        stop.withdrawn = () => namesIfAborted(withdrawnAttempts(owner?.seen, withdrawal, messages));
+      });
+    const taking = [...pendingInputsIn({ owner })].filter(
+      (input) => input.state === "reserved" && input.takeEnded === undefined
+    );
+    for (const input of taking) {
+      stop.openWithdrawals += 1;
+      input.takeEnded = () => {
+        if (input.state !== "accepted" || owner?.pendingInputs.get(input.claim) !== input) {
+          closeWithdrawal();
+          return;
+        }
+        takeBack(owner, input);
+        const removed = [{ delivery: input.delivery, from: input }];
+        const late = { ...withdrawal, removed, unplaced: [] };
+        void finishStopWithdrawal(turn, late, true).then(closeWithdrawal);
+      };
+    }
+    try {
+      abortTurn();
+      const saved = finishStopWithdrawal(turn, withdrawal, true);
+      if (owner !== undefined) for (const input of taking) void saveStop(owner, input, pressedAt);
+      const cards = unwritten.cardsStopped(session, stopSaver(owner, pressedAt));
+      const { removed, unplaced } = withdrawal;
+      if (onNative === undefined && removed.length + unplaced.length + cards.length === 0)
+        closeWithdrawal();
+      else void Promise.all([saved, onNative, ...cards]).then(closeWithdrawal);
+    } catch (error) {
+      isAborted = false;
+      void finishStopWithdrawal(turn, withdrawal, false);
+      for (const input of taking) delete input.takeEnded;
+      failStop(error);
+    }
+  };
+
+  const takeAgentStreamOrder = (
+    session: string,
+    { stopsUnanswered, data, reply, isCurrent, canAnswer }: AgentStreamOrder,
+    view: AgentStreamView
+  ): void => {
+    const warn = (error: unknown): void => {
+      logger.warn("envoy: agent stream control message failed", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    };
+    try {
+      const parsed: unknown = JSON.parse(codec.decode(data));
+      if (typeof parsed !== "object" || parsed === null) return;
+      const interrupt = parseAgentStreamInterrupt(parsed);
+      if (interrupt !== null) {
+        const isCarriedOut = reply !== undefined || stopsUnanswered;
+        if (!vars.shuttingDown && isCurrent() && sessionOpen(session) && isCarriedOut) {
+          interruptAgentStreamTurn(session, interrupt.turnId, reply);
+        }
+        return;
+      }
+      const history = parseAgentStreamHistoryRequest(parsed);
+      if (history !== null) {
+        if (reply !== undefined) {
+          void answerAgentStreamHistory(session, history.before, reply, canAnswer).catch(warn);
+        }
+        return;
+      }
+      const request = parsed as AgentStreamControlMessage;
+      if (request.type !== "replay" && request.type !== "watch") return;
+      if (vars.agentStreamControlSession !== session) return;
+      if (vars.activeSessionContext !== undefined && sessionOpen(session)) {
+        refreshAgentStreamBranch(session, vars.activeSessionContext);
+      }
+      refreshAgentStreamSettings(session);
+      const attached = vars.agentStreamViewerAttached;
+      if (
+        request.type === "replay" ||
+        !attached ||
+        Date.now() - vars.agentStreamCommandsRefreshedOnWatchAt >= AGENT_STREAM_WATCH_INTERVAL_MS
+      ) {
+        try {
+          refreshAgentStreamCommands(session);
         } catch (error) {
-          logger.warn("envoy: agent stream control message failed", {
+          logger.warn("envoy: could not refresh agent stream commands", {
             error: messageFor(error),
             sessionID: session,
           });
         }
+        if (request.type === "watch" && attached) {
+          vars.agentStreamCommandsRefreshedOnWatchAt = Date.now();
+        }
       }
-    } catch {
-      // A dead iterator is a dropped connection, handled by the resubscribe below.
+      const live = vars.activeSessionContext;
+      if (sessionOpen(session) && live !== undefined) {
+        agentStreamWork.refresh(() => live.sessionManager.getBranch?.() ?? []);
+      }
+      const ring = agentStreamOf(session);
+      if (vars.activeSessionContext !== undefined) {
+        recordStreamBranchEvents(session, vars.activeSessionContext);
+      }
+      const arming = !ring.watched;
+      if (arming) {
+        refreshAgentStreamContext(session);
+      }
+      const answer =
+        request.type === "replay" && reply !== undefined
+          ? JSON.stringify(ring.replay(session))
+          : undefined;
+      ring.noteViewer();
+      vars.agentStreamViewerAttached = true;
+      const subject = agentStreamFramesSubject(session);
+      if (arming) ring.publishState(subject);
+      if (arming || view.isFirstWatch) ring.publishReplacement(subject);
+      view.isFirstWatch = false;
+      if (answer === undefined || reply === undefined) return;
+      reply.send(codec.encode(answer));
+      ring.publishWork(subject);
+    } catch (error) {
+      warn(error);
     }
-    if (agentStreamControl === subscription) agentStreamControl = undefined;
-    if (shuttingDown || agentStreamControlSession !== session) return;
+  };
+
+  const pumpAgentStreamControl = async (
+    subscription: InboundSubscription,
+    session: string,
+    transport: SessionInbound
+  ): Promise<void> => {
+    const view: AgentStreamView = { isFirstWatch: true };
+    const isCurrent = (): boolean => vars.agentStreamControl === subscription;
+    const canAnswer = (): boolean =>
+      isCurrent() && !natsConnectionReplaced({ vars, transport }) && !transport.isClosed();
+    try {
+      for await (const { data, reply: subject } of subscription) {
+        const reply =
+          subject === undefined || subject === ""
+            ? undefined
+            : { send: (answer: Uint8Array) => transport.publish(subject, answer) };
+        const order = { stopsUnanswered: false, data, reply, isCurrent, canAnswer };
+        takeAgentStreamOrder(session, order, view);
+      }
+    } catch {}
+    if (vars.agentStreamControl === subscription) vars.agentStreamControl = undefined;
+    if (vars.shuttingDown || vars.agentStreamControlSession !== session) return;
     setTimeout(() => {
-      if (shuttingDown || agentStreamControlSession !== session) return;
+      if (vars.shuttingDown || vars.agentStreamControlSession !== session) return;
       void watchAgentStream(session).catch(() => undefined);
     }, RESUBSCRIBE_DELAY_MS);
+  };
+
+  const enterAgentStream = (session: string): void => {
+    vars.agentStreamControl?.unsubscribe();
+    vars.agentStreamControl = undefined;
+    if (vars.agentStreamControlSession !== session) {
+      pruneAgentStreams(session);
+      vars.agentStreamViewerAttached = false;
+      vars.agentStreamCommandsRefreshedOnWatchAt = -Infinity;
+      forgetAgentStreamContext();
+    }
+    vars.agentStreamControlSession = session;
+  };
+
+  const takeNativeOrders = (way: SessionWay, native: NativeMail): void => {
+    const { sessionID: session } = way;
+    const view: AgentStreamView = { isFirstWatch: true };
+    const isCurrent = (): boolean => nativeOf(vars) === native;
+    way.transport.onOrder((data, answer) => {
+      const reply =
+        answer === undefined
+          ? undefined
+          : {
+              send: (given: Uint8Array) => {
+                if (answer(given)) return;
+                logger.info("envoy: an answer to the live view was dropped: no connection stands", {
+                  sessionID: session,
+                });
+              },
+            };
+      takeAgentStreamOrder(
+        session,
+        { stopsUnanswered: true, data, reply, isCurrent, canAnswer: isCurrent },
+        view
+      );
+    });
   };
 
   const watchAgentStream = async (
     session: string,
     connect: () => Promise<SessionInbound> = ensureConnection
   ): Promise<void> => {
-    // The listener's relay socket carries no agent stream: it refuses the control subject
-    // (`subject_not_granted`), and the frames would reach no viewer. A session whose inbound is
-    // the socket opens no live view, which its start notice says (`sessionSettings`). The pass opens
-    // the relay subject first, so the connection is held here.
-    if (connection?.liveView === false) return;
-    if (agentStreamControlSession === session && agentStreamControl !== undefined) return;
-    agentStreamControl?.unsubscribe();
-    agentStreamControl = undefined;
-    // A different session under the same extension instance is a different conversation: its
-    // ring is its own, and of the sessions this process served before only a ring a viewer still
-    // watches is kept, so a viewer opening the new id is served the new conversation alone.
-    if (agentStreamControlSession !== session) {
-      pruneAgentStreams(session);
-      agentStreamViewerAttached = false;
-      agentStreamCommandsRefreshedOnWatchAt = -Infinity;
-      forgetAgentStreamContext();
-    }
-    agentStreamControlSession = session;
-    // A queued task connects through its handle: an acquisition its task outran refuses there,
-    // and the task ends, so a newer pass's control subscription is never overwritten behind its
-    // back.
+    if (liveViewOff({ vars })) return;
+    if (vars.agentStreamControlSession === session && vars.agentStreamControl !== undefined) return;
+    enterAgentStream(session);
+    if (nativeOf(vars) !== undefined) return;
     const connected = await connect();
-    // Another open of this subject - the pass's, or the pump's own resubscribe - may have landed
-    // while this one dialed, or the host may have moved to another session: either way this
-    // open takes nothing, so one subscription answers each viewer.
-    if (agentStreamControlSession !== session || agentStreamControl !== undefined) return;
+    if (vars.agentStreamControlSession !== session || vars.agentStreamControl !== undefined) return;
     const subscription = connected.subscribe(agentStreamControlSubject(session));
-    agentStreamControl = subscription;
-    void pumpAgentStreamControl(subscription, session);
-    // A viewer's first ping is published as soon as the registration names this session, and one
-    // sent before the server took this SUB would be dropped, leaving the viewer to retry. A round
-    // trip this connection can still answer later does not fail the open, so only a connection
-    // closed for good gets past the confirmation, and then this subject goes with it: this
-    // function returns at once while `agentStreamControl` names the session, so clearing the field
-    // is what lets the next pass - or `pumpAgentStreamControl`'s own end path, one resubscribe
-    // delay later - open it again.
+    vars.agentStreamControl = subscription;
+    void pumpAgentStreamControl(subscription, session, connected);
     try {
       await confirmSubscribed(connected, `the agent stream control subscription for ${session}`);
     } catch (error) {
-      if (agentStreamControl === subscription) agentStreamControl = undefined;
+      if (vars.agentStreamControl === subscription) vars.agentStreamControl = undefined;
       subscription.unsubscribe();
       throw error;
     }
   };
 
-  /** One of this session's messages, on its way to whoever has the session open, tagged with the
-   *  Dispatch message a user message delivered when it matches a person's turn this extension sent
-   *  in. Only the top-level instance publishes: a `task` subagent's instance never learns a session
-   *  id, and its work reaches the viewer as the parent's tool call anyway. `host` is the session
-   *  the host records the message under, read from the event's own context: this instance's
-   *  `sessionID` trails a move with no event (a rollback) until the next pass, and a message kept
-   *  under it would be replayed to a viewer of a session it is not part of. */
-  const recordAgentStreamMessage = (message: unknown, streaming: boolean, host: string): void => {
-    if (sessionID === "" || host === "") return;
-    agentStreamOf(host).record(
-      agentStreamFramesSubject(host),
-      message,
-      streaming,
-      matchInjectedUserTurn(host, message)
-    );
+  const recordAgentStreamMessage = (
+    message: unknown,
+    streaming: boolean,
+    host: string,
+    context: SessionContext,
+    source?: "update"
+  ): boolean => {
+    if (vars.sessionID === "" || host === "") return false;
+    const userTurn = nativeUserTurn(message) ? message : undefined;
+    const ordinary = ordinaryStreamMessage(message);
+    if (!ordinary && userTurn === undefined) {
+      if (
+        typeof message === "object" &&
+        message !== null &&
+        "role" in message &&
+        message.role === "custom"
+      ) {
+        matchStreamTurn(host, message, false);
+      }
+      return false;
+    }
+    const stream = agentStreamOf(host);
+    const controllerStart = userTurn !== undefined && isControllerStartTurn(userTurn);
+    const daemonRpc =
+      userTurn !== undefined &&
+      !controllerStart &&
+      context.mode === "rpc" &&
+      managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
+    const dispatch = matchStreamTurn(host, message, daemonRpc);
+    if (userTurn !== undefined) {
+      let origin: UserTurnOrigin = "ordinary";
+      if (dispatch !== undefined) origin = "dispatch";
+      else if (controllerStart) origin = "legion-controller";
+      else if (daemonRpc) origin = "legion-daemon";
+      else if (context.mode === "tui") origin = "interactive";
+      else if (context.mode === "rpc") origin = "rpc";
+      agentStreamUserOrigins.get(stream)?.observe(userTurn, origin);
+    }
+    recordStreamBranchEvents(host, context);
+    if (ordinary && (dispatch !== undefined || (!controllerStart && !daemonRpc))) {
+      stream.record(agentStreamFramesSubject(host), message, streaming, dispatch, source);
+    }
+    return true;
   };
-  /** The session the host is on as an event reports it, else as this instance last saw it. */
   const eventSessionID = (context: SessionContext | undefined): string =>
     context?.sessionManager.getSessionId() ?? hostSessionID();
 
-  pi.on("message_start", async (event, context) => {
-    // A tagged message starts in the live session's transcript, so its pictures join that set.
-    const shown = typedPictures.started(event.message);
-    if (shown !== undefined) markPicturesShown(shownPictures(sessionID), shown);
-    recordAgentStreamMessage(event.message, true, eventSessionID(context));
-  });
-  pi.on("message_update", async (event, context) => {
-    recordAgentStreamMessage(event.message, true, eventSessionID(context));
+  pi.on("before_provider_request", async (_event, context) => {
+    unwritten.requestSent(eventSessionID(context));
   });
 
-  // The host writes a message to the transcript as it ends it: a card or a person's turn handed to
-  // it, idle or taken by a turn after it streamed, is shown from here on (`UnwrittenFrames`). A
-  // card's write fixes when it reached this session in the order every request reads it too: the
-  // delivery the session records for the card's event, else the time the session's entries give
-  // the event (its ledger record, or the newest message time up to its first entry, which is the
-  // older card's for a card a resumed process replays), else the time of this write
-  // (`../src/card-age`). A card the host appended also arms the wake's check (`../src/card-wake`).
+  pi.on("message_start", async (event, context) => {
+    transcriptSources.grew();
+    const shown = typedPictures.started(event.message);
+    if (shown !== undefined) markPicturesShown(shownPictures(vars.sessionID), shown);
+    const session = eventSessionID(context);
+    if (stringField(event.message, "role") === "assistant") unwritten.requestSent(session);
+    if (vars.activeSessionContext !== undefined && sessionOpen(session)) {
+      refreshAgentStreamBranch(session, vars.activeSessionContext);
+    }
+    recordAgentStreamMessage(event.message, true, session, context);
+  });
+  pi.on("message_update", async (event, context) => {
+    recordAgentStreamMessage(event.message, true, eventSessionID(context), context, "update");
+  });
+  pi.on("tool_execution_start", async (event, context) => {
+    const session = eventSessionID(context);
+    agentStreams.get(session)?.toolStarted(agentStreamFramesSubject(session), event.toolCallId);
+  });
+
   pi.on("message_end", async (event, context) => {
     const { message } = event;
-    if (!shuttingDown) cardWake.messageEnd(message, context);
+    if (!vars.shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
-    recordAgentStreamMessage(message, false, host);
-    // Every message of a turn moves the context window's filling, and this is where the host has
-    // finished one.
+    if (!vars.shuttingDown && host === vars.sessionID) agentStreamWork.messageEnded(message);
+    if (endsEval(message)) rereadPlanSoon(context);
+    if (vars.subagentID === host) later.subagentInbox.written(message, context);
+    const userTurn = nativeUserTurn(message) ? message : undefined;
+    const mayMatchDispatch =
+      userTurn === undefined ||
+      messageTag(message) !== undefined ||
+      context.mode !== "rpc" ||
+      !managedStreamSession(host, () => context.sessionManager.getBranch?.() ?? []);
+    const recorded = recordAgentStreamMessage(message, false, host, context);
+    matchStreamTurn(host, message, !mayMatchDispatch);
+    const stream = userTurn === undefined ? undefined : agentStreams.get(host);
+    const origins = stream === undefined ? undefined : agentStreamUserOrigins.get(stream);
+    if (origins !== undefined && userTurn !== undefined) {
+      const write = (data: UserTurnOriginRecord) => writeUserTurnOrigin(context, host, data);
+      const readBranch = () => context.sessionManager.getBranch?.() ?? [];
+      if (
+        context.sessionManager.getSessionId() === host &&
+        !origins.bindIfCommitted(userTurn, readBranch, write)
+      ) {
+        await setImmediate();
+        if (context.sessionManager.getSessionId() === host) {
+          const branch = readBranch();
+          recordStreamBranchEvents(host, context, () => branch);
+          origins.bindIfCommitted(userTurn, () => branch, write);
+        }
+      }
+      origins.finish(userTurn);
+    } else if (!recorded) {
+      if (nativeRuntimeContext(message) !== undefined) recordStreamBranchEvents(host, context);
+      await setImmediate();
+      recordStreamBranchEvents(host, context);
+    }
     refreshAgentStreamContext(host);
     cardAges.written(
       message,
       context.sessionManager.getSessionId(),
       () => context.sessionManager.getBranch?.() ?? []
     );
-    await unwritten.written(message);
+    if (mayMatchDispatch) settleWritten(host, unwritten.written(message));
+    const tag = storedTag(message);
+    if (tag !== undefined && !isCardTag(tag)) {
+      void recordsFor({ vars, session: host })
+        ?.confirmLateRows()
+        .catch(() => undefined);
+    }
   });
-  // The host asks whether any extension handles `session_before_compact`, which turns its
-  // background compaction off, but never these two: handling them changes nothing it does. A
-  // compaction is the one moment the figures fall rather than climb, so both refresh the ring.
-  // The host fires `session_compact` once the compaction entry is on the branch, and the pictures
-  // the compaction cut off are no longer in any request: the session's shown set becomes what its
-  // new live context shows (`liveContext`), replaced rather than added to, so a later read or
-  // delivery sends such a picture again. It is the set of the session that compacted, the id its
-  // own tool calls carry, which a task subagent's instance knows too.
   pi.on("session_compact", async (_event, context) => {
+    const session = eventSessionID(context);
+    if (vars.agentStreamTurn?.session === session && context.isIdle?.() === true) {
+      settleAgentStreamTurn();
+    }
     cardWake.noteIfIdle(context);
-    refreshAgentStreamContext(eventSessionID(context));
-    const shown = shownPictures(context.sessionManager.getSessionId());
+    recordStreamBranchEvents(session, context);
+    refreshAgentStreamContext(session);
+    const shown = shownPictures(session);
     shown.clear();
     markPicturesShown(
       shown,
       transcriptPictures(liveContext(context.sessionManager.getBranch?.() ?? []))
     );
   });
-  pi.on("auto_compaction_end", async (event, context) => {
-    cardWake.autoCompactionEnd(event);
+  pi.on("auto_compaction_end", async (_event, context) => {
     refreshAgentStreamContext(eventSessionID(context));
   });
-  pi.on("auto_retry_end", async (event) => cardWake.autoRetryEnd(event));
 
-  // A turn runs on the model and level set when it starts, and a retry's fallback moves the session
-  // onto another model: either can follow a change no event announced. A subagent's instance knows
-  // no session id and publishes nothing. Each frame goes to the ring of the session the host is on,
-  // which this instance's `sessionID` trails after a move with no event.
   pi.on("turn_start", async (_event, context) => {
     const host = eventSessionID(context);
     refreshAgentStreamSettings(host);
@@ -3551,84 +8818,160 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     refreshAgentStreamSettings(eventSessionID(context));
   });
 
-  // The host's own session id. Oh My Pi moves its one session manager before it dispatches the
-  // session event that moves `sessionID`, so between the two only this names the session open.
+  return {
+    enterAgentStream,
+    takeNativeOrders,
+    refreshAgentStreamBranch,
+    recordStreamBranchEvents,
+    refreshAgentStreamContext,
+    recordStreamDispatchFirst,
+    forgetAgentStreamContext,
+    publishAgentStreamTurn,
+    settleAgentStreamTurn,
+    watchAgentStream,
+    eventSessionID,
+    agentStreamWork,
+    stopAgentStreamWork,
+  };
+}
+
+type AgentStreamPart = ReturnType<typeof installAgentStream>;
+
+function installHostSession(vars: EnvoyExtensionState, later: EnvoyExtensionLater) {
   const hostSessionID = (): string =>
-    activeSessionContext?.sessionManager.getSessionId() ?? sessionID;
-  // Whether `id` is the session open here, for this instance and the host alike: a role move
-  // decided for `id` acts only while it is.
-  const sessionOpen = (id: string): boolean => sessionID === id && hostSessionID() === id;
-  // What a role move that decided nothing tells the plugin or the model: the session it was
-  // decided for stopped being the open one. A claim the listener granted all the same is held
-  // here under that session, and the next pass carries it or hands it back; one that never
-  // landed claimed nothing. Both the plugin bridge's claim and the tool say the same sentence.
+    vars.activeSessionContext?.sessionManager.getSessionId() ?? vars.sessionID;
+  later.hostSessionID = hostSessionID;
+  const sessionOpen = (id: string): boolean => vars.sessionID === id && hostSessionID() === id;
+  later.sessionOpen = sessionOpen;
+  return { hostSessionID, sessionOpen };
+}
+
+type HostSessionPart = ReturnType<typeof installHostSession>;
+
+function installRoleClaimErrors(scope: HostSessionPart, vars: EnvoyExtensionState) {
+  const { hostSessionID } = scope;
   const sessionLeftDuringClaim = (
     from: string,
     role: string,
     claimAdopted: boolean
-  ): SessionLeftError =>
-    new SessionLeftError(
+  ): SessionLeftError => {
+    const host = hostSessionID();
+    if (host === from) {
+      return new SessionLeftError(
+        `session ${from} was left and opened again while its claim of role ${role} ran; the next pass hands the claim back, or keeps it if this session's records name the role`
+      );
+    }
+    return new SessionLeftError(
       claimAdopted
-        ? `the session moved from ${from} to ${hostSessionID()} while its claim of role ${role} was in flight; the next pass keeps the hold for the session the host is on, or hands it back`
-        : `the session moved from ${from} to ${hostSessionID()} while its claim of role ${role} ran; nothing was claimed`
+        ? `the session moved from ${from} to ${host} while its claim of role ${role} was in flight; the next pass keeps the hold for the session the host is on, or hands it back`
+        : `the session moved from ${from} to ${host} while its claim of role ${role} ran; nothing was claimed`
     );
-
-  // A role claim the model or a plugin asks for once this session's stop has begun is refused
-  // (R24 of dispatch://INFRA-3589). The stop hands back every role this process holds and deletes
-  // the session's record next, and a move whose claim was in flight when the stop began keeps
-  // nothing of it. The plugin bridge's claim, its role-bound notice subscription and the tool say
-  // the same sentence (`RoleClaimStoppingError`), which the Legion boot and the Legion controller
-  // read as their session's stop.
-  const refuseClaimWhileStopping = (role: string): void => {
-    if (shuttingDown) throw new RoleClaimStoppingError(role);
   };
 
-  // The start of the plugin bridge's claim and of its role-bound notice subscription once this
-  // instance's stop has begun. The instance stays on the bridge after its stop
-  // (`shutDownSession`), so this answers for as long as the process lives. A call for the session
-  // this instance serves, which the bridge routes to it by that id, is refused naming the stop
-  // (`RoleClaimStoppingError`), and no other instance gets it. A call for a session this instance
-  // does not serve reached it through the bridge's fallback (`instances.at(-1)`), and this stop is
-  // not that session's: it is refused as an instance that serves no such session refuses it, so
-  // the Legion entry does not take it for its own session's stop.
+  const refuseClaimWhileStopping = (role: string): void => {
+    if (vars.shuttingDown) throw new RoleClaimStoppingError(role);
+  };
+
+  return { sessionLeftDuringClaim, refuseClaimWhileStopping };
+}
+
+type RoleClaimErrorsPart = ReturnType<typeof installRoleClaimErrors>;
+
+function installBridgeStopGuard(scope: HostSessionPart, vars: EnvoyExtensionState) {
+  const { hostSessionID } = scope;
   const refuseBridgeWhileStopping = (targetSessionID: string, role: string, call: string): void => {
-    if (!shuttingDown) return;
+    if (!vars.shuttingDown) return;
     if (targetSessionID === hostSessionID()) throw new RoleClaimStoppingError(role);
     throw new Error(`Envoy has no active session for Legion ${call}: ${targetSessionID}`);
   };
 
-  // The Envoy role a session pod's launch named (`ENVOY_SESSION_ROLE`) and the one session it named
-  // it for (`ENVOY_SESSION_ROLE_SESSION`, the id the pod starts the agent with; the deployment
-  // repository's sessions workload sets both once t-e-32 lands). That session claims the role
-  // itself, under its own credential, which the listener holds to that very session, at every
-  // pass that registers it (`settleRole`). No other session claims it, by any path: not a process
-  // the agent starts in the pod, such as an `omp -p` review, which gets the same environment; not
-  // an ACP host's other session; not an id a `/new`, a `/fork` or a tree branch mints, though a
-  // fork's or a branch's transcript carries the named session's record of the claim. Each pass
-  // compares the session open then. Read when the instance is created; nothing takes them out of
-  // the environment.
+  return { refuseBridgeWhileStopping };
+}
+
+type BridgeStopGuardPart = ReturnType<typeof installBridgeStopGuard>;
+
+function installRegistration(
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
+    InboundDialPart &
+    UnwrittenFramesPart &
+    DeliveryPart &
+    AgentStreamPublishersPart &
+    HostSessionPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    notify,
+    program,
+    active,
+    sessionRegistry,
+    lacksRelay,
+    requireEnvoy,
+    passDeadlineMs,
+    registrationProof,
+    dialInbound,
+    ensureConnection,
+    sendNotice,
+    openTargets,
+    directSubagents,
+    refusedFollows,
+    releasesOnWire,
+    releaseFollows,
+    topicTurns,
+    registrationFollows,
+    drainingFollows,
+    followNew,
+    follow,
+    dropFollow,
+    settlePendingFollows,
+    releaseReturned,
+    ledgerFollowedChanged,
+    takeDeliveryAnswer,
+    transcriptSources,
+    continuedBy,
+    hostSessionID,
+    sessionOpen,
+  } = scope;
+  const ensureHeartbeat: EnvoyExtensionLater["ensureHeartbeat"] = (...args) =>
+    later.ensureHeartbeat(...args);
+  const transcriptRoleRecord: EnvoyExtensionLater["transcriptRoleRecord"] = (...args) =>
+    later.transcriptRoleRecord(...args);
+  const inTopicTurns: EnvoyExtensionLater["inTopicTurns"] = (...args) =>
+    later.inTopicTurns(...args);
   const sessionRole = goTrimSpace(process.env.ENVOY_SESSION_ROLE ?? "") || undefined;
   const sessionRoleSession = process.env.ENVOY_SESSION_ROLE_SESSION?.trim() || undefined;
-  // The topics the deployment names for each role (`ENVOY_ROLE_TOPICS`), which the session holding
-  // that role follows for as long as it holds it, however it took it: a launch's role, a Legion
-  // claim, `envoy_role_set`. A pod's launch sets the variable, as it sets the role, so the session
-  // that takes the role after a relaunch follows them again. Read when the instance is created; a
-  // value it refuses is logged here and said at each session start, and no role follows any of it.
-  const roleTopics = readRoleTopics(process.env[ROLE_TOPICS_VAR]);
+  const roleTopics = readRoleTopics(
+    program === undefined ? process.env[ROLE_TOPICS_VAR] : undefined
+  );
   if (roleTopics.error !== undefined) logger.warn(`envoy: ${roleTopics.error}`);
-  const roleTopicFollows = createRoleTopicFollows({ roleTopics, follow: followNew });
-  // Why session `id` may not claim `role`, or undefined when it may: the launch's role is the
-  // named session's alone, so every other session is refused it, and with no session named every
-  // session is. The name is read as the listener reads a claim's, with the characters Go's
-  // `strings.TrimSpace` takes trimmed from both ends (`goTrimSpace`, Go's set and not `trim`'s),
-  // so a padded name is the same role. The process logs the refusal once (`SESSION_ROLE_LOGGED`),
-  // whichever session and path meets it first, and the person is told once for each session
-  // refused, on screen, where the role stays and how to take it back.
+  const roleTopicFollows = createRoleTopicFollows({
+    roleTopics,
+    follow: followNew,
+  });
+  later.roleTopicFollows = roleTopicFollows;
+  const endRoleFollows = (subjects: readonly string[]): readonly string[] => {
+    for (const subject of subjects) dropFollow(subject);
+    const delivery = vars.relay?.sessionID === vars.sessionID ? vars.relay.delivery : undefined;
+    if (delivery === undefined) return subjects;
+    delivery.endFollowsAt(
+      subjects.filter((subject) => roleTopics.names(subject)),
+      Date.now()
+    );
+    const ended = delivery.snapshot().ended ?? {};
+    return subjects.filter((subject) => {
+      if (ended[subject] === undefined) return true;
+      drainingFollows.add(subject);
+      return false;
+    });
+  };
   const sessionRoleNotified = new Set<string>();
   const sessionRoleRefusal = (id: string, role: string): string | undefined => {
     if (
       sessionRole === undefined ||
-      goTrimSpace(role) !== sessionRole ||
+      listenerRoleKey(role) !== listenerRoleKey(sessionRole) ||
       id === sessionRoleSession
     ) {
       return undefined;
@@ -3641,7 +8984,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (!sessionRoleNotified.has(id)) {
       sessionRoleNotified.add(id);
       notify(
-        activeSessionContext,
+        vars.activeSessionContext,
         sessionRoleSession === undefined
           ? `envoy: role ${sessionRole} is the pod's, but the pod names no session for it, so no session claims it; messages to the role are not delivered here`
           : `envoy: role ${sessionRole} stays with the pod's session ${sessionRoleSession}; messages to the role are not delivered here. /resume ${sessionRoleSession} takes it back`,
@@ -3650,240 +8993,221 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     return refusal;
   };
-  // A claim the model or a plugin asks for refuses the launch's role to a session the launch did
-  // not name, before it calls the listener.
   const requireSessionRoleFor = (id: string, role: string): void => {
     const refusal = sessionRoleRefusal(id, role);
     if (refusal !== undefined) throw new Error(refusal);
   };
 
-  // The registration and role state the two serial queues write, the queues themselves and this
-  // extension instance's client instance id, all private to `../src/registration-state`. That
-  // module builds the queues from the generic serial queue of `../src/task-queue`, which holds
-  // each task's deadline timer. A queued task writes none of it by hand: `run` hands it a handle
-  // whose every step — a state write, a listener request, a NATS connection, a subscribe —
-  // refuses once that task was abandoned at its deadline or the session it acts for stopped being
-  // the open one, and a role move's once this session's stop has begun (`shuttingDown`). The
-  // first refusal latches. Nothing here re-checks a fence before a step.
-  // `handle.check()` is left at the two places that are not steps: where a catch-all would
-  // otherwise swallow the refusal, and before an action outside the handle (a replay trigger, a
-  // throw this pass reports) that a refused task must not take.
-  const registrationState = createRegistrationState({
-    client: () => requireEnvoy().client,
-    sessionOpen,
-    stopping: () => shuttingDown,
-    deadlineMs: passDeadlineMs,
-    notify: (message, level) => notify(activeSessionContext, message, level),
-    log: logger,
-    appendRoleClaimEntry: ({ role, sessionID: claimedFor, clientInstanceID }) => {
-      // The transcript is the one thing `omp --resume` guarantees, so it is the durable record
-      // of the claim: the listener reaps a dead session's interest row 15 minutes after the
-      // row's last write and releases the role claim separately, one session TTL after
-      // heartbeats stop (a role claim is not an interest: see `ReapRoleClaims` in
-      // packages/envoy/internal/store/kv.go), and this process's memory dies with it. A session
-      // that holds a role heartbeats from here on, whichever claim took it. The record names the
-      // session the claim was made for and this process, so a second process reading the same
-      // transcript — a continuation that resumed a live session's id — tells its own records
-      // from this one's. The launch's role is claimed again at every pass, so a claim of it that
-      // the newest record on the branch already names — that role, for that session, by this
-      // process — writes nothing. A stopping session writes no record at all (the write gate).
-      if (shuttingDown) return;
-      const newest =
-        role === sessionRole
-          ? transcriptRoleRecord(activeSessionContext?.sessionManager.getBranch?.() ?? [])
-          : undefined;
-      const recorded =
-        newest?.role === role &&
-        newest.session_id === claimedFor &&
-        newest.client_instance_id === clientInstanceID;
-      if (!recorded) {
-        pi.appendEntry(ROLE_CLAIM_ENTRY, {
+  const appendRoleClaimEntry: RegistrationStateDeps["appendRoleClaimEntry"] = ({
+    role,
+    sessionID: claimedFor,
+    clientInstanceID,
+  }) => {
+    if (vars.shuttingDown) return;
+    const newest =
+      sessionRole !== undefined && listenerRoleKey(role) === listenerRoleKey(sessionRole)
+        ? transcriptRoleRecord(vars.activeSessionContext?.sessionManager.getBranch?.() ?? [])
+        : undefined;
+    const recorded =
+      newest?.role === role &&
+      newest.session_id === claimedFor &&
+      newest.client_instance_id === clientInstanceID;
+    if (recorded) {
+      vars.heldEntries.delete(ROLE_CLAIM_ENTRY);
+    } else {
+      const movedOffLaunch =
+        sessionRole !== undefined &&
+        claimedFor === sessionRoleSession &&
+        listenerRoleKey(role) !== listenerRoleKey(sessionRole);
+      appendOrHold(
+        (customType, data) => pi.appendEntry(customType, data),
+        vars.heldEntries,
+        claimedFor,
+        ROLE_CLAIM_ENTRY,
+        {
           role,
           session_id: claimedFor,
           client_instance_id: clientInstanceID,
-        });
-      }
-      if (activeSessionContext !== undefined) ensureHeartbeat(activeSessionContext);
+          ...(movedOffLaunch ? { launch_role: sessionRole } : {}),
+        }
+      );
+    }
+    if (vars.activeSessionContext !== undefined) ensureHeartbeat(vars.activeSessionContext);
+  };
+
+  const registrationState = createRegistrationState({
+    client: sessionRegistry,
+    subscribe: (input) => requireEnvoy().client.subscribe(input),
+    sessionOpen,
+    mayContinue: (id) => {
+      const host = hostSessionID();
+      return host !== vars.sessionID || continuedBy(host).includes(id);
     },
+    visit: () => registrations.visit(),
+    stopping: () => vars.shuttingDown,
+    deadlineMs: passDeadlineMs,
+    notify: (message, level) => notify(vars.activeSessionContext, message, level),
+    log: logger,
+    appendRoleClaimEntry,
     dial: dialInbound,
     connect: ensureConnection,
     subscribeTopic: async (topic) => follow(topic),
-    closeSubjects: (held, subjects) => {
-      // Each closed subject exactly: `unfollow` would expand a closed `X.>` back to `X` as well,
-      // and `X` can be the session's own subject, which the role's end leaves followed.
-      for (const subject of subjects) followed.delete(subject);
-      const id = held === "" ? sessionID : held;
+    closeSubjects: (held, closed) => {
+      const id = held === "" ? vars.sessionID : held;
+      const subjects =
+        id === vars.sessionID
+          ? endRoleFollows(closed)
+          : closed.filter((subject) => !roleTopics.names(subject));
+      for (const subject of closed) dropFollow(subject);
       if (subjects.length === 0 || id === "") return;
-      // A base the session still follows leaves the row with a closed `X.>` (`takesFollowedBase`),
-      // so the session registers again, which puts back every subject it follows, as
-      // `envoy_unsubscribe` does. Each step warns in its own words.
-      const keptBase = takesFollowedBase(subjects) && id === sessionID;
-      void active?.client.unsubscribe({ sessionID: id, topics: subjects }).then(
+      topicTurns.removeUnawaited(subjects);
+      void inTopicTurns(
+        subjects,
         () =>
-          keptBase
-            ? registerSession().then(
-                () => undefined,
-                (error: unknown) =>
-                  logger.warn(
-                    "envoy: a followed subject was not registered again; the next heartbeat does it",
-                    { sessionID: id, error: messageFor(error) }
-                  )
-              )
-            : undefined,
-        (error: unknown) =>
-          logger.warn(
-            isBusUnanswered(error)
-              ? busUnansweredRemoval("a role's notice subjects or topics")
-              : "envoy: a role's notice subjects or topics were not taken out of the registry",
-            { topics: subjects, sessionID: id, error: messageFor(error) }
-          )
+          releaseFollows(id, {
+            topics: subjects,
+            warnings: {
+              failed:
+                "envoy: a role's notice subjects or topics were not taken out of the registry",
+              what: "a role's notice subjects or topics",
+            },
+          }),
+        later.sharedInterestTurns
       );
     },
     roleTopics: roleTopicFollows,
   });
+  later.registrationState = registrationState;
 
-  /**
-   * The registrations on the wire, by the session each registers. A `DELETE /v1/sessions/<id>`
-   * that overtakes one is undone when it lands: the listener writes the record again, and a
-   * session this process no longer heartbeats reads as live for the whole live window and as
-   * unresponsive for the gone horizon after it, so peers wait an hour on a pane that has gone
-   * (dispatch://INFRA-392). Every deregistration waits its session's registration out first.
-   */
-  const registrationsInFlight = new Map<string, Promise<void>>();
-
-  /** Records `registering` as the registration of `id` on the wire, for a deregistration of that
-   *  session to wait out, and answers it unchanged. Every registration this process makes passes
-   *  through here: a pass's, through its handle, and the one outside any queue. */
-  const trackRegistration = <T>(id: string, registering: Promise<T>): Promise<T> => {
-    if (id === "") return registering;
-    // Recorded settled either way (`recordLatest`), so a deregistration waits for the call to
-    // leave the wire without taking on its rejection.
-    recordLatest(registrationsInFlight, id, registering);
-    return registering;
-  };
-
-  /** Deregisters a session this process has stopped heartbeating — its own at shutdown, the one
-   *  it left at a `/new`, a fork or a branch — once that session's registration has settled or
-   *  `settleMs` have passed. The DELETE carries this client instance's id
-   *  (`registrationState.deregister`), so it removes only a record this instance's registration
-   *  wrote. Where the caller must be done by `endsAt` (a shutdown), the DELETE gets what is left
-   *  until then: its credential waits on that less the request's reserve, so a broker credential
-   *  still waiting on a trade leaves the DELETE time to go without it. */
   const deregisterSession = async (
     id: string,
     settleMs: number = REGISTRATION_SETTLE_MS,
     endsAt?: number
   ): Promise<void> => {
-    if (id === "" || active === undefined) return;
-    const registering = registrationsInFlight.get(id);
-    if (registering !== undefined) {
-      const waited = Promise.withResolvers<void>();
-      const timer = setTimeout(waited.resolve, settleMs);
-      try {
-        await Promise.race([registering, waited.promise]);
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    await registrationState.deregister(id, endsAt === undefined ? undefined : endsAt - Date.now());
+    if (id === "" || active === undefined || vars.nativeSessions.has(id)) return;
+    await registrations.deregister(
+      id,
+      () =>
+        registrationState.deregister(id, endsAt === undefined ? undefined : endsAt - Date.now()),
+      settleMs
+    );
   };
+  later.deregisterSession = deregisterSession;
 
-  // Said once per outage: the listener refused this session's registration or may not have
-  // recorded it, or the session holds no relay subject. The session still runs, and the heartbeat
-  // registers again every tick until one is accepted. The outage's kind (`InboundOutageKind`,
-  // which says what each kind means for what reaches the session) picks the log line and the pane
-  // note (`INBOUND_UNAVAILABLE_LINES`), and `inboundUnavailableNoticeText` words the notice for
-  // every host. A first relay open still being tried at the start, or a run of bus-outage 503s,
-  // is told only once `INBOUND_FIRST_OPEN_BOUND_MS` has passed. The log does not wait for the
-  // start race: the first registration that found no relay subject is logged at once, at warn
-  // (`held`). That line says only what the registration found, and why, and makes no claim about
-  // what the session receives. The notice, its card, its pane note and the warning that the
-  // session receives nothing wait for the bound.
-  // An accepted registration after a told outage tells the session once, by the same path, worded
-  // for the kind of the last outage it was told (`INBOUND_RESTORED_LINES`). A session whose stop
-  // has begun is told neither (`stopping`): the stop closed the relay on purpose, and the record
-  // is deleted next. This report is the one choke point of those notices, and each of its tells
-  // goes through the tell gate as well.
-  const inboundOutage = inboundUnavailable(
-    (outage) => {
+  const inboundOutage = inboundUnavailableWithTopics(
+    (outage, telling) => {
       const lines = INBOUND_UNAVAILABLE_LINES[outage.kind];
+      const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
-      notify(activeSessionContext, lines.pane(outage.why), "warning");
-      sendNotice(inboundUnavailableNoticeText(outage));
+      if (outage.kind === "github_withheld") {
+        if (!sendNotice(inboundUnavailableNoticeText(outage, retrying))) telling.rearm();
+      }
     },
     {
-      restored: ({ kind }) => {
-        const lines = INBOUND_RESTORED_LINES[kind];
+      restored: (ended) => {
+        const lines = INBOUND_RESTORED_LINES[ended.kind];
         logger.info(lines.log);
-        notify(activeSessionContext, lines.pane, "info");
-        sendNotice(inboundRestoredNoticeText(kind));
       },
       held: (relayMissing) => {
         logger.warn(
           `envoy: a registration found that this session holds no relay subject${relayMissing === undefined ? "" : `, because its relay subject could not be opened: ${relayMissing}`}`
         );
       },
-      stopping: () => shuttingDown,
+      stopping: () => vars.shuttingDown,
     }
   );
+  later.inboundOutage = inboundOutage;
 
-  // Where this session's pane sits in tmux, so Dispatch can draw the machine's layout from what
-  // the sessions themselves report. The reading runs between registrations, never inside one: a
-  // registration takes what the cache holds in the turn it is built (`sendRegistration`), so a
-  // tmux server driving a wall of panes delays no registration and leaves none in flight behind
-  // a slow call. The cache reads once a `tmuxPlaceCacheMs` — on a timer of its own between the
-  // heartbeats, which are three lifetimes apart — rather than once a registration, so a shared
-  // server is asked once a lifetime by each of its sessions and the place a registration carries
-  // is a lifetime old rather than a heartbeat old. A session shutting down stops that timer and
-  // stops the reading already away from writing anything (`createTmuxPlaceCache`).
+  const registrations = registrationLane<RegistrationAnswer>({
+    session: () => vars.sessionID,
+    register: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
+    schedule: (run, delayMs) => {
+      vars.activeSessionContext?.setTimeout(run, delayMs);
+      return undefined;
+    },
+    extraTick: () => vars.extraTick?.(),
+  });
+  later.registrations = registrations;
+
   const tmuxPlaces = createTmuxPlaceCache({
     read: () => readTmuxPlace(process.env, defaultExec),
     lifetimeMs: () => active?.settings.tmuxPlaceCacheMs ?? DEFAULT_TMUX_PLACE_CACHE_MS,
     onFailure: (error) =>
-      logger.debug("envoy: the tmux place reading failed", { error: messageFor(error) }),
+      logger.debug("envoy: the tmux place reading failed", {
+        error: messageFor(error),
+      }),
   });
 
-  // One registration, whichever path sends it: `registrationState.refreshRegistration` outside a
-  // queue, a queued task's own fenced `handle.register` inside one. The sequence every host
-  // shares is `registerWithRelay`: the topics the listener will store for this session, the
-  // relay's delivery request, the outage told once, and the answer's consumer taken
-  // (`takeDeliveryAnswer`).
-  //
-  // The listener delivers nothing to a self-subscribed session (its own consumer's relay does),
-  // so the registered topics are what that consumer is filtered on, which `registrationTopics`
-  // decides for every host: every subject the session follows, a role-bound one included, since
-  // a notice lane reaches this session from its own consumer and from nowhere else (INFRA-771),
-  // but one the listener would not store for it. They are read afresh at every registration.
-  // `relayMissing` is why the pass could not open the relay, which the refusal of a registration
-  // with none, and so the outage notice, names. A registration sent outside a pass while the
-  // session's relay subject is missing names why it went (`Relay.missing`) instead. `dropped`, where
-  // given, takes every topic an edge listener refused in this registration, for a caller that names
-  // them by what its own registration was answered rather than by what the session follows after.
-  //
-  // A stopping session registers nothing (R24 of dispatch://INFRA-3589). Its stop closes the
-  // relay on purpose and deletes the record next, so a registration that a queued pass or a timer
-  // makes once the stop began has nothing to ask for. It is refused here, before
-  // `registerWithRelay`, with the error that function throws for it (`RegistrationStoppingError`):
-  // a pass reads it as a pass that decided nothing (`reconcileNow`), and every other caller that
-  // reports it reports the truth. A registration already on the wire when the stop begins is not
-  // sent again (`stopping`): a project refusal answered after that drops no topic, and the
-  // session is not told of it. The pass that sent it ends once it settles, accepted or not, with
-  // no role move (`reconcileNow`).
-  const sendRegistration = (
+  const registerNative = async (
+    { registry }: NativeMail,
+    sent: RegistrationSend
+  ): Promise<RegistrationAnswer> => {
+    const registeringFor = vars.sessionID;
+    const visit = registrations.visit();
+    await registry.sync();
+    if (vars.shuttingDown || !sessionOpen(registeringFor)) throw new RegistrationStoppingError();
+    sent.check();
+    const role = registrationState.heldRole();
+    const topics = [
+      ...registrationTopics(
+        legacyAgentSubject(registeringFor),
+        registrationFollows(),
+        role === undefined ? [] : [role]
+      ),
+      ...directSubagents.keys(),
+    ];
+    const answer = await registrationState.registering(
+      { sessionID: registeringFor, topics },
+      async () => {
+        await ledgerFollowedChanged();
+        return await registry.follow(topics);
+      }
+    );
+    if (sent.counts()) inboundOutage.accepted();
+    settlePendingFollows(visit, topics);
+    return answer;
+  };
+
+  const registeredByProgram = (): Promise<RegistrationAnswer> => {
+    const { sessionID } = vars;
+    return registrationState.registering({ sessionID, topics: [] }, () =>
+      sessionRegistry().getInterest(sessionID)
+    );
+  };
+
+  const tellFollows = (relay: Relay, warnings: SubscribeResult["warnings"]): void => {
+    if (vars.relay !== relay) return;
+    const { lines } = wishesOnRelay(relay.untoldFollows, () => false, warnings);
+    relay.untoldFollows = [];
+    if (lines.length === 0) return;
+    sendNotice([envoyNoticeText({ notice: "Envoy topic warnings" }), ...lines].join("\n"));
+  };
+
+  const sendRegistrationNow = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
-    relayMissing?: string,
-    dropped?: string[]
-  ): Promise<SubscribeResult> => {
-    if (shuttingDown) return Promise.reject(new RegistrationStoppingError());
-    // Taken in the turn this call starts, with no await ahead of it, so the whole body is built
-    // and posted without a tmux call in between: the session the deregistration at shutdown
-    // waits out is the one that reaches the wire, and no registration can resume behind the
-    // DELETE (dispatch://INFRA-392). The cache answers the last reading, none while it has had
-    // none, and starts the reading the registration after this one carries.
+    sent: RegistrationSend,
+    relayMissing?: string
+  ): Promise<RegistrationAnswer> => {
+    if (vars.shuttingDown) return Promise.reject(new RegistrationStoppingError());
+    if (program !== undefined) return registeredByProgram();
+    const native = nativeOf(vars);
+    if (native !== undefined) return registerNative(native, sent);
+    if (lacksRelay()) return Promise.reject(withoutPath(vars));
     const place = tmuxPlaces.place();
-    const registeringFor = sessionID;
+    const registeringFor = vars.sessionID;
+    const visit = registrations.visit();
+    let carried: readonly string[] = [];
+    let sentEpoch: string | undefined;
+    let proof: string | undefined;
+    try {
+      proof = registrationProof.current(registeringFor);
+    } catch {
+      logger.warn("envoy: could not read the session's registration proof file");
+    }
     const asking =
-      relay?.sessionID === registeringFor && relay.subscription !== undefined ? relay : undefined;
+      vars.relay?.sessionID === registeringFor && vars.relay.subscription !== undefined
+        ? vars.relay
+        : undefined;
     const role = registrationState.heldRole();
     return registerWithRelay({
       relay: asking?.delivery,
@@ -3891,58 +9215,94 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         relayMissing ??
         (asking !== undefined
           ? undefined
-          : relay?.sessionID === registeringFor && relay.missing !== undefined
-            ? relay.missing
-            : passFailure?.sessionID === registeringFor
-              ? passFailure.text
+          : vars.relay?.sessionID === registeringFor && vars.relay.missing !== undefined
+            ? vars.relay.missing
+            : vars.passFailure?.sessionID === registeringFor
+              ? vars.passFailure.text
               : undefined),
       ownAgentSubject: legacyAgentSubject(registeringFor),
-      followed: () => followed,
+      followed: registrationFollows,
+      subagentTopics: () => directSubagents.keys(),
       roles: role === undefined ? [] : [role],
       outage: inboundOutage,
-      send: (topics, delivery) =>
-        send({
+      counts: sent.counts,
+      send: (topics, delivery) => {
+        carried = topics;
+        sentEpoch = delivery.epoch;
+        return send({
           sessionID: registeringFor,
-          directory: sessionDirectory,
+          directory: vars.sessionDirectory,
+          ...(proof === undefined ? {} : { registrationProof: proof }),
           topics,
+          exactTopics: true,
           port: 0,
-          // Read at every registration: the heartbeat re-registers, which picks up
-          // titles assigned after session_start and later renames.
-          title: activeSessionContext?.sessionManager.getSessionName?.() ?? "",
+          title: vars.activeSessionContext?.sessionManager.getSessionName?.() ?? "",
           capabilities:
-            sideTurn(activeSessionContext) === undefined
-              ? CAPABILITIES_WITHOUT_BTW
-              : DELIVERY_CAPABILITIES,
+            REGISTRATION_CAPABILITIES[
+              sideTurn(vars.activeSessionContext) === undefined ? "withoutBtw" : "withBtw"
+            ][pi.sendUserInput === undefined ? "modes" : "withShell"],
           driving: false,
           selfSubscribed: true,
           plugin: { name: packageName, version: packageVersion },
+          transcriptSources: transcriptSources.current(registeringFor),
           delivery,
           ...(place === undefined ? {} : { place }),
-        }),
-      // A registration the listener refused, for any of the reasons `ErrorWireSchema.reason`
-      // lists, leaves the session with no consumer at all: the session is told once, at once, and
-      // the heartbeat asks again. A registration the bus-outage 503 answered (`isBusUnanswered`)
-      // is not recorded for certain, but its consumer may still deliver. That failure is held
-      // for the bound first (`INBOUND_FIRST_OPEN_BOUND_MS`): the session is told once only when
-      // such a failure comes at or after the bound's end, and an accepted registration inside
-      // the bound ends the hold with nothing said.
-      answered: (result) => {
-        if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
+          fenced: sent.fenced,
+          onUnanswered: () => topicTurns.expectLateCall(registeringFor, topics),
+        });
       },
-      // An edge listener refused these topics for the projects of the session's token: they stop
-      // being followed, here and in the ledger, so no later registration carries them and a
-      // restore does not follow them again, and the session is told which, once, in the places
-      // it is told an outage, whichever path registered. Registrations are not serialized, so one
-      // that carried a topic another already dropped tells nothing of it again. A session the
-      // host has since left keeps its own.
+      answered: (result) => {
+        if (
+          result.registrationProofOrder !== undefined &&
+          !vars.shuttingDown &&
+          registeringFor === vars.sessionID &&
+          registeringFor === vars.activeSessionContext?.sessionManager.getSessionId() &&
+          result.session_id === registeringFor
+        ) {
+          try {
+            registrationProof.record(
+              registeringFor,
+              result.registrationProof,
+              result.registrationProofOrder
+            );
+          } catch {
+            logger.warn("envoy: could not update the session's registration proof file");
+          }
+        }
+        if (asking !== undefined) {
+          takeDeliveryAnswer(registeringFor, asking, result);
+          tellFollows(asking, result.warnings);
+          asking.records.followsAnswered(carried).catch((error: unknown) => {
+            logger.warn("envoy: the listener's answer to a follow was not saved", {
+              error: messageFor(error),
+            });
+          });
+        }
+        if (
+          asking !== undefined &&
+          vars.relay === asking &&
+          vars.sessionID === registeringFor &&
+          sentEpoch === asking.delivery.epoch().id
+        ) {
+          asking.attachedEpoch = asking.delivery.epoch();
+        }
+        settlePendingFollows(visit, carried);
+        releaseReturned(registeringFor, result.topics);
+      },
       drop: (topics, reason) => {
-        dropped?.push(...topics);
-        if (sessionID !== registeringFor) return;
-        const stillFollowed = topics.filter((topic) => followed.delete(topic));
-        // A role's topic the edge refused leaves the role's and is not followed again for it
-        // until the role ends, so `envoy_role_set` no longer names it and no heartbeat sends it.
+        if (asking !== undefined) asking.attachedEpoch = undefined;
+        refusedFollows.refuse(topics, reason);
+        if (vars.sessionID !== registeringFor) return;
+        const stillFollowed = topics.filter(dropFollow);
+        for (const topic of topics) {
+          drainingFollows.delete(topic);
+          directSubagents.delete(legacyTwin(topic) ?? topic);
+        }
+        const relayed = openTargets().flatMap((target) =>
+          topics.filter((topic) => target.topics.delete(topic))
+        );
         roleTopicFollows.refuse(topics);
-        if (stillFollowed.length === 0) return;
+        if (stillFollowed.length === 0 && relayed.length === 0) return;
         ledgerFollowedChanged().catch((error: unknown) => {
           logger.warn(
             "envoy: the topics the listener refused stay in the ledger until it is written next",
@@ -3951,47 +9311,79 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
           );
         });
+        if (stillFollowed.length === 0) return;
         notify(
-          activeSessionContext,
+          vars.activeSessionContext,
           `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`,
           "warning"
         );
         sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
       },
       log: (line) => logger.warn(`envoy: ${line}`),
-      stopping: () => shuttingDown,
+      stopping: () => vars.shuttingDown || sent.fenced(),
+    }).catch((error: unknown) => {
+      if (asking !== undefined && asking.attachedEpoch?.id === sentEpoch) {
+        asking.attachedEpoch = undefined;
+      }
+      throw error;
     });
   };
 
-  // Registers the session outside any queue, carrying this instance's client instance id: a
-  // registration moves the session's `last_seen` at the listener even when its answer is lost, so
-  // the module first takes back every hold this process abandoned under that session, and times
-  // the answer on the one clock the heartbeat's stall test reads. It is recorded as on the wire
-  // for its session, so a deregistration of that session waits it out.
-  // `dropped` as `sendRegistration`'s.
-  const registerSession = (dropped?: string[]) =>
-    trackRegistration(
-      sessionID,
-      sendRegistration(registrationState.refreshRegistration, undefined, dropped)
-    );
+  const savingRoleTopics = (id: string, saves: FollowSaves): Promise<void> | undefined => {
+    const { relay } = vars;
+    if (relay?.sessionID !== id || saves.isLate || !roleTopicFollows.owed()) return undefined;
+    relay.delivery.adoptFollows(roleTopicFollows.subjects(), Date.now());
+    return relay.records.timesSaving();
+  };
 
-  // The session title the `dispatch` command reads from the session's `title` file. A shell
-  // command takes the environment Oh My Pi captured at the last session event, and a session is
-  // named after it starts (the host's automatic title, a Legion pane's), so the name goes
-  // through a file, rewritten whenever it changed: at each registration heartbeat while Envoy is
-  // on, and at each tool call of the main agent, whatever the tool. A title the host changes
-  // reaches the file at the next of those two, and the file is stale until then. The memo is
-  // what keeps an unchanged session from writing the file again at every one of them.
+  const sendRegistration = (
+    send: (input: RegistrationInput) => Promise<SubscribeResult>,
+    sent: RegistrationSend,
+    relayMissing?: string,
+    saves = new FollowSaves()
+  ): Promise<RegistrationAnswer> => {
+    const id = vars.sessionID;
+    const removing = releasesOnWire.get(id);
+    const reading = transcriptSources.reading();
+    const saving = savingRoleTopics(id, saves);
+    if (removing === undefined && reading === undefined && saving === undefined) {
+      return sendRegistrationNow(send, sent, relayMissing);
+    }
+    return Promise.all([removing, reading, saves.settle(saving)]).then(() => {
+      if (vars.shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
+      sent.check();
+      return savingRoleTopics(id, saves) === undefined
+        ? sendRegistrationNow(send, sent, relayMissing)
+        : sendRegistration(send, sent, relayMissing, saves);
+    });
+  };
+
+  const registerSession = () => registrations.register();
+  later.registerSession = registerSession;
+
+  return {
+    sessionRole,
+    sessionRoleSession,
+    roleTopics,
+    roleTopicFollows,
+    endRoleFollows,
+    sessionRoleRefusal,
+    requireSessionRoleFor,
+    appendRoleClaimEntry,
+    registrationState,
+    deregisterSession,
+    registrations,
+    tmuxPlaces,
+    sendRegistration,
+    registerSession,
+  };
+}
+
+type RegistrationPart = ReturnType<typeof installRegistration>;
+
+function installDispatchTitle(scope: EnvoyExtensionSetup) {
+  const { logger } = scope;
   let writtenTitle: { readonly sessionID: string; readonly title: string } | undefined;
-  /** Writes the host's live session name to the title file of the session the environment names.
-   *  That id is the `dispatch` command's own (`DISPATCH_SESSION_ID`), not the registration's
-   *  `sessionID`, which can differ from it, so both writers share one memo and one file: the one
-   *  that command reads. Nothing is written while that name is unset, and nothing is written for
-   *  an empty title, which would take the session's name away rather than leave it standing
-   *  (`readSessionTitle` answers `undefined` for a file holding one). It throws what
-   *  `sessionDirectory` throws for a session id that is not one plain path segment, and what the
-   *  write itself throws; the writers `dispatchTitleWriter` builds swallow that for both of its
-   *  call sites, since a cosmetic title must fail neither a heartbeat nor a tool call. */
   const writeDispatchTitle = (context: SessionContext): void => {
     const id = process.env.DISPATCH_SESSION_ID;
     if (id === undefined || id === "") return;
@@ -4002,17 +9394,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     writtenTitle = { sessionID: id, title };
   };
 
-  /** Builds one call site's title writer: it writes the file and swallows a failed write, saying
-   *  so once. The flag is the writer's own closure variable, as this module's other
-   *  once-per-episode flags are (`heartbeatOutageNotified`, `stallNotified`), so its lifetime is
-   *  the writer's: each site builds a writer of its own — the heartbeat's, which lives as long as
-   *  that heartbeat, and the main agent's tool call's, which lives as long as the session — and a
-   *  site cannot be handed another site's flag by mistake. So a session whose writes fail at both
-   *  sites still says one line per site, and says it once, since a write that fails fails the same
-   *  way at every tick and every call. */
   const dispatchTitleWriter = (): ((context: SessionContext) => void) => {
-    // Never cleared: a write that cannot reach the session's state directory fails the same way
-    // at every tick and every call, and one line says it.
     let notified = false;
     return (context: SessionContext): void => {
       try {
@@ -4027,307 +9409,1189 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     };
   };
 
+  return { dispatchTitleWriter };
+}
+
+type DispatchTitlePart = ReturnType<typeof installDispatchTitle>;
+
+function rebindDispatchSession(
+  scope: Pick<DispatchSessionPart, "bindDispatchSession"> & {
+    readonly host: string;
+  }
+): void {
+  const { bindDispatchSession, host } = scope;
+  if ((process.env.DISPATCH_SESSION_ID ?? "") !== host) {
+    bindDispatchSession(host);
+    procmgr.refreshShellConfigCache();
+  }
+}
+
+function leaveAgentStream(
+  scope: Pick<AgentStreamPublishersPart, "pruneAgentStreams"> &
+    Pick<AgentStreamPart, "forgetAgentStreamContext"> & {
+      readonly vars: EnvoyExtensionState;
+      readonly host: string;
+    }
+): void {
+  const { vars, pruneAgentStreams, forgetAgentStreamContext, host } = scope;
+  if (vars.agentStreamControlSession !== "" && vars.agentStreamControlSession !== host) {
+    vars.agentStreamControl?.unsubscribe();
+    vars.agentStreamControl = undefined;
+    pruneAgentStreams(host);
+    vars.agentStreamControlSession = "";
+    vars.agentStreamViewerAttached = false;
+    vars.agentStreamCommandsRefreshedOnWatchAt = -Infinity;
+    forgetAgentStreamContext();
+  }
+}
+
+function agentStreamControlClosed(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly host: string;
+}): boolean {
+  const { vars, host } = scope;
+  return vars.agentStreamControlSession === host && vars.agentStreamControl === undefined;
+}
+
+function installMailHarness(
+  scope: EnvoyExtensionSetup &
+    ShownPicturesPart &
+    InboundDialPart &
+    DispatchReplyPart &
+    UnwrittenFramesPart &
+    PersonTurnsPart &
+    ControllerRequestsPart &
+    DeliveryPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    publishedInterface,
+    markPicturesShown,
+    underWay,
+    postReply,
+    sendAnswer,
+    unwritten,
+    answers,
+    answerKey,
+    answerOnce,
+    commandKind,
+    runShellTurn,
+    answerShellCommand,
+    typeInput,
+    isHumanDispatchCard,
+    warnNotTaken,
+    readControllerRequest,
+    isStartupTurn,
+    handOnNative,
+    noteInbox,
+    stillHandling,
+  } = scope;
+  const isController = (): boolean => publishedInterface?.roleClaim.controllerProcess === true;
+
+  const controllerWord = async (
+    session: string,
+    rendered: RenderInboundResult
+  ): Promise<ControllerWord | undefined> => {
+    const { delivery } = rendered;
+    const person = controllerPerson(publishedInterface, rendered);
+    if (delivery === undefined || person === undefined) return undefined;
+    if (delivery.mode !== "btw" && isStartupTurn(session)) {
+      return { kind: "later", reason: "the controller's first turn has not ended" };
+    }
+    const read = await readControllerRequest(session, person, delivery);
+    return read.kind === "later" ? { kind: "later", reason: messageFor(read.error) } : read;
+  };
+
+  const harnessFor = (session: string, records: RecordRuntime): SessionMailHarness => {
+    const native = (): NativeMail | undefined => {
+      const mail = nativeOf(vars);
+      return mail?.sessionID === session && later.sessionOpen(session) ? mail : undefined;
+    };
+    const dispatch = (timeoutMs: number) => timedDispatchClient(timeoutMs, () => session);
+    const readWhole: MailHarnessHost["readWhole"] = async ({ rendered, subject }, whole) => {
+      const { envelope } = rendered;
+      if (envelope === undefined) return rendered;
+      const again = (body: WholeBody): RenderInboundResult =>
+        renderInbound(JSON.stringify(envelope), session, subject, body, {
+          skipNothing: isController(),
+          namesRoleProject: true,
+        });
+      const known = whole === undefined ? rendered : again(whole);
+      return await renderWithWholeBody(known, session, dispatch, again);
+    };
+    return createMailHarness({
+      sessionId: session,
+      records,
+      unwritten,
+      showsEveryEvent: isController,
+      requireHere() {
+        if (!later.sessionOpen(session)) throw withoutPath(vars);
+      },
+      isUnread(row) {
+        const context = vars.activeSessionContext;
+        if (!later.sessionOpen(session) || context?.isIdle?.() !== true) return false;
+        return isUnreadRow(context.sessionManager.getBranch?.() ?? [], row);
+      },
+      handOn(message) {
+        const mail = native();
+        if (mail === undefined) throw withoutPath(vars);
+        return handOnNative(mail, message);
+      },
+      post: (delivery, result, client) =>
+        underWay(session, () => postReply(delivery, result, session, client)),
+      stillHandling,
+      commandKind,
+      dispatch,
+      controllerWord: (rendered) => controllerWord(session, rendered),
+      accept: (rendered, isNew) =>
+        acceptUnlessStopped({
+          actorId: session,
+          checkRecipient: () => {
+            if (native() === undefined) throw withoutPath(vars);
+          },
+          dispatch,
+          frame: undefined,
+          handle: async () => undefined,
+          handled: () => false,
+          stoppedAt: () => undefined,
+          resumesTake: isNew,
+          rendered,
+          warn: warnNotTaken,
+        }),
+      readWhole,
+      async prepareCard(message, whole) {
+        const rendered = await readWhole(message, whole);
+        const { content, shown } = await cardPictures({ rendered, session });
+        for (const arming of askArmingFor({
+          isHumanDispatchCard,
+          vars,
+          rendered,
+          session,
+          armAskAwarenessForPersonInput: later.armAskAwarenessForPersonInput,
+        })) {
+          await arming;
+        }
+        return { content, pictures: shown };
+      },
+      async prepareTurn({ body }) {
+        const { content, shown } = await withDeliveredPictures(
+          body,
+          pictureAddresses(body),
+          () => dispatch(DELIVERY_PICTURES_TIMEOUT_MS),
+          false,
+          shownPictures(session)
+        );
+        return { content, pictures: shown };
+      },
+      received({ envelope }) {
+        if (envelope !== undefined) noteInbox(envelope);
+      },
+      picturesShown: (pictures) => markPicturesShown(shownPictures(session), pictures),
+      async typeInput(turn, prepared) {
+        const { sendUserInput } = pi;
+        const end =
+          sendUserInput === undefined
+            ? undefined
+            : await typeInput(sendUserInput, session, turn, prepared, () => false);
+        if (end === undefined) throw new LoggableError("Oh My Pi took no typed input");
+        return end;
+      },
+      async runShell({ delivery, identity }, begin) {
+        const { id, attempt, body } = delivery;
+        const command = shellCommandFrom(body);
+        if (command === undefined) throw new LoggableError("the message holds no shell command");
+        const { way } = vars;
+        const mail = native();
+        const isLeft = (): boolean => way?.hasLeft === true || !later.sessionOpen(session);
+        const isHeard = (): boolean =>
+          mail === undefined ? isLeft() : way?.transport.native() === mail.session;
+        const address = { session_id: session, message_id: id, attempt };
+        const reply = Promise.withResolvers<DeliveryReplyArgs>();
+        const answer = answerOnce(address, async () => {
+          const end = await runShellTurn({
+            session,
+            identity,
+            records,
+            messageID: id,
+            line: body,
+            command,
+            closed: () =>
+              vars.shuttingDown
+                ? shellCommandShutdownReport(body)
+                : isLeft()
+                  ? shellCommandMovedReport(body)
+                  : undefined,
+            hasMoved: () => !isHeard(),
+            start: begin,
+          });
+          if (!isHeard()) return await answerShellCommand(records, delivery, session, end);
+          reply.resolve(commandReply(end.report, end.outcome));
+          return { kind: "answered-command", shown: false, answer: records.answered(delivery) };
+        });
+        const heard = await Promise.race([reply.promise, answer.then(() => undefined)]);
+        if (heard === undefined) throw withoutPath(vars);
+        answers.delete(answerKey(address));
+        return heard;
+      },
+      sideTurn: () => sideTurn(vars.activeSessionContext),
+      async sendBeside(delivery, reply) {
+        const end = await sendAnswer(delivery, session, reply);
+        if (end.kind === "refused") throw end.error;
+      },
+    });
+  };
+
+  return { harnessFor };
+}
+
+type MailHarnessPart = ReturnType<typeof installMailHarness>;
+
+function installSessionWays(
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
+    InboundDialPart &
+    UnwrittenFramesPart &
+    Pick<PersonTurnsPart, "keepTypedCommands"> &
+    DeliveryPart &
+    AgentStreamPart &
+    RegistrationPart &
+    MailHarnessPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    nativePath,
+    pi,
+    logger,
+    requireEnvoy,
+    brokerServers,
+    passDeadlineMs,
+    continuedBy,
+    serverClock,
+    sendNotice,
+    within,
+    followNew,
+    dropFollow,
+    drainingFollows,
+    childTopicHeld,
+    openTargets,
+    refusedFollows,
+    ledgerFollowedChanged,
+    tellUntold,
+    keepTypedCommands,
+    closeRelay,
+    heldBy,
+    enterAgentStream,
+    takeNativeOrders,
+    nativeRemovals,
+    stopsUntoldIn,
+    roleTopicFollows,
+    registrationState,
+    tmuxPlaces,
+    harnessFor,
+  } = scope;
+  const toldIn = createToldSilences();
+  const outages = new Map<string, RecordsOutage>();
+  const outageOf = (session: string): RecordsOutage => {
+    let outage = outages.get(session);
+    if (outage === undefined) {
+      outage = recordsOutage({
+        show: (text) => sendNotice(text),
+        stopping: () => vars.shuttingDown || !later.sessionOpen(session),
+      });
+      outages.set(session, outage);
+    }
+    return outage;
+  };
+
+  const openRecords = async (
+    context: SessionContext,
+    host: string,
+    handle: TaskHandle,
+    openPath: (opened: OpenedRecords) => void | Promise<void>
+  ): Promise<void> => {
+    const manager = context.sessionManager;
+    const records = createEntryRuntime({
+      host: pi,
+      manager,
+      log: (message, detail) => logger.warn(message, detail),
+      outage: outageOf(host),
+    });
+    const isFirstStart = (): boolean => !manager.getEntries().some(isConversation);
+    let startsFirst: boolean | undefined;
+    const opening = Promise.withResolvers<string | undefined>();
+    let failure: string | undefined;
+    const endOpening = (): void => {
+      if (vars.openingRecords === records) vars.openingRecords = undefined;
+    };
+    vars.openingRecords = records;
+    try {
+      const opened = await records.open(() => {
+        startsFirst ??= isFirstStart();
+        if (handle.releaseStart()) {
+          vars.releasedStart = { sessionID: host, opened: opening.promise };
+        }
+      });
+      if (opened.kind !== "found") {
+        throw new RecordsUnavailableError(
+          `the records of this session cannot be read: ${opened.kind === "unavailable" ? opened.reason : "its journal lists none"}`
+        );
+      }
+      handle.check();
+      if (process.env[ASKED_FILE_VAR] !== undefined) vars.topicsUnreadOf = host;
+      const isListNew = await takeFollowsOfEnvoyAgent(opened.value, {
+        file: process.env[ASKED_FILE_VAR],
+        session: host,
+        row: async () => {
+          startsFirst ??= isFirstStart();
+          handle.releaseStart();
+          vars.releasedStart = { sessionID: host, opened: opening.promise };
+          const row = await requireEnvoy()
+            .client.getInterest(host)
+            .catch((error: unknown) => {
+              if (error instanceof EnvoyApiError && error.details.status === 404) return undefined;
+              throw error;
+            });
+          handle.check();
+          return row?.topics;
+        },
+        save: async (follows, followed) => {
+          await later.followedByItself(records, followed);
+          await records.save("follow-change", follows);
+        },
+        log: (message, error) => logger.warn(`envoy: ${message}`, { error: messageFor(error) }),
+      });
+      const view = isListNew ? await records.view() : opened.value;
+      handle.check();
+      vars.topicsUnreadOf = undefined;
+      endOpening();
+      await openPath({
+        records,
+        view,
+        startsFirst: startsFirst ?? isFirstStart(),
+      });
+    } catch (error) {
+      endOpening();
+      records.close();
+      failure = messageFor(error);
+      throw error;
+    } finally {
+      if (vars.releasedStart?.opened === opening.promise) vars.releasedStart = undefined;
+      opening.resolve(failure);
+    }
+  };
+
+  let awaited: SessionWay | undefined;
+  let replaced: SessionTransport | undefined;
+  let ending: Promise<void> = Promise.resolve();
+
+  const pathMoved = (way: SessionWay): void => {
+    const context = vars.activeSessionContext;
+    if (vars.way !== way || awaited === way || context === undefined || vars.shuttingDown) return;
+    later.pathMoved(context).catch((error: unknown) => {
+      logger.warn("envoy: the session was not registered on its new path to Envoy", {
+        error: messageFor(error),
+        sessionID: way.sessionID,
+      });
+    });
+  };
+
+  const endRelay = (): void => {
+    closeRelay();
+    vars.agentStreamControl?.unsubscribe();
+    vars.agentStreamControl = undefined;
+    vars.stopInboundKeeper();
+    const { connection } = vars;
+    vars.connection = undefined;
+    connection?.close().catch((error: unknown) => {
+      logger.warn("envoy: the relay's connection was not closed", { error: messageFor(error) });
+    });
+  };
+
+  const changedElsewhere = (change: () => void): void => {
+    change();
+    ledgerFollowedChanged().catch((error: unknown) => {
+      logger.warn("envoy: a change of the session's topics was not saved", {
+        error: messageFor(error),
+      });
+    });
+  };
+
+  const nativeMailOf = (
+    { sessionID, records }: Pick<SessionWay, "sessionID" | "records">,
+    session: NativeSession
+  ): NativeMail => {
+    const mail: NativeMail = {
+      sessionID,
+      records,
+      session,
+      isAttached: false,
+      earlier: { cards: [] },
+      directMail: new Map(),
+      passOver: async () => undefined,
+      tellUntold: stopsUntoldIn(sessionID, records, () => mail),
+      registry: createNativeRegistry({
+        sessionID,
+        clientInstanceID: registrationState.clientInstanceID,
+        native: session,
+        view: records.view,
+        directory: () => vars.sessionDirectory,
+        listener: requireEnvoy().client,
+        wasNative: (other) => vars.nativeSessions.has(other),
+        isSubagentAddress: (topic) => subagentAddressIn(topic) !== undefined,
+        clock: systemClock,
+        began: (topics) =>
+          changedElsewhere(() => {
+            for (const topic of topics) if (!childTopicHeld(topic)) followNew(topic);
+          }),
+        ended: (topics) =>
+          changedElsewhere(() => {
+            refusedFollows.refuse(topics, NO_LONGER_LISTED);
+            for (const topic of topics) dropFollow(topic);
+            for (const target of openTargets()) {
+              for (const topic of topics) target.topics.delete(topic);
+            }
+            roleTopicFollows.refuse(topics);
+          }),
+        roleMoved: (isHeld) => {
+          if (isHeld) registrationState.clearRefusal(sessionID);
+          if (vars.way?.sessionID === sessionID) pathMoved(vars.way);
+        },
+      }),
+    };
+    return mail;
+  };
+
+  const presenceOf = (sessionID: string, takes: readonly DeliveryCapability[]): EnvoyPresence => {
+    const place = tmuxPlaces.place();
+    const label = machineLabel();
+    return {
+      protocol: ENVOY_PRESENCE_PROTOCOL,
+      session_id: sessionID,
+      client_instance_id: registrationState.clientInstanceID,
+      instance_missing: false,
+      plugin: packageName,
+      plugin_version: packageVersion,
+      machine_id: machineID(),
+      host: machineID(),
+      ...(label === undefined ? {} : { machine_label: label }),
+      dir: vars.sessionDirectory,
+      title: vars.activeSessionContext?.sessionManager.getSessionName?.() ?? "",
+      capabilities: pi.sendUserInput === undefined ? takes : [...takes, SHELL_INPUT_CAPABILITY],
+      ...(place === undefined ? {} : { tmux_place: place }),
+    };
+  };
+
+  const openWay = (
+    context: SessionContext,
+    sessionID: string,
+    { records, view, startsFirst }: OpenedRecords,
+    { removalRequestsAndReports, ...path }: NativeBuild,
+    servers: PathServers
+  ): SessionWay => {
+    const manager = context.sessionManager;
+    const takesPlaceOf = replaced;
+    replaced = undefined;
+    const way: SessionWay = openSessionWay({
+      ...path,
+      sessionId: sessionID,
+      process: registrationState.clientInstanceID,
+      records,
+      held: heldBy(sessionID),
+      openedView: view,
+      capabilities: {
+        durableRecords: true,
+        confirmsDurableWrites: records.tellsSaves,
+        removalRequestsAndReports,
+        listenerSocket: false,
+        takesBackQueued: takesCardsBack(vars) && pi.sendUserInput !== undefined,
+      },
+      servers,
+      deliveryModes: {
+        kind: "known",
+        takes: sideTurn(context) === undefined ? CAPABILITIES_WITHOUT_BTW : DELIVERY_CAPABILITIES,
+      },
+      harness: harnessFor(sessionID, records),
+      removals: nativeRemovals(sessionID),
+      turnAdmission: {
+        get closed() {
+          return scope.admission.closed;
+        },
+        enter() {
+          vars.lastInputAt = process.hrtime.bigint();
+          return scope.admission.closed ? scope.admission.wait() : undefined;
+        },
+      },
+      told: toldIn(sessionID),
+      clock: systemClock,
+      clockOffset: () => serverClock.offset(),
+      log: (level, text) => logger[level](`envoy: ${text}`),
+      startsFirst,
+      recordOf: (other) =>
+        recordBeside(
+          {
+            sessionFile: manager.getSessionFile(),
+            storage: manager.getStorage?.(),
+            findSessionFiles: pi.pi?.findSessionFiles,
+          },
+          other
+        ),
+      replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID),
+      ...(takesPlaceOf === undefined
+        ? {}
+        : {
+            replaces: {
+              session: takesPlaceOf,
+              roles: [],
+            },
+          }),
+      signIn: (tokens, chosen) =>
+        signInOnDemand({
+          env: process.env,
+          session: () => sessionID,
+          ...(tokens === undefined ? {} : { tokens }),
+          servers: chosen,
+          connectionName: clientConnectionName(`omp-${sessionID}`, connectionBuild()),
+          warn: (text) => logger.warn(`envoy: ${text}`),
+          dial: natsConnectStore[NATS_CONNECT]?.connect ?? connect,
+        }),
+      presence: (takes) => presenceOf(sessionID, takes),
+      opened(session) {
+        const mail = nativeMailOf({ sessionID, records }, session);
+        void session.ready.then(
+          () => {
+            mail.isAttached = true;
+          },
+          () => undefined
+        );
+        vars.nativeMail = mail;
+        vars.nativeSessions.add(sessionID);
+        drainingFollows.clear();
+        enterAgentStream(sessionID);
+        takeNativeOrders(way, mail);
+        tellUntold(mail);
+        pathMoved(way);
+      },
+      roleAnswered(role, isHeld) {
+        if (vars.nativeMail?.sessionID === sessionID) {
+          vars.nativeMail.registry.roleAnswered(role, isHeld);
+        }
+      },
+      relayBegins() {
+        vars.nativeSessions.delete(sessionID);
+        pathMoved(way);
+      },
+      relayEnds: async () => {
+        if (vars.way !== way || vars.shuttingDown) return;
+        if (vars.relay !== undefined) {
+          vars.relay.isMoved = true;
+          keepTypedCommands(vars.relay);
+        }
+        endRelay();
+      },
+    });
+    return way;
+  };
+
+  const endInTurn = (what: string, end: () => Promise<unknown>): void => {
+    ending = Promise.all([
+      ending,
+      end().catch((error: unknown) => {
+        logger.warn(`envoy: ${what}`, { error: messageFor(error) });
+      }),
+    ]).then(() => undefined);
+  };
+  const closeTransport = (transport: SessionTransport): void =>
+    endInTurn("the way of a session that was left was not closed", () => transport.close());
+
+  const forgetWay = (host: string): void => {
+    const { way, nativeMail } = vars;
+    if (way === undefined) return;
+    if (way.relay !== undefined) endRelay();
+    void way.held.end();
+    vars.way = undefined;
+    vars.nativeMail = undefined;
+    const isLeft = way.sessionID !== host;
+    if (isLeft && way.isReplaced) {
+      way.keepView();
+      way.records.close();
+      if (replaced !== undefined) closeTransport(replaced);
+      replaced = way.transport;
+      return;
+    }
+    const givesBack = isLeft && !continuedBy(host).includes(way.sessionID);
+    const roles = givesBack ? (nativeMail?.registry.roles() ?? []) : [];
+    endInTurn("the way of a session that was left was not closed", async () => {
+      const releases = roles.map((role) => nativeMail?.session.releaseRole(role, "release"));
+      await within(
+        Promise.all(releases),
+        WAY_LEAVES_WITHIN_MS,
+        "the release of the left session's roles"
+      ).catch((error: unknown) => {
+        logger.warn("envoy: a left session's roles were not given back", {
+          error: messageFor(error),
+          sessionID: way.sessionID,
+        });
+      });
+      way.records.close();
+      await way.transport.close();
+    });
+  };
+
+  const startOf = async (way: SessionWay): Promise<void> => {
+    awaited = way;
+    try {
+      await within(
+        way.started,
+        startTradeBoundMs(passDeadlineMs()),
+        "the start of the session's way to Envoy"
+      );
+    } catch (error) {
+      logger.warn("envoy: the session has no path to Envoy yet", {
+        error: messageFor(error),
+        sessionID: way.sessionID,
+      });
+    } finally {
+      if (awaited === way) awaited = undefined;
+    }
+  };
+
+  const wayFor = async (
+    context: SessionContext,
+    handle: TaskHandle
+  ): Promise<SessionWay | undefined> => {
+    if (brokerServers === undefined) return undefined;
+    const host = context.sessionManager.getSessionId();
+    const { way } = vars;
+    if (way === undefined || way.sessionID !== host || way.hasLeft) {
+      forgetWay(host);
+      if (replaced?.sessionId === host) {
+        closeTransport(replaced);
+        replaced = undefined;
+      }
+      await ending;
+      handle.check();
+      await openRecords(context, host, handle, (opened) => {
+        vars.way = openWay(context, host, opened, nativePath, brokerServers);
+        return startOf(vars.way);
+      });
+    } else await startOf(way);
+    handle.check();
+    return vars.way;
+  };
+
+  const leaveWay = async (): Promise<void> => {
+    if (vars.way === undefined) return;
+    await within(vars.way.leave(), WAY_LEAVES_WITHIN_MS, "the end of the session's mail").catch(
+      (error: unknown) => {
+        logger.warn("envoy: the session's mail had not stopped before the switch", {
+          error: messageFor(error),
+          sessionID: vars.sessionID,
+        });
+      }
+    );
+  };
+
+  const closeWays = async (): Promise<void> => {
+    if (replaced !== undefined) closeTransport(replaced);
+    if (vars.way !== undefined) closeTransport(vars.way.transport);
+    await ending;
+  };
+
+  return { openRecords, wayFor, forgetWay, leaveWay, closeWays };
+}
+
+type SessionWaysPart = ReturnType<typeof installSessionWays>;
+
+const CONVERSATION_ENTRIES: ReadonlySet<unknown> = new Set([
+  "message",
+  "custom_message",
+  "compaction",
+]);
+
+function isConversation(entry: unknown): boolean {
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    "type" in entry &&
+    CONVERSATION_ENTRIES.has(entry.type)
+  );
+}
+
+function installReconcile(
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
+    SessionRestorePart &
+    DispatchSessionPart &
+    InboundDialPart &
+    DispatchReplyPart &
+    UnwrittenFramesPart &
+    DeliveryPart &
+    AgentStreamPublishersPart &
+    AgentStreamPart &
+    RegistrationPart &
+    SessionWaysPart &
+    DispatchTitlePart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    publishedInterface,
+    inbound,
+    requireEnvoy,
+    brokerServers,
+    openRecords,
+    wayFor,
+    forgetWay,
+    passDeadlineMs,
+    continues,
+    continuedBy,
+    notifiedSessions,
+    restoreLocalSessionState,
+    bindDispatchSession,
+    heldSessions,
+    sessionBack,
+    sendNotice,
+    followed,
+    pendingSubagentRemovals,
+    releaseFollows,
+    topicTurns,
+    childTopicHeld,
+    parentTopicHeld,
+    registrationFollows,
+    drainingFollows,
+    askedFollowSince,
+    followSaved,
+    dropFollow,
+    unfollow,
+    ledger,
+    isListUnread,
+    saveRelayFollows,
+    createRelay,
+    tellUntold,
+    subscribeRelay,
+    closeRelay,
+    pruneAgentStreams,
+    forgetAgentStreamContext,
+    watchAgentStream,
+    sessionRole,
+    sessionRoleSession,
+    roleTopics,
+    roleTopicFollows,
+    endRoleFollows,
+    sessionRoleRefusal,
+    appendRoleClaimEntry,
+    registrationState,
+    registrations,
+    sendRegistration,
+    registerSession,
+    dispatchTitleWriter,
+  } = scope;
+  const inTopicTurns: EnvoyExtensionLater["inTopicTurns"] = (...args) =>
+    later.inTopicTurns(...args);
+  const releaseSubagentInterests: EnvoyExtensionLater["releaseSubagentInterests"] = (...args) =>
+    later.releaseSubagentInterests(...args);
+  const carriesSession: EnvoyExtensionLater["carriesSession"] = (...args) =>
+    later.carriesSession(...args);
+  let cancelHeartbeat: (() => void) | undefined;
+  let followReports: (() => void) | undefined;
+  const stopHeartbeat = (): void => {
+    cancelHeartbeat?.();
+    cancelHeartbeat = undefined;
+    followReports = undefined;
+    vars.extraTick = undefined;
+  };
   const ensureHeartbeat = (context: SessionContext): void => {
-    if (heartbeatRegistered) return;
-    // Never let a heartbeat tick reject unhandled: OMP treats unhandled
-    // rejections as fatal (postmortem exitAfterFatal), so a registry blip
-    // would kill a live session. Warn once per outage; registration
-    // self-heals on the next successful tick.
-    let heartbeatOutageNotified = false;
-    // Said once per stall episode, by whichever symptom shows first: a tick that had to refresh
-    // the registration itself because a pass was still running, or a pass abandoned at its
-    // deadline. One episode, one notification and one log line; cleared when a pass next settles.
+    if (vars.shuttingDown) return;
+    if (followReports !== undefined) {
+      followReports();
+      return;
+    }
     let stallNotified = false;
-    // Set only by a failed registration, never by a failed role check afterwards: the listener
-    // answers "no holder" for a session whose registry entry lapsed, not for a role read that
-    // failed, and only the former warrants a `"reregistered"` regain on the next healthy tick.
-    // Cleared only once a whole pass — registration and role — has decided, so a recovery tick
-    // whose role read errors, or whose pass the host overtook, still owes the regain.
-    let registrationFailed = false;
+    let heldInOutage: string | undefined;
     let healing = false;
-    // Whether the one extra call a failed tick buys is already owed. Armed by a failed interval
-    // tick, spent by the call it schedules, and cleared by any pass that settles.
-    let retryArmed = false;
-    // This heartbeat's own title writer, which says a failed write once (`dispatchTitleWriter`):
-    // a write that cannot reach the session's state directory fails the same way at every tick.
+    let refreshing = false;
     const writeHeartbeatTitle = dispatchTitleWriter();
-    // The pane hears about a stall as it hears about a registry outage, and for the same reason:
-    // the session is at risk of being reaped by the listener while the pane runs on. A session
-    // whose stop has begun hears of none (R24 of dispatch://INFRA-3589, the tell gate): a pass
-    // abandoned at its deadline after that point leaves nothing to recover, since the DELETE
-    // follows it.
     const noteStall = (detail: string): void => {
       if (stallNotified) return;
       stallNotified = true;
-      logger.warn("envoy: reconcile pass stalled; registration refreshed on its own", {
+      logger.warn("envoy: reconcile pass stalled", {
         detail,
         sessionID: context.sessionManager.getSessionId(),
       });
-      notify(
-        context,
-        `envoy: a reconcile pass has stalled (${detail}); the session registration is being refreshed on its own, and recovers once the pass settles`,
-        "warning"
-      );
     };
     const tick = (fromRetry: boolean): void => {
-      // A shutting-down session is about to be deregistered: a tick past that point would put a
-      // registration back on the wire behind the DELETE and leave the record standing.
-      if (shuttingDown) return;
-      // Sessions can be created lazily after session_start (a fresh TUI has no session yet); until
-      // the host mints an id there is nothing to register.
+      if (vars.shuttingDown) return;
       if (context.sessionManager.getSessionId() === "") return;
-      // The session's title file, so a session that runs without a tool call of its own — a pane
-      // waiting on a message, a session renamed after it started — still has the name the
-      // `dispatch` command reads. Written here, synchronously, rather than in the registration
-      // body: that body runs inside a promise this tick does not wait for, and a throw there
-      // would fail the registration. A failure never fails a heartbeat, as `stampOnce` in
-      // packages/claude-envoy/src/envoy-channel-server.ts holds for its own stamp; it is said
-      // once, since a title write that fails fails the same way at every tick.
       writeHeartbeatTitle(context);
-      // A held inert card or notice, or a card the host withdrew unwritten, is handed first,
-      // while the host is settled (`hostSettled`).
-      unwritten.handBackWithdrawn();
+      const owesTelling = vars.way !== undefined && vars.way.unnamedStops.size > 0;
+      const teller = nativeOf(vars) ?? (owesTelling ? vars.relay : undefined);
+      if (teller !== undefined) tellUntold(teller);
       if (healing) {
-        // A pass that has not settled holds the queue, and with it the registration refresh that
-        // is its last step. The age is measured from the last registration accepted for the
-        // session running now: one accepted for an earlier session, which is what a `/new` during
-        // a wedged pass leaves behind, counts as none at all, or the new session would sit out of
-        // the listener's sessions for a whole interval while its pane runs. A session with no
-        // accepted registration of its own counts as older than any age. A pass still running a
-        // whole refresh interval later has already spent 90 s of the record's 300 s lifetime, so
-        // the refresh goes out on its own, outside the queues, exactly as `envoy_subscribe` posts
-        // it. A failure is ignored: the next tick tries again.
         const refreshMs = requireEnvoy().settings.heartbeatMs;
-        if (registrationState.registrationFresherThan(sessionID, refreshMs)) return;
+        if (refreshing || registrationState.registrationFresherThan(vars.sessionID, refreshMs))
+          return;
         noteStall(
           "a pass has not settled a whole refresh interval after the last accepted registration"
         );
-        void registerSession().catch(() => undefined);
+        const refreshingSession = vars.sessionID;
+        refreshing = true;
+        void registerSession()
+          .then(
+            (result) =>
+              logger.info("envoy: registration refreshed after reconcile pass stalled", {
+                sessionID: result.session_id,
+                topics: result.topics,
+              }),
+            (error: unknown) =>
+              logger.warn("envoy: registration refresh failed after reconcile pass stalled", {
+                sessionID: refreshingSession,
+                ...(error instanceof EnvoyApiError ? { status: error.details.status } : {}),
+                error: messageFor(error),
+              })
+          )
+          .finally(() => {
+            refreshing = false;
+          });
         return;
       }
       healing = true;
-      const afterOutage = registrationFailed;
+      const settleHeartbeat = registrations.heartbeatBegan();
+      let registrationReachedNothing = false;
       const settled = (decided: boolean) => {
-        if (decided) registrationFailed = false;
-        heartbeatOutageNotified = false;
+        if (decided) heldInOutage = undefined;
         stallNotified = false;
-        // Back to the plain interval, and a pending extra call is dropped with it: the
-        // registration it would refresh is fresh now, and a listener that is still slow is owed
-        // nothing.
-        retryArmed = false;
+        settleHeartbeat();
       };
-      void reconcile(context, { heartbeat: true, afterOutage })
-        .then(settled, (error: unknown) => {
-          // NATS is down but the registration and the role went through: the session's start or
-          // its session event warned of the outage, and every tick tries the agent subject again.
-          if (error instanceof InboundError) return settled(error.decided);
-          // The pass, or the role move inside it, was abandoned at its deadline. That is an
-          // outage like a failed registration: the listener reaps a role claim whose holder left
-          // the session registry after one record lifetime, so the next healthy tick re-asserts
-          // the role and fires the regain hook (`"reregistered"`), which makes a Legion worker
-          // known to its daemon again. One notification per episode, so it stops here rather
-          // than becoming a second `registry heartbeat failed` line.
-          if (taskWasAbandoned(error)) {
-            registrationFailed = true;
-            noteStall(messageFor(error));
-            return;
+      void reconcile(context, { heartbeat: true, heldInOutage })
+        .then(
+          async (decided) => {
+            settled(decided);
+            if (pendingSubagentRemovals.size === 0) return;
+            const parentID = vars.sessionID;
+            const topics = [...pendingSubagentRemovals];
+            await inTopicTurns(
+              topics,
+              () => releaseSubagentInterests(parentID, topics),
+              later.sharedInterestTurns
+            ).catch((error: unknown) =>
+              logger.warn("envoy: could not release stopped subagent interests", {
+                error: messageFor(error),
+              })
+            );
+          },
+          (error: unknown) => {
+            if (error instanceof InboundError) return settled(error.decided);
+            if (taskWasAbandoned(error)) {
+              heldInOutage = registrationState.heldRole();
+              noteStall(messageFor(error));
+              return;
+            }
+            if (error instanceof RecordsUnavailableError) {
+              throw error;
+            }
+            if (error instanceof RegistrationError) {
+              heldInOutage = registrationState.heldRole();
+              registrationReachedNothing = error.cause instanceof EnvoyUnreachedError;
+            }
+            throw error instanceof RegistrationError ? error.cause : error;
           }
-          if (error instanceof RegistrationError) registrationFailed = true;
-          throw error instanceof RegistrationError ? error.cause : error;
-        })
+        )
         .catch((error) => {
-          // A tick that fails once the stop has begun is no outage: no heartbeat follows it, and
-          // the DELETE does, so the line would promise a retry that never comes. Nothing is
-          // armed, and the tell gate drops what would be said (R24 of dispatch://INFRA-3589).
-          if (shuttingDown) return;
-          // The extra call this failure buys, armed only from an interval tick: a retry that
-          // fails is followed by the next tick, not by a second retry, so a listener that keeps
-          // refusing sees one extra call per interval and no more.
-          const retryIn = fromRetry ? undefined : armRetry();
-          if (heartbeatOutageNotified) return;
-          heartbeatOutageNotified = true;
-          const retrying =
-            retryIn === undefined
-              ? "retrying at the next heartbeat"
-              : `retrying once in ${Math.round(retryIn / 1000)} s, then every heartbeat`;
-          notify(
-            context,
-            `envoy: registry heartbeat failed (${messageFor(error)}); ${retrying}`,
-            "warning"
-          );
+          if (vars.shuttingDown) return;
+          if (!fromRetry) registrations.heartbeatFailed(registrationReachedNothing);
+          const line = `envoy: registry heartbeat failed (${messageFor(error)}); ${registrations.retryingText("retrying at the next heartbeat")}`;
+          if (error instanceof RecordsUnavailableError) {
+            logger.info(line);
+          } else {
+            logger.warn(line);
+          }
         })
         .finally(() => {
           healing = false;
         });
     };
-    /** Schedules the extra call a failed heartbeat buys and answers how far out it is, or
-     *  nothing when one is already owed. The delay is the shared draw
-     *  (`heartbeatRetryDelayMs`), the one claude-envoy's channel server retries on too, so the
-     *  panes a slow listener failed together come back spread rather than in one burst. The
-     *  timer is the host's, so it is cleared with the session. */
-    const armRetry = (): number | undefined => {
-      if (retryArmed) return undefined;
-      retryArmed = true;
-      const delayMs = heartbeatRetryDelayMs();
-      context.setTimeout(() => {
-        // A pass settled while the delay ran: the registration is fresh and the call is dropped.
-        if (!retryArmed) return;
-        retryArmed = false;
-        tick(true);
-      }, delayMs);
-      return delayMs;
+    const heartbeatMs = requireEnvoy().settings.heartbeatMs;
+    let reports:
+      | {
+          readonly session: string;
+          readonly store: TaskReportStore | undefined;
+          readonly unwatch: (() => void) | undefined;
+        }
+      | undefined;
+    let cancelTick: (() => void) | undefined;
+    let countsForReport: boolean | undefined;
+    // The heartbeat keeps the registration fresh and owes nothing, so it runs on a plain timer that
+    // Oh My Pi's pendingWork() does not count. While a saved task report of the session can be
+    // replayed, its tick is owed: the registration recovers the role whose regain replays the
+    // report, so it counts then.
+    const schedule = (pending: boolean): void => {
+      if (countsForReport === pending) return;
+      const beat = (): void => {
+        update();
+        tick(false);
+      };
+      const stop = pending
+        ? countedInterval(context, beat, heartbeatMs)
+        : passiveInterval(beat, heartbeatMs, (error) =>
+            logger.warn("envoy: the registry heartbeat failed", {
+              sessionID: context.sessionManager.getSessionId(),
+              error: messageFor(error),
+            })
+          );
+      cancelTick?.();
+      cancelTick = stop;
+      countsForReport = pending;
     };
-    context.setInterval(() => tick(false), requireEnvoy().settings.heartbeatMs);
-    heartbeatRegistered = true;
+    const update = (): void => {
+      const session = context.sessionManager.getSessionId();
+      if (reports?.session !== session) {
+        reports?.unwatch?.();
+        let store: TaskReportStore | undefined;
+        try {
+          store = session === "" ? undefined : new TaskReportStore(process.env, session);
+        } catch (error) {
+          logger.warn("envoy: could not find the session's saved task reports", {
+            sessionID: session,
+            error: messageFor(error),
+          });
+        }
+        reports = { session, store, unwatch: store?.onPendingChange(update) };
+      }
+      let pending: boolean;
+      try {
+        pending = reports.store?.hasReplayablePending() ?? false;
+      } catch (error) {
+        logger.warn("envoy: could not read pending task reports", {
+          sessionID: session,
+          error: messageFor(error),
+        });
+        pending = true;
+      }
+      schedule(pending);
+    };
+    update();
+    cancelHeartbeat = () => {
+      reports?.unwatch?.();
+      cancelTick?.();
+    };
+    followReports = update;
+    vars.extraTick = () => tick(true);
+  };
+  later.ensureHeartbeat = ensureHeartbeat;
+
+  let openedOver: object | undefined;
+  const nativeState = async (
+    context: SessionContext,
+    { sessionID, records }: NativeMail
+  ): Promise<SavedFollows["state"]> => {
+    const borrowed = borrowedFollows(context.sessionManager.getEntries(), sessionID);
+    const view = await records.view();
+    return ownFollows(savedFollows(view), borrowed).state ?? unlistedFollows(view, borrowed);
   };
 
-  const recoverRegisteredInterests = async (handle: TaskHandle): Promise<void> => {
-    // Registered interests are what the session's own consumer is filtered on, so a resumed
-    // process must rebuild them or stay deaf to
-    // topics it registered before it died (e.g. dispatch thread replies).
-    // Quiet on failure like rebind: a brand-new session has no registry
-    // entry, and a listener outage must not fail session start.
-    // The role lanes (`notifications.role.<role>`) are not followed here: role deliveries arrive
-    // on the agent subject, and a pass claims a role back once registered (`settleRole`).
-    // In the daemon-launched controller (the bridge's `slackRoleOwned`), every registered Slack
-    // topic is unsubscribed from the listener and never restored: a restored topic would be
-    // followed for as long as the session runs, outliving the controller role, and the controller
-    // hears its listed channels through the topics its role owns (pi-legion's
-    // controller-session.ts). In a controller of either launch form (the bridge's
-    // `watchedWorkflowsRoleOwned`) the same holds for every default-branch workflow topic
-    // (`isGithubDefaultBranchWorkflowSubject`), its watched workflows' topics, for one more
-    // reason: an edge listener judges the GitHub topics of the session's stored row at each
-    // registration, so a restored one would refuse the role claim and every other topic while the
-    // edge cannot read the project's repositories. Both kinds go in one removal.
-    // The topics the newest ledger state names come back too: the listener reaps a dead session's
-    // interests after its grace, and the transcript still says what the session followed. A topic
-    // it unfollowed is absent from that state.
-    //
-    // `fate` decides each registered or remembered topic once, the first that fits:
-    //  - A lane: the session's agent subject or a role lane, which this function never follows.
-    //  - The role's: a topic the deployment names for a role (`ENVOY_ROLE_TOPICS`) that the
-    //    ledger does not remember as the session's own. A process that ended never closed it
-    //    (`session_shutdown` deregisters, and a kill runs nothing), so the row still holds it.
-    //    It is not followed as the session's own; the role this session wants opens it below.
-    //  - Retired: a Slack topic in the daemon-launched controller, or a default-branch workflow
-    //    topic in a controller of either launch form.
-    //  - Followed again, so the registration that ends this pass carries it and the session's
-    //    consumer relays what the stream kept for it.
-    const registry = await handle.readInterest(sessionID);
-    const slackRetired = publishedInterface?.roleClaim.slackRoleOwned === true;
-    const watchedRetired = publishedInterface?.roleClaim.watchedWorkflowsRoleOwned === true;
-    const registered = registry.known ? (registry.row?.topics ?? []) : [];
-    const remembered = rememberedSubjects(activeSessionContext?.sessionManager.getEntries() ?? []);
+  const listFollows = async (handle: TaskHandle, relay: Relay): Promise<void> => {
+    const { unlisted } = relay;
+    if (unlisted === undefined) return;
+    handle.check();
+    for (const topic of unlisted.topics) {
+      followSaved(topic, relay.restored);
+      roleTopicFollows.claimOwn(topic);
+    }
+    followed.ask(unlisted.asked ?? []);
+    await new FollowSaves().settle(saveRelayFollows(unlisted.unfollowed));
+    handle.check();
+    relay.unlisted = undefined;
+    relay.untoldFollows = unlisted.topics;
+  };
+
+  const recoverRegisteredInterests = async (
+    handle: TaskHandle,
+    context: SessionContext,
+    native: NativeMail | undefined
+  ): Promise<boolean> => {
+    let judged = topicTurns.newest();
+    const registry = await handle.readInterest(vars.sessionID);
+    const controllerRetires = publishedInterface?.roleClaim.controllerProcess === true;
+    const { topics: registered, shortKeys } = registrySubscriptionTopics(
+      registry.known ? registry.row?.topics : undefined
+    );
+    if (registry.known) {
+      handle.check();
+      vars.shortRegistry =
+        shortKeys === undefined ? undefined : { sessionID: vars.sessionID, keys: shortKeys };
+    }
+    const savedNow = async () =>
+      native === undefined ? ledger?.state() : await nativeState(context, native);
+    const state = await savedNow();
+    const remembered = rememberedTopics(state?.topics).map(normalizeSubscriptionTopic);
     const own = new Set(remembered);
-    const agentSubject = legacyAgentSubject(sessionID);
-    const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
-      topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
-        ? "lane"
-        : roleTopics.names(topic) && !own.has(topic)
-          ? "role"
-          : (slackRetired && slackTopicChannel(topic) !== undefined) ||
-              (watchedRetired && isGithubDefaultBranchWorkflowSubject(topic))
-            ? "retired"
-            : "follow";
+    const isLeft = (topic: string): boolean =>
+      topicTurns.isLeftSince(topic, judged) ||
+      (!own.has(topic) && parentTopicHeld(topic, pendingSubagentRemovals));
+    const agentSubject = legacyAgentSubject(vars.sessionID);
+    const fate = (topic: string): "lane" | "role" | "gone" | "follow" => {
+      if (topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)) return "lane";
+      if (own.has(topic)) return "follow";
+      if (roleTopics.names(topic)) return "role";
+      if (isLeft(topic)) return "gone";
+      if (state?.rowTaken) return isInboxOrRoleTopic(topic) ? "lane" : "gone";
+      const isRetired =
+        controllerRetires &&
+        (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic));
+      return isRetired ? "gone" : "follow";
+    };
     const fates = new Map(
       [...new Set([...registered, ...remembered])].map((topic) => [topic, fate(topic)] as const)
     );
-    const retired = registered.filter((topic) => fates.get(topic) === "retired");
-    // A step of this pass, so a pass the host left behind unregisters nothing: the listener keeps
-    // the retired topics until the pass the move queued reads the registry itself. The failure is
-    // this branch's to name: the step warns under the sentences it is handed, one for a bus that
-    // did not answer and one for any other failure.
-    if (retired.length > 0)
-      await handle.unregisterTopics(sessionID, retired, {
-        failed: "envoy: could not unregister a resumed controller's retired role-owned topics",
-        busUnanswered: busUnansweredRemoval("a resumed controller's retired role-owned topics"),
-      });
-    // A topic followed as the session's own is its own even where a role's claims are already in
-    // place (a host move with no hold, or a pass whose move decided nothing): `follow` adds
-    // nothing for a subject a role already follows, so it is claimed as the session's here, or
-    // the role's end would drop it and the ledger would not record it.
+    const isFollowed = (topic: string): boolean =>
+      parentTopicHeld(topic, own) ||
+      parentTopicHeld(topic) ||
+      childTopicHeld(topic) ||
+      topicTurns.isAwaited(topic);
+    const gone = registered.filter((topic) => fates.get(topic) === "gone" && !isFollowed(topic));
+    const released = releasedOnResume(
+      [
+        ...registered.filter((topic) => !gone.includes(topic)),
+        ...(shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()])),
+        ...(registry.known ? (state?.unfollowed ?? []) : []),
+      ],
+      state,
+      registrationFollows()
+    ).filter((topic) => !isFollowed(topic));
+    const pendingShortKeys = registry.known ? (state?.unreleasedShortKeys ?? []) : [];
+    const topics = [...new Set([...expandSubscriptionTopics(gone), ...released])];
+    if (topics.length > 0 || pendingShortKeys.length > 0) {
+      const id = vars.sessionID;
+      const exactShortKeys = shortKeysForRetry(pendingShortKeys, shortKeys);
+      const settled = async (left: readonly string[]): Promise<void> => {
+        handle.check();
+        await new FollowSaves().settle(ledger?.released(left, pendingShortKeys));
+      };
+      topicTurns.expectLateCall(id, topics);
+      topicTurns.removeUnawaited(topics);
+      judged = topicTurns.newest();
+      await inTopicTurns(
+        [...topics, ...exactShortKeys.map(normalizeSubscriptionTopic)],
+        async () => {
+          handle.check();
+          const { went } = await releaseFollows(id, {
+            topics,
+            shortKeys: exactShortKeys,
+            isFollowed,
+            cleared: settled,
+            warnings: {
+              failed:
+                "envoy: could not take out the topics this session does not follow; the next resume takes them out",
+              what: "the topics this session does not follow",
+            },
+          });
+          if (went.length === 0 && exactShortKeys.length === 0 && pendingShortKeys.length > 0) {
+            await settled([]);
+          }
+        },
+        later.sharedInterestTurns
+      );
+    }
+    handle.check();
+    const restored =
+      native === undefined ? vars.relay?.restored : savedFollows(await native.records.view());
+    const still = await savedNow();
+    handle.check();
+    const stillOwn = new Set(rememberedTopics(still?.topics).map(normalizeSubscriptionTopic));
+    const notRememberedAsOwn = new Set(still?.unfollowed);
     for (const [topic, decided] of fates) {
-      if (decided !== "follow") continue;
-      await handle.subscribe(topic);
+      if (decided !== "follow" || released.includes(topic)) continue;
+      const isGone = own.has(topic) || notRememberedAsOwn.has(topic) || isLeft(topic);
+      if (isGone && !stillOwn.has(topic)) continue;
+      if (childTopicHeld(topic) && !parentTopicHeld(topic, stillOwn) && !parentTopicHeld(topic))
+        continue;
+      if (!followed.has(topic)) followSaved(topic, restored);
       roleTopicFollows.claimOwn(topic);
     }
-    // The topics of the role this session wants are opened before the pass's first
-    // registration, after the session's own: a follow stamp a registration does not carry is
-    // dropped, and the transcript restored each topic's stamp from before the process ended, so
-    // a topic opened only at the claim would answer done every post the stream kept for it while
-    // the session was down. A topic the session remembers as its own stays its own too.
-    //
-    // The role is the one the pass will claim, by the pass's own rule: `desiredRole` reads the
-    // transcript, the launch and the rows, and the row this function already read is handed to
-    // it, so neither reads it twice and a role it refuses is refused here too.
-    //
-    // They open only where the listener names this session or nobody as the role's holder: where
-    // another session holds it, the stream's backlog on its topics is that session's to read, and
-    // this session would be shown it before its claim was refused. A read that fails, or one
-    // whose 404 names a lapsed holder that is another session, opens nothing for the same
-    // reason: a lapsed holder was shown those posts, and a failed read says nothing about who
-    // was. The pass's claim opens them where it lands, but a follow stamped at the claim answers
-    // done every post the stream kept meanwhile, so those posts are lost to this session rather
-    // than read twice by two. The pass drops them once a refusal names another holder
-    // (`settleRoleTopics`), and keeps them through one naming this session's own id.
+    followed.ask(still?.asked ?? []);
+    const branch = vars.activeSessionContext?.sessionManager.getBranch?.() ?? [];
+    const saved = vars.relay?.delivery.snapshot();
+    const record = transcriptRoleRecord(branch);
+    const former =
+      record?.session_id === undefined || continuedBy(vars.sessionID).includes(record.session_id)
+        ? (record?.role ?? undefined)
+        : undefined;
+    if (
+      former !== undefined &&
+      !expandSubscriptionTopics(roleTopics.topicsFor(former)).some(
+        (topic) => saved?.ended?.[topic] !== undefined
+      )
+    ) {
+      roleTopicFollows.open(launchSpelling(former), vars.sessionID);
+    }
+    const claimedAt = Date.parse(stringField(branch.findLast(isRoleClaimEntry), "timestamp") ?? "");
+    for (const [topic, since] of Object.entries(saved?.follows ?? {})) {
+      if (!roleTopics.names(topic) || followed.has(topic) || drainingFollows.has(topic)) continue;
+      if (released.includes(topic) || notRememberedAsOwn.has(topic)) continue;
+      vars.relay?.delivery.endFollowsAt([topic], claimedAt >= since ? claimedAt : Date.now());
+      drainingFollows.add(topic);
+    }
+    vars.relay?.delivery.adoptFollows(
+      expandSubscriptionTopics([...fates.keys()]).filter((topic) => followed.has(topic))
+    );
     const wanted = await desiredRole(
       handle,
-      sessionID,
-      activeSessionContext?.sessionManager.getBranch?.() ?? [],
+      vars.sessionID,
+      branch,
       registry.known ? (registry.row ?? false) : false
     );
-    // `ROLE_READ_FAILED` opens nothing, as an unknown holder does: the pass reads the rows again
-    // and decides, and its claim opens them where it lands.
-    if (typeof wanted === "string") {
+    if (typeof wanted === "string" && roleTopicFollows.role()?.role !== wanted) {
       const holder = await handle.readRoleHolder(wanted);
       handle.check();
-      if (holder.known && (holder.holder === undefined || holder.holder === sessionID)) {
-        const dropped = roleTopicFollows.open(wanted, sessionID);
-        if (dropped.length > 0) await dropRoleSubjects(handle, sessionID, dropped);
+      if (holder.known && (holder.holder === undefined || holder.holder === vars.sessionID)) {
+        const dropped = roleTopicFollows.open(wanted, vars.sessionID);
+        if (dropped.length > 0)
+          await dropRoleSubjects(handle, vars.sessionID, endRoleFollows(dropped));
       }
     }
-    roleRowCheck = sessionID;
+    roleRowCheck = vars.sessionID;
+    const isLeftMeanwhile = registered.some(
+      (topic) =>
+        topicTurns.isLeftSince(topic, judged) && !topics.includes(topic) && !isFollowed(topic)
+    );
+    return registry.known && !isLeftMeanwhile;
   };
-  // The session whose row may still hold role topics a process that ended never closed, which
-  // `settleRoleTopics` reads again after each pass until one read succeeds.
   let roleRowCheck = "";
 
-  // Stops following each of `subjects` exactly and takes them out of `host`'s row, as a step of
-  // the pass; answers whether that took a subject the session still follows with them
-  // (`takesFollowedBase`), which the caller registers again.
   const dropRoleSubjects = async (
     handle: TaskHandle,
     host: string,
     subjects: readonly string[]
-  ): Promise<boolean> => {
-    for (const subject of subjects) followed.delete(subject);
-    if (subjects.length === 0) return false;
-    await handle.unregisterTopics(host, subjects, {
-      failed: "envoy: could not unregister the role topics of a role this session does not hold",
-      busUnanswered: busUnansweredRemoval("the role topics of a role this session does not hold"),
-    });
-    return takesFollowedBase(subjects);
+  ): Promise<void> => {
+    for (const subject of subjects) dropFollow(subject);
+    topicTurns.removeUnawaited(subjects);
+    await inTopicTurns(
+      subjects,
+      async () => {
+        handle.check();
+        await releaseFollows(host, {
+          topics: subjects,
+          warnings: {
+            failed:
+              "envoy: could not unregister the role topics of a role this session does not hold",
+            what: "the role topics of a role this session does not hold",
+          },
+        });
+      },
+      later.sharedInterestTurns
+    );
   };
 
-  // After a pass settles the role. The topics opened for a role no hold landed for are closed
-  // once the pass no longer wants that role for this host, or the host is another session: a
-  // refusal naming another holder, a release, a `/new`. They stay open where this pass still
-  // wants the role it opened them for: a claim refused naming this session's own id, a claim
-  // that threw, a move that reached no decision, and a row read that failed, each of which leaves
-  // the role to the next pass. Once after a resume, the session's row loses every role topic
-  // nothing follows, so its consumer stops relaying them and no later resume reads them as the
-  // session's own. One registration then carries whatever changed.
   const settleRoleTopics = async (
     handle: TaskHandle,
     host: string,
     wanted: string | undefined
   ): Promise<void> => {
-    // `wanted` is the role the pass decided to claim, never decided again here: once a host is
-    // settled the rows are not read, so a role only a row's lane names would read as none and its
-    // topics would close on the pass of an own-id refusal.
-    //
-    // The row is read where a resume left one to read, for the sweep alone: the role topics it
-    // still holds that nothing follows, which a process that ended never closed.
     const row = roleRowCheck === host ? await handle.readInterest(host) : undefined;
     handle.check();
     const opened = roleTopicFollows.role();
@@ -4337,111 +10601,118 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       registrationState.heldRole() === undefined &&
       (opened.sessionID !== host || opened.role !== wanted)
     ) {
-      for (const subject of roleTopicFollows.close()) unregister.add(subject);
+      const holder =
+        opened.sessionID === host ? await handle.readRoleHolder(opened.role) : undefined;
+      handle.check();
+      const ended =
+        opened.sessionID !== host ||
+        registrationState.refusalFor(host) === opened.role ||
+        (holder?.known === true && holder.holder !== undefined && holder.holder !== host);
+      if (ended) {
+        const closed = roleTopicFollows.close();
+        const left = opened.sessionID === host ? endRoleFollows(closed) : closed;
+        for (const subject of left) unregister.add(subject);
+      }
     }
     if (row?.known === true) {
       roleRowCheck = "";
       for (const topic of row.row?.topics ?? []) {
-        if (roleTopics.names(topic) && !followed.has(topic)) unregister.add(topic);
+        if (roleTopics.names(topic) && !followed.has(topic) && !drainingFollows.has(topic)) {
+          unregister.add(topic);
+        }
       }
     }
-    const baseLeft = await dropRoleSubjects(handle, host, [...unregister]);
-    if (baseLeft || roleTopicFollows.owed()) {
+    await dropRoleSubjects(handle, host, [...unregister]);
+    if (roleTopicFollows.owed()) {
       await registerAgain(handle, host, "the subjects the session follows");
     }
   };
 
-  // The newest role claim entry on `branch`, whatever process wrote it: the last one wins, since
-  // a claim followed by a release is no claim.
   const transcriptRoleRecord = (branch: readonly unknown[]): RoleClaimEntry["data"] | undefined =>
     branch.findLast(isRoleClaimEntry)?.data;
+  later.transcriptRoleRecord = transcriptRoleRecord;
 
-  // What that record asks of this process: the role it claims, `null` for a release, and
-  // `undefined` where this process acts on no record at all — which `mayActOnRoleRecord`, the
-  // one rule both clients read, decides from the writer the record names. Two processes can
-  // read one transcript, a continuation resuming a live session's id, which is how a copy's
-  // release ended the live process's role for hours (dispatch://INFRA-783): a release another
-  // instance wrote ends nothing here while this process holds a role, and a claim it wrote is
-  // pressed only when there is no role to lose, where the listener decides the claim on the two
-  // processes rather than this side guessing.
-  const recordedRole = (branch: readonly unknown[]): string | null | undefined => {
+  const launchSpelling = (role: string): string => {
+    if (sessionRole === undefined || listenerRoleKey(role) !== listenerRoleKey(sessionRole)) {
+      return role;
+    }
+    const held = registrationState.heldRole();
+    return held !== undefined && listenerRoleKey(held) === listenerRoleKey(sessionRole)
+      ? held
+      : sessionRole;
+  };
+
+  const launchRoleOver = (
+    id: string,
+    record: RoleClaimEntry["data"] | undefined
+  ): string | undefined => {
+    if (sessionRole === undefined || id !== sessionRoleSession || record === undefined) {
+      return undefined;
+    }
+    if (record.role !== null && listenerRoleKey(record.role) === listenerRoleKey(sessionRole)) {
+      return undefined;
+    }
+    const movedUnderLaunch =
+      record.session_id === id &&
+      record.launch_role !== undefined &&
+      listenerRoleKey(record.launch_role) === listenerRoleKey(sessionRole);
+    if (movedUnderLaunch) return undefined;
+    return launchSpelling(sessionRole);
+  };
+
+  const recordedRole = (id: string, branch: readonly unknown[]): string | null | undefined => {
     const record = transcriptRoleRecord(branch);
     if (record === undefined) return undefined;
-    return mayActOnRoleRecord(
+    const mayAct = mayActOnRoleRecord(
       record.client_instance_id,
       registrationState.clientInstanceID,
       registrationState.heldRole() !== undefined
-    )
-      ? record.role
-      : undefined;
+    );
+    if (!mayAct) return undefined;
+    return (
+      launchRoleOver(id, record) ?? (record.role === null ? null : launchSpelling(record.role))
+    );
   };
 
-  // The role the host session `id` should hold:
-  //  - The role its own branch records, where that record is this process's to act on
-  //    (`recordedRole`): the transcript entry written at claim time is the durable record (it
-  //    survives `omp --resume` after the listener has reaped a dead session's rows), and a
-  //    recorded release is final. A fork's branch is a copy of its parent's, so it records its
-  //    parent's role; a `/new` records none; a resume or branch records its own.
-  //  - Otherwise, when `id` is the session the launch named for it, the role a session pod's
-  //    launch named (`sessionRole`), which the pass claims outright (`settleRole`), so the
-  //    listener never refuses it. A move the model makes with `envoy_role_set` is a record, which
-  //    no pass undoes.
-  //  - Otherwise the role this process holds, when its hold is under `id` or a session `id`
-  //    continues (a tree navigation to before the claim, or a fork from before it).
-  //  - Otherwise, when `rows` says to read them: `true` reads the listener's rows for `id` (a
-  //    same-id resume inside the reap window) and for the sessions it continues, which is what a
-  //    pass establishing a resumed or switched session does; a row hands in `id`'s own, already
-  //    read by the caller, and is read for `id` alone.
-  // None of them while the listener has refused that role to `id`, and never the launch's role
-  // for a session the launch did not name (`sessionRoleRefusal`): a fork's branch records it, and
-  // a fork is another session. The pass claims every role but the launch's softly (`settleRole`):
-  // a session's records may be stale evidence (the parent of a fork whose role moved to the
-  // child, a second process on the same transcript), and it must not take a role another live
-  // session holds. The listener decides that atomically: a soft claim naming a predecessor takes
-  // the role from that predecessor only when the predecessor has no live registry entry, when its
-  // live entry carries this client instance's own instance id, or when either side carries no
-  // instance id. A predecessor still live under another client instance keeps the role, and the
-  // claim is refused naming it.
-  // What `desiredRole` answers where a row read failed: the role is unknown, not absent, so no
-  // caller may settle the session as wanting none (`settleRole`).
   const ROLE_READ_FAILED = Symbol("the role read failed");
 
   const desiredRole = async (
     handle: TaskHandle,
     id: string,
     branch: readonly unknown[],
-    // True reads the rows here; an `Interest | undefined` is `id`'s own row, already read by the
-    // caller, so neither reads it twice; false reads none.
     rows: boolean | Interest | undefined
   ): Promise<string | undefined | typeof ROLE_READ_FAILED> => {
     const want = (role: string) =>
       registrationState.refusalFor(id) === role || sessionRoleRefusal(id, role) !== undefined
         ? undefined
         : role;
-    const recorded = recordedRole(branch);
+    const record = transcriptRoleRecord(branch);
+    const recorded = recordedRole(id, branch);
     if (recorded === null) return undefined;
-    if (recorded !== undefined) return want(recorded);
-    if (sessionRole !== undefined && sessionRoleRefusal(id, sessionRole) === undefined) {
-      return sessionRole;
+    if (recorded !== undefined) {
+      return launchRoleOver(id, record) === recorded ? recorded : want(recorded);
     }
     const held = registrationState.heldRole();
     const holdID = registrationState.holdSessionID();
     const lineage = continuedBy(id);
-    if (held !== undefined && holdID !== undefined && lineage.includes(holdID)) return want(held);
-    // The role a row's lane names, if it holds one.
-    const laneRole = (row: Interest | undefined): string | undefined => {
-      const topic = row?.topics.find((candidate) => candidate.startsWith(ROLE_TOPIC_PREFIX));
-      return topic?.slice(ROLE_TOPIC_PREFIX.length);
-    };
+    const heldHere =
+      held !== undefined && holdID !== undefined && lineage.includes(holdID) ? held : undefined;
+    if (heldHere !== undefined && record !== undefined) return want(heldHere);
+    if (sessionRole !== undefined && sessionRoleRefusal(id, sessionRole) === undefined) {
+      return launchSpelling(sessionRole);
+    }
+    if (heldHere !== undefined) return want(heldHere);
+    const left = openNote(id, branch, false)?.left ?? [];
+    const leftKeys = new Set(left.map(({ role }) => listenerRoleKey(role)));
+    const laneRole = (row: Interest | undefined): string | undefined =>
+      row?.topics
+        .filter((topic) => topic.startsWith(ROLE_TOPIC_PREFIX))
+        .map((topic) => topic.slice(ROLE_TOPIC_PREFIX.length))
+        .find((role) => !leftKeys.has(listenerRoleKey(role)));
     if (rows !== true) {
       const lane = laneRole(rows === false ? undefined : rows);
       return lane === undefined ? undefined : want(lane);
     }
-    // A read that failed says nothing about its source: the walk goes on, as it did before this
-    // read could answer "it failed", so a source whose read fails does not hide a lane a later
-    // one names. Only where no lane was found at all does the failure decide the answer:
-    // answering none would settle the session as wanting no role, and a role only a row lane
-    // names would lose its topics for good.
     let readFailed = false;
     for (const source of lineage) {
       const read = await handle.readInterest(source);
@@ -4455,13 +10726,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return readFailed ? ROLE_READ_FAILED : undefined;
   };
 
-  // Says, once per session, that the agent now lives under a new id when a fork or a branch
-  // carried its conversation over from another session: any identity already baked into that
-  // carried context — envoy_whoami output, ids the agent named in sent messages — silently rots,
-  // and peers who saved the old id can no longer reach this session. Told without starting a
-  // turn, by the pass that converges to the session, while the host is on it, naming the session
-  // it continues. A session a `/new` or resume opened, or one the host came back to, has a
-  // transcript that matches its id, so it is told nothing.
   const tellIdChanged = (current: string): void => {
     const previous = continues.get(current);
     if (previous === undefined || previous === current || notifiedSessions.has(current)) return;
@@ -4475,9 +10739,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           "This conversation now lives under a new session id. Any identity you shared earlier (envoy_whoami output, session ids named in messages) is stale, and peers using the old id cannot reach you. Re-run envoy_whoami before identifying yourself and re-announce the new id to peers you already introduced yourself to.",
       },
     });
-    // A notice to the model, through the tell gate.
-    if (shuttingDown) return;
-    pi.sendMessage(
+    if (vars.shuttingDown) return;
+    void pi.sendMessage(
       {
         customType: "envoy-message",
         content,
@@ -4488,25 +10751,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
   };
 
-  // Learns where the host went. An announcement made before the move (or, without one, the
-  // switch's own event) names the reason: a session a fork or a branch opened continues the one
-  // it left; one a `/new` or resume opened continues nothing. A move with no word to an id never
-  // seen here (a fresh TUI's first id after another, a session file the host moved off) carries
-  // the session on, as the heartbeat's drift heal always has; one back to a session seen before
-  // (a rollback) teaches nothing, since that session's lineage is how it was first opened. A pass
-  // that finds the host still on the session it announced leaving keeps the announcement for the
-  // move; a session event there ends it (a `/reload`, which lands back on its own session).
   const noteMove = (host: string, reason?: { readonly kind: SessionSwitchReason | undefined }) => {
     if (host === "") return;
-    if (announced !== undefined && host === announced.from) {
-      if (reason !== undefined) announced = undefined;
+    if (vars.announced !== undefined && host === vars.announced.from) {
+      if (reason !== undefined) vars.announced = undefined;
       return;
     }
-    const from = announced?.from ?? sessionID;
-    const told = announced !== undefined || reason !== undefined;
-    const kind = announced !== undefined ? announced.reason : reason?.kind;
-    announced = undefined;
+    const from = vars.announced?.from ?? vars.sessionID;
+    const told = vars.announced !== undefined || reason !== undefined;
+    const kind = vars.announced !== undefined ? vars.announced.reason : reason?.kind;
+    vars.announced = undefined;
     if (from !== "" && from !== host) {
+      if (vars.way?.sessionID === from) vars.way.isReplaced = kind === "new";
       if (told) {
         if (carriesSession(kind)) continues.set(host, from);
         else continues.delete(host);
@@ -4519,209 +10775,164 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     knownSessions.add(host);
   };
 
-  // Every session id this process has been on: a move with no word back to one is a rollback.
   const knownSessions = new Set<string>();
 
-  // The sessions this process has left and still holds a broker client for: a key pair and the
-  // token last traded for it (`CLIENTS`, @legion/envoy-client/broker-credential). A session goes
-  // in when the host leaves it (`noteMove`, and the pass that closes its agent subject) and out
-  // once a pass has run its role move (`settleRole`), whether or not that move decided anything,
-  // and no delivery holds it (`underWay`) — so a process that moves between sessions all day holds
-  // one client rather than one per session it ever bound. A pass fenced before that point, or a
-  // session a delivery still holds, leaves its entry here for the next pass; a call that starts
-  // for a session already forgotten trades again under that session's name.
   const leftSessions = new Set<string>();
 
+  const openedSessions = new Set<string>();
+
   interface PassCause {
-    // A heartbeat tick, which also checks the listener still resolves a held role.
     readonly heartbeat?: boolean;
-    readonly afterOutage?: boolean;
+    readonly heldInOutage?: string;
+    readonly registeredSince?: number;
   }
 
-  // Converges this process to the host's session as it is now: that session's agent subject open
-  // and registered and Dispatch bound to it, every other agent subject this process opened
-  // closed, and the role that session's records name held for it (`settleRole`). Every session
-  // event, every heartbeat tick and every bridge call runs one, one at a time; a pass that finds
-  // the host moved after any await stops, and the pass the move queues converges. Answers whether
-  // it decided the role: a pass that decided nothing, because it was abandoned at its deadline or
-  // the host left it mid-pass, answers false.
   const reconcile = (context: SessionContext, cause: PassCause = {}): Promise<boolean> =>
     registrationState.passes
       .run((handle) => reconcileNow(context, cause, handle))
       .then((decided) => decided ?? false);
+
+  later.pathMoved = async (context) => {
+    await reconcile(context, { heartbeat: true });
+  };
 
   const reconcileNow = async (
     context: SessionContext,
     cause: PassCause,
     handle: TaskHandle
   ): Promise<boolean> => {
-    // A pass that starts once the stop has begun does nothing (R24 of dispatch://INFRA-3589): its
-    // first steps would deregister a session the host left, tell the agent of a new id, dial the
-    // inbound and read the registry, and the stop deletes the record next. A pass the stop
-    // overtakes ends at the read after its registration, below.
-    if (shuttingDown) return false;
+    if (vars.shuttingDown) return false;
     const host = context.sessionManager.getSessionId();
-    // Every write, listener call, dial and subscribe below is a step of this pass's handle, which
-    // refuses it once the pass was abandoned at its deadline or the host moved out from under it:
-    // a pass that no longer decides records nothing of what it opened, and the pass the move
-    // queues converges from there.
-    handle.actFor(host);
     noteMove(host);
-    if (sessionID !== host) restoreLocalSessionState(context);
+    if (vars.sessionID !== host) restoreLocalSessionState(context);
+    handle.actFor(host);
     if (registrationState.establishedFor() !== host) {
-      // A move with no session event refreshed no shell environment: name the live id, and
-      // refresh the snapshot the shell takes, as the host does after a session event.
-      if ((process.env.DISPATCH_SESSION_ID ?? "") !== host) {
-        bindDispatchSession(host, context.ui);
-        procmgr.refreshShellConfigCache();
-      }
+      rebindDispatchSession({ bindDispatchSession, host });
       tellIdChanged(host);
-      // A session the host reaches with no event is one no plugin heard, the session last heard
-      // included once the host has been elsewhere (a rollback to it).
-      if (host !== lastHeard) lastHeard = "";
+      if (host !== vars.lastHeard) vars.lastHeard = "";
     }
     for (const other of handle.forgetOtherAgentSessions(host)) {
       unfollow(legacyAgentSubject(other));
       leftSessions.add(other);
     }
-    // Another session's relay: its unsettled frames go back to the listener (`nak`).
-    if (relay !== undefined && relay.sessionID !== host) closeRelay();
-    // Another session's agent-stream control subject, closed here: a viewer of that session is
-    // answered nothing more, which a failed move to this one never reaches `watchAgentStream` to
-    // do. Its ring is kept only while that viewer still watches; this session's ring holds what
-    // the host recorded under it.
-    if (agentStreamControlSession !== "" && agentStreamControlSession !== host) {
-      agentStreamControl?.unsubscribe();
-      agentStreamControl = undefined;
-      pruneAgentStreams(host);
-      agentStreamControlSession = "";
-      agentStreamViewerAttached = false;
-      agentStreamCommandsRefreshedOnWatchAt = -Infinity;
-      forgetAgentStreamContext();
-    }
+    if (vars.relay !== undefined && vars.relay.sessionID !== host) closeRelay();
+    leaveAgentStream({
+      vars,
+      pruneAgentStreams,
+      forgetAgentStreamContext,
+      host,
+    });
     if (host === "") {
+      forgetWay(host);
       handle.markEstablished(host);
       ensureHeartbeat(context);
       return true;
     }
-    // The relay subject and the agent-stream control subject are what need NATS, and the
-    // registration needs the relay: a session is delivered to through its own consumer alone, so
-    // a registration asks for one and the listener refuses one it cannot give (INFRA-771). A
-    // NATS outage therefore stops the registration, and with it the role claim that registers
-    // first (a Legion claim through the bridge included); the pass reports it, and the next pass
-    // opens the relay and registers again. A steady pass touches no NATS.
+    const way = brokerServers === undefined ? undefined : await wayFor(context, handle);
+    const native = nativeOf(vars);
+    const path = native ?? way?.relay;
+    if (way !== undefined && path === undefined) {
+      sessionBack(host);
+      ensureHeartbeat(context);
+      return false;
+    }
+    if (inbound && ledger !== undefined && native === undefined && vars.relay?.sessionID !== host) {
+      closeRelay();
+      const beginRelay = ({ records, view }: Omit<OpenedRecords, "startsFirst">): void => {
+        handle.check();
+        vars.relay = createRelay(host, records, view, ledger);
+        followAskedTopics(vars.relay, context);
+        void records.confirmLateRows().catch(() => undefined);
+        tellUntold(vars.relay);
+        vars.relay.removals.start();
+      };
+      if (way === undefined) await openRecords(context, host, handle, beginRelay);
+      else beginRelay({ records: relayLease(way.records), view: await way.records.view() });
+    }
+    sessionBack(host);
     let inboundFailure: unknown;
-    // A session whose inbound this pass opens, and one a subject of whose inbound went after it
-    // opened - its connection closed for good, or its subscription ended - while its own
-    // resubscribe has not opened it again: the relay's waits NATS_RETRY_INTERVAL_MS after a dial
-    // that failed, and the agent stream's gives up. Both take the one path below, so every
-    // heartbeat restores what is missing, and a refused registration below names why it could not.
-    const opening = inbound && registrationState.inboundOpenSession() !== host;
+    const visit = registrations.visit();
+    const opening =
+      inbound && (registrationState.inboundOpenVisit() !== visit || openedOver !== path);
+    const readsList = opening || (inbound && native === undefined && isListUnread());
     if (
-      opening ||
+      readsList ||
       (inbound &&
-        ((relay?.sessionID === host && relay.subscription === undefined) ||
-          (agentStreamControlSession === host && agentStreamControl === undefined)))
+        ((vars.relay?.sessionID === host && vars.relay.subscription === undefined) ||
+          (native === undefined && agentStreamControlClosed({ vars, host }))))
     ) {
       try {
         if (opening) {
           handle.markAgentSessionOpen(host);
-          const connected = await handle.connect();
-          // The connection was admitted as one session, and the host switched to another: it
-          // follows the session the host runs now (`SessionInbound.follow`), bounded by the pass,
-          // as the start's trade is (`followBoundMs`): a follow that outlasted a short pass
-          // deadline would run on beside the pass after it.
-          await connected.follow(followBoundMs(passDeadlineMs()));
+          if (native === undefined) {
+            const connected = await handle.connect();
+            await connected.follow(followBoundMs(passDeadlineMs()));
+          }
           await handle.subscribe(legacyAgentSubject(host));
         }
-        // The relay subject opens before any registration asks for consumer delivery, so the
-        // listener's first relayed frame has a subscriber. A viewer's replay request and its watch
-        // pings reach the session on the agent-stream control subject; opening it costs one core
-        // subscription and publishes nothing, so a session nobody opens stays silent. Each opens
-        // only what is not open already.
-        await openRelay(context, host, handle.connect);
+        if (vars.relay?.sessionID === host) await subscribeRelay(vars.relay, handle.connect);
         await watchAgentStream(host, handle.connect);
-        if (opening) {
-          if ((context.sessionManager.getBranch?.() ?? []).length > 0) {
-            await recoverRegisteredInterests(handle);
+        if (readsList) {
+          let isRowRead = true;
+          const isReopened = native === undefined && openedSessions.has(host);
+          openedSessions.add(host);
+          if (isReopened || (context.sessionManager.getBranch?.() ?? []).length > 0) {
+            if (native === undefined && vars.relay !== undefined)
+              await listFollows(handle, vars.relay);
+            isRowRead = await recoverRegisteredInterests(handle, context, native);
           }
-          handle.markInboundOpen(host);
+          handle.markInboundOpen(visit);
+          openedOver = path;
+          if (isRowRead && native === undefined) {
+            vars.listReadFor = visit;
+            void ledger?.rowTaken();
+          }
         }
       } catch (error) {
         inboundFailure = error;
       }
     }
-    // A step this pass was refused ends it here: what it was refused is no NATS outage to
-    // report, and the pass the move queued opens the subject.
     handle.check();
-    // nats.js's own error can carry what the servers were set to (a resolver's error names the
-    // host it looked up, a socket's the port, a password's digits included), so a notice carries
-    // its code, the server's own text, or this plugin's own message (`natsFailureReason`).
+    if (registrationState.inboundOpenVisit() === visit) vars.relay?.followsBack.resolve();
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
-    passFailure = failureText === undefined ? undefined : { sessionID: host, text: failureText };
-    // Every session subscribes to its own agent subject, so every session is registered;
-    // envoy_send treats an unregistered id as dead. The listener rejects a claim from a session it
-    // does not currently know, so this comes before the role. A registration refused for want of
-    // the relay names why the relay did not open, in the refusal and in the outage notice: it is
-    // the cause a person can act on (a hub with no auth service under NATS_AUTH=broker says so and
-    // what to unset), which the refusal alone hides.
-    const registration = await trackRegistration(
-      host,
-      sendRegistration(handle.register, failureText)
-    ).then(
-      () => undefined,
-      (error: unknown) => ({ error })
-    );
-    // The catch-all above turned whatever the registration threw into `registration.error`, a
-    // refused step included: this says so rather than report a registration failure.
+    vars.passFailure =
+      failureText === undefined
+        ? undefined
+        : { sessionID: host, text: failureText, error: inboundFailure };
+    const registration = await registrations
+      .register({
+        send: (sent) => sendRegistration(handle.register, sent, failureText),
+        fence: () => {
+          handle.check();
+          if (
+            cause.registeredSince !== undefined &&
+            registrations.acceptedAfter(cause.registeredSince)
+          ) {
+            refuseStep("a registration of this session was accepted since its start began");
+          }
+        },
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => ({ error })
+      );
+    if (registration !== undefined && stepWasRefused(registration.error)) throw registration.error;
     handle.check();
-    // Once the stop has begun, the pass ends here, whether the listener accepted the
-    // registration or not (R24 of dispatch://INFRA-3589). The stop hands the role back and
-    // deletes the record next, and nothing asks again. So the pass makes no role move, fires no
-    // regain hook and says nothing, as a pass whose session moved does. A registration the stop
-    // refused (`sendRegistration`) ends the pass here too.
-    if (shuttingDown) return false;
-    // Established once the registration landed, which is what a bridge call asks before it runs
-    // a pass of its own (`establishForBridge`): a pass this call queues reads the host as it
-    // stands when its turn comes, so one queued for an established session would learn a session
-    // the host has moved to meanwhile as a continuation of the one it was made for (`noteMove`),
-    // and the role of that session would be claimed for it.
+    if (vars.shuttingDown) return false;
     if (registration === undefined) handle.markEstablished(host);
-    // Armed whether or not this registration was accepted: a registration the listener refuses,
-    // for any of the reasons `ErrorWireSchema.reason` lists, leaves the session with no consumer
-    // and so no inbound at all, and the heartbeat is the path that asks again, which is what the
-    // session was told (`inboundOutage`).
     ensureHeartbeat(context);
 
-    // The nested move has its own queue and its own deadline: it is fenced by `roleMoves`, not
-    // by this pass, and one that decided nothing leaves the role to the next pass. A stop that
-    // begins while the move waits its turn or runs refuses its next step: the move claims
-    // nothing, fires no regain hook, says nothing and decides nothing.
     const moved = await registrationState.roleMoves.run((move) =>
       settleRole(context, host, cause, registration === undefined, move)
     );
     const decided = moved?.decided ?? false;
     handle.check();
-    // Every pass, not only a move that decided: a move decides nothing for a session that holds
-    // no role and wants none, and the topics a resumed session opened must not outlive the host
-    // move away from it. The role is the one this move decided to claim, handed back by it, so
-    // the settle never decides it a second time with rows a settled host no longer reads; a move
-    // that reached no decision answers nothing, and the role stays as the follows hold it, for
-    // the next pass to decide.
-    // Only a move that decided governs: one that reached no decision (its registration missing,
-    // a stop begun, a row read that failed) says nothing about the role, so the topics stay as
-    // the follows hold them for the next pass.
     await settleRoleTopics(
       handle,
       host,
       moved?.decided === true ? moved.role : roleTopicFollows.role()?.role
     );
-    // The role move above was the last call for every session this process has left, so each
-    // one's key pair and token go now (`leftSessions`), whether or not the move decided, but for
-    // a session a delivery still holds (`underWay`), which stays for the next pass. The session
-    // running now is never one of them: a rollback to a session this pass left behind keeps
-    // trading under it.
     leftSessions.delete(host);
     for (const other of leftSessions) {
       if (heldSessions.has(other)) continue;
@@ -4729,8 +10940,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       leftSessions.delete(other);
     }
     if (registration !== undefined) {
-      // A registration the listener refused while the open failed too names that failure here;
-      // the client's own refusal of a session with no relay already names it.
       const refused = messageFor(registration.error);
       throw new RegistrationError(
         failureText === undefined || registration.error instanceof NoRelaySubjectError
@@ -4740,94 +10949,400 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
     }
     if (failureText !== undefined) {
-      // No cause: nats.js's own error still carries what the text leaves out.
-      throw new InboundError(failureText, decided);
+      throw new InboundError(failureText, decided, { cause: inboundFailure });
     }
     return decided;
   };
 
-  // The session the latest session event moved the host to: a pass that decides for a session no
-  // event announced (a move with no event, a rollback) is the only one a plugin did not hear, so
-  // only its role ends carry a warning.
-  let lastHeard = "";
-
-  // The predecessor a soft claim named when the claim threw, for the host session and role it
-  // claimed: a `503` the listener answers when the claim stood but its handover record did not
-  // store, or a failure that left the claim's outcome unknown. The next claim of that role for
-  // that session names it again. Once the claim stands, the listener names this session the role's
-  // holder, so a predecessor read off that holder would name none, and the listener would never
-  // write the handover record that hands this session the predecessor's unread messages.
   let unsettledPredecessor:
-    | { readonly host: string; readonly role: string; readonly previous: string }
+    | {
+        readonly host: string;
+        readonly role: string;
+        readonly previous: string;
+      }
     | undefined;
-  // A hold that a role move landed followed topics the deployment names for its role
-  // (`ENVOY_ROLE_TOPICS`) that no registration has carried yet: register now, inside the move,
-  // so the session's consumer is filtered on them from the claim on rather than from the next
-  // heartbeat, which can be minutes away. The pass that claimed registered before its claim,
-  // since the listener takes no claim from a session it does not know. A registration that fails
-  // here leaves them followed, and every later registration carries them.
   const registerRoleTopics = async (handle: TaskHandle, host: string): Promise<void> => {
     if (roleTopicFollows.owed()) await registerAgain(handle, host, "the held role's topics");
   };
-  // Registers `host` again as a step of the pass. A registration that fails is warned, naming
-  // `what` it was meant to carry, and left to the next heartbeat, which registers every subject
-  // the session follows.
   const registerAgain = async (handle: TaskHandle, host: string, what: string): Promise<void> => {
     try {
-      await trackRegistration(host, sendRegistration(handle.register));
+      await registrations.register({
+        send: (sent) => sendRegistration(handle.register, sent),
+        fence: handle.check,
+      });
     } catch (error) {
       handle.check();
-      logger.warn(`envoy: ${what} were not registered; the next heartbeat does it`, {
-        role: registrationState.heldRole(),
-        sessionID: host,
-        error: messageFor(error),
-      });
+      logger.warn(
+        `envoy: ${what} were not registered; ${registrations.retryingText("the next heartbeat does it")}`,
+        {
+          role: registrationState.heldRole(),
+          sessionID: host,
+          error: messageFor(error),
+        }
+      );
     }
   };
 
-  // The pass's role move: converge the role this process holds to the one the host session
-  // should hold, for that session. It runs in its turn of the role moves, so a move the model or
-  // a plugin made meanwhile is in the transcript by then, and it reads nothing until that turn. A
-  // pass whose registration failed hands back what the session does not want and claims nothing,
-  // since the listener takes no claim from a session it does not know.
+  let restoredRole: string | undefined;
+
+  const appendRoleNote = (
+    { asked, left }: Pick<RoleAsked, "asked" | "left">,
+    asker: { readonly sessionID: string; readonly askedBy: string }
+  ): void => {
+    const entry: RoleAsked = {
+      asked,
+      left,
+      session_id: asker.sessionID,
+      client_instance_id: asker.askedBy,
+    };
+    pi.appendEntry(ROLE_ASKED_ENTRY, entry);
+  };
+
+  const openNote = (
+    host: string,
+    branch: readonly unknown[],
+    holdsRole: boolean
+  ): OpenRoleNote | undefined =>
+    openRoleNote(branch, {
+      lineage: continuedBy(host),
+      clientInstanceID: registrationState.clientInstanceID,
+      holdsRole,
+    });
+
+  const holdsOwnRole = (): boolean => {
+    const held = registrationState.heldRole();
+    return held !== undefined && held !== restoredRole;
+  };
+
+  const branchOf = (context: SessionContext | undefined): readonly unknown[] =>
+    context?.sessionManager.getBranch?.() ?? [];
+
+  const branchOrWholeJournal = (context: SessionContext | undefined): readonly unknown[] => {
+    try {
+      return branchOf(context);
+    } catch {
+      return context?.sessionManager.getEntries() ?? [];
+    }
+  };
+
+  const followAskedTopics = (relay: Relay, context: SessionContext): void => {
+    const asked = openNote(relay.sessionID, branchOrWholeJournal(context), false)?.asked;
+    if (asked === undefined) return;
+    const topics = expandSubscriptionTopics(roleTopics.topicsFor(asked.role));
+    relay.delivery.resumeFollows(topics);
+    relay.delivery.adoptFollows(topics, asked.since);
+    for (const topic of topics) drainingFollows.add(topic);
+  };
+
+  const endAskedFollows = (): void => {
+    endRoleFollows([...drainingFollows].filter((topic) => askedFollowSince(topic) !== undefined));
+  };
+
+  const closeRoleNote = (host: string, ended: EndedRoleNote, owed: readonly LeftRole[]): void => {
+    if (vars.shuttingDown || !later.sessionOpen(host)) return;
+    const saved = lastRoleNote(branchOrWholeJournal(vars.activeSessionContext));
+    const { asked, left } = roleNoteAfterEnd(saved, ended, owed);
+    if (saved !== undefined && asked !== null) {
+      appendRoleNote(
+        { asked, left },
+        { sessionID: saved.session_id, askedBy: saved.client_instance_id }
+      );
+      return;
+    }
+    restoredRole = undefined;
+    endAskedFollows();
+    appendRoleNote(
+      { asked, left },
+      { sessionID: host, askedBy: registrationState.clientInstanceID }
+    );
+  };
+
+  const followRoleTopics = async (
+    handle: TaskHandle,
+    host: string,
+    since: number
+  ): Promise<void> => {
+    vars.relay?.delivery.adoptFollows(roleTopicFollows.subjects(), since);
+    await registerRoleTopics(handle, host);
+  };
+
+  const roleToLeave = (
+    host: string,
+    branch: readonly unknown[],
+    role: string
+  ): LeftRole | undefined => {
+    const held = registrationState.heldRole();
+    const left = held ?? recordedRole(host, branch) ?? undefined;
+    if (left === undefined || listenerRoleKey(left) === listenerRoleKey(role)) return undefined;
+    if (held === undefined) {
+      return registrationState.refusalFor(host) === left
+        ? undefined
+        : { role: left, session_id: host };
+    }
+    return {
+      role: left,
+      session_id: registrationState.holdSessionID() || host,
+      left_by: registrationState.clientInstanceID,
+    };
+  };
+
+  const giveBackLeft = async (
+    handle: TaskHandle,
+    context: SessionContext | undefined,
+    left: readonly LeftRole[],
+    wanted: string | undefined
+  ): Promise<readonly LeftRole[]> => {
+    const own = registrationState.clientInstanceID;
+    const claims = branchOrWholeJournal(context).filter(isRoleClaimEntry);
+    const owed: LeftRole[] = [];
+    for (const item of left) {
+      const key = listenerRoleKey(item.role);
+      if (wanted !== undefined && listenerRoleKey(wanted) === key) continue;
+      const { until } = item;
+      const mayLand = until !== undefined && Date.now() < until;
+      const claimedBy =
+        item.left_by === own || until !== undefined
+          ? item.left_by
+          : claims.findLast(
+              ({ data }) =>
+                data.role !== null &&
+                listenerRoleKey(data.role) === key &&
+                data.session_id === item.session_id
+            )?.data.client_instance_id;
+      const given = await handle.giveBackLeft({
+        role: item.role,
+        sessionID: item.session_id,
+        leftBy: claimedBy === own || claimedBy === item.left_by ? claimedBy : undefined,
+        unanswered: until !== undefined,
+      });
+      if (!given || mayLand) owed.push(item);
+    }
+    return owed;
+  };
+
+  const claimNotedRole = async (
+    handle: TaskHandle,
+    host: string,
+    role: string,
+    options?: Parameters<TaskHandle["claimRole"]>[1]
+  ): Promise<{ readonly released: string | undefined; readonly warnings: readonly string[] }> => {
+    handle.check();
+    const context = vars.activeSessionContext;
+    const branch = branchOrWholeJournal(context);
+    const since = Date.now();
+    const leaves = roleToLeave(host, branch, role);
+    const left = rolesLeftBefore(role, leaves, openNote(host, branch, holdsOwnRole()));
+    let owed = left;
+    appendRoleNote(
+      { asked: { role, since, ...(leaves === undefined ? {} : { leaves }) }, left: [...left] },
+      { sessionID: host, askedBy: registrationState.clientInstanceID }
+    );
+    try {
+      if (context !== undefined) {
+        await confirmSessionSave(context.sessionManager).catch((error: unknown) => {
+          throw new Error(
+            `role ${role} was not asked for: the session file did not save the request first: ${messageFor(error)}`,
+            { cause: error }
+          );
+        });
+      }
+      const claimed = await handle.claimRole(role, options).catch((error: unknown) => {
+        if (roleClaimMayLand(error) || taskWasAbandoned(error)) {
+          owed = [
+            ...left.filter((each) => listenerRoleKey(each.role) !== listenerRoleKey(role)),
+            {
+              role,
+              session_id: host,
+              left_by: registrationState.clientInstanceID,
+              until: Date.now() + LATE_ROLE_CLAIM_MS,
+            },
+          ];
+        }
+        throw error;
+      });
+      if (leaves !== undefined) owed = [...left, leaves];
+      await followRoleTopics(handle, host, since);
+      owed = await giveBackLeft(handle, context, owed, role);
+      return { released: leaves?.role, warnings: claimed.claimed ? claimed.warnings : [] };
+    } finally {
+      closeRoleNote(host, { asked: { role, since }, left }, owed);
+    }
+  };
+
+  const claimForLegion = async (
+    handle: TaskHandle,
+    host: string,
+    role: string,
+    options: Parameters<TaskHandle["claimRole"]>[1]
+  ): Promise<void> => {
+    const branch = branchOrWholeJournal(vars.activeSessionContext);
+    const mayLeaveRole =
+      roleToLeave(host, branch, role) !== undefined ||
+      openNote(host, branch, holdsOwnRole()) !== undefined;
+    if (mayLeaveRole) {
+      await claimNotedRole(handle, host, role, options);
+      return;
+    }
+    await handle.claimRole(role, options);
+    await registerRoleTopics(handle, host);
+  };
+
+  const recordsRole = (context: SessionContext, host: string, role: string): boolean => {
+    const record = transcriptRoleRecord(branchOf(context));
+    return (
+      record !== undefined &&
+      record.role !== null &&
+      record.session_id === host &&
+      listenerRoleKey(record.role) === listenerRoleKey(role)
+    );
+  };
+
+  const claimAskedRole = async (
+    handle: TaskHandle,
+    context: SessionContext,
+    host: string,
+    asked: AskedRole,
+    left: readonly LeftRole[]
+  ): Promise<SettledRole | undefined> => {
+    const { role, since, leaves, sessionID, askedBy } = asked;
+    const tellRefused = (why: string): void => {
+      sendNotice(
+        `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${why}.`
+      );
+    };
+    const endRefused = (owed: readonly LeftRole[]): void => {
+      closeRoleNote(host, { asked, left }, owed);
+      if (leaves !== undefined && !recordsRole(context, host, leaves.role)) {
+        appendRoleClaimEntry({
+          role: leaves.role,
+          sessionID: host,
+          clientInstanceID: leaves.left_by ?? askedBy,
+        });
+      }
+    };
+    if (sessionRoleRefusal(host, role) !== undefined) {
+      const isOwed = left.some((each) => listenerRoleKey(each.role) === listenerRoleKey(role));
+      tellRefused(`the launch gives it to ${sessionRoleSession ?? "no session"}`);
+      endRefused(isOwed ? left : [...left, { role, session_id: sessionID }]);
+      return undefined;
+    }
+    const held = registrationState.heldRole();
+    let isHeld = held !== undefined && listenerRoleKey(held) === listenerRoleKey(role);
+    if (!isHeld) {
+      let claimed: RoleClaimOutcome;
+      try {
+        claimed = await handle.claimRole(role, {
+          soft: true,
+          keepsHeldRole: true,
+          previousSessionID: sessionID,
+        });
+      } catch (error) {
+        handle.check();
+        logger.warn(
+          "envoy: the role this session asked for before a restart could not be claimed; the next pass asks again",
+          { role, sessionID: host, error: messageFor(error) }
+        );
+        return undefined;
+      }
+      isHeld = claimed.claimed;
+      if (!claimed.claimed && claimed.holder !== host) {
+        if (nativeOf(vars) === undefined) tellRefused(`${claimed.holder} holds it`);
+        endRefused(left);
+        return undefined;
+      }
+    }
+    if (isHeld) {
+      await followRoleTopics(handle, host, since);
+    } else {
+      await handle.handBackHeldRole(false);
+      handle.check();
+      if (!recordsRole(context, host, role)) {
+        appendRoleClaimEntry({ role, sessionID: host, clientInstanceID: askedBy });
+      }
+    }
+    await handle.settleEndedHolds(role);
+    const leaving = leaves === undefined ? left : [...left, leaves];
+    const owed = await giveBackLeft(handle, context, leaving, role);
+    handle.check();
+    if (leaves !== undefined) {
+      const text = heldRoleText(role, leaves.role);
+      const native = nativeOf(vars);
+      if (native === undefined) sendNotice(text);
+      else native.registry.tellGrant(role, text);
+    }
+    if (isHeld) {
+      closeRoleNote(host, { asked, left }, owed);
+      handle.markRoleSettled(host);
+    } else if (leaves !== undefined || owed.length < left.length) {
+      appendRoleNote({ asked: { role, since }, left: [...owed] }, { sessionID, askedBy });
+    }
+    return { decided: true, role };
+  };
+
+  interface SettledRole {
+    readonly decided: boolean;
+    readonly role: string | undefined;
+  }
+
+  const isLaunchRole = (host: string, role: string): boolean =>
+    sessionRole !== undefined &&
+    listenerRoleKey(role) === listenerRoleKey(sessionRole) &&
+    host === sessionRoleSession;
+
   const settleRole = async (
     context: SessionContext,
     host: string,
     cause: PassCause,
     registered: boolean,
     handle: TaskHandle
-    // Answers whether the move decided for this host, and the role it decided to claim, which the
-    // settle of that role's topics takes rather than deciding a second time: once a host is
-    // settled the rows are not read, so a role only a row's lane names would read as none there.
-    // Handed back rather than kept in a variable of the extension, so a move that decided nothing
-    // leaves no earlier pass's role behind for the settle to read as this one's.
-  ): Promise<{ readonly decided: boolean; readonly role: string | undefined }> => {
-    // Every write and listener call below is a step of this move's handle, which refuses it once
-    // the move was abandoned at its deadline or the host moved: the move then decides nothing,
-    // and the move the next pass queues converges from the state this one left. A step is never
-    // preceded by a check here, because it checks itself.
+  ): Promise<SettledRole> => {
     handle.actFor(host);
+    const note = openNote(host, branchOf(context), holdsOwnRole());
+    const asked = note?.asked;
+    const asksFirst = asked !== undefined && !isLaunchRole(host, asked.role);
+    const claimAsked = async (): Promise<SettledRole | undefined> =>
+      note === undefined || asked === undefined || !registered || !inbound || vars.shuttingDown
+        ? undefined
+        : await claimAskedRole(handle, context, host, asked, note.left);
+    let settled: SettledRole;
+    try {
+      const first = asksFirst ? await claimAsked() : undefined;
+      settled = first ?? (await settleRecordedRole(context, host, cause, registered, handle));
+      if (!asksFirst) settled = (await claimAsked()) ?? settled;
+    } finally {
+      if (later.sessionOpen(host)) {
+        const isOpen =
+          note !== undefined &&
+          lastRoleNote(branchOrWholeJournal(context))?.client_instance_id !==
+            registrationState.clientInstanceID;
+        restoredRole = isOpen ? registrationState.heldRole() : undefined;
+      }
+    }
+    if (asked !== undefined) return settled;
+    endAskedFollows();
+    if (note === undefined || !registered || !inbound || vars.shuttingDown) return settled;
+    const owed = await giveBackLeft(handle, context, note.left, settled.role);
+    handle.check();
+    if (owed.length < note.left.length) closeRoleNote(host, note, owed);
+    return settled;
+  };
+
+  const settleRecordedRole = async (
+    context: SessionContext,
+    host: string,
+    cause: PassCause,
+    registered: boolean,
+    handle: TaskHandle
+  ): Promise<SettledRole> => {
     const branch = context.sessionManager.getBranch?.() ?? [];
-    // The rows are read until a pass has decided for this session, except for a brand-new first
-    // session, which has none.
     const settled = registrationState.roleSettledSession();
     const readRows = settled !== host && (branch.length > 0 || settled !== "");
-    // A refusal this session carries stands until a session event lands on it. The one refusal
-    // that is never recorded is a claim the listener refused because this very session id holds
-    // the role under another process, which it grants as soon as that process stops renewing
-    // it: nothing latches it, so the pass below claims again.
     const read = await desiredRole(handle, host, branch, readRows);
-    // A row read that failed says nothing about the role, which is not the same as wanting none:
-    // the move does its other work, then decides nothing and settles nothing, so the next pass
-    // reads the rows again and the topics this session opened for a role only a row lane names
-    // stay followed. Everything below reads `desired`, which is the role it knows of.
     const roleUnknown = read === ROLE_READ_FAILED;
     const desired = roleUnknown ? undefined : read;
-    const unheard = lastHeard !== host;
+    const unheard = vars.lastHeard !== host;
     const held = registrationState.heldRole();
     if (held !== undefined && held !== desired) {
-      // A role end after a move no session event announced is one no plugin heard: the hand-back
-      // says so in the pane, and who claims it again.
       await handle.handBackHeldRole(unheard);
     }
     if ((await handle.settleEndedHolds(desired)) && unheard && desired !== undefined) {
@@ -4839,10 +11354,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       handle.markRoleSettled(host);
       return { decided: true, role: undefined };
     }
-    // The launch's role is claimed at every pass that registered the session the launch named,
-    // below, rather than read as held between two registrations: the launch named this session
-    // its holder.
-    const launched = desired === sessionRole && host === sessionRoleSession;
+    const launched = isLaunchRole(host, desired);
     if (
       !launched &&
       !registrationState.holdIsUnconfirmed() &&
@@ -4851,20 +11363,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     ) {
       handle.markRoleSettled(host);
       if (cause.heartbeat !== true) return { decided: true, role: desired };
-      // A heartbeat pass makes sure the listener still resolves this session as the role's live
-      // holder, and fires Legion's regain hook for a role it had to take back.
-      const checked = await handle.reassertRole(desired, cause.afterOutage === true);
-      const { regain } = checked;
-      // A stop that began since the re-assertion's last step fires no regain hook, and the move
-      // decides nothing.
-      if (shuttingDown) return { decided: false, role: desired };
+      const checked = await handle.reassertRole(desired, cause.heldInOutage === desired);
+      const { regain, lostTo } = checked;
+      if (vars.shuttingDown) return { decided: false, role: desired };
+      if (lostTo !== undefined && nativeOf(vars) === undefined)
+        sendNotice(lostRoleText(desired, lostTo));
       const regained = regain === undefined ? undefined : legionRoleClaimBridge().regained;
       if (regain !== undefined && regained !== undefined) {
-        // Detached from the heartbeat chain: the hook is a daemon round-trip this side cannot
-        // bound (`claims/ready`, retried on an outage or a transport failure), and the chain's
-        // `healing` latch must release as soon as registration and the claim are settled, or the
-        // next tick could never register. `Promise.resolve().then` also catches a synchronous
-        // throw.
         void Promise.resolve()
           .then(() => regained(desired, regain))
           .catch((error: unknown) => {
@@ -4877,19 +11382,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       return { decided: checked.decided, role: desired };
     }
-    // A role a session holds by its records, with inbound messages off, is never claimed: every
-    // task and notice reaches its holder over NATS.
     if (!inbound) {
       handle.markRoleSettled(host);
       return { decided: true, role: desired };
     }
-    // The launch's role is claimed outright, last-claim-wins, as the pod's own claimer did: a
-    // holder that is another session is stale (an evicted pod's session the registry still lists
-    // as live for minutes) or wrong, and a soft claim would leave the role with it. Every other
-    // claim is soft and may supersede this process's own hold of the role, wherever the listener
-    // names it, or else the predecessor a claim of this role for this session named when it threw
-    // (`unsettledPredecessor`), or else whichever session the host session continues the listener
-    // names (a fork's hold from this process or an earlier one).
     const holdID = registrationState.holdSessionID();
     let supersedes =
       registrationState.heldRole() === desired && holdID !== undefined && holdID !== ""
@@ -4909,11 +11405,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const holder = named.known ? named.holder : undefined;
       if (holder !== undefined && holder !== host && lineage.includes(holder)) supersedes = holder;
     }
-    // A claim the listener refused naming this session's own id is another process's claim under
-    // it, standing until its live window ends, and a claim that threw decided nothing: the role
-    // is not settled in either case, so the next pass reads the rows again and claims afresh.
-    // Settling it there would leave a role the session's row names on its lane alone claimed by
-    // nobody in this process, since `desiredRole` reads no rows once a host is settled.
     let roleSettled = true;
     try {
       const claimed = await handle.claimRole(
@@ -4924,17 +11415,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         unsettledPredecessor = undefined;
       }
       if (claimed.claimed && unheard) handle.noteNoticesClosed(desired);
-      // An own-id refusal latches nothing (`claimRole` returns before `endRole`), so it reads
-      // as undecided; a refusal naming another holder latches the role, which is a decision.
       roleSettled = claimed.claimed || registrationState.refusalFor(host) === desired;
     } catch (error) {
       roleSettled = false;
       if (!launched && supersedes !== undefined) {
         unsettledPredecessor = { host, role: desired, previous: supersedes };
       }
-      // This catch would otherwise swallow a step the handle refused: the check says so instead.
-      // A move that was refused decided nothing, and the move or pass that replaced it does.
-      // That is not a failure to report.
       handle.check();
       logger.warn("envoy: role reclaim failed", {
         role: desired,
@@ -4947,9 +11433,50 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return { decided: true, role: desired };
   };
 
-  // A bridge call for a session no pass has established yet runs one first. NATS being down does
-  // not stop the call: a claim goes over HTTP, as the pass's registration did, and a subscription
-  // fails on its own connect.
+  return {
+    recordedRole,
+    noteMove,
+    reconcile,
+    reconcileNow,
+    claimForLegion,
+    claimNotedRole,
+    stopHeartbeat,
+  };
+}
+
+type ReconcilePart = ReturnType<typeof installReconcile>;
+
+function installRoleClaimBridge(
+  scope: EnvoyExtensionSetup &
+    MarkLegionManagedPart &
+    InboundDialPart &
+    DeliveryPart &
+    HostSessionPart &
+    RoleClaimErrorsPart &
+    BridgeStopGuardPart &
+    RegistrationPart &
+    ReconcilePart,
+  vars: EnvoyExtensionState
+) {
+  const {
+    logger,
+    program,
+    markLegionManagedSession,
+    noteLegionRole,
+    requireInbound,
+    followed,
+    followNew,
+    dropFollow,
+    sessionOpen,
+    sessionLeftDuringClaim,
+    refuseClaimWhileStopping,
+    refuseBridgeWhileStopping,
+    requireSessionRoleFor,
+    registrationState,
+    registerSession,
+    reconcile,
+    claimForLegion,
+  } = scope;
   const establishForBridge = (context: SessionContext): Promise<void> =>
     reconcile(context).then(
       () => undefined,
@@ -4958,56 +11485,55 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     );
 
-  // The bridge's state is read through `legionRoleClaimBridge()` at each use; only the instance
-  // list is this instance's own entry on the object it published into. `replaces`, the session
-  // the Legion registration says this one replaces, goes out as the claim's `previousSessionID`,
-  // which the listener reads as the session whose unread direct and role messages it hands to
-  // this one. The claim stays a hard one either way: a Legion claim is last-claim-wins.
-  const claim: LegionRoleClaim = async (targetSessionID, role, callerContext, replaces) => {
-    // A stopping session claims no role, and is not marked as Legion's either.
+  const claimNow: LegionRoleClaim = async (
+    targetSessionID,
+    role,
+    callerContext,
+    replaces,
+    retryState
+  ) => {
     refuseBridgeWhileStopping(targetSessionID, role, "role claim");
-    const context = callerContext ?? activeSessionContext;
+    const context = callerContext ?? vars.activeSessionContext;
     if (context === undefined || context.sessionManager.getSessionId() !== targetSessionID) {
       throw new Error(`Envoy has no active session for Legion role claim: ${targetSessionID}`);
     }
-    // Legion drives this session from here on, and the run-end ask nudge stays out of it.
-    // Recorded before the claim runs: a claim that fails midway leaves the session just as
-    // Legion-driven as one that succeeds.
     markLegionManagedSession(targetSessionID);
-    // The role's every task and notice reaches its holder over NATS: with inbound messages off,
-    // a held role would take them all and deliver none, so the claim refuses before any listener
-    // call registers the session or sets the role.
-    requireInbound();
+    if (program === undefined) requireInbound();
     requireSessionRoleFor(targetSessionID, role);
+    noteLegionRole(targetSessionID, role);
     if (registrationState.establishedFor() !== targetSessionID) {
       await establishForBridge(context);
     }
-    // The listener rejects a claim from a session it does not currently know
-    // (its registration may have expired), so register before claiming. A stop that began before
-    // it is refused here in the claim's own words; one that begins while it is on the wire
-    // refuses the move's first step, and the claim is refused below in the same words.
     refuseClaimWhileStopping(role);
-    await registerSession();
+    await registerSession().catch((error: unknown) => {
+      if (sessionOpen(targetSessionID)) throw error;
+      throw sessionLeftDuringClaim(targetSessionID, role, false);
+    });
     let claimAdopted = false;
     const claimed = await registrationState.roleMoves.run(
       async (handle) => {
         handle.actFor(targetSessionID);
-        await handle.claimRole(role, replaces ? { previousSessionID: replaces } : undefined);
-        await registerRoleTopics(handle, targetSessionID);
+        await claimForLegion(handle, targetSessionID, role, {
+          previousSessionID: replaces,
+          ...(retryState ? { retryUnansweredConditionally: true, retryState } : {}),
+        });
         return true;
       },
       (refusal) => {
         claimAdopted = refusal.claimAdopted;
       }
     );
-    // The move decided nothing, because the session's stop began, or because the session it was
-    // decided for stopped being the open one: the plugin that asked hears that, as it hears a
-    // claim that failed, and hears whether the listener granted the claim all the same.
     if (claimed === undefined) {
       refuseClaimWhileStopping(role);
       throw sessionLeftDuringClaim(targetSessionID, role, claimAdopted);
     }
   };
+
+  const claim: LegionRoleClaim = (targetSessionID, role, ...rest) =>
+    claimNow(targetSessionID, role, ...rest).catch((error: unknown) => {
+      if (sessionOpen(targetSessionID)) refuseClaimWhileStopping(role);
+      throw error;
+    });
 
   const subscribeNoticeNow: LegionNoticeSubscription = async (
     targetSessionID,
@@ -5015,22 +11541,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     callerContext,
     whileHolding
   ) => {
-    // A subscription through the bridge lasts while this session holds the role `whileHolding`
-    // names, so it is part of that role's claim: once this session's stop has begun it is refused
-    // in the claim's words (`RoleClaimStoppingError`), at its start as the claim is, and after
-    // each wait and when a step fails, so the Legion controller reads it as its session's stop.
-    // The stop hands the role back next.
     refuseBridgeWhileStopping(targetSessionID, whileHolding, "notice subscription");
-    const context = callerContext ?? activeSessionContext;
+    const context = callerContext ?? vars.activeSessionContext;
     if (context === undefined || context.sessionManager.getSessionId() !== targetSessionID) {
       throw new Error(
         `Envoy has no active session for Legion notice subscription: ${targetSessionID}`
       );
     }
-    // A notice lane reaches the session only over NATS, so a subscription with inbound off
-    // would be one nothing is ever delivered on: it refuses before any listener call, as the
-    // role claim does.
-    requireInbound();
+    if (program === undefined) requireInbound();
     if (registrationState.establishedFor() !== targetSessionID) {
       try {
         await establishForBridge(context);
@@ -5039,41 +11557,29 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         throw error;
       }
     }
-    // A role move still in flight could end the role just after the subscription opens, so the
-    // role is read once every move started before this call has landed.
     await registrationState.roleMoves.settled();
     refuseClaimWhileStopping(whileHolding);
-    // In words the Legion plugin reads by name (`refusedForRoleNotHeld`): its controller stops
-    // subscribing its role's watched workflows on it.
     if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
       throw new RoleNotHeldError(targetSessionID, whileHolding);
     }
-    // Marked before the subscription opens, so the registration it leads to already carries
-    // them as the role's, which the role's end closes and unregisters together, and a move the
-    // model starts from here on sees them.
     const marked = registrationState.markRoleBoundSubjects(
       expandSubscriptionTopics([topic]),
-      whileHolding
+      whileHolding,
+      (subject) => followed.has(subject)
     );
-    // How many roles had ended once the subjects were marked, nothing awaited between the two: a
-    // role that ends after it drops those marks itself.
     const endsBefore = registrationState.roleEndCount();
-    // The subjects this call newly followed, which a failure takes back.
     const followedHere = followNew(topic);
     try {
-      // The registration is what tells the listener this session follows the topic, so a
-      // subscription is open only once it lands.
-      await registerSession();
+      if (program === undefined) await registerSession();
+      else {
+        const fault = await subscribeNoticeBeside(program, topic);
+        if (fault !== undefined) {
+          logger.warn("envoy: a notice topic waits for its registration", { topic, error: fault });
+        }
+      }
     } catch (error) {
-      // Nothing opened, so nothing this call followed or marked may outlast it: it takes back the
-      // subjects it newly followed and the ones it marked. A renewal of a subscription the session
-      // already holds, as every claim of the Legion controller makes, followed and marked nothing,
-      // so its failure leaves the working subscription followed and bound to its role. No later
-      // subscription of this topic, through the bridge or the model's `envoy_subscribe`, has
-      // started yet (`inTopicTurns`), so none of them followed what this takes back. A role that
-      // ended meanwhile already dropped these marks, and a newer subscription may hold them now.
       if (registrationState.roleEndCount() === endsBefore) {
-        for (const subject of followedHere) followed.delete(subject);
+        for (const subject of followedHere) dropFollow(subject);
         registrationState.unmarkRoleBoundSubjects(marked);
       }
       refuseClaimWhileStopping(whileHolding);
@@ -5081,30 +11587,44 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  // The last subscription asked for each topic, a plugin's through the bridge (`subscribeNotice`)
-  // or the model's `envoy_subscribe`, settled either way, until it has ended (`recordLatest`).
-  const subscriptionTurns = new Map<string, Promise<void>>();
+  return { claim, subscribeNoticeNow };
+}
 
-  // Subscriptions of one topic run one after the other, whether a plugin asked for them through
-  // the bridge or the model through `envoy_subscribe`: each starts once every one asked before it
-  // of any of its `topics` has ended, landed or failed, and is then the last asked of each. So what
-  // a failed bridge subscription takes back (`subscribeNoticeNow`) is never a subject a later
-  // subscription of that topic followed, and a later one follows the topic again after an earlier
-  // one's failure dropped it. Subscriptions of different topics do not wait for each other, and one
-  // asked while none of its topics runs starts at once.
-  const inTopicTurns = <T>(topics: readonly string[], subscribe: () => Promise<T>): Promise<T> => {
+type RoleClaimBridgePart = ReturnType<typeof installRoleClaimBridge>;
+
+function installTopicTurns(later: EnvoyExtensionLater) {
+  const subscriptionTurns = new Map<string, Promise<void>>();
+  const sharedInterestTurns = new Map<string, Promise<void>>();
+  later.sharedInterestTurns = sharedInterestTurns;
+
+  const inTopicTurns = <T>(
+    topics: readonly string[],
+    subscribe: () => Promise<T>,
+    turns = subscriptionTurns,
+    saves = new FollowSaves()
+  ): Promise<T> => {
+    topics = [...new Set(topics.map((topic) => legacyTwin(topic) ?? topic))];
     const before = topics.flatMap((topic) => {
-      const turn = subscriptionTurns.get(topic);
+      const turn = turns.get(topic);
       return turn === undefined ? [] : [turn];
     });
-    const subscribing = before.length === 0 ? subscribe() : Promise.all(before).then(subscribe);
-    for (const topic of topics) recordLatest(subscriptionTurns, topic, subscribing);
+    const subscribing =
+      before.length === 0 ? subscribe() : saves.untilTurn(Promise.all(before)).then(subscribe);
+    const ended = Promise.allSettled([...before, subscribing]);
+    for (const topic of topics) recordLatest(turns, topic, ended);
     return subscribing;
   };
+  later.inTopicTurns = inTopicTurns;
 
-  // A bridge subscription takes the turns of the subjects its topic expands to, as the model's
-  // `envoy_subscribe` takes those of its expanded `topics`, so a wildcard `X.>` and a call naming
-  // its base `X` wait for each other.
+  return { sharedInterestTurns, inTopicTurns };
+}
+
+type TopicTurnsPart = ReturnType<typeof installTopicTurns>;
+
+function installRoleClaimInstance(
+  scope: EnvoyExtensionSetup & HostSessionPart & RoleClaimBridgePart & TopicTurnsPart
+) {
+  const { publishedInterface, hostSessionID, claim, subscribeNoticeNow, inTopicTurns } = scope;
   const subscribeNotice: LegionNoticeSubscription = (
     targetSessionID,
     topic,
@@ -5118,203 +11638,934 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const claimInstance: LegionRoleClaimInstance = {
     claim,
     subscribe: subscribeNotice,
-    // The host's id, already moved by the time any session event is dispatched; the module
-    // `sessionID` follows only once this instance's own rebind has run.
     sessionID: hostSessionID,
   };
   if (publishedInterface !== undefined) publishedInterface.roleClaim.instances.push(claimInstance);
 
-  // A `task` subagent loads its own instance of this module in the parent's process and fires
-  // its own session_start. It shares the parent's Envoy identity: registering it would list an
-  // untitled session per subagent, heartbeated for as long as the parent process lives. The
-  // host's own roster decides (any storage, any transcript or none), and the transcript layout
-  // only where the roster gives no opinion.
+  return { claimInstance };
+}
+
+type RoleClaimInstancePart = ReturnType<typeof installRoleClaimInstance>;
+
+function installSubagentRelays(
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
+    DeliveryPart &
+    HostSessionPart &
+    RegistrationPart &
+    TopicTurnsPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    refusedFollows,
+    within,
+    continuedBy,
+    openTargets,
+    subagentTargets,
+    directSubagents,
+    attachedSubagents,
+    subagentMail,
+    pendingSubagentRemovals,
+    releaseFollows,
+    topicTurns,
+    childTopicHeld,
+    endedOfSubagent,
+    parentTopicHeld,
+    drainingFollows,
+    noteInbox,
+    ledger,
+    ledgerOpen,
+    ledgerFollowedChanged,
+    sessionOpen,
+    registrations,
+    registerSession,
+    sharedInterestTurns,
+    inTopicTurns,
+  } = scope;
   const isSubagent = subagentSessionCheck();
 
-  /**
-   * The Envoy address a reply to this instance reaches, and the source session its sends carry.
-   *
-   * An instance that took a session of its own answers with it — `liveSessionID` first, which
-   * the slash command passes because a session created lazily after `session_start` has moved
-   * past the module copy. A `task` subagent took none: it registers nothing, so its own host
-   * session id is an address no message can be delivered to, and the reachable session is the
-   * top-level one that spawned it, resolved from its transcript path
-   * (`resolveEnvoySession`). That resolves to `""` when this process cannot say which
-   * top-level session that is, and an empty address is what the caller reports and sends —
-   * naming an unrelated live session would send peers to a session that never spawned it. A hook
-   * that already asked the subagent check passes its answer as `subagent`, so it asks once.
-   */
+  const releaseDirectSubagent = async (
+    parentID: string,
+    topic: string,
+    route: DirectSubagent,
+    saves?: FollowSaves
+  ) => {
+    if (directSubagents.get(topic) !== route || !sessionOpen(parentID) || vars.shuttingDown) return;
+    if (subagentMail.endsWithMail(topic)) return;
+    directSubagents.delete(topic);
+    pendingSubagentRemovals.add(topic);
+    await releaseSubagentInterests(parentID, [topic], saves);
+  };
+
+  const releaseOnceOpen = async (parentID: string, topic: string, route: DirectSubagent) => {
+    if (!scope.admission.closed) return await releaseDirectSubagent(parentID, topic, route);
+    const ended = route.target;
+    void scope.admission.wait().then(() => {
+      if (route.target === ended) releaseInTurn(parentID, topic, route);
+    });
+  };
+
+  const releaseInTurn = (parentID: string, topic: string, route: DirectSubagent): void => {
+    void inTopicTurns(
+      [topic],
+      () => releaseOnceOpen(parentID, topic, route),
+      sharedInterestTurns
+    ).catch((error: unknown) =>
+      logger.warn("envoy: could not release a removed subagent's reply address", {
+        error: messageFor(error),
+      })
+    );
+  };
+  later.releaseEndedSubagent = (topic) => {
+    const route = directSubagents.get(topic);
+    if (route !== undefined) releaseInTurn(vars.sessionID, topic, route);
+  };
+
+  const subagentRef = (childID: string) =>
+    hostAgentRoster().find((agent) => agent.session?.sessionManager.getSessionId() === childID);
+
+  const watchDirectSubagents = (parentID: string) => {
+    vars.stopDirectRosterWatch ??= hostAgentRegistry?.global().onChange?.((event) => {
+      const detached = event.type === "status_changed" && !event.ref.session;
+      const parked = detached && event.ref.status === "parked";
+      if (event.type !== "removed" && !(detached && event.ref.status === "aborted") && !parked) {
+        return;
+      }
+      for (const [topic, child] of directSubagents) {
+        if (event.ref.id !== child.agentID || event.ref.sessionFile !== child.sessionFile) continue;
+        if (parked && pi.agents !== undefined) {
+          child.target = undefined;
+          continue;
+        }
+        releaseInTurn(parentID, topic, child);
+      }
+    });
+  };
+  later.nameDirectSubagent = (route) => {
+    if (route.agentID !== undefined) return;
+    const ref = subagentRef(route.childID);
+    if (ref === undefined) return;
+    route.agentID = ref.id;
+    route.sessionFile = ref.sessionFile;
+    watchDirectSubagents(vars.sessionID);
+  };
+
+  const directAddressError = "Envoy could not register the task subagent's direct reply address";
+
+  const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
+    subagentEvent: (channel, data) => later.agentStreamWork.heard(channel, data),
+    directAddress: async (target, childID, saves = new FollowSaves()) => {
+      const parentID = vars.sessionID;
+      const parentOpen = () => !vars.shuttingDown && parentID !== "" && sessionOpen(parentID);
+      if (!parentOpen()) return undefined;
+      if (!target.open()) throw new Error(directAddressError);
+      const native = nativeOf(vars);
+      if (native === undefined) {
+        if (vars.relay?.subagentDirect === false) return parentID;
+        if (vars.relay?.subscription === undefined && !vars.listenerAdvertisedSubagentDirect)
+          return parentID;
+        if (!vars.relay?.subagentDirect) throw new Error(directAddressError);
+      } else {
+        await within(native.session.ready, FIRST_LIST_WITHIN_MS, "Envoy's first answer").catch(
+          (error: unknown) => {
+            throw new Error(directAddressError, { cause: error });
+          }
+        );
+      }
+      if (!parentOpen() || !target.open() || !ledgerOpen()) throw new Error(directAddressError);
+      const address = taskSubagentAddress(parentID, childID);
+      if (address === undefined) throw new Error(directAddressError);
+      const topic = legacyAgentSubject(address);
+      const existing = directSubagents.get(topic);
+      if (existing !== undefined && !subagentMail.ended(topic)) {
+        return existing.opening ?? address;
+      }
+      const child: DirectSubagent = {
+        target,
+        childID,
+        agentID: undefined,
+        sessionFile: undefined,
+        opening: undefined,
+      };
+      later.nameDirectSubagent(child);
+      subagentMail.back(topic, child.agentID ?? address);
+      directSubagents.set(topic, child);
+      child.opening = inTopicTurns(
+        [topic],
+        async () => {
+          try {
+            await saves.settle(ledgerFollowedChanged());
+            if (parentOpen() && target.open()) {
+              const answer = await registerSession();
+              if (parentOpen() && target.open() && directSubagents.get(topic) === child) {
+                if (answer.subagentDirect && answer.topics.includes(topic)) return address;
+              }
+            }
+          } catch (error) {
+            logger.warn("envoy: could not register the task subagent's reply address", {
+              error: messageFor(error),
+            });
+          }
+          await releaseDirectSubagent(parentID, topic, child, saves).catch((error: unknown) =>
+            logger.warn("envoy: could not release the task subagent's reply address", {
+              error: messageFor(error),
+            })
+          );
+          throw new Error(directAddressError);
+        },
+        sharedInterestTurns,
+        saves
+      ).finally(() => {
+        child.opening = undefined;
+      });
+      return child.opening;
+    },
+    attachDirect: (target, childID) => {
+      attachedSubagents.set(childID, target);
+      if (vars.shuttingDown || !sessionOpen(vars.sessionID)) return;
+      const address = taskSubagentAddress(vars.sessionID, childID);
+      if (address === undefined) return;
+      const topic = legacyAgentSubject(address);
+      const child = directSubagents.get(topic);
+      if (child === undefined) return;
+      child.target = target;
+      later.nameDirectSubagent(child);
+      subagentMail.back(topic, child.agentID ?? address);
+    },
+    detachDirect: async (target, childID) => {
+      if (attachedSubagents.get(childID) === target) attachedSubagents.delete(childID);
+      const parentID = vars.sessionID;
+      const address = taskSubagentAddress(parentID, childID);
+      if (address === undefined) return;
+      const topic = legacyAgentSubject(address);
+      const child = directSubagents.get(topic);
+      if (child?.target !== target) return;
+      const parked = hostAgentRoster().some(
+        (agent) =>
+          agent.id === child.agentID &&
+          agent.sessionFile === child.sessionFile &&
+          agent.status === "parked"
+      );
+      if (parked && pi.agents !== undefined) {
+        child.target = undefined;
+        return;
+      }
+      await inTopicTurns(
+        [topic],
+        async () => {
+          if (child.target === target) await releaseOnceOpen(parentID, topic, child);
+        },
+        sharedInterestTurns
+      );
+    },
+    subscribe: (target, named, saves = new FollowSaves(), askedAt = Date.now()) => {
+      const topics = expandSubscriptionTopics(named);
+      const names = new Set(named.map(normalizeSubscriptionTopic));
+      const subscribe = async (refused: ReadonlyMap<string, string>) => {
+        if (topics.length === 0) throw new Error("no topics were given");
+        const openID = vars.sessionID;
+        await nativeOf(vars)?.registry.sync();
+        const isParentOpen = sessionOpen(openID) && continuedBy(openID).includes(parentID);
+        if (!target.open() || !ledgerOpen() || !isParentOpen) {
+          throw new Error("the parent session has no open Envoy relay");
+        }
+        if (
+          topics.some(
+            (topic) => topic.startsWith(ROLE_TOPIC_PREFIX) || reachesPrivateStreamSubject("", topic)
+          )
+        ) {
+          throw new Error("a task subagent cannot subscribe to a private Envoy topic");
+        }
+        const added = topics.filter((topic) => !target.topics.has(topic));
+        const already = topics.filter((topic) => target.topics.has(topic));
+        const since = Date.now();
+        const repeated = [...target.topics]
+          .filter(([topic]) => already.includes(topic))
+          .map(([, follow]) => ({ follow, before: follow.askedAt }));
+        for (const { follow } of repeated) follow.askedAt = askedAt;
+        for (const topic of added) target.topics.set(topic, { since, askedAt, isAsked: false });
+        const newlyAsked = [...target.topics].filter(
+          ([topic, { isAsked }]) => names.has(topic) && !isAsked
+        );
+        for (const [, follow] of newlyAsked) follow.isAsked = true;
+        subagentTargets.set(target, parentID);
+        vars.hasRelayedSubagentTopics = true;
+        try {
+          await saves.settle(ledgerFollowedChanged());
+          if (!target.open() || !sessionOpen(openID))
+            throw new Error("the subscribing session closed");
+          const answer = await registerSession();
+          if (!target.open() || !sessionOpen(openID))
+            throw new Error("the subscribing session closed");
+          return {
+            answer,
+            added: added.filter((topic) => target.topics.has(topic)),
+            already: already.filter((topic) => target.topics.has(topic)),
+            refused: new Map([...refused].filter(([topic]) => topics.includes(topic))),
+          };
+        } catch (error) {
+          for (const { follow, before } of repeated) follow.askedAt = before;
+          for (const [, follow] of newlyAsked) follow.isAsked = false;
+          const uncovered = newlyAsked.flatMap(([topic]) =>
+            target.topics.has(`${topic}.>`) ? [] : [topic]
+          );
+          const ended = [...added, ...uncovered];
+          await removeSubagentTopics(target, ended, saves).catch((failure: unknown) => {
+            logger.warn("envoy: could not release a failed subagent subscription", {
+              error: messageFor(failure),
+            });
+          });
+          throw error;
+        }
+      };
+      return inTopicTurns(
+        topics,
+        () => refusedFollows.during(subscribe),
+        sharedInterestTurns,
+        saves
+      );
+    },
+    unsubscribe(target, named, saves) {
+      return inTopicTurns(
+        expandSubscriptionTopics(named),
+        () => removeSubagentTopics(target, endedOfSubagent(target, named), saves),
+        sharedInterestTurns,
+        saves
+      );
+    },
+  });
+  later.makeSubagentTopicRelay = makeSubagentTopicRelay;
+
+  const removeSubagentTopics = async (
+    target: SubagentTopicTarget,
+    topics: readonly string[],
+    saves?: FollowSaves
+  ): Promise<string[]> => {
+    if (!subagentTargets.has(target)) return [];
+    const parentID = vars.sessionID;
+    const isOpen = openTargets().includes(target);
+    const removed = topics.filter((topic) => target.topics.delete(topic));
+    if (target.topics.size === 0) subagentTargets.delete(target);
+    if (removed.length === 0 || vars.shuttingDown || !isOpen || !sessionOpen(parentID))
+      return removed;
+    for (const topic of removed) pendingSubagentRemovals.add(topic);
+    await releaseSubagentInterests(parentID, removed, saves);
+    return removed;
+  };
+
+  const releaseSubagentInterests = async (
+    parentID: string,
+    topics: readonly string[],
+    saves = new FollowSaves()
+  ): Promise<void> => {
+    await registrations.onWire(parentID);
+    if (vars.shuttingDown || !sessionOpen(parentID)) return;
+    const isFollowed = (topic: string): boolean =>
+      parentTopicHeld(topic) ||
+      parentTopicHeld(topic, drainingFollows) ||
+      childTopicHeld(topic) ||
+      topicTurns.isAwaited(topic);
+    const owed = topics.filter((topic) => pendingSubagentRemovals.has(topic));
+    topicTurns.remove(owed.filter((topic) => !isFollowed(topic)));
+    const { stayed, error } = await releaseFollows(parentID, {
+      topics: owed,
+      isFollowed,
+      cleared: async (released) => {
+        if (vars.shuttingDown || !sessionOpen(parentID)) return;
+        for (const topic of released) pendingSubagentRemovals.delete(topic);
+        vars.relay?.delivery.unfollow(released);
+        await saves.settle(ledger?.released(released));
+      },
+    });
+    if (error !== undefined) throw error;
+    if (!sessionOpen(parentID)) return;
+    for (const topic of stayed) {
+      if (!topicTurns.isAwaited(topic)) pendingSubagentRemovals.delete(topic);
+    }
+  };
+  later.releaseSubagentInterests = releaseSubagentInterests;
+  later.removeSubagentTopics = removeSubagentTopics;
+
+  const subagentInbox = new SubagentInbox({
+    context: () => vars.subagentContext,
+    open: () => !vars.shuttingDown,
+    send: (content, details) =>
+      pi.sendMessage(
+        { customType: ENVOY_MESSAGE, content, display: true, details },
+        { deliverAs: "aside", triggerTurn: true }
+      ),
+    notice: (content) => showSubagentNotice(pi, vars.subagentContext, content),
+    log: (message) => logger.info(message),
+  });
+  later.subagentInbox = subagentInbox;
+  const subagentTopicTarget: SubagentTopicTarget = {
+    topics: new Map(),
+    open: () => !vars.shuttingDown,
+    notice: (text) => showSubagentNotice(pi, vars.subagentContext, text),
+    deliver: async (frame, direct) => {
+      const rendered = direct ?? renderInbound(frame.data, vars.subagentID, frame.subject);
+      if (rendered.skip || rendered.delivery !== undefined) return;
+      const identity = direct?.subagentIdentity ?? frameIdentity(vars.subagentID, rendered, frame);
+      try {
+        await subagentInbox.deliver(
+          identity,
+          rendered.content,
+          direct && { mayBeRepeat: direct.mayBeRepeat === true }
+        );
+        if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
+      } catch (error) {
+        if (direct !== undefined || childRefusalOf(error) === "at-work") throw error;
+        scrubbedHostLogger.warn("envoy: a topic event could not be written to its subagent", {
+          sessionID: vars.subagentID,
+          subject: frame.subject,
+          error: messageFor(error),
+        });
+      }
+    },
+  };
+
   const replyAddress = async (
     context: SessionIdentityContext,
     liveSessionID = "",
-    subagent?: boolean
+    subagent?: boolean,
+    signal?: AbortSignal
   ): Promise<string> => {
-    if (sessionID !== "") return liveSessionID || sessionID;
+    if (vars.sessionID !== "") return liveSessionID || vars.sessionID;
     if (!(subagent ?? (await isSubagent(context)))) return liveSessionID;
-    return resolveEnvoySession(context.sessionManager.getSessionFile());
+    if (vars.workerDirectReply !== undefined) return vars.workerDirectReply.address();
+    vars.parentTopicRelay ??= resolveSubagentTopicRelay(
+      context.sessionManager.getSessionFile(),
+      vars.subagentID
+    );
+    const address = await vars.parentTopicRelay?.directAddress(
+      subagentTopicTarget,
+      vars.subagentID,
+      new FollowSaves(signal)
+    );
+    return address ?? "";
   };
 
-  pi.on("session_start", async (_event, context) => {
-    if (await isSubagent(context)) return;
-    // The host's exit stops this session as its `session_shutdown` does (`stopSession`): in RPC
-    // mode a SIGTERM emits no `session_shutdown`. Once per instance, and never for a subagent's,
-    // which registers nothing. `exitOnly` keeps a cleanup pass the process lives on from it.
-    cancelStopAtExit ??= postmortem.register("pi-envoy-session-stop", () => stopSession(context), {
-      exitOnly: true,
-    });
-    bindDispatchSession(context.sessionManager.getSessionId());
-    restoreLocalSessionState(context);
-    lastHeard = context.sessionManager.getSessionId();
-    if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
-    if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
-    await askgateLoad;
-    for (const notice of askgateNotices) notify(context, `envoy: ${notice}`, "warning");
-    if (!inbound) return;
-    let established = false;
-    const establish = async (): Promise<void> => {
-      await reconcile(context);
-      established = true;
+  return { isSubagent, subagentInbox, subagentTopicTarget, replyAddress };
+}
+
+type SubagentRelaysPart = ReturnType<typeof installSubagentRelays>;
+
+function notifyAskNudgeProblems(
+  scope: Pick<EnvoyExtensionSetup, "notify" | "askNudge"> &
+    Pick<AskNudgeSettingsPart, "askNudgeState" | "askNudgeEnvironmentError"> & {
+      readonly context: SessionContext;
+    }
+): void {
+  const { notify, askNudge, askNudgeState, askNudgeEnvironmentError, context } = scope;
+  if (askNudge.error !== null) {
+    notify(context, `envoy: ${askNudge.error}; ${askNudgeState}`, "warning");
+  }
+  if (askNudgeEnvironmentError !== null) {
+    notify(context, `envoy: ${askNudgeEnvironmentError}; ${askNudgeState}`, "warning");
+  }
+}
+
+function refreshAgentStreamOnRebind(
+  scope: Pick<
+    AgentStreamPart,
+    "refreshAgentStreamBranch" | "settleAgentStreamTurn" | "publishAgentStreamTurn"
+  > & {
+    readonly host: string;
+    readonly context: SessionContext;
+    readonly reason: SessionSwitchReason | undefined;
+  }
+): void {
+  const {
+    refreshAgentStreamBranch,
+    settleAgentStreamTurn,
+    publishAgentStreamTurn,
+    host,
+    context,
+    reason,
+  } = scope;
+  refreshAgentStreamBranch(host, context);
+  if (reason !== undefined) {
+    settleAgentStreamTurn();
+    publishAgentStreamTurn(host);
+  }
+}
+
+function refreshAgentStreamOnTree(
+  scope: Pick<HostSessionPart, "sessionOpen"> &
+    Pick<AgentStreamPart, "refreshAgentStreamBranch" | "recordStreamBranchEvents"> & {
+      readonly vars: EnvoyExtensionState;
+      readonly context: SessionContext;
+    }
+): void {
+  const { vars, sessionOpen, refreshAgentStreamBranch, recordStreamBranchEvents, context } = scope;
+  if (!vars.shuttingDown) {
+    const session = context.sessionManager.getSessionId();
+    if (sessionOpen(session)) {
+      sessionRecords({ vars, session })?.branchMoved();
+      refreshAgentStreamBranch(session, context, undefined, true);
+    }
+    recordStreamBranchEvents(session, context);
+  }
+}
+
+function stopRuntimeSubscription(scope: { readonly vars: EnvoyExtensionState }): void {
+  const { vars } = scope;
+  vars.unsubscribeRuntime?.();
+  vars.unsubscribeRuntime = undefined;
+}
+
+function stopShellCommands(
+  scope: Pick<
+    PersonTurnsPart,
+    "returnedShells" | "cancelReturnedShell" | "stopRunningShellCommands"
+  >
+): Promise<void> {
+  const { returnedShells, cancelReturnedShell, stopRunningShellCommands } = scope;
+  for (const key of returnedShells.keys()) cancelReturnedShell(key);
+  return stopRunningShellCommands();
+}
+
+function moveClaimInstanceFirst(
+  scope: Pick<EnvoyExtensionSetup, "publishedInterface"> &
+    Pick<RoleClaimInstancePart, "claimInstance">
+): void {
+  const { publishedInterface, claimInstance } = scope;
+  if (publishedInterface !== undefined) {
+    const { instances } = publishedInterface.roleClaim;
+    const bound = instances.indexOf(claimInstance);
+    if (bound !== -1) instances.unshift(...instances.splice(bound, 1));
+  }
+}
+
+function dispatchRepliesSettled(
+  scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts" | "movedSendReplies"> &
+    Pick<PersonTurnsPart, "movedBtwReplies" | "returnedCommandReplies" | "answers">
+): Promise<PromiseSettledResult<unknown>[]> {
+  const { acceptingDispatchAttempts, movedSendReplies, movedBtwReplies, returnedCommandReplies } =
+    scope;
+  return Promise.allSettled(acceptingDispatchAttempts.values()).then(() =>
+    Promise.allSettled([
+      ...movedSendReplies,
+      ...movedBtwReplies.values(),
+      ...returnedCommandReplies,
+      ...scope.answers.values(),
+    ])
+  );
+}
+
+function forgetAgentStreams(
+  scope: Pick<AgentStreamPublishersPart, "agentStreams" | "restoredAgentStreams"> &
+    Pick<AgentStreamPart, "forgetAgentStreamContext"> & {
+      readonly vars: EnvoyExtensionState;
+      readonly context: SessionContext;
+    }
+): void {
+  const { vars, agentStreams, restoredAgentStreams, forgetAgentStreamContext, context } = scope;
+  vars.agentStreamControl = undefined;
+  vars.agentStreamControlSession = "";
+  const liveSessionID = context.sessionManager.getSessionId();
+  forgetAgentStreamContext();
+  agentStreams.clear();
+  restoredAgentStreams.clear();
+  forgetShownPictures(vars.sessionID);
+  if (liveSessionID !== vars.sessionID) forgetShownPictures(liveSessionID);
+}
+
+function dropClaimInstance(
+  scope: Pick<EnvoyExtensionSetup, "publishedInterface"> &
+    Pick<HostSessionPart, "hostSessionID"> &
+    Pick<RoleClaimInstancePart, "claimInstance">
+): void {
+  const { publishedInterface, hostSessionID, claimInstance } = scope;
+  if (publishedInterface !== undefined && hostSessionID() === "") {
+    const bound = publishedInterface.roleClaim.instances.indexOf(claimInstance);
+    if (bound !== -1) publishedInterface.roleClaim.instances.splice(bound, 1);
+  }
+}
+
+function installSessionLifecycle(
+  scope: EnvoyExtensionSetup &
+    AskNudgeSettingsPart &
+    EnvoyClientPart &
+    DispatchTurnsAndAsksPart &
+    SessionRestorePart &
+    DispatchSessionPart &
+    CardsPart &
+    PersonTurnsPart &
+    DeliveryPart &
+    AgentStreamPublishersPart &
+    AgentStreamPart &
+    HostSessionPart &
+    RegistrationPart &
+    ReconcilePart &
+    SessionWaysPart &
+    RoleClaimInstancePart &
+    SubagentRelaysPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    notify,
+    publishedInterface,
+    inbound,
+    startNotice,
+    askNudge,
+    askNudgeState,
+    askNudgeEnvironmentError,
+    active,
+    lacksRelay,
+    brokerServers,
+    leaveWay,
+    closeWays,
+    recordOwner,
+    continuedBy,
+    acceptingDispatchAttempts,
+    movedSendReplies,
+    restoreLocalSessionState,
+    bindDispatchSession,
+    cardWake,
+    answers,
+    stopRunningShellCommands,
+    returnedCommandReplies,
+    returnedShells,
+    cancelReturnedShell,
+    movedBtwReplies,
+    followed,
+    parentFollowSince,
+    clearSubagentTopics,
+    unanswered,
+    within,
+    closeRelay,
+    agentStreams,
+    restoredAgentStreams,
+    transcriptSources,
+    refreshAgentStreamBranch,
+    recordStreamBranchEvents,
+    forgetAgentStreamContext,
+    publishAgentStreamTurn,
+    settleAgentStreamTurn,
+    hostSessionID,
+    sessionOpen,
+    roleTopics,
+    sessionRoleRefusal,
+    registrationState,
+    deregisterSession,
+    registrations,
+    tmuxPlaces,
+    recordedRole,
+    noteMove,
+    reconcileNow,
+    stopHeartbeat,
+    claimInstance,
+    isSubagent,
+    subagentInbox,
+    subagentTopicTarget,
+    agentStreamWork,
+    stopAgentStreamWork,
+  } = scope;
+  let cancelStartupRetry: (() => void) | undefined;
+  const stopStartupRetry = (): void => {
+    cancelStartupRetry?.();
+    cancelStartupRetry = undefined;
+  };
+
+  const reportRegistrationFailure = (
+    context: SessionContext,
+    error: unknown,
+    phase: "start" | "rebind"
+  ): void => {
+    const line = (reason: string) =>
+      phase === "start"
+        ? `envoy: this session is not registered (${reason}); retrying in the background`
+        : `envoy: rebind failed (${reason}); ${registrations.retryingText("will recover on reconnect")}`;
+    const warnOperator = (text: string) => {
+      logger.warn(text);
+      notify(context, text, "warning");
     };
+    if (needsOperatorNotice(error)) {
+      warnOperator(line(messageFor(error)));
+      return;
+    }
+    if (error instanceof RegistrationError && error.cause instanceof NoRelaySubjectError) {
+      const pass = vars.passFailure;
+      if (pass === undefined || pass.sessionID !== vars.sessionID) {
+        logger.info(line(messageFor(error)));
+        return;
+      }
+      const text = line(`because its relay subject could not be opened: ${pass.text}`);
+      if (!(pass.error instanceof LoggableError)) logger.warn(text);
+      else if (isOperatorCredentialFailure(pass.error.cause)) warnOperator(text);
+      else logger.info(text);
+      return;
+    }
+    const text = line(messageFor(error));
+    if (
+      error instanceof RecordsUnavailableError ||
+      (error instanceof InboundError && error.cause instanceof LoggableError)
+    )
+      logger.info(text);
+    else if (phase === "rebind" || error instanceof InboundError) logger.warn(text);
+    else logger.info(text);
+  };
+
+  const registerAtStart = async (context: SessionContext, released: () => void): Promise<void> => {
+    const { session } = registrations.visit();
+    const began = registrations.sent();
+    let failedAtRegistration = false;
     try {
-      await establish();
+      const completed = await registrationState.passes.run((handle) => {
+        handle.onStartReleased(released);
+        return reconcileNow(context, {}, handle);
+      });
+      if (completed !== undefined || registrations.acceptedAfter(began)) return;
+      failedAtRegistration = true;
     } catch (error) {
-      // A pass that fails once the stop has begun is no outage: the stop deletes the record next,
-      // so the pane is told nothing and no retry is armed (R24 of dispatch://INFRA-3589).
-      if (shuttingDown) return;
-      // Whatever the pass failed at: the NATS connection it dials, the relay subject it opens
-      // for the session's consumer, or the registration the listener refused or may not have
-      // recorded. The session runs either way. Until a pass gets through, a message reaches it
-      // only from a consumer a registration already made whose relay subject is still open: the
-      // consumer of an accepted registration, or the one the listener made before it answered a
-      // bus-outage 503 (`isBusUnanswered`).
-      notify(
-        context,
-        `envoy: this session is not registered (${messageFor(error)}); retrying in the background`,
-        "warning"
-      );
-      let attempting = false;
-      context.setInterval(() => {
-        // A tick once the stop has begun starts no pass: the stop deletes the record next.
-        if (established || attempting || shuttingDown) return;
+      if (vars.shuttingDown || registrations.visit().session !== session) return;
+      reportRegistrationFailure(context, error, "start");
+      failedAtRegistration = error instanceof RegistrationError;
+    }
+    if (vars.shuttingDown || registrations.visit().session !== session) return;
+    let established = false;
+    let attempting = false;
+    const accepted = (): boolean => failedAtRegistration && registrations.acceptedAfter(began);
+    const registered = (): void => {
+      if (vars.shuttingDown) return;
+      established = true;
+      stopStartupRetry();
+      logger.info("envoy: this session is registered");
+    };
+    stopStartupRetry();
+    // Until the session is registered, its inbound route is owed, so this retry counts in
+    // Oh My Pi's pendingWork() until a registration is accepted.
+    cancelStartupRetry = countedInterval(
+      context,
+      () => {
+        if (established || attempting || vars.shuttingDown) return;
+        if (accepted()) {
+          registered();
+          return;
+        }
         attempting = true;
-        void establish()
-          // A pass that ends once the stop began says nothing (the tell gate): it registered
-          // nothing, or the stop deletes the record it wrote.
-          .then(() => notify(context, "envoy: this session is registered", "warning"))
-          // Quiet on purpose: the initial warning disclosed the outage, and a
-          // fresh warning every retry tick would spam the session.
+        void registrationState.passes
+          .run((handle) =>
+            reconcileNow(context, failedAtRegistration ? { registeredSince: began } : {}, handle)
+          )
+          .then((completed) => {
+            if (failedAtRegistration ? accepted() : completed !== undefined) {
+              registered();
+            }
+          })
           .catch(() => undefined)
           .finally(() => {
             attempting = false;
           });
-      }, NATS_RETRY_INTERVAL_MS);
+      },
+      NATS_RETRY_INTERVAL_MS
+    );
+  };
+
+  pi.on("session_start", async (_event, context) => {
+    if (await isSubagent(context)) {
+      vars.subagentID = context.sessionManager.getSessionId();
+      vars.subagentContext = context;
+      const sessionFile = context.sessionManager.getSessionFile();
+      vars.parentTopicRelay = resolveSubagentTopicRelay(sessionFile, vars.subagentID);
+      vars.workerDirectReply = createWorkerDirectReplyLink(
+        sessionFile,
+        vars.subagentID,
+        subagentTopicTarget
+      );
+      vars.parentTopicRelay?.attachDirect(subagentTopicTarget, vars.subagentID);
+      void later.admission.started(context, true);
+      return;
     }
+    writeHeldEntries(
+      (customType, data) => pi.appendEntry(customType, data),
+      vars.heldEntries,
+      context.sessionManager.getSessionId(),
+      (customType, error) =>
+        logger.warn("envoy: a held session entry could not be written", {
+          customType,
+          error: messageFor(error),
+        })
+    );
+    void later.admission.started(context, false);
+    cancelStopAtExit ??= postmortem.register("pi-envoy-session-stop", () => stopSession(context), {
+      exitOnly: true,
+    });
+    bindDispatchSession(context.sessionManager.getSessionId());
+    restoreLocalSessionState(context, true);
+    later.checkIns.start(context);
+    transcriptSources.began(context.sessionManager);
+    vars.lastHeard = context.sessionManager.getSessionId();
+    if (startNotice !== "") notify(context, `envoy: ${startNotice}`, "warning");
+    notifyAskNudgeProblems({ notify, askNudge, askNudgeState, askNudgeEnvironmentError, context });
+    if (roleTopics.error !== undefined) notify(context, `envoy: ${roleTopics.error}`, "warning");
+    if (!inbound) return;
+    const session = context.sessionManager.getSessionId();
+    const releasing = Promise.withResolvers<boolean>();
+    const registering = registerAtStart(context, () => releasing.resolve(false));
+    try {
+      if (await Promise.race([registering.then(() => true), releasing.promise])) return;
+    } finally {
+      if (!vars.shuttingDown && context.sessionManager.getSessionId() === session)
+        later.cardWake.resumed(context, session);
+    }
+    void registering.catch((error: unknown) =>
+      logger.warn("envoy: the start's registration failed after the start ended", {
+        error: messageFor(error),
+      })
+    );
   });
 
-  // Whether a switch carries the session on (a fork, a branch) rather than replace it (`/new`, a
-  // resume): what the session it opens continues, and so what the frame drop delivers.
   const carriesSession = (reason: SessionSwitchReason | undefined): boolean =>
     reason !== "new" && reason !== "resume";
+  later.carriesSession = carriesSession;
 
-  // A session event: learn what the session the host is on continues, take its id at once (its
-  // tools and messages name it from here on), end at once a role its records rule out, then
-  // converge in a pass, which may claim again a role the listener refused that session before.
-  // `subagent` is whether the context is a subagent's, when the caller already asked
-  // (`rebindDispatch`): the check then runs once per event.
   const rebind = async (
     reason: SessionSwitchReason | undefined,
     context: SessionContext,
     subagent?: boolean
   ): Promise<void> => {
-    // The cards a check was armed for belong to the session the host left.
     cardWake.cancel();
-    // A session event once the stop has begun moves nothing (R24 of dispatch://INFRA-3589): it
-    // would deregister the session the host left, end a role and run a pass, and the stop hands
-    // the roles back and deletes the record next. The stop is read before the subagent check too,
-    // which can publish the transcript and log a failed publish outside the tell gate, and again
-    // after its wait.
-    if (shuttingDown || (subagent ?? (await isSubagent(context))) || shuttingDown) return;
+    if (vars.shuttingDown || (subagent ?? (await isSubagent(context))) || vars.shuttingDown) return;
     const host = context.sessionManager.getSessionId();
     noteMove(host, { kind: reason });
-    lastHeard = host;
+    vars.lastHeard = host;
     registrationState.clearRefusal(host);
-    if (sessionID !== host) restoreLocalSessionState(context);
-    // Ends at once a role the host session's own records rule out, so the new session never
-    // takes the old role's notices while an earlier pass finishes; the pass hands the hold back.
-    // Only a record this process acts on ends anything (`recordedRole`): a release another
-    // process wrote on this transcript ends no role this one holds. The launch's role ends here
-    // too, as a recorded release would end it, when the launch did not name this session: a fork
-    // or a branch carries the named session's record of it, and would otherwise follow its notice
-    // subjects until its first pass, which waits on its registration.
+    const openingFor = vars.openingRecords?.binding.sessionId;
+    if (
+      (vars.relay !== undefined && vars.relay.sessionID !== host) ||
+      (openingFor !== undefined && openingFor !== host)
+    )
+      closeRelay();
+    if (vars.sessionID !== host) {
+      restoreLocalSessionState(context);
+    } else {
+      vars.activeSessionContext = context;
+      refreshAgentStreamOnRebind({
+        refreshAgentStreamBranch,
+        settleAgentStreamTurn,
+        publishAgentStreamTurn,
+        host,
+        context,
+        reason,
+      });
+      agentStreamWork.restore(() => context.sessionManager.getBranch?.() ?? [], false);
+    }
     const held = registrationState.heldRole();
     const launchRoleRefused = held !== undefined && sessionRoleRefusal(host, held) !== undefined;
     registrationState.endUnwantedRole(
       host,
-      launchRoleRefused ? null : recordedRole(context.sessionManager.getBranch?.() ?? []),
+      launchRoleRefused ? null : recordedRole(host, context.sessionManager.getBranch?.() ?? []),
       continuedBy(host)
     );
-    // With inbound messages off the session opens no agent subject; a heartbeat's pass, when a
-    // claimed role runs one, registers it and hands back what the event ended.
     if (!inbound) return;
-    try {
-      await reconcile(context);
-    } catch (error) {
-      // A switch during a network outage must degrade, not fail the handler; the heartbeat's next
-      // pass or the NATS client's own reconnect converges.
-      notify(
-        context,
-        `envoy: rebind failed (${messageFor(error)}); will recover on reconnect`,
-        "warning"
+    if (reason === "resume") cardWake.resumed(context, host);
+    const { session } = registrations.visit();
+    const releasing = Promise.withResolvers<void>();
+    let released = false;
+    const reconciling = registrationState.passes
+      .run((handle) => {
+        handle.onStartReleased(() => {
+          released = true;
+          releasing.resolve();
+        });
+        return reconcileNow(context, {}, handle);
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          if (released && (vars.shuttingDown || registrations.visit().session !== session)) return;
+          reportRegistrationFailure(context, error, "rebind");
+        }
       );
-    }
+    await Promise.race([reconciling, releasing.promise]);
   };
 
-  // Only a switch reports why the session changed; a branch or a tree
-  // navigation carries no reason at all. A switch and a branch change the id the `dispatch`
-  // command names; Oh My Pi refreshes the shell's environment after those two, and never after
-  // a tree navigation, which keeps the session's id.
   const rebindDispatch = async (
     reason: SessionSwitchReason | undefined,
     context: SessionContext
   ): Promise<void> => {
-    // The stop is read before the subagent check, as `rebind` reads it, and again after its wait.
-    // The answer goes on to `rebind`, which asks nothing again.
-    const subagent = shuttingDown ? undefined : await isSubagent(context);
-    if (subagent === false && !shuttingDown) {
-      bindDispatchSession(context.sessionManager.getSessionId(), context.ui);
+    const subagent = vars.shuttingDown ? undefined : await isSubagent(context);
+    if (subagent === false && !vars.shuttingDown) {
+      bindDispatchSession(context.sessionManager.getSessionId());
+      later.checkIns.start(context);
     }
     await rebind(reason, context, subagent);
   };
+  let replacing: readonly string[] = [];
+  const noteReplaced = ({ sessionManager }: SessionContext): void => {
+    const note = { session_id: sessionManager.getSessionId(), replaced: [...replacing] };
+    replacing = [];
+    if (note.replaced.length === 0) return;
+    try {
+      pi.appendEntry(REPLACED_SESSIONS_ENTRY, note satisfies ReplacedSessions);
+    } catch (error) {
+      logger.warn("envoy: the new session does not name the one that it replaces", {
+        error: messageFor(error),
+        sessionID: note.session_id,
+      });
+    }
+  };
   pi.on("session_switch", (event, context) => {
+    later.admission.switched(context);
+    if (event.reason === "new") {
+      transcriptSources.began(context.sessionManager);
+      noteReplaced(context);
+    }
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
   });
-  pi.on("session_branch", (_event, context) => rebindDispatch(undefined, context));
-  pi.on("session_tree", (_event, context) => rebind(undefined, context));
-  // Oh My Pi emits these before it moves its session manager: the session the host leaves and
-  // why, which the next pass reads once the host has moved (`noteMove`). A subagent's instance and
-  // a session the host has yet to give an id have nothing to leave. A switch another extension
-  // cancels changes nothing: the host's id never moves, so the announcement teaches nothing.
+  pi.on("session_branch", (_event, context) => {
+    transcriptSources.branched(context.sessionManager);
+    return rebindDispatch(undefined, context);
+  });
+  pi.on("session_tree", (_event, context) => {
+    refreshAgentStreamOnTree({
+      vars,
+      sessionOpen,
+      refreshAgentStreamBranch,
+      recordStreamBranchEvents,
+      context,
+    });
+    return rebind(undefined, context);
+  });
   const announce = (reason: SessionSwitchReason | undefined, context: SessionContext): void => {
+    agentStreamWork.switching(reason);
     cardWake.cancel();
     const from = context.sessionManager.getSessionId();
-    // An earlier announcement whose move came with no event and no pass since is learned from now,
-    // before this one replaces it.
     noteMove(from);
-    if (from === "" || sessionID === "") return;
-    announced = { from, reason };
+    if (from === "" || vars.sessionID === "") return;
+    vars.announced = { from, reason };
   };
-  pi.on("session_before_switch", async (event, context) => announce(event.reason, context));
-  pi.on("session_before_branch", async (_event, context) => announce(undefined, context));
+  const lastFollowsSaved = ({
+    undone,
+    owed,
+  }: Partial<ReturnType<EnvoyExtensionLater["pendingFollowSubjects"]>> = {}): Promise<void> =>
+    settledWithin(Promise.resolve(later.ledger?.leave(undone, owed)), SHUTDOWN_SETTLE_MS);
+  pi.on("session_before_switch", async (event, context) => {
+    const { sessionManager } = context;
+    const from = sessionManager.getSessionId();
+    replacing =
+      event.reason === "new" && brokerServers !== undefined && from !== ""
+        ? [from, ...replacedSessionsIn(sessionManager.getEntries(), from)]
+        : [];
+    const saved = lastFollowsSaved(later.pendingFollowSubjects());
+    announce(event.reason, context);
+    await Promise.all([saved, leaveWay()]);
+  });
+  pi.on("session_before_branch", async (_event, context) => {
+    const saved = lastFollowsSaved(later.pendingFollowSubjects());
+    announce(undefined, context);
+    await Promise.all([saved, leaveWay()]);
+  });
 
-  // Gives back at the listener each role claim this process holds, before the stop deletes the
-  // session's record, so the session's next process claims the role at once: the listener
-  // grants a claim under this session id to another process only once this one's claim is no
-  // longer renewed inside the live window. The release names this process
-  // (`handBackAllHolds`), so it frees no claim another process made. It gets its share of the
-  // stop (`SHUTDOWN_RELEASE_MS`); one that has not answered by then is left, and the stop goes
-  // on to the DELETE. The claim then waits out the live window. Its lines are the stop's own, so
-  // they go to the host's logger with no tell gate (`scrubbedHostLogger`), as the hand-back's do.
   const releaseRoleClaims = async (): Promise<void> => {
     if (active === undefined) return;
     try {
@@ -5326,26 +12577,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     } catch (error) {
       scrubbedHostLogger.warn(
         "envoy: the listener did not answer the release of the role claims in time",
-        { sessionID, error: messageFor(error) }
+        { sessionID: vars.sessionID, error: messageFor(error) }
       );
     }
   };
 
-  // The stop of this instance's session, run once (`stopSession`) whichever end of the host
-  // reaches it first. One end is the host's `session_shutdown`. The other is the host's own exit
-  // callbacks (`postmortem` of `@oh-my-pi/pi-utils`, the host's module), which Oh My Pi runs and
-  // waits for on a SIGTERM, a SIGINT, a SIGHUP, a quit and a fatal error before the process
-  // exits: `session_start` adds this stop to them (`cancelStopAtExit`). In RPC mode, which a
-  // Legion pane runs, the exit disposes no session, so a SIGTERM emits no `session_shutdown`,
-  // and this callback is the stop. The interactive mode disposes the session from an exit
-  // callback of its own, so there both ends come together, and the second waits for the stop
-  // the first began. A `/new`, a fork and a branch are no stop: they move this instance to
-  // another session and reach neither end, so this stop and its release do not run for them.
-  // The session the host left is deregistered on its own (`deregisterSession`, from
-  // `restoreLocalSessionState`). A `task` subagent's instance runs this stop at its own
-  // `session_shutdown`, but it holds no role and registered nothing, so it sends the listener
-  // nothing: its hand-back finds no hold (`handBackAllHolds`), and its `sessionID` is empty, so
-  // `deregisterSession` returns at once.
   let stopping: Promise<void> | undefined;
   let cancelStopAtExit: (() => void) | undefined;
   const stopSession = (context: SessionContext): Promise<void> => {
@@ -5354,324 +12590,367 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const shutDownSession = async (context: SessionContext): Promise<void> => {
+    later.checkIns.stop();
+    const saved = lastFollowsSaved();
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;
-    shuttingDown = true;
-    // A reading still away answers nobody from here on: the DELETE below is what the session
-    // leaves behind, and a place written after it would be a registration the heartbeat has
-    // stopped refreshing (dispatch://INFRA-392).
+    stopAgentStreamWork();
+    stopRuntimeSubscription({ vars });
+    vars.shuttingDown = true;
+    stopStartupRetry();
+    stopHeartbeat();
+    later.unwritten.stopHandBack();
+    registrations.stop();
+    clearSubagentTopics();
+    settleAgentStreamTurn();
     tmuxPlaces.shutDown();
     cardWake.cancel();
-    // A person's `!command` runs in a process group of its own, which outlives this process
-    // unless something kills it: the session that was asked for it is going, so it goes too,
-    // with what it printed never answered. Every one of them: this process serves one session
-    // at a time, and a command of the session the host left runs on until it is killed here. A
-    // `!` that arrives from here on is refused saying so (`runShellCommandTurn`).
-    for (const running of runningShellCommands.values()) running.stop();
-    // The instance stays on the role-claim bridge, stopped, after this stop too: a claim or a
-    // role-bound notice subscription the bridge routes to this session from here on is refused
-    // naming the stop (`refuseBridgeWhileStopping`). The bridge never answers that it has no
-    // instance for this session, and never hands its claim to another instance. The instance moves
-    // to the front of the bridge's list, so the bridge's fallback for a session no instance serves
-    // (`instances.at(-1)`) reaches a live instance where one is bound.
-    if (publishedInterface !== undefined) {
-      const { instances } = publishedInterface.roleClaim;
-      const bound = instances.indexOf(claimInstance);
-      if (bound !== -1) instances.unshift(...instances.splice(bound, 1));
-    }
-    // This session is about to deregister with the listener, so it stops being an address a
-    // reply can reach: a subagent still running in this process must report none rather than
-    // name it, and a dead entry must not be what makes some other session ambiguous.
-    recordedSessionKey = recordEnvoySession({
-      previousKey: recordedSessionKey,
+    const shells = stopShellCommands({
+      returnedShells,
+      cancelReturnedShell,
+      stopRunningShellCommands,
+    });
+    moveClaimInstanceFirst({ publishedInterface, claimInstance });
+    vars.recordedSessionKey = recordEnvoySession({
+      previousKey: vars.recordedSessionKey,
       sessionFile: undefined,
       sessionID: "",
+      hostRoster: hostAgentRoster,
+      owner: recordOwner,
     });
-    // The relay's unsettled frames go back to the listener before the connection drains.
+    const isRegistered = !lacksRelay();
     closeRelay();
-    // The process ends, and with it every record it keeps live; removing them, and its store, is
-    // tidiness (a dead process's record is inert). Only the instance that wrote records has any.
-    if (askgateOwner !== undefined && askgateRecords.size > 0) {
-      for (const dir of askgateRecords) {
-        try {
-          dropAskgateRecord(dir, askgateOwner);
-        } catch {
-          // A record left behind names a process that is gone.
-        }
-      }
-      askgateRecords.clear();
-      clearInterval(askgateBeat);
-      askgateBeat = undefined;
-      closeStore(askgateOwner.store);
-    }
-    // The token keeper stops before the drain: a renewal it ran on a draining connection would be
-    // refused and warned about as a failure, at a stop nobody asked to be warned of.
-    stopInboundKeeper();
+    scope.admission.open();
+    vars.stopInboundKeeper();
     const deadline = Promise.withResolvers<void>();
     const endsAt = Date.now() + SHUTDOWN_DEADLINE_MS;
     const timer = setTimeout(deadline.resolve, SHUTDOWN_DEADLINE_MS);
     try {
-      // The role claims go back first (`releaseRoleClaims`), and the record only after them: the
-      // DELETE goes once the release answered or its share of the deadline ran out. The
-      // heartbeat has stopped and every registration is refused (`shuttingDown`,
-      // `sendRegistration`), so no new registration starts; one already on the wire is waited
-      // out before the DELETE, or it would land behind it and leave the session registered with
-      // nobody heartbeating it. That wait takes `SHUTDOWN_SETTLE_MS` here rather
-      // than the whole of `REGISTRATION_SETTLE_MS`, which is longer than the deadline
-      // below: the DELETE has to be on the wire before the host abandons this stop, since a
-      // record left behind outlives the process by the gone horizon. The DELETE gets what is left
-      // of the deadline once the release is done (`endsAt`), so a broker credential still waiting
-      // on a trade leaves it time to go without one. The drain starts beside the deregistration:
-      // it needs no listener call, and all of them share that deadline, which is what the host's
-      // own limit on a shutdown handler leaves them. A DELETE that fails or is given up at the
-      // deadline is logged at warn, naming the session (`deregisterAndDrain`), on the host's
-      // logger with no tell gate, as the release's lines are: they are the stop's own.
-      const open = connection;
-      const released = releaseRoleClaims();
-      await deregisterAndDrain({
-        sessionID,
+      const open = vars.connection;
+      const released = isRegistered ? releaseRoleClaims() : Promise.resolve();
+      const deregistered = deregisterAndDrain({
+        sessionID: vars.sessionID,
         deregistration: released.then(() =>
-          deregisterSession(sessionID, SHUTDOWN_SETTLE_MS, endsAt)
+          deregisterSession(vars.sessionID, SHUTDOWN_SETTLE_MS, endsAt)
         ),
         draining: released.then(() => open?.drain()),
         deadline: deadline.promise,
         warn: (message, context) => scrubbedHostLogger.warn(message, context),
       });
+      const replies = dispatchRepliesSettled({
+        answers,
+        acceptingDispatchAttempts,
+        movedSendReplies,
+        movedBtwReplies,
+        returnedCommandReplies,
+      });
+      const closed = deregistered.then(closeWays).catch((error: unknown) =>
+        scrubbedHostLogger.warn("envoy: the session's way to Envoy was not closed", {
+          error: messageFor(error),
+        })
+      );
+      const heldEnded = (vars.way ?? vars.stoppedRelay)?.held.end();
+      await Promise.all([
+        deregistered,
+        Promise.race([Promise.all([shells, replies, closed, heldEnded]), deadline.promise]),
+        saved,
+      ]);
     } finally {
       clearTimeout(timer);
-      connection = undefined;
-      activeSessionContext = undefined;
+      vars.way?.records.close();
+      vars.way = undefined;
+      vars.nativeMail = undefined;
+      vars.stoppedRelay?.records.close();
+      vars.stoppedRelay = undefined;
+      vars.connection = undefined;
+      vars.activeSessionContext = undefined;
       followed.clear();
+      parentFollowSince.clear();
       unanswered.clear();
-      agentStreamControl = undefined;
-      agentStreamControlSession = "";
-      // This process serves the session no longer, so what it was shown goes with it: the id this
-      // instance registered, and the host's live one, which a task subagent's tool calls carried
-      // (its instance never ran restoreLocalSessionState, so its `sessionID` stayed empty).
-      const liveSessionID = context.sessionManager.getSessionId();
-      forgetAgentStreamContext();
-      agentStreams.clear();
-      restoredAgentStreams.clear();
-      forgetShownPictures(sessionID);
-      if (liveSessionID !== sessionID) forgetShownPictures(liveSessionID);
-      // An instance that served no session (a `task` subagent's, whose `sessionID` stayed empty)
-      // leaves the role-claim bridge now: the bridge routes nothing to it by id, and kept there
-      // it would hold this instance's state for the life of the process. An instance that served
-      // a session stays on it, stopped (above).
-      if (publishedInterface !== undefined && hostSessionID() === "") {
-        const bound = publishedInterface.roleClaim.instances.indexOf(claimInstance);
-        if (bound !== -1) publishedInterface.roleClaim.instances.splice(bound, 1);
-      }
+      forgetAgentStreams({
+        vars,
+        agentStreams,
+        restoredAgentStreams,
+        forgetAgentStreamContext,
+        context,
+      });
+      dropClaimInstance({ publishedInterface, hostSessionID, claimInstance });
     }
   };
 
-  pi.on("session_shutdown", async (_event, context) => stopSession(context));
+  pi.on("session_shutdown", async (_event, context) => {
+    const stopped = stopSession(context);
+    later.admission.stopped();
+    await subagentInbox.close();
+    const worker = vars.workerDirectReply;
+    vars.workerDirectReply = undefined;
+    if (worker !== undefined) {
+      await worker.close().catch((error: unknown) =>
+        scrubbedHostLogger.warn("envoy: could not release a worker's reply address", {
+          error: messageFor(error),
+        })
+      );
+    }
+    const parent = vars.parentTopicRelay;
+    vars.parentTopicRelay = undefined;
+    if (parent !== undefined) {
+      await parent
+        .unsubscribe(subagentTopicTarget, [...subagentTopicTarget.topics.keys()])
+        .catch((error: unknown) =>
+          scrubbedHostLogger.warn("envoy: could not unregister a stopped subagent's topics", {
+            error: messageFor(error),
+          })
+        );
+      await parent.detachDirect(subagentTopicTarget, vars.subagentID).catch((error: unknown) =>
+        scrubbedHostLogger.warn("envoy: could not release a stopped subagent's reply address", {
+          error: messageFor(error),
+        })
+      );
+    }
+    await stopped;
+  });
+}
 
-  // An Envoy that is off registers no tool and no `/whoami`: there is no listener to reach. Every
-  // tool validates its own arguments inside execute (one refusal naming every problem); the host's
-  // schema check is bypassed so it cannot pre-empt that with its own wording.
+function installEnvoyToolsAndCardTimes(
+  scope: EnvoyExtensionSetup & SubagentRelaysPart,
+  later: EnvoyExtensionLater
+) {
+  const { pi, envoy, replyAddress } = scope;
+  const execute: EnvoyExtensionLater["execute"] = (...args) => later.execute(...args);
   if (envoy.enabled) {
     for (const spec of envoyToolSpecs) {
-      pi.registerTool({
-        name: spec.name,
-        label: spec.name,
-        description: spec.description,
-        parameters: schemaFor(pi, spec.operation),
-        lenientArgValidation: true,
-        execute: async (_id, parameters, _signal, _onUpdate, context) =>
-          execute(spec.operation, parameters, context),
-      });
+      pi.registerTool(
+        withoutHostIntent({
+          name: spec.name,
+          label: spec.name,
+          description: spec.description,
+          parameters: schemaFor(pi, spec.operation),
+          lenientArgValidation: true,
+          execute: async (_id, parameters, signal, _onUpdate, context) =>
+            execute(spec.operation, parameters, context, signal),
+        })
+      );
     }
     registerEnvoyWhoamiCommand(pi, replyAddress);
   }
 
-  // What people wrote to the session in the last 72 hours, as the list of
-  // `@legion/envoy-client/session-answers` renders it: the session `replyAddress` names, which is
-  // the top-level session's own and for a `task` subagent its parent's, the session it writes to
-  // Dispatch as (`DISPATCH_SESSION_ID`). Dispatch is resolved with `commands: "kept"`, so no `!`
-  // token command runs on the request path, and the read waits at most
-  // `SESSION_ANSWERS_DEADLINE_MS` before the last list read stands in. A subagent this process
-  // cannot place carries no list rather than another session's. A Dispatch with no answers route
-  // carries nothing to the model; the read's `notice`, which it gives once per session and
-  // Dispatch URL, goes to the log instead.
-  const sessionAnswersText = async (
-    context: SessionContext
-  ): Promise<CarriedAnswers | undefined> => {
-    const session = await replyAddress(context, context.sessionManager.getSessionId());
-    if (session === "") return undefined;
-    try {
-      const read = await readSessionAnswers({
-        session,
-        dispatch: (
-          await sessionDispatchSettings(CONFIG_FILE, process.env, {
-            cwd: process.cwd(),
-            commands: "kept",
-            session: currentSessionID,
-          })
-        ).dispatch,
-        env: process.env,
-        userAgent: PI_ENVOY_USER_AGENT,
-      });
-      if (read.notice !== undefined) logger.warn(`envoy: ${read.notice}`);
-      return carriedAnswers(read);
-    } catch (error) {
-      // Oh My Pi drops all a `context` handler returns when it throws, the dispatch-first skill
-      // with it, so a read that throws instead of answering with its failure line still costs
-      // only the list: it gives the failure line, with the error as its reason, which
-      // `withSessionAnswers` appends after the last message unless the newest answers message
-      // sent is a failure line already. The log says why through its failure episode
-      // (`readFailed`), once per episode as for every failed read, so nothing is logged here.
-      const reason = messageFor(error);
-      return { text: sessionAnswersFailureLine(reason), reason };
-    }
+  let readingAhead: Promise<void> = Promise.resolve();
+  const readRequestAhead = (readBranch: () => readonly unknown[] | undefined): Promise<void> => {
+    readingAhead = readingAhead
+      .then(async () => {
+        const branch = readBranch();
+        if (branch === undefined) return;
+        await readCardTimesAhead(branch);
+        await readToolStartsAhead(branch);
+      })
+      .catch(() => undefined);
+    return readingAhead;
   };
 
+  return { readRequestAhead };
+}
+
+type EnvoyToolsAndCardTimesPart = ReturnType<typeof installEnvoyToolsAndCardTimes>;
+
+function withDispatchFirstContext(
+  scope: Pick<AgentStreamPart, "recordStreamDispatchFirst"> & {
+    readonly event: ContextEvent;
+    readonly context: SessionContext;
+    readonly id: string;
+    readonly mainContext: boolean;
+    readonly aged: ReturnType<CardAges["annotate"]>;
+  }
+): ContextEventResult | undefined {
+  const { recordStreamDispatchFirst, event, context, id, mainContext, aged } = scope;
+  const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
+  if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id, context);
+  const result = withSkill ?? aged;
+  return result === undefined ? undefined : { messages: result };
+}
+
+function installContextHook(
+  scope: EnvoyExtensionSetup & CardsPart & AgentStreamPart & EnvoyToolsAndCardTimesPart,
+  vars: EnvoyExtensionState
+) {
+  const {
+    pi,
+    atStart,
+    inbound,
+    cardAges,
+    recordStreamBranchEvents,
+    recordStreamDispatchFirst,
+    readRequestAhead,
+  } = scope;
   if (atStart.dispatch.enabled || inbound) {
-    // Every card in a request says when this session got it, beside when it was sent
-    // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp
-    // for the present time. Every session that reaches Dispatch, Legion panes and `task` subagents
-    // included, also carries the dispatch-first skill on every request at the head, where its
-    // bytes never change, and on every request of its main loop what people wrote to it: every
-    // answers message an earlier request sent, which the session records and each request
-    // rebuilds at its old place with its old bytes, and a new one after the last message when the
-    // read shows a change (`withSessionAnswers`). The host runs this handler on its side turns,
-    // its handoff prompt and a remote compaction's conversions too; `withSessionAnswers` leaves
-    // the answers off those and records nothing for them. Oh My Pi hands this handler no abort
-    // signal: it races the handler against the run's own and drops what an aborted handler
-    // returns, and the handler goes on to its read, which it shares and which goes on to fill the
-    // cache, and to its decision and its record, which come after those of every earlier request
-    // of the session, so the request after it rebuilds what it recorded (`withSessionAnswers`).
     pi.on("context", async (event, context) => {
-      // The host's own live id, as `message_end` reads it: this one process serves one session at
-      // a time and moves between them, and a session that followed the same topic reads the same
-      // event when its own host writes it, not when the session before it did (`../src/card-age`).
-      // It is also the session the request is built from, as it began: the host can move to
-      // another session while the read waits, and an answers message this request sent, like the
-      // branch it reads again after the read, belongs to this one alone.
       const id = context.sessionManager.getSessionId();
-      const aged = cardAges.annotate(
-        event.messages,
-        () => context.sessionManager.getBranch?.() ?? [],
-        id
-      );
+      const mainContext =
+        vars.sessionID !== "" &&
+        id !== "" &&
+        !isSideTurn(event.messages) &&
+        !isHandoffPrompt(event.messages);
+      let branch: readonly unknown[] | undefined;
+      let branchLeaf: string | null | undefined;
+      const readBranch = () => {
+        if (branch === undefined) {
+          branchLeaf = context.sessionManager.getLeafId?.();
+          branch = context.sessionManager.getBranch?.() ?? [];
+        }
+        return branch;
+      };
+      if (mainContext) {
+        recordStreamBranchEvents(id, context, readBranch);
+        await readRequestAhead(() => {
+          if (context.sessionManager.getSessionId() !== id) return undefined;
+          if (branchLeaf === undefined || branchLeaf !== context.sessionManager.getLeafId?.()) {
+            branch = undefined;
+          }
+          return readBranch();
+        });
+        if (context.sessionManager.getSessionId() !== id) return undefined;
+      }
+      const aged = cardAges.annotate(event.messages, readBranch, id, context.models?.current());
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
-      const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
-      const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
-        // The session's branch, read before the read and again after it: undefined once the host
-        // is on another session than `id`, whose branch is not this request's, and the request
-        // then decides from the branch as it began, and `record` below writes nothing.
-        branch: () =>
-          context.sessionManager.getSessionId() === id
-            ? (context.sessionManager.getBranch?.() ?? [])
-            : undefined,
-        session: context.sessionManager,
+      return withDispatchFirstContext({
+        recordStreamDispatchFirst,
+        event,
+        context,
         id,
-        // Read off the live `AgentSession` (18.12.2), whose getters the declared host surface
-        // leaves out: `get isCompacting() { return this.#C.isCompacting; }` and
-        // `get compactionSpeculation() { return this.#C.speculationState; }`, the compaction
-        // controller's `this.#i !== undefined || this.#u !== undefined || this.#l !== undefined`
-        // (an automatic or manual compaction, or a handoff) and `e.armed ? "armed" : "running"`
-        // for a speculative one. A session the registry does not list reads as not compacting. It
-        // is read after the read too, so it asks about `id`, the session the request was built
-        // from, and not the one the host may have moved to while the read waited.
-        compacting: () => {
-          const live = liveAgentSession(id);
-          return (
-            live !== undefined &&
-            (("isCompacting" in live && live.isCompacting === true) ||
-              ("compactionSpeculation" in live && live.compactionSpeculation === "running"))
-          );
-        },
-        read: () => sessionAnswersText(context),
-        // The answers message this request appends goes into the session file as it is sent, so
-        // every later request, and the first of a process that resumes the session, rebuilds it
-        // where it went. The write is guarded as `recordNotice` is: when the host moved to another
-        // session while the read waited, the entry would land in that session's file, so nothing
-        // is written and the log says so; the request still carries the message.
-        record: (entry) => {
-          if (context.sessionManager.getSessionId() !== id) {
-            logger.warn(
-              "envoy: the message of people's answers this request sent was not recorded: the host moved to another session while the request waited on the read"
-            );
-            return;
-          }
-          try {
-            pi.appendEntry(ANSWERS_SENT_ENTRY, entry);
-          } catch (error) {
-            logger.warn(
-              "envoy: the message of people's answers this request sent could not be recorded in the session file",
-              { error: messageFor(error) }
-            );
-          }
-        },
-        // The first failed read of a failure episode, which runs until a read Dispatch answers,
-        // whether the request shows the model a message for it (the failure line, or the cached
-        // list when it shows something new, after the last message) or keeps the answers messages
-        // sent, which do not name this read's failure. Logged once per episode, so a lasting
-        // failure logs one line. The reason is this copy's read's own, as its failure line would
-        // carry it, or the sentence an older copy's read line names, as that copy's renderer wrote
-        // it, ending with a full stop, `?` or `!`.
-        readFailed: (reason, shown) =>
-          logger.warn(
-            shown
-              ? `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`
-              : `envoy: people's answers could not be read (${reason}); the request keeps the answers messages sent, which do not name this read's failure`
-          ),
+        mainContext,
+        aged,
       });
-      const result = messages ?? withSkill ?? aged;
-      return result === undefined ? undefined : { messages: result };
     });
   }
+}
 
-  // A typed user turn begins one nudge period. The shared arming path also handles a
-  // person-authored Dispatch card before its agent-initiated run starts; cards do not fire
-  // `before_agent_start` on the host.
+function startEnvoyRun(
+  scope: Pick<CardsPart, "cardWake"> & {
+    readonly vars: EnvoyExtensionState;
+    readonly logger: EnvoyExtensionSetup["logger"];
+    readonly session: string;
+  }
+): void {
+  const { vars, logger, cardWake, session } = scope;
+  cardWake.agentStart();
+  vars.runUnderAnnouncement = vars.announced?.from === session ? vars.announced : undefined;
+  void sessionRecords({ vars, session })
+    ?.begin()
+    .catch((error: unknown) => {
+      logger.warn("envoy: could not record this session's first run", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    });
+}
+
+function endRunAnnouncement(scope: {
+  readonly vars: EnvoyExtensionState;
+  readonly event: AgentEndEvent;
+  readonly id: string;
+  readonly lastReply: NonNullable<AgentEndEvent["messages"]>[number] | undefined;
+}): void {
+  const { vars, event, id, lastReply } = scope;
+  if (vars.runUnderAnnouncement !== undefined && event.willContinue !== true) {
+    if (
+      vars.announced === vars.runUnderAnnouncement &&
+      vars.announced.from === id &&
+      lastReply !== undefined &&
+      lastReply.stopReason !== "aborted"
+    ) {
+      vars.announced = undefined;
+    }
+    vars.runUnderAnnouncement = undefined;
+  }
+}
+
+function installRunHooks(
+  scope: EnvoyExtensionSetup &
+    AskNudgeSettingsPart &
+    AskAwarenessPart &
+    LegionManagedPart &
+    DispatchTurnsAndAsksPart &
+    DispatchSessionPart &
+    CardsPart &
+    WrittenMessagesPart &
+    UnwrittenFramesPart &
+    AgentStreamPart &
+    DispatchTitlePart &
+    SubagentRelaysPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    pi,
+    logger,
+    askNudgeEnabled,
+    takeSettledDuringCheck,
+    abortSelfCheck,
+    legionManaged,
+    warnAskAvailability,
+    selfCheckTimeoutMs,
+    logSelfCheckFailure,
+    queryOpenAsks,
+    readNewDispatchResults,
+    cardWake,
+    settleWritten,
+    unwritten,
+    recordStreamBranchEvents,
+    refreshAgentStreamContext,
+    publishAgentStreamTurn,
+    settleAgentStreamTurn,
+    eventSessionID,
+    agentStreamWork,
+    dispatchTitleWriter,
+    isSubagent,
+  } = scope;
+  let armingPersonInput: { readonly session: string; readonly generation: number } | undefined;
+  let askCheckInFlight = false;
+  let runSeq = 0;
+  later.armAskAwarenessForPersonInput = armAskAwarenessForPersonInput;
   pi.on("before_agent_start", async (event, context) => {
     if (event.prompt.trim() === "") return undefined;
     await armAskAwarenessForPersonInput(context);
     return undefined;
   });
 
-  // Every run the host starts, typed or not: the user's prompt, an Envoy delivery waking the
-  // session, another extension's continuation. `agent_end` compares it with what it read at the
-  // settle, so a verdict that arrives after the session has moved on steers nothing. A run that
-  // starts on the session a switch announced leaving is marked, and its end tells whether that
-  // switch went ahead (`runUnderAnnouncement`).
   pi.on("agent_start", async (_event, context) => {
+    const session = eventSessionID(context);
+    const turn = vars.agentStreamTurn;
+    if (
+      !vars.shuttingDown &&
+      vars.sessionID !== "" &&
+      session !== "" &&
+      (turn?.session !== session || isBeingStopped(turn))
+    ) {
+      settleAgentStreamTurn();
+      vars.agentStreamTurn = { id: crypto.randomUUID(), session };
+      publishAgentStreamTurn(session, vars.agentStreamTurn.id);
+      if (session === vars.sessionID) {
+        agentStreamWork.turnStarted(() => context.sessionManager.getBranch?.() ?? []);
+      }
+    }
     runSeq += 1;
-    cardWake.agentStart();
-    runUnderAnnouncement =
-      announced?.from === context.sessionManager.getSessionId() ? announced : undefined;
+    vars.lastInputAt = process.hrtime.bigint();
+    startEnvoyRun({ vars, logger, cardWake, session });
   });
 
-  // Arms one nudge period. Its callers have already established that the input was authored by a
-  // person: a nonempty typed prompt, or a Dispatch card with a `user` actor and no `act`. A
-  // `triggerTurn` continuation of an agent-attributed custom message — which is what the nudge
-  // below is — reaches neither caller, so the nudge cannot re-arm itself and one stop can produce
-  // at most one of them.
   function armAskAwareness(id: string, asOf: string): void {
-    askAwareness = {
+    vars.askAwareness = {
       session_id: id,
-      period: (askAwareness.session_id === id ? askAwareness.period : 0) + 1,
+      period: (vars.askAwareness.session_id === id ? vars.askAwareness.period : 0) + 1,
       baseline_as_of: asOf,
       check_due: true,
       checks: 0,
     };
   }
 
-  /**
-   * Gives a human-authored input the same safe arming transition, regardless of its host path.
-   * `expectedSession` is the session a card is for: a card whose session the host is not on now
-   * arms nothing, since the host hands that card to nobody. The period is armed only while the
-   * generation and the host's session are those this call started under, so a session change or a
-   * newer person input during the open-asks read leaves the state that change or input set.
-   */
   async function armAskAwarenessForPersonInput(
     context: SessionContext | undefined,
     expectedSession?: string
   ): Promise<void> {
     const id = context?.sessionManager.getSessionId() ?? "";
     if (
+      !askNudgeEnabled ||
       context === undefined ||
       id === "" ||
       (expectedSession !== undefined && id !== expectedSession) ||
@@ -5681,19 +12960,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     ) {
       return;
     }
-    // Memoized per instance once settled: one answer for the life of the session.
     if (await isSubagent(context)) return;
-    // A person is about to start or has just caused a run that supersedes any previous stop.
-    // This happens before the arming query, so a slow or failed query cannot leave a stale
-    // self-check free to steer into the person's new work.
-    const generation = ++awarenessGeneration;
+    const generation = ++vars.awarenessGeneration;
     abortSelfCheck("a new person turn superseded the self-check");
     armingPersonInput = { session: id, generation };
     try {
       const open = await queryOpenAsks(id);
       if (
         open !== null &&
-        generation === awarenessGeneration &&
+        generation === vars.awarenessGeneration &&
         context.sessionManager.getSessionId() === id
       ) {
         armAskAwareness(id, open.as_of);
@@ -5705,56 +12980,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   }
 
-  // The run-end nudge. `agent_end` is the bare stop signal — no message, no shape to read — so
-  // Dispatch supplies the open asks the self-check names. The hidden self-check decides whether
-  // the agent is waiting for something outside that list; only its WAITING verdict buys the
-  // steer. The check itself is owed and spent like the host's own todo reminder: the arming turn
-  // owes one, the check spends it whatever the verdict, opening the ask spends it too, and the
-  // agent's next real work owes another (`tool_result` below), so a run that keeps working keeps
-  // being checked without a new user turn. A settled turn that only replies does no work, so the
-  // nudge's own continuation never owes a check and cannot nudge itself;
-  // `ASK_CHECKS_PER_PERIOD` bounds the rest.
-  //
-  // A run with no UI (`omp -p`, and any other headless launch) never gets it: the host disposes
-  // the session at the end of that one run, and its output is already printed, so the steered
-  // continuation either races dispose and is recorded aborted with no provider reply, or wins
-  // and bills a whole turn whose text nobody reads. Both were measured on OMP 18.2.9. An RPC
-  // host — every Legion pane — carries a UI context and is nudged as a terminal is. So does an
-  // ACP host, but a client that defers agent-initiated turns gets the steer queued as hidden
-  // next-turn context instead of a turn of its own, consumed when the user next prompts.
   pi.on("agent_end", async (event, context) => {
-    cardWake.agentEnd(context);
-    const id = context.sessionManager.getSessionId();
-    const lastReply = event.messages?.findLast((message) => message.role === "assistant");
-    // An interrupted run may have taken back the cards it held (`UnwrittenFrames`): those handed
-    // before its end are looked at by the next heartbeat.
-    if (lastReply?.stopReason === "aborted") unwritten.runAborted();
-    // A person's direct message sent through `pi.sendUserMessage` and not yet seen as a user
-    // message by the end of the run is not looked for again; one sent as typed input is, by its tag,
-    // since the host can run it as a turn of its own after this run
-    // (`@legion/pi-shared/injected-user-turns`). The record is kept under this instance's own
-    // `sessionID`, where `deliver` notes a turn and the stream recorder matches it, and not under
-    // the host's live id, which a fresh terminal's differs from until the heartbeat heals it.
-    endInjectedUserTurns(sessionID);
-    // A `pi.sendUserMessage` turn no longer looked for is done with now, found or not.
-    await unwritten.textTurnsEnded();
-    // A run that started under a switch's announcement and ended with a reply it was not aborted
-    // in, the host still on the session it announced leaving: that switch was cancelled. A fork's
-    // run ends after the host moved, which keeps the announcement, and with it the parent's frames.
-    if (runUnderAnnouncement !== undefined && event.willContinue !== true) {
-      if (
-        announced === runUnderAnnouncement &&
-        announced.from === id &&
-        lastReply !== undefined &&
-        lastReply.stopReason !== "aborted"
-      ) {
-        announced = undefined;
-      }
-      runUnderAnnouncement = undefined;
+    void setImmediate().then(() => unwritten.handNotices());
+    const id = eventSessionID(context);
+    if (
+      (vars.agentStreamTurn === undefined || vars.agentStreamTurn.session === id) &&
+      (event.willContinue !== true || event.awaitingAsyncWork === true)
+    ) {
+      settleAgentStreamTurn(id);
     }
-    // Only a run that settled normally is nudged: steering an interrupt (`aborted`), a provider
-    // failure (`error`), a truncation, or a run with no reply of its own answers the user's cancel,
-    // or a failure, with a turn nobody asked for.
+    cardWake.agentEnd(context);
+    recordStreamBranchEvents(id, context, undefined, true);
+    refreshAgentStreamContext(id);
+    const lastReply = event.messages?.findLast((message) => message.role === "assistant");
+    if (lastReply?.stopReason === "aborted") unwritten.runAborted();
+    endInjectedUserTurns(vars.sessionID);
+    settleWritten(id, unwritten.textTurnsEnded());
+    endRunAnnouncement({ vars, event, id, lastReply });
     const ask = sideTurn(context);
     if (
       event.willContinue === true ||
@@ -5766,22 +13008,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     ) {
       return;
     }
-    const settle: AskSettle = { context, ask, seenRun: runSeq, generation: awarenessGeneration };
+    const settle: AskSettle = {
+      context,
+      ask,
+      seenRun: runSeq,
+      generation: vars.awarenessGeneration,
+    };
     if (askCheckInFlight) {
-      settledDuringCheck = settle;
+      vars.settledDuringCheck = settle;
       return;
     }
     askCheckInFlight = true;
-    // The check runs after this handler returns, on the host's managed timer: a side turn
-    // started while an event handler is still running inherits that handler's abort signal
-    // (Oh My Pi 18.3), which the host fires at its 30 s handler budget, well inside the check's
-    // own `selfCheckTimeoutMs`. The host does not await `agent_end`, so nothing waits on it.
     context.setTimeout(() => checkFromSettle(id, settle), 0);
   });
 
-  // Every stop-time check owed from `first` on, with `askCheckInFlight` held throughout. Each
-  // pass after the first needs another real settle during the last, and every check that
-  // reaches the model counts against the period's cap, so this ends.
   async function checkFromSettle(id: string, first: AskSettle): Promise<void> {
     try {
       let settle: AskSettle | undefined = first;
@@ -5791,95 +13031,57 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
     } finally {
       askCheckInFlight = false;
-      settledDuringCheck = undefined;
+      vars.settledDuringCheck = undefined;
     }
   }
 
-  // Whether this session's current period still owes a stop-time check.
   function checkOwed(id: string): boolean {
     return !(
-      shuttingDown ||
+      vars.shuttingDown ||
       (armingPersonInput !== undefined &&
         armingPersonInput.session === id &&
-        armingPersonInput.generation === awarenessGeneration) ||
+        armingPersonInput.generation === vars.awarenessGeneration) ||
       legionManaged(id) ||
-      // The host's live id, never the module's `sessionID`: a fresh TUI mints its id after
-      // `session_start`, so the two disagree until the registration heartbeat heals the drift
-      // (up to `ENVOY_HEARTBEAT_MS`, 90 s by default) and a brand-new terminal went unchecked
-      // for that whole window. The period already carries the id that armed it, and a session
-      // change resets the period to 0 and bumps the generation, so this is the discriminator —
-      // `before_agent_start` and `tool_result` read the live id for the same reason. A `task`
-      // subagent arms no period at all (it returns there), so it never reaches the check either.
-      askAwareness.session_id !== id ||
-      askAwareness.period === 0 ||
-      !askAwareness.check_due ||
-      askAwareness.checks >= ASK_CHECKS_PER_PERIOD ||
-      askAwareness.baseline_as_of === null
+      vars.askAwareness.session_id !== id ||
+      vars.askAwareness.period === 0 ||
+      !vars.askAwareness.check_due ||
+      vars.askAwareness.checks >= ASK_CHECKS_PER_PERIOD ||
+      vars.askAwareness.baseline_as_of === null
     );
   }
 
-  // One stop-time check for `settle`, run with `askCheckInFlight` held. Staleness is judged
-  // against the run count and generation read at that settle, never at the start of this call.
   async function checkAtSettle(id: string, settle: AskSettle): Promise<void> {
     const { context, ask, seenRun, generation } = settle;
-    const period = askAwareness.period;
-    const baseline = askAwareness.baseline_as_of;
-    // Both awaits below are windows in which a new user turn can arm another period, a
-    // session change can move the session, or the agent's own next run can open the ask this
-    // check is about — which clears the check it owed. The re-checks read one list, so they
-    // cannot drift.
-    const stale = (): boolean =>
-      shuttingDown ||
-      generation !== awarenessGeneration ||
-      // Only the host's live id: see the guard above on the module's `sessionID`.
+    const period = vars.askAwareness.period;
+    const baseline = vars.askAwareness.baseline_as_of;
+    const moved = (): boolean =>
+      vars.shuttingDown ||
+      generation !== vars.awarenessGeneration ||
       context.sessionManager.getSessionId() !== id ||
       legionManaged(id) ||
-      askAwareness.session_id !== id ||
-      askAwareness.period !== period ||
-      !askAwareness.check_due;
-    // A settle is checked only while it is still current. The timer runs the first one a
-    // macrotask after its stop, and one recorded while the last check was open waits for that
-    // check: a run, a user turn, or a session change can have overtaken either meanwhile.
-    // `baseline` is restated so the compiler sees it here.
+      vars.askAwareness.session_id !== id ||
+      vars.askAwareness.period !== period;
+    const stale = (): boolean => moved() || !vars.askAwareness.check_due;
     if (baseline === null || !checkOwed(id) || stale() || runSeq !== seenRun) return;
+    await scope.admission.wait();
+    if (stale() || runSeq !== seenRun) return;
     let open: OpenAsksResponse | null;
     try {
       open = await queryOpenAsks(id, baseline);
     } catch (error) {
-      if (generation === awarenessGeneration) warnAskAvailability(context, error);
+      if (generation === vars.awarenessGeneration) warnAskAvailability(context, error);
       return;
     }
     if (open === null || stale()) return;
-    // A run started while Dispatch answered: the conversation a self-check would read is past
-    // this settle. Nothing is spent, so the newer run's own settle is where the check happens.
     if (runSeq !== seenRun) return;
-    // Every normal settle takes the one path: Dispatch supplies the current open asks for the
-    // prompt, not a reason to suppress it. `opened_since` remains part of the snapshot's
-    // contract, but does not alter the self-check.
-    // The self-check: one hidden, tool-free model call over a snapshot of this conversation
-    // (`sideTurn`, the channel a targeted Dispatch BTW already uses), which adds nothing
-    // to the transcript and which the user never sees. Only a WAITING verdict — the agent
-    // saying it is waiting on a human for something its open asks do not cover — buys the visible
-    // turn. PROCEEDING, any other answer, a timeout, and a failure are all silent, so an ordinary
-    // settle costs one hidden call and shows nothing.
-    //
-    // The bound is the check's own clock, not the host's: the signal is still passed, so a
-    // host that honours it stops paying for an answer nobody will read, but the await always
-    // settles at `selfCheckTimeoutMs` whatever the host does. A host that ignored the signal
-    // would otherwise hold `askCheckInFlight` — and with it every later check — for as long as
-    // its call hung. A late answer is dropped; its rejection is already handled, so it can
-    // never surface as an unhandled one.
     const abort = new AbortController();
-    askCheckAbort = abort;
+    vars.askCheckAbort = abort;
     const answered = ask({
       prompt: ASK_SELF_CHECK_PROMPT(open.asks ?? []),
       signal: abort.signal,
     }).then(
       (reply): string | undefined => reply.replyText,
       (error: unknown): string | undefined => {
-        // An abort this extension made — a superseded check, or its own timeout, which logs
-        // itself — is not a failure. Logging it would spend the once-per-session warning on
-        // an ordinary event, such as the user typing, and silence the real failure after it.
         if (!abort.signal.aborted) logSelfCheckFailure(id, error);
         return undefined;
       }
@@ -5896,175 +13098,51 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       verdict = await Promise.race([answered, expiry.promise]);
     } finally {
       clearTimeout(expire);
-      if (askCheckAbort === abort) askCheckAbort = undefined;
+      if (vars.askCheckAbort === abort) vars.askCheckAbort = undefined;
     }
     if (stale()) {
-      // Whatever invalidated this check aborted it already if it could reach it; a host that
-      // is still working on an answer nobody will read stops paying here.
       abort.abort(new Error("the self-check was superseded before its verdict arrived"));
       return;
     }
-    // The check ran: it counts against the cap and moves the window on, whatever came back,
-    // and it spends the period's outstanding check unless the session started another run
-    // meanwhile — that run's own settle is where the check now belongs, and any work it did
-    // owes one anyway.
     const superseded = runSeq !== seenRun;
-    askAwareness = {
-      ...askAwareness,
+    vars.askAwareness = {
+      ...vars.askAwareness,
       check_due: superseded,
-      checks: askAwareness.checks + 1,
+      checks: vars.askAwareness.checks + 1,
       baseline_as_of: open.as_of,
     };
-    // A verdict about a run the session has moved past is not steered into the one it is in:
-    // "you just said you are waiting on a human" would describe a reply it has left behind.
     if (superseded) return;
     if (verdict === undefined || !isWaitingVerdict(verdict.trim())) return;
-    // `deliverAs: "nextTurn"` with `triggerTurn` is the host's documented form for a message
-    // sent during prompt teardown; on the pin this steer produced exactly one continuation in
-    // every interactive and RPC run, so it stays the channel `deliver` already uses.
-    pi.sendMessage(
-      { customType: ASK_REMINDER_MESSAGE, content: UNASKED_WAIT_REMINDER, display: false },
+    await scope.admission.wait();
+    // The verdict has spent this check (check_due is false now), so only a change of session,
+    // period or run while admission was closed cancels the reminder.
+    if (moved() || runSeq !== seenRun) return;
+    void pi.sendMessage(
+      {
+        customType: ASK_REMINDER_MESSAGE,
+        content: UNASKED_WAIT_REMINDER,
+        display: false,
+      },
       { deliverAs: "steer", triggerTurn: true }
     );
   }
 
-  // The title file again (`writeDispatchTitle`, above the heartbeat): the main agent's tool call
-  // is the other moment it is written, whatever the tool, so a session whose Dispatch writes
-  // come from any path at all carries its name, and a session with Dispatch on and Envoy off,
-  // which has no heartbeat, has this as its only writer. A subagent writes nothing:
-  // `DISPATCH_SESSION_ID` belongs to the process, so a subagent would put its own name in its
-  // parent's file. The write is wrapped as the heartbeat's is: it runs before every tool call of
-  // the main agent now, and a title the plugin cannot write — a session id that is no path
-  // segment, a state directory it cannot reach — must fail none of them. Said once, since it
-  // fails the same way at every call; this writer is built once per session, beside the handler
-  // that is registered once per session, so its flag is that session's.
   const writeToolCallTitle = dispatchTitleWriter();
-  pi.on("tool_call", async (_event, context) => {
+  pi.on("tool_call", async (event, context) => {
+    if (event.toolName === "ask" && (await dispatchSetUpInAgentShell(context.cwd))) {
+      return { block: true, reason: NATIVE_ASK_OFF };
+    }
     if (context.agent?.kind !== "main") return undefined;
     writeToolCallTitle(context);
     return undefined;
   });
 
-  // AskGate's `tool_call` handler, registered now, in the factory, so it is there for the first
-  // call; it waits for the modules the gate loads (`registerAskGate`). Only a session with
-  // Dispatch and the switch on has one (`askgateFile`, above).
-  if (askgateFile !== null) {
-    const gateFile = askgateFile;
-    // What the gate logs at bind is also a notice at session start: the one it logs there says
-    // the review deadline is under 30 s, which at the host's default handler limit is every
-    // profile that sets nothing, and a review that times out lets the write post. A warning a
-    // gated call raises later goes to the plain log alone (`runtimeLogger`): it is about that
-    // session's calls, and a notice here would show again at every later session start.
-    const gateLogger = {
-      warn: (message: string) => {
-        logger.warn(message);
-        askgateNotices.push(message);
-      },
-    };
-    const registration = registerAskGate(pi, {
-      configFile: gateFile,
-      logger: gateLogger,
-      runtimeLogger: logger,
-      session: currentSessionID,
-      userAgent: PI_ENVOY_USER_AGENT,
-    });
-    askgateRecorder = registration;
-    askgateLoad = registration.loaded.catch((error: unknown) => {
-      const notice = `AskGate did not load, so it refuses each Dispatch write it would review: ${messageFor(error)}. To turn AskGate off for this session, set askgate.enabled to false in ${gateFile.path}.`;
-      logger.warn(notice);
-      askgateNotices.push(notice);
-    });
-  }
-
   pi.on("tool_result", async (event, context) => {
-    // Read, and the offset advanced, on every result, failed or not and armed period or not, so a
-    // later result never counts the calls this one ran.
     const entries = readNewDispatchResults();
-    // A gated write the CLI found no AskGate marker for (refused in block mode, posted with a
-    // warning in warn mode) becomes an `advisor-gate` entry, so AskGate's report counts it. Only
-    // the top-level instance records it: it reads each line of the session's ledger once, the
-    // lines of a subagent's calls included.
-    if (
-      askgateOwner !== undefined &&
-      entries.some((entry) => entry.askgate !== undefined) &&
-      !(await isSubagent(context))
-    ) {
-      for (const [line, { tool, askgate }] of entries.entries()) {
-        if (askgate === undefined) continue;
-        const entry: GateEntry = {
-          advisor: "AskGate",
-          tool,
-          path: `dispatch ${commandName(tool)}`,
-          toolCallId: event.toolCallId,
-          decision: askgate.mode === "block" ? "revise" : "allow",
-          outcome: "unmarked",
-          verdictMode: askgate.mode,
-          reason: askgate.why,
-          latencyMs: 0,
-          revisesForKey: 0,
-          argsDigest: "",
-        };
-        // The entry above reaches only this machine's disk. A write that would have opened an
-        // ask for a person also goes to Dispatch, where a session with no access to this machine
-        // counts the asks that went out, or were refused, unreviewed: the record carries the
-        // tool, the mode and how many asks the write carried, and no ask text. The entry is
-        // appended first and the record started behind it, awaited by nothing of this call: a
-        // session's records are written one at a time and each read and write has the client's
-        // own deadline, so awaiting one here held this tool result for as long as every record
-        // queued before it took, past the host's handler limit (#2161, reviewer round 17). A
-        // record that fails or that the shutdown cuts rides on an `advisor-gate-record` follow-up
-        // of its own, as a gated call's does (`askgate-core.ts`), appended while the session is
-        // still live; the recorder's cut at shutdown is what bounds it.
-        const asksCarried = askgate.asksCarried ?? 0;
-        // One tool call can log several gated writes, so the record's id names the ledger line's
-        // own place in it: what the reader de-duplicates a replayed write by, and what ties the
-        // follow-up of a record that failed to this entry alone — the gated calls of that same
-        // tool call carry its id too.
-        const recordId = `${event.toolCallId}#${line}`;
-        const recorder = asksCarried > 0 ? askgateRecorder : undefined;
-        pi.appendEntry(ADVISOR_GATE_ENTRY_TYPE, {
-          ...entry,
-          ...(recorder === undefined ? {} : { recordId }),
-        } satisfies GateEntry);
-        if (recorder === undefined) continue;
-        void (async () => {
-          let recordError: string | undefined;
-          try {
-            recordError = await recorder.recordUnmarked({
-              entry: { ...entry, asksCarried },
-              sessionId: context.sessionManager.getSessionId(),
-              directory: context.cwd,
-              id: recordId,
-            });
-          } catch (error) {
-            recordError = messageFor(error);
-          }
-          if (recordError === undefined) return;
-          logger.warn(
-            `envoy: AskGate did not record the unmarked ${entry.path} on Dispatch: ${recordError}`
-          );
-          try {
-            pi.appendEntry(ADVISOR_GATE_RECORD_ENTRY_TYPE, {
-              toolCallId: entry.toolCallId,
-              tool: entry.tool,
-              recordId,
-              recordError,
-            } satisfies GateRecordEntry);
-          } catch {
-            // The session is sealed or its file is gone: there is nothing left to tell, and the
-            // tool result this record belongs to was answered long before it ran.
-          }
-        })();
-      }
-    }
     if (event.isError) return;
-    // The host's live id, never the module's `sessionID`, for the reason the stop guard reads
-    // it: in a fresh TUI's drift window the two disagree, and the period is armed against the
-    // live one, so a comparison against the module copy matched nothing for up to a heartbeat —
-    // the window this nudge was opened up for.
     if (
-      askAwareness.session_id !== context.sessionManager.getSessionId() ||
-      askAwareness.period === 0
+      vars.askAwareness.session_id !== context.sessionManager.getSessionId() ||
+      vars.askAwareness.period === 0
     ) {
       return;
     }
@@ -6072,185 +13150,633 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       (entry) =>
         entry.details !== undefined && opensAsk({ toolName: entry.tool, details: entry.details })
     );
-    // A call that owes no check: a bash command that is one `dispatch` command and wrote to the
-    // ledger, or any eval cell during which the ledger grew. The two differ on purpose: a bash
-    // command's text is scanned, while an eval cell runs `dispatch` only through a shell its code
-    // starts, which no scan reads, so for it the ledger growing is the only signal.
     const bashRanDispatchAlone =
       event.toolName === "bash" && dispatchCommandHead(event.input.command) !== undefined;
     const owesNoCheck = entries.length > 0 && (bashRanDispatchAlone || event.toolName === "eval");
     if (openedAsk) {
-      // The agent asked the humans itself, so this stop has nothing left for the nudge to
-      // say: it spends the check the period owed rather than ending the period, and aborts a
-      // check in flight before its verdict can be used. Later real work can re-arm a fresh
-      // check, whose prompt names the ask.
-      askAwareness = { ...askAwareness, check_due: false };
+      vars.askAwareness = { ...vars.askAwareness, check_due: false };
       abortSelfCheck("the agent opened the ask itself");
     } else if (!owesNoCheck) {
-      // Real work: it owes the period another check, the way finishing a step re-arms the
-      // host's todo reminder. A `dispatch` command the ledger records is the agent talking to the
-      // humans this nudge is about, not work, so it owes nothing — and a turn that only replies
-      // calls no tool at all, which is what stops the nudge's own continuation from re-arming
-      // itself.
-      askAwareness = { ...askAwareness, check_due: true };
+      vars.askAwareness = { ...vars.askAwareness, check_due: true };
     }
   });
 
+  return { askCheckBusy: () => askCheckInFlight };
+}
+
+type RunHooksPart = ReturnType<typeof installRunHooks>;
+
+interface HostPendingWork {
+  readonly turnRunning: boolean;
+  readonly backgroundJobs: number;
+  readonly earliestWakeup: string | null;
+}
+
+type PendingWorkContext = SessionContext & { readonly pendingWork?: () => HostPendingWork };
+
+/**
+ * Serves turn admission at `AGENT_ADMISSION_SOCKET` from the top-level session. A subagent
+ * session's instance reports its own work to it instead: Envoy starts a subagent's turns only
+ * through the mail of the top-level session, so holding that mail holds them too.
+ */
+function installAdmissionSocket(
+  scope: EnvoyExtensionSetup &
+    InboundDialPart &
+    UnwrittenFramesPart &
+    RunHooksPart &
+    SubagentRelaysPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+): void {
+  const { pi, logger, admission, heldSessions, unwritten, askCheckBusy } = scope;
+  const path = process.env.AGENT_ADMISSION_SOCKET ?? "";
+  if (path === "") {
+    later.admission = { started: async () => undefined, switched: () => {}, stopped: () => {} };
+    return;
+  }
+  admission.watch({
+    closed: () => vars.relay?.delivery.hold(),
+    opened: () => {
+      vars.relay?.delivery.resume();
+      if (!vars.shuttingDown) unwritten.handBackWithdrawn();
+    },
+  });
+  let root: PendingWorkContext | undefined;
+  let children: ActorWorkWatch | undefined;
+  let stop: (() => void) | undefined;
+  let leave: (() => void) | undefined;
+
+  const mailboxAttached = (): boolean => {
+    const native = nativeOf(vars);
+    if (native !== undefined)
+      return (
+        native.isAttached &&
+        native.session.hasRights() &&
+        vars.way?.transport.status().kind === "connected"
+      );
+    const { relay: owner, connection } = vars;
+    return (
+      owner !== undefined &&
+      later.relayOpen(owner) &&
+      owner.subscription !== undefined &&
+      owner.attachedEpoch !== undefined &&
+      owner.attachedEpoch === owner.delivery.epoch() &&
+      connection !== undefined &&
+      !connection.isClosed() &&
+      !later.disconnected.has(connection)
+    );
+  };
+
+  // Work Envoy holds that the host does not count: frames taken and not yet settled, cards and
+  // turns waiting to be written, an ask self-check, and turn starts waiting for open.
+  const envoyBusy = (): boolean =>
+    heldSessions.size > 0 ||
+    (vars.relay?.delivery.unsettled() ?? 0) > 0 ||
+    (nativeOf(vars)?.session.unsettled() ?? 0) > 0 ||
+    unwritten.waiting() > 0 ||
+    askCheckBusy() ||
+    admission.waiting > 0;
+
+  const status = async (): Promise<AdmissionStatus | undefined> => {
+    const context = root;
+    const agents = pi.agents;
+    if (context?.pendingWork === undefined || agents === undefined) return undefined;
+    const own = context.pendingWork();
+    const roster = agents.list();
+    const reports = await children?.read(roster);
+    if (reports === undefined) return undefined;
+    const works: readonly HostPendingWork[] = [own, ...reports];
+    const wakes: number[] = [];
+    for (const work of works) {
+      if (typeof work.turnRunning !== "boolean") return undefined;
+      if (!Number.isSafeInteger(work.backgroundJobs) || work.backgroundJobs < 0) return undefined;
+      if (work.earliestWakeup === null) continue;
+      const at = Date.parse(work.earliestWakeup);
+      if (!Number.isSafeInteger(at) || at <= 0) return undefined;
+      wakes.push(at);
+    }
+    const closedAt = admission.closedAt;
+    const inputs = [
+      vars.lastInputAt,
+      ...reports.map((report) => (report.inputAt === null ? undefined : BigInt(report.inputAt))),
+    ];
+    return {
+      turn_running:
+        works.some((work) => work.turnRunning) ||
+        roster.some((agent) => agent.kind !== "main" && agent.status === "running") ||
+        envoyBusy(),
+      // The top-level session counts the jobs of every agent on its job manager; a subagent counts
+      // its own. The larger of the two is the actor's count whether or not they share a manager.
+      background_jobs: Math.max(
+        own.backgroundJobs,
+        reports.reduce((sum, report) => sum + report.backgroundJobs, 0)
+      ),
+      earliest_wakeup: wakes.length === 0 ? null : Math.min(...wakes),
+      mailbox_attached: mailboxAttached(),
+      input_since_close:
+        closedAt !== undefined && inputs.some((at) => at !== undefined && at > closedAt),
+    };
+  };
+
+  const childWork = (context: PendingWorkContext): ActorSessionWork | null => {
+    if (context.pendingWork === undefined) return null;
+    const work = context.pendingWork();
+    return {
+      turnRunning: work.turnRunning,
+      backgroundJobs: work.backgroundJobs,
+      earliestWakeup: work.earliestWakeup,
+      inputAt: vars.lastInputAt === undefined ? null : String(vars.lastInputAt),
+    };
+  };
+
+  later.admission = {
+    started: async (context, subagent) => {
+      if (subagent) {
+        leave ??= joinActorWork(context.agent?.id, () => childWork(context));
+        return;
+      }
+      root = context;
+      if (stop !== undefined || vars.shuttingDown) return;
+      children ??= watchActorWork((line) => logger.warn(line));
+      try {
+        stop = await serveAdmissionSocket({
+          path,
+          gate: admission,
+          status,
+          onError: (error) =>
+            logger.warn("envoy: the admission socket could not answer", {
+              error: messageFor(error),
+            }),
+        });
+      } catch (error) {
+        logger.warn("envoy: the admission socket could not listen", { error: messageFor(error) });
+      }
+    },
+    switched: (context) => {
+      if (root !== undefined) root = context;
+    },
+    stopped: () => {
+      stop?.();
+      stop = undefined;
+      leave?.();
+      leave = undefined;
+      children?.close();
+      children = undefined;
+      admission.open();
+    },
+  };
+}
+
+const RECORDS_WAIT_MS = 30_000;
+
+async function untilRecordsOpen(
+  vars: EnvoyExtensionState,
+  opened: Promise<string | undefined>,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  const ended = Promise.withResolvers<string | undefined>();
+  const late = setTimeout(
+    () =>
+      ended.resolve(
+        vars.openingRecords === undefined
+          ? undefined
+          : `the records of this session were still being read after ${RECORDS_WAIT_MS / 1_000} s; try again`
+      ),
+    RECORDS_WAIT_MS
+  );
+  const stop = (): void => ended.reject(signal?.reason);
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted === true) stop();
+  void opened.then(ended.resolve);
+  try {
+    const failure = await ended.promise;
+    if (failure !== undefined) throw new Error(failure);
+  } finally {
+    clearTimeout(late);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+function installEnvoyToolExecute(
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
+    MarkLegionManagedPart &
+    InboundDialPart &
+    DeliveryPart &
+    RoleClaimErrorsPart &
+    RegistrationPart &
+    ReconcilePart &
+    TopicTurnsPart &
+    SubagentRelaysPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+) {
+  const {
+    logger,
+    program,
+    requireEnvoy,
+    requireInbound,
+    sessionRegistry,
+    inbox,
+    followed,
+    pendingSubagentRemovals,
+    releaseFollows,
+    refusedFollows,
+    pendingFollows,
+    childTopicHeld,
+    parentTopicHeld,
+    shortRegistryKeysFor,
+    topicTurns,
+    followAnew,
+    dropFollow,
+    isOpening,
+    isListUnread,
+    savedWhileOpening,
+    ledgerFollowedChanged,
+    saveFollows,
+    saveRepeatedFollows,
+    sessionLeftDuringClaim,
+    refuseClaimWhileStopping,
+    roleTopicFollows,
+    requireSessionRoleFor,
+    refuseLegionRoleMove,
+    registrationState,
+    registrations,
+    sendRegistration,
+    registerSession,
+    claimNotedRole,
+    sharedInterestTurns,
+    inTopicTurns,
+    isSubagent,
+    subagentTopicTarget,
+    replyAddress,
+  } = scope;
+  const refuseFollow = (tool: FollowTool): void => {
+    const { inbound } = requireEnvoy().settings;
+    const off = "off" in inbound ? inbound.off : undefined;
+    const refusal = followRefusal(tool, {
+      stopping: vars.shuttingDown,
+      off,
+      topicsUnread: vars.topicsUnreadOf !== undefined && vars.topicsUnreadOf === vars.sessionID,
+    });
+    if (refusal !== undefined) throw new LoggableError(refusal);
+  };
+  const programFor = async (context: SessionContext): Promise<ProgramBeside | undefined> =>
+    (await isSubagent(context)) ? undefined : program;
+  later.execute = execute;
   async function execute(
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
-    context: SessionContext
+    context: SessionContext,
+    signal: AbortSignal | undefined
   ): Promise<ToolResult> {
+    const askedAt = Date.now();
     try {
-      // The host hands raw arguments through (lenientArgValidation); this is the one
-      // refusal, naming every problem, before anything reaches the listener.
       const parameters: Record<string, unknown> = parseEnvoyToolArguments(operation, rawParameters);
       const { client } = requireEnvoy();
+      const { releasedStart } = vars;
+      if (
+        releasedStart !== undefined &&
+        releasedStart.sessionID === context.sessionManager.getSessionId()
+      ) {
+        await untilRecordsOpen(vars, releasedStart.opened, signal);
+      }
       switch (operation) {
         case EnvoyToolOperation.subscribe: {
-          // A followed topic reaches the session only through its own consumer's relay, which
-          // needs NATS: with inbound off the session would follow a topic it can never receive
-          // on, so the tool refuses here, saying why.
-          requireInbound();
-          const requested = topicsFor(parameters);
-          // A topic no stream subject captures is followed but never registered, since the
-          // listener stores none: it drops such a topic from the row and names it in a warning
-          // (`registrationTopics`). A caller that names one here asked for this topic by name,
-          // so it is told by name, in the listener's own words, rather than left following a
-          // subject nothing is ever delivered on. A private stream subject is left out of the
-          // registration without a word, as it always was (`refuseUncapturedTopics`).
-          refuseUncapturedTopics(sessionID, legacyAgentSubject(sessionID), requested);
-          // It follows once each subscription already asked of its topics has ended, a plugin's
-          // through the bridge or an earlier call of this tool, and is then the last asked of each
-          // (`inTopicTurns`): so a bridge subscription that fails takes back no topic this call
-          // reports followed.
-          return await inTopicTurns(requested, async () => {
-            const added: string[] = [];
-            const already: string[] = [];
-            // A subject only the held role wanted is the session's own too from here on, so the
-            // role's end leaves it followed and the ledger records it.
-            let claimed = false;
-            for (const topic of requested) {
-              (follow(topic) ? added : already).push(topic);
-              if (roleTopicFollows.claimOwn(topic)) claimed = true;
+          const beside = program && (await programFor(context));
+          if (beside === undefined || vars.shuttingDown) refuseFollow("envoy_subscribe");
+          const saves = new FollowSaves(signal);
+          const { named, refusals } = refusingEmptyTopics(namedTopicsFor(parameters) ?? []);
+          const requested = expandSubscriptionTopics(named);
+          if (beside !== undefined) {
+            const answer = await beside.subscribe(requested, signal);
+            return subscribedTopics(
+              { ...answer, warnings: [...refusals, ...answer.warnings] },
+              saves
+            );
+          }
+          if (vars.sessionID === "" && (await isSubagent(context))) {
+            vars.parentTopicRelay ??= resolveSubagentTopicRelay(
+              context.sessionManager.getSessionFile(),
+              context.sessionManager.getSessionId()
+            );
+            if (vars.parentTopicRelay === undefined)
+              throw new Error("no parent Envoy relay was found");
+            const waiting = topicTurns.wait(named, askedAt);
+            try {
+              const { answer, added, already, refused } = await vars.parentTopicRelay.subscribe(
+                subagentTopicTarget,
+                named,
+                saves,
+                askedAt
+              );
+              return subscribedTopics(
+                subscribeAnswer({
+                  requested: [...added, ...already, ...refused.keys()],
+                  followedBefore: new Set(already),
+                  refused,
+                  warnings: [...refusals, ...warningsForNamedTopics(answer, named)],
+                }),
+                saves
+              );
+            } finally {
+              waiting.end();
             }
-            let warnings: readonly string[] | undefined;
-            let registrationError: string | undefined;
-            // The topics this call's own registration was refused, whatever another registration
-            // or an unsubscribe did to what the session follows meanwhile.
-            const dropped: string[] = [];
-            if (added.length > 0) {
-              try {
-                warnings = (await registerSession(dropped)).warnings;
-              } catch (error) {
-                registrationError = messageFor(error);
+          }
+          const visit = registrations.visit();
+          const waiting = topicTurns.wait(named, askedAt);
+          const leftSession = (error: string | undefined): ToolResult =>
+            subscribedTopics(
+              subscribeAnswer({
+                requested: [],
+                followedBefore: new Set(),
+                warnings: refusals,
+                error,
+              }),
+              saves
+            );
+          const subscribe = async (refused: ReadonlyMap<string, string>) => {
+            await nativeOf(vars)?.registry.sync();
+            refuseFollow("envoy_subscribe");
+            if (registrations.visit() !== visit) {
+              return leftSession(messageFor(new RegistrationSessionChangedError()));
+            }
+            const followedBefore = new Set<string>();
+            const pending: PendingFollow = { visit, subjects: new Set(), claimed: new Set() };
+            const overtaken = requested.filter(waiting.isOvertaken);
+            const following = requested.filter((topic) => !overtaken.includes(topic));
+            const leftToWaiting = new Set(topicTurns.leftToWaiting());
+            for (const topic of following) {
+              const isNew = followAnew(topic, askedAt, waiting.turn);
+              if (!isNew) followedBefore.add(topic);
+              if (isNew || leftToWaiting.has(topic)) pending.subjects.add(topic);
+              for (const subject of roleTopicFollows.claimOwn(topic)) pending.claimed.add(subject);
+              for (const subject of registrationState.claimNotices(topic)) {
+                pending.claimed.add(subject);
               }
             }
-            // A new follow is stamped now, so the session's consumer relays what is published
-            // from here on and nothing the stream stored before it; a role's subject claimed as
-            // the session's own is now recorded as its own.
-            if (added.length > 0 || claimed) await ledgerFollowedChanged();
-            // An edge listener refuses a topic of no project of the session's token, and the
-            // registration drops it from what the session follows (`registerWithRelay`): the
-            // caller asked for it by name, so it is told by name, not reported subscribed.
-            const refused = added.filter((topic) =>
-              expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))
+            const isNewlyAsked = followed.ask(
+              named.filter((topic) => !waiting.isOvertaken(topic)),
+              waiting.turn
             );
-            const kept = added.filter((topic) => !refused.includes(topic));
-            const lines = [`Subscribed: ${kept.join(", ") || "(none new)"}`];
-            if (refused.length > 0) {
-              lines.push(
-                `Refused by the listener for this session's projects: ${refused.join(", ")}`
-              );
-            }
-            if (warnings !== undefined && warnings.length > 0) {
-              lines.push(`Warnings: ${warnings.join("; ")}`);
-            }
-            return toolSuccess(lines.join("\n"), {
-              added: kept,
-              already,
-              ...(refused.length === 0 ? {} : { refused }),
-              ...(warnings === undefined || warnings.length === 0 ? {} : { warnings }),
-              ...(registrationError === undefined ? {} : { registrationError }),
+            const isChanged = pending.subjects.size > 0 || pending.claimed.size > 0;
+            if (isChanged) pendingFollows.add(pending);
+            const notes = [
+              ...refusals,
+              ...overtaken.map(
+                (topic) => `${topic} was unsubscribed while this subscribe waited: not followed`
+              ),
+            ];
+            let warnings: readonly string[] = notes;
+            let error: string | undefined;
+            const { relay } = vars;
+            const saving = (
+              isChanged || isNewlyAsked ? saveFollows(saves) : Promise.resolve()
+            ).then(() => {
+              const repeated = [...followedBefore].filter((topic) => !waiting.isOvertaken(topic));
+              return saveRepeatedFollows(saves, relay, repeated, named);
             });
+            saving.catch(() => undefined);
+            try {
+              const answer = await registrations.register({
+                send: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
+              });
+              if (registrations.visit() !== visit) throw new RegistrationSessionChangedError(true);
+              warnings = [...notes, ...warningsForNamedTopics(answer, named)];
+            } catch (failure) {
+              error = messageFor(failure);
+            }
+            if (registrations.visit() !== visit) return leftSession(error);
+            const savedAgain = pendingFollows.delete(pending) ? ledgerFollowedChanged() : undefined;
+            await saving;
+            await saves.settle(savedAgain);
+            return subscribedTopics(
+              subscribeAnswer({ requested: following, followedBefore, refused, warnings, error }),
+              saves
+            );
+          };
+          return await inTopicTurns(
+            requested,
+            () => refusedFollows.during(subscribe),
+            undefined,
+            saves
+          ).finally(() => {
+            const topics = waiting.end();
+            if (topics.length === 0 || registrations.visit() !== visit) return;
+            const { sessionID } = vars;
+            void execute(EnvoyToolOperation.unsubscribe, { topics }, context, undefined).then(
+              ({ content: [answer], details, isError }) => {
+                const thrown = answer?.type === "text" ? answer.text : "";
+                const error = isError === true ? thrown : details.registration_error;
+                if (error === undefined) return;
+                logger.warn("envoy: could not take out the topics of a follow that was stopped", {
+                  topics,
+                  sessionID,
+                  error,
+                });
+              }
+            );
           });
         }
         case EnvoyToolOperation.unsubscribe: {
-          // A stopping session drops no topic (R24 of dispatch://INFRA-3589): the stop deletes
-          // the session's record next, so the tool is refused before it changes anything, as the
-          // client would refuse the removal and the ledger would take no write.
-          if (shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
-          // The session's own inbox is not a subscription the tool manages.
-          // A role topic is followed through the independently-held role claim: drop the local
-          // follow without unregistering that interest.
-          const inbox = legacyAgentSubject(sessionID);
-          // Concrete subjects, a named `X.>` already expanded to `X.>` and `X`.
-          const candidates = topicsFor(parameters, [...followed]).filter(
-            (subject) => subject !== inbox
-          );
-          // A subject the role this session holds wants lasts as long as the role does: a notice
-          // subject a plugin marked for it, or one of the topics the deployment names for it
-          // (`ENVOY_ROLE_TOPICS`), which the session may have followed itself too. The tool keeps
-          // it and says so rather than leave the session deaf to it; for a role topic it drops only
-          // the session's own claim (`releaseOwn`), so the role's end closes it. Each candidate is
-          // dropped on its own: `unfollow` would expand a named `X.>` back to `X` as well, and `X`
-          // can be the role's own subject, kept here.
-          const notices = new Set(registrationState.pluginRoleSubjects());
-          const keeps = (subject: string): boolean =>
-            notices.has(subject) || roleTopicFollows.has(subject);
-          const kept = candidates.filter(keeps);
-          // A role topic the session also wanted itself is now only the role's, so the ledger
-          // stops recording it as the session's own.
-          const released = kept.filter((subject) => roleTopicFollows.releaseOwn(subject));
-          const removed = candidates
-            .filter((subject) => !keeps(subject))
-            .filter((subject) => followed.delete(subject));
-          // Persisted at once, so the topic stays unfollowed across a restart.
-          if (removed.length > 0 || released.length > 0) await ledgerFollowedChanged();
-          const registryRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
-          const registrationError =
-            registryRemoved.length === 0
-              ? undefined
-              : await client
-                  .unsubscribe({ sessionID, topics: registryRemoved })
-                  .then(() => registerSession())
-                  .then(() => undefined, messageFor);
-          const unsubscribed = `Unsubscribed: ${removed.join(", ") || "(none)"}`;
-          // The role these last for: the one held, or, before the claim lands, the one a resumed
-          // session opened its topics for and is claiming.
-          const held = registrationState.heldRole();
-          const lastsFor =
-            held !== undefined
-              ? `holds role ${held}`
-              : `claims role ${roleTopicFollows.role()?.role}`;
-          return toolSuccess(
-            kept.length === 0
-              ? unsubscribed
-              : `${unsubscribed}\nKept (they last while this session ${lastsFor}): ${kept.join(", ")}`,
-            {
-              removed,
-              ...(kept.length === 0 ? {} : { kept }),
-              ...(registrationError === undefined ? {} : { registrationError }),
-            }
+          refuseFollow("envoy_unsubscribe");
+          const saves = new FollowSaves(signal);
+          const named = namedTopicsFor(parameters);
+          if (vars.sessionID === "" && (await isSubagent(context))) {
+            if (vars.parentTopicRelay === undefined)
+              throw new Error("no parent Envoy relay was found");
+            const removed = await vars.parentTopicRelay.unsubscribe(
+              subagentTopicTarget,
+              named ?? [...subagentTopicTarget.topics.keys(), ...topicTurns.awaited()],
+              saves
+            );
+            return unsubscribedTopics({ removed, kept: [] }, saves);
+          }
+          const beside = program && (await programFor(context));
+          if (beside !== undefined) {
+            const notices = registrationState.pluginRoleSubjects();
+            const answer = await unsubscribeBeside(beside, named, notices, signal);
+            const held = registrationState.heldRole();
+            return unsubscribedTopics(answer, saves, {
+              inbox: legacyAgentSubject(vars.sessionID),
+              lastsFor: held === undefined ? "holds its role" : `holds role ${held}`,
+            });
+          }
+          const asked = topicTurns.askToUnfollow();
+          const native = nativeOf(vars);
+          if (native !== undefined) await native.registry.sync();
+          const target = vars.sessionID;
+          const inbox = legacyAgentSubject(target);
+          const candidates =
+            named === undefined
+              ? [...new Set([...followed, ...savedWhileOpening(), ...topicTurns.awaited()])]
+              : removalTopics(named);
+          return await inTopicTurns(
+            candidates,
+            async () => {
+              refuseFollow("envoy_unsubscribe");
+              if (target !== vars.sessionID)
+                throw new LoggableError("the session changed before unsubscribing");
+              const isUnread = vars.relay !== undefined && isListUnread();
+              const notices = new Set(registrationState.pluginRoleSubjects());
+              const keeps = (subject: string): boolean =>
+                notices.has(subject) || roleTopicFollows.has(subject);
+              const ended = named === undefined ? candidates : followed.endedBy(named);
+              const ending = ended.filter((subject) => subject !== inbox);
+              const followedForRole = ending.filter(keeps);
+              const leaving = topicTurns.unfollow(ending, named ?? ending, asked);
+              const left = ending.filter((subject) => !leaving.includes(subject));
+              for (const subject of left) followed.unask(subject, asked);
+              const leavingRole = leaving.filter(keeps);
+              const released = leavingRole.filter(
+                (subject) =>
+                  roleTopicFollows.releaseOwn(subject) || registrationState.releaseNotice(subject)
+              );
+              for (const subject of leavingRole) followed.unask(subject);
+              const saved = savedWhileOpening();
+              const removed = leaving
+                .filter((subject) => !keeps(subject))
+                .filter((subject) => dropFollow(subject) || saved.includes(subject));
+              const publicRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
+              const registryRemoved = expandSubscriptionTopics(publicRemoved).filter(
+                (topic) => !parentTopicHeld(topic) && !childTopicHeld(topic)
+              );
+              const unlisted = isUnread
+                ? leaving.filter(
+                    (topic) =>
+                      !removed.includes(topic) && !keeps(topic) && !isInboxOrRoleTopic(topic)
+                  )
+                : [];
+              const observed = shortRegistryKeysFor(target);
+              const registryOnly = namedShortRegistryRemovals(
+                named === undefined
+                  ? undefined
+                  : leaving.filter((subject) => !keeps(subject) && !childTopicHeld(subject)),
+                removed,
+                observed
+              );
+              const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()];
+              if (
+                removed.length > 0 ||
+                released.length > 0 ||
+                left.length > 0 ||
+                unlisted.length > 0 ||
+                registryOnly !== undefined
+              )
+                await saveFollows(saves, [...publicRemoved, ...unlisted], exactShortKeys);
+              const held = registrationState.heldRole();
+              let error: string | undefined;
+              if (registryRemoved.length > 0 || exactShortKeys.length > 0) {
+                try {
+                  if (target !== vars.sessionID)
+                    throw new LoggableError("the session changed before unsubscribing");
+                  const sent = await releaseFollows(
+                    target,
+                    {
+                      topics: registryRemoved,
+                      shortKeys: exactShortKeys,
+                      isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
+                    },
+                    saves
+                  );
+                  if (sent.error !== undefined) throw sent.error;
+                  if (registryOnly !== undefined) removed.push(...registryOnly.keys());
+                  if (target === vars.sessionID && registryRemoved.length > 0 && !isOpening()) {
+                    await registerSession();
+                  }
+                } catch (failure) {
+                  error = messageFor(failure);
+                }
+              }
+              return unsubscribedTopics(
+                unsubscribeAnswer({
+                  named: named === undefined ? undefined : ended,
+                  removed,
+                  inbox,
+                  role: held,
+                  followedForRole,
+                  warnings:
+                    isUnread && (named === undefined || unlisted.length > 0)
+                      ? [FOLLOWED_TOPICS_NOT_READ]
+                      : [],
+                  error,
+                }),
+                saves,
+                {
+                  inbox,
+                  lastsFor:
+                    held !== undefined
+                      ? `holds role ${held}`
+                      : `claims role ${roleTopicFollows.role()?.role}`,
+                }
+              );
+            },
+            sharedInterestTurns,
+            saves
           );
         }
         case EnvoyToolOperation.listInterests: {
-          const registry = await client.getInterest(sessionID);
-          const interests = mergeInterestSources(registry.topics, [...followed]);
+          if (vars.sessionID === "" && (await isSubagent(context))) {
+            const topics = [...subagentTopicTarget.topics.keys()];
+            return toolSuccess(JSON.stringify({ topics }, null, 2), {
+              interests: topics.map((topic) => ({ topic, source: "live" })),
+            });
+          }
+          const beside = program && (await programFor(context));
+          if (beside !== undefined) {
+            const { session, topics, ...row } = await beside.session(signal);
+            return toolSuccess(
+              JSON.stringify(
+                { session_id: session, ...row, topics: topics.map(({ topic }) => topic) },
+                null,
+                2
+              ),
+              { interests: topics }
+            );
+          }
+          await nativeOf(vars)?.registry.sync();
+          const listed = vars.sessionID;
+          const registry = await sessionRegistry().getInterest(listed);
+          if (vars.sessionID !== listed)
+            throw new LoggableError("the session changed while its topics were read");
+          const agentPrefix = legacyAgentSubject("");
+          const registryTopics = registry.topics.filter((topic) => {
+            const subject = legacyTwin(topic) ?? topic;
+            return !(
+              subject.startsWith(agentPrefix) &&
+              isTaskSubagentAddress(subject.slice(agentPrefix.length))
+            );
+          });
+          const interests = mergeInterestSources(
+            vars.hasRelayedSubagentTopics
+              ? registryTopics.filter(
+                  (topic) =>
+                    parentTopicHeld(topic) ||
+                    (!childTopicHeld(topic) && !parentTopicHeld(topic, pendingSubagentRemovals))
+                )
+              : registryTopics,
+            [...followed]
+          );
           return toolSuccess(
             JSON.stringify({ ...registry, topics: [...interests.keys()] }, null, 2),
             {
-              interests: [...interests].map(([topic, source]) => ({ topic, source })),
+              interests: [...interests].map(([topic, source]) => ({
+                topic,
+                source,
+              })),
             }
           );
         }
-        case EnvoyToolOperation.inbox:
-          return toolSuccess(JSON.stringify(inbox, null, 2), { count: inbox.length });
+        case EnvoyToolOperation.inbox: {
+          const beside = program && (await programFor(context));
+          const deliveries = beside === undefined ? inbox.deliveries() : await beside.inbox(signal);
+          return toolSuccess(JSON.stringify(deliveries, null, 2), { count: deliveries.length });
+        }
         case EnvoyToolOperation.send: {
           const targetSessionID = stringFor(parameters, "session_id");
           const idempotencyKey = parameters.idempotency_key;
           const result = await client.send({
-            sourceSessionID: await replyAddress(context),
+            sourceSessionID: await replyAddress(context, "", undefined, signal),
             targetSessionID,
             message: stringFor(parameters, "message"),
             ...(typeof idempotencyKey === "string" ? { idempotencyKey } : {}),
@@ -6271,7 +13797,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         case EnvoyToolOperation.publish: {
           const topic = stringFor(parameters, "topic");
           const inSubagent = await isSubagent(context);
-          const source = await replyAddress(context, "", inSubagent);
+          const source = inSubagent
+            ? await resolveEnvoySession(
+                context.sessionManager.getSessionFile(),
+                context.sessionManager.getSessionId()
+              )
+            : vars.sessionID;
           const result = await client.publish({
             sourceSessionID: source,
             topic,
@@ -6281,25 +13812,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (result.keyTaken !== undefined) {
             return toolSuccess(keyTakenText(result, "envoy_publish"), keyTakenDetails(result));
           }
-          // The skip is the listener's own delivery: the role lane skips the holder it resolved
-          // when that holder is the message's source, and the fanout skips every interest whose
-          // session is that source. The session still gets its own publish from its own
-          // consumer's relay, so its own publish, and a subagent's, does reach it. Only the
-          // role lane, which its holder does not follow, actually goes undelivered: a
-          // subagent's source is its parent, so a publish to a role that parent holds is
-          // accepted, answers with that holder, and reaches nobody. Only the role case is
-          // visible here: a plain topic's answer counts its subscribers and names none, since
-          // the stream stores one copy each session's own consumer delivers. The listener's drop
-          // of a role message whose holder is its source is the general rule
-          // (skills/envoy/references/deliveries.md). A direct envoy_send is unaffected: the
-          // agent-subject lane has no such skip.
-          // A kept answer reached no session at all, so the echo rule cannot apply to it: the
-          // holder it names is the session the resolution read, which never received the message.
           const undelivered =
             result.kept !== true && source !== "" && result.holder === source && inSubagent;
-          // The listener sends a message for a kept copy no session took only to the publish's
-          // source session, and a subagent whose parent cannot be resolved publishes from none.
-          const published = publishConfirmationText(result, { senderNamed: source !== "" });
+          const published = publishConfirmationText(result, {
+            senderNamed: source !== "",
+          });
           return toolSuccess(
             undelivered
               ? `${published}\nNot delivered: that holder is the session this subagent sends as, and the listener drops a message whose source session is its recipient, so the agent that spawned you did not receive it. Reach it with a write to its agent:// address instead.`
@@ -6314,63 +13831,45 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         case EnvoyToolOperation.setRole: {
           const role = stringFor(parameters, "role");
-          // A stopping session claims no role: refused here at once, and again when the move's
-          // turn comes, before anything is said, for a call queued before the stop began.
           refuseClaimWhileStopping(role);
-          // Read and checked inside the move, so a move landing first is the role this one leaves.
-          // The session the move is decided for, read when its turn comes and kept for the
-          // refusal below, which the session the host is on by then would misname.
-          let target = sessionID;
+          const beside = program && (await programFor(context));
+          if (program !== undefined && beside === undefined) requireInbound();
+          const target = vars.sessionID;
           let claimAdopted = false;
           const moved = await registrationState.roleMoves.run(
             async (handle) => {
               refuseClaimWhileStopping(role);
-              target = sessionID;
               handle.actFor(target);
               requireSessionRoleFor(target, role);
+              refuseLegionRoleMove(target, role);
               const held = registrationState.heldRole();
-              const moving = held !== undefined && held !== role;
-              // Moving off a role closes every subscription another plugin opened `whileHolding`
-              // it, so the session would stop taking that role's notices without being told. The
-              // model's tool never does that; the plugin that owns the role moves it by its claim.
+              const moving = held !== undefined && listenerRoleKey(held) !== listenerRoleKey(role);
               const bound = registrationState.pluginRoleSubjects();
               if (moving && bound.length > 0) {
                 throw new Error(
                   `This session holds role ${held}, and ${bound.join(", ")} lasts only while it does; envoy_role_set does not move it to ${role}`
                 );
               }
-              const claimed = await handle.claimRole(role);
-              await registerRoleTopics(handle, target);
-              return {
-                released: moving ? held : undefined,
-                warnings: claimed.claimed ? claimed.warnings : [],
-                following: roleTopicFollows.subjects(),
-              };
+              if (beside !== undefined) {
+                const taken = await beside.takeRole(role, signal);
+                await handle.claimRole(role);
+                return { released: taken.released, warnings: taken.warnings, following: [] };
+              }
+              const claimed = await claimNotedRole(handle, target, role);
+              return { ...claimed, following: roleTopicFollows.subjects() };
             },
             (refusal) => {
               claimAdopted = refusal.claimAdopted;
             }
           );
-          // The move decided nothing, because the session's stop began, or because the session
-          // it was decided for stopped being the open one: the tool says so rather than report a
-          // role it never took, and says which of the two the listener left behind.
           if (moved === undefined) {
             refuseClaimWhileStopping(role);
             throw sessionLeftDuringClaim(target, role, claimAdopted);
           }
           const { released, warnings, following } = moved;
-          // The listener's warnings about the claim, each logged where the claim landed
-          // (`claimRole`), go to the agent too: a handover of the replaced session it did not make
-          // is something the agent that claimed must know. So does what this session now follows
-          // of the topics the deployment names for the role, for as long as it holds it, so the
-          // model knows why their messages arrive.
-          const held =
-            released === undefined
-              ? `Now holding role: ${role}`
-              : `Now holding role: ${role} (released role ${released})`;
           return toolSuccess(
             [
-              held,
+              heldRoleText(role, released),
               ...(following.length === 0
                 ? []
                 : [
@@ -6387,24 +13886,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           );
         }
         case EnvoyToolOperation.getRole: {
-          const role = await client.getRole(stringFor(parameters, "role"));
-          // A listener that names only one of the two states still shows the model one answer:
-          // what state the holder is in, and when it was last seen.
+          const native = nativeOf(vars)?.registry;
+          const name = stringFor(parameters, "role");
+          const note = native?.claimUnderWay(name);
+          if (note !== undefined) {
+            const claim = { role: name, note };
+            return toolSuccess(JSON.stringify(claim, null, 2), claim);
+          }
+          const role = await (native ?? client).getRole(name);
           const held = { ...role, holder_state: holderStateOf(role) };
           return toolSuccess(JSON.stringify(held, null, 2), held);
         }
         case EnvoyToolOperation.whoami: {
           const inSubagent = await isSubagent(context);
-          const address = await replyAddress(context, "", inSubagent);
-          // A `task` subagent registers no Envoy session of its own, so the address a reply
-          // reaches is the session that spawned it. Its own host id is reported beside that,
-          // never as the reply address: nothing is listening on it.
+          const address = await replyAddress(context, "", inSubagent, signal);
+          const direct = isTaskSubagentAddress(address);
           const subagent = inSubagent
             ? {
                 session_id: context.sessionManager.getSessionId(),
-                note:
-                  address === ""
-                    ? "This session is a task subagent and registers no Envoy session of its own, and this process records no top-level session its transcript traces back to, so it has no reply address at all: say who you are in the message body, and reach the agent that spawned you with a write to its agent:// address."
+                note: direct
+                  ? "Replies to session_id reach this task subagent directly."
+                  : address === ""
+                    ? "This task subagent has no reply address. Use the host's agent:// address to message it from this process."
                     : "This session is a task subagent and registers no Envoy session of its own; a reply to session_id reaches the agent that spawned it, which relays it with a write to your agent:// address. Your own envoy_publish never reaches that agent — use a write to its agent:// address for that hop.",
               }
             : undefined;
@@ -6413,9 +13916,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               {
                 session_id: address,
                 machine_id: machineID(),
-                // A subagent's instance stored no directory either (`restoreLocalSessionState`
-                // never ran for it), so the host's live one answers for it.
-                dir: sessionDirectory || context.cwd,
+                dir: vars.sessionDirectory || context.cwd,
                 ...(subagent === undefined ? {} : { subagent }),
               },
               null,
@@ -6423,7 +13924,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             ),
             {
               sessionID: address,
-              topics: [...followed],
+              topics: inSubagent ? [...subagentTopicTarget.topics.keys()] : [...followed],
               ...(subagent === undefined ? {} : { subagent }),
             }
           );
@@ -6432,15 +13933,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const machine = optionalStringFor(parameters, "machine");
           const directory = optionalStringFor(parameters, "dir");
           const title = optionalStringFor(parameters, "title");
-          // The stalled sessions are asked for by name: a peer that missed its heartbeats is
-          // still running, and a list that leaves it out is read as the peer having died.
           const sessions = await client.listSessions({
             directory,
             title,
             include: "unresponsive",
           });
           const result = sessionsOnMachine(sessions, machine);
-          return toolSuccess(JSON.stringify(result, null, 2), {
+          const listed = JSON.stringify(result, null, 2);
+          const text = nativeOf(vars) === undefined ? listed : `${listed}\n\n${LIST_HAS_GAPS}`;
+          return toolSuccess(text, {
             count: result.length,
             unresponsive: result.filter((session) => session.state === "unresponsive").length,
             machine,
@@ -6451,12 +13952,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         case EnvoyToolOperation.slackPost: {
           const posted = await postSlackReply({
             channel: stringFor(parameters, "channel"),
-            threadTs: stringFor(parameters, "thread_ts"),
+            threadTs: optionalStringFor(parameters, "thread_ts"),
             text: stringFor(parameters, "text"),
           });
           return toolSuccess(
-            `posted ${posted.ts} in ${posted.channel}, thread ${posted.threadTs}`,
-            { channel: posted.channel, thread_ts: posted.threadTs, ts: posted.ts }
+            posted.threadTs === undefined
+              ? `posted ${posted.ts} in ${posted.channel}`
+              : `posted ${posted.ts} in ${posted.channel}, thread ${posted.threadTs}`,
+            {
+              channel: posted.channel,
+              ...(posted.threadTs === undefined ? {} : { thread_ts: posted.threadTs }),
+              ts: posted.ts,
+            }
           );
         }
       }
@@ -6489,12 +13996,49 @@ function isStringArray(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.every((entry: unknown) => typeof entry === "string");
 }
 
-function topicsFor(
-  parameters: Record<string, unknown>,
-  fallback: readonly string[] = []
-): readonly string[] {
+function namedTopicsFor(parameters: Record<string, unknown>): readonly string[] | undefined {
   const value = parameters.topics;
-  if (value === undefined) return fallback;
+  if (value === undefined) return undefined;
   if (!isStringArray(value)) throw new TypeError("topics must be strings");
-  return expandSubscriptionTopics(value);
+  return value;
+}
+
+function subscribedTopics(answer: SubscribeAnswer, { isLate }: FollowSaves): ToolResult {
+  const { added, already, refused, warnings, registration_error: error } = answer;
+  const lines =
+    error === undefined
+      ? [`Subscribed: ${added.join(", ") || "(none new)"}`]
+      : [
+          `Could not register subscriptions: ${error}`,
+          ...(added.length === 0 ? [] : [`To register at the next try: ${added.join(", ")}`]),
+        ];
+  if (already.length > 0) lines.push(`Already subscribed: ${already.join(", ")}`);
+  if (refused.length > 0) {
+    const topics = refused.map(({ topic, reason }) => `${topic} (${reason})`);
+    lines.push(`Refused by the listener for this session's projects: ${topics.join(", ")}`);
+  }
+  if (warnings.length > 0) lines.push(`Warnings: ${warnings.join("; ")}`);
+  if (isLate) lines.push(FOLLOW_NOT_SAVED);
+  return toolSuccess(lines.join("\n"), { ...answer, ...(isLate && { saved: false }) });
+}
+
+const FOLLOWED_TOPICS_NOT_READ =
+  "Envoy has not answered yet which topics this session follows. A topic that you named ends once it has answered. A topic that you did not name can still be followed afterwards: unsubscribe from it again later.";
+
+function unsubscribedTopics(
+  answer: UnsubscribeAnswer,
+  { isLate }: FollowSaves,
+  keeps?: { readonly inbox: string; readonly lastsFor: string }
+): ToolResult {
+  const { removed, kept, warnings = [], registration_error: error } = answer;
+  const lines = [`Unsubscribed: ${removed.join(", ") || "(none)"}`];
+  const forRole = kept.filter((topic) => topic !== keeps?.inbox);
+  if (forRole.length < kept.length) lines.push(`Kept (this session's own inbox): ${keeps?.inbox}`);
+  if (forRole.length > 0) {
+    lines.push(`Kept (they last while this session ${keeps?.lastsFor}): ${forRole.join(", ")}`);
+  }
+  if (warnings.length > 0) lines.push(`Warnings: ${warnings.join("; ")}`);
+  if (error !== undefined) lines.push(`Could not register the removal: ${error}`);
+  if (isLate) lines.push(FOLLOW_NOT_SAVED);
+  return toolSuccess(lines.join("\n"), { ...answer, ...(isLate && { saved: false }) });
 }

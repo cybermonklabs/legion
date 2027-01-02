@@ -1,15 +1,3 @@
-// Command browsertype types into Dispatch documents as browsers do, so a load test can run
-// concurrent browser edits beside the agents it drives over HTTP. It connects peers to each
-// document's websocket room as a person of its own, named in the server's identity header (a
-// server run with DISPATCH_IDENTITY=header:X-Dispatch-User and DISPATCH_IDENTITY_HEADER_TRUSTED=1, as a load
-// test's stack is: the room admits a person alone, never an agent token), and each peer, once it
-// holds the room's document, sends keystroke updates at a set rate: most type one character into an
-// existing paragraph's text, some replace a short range (an insert and a delete in one
-// transaction), some delete a short range. It writes only text inside existing paragraphs, never
-// block structure, so every document stays valid.
-//
-// At the end it prints one line per peer, and exits 1 when a peer failed to connect or its
-// connection ended with an error before the run did, 2 on a usage error.
 package main
 
 import (
@@ -17,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -30,13 +19,12 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// fragmentName is the Y.XmlFragment the docs package keeps a document's ProseMirror tree in (its
-// own fragmentName, unexported).
 const fragmentName = "prosemirror"
 
 type config struct {
@@ -51,8 +39,6 @@ type config struct {
 	protect        []string
 }
 
-// result is what one peer did: the updates it sent, the keystrokes it skipped because the document
-// held no paragraph text it may edit then, and the error that ended it early, if any.
 type result struct {
 	artifact string
 	peer     int
@@ -62,16 +48,19 @@ type result struct {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:]))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string) int {
+func run(args []string, stdout, stderr io.Writer) int {
 	cfg, err := parseFlags(args)
-	if errors.Is(err, flag.ErrHelp) {
+	var help helpRequest
+	if errors.As(err, &help) {
+		help.flags.SetOutput(stdout)
+		help.flags.Usage()
 		return 0
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "browsertype: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "browsertype: %v\n", err)
 		return 2
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -87,7 +76,6 @@ func run(args []string) int {
 			results[index] = result{artifact: artifact, peer: p}
 			wg.Go(func() {
 				random := rand.New(rand.NewPCG(cfg.seed, uint64(index)))
-				// Each peer is a person of its own, as a browser is: <person>-<peer>.
 				header := http.Header{}
 				header.Set(identity.UserHeader, fmt.Sprintf("%s-%d", cfg.person, p))
 				typePeer(ctx, cfg, roomURL(cfg.baseURL, artifact), header, random, &results[index])
@@ -102,13 +90,19 @@ func run(args []string) int {
 		if r.err != nil {
 			failures, message, failed = 1, r.err.Error(), true
 		}
-		fmt.Printf("artifact=%s peer=%d sent=%d skipped=%d errors=%d error=%q\n", r.artifact, r.peer, r.sent, r.skipped, failures, message)
+		_, _ = fmt.Fprintf(stdout, "artifact=%s peer=%d sent=%d skipped=%d errors=%d error=%q\n", r.artifact, r.peer, r.sent, r.skipped, failures, message)
 	}
 	if failed {
 		return 1
 	}
 	return 0
 }
+
+type helpRequest struct{ flags *flag.FlagSet }
+
+func (helpRequest) Error() string { return flag.ErrHelp.Error() }
+
+func (helpRequest) Unwrap() error { return flag.ErrHelp }
 
 func parseFlags(args []string) (config, error) {
 	flags := flag.NewFlagSet("browsertype", flag.ContinueOnError)
@@ -132,11 +126,19 @@ func parseFlags(args []string) (config, error) {
 	flags.StringVar(&artifactsFile, "artifacts-file", "", "file of document artifact ids, one per line (blank lines and lines starting with # skipped); adds to -artifact")
 	flags.IntVar(&cfg.peers, "peers", 2, "peers per document")
 	flags.Float64Var(&cfg.rate, "rate", 5, "keystroke updates per second, per peer")
-	flags.DurationVar(&cfg.duration, "duration", time.Minute, "how long the peers type")
+	flags.DurationVar(&cfg.duration, "duration", time.Minute, "how long the peers run: the time they take to connect, then type")
 	flags.DurationVar(&cfg.connectTimeout, "connect-timeout", 30*time.Second, "how long a peer may take to connect and receive the room's document")
 	flags.Uint64Var(&cfg.seed, "seed", 1, "seed of the peers' random choices (each peer draws from its own stream of it)")
 	flags.Var(&protect, "protect", "text marking a paragraph the peers never edit: one whose text holds it, anywhere in the document (repeatable)")
-	if err := flags.Parse(args); err != nil {
+	usage := flags.Usage
+	flags.Usage = func() {}
+	err := flags.Parse(args)
+	flags.Usage = usage
+	if errors.Is(err, flag.ErrHelp) {
+		return config{}, helpRequest{flags}
+	}
+	if err != nil {
+		flags.Usage()
 		return config{}, err
 	}
 	if flags.NArg() > 0 {
@@ -148,8 +150,6 @@ func parseFlags(args []string) (config, error) {
 		return config{}, fmt.Errorf("-url must be http(s)://host:port, got %q", rawURL)
 	}
 	cfg.baseURL = base
-	// A server's header identity reads identity.UserHeader alone, so a peer naming its person in
-	// any other header would be refused by every room it opens.
 	if http.CanonicalHeaderKey(strings.TrimSpace(identityHeader)) != identity.UserHeader {
 		return config{}, fmt.Errorf("-identity-header %q: Dispatch's header identity reads %s alone", identityHeader, identity.UserHeader)
 	}
@@ -194,8 +194,6 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
-// roomURL is artifact's document websocket at base, at the schema version the dashboard presents,
-// so the room takes the peer's edits rather than holding it read-only.
 func roomURL(base *url.URL, artifact string) string {
 	room := *base
 	room.Scheme = "ws"
@@ -203,21 +201,28 @@ func roomURL(base *url.URL, artifact string) string {
 		room.Scheme = "wss"
 	}
 	room.Path = strings.TrimSuffix(base.Path, "/") + "/ws/doc/" + url.PathEscape(artifact)
-	room.RawQuery = url.Values{"schema_version": {strconv.Itoa(pmdoc.SchemaVersion())}}.Encode()
+	room.RawQuery = schemapage.QueryTyping()
 	return room.String()
 }
 
-// typePeer connects one peer, waits until it holds the room's document, and types until ctx ends,
-// recording what it did in r.
 func typePeer(ctx context.Context, cfg config, room string, header http.Header, random *rand.Rand, r *result) {
 	connectCtx, cancelConnect := context.WithTimeout(ctx, cfg.connectTimeout)
 	defer cancelConnect()
-	peer, err := docstest.DialContext(connectCtx, room, header, r.artifact, crdt.New())
+	peer, err := docspeer.DialContext(connectCtx, room, header, r.artifact, crdt.New())
 	if err != nil {
 		r.err = err
 		return
 	}
 	defer peer.Close()
+	scope, err := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), cfg.connectTimeout)
+	if err != nil {
+		r.err = fmt.Errorf("authenticate with the room: %w", err)
+		return
+	}
+	if scope != "read-write" {
+		r.err = fmt.Errorf("the room admitted the peer %q, want read-write", scope)
+		return
+	}
 	if err := peer.AskForDocument(); err != nil {
 		r.err = fmt.Errorf("ask for the room's document: %w", err)
 		return
@@ -254,7 +259,7 @@ func typePeer(ctx context.Context, cfg config, room string, header http.Header, 
 			return
 		case <-ticker.C:
 		}
-		update := docstest.Transact(peer.Doc, func(txn *crdt.Transaction) { keystroke(txn, fragment, random, cfg.protect) })
+		update := docspeer.Transact(peer.Doc, func(txn *crdt.Transaction) { keystroke(txn, fragment, random, cfg.protect) })
 		if update == nil {
 			r.skipped++
 			continue
@@ -269,11 +274,6 @@ func typePeer(ctx context.Context, cfg config, room string, header http.Header, 
 	}
 }
 
-// keystroke makes one edit to a paragraph's text chosen at random, reading the document inside the
-// transaction so the edit lands on what the peer holds now, room edits included. A paragraph whose
-// text holds one of protect is never chosen: a load generator's own writes quote it. It changes
-// nothing when the document holds no paragraph text it may edit, and never deletes a text's last
-// character.
 func keystroke(txn *crdt.Transaction, fragment *crdt.YXmlFragment, random *rand.Rand, protect []string) {
 	texts := editableTexts(fragment, protect)
 	if len(texts) == 0 {
@@ -283,7 +283,6 @@ func keystroke(txn *crdt.Transaction, fragment *crdt.YXmlFragment, random *rand.
 	length := text.Len()
 	switch roll := random.IntN(10); {
 	case roll == 0 && length >= 2:
-		// Replace a selection: delete one to three characters and type a short word there.
 		at := random.IntN(length)
 		removed := 1 + random.IntN(min(3, length-at, length-1))
 		text.Delete(txn, at, removed)
@@ -294,7 +293,6 @@ func keystroke(txn *crdt.Transaction, fragment *crdt.YXmlFragment, random *rand.
 	default:
 		at := random.IntN(length + 1)
 		letter := word(random, 1)
-		// A space only inside the text, so no paragraph gains leading or trailing blanks.
 		if at > 0 && at < length && random.IntN(6) == 0 {
 			letter = " "
 		}
@@ -310,18 +308,6 @@ func word(random *rand.Rand, n int) string {
 	return string(letters)
 }
 
-// paragraphTexts is every text directly inside a paragraph element anywhere in fragment's tree
-// (top level, lists, quotes, cells), in document order. Callers hold the document's transaction.
-func paragraphTexts(fragment *crdt.YXmlFragment) []*crdt.YXmlText {
-	var texts []*crdt.YXmlText
-	for _, paragraph := range paragraphs(fragment) {
-		texts = append(texts, paragraph...)
-	}
-	return texts
-}
-
-// editableTexts is paragraphTexts without the texts of a paragraph whose whole text, read now,
-// holds one of protect. Callers hold the document's transaction.
 func editableTexts(fragment *crdt.YXmlFragment, protect []string) []*crdt.YXmlText {
 	var texts []*crdt.YXmlText
 	for _, paragraph := range paragraphs(fragment) {
@@ -332,8 +318,6 @@ func editableTexts(fragment *crdt.YXmlFragment, protect []string) []*crdt.YXmlTe
 	return texts
 }
 
-// paragraphs is the texts of each paragraph element anywhere in fragment's tree, one slice per
-// paragraph, in document order.
 func paragraphs(fragment *crdt.YXmlFragment) [][]*crdt.YXmlText {
 	var found [][]*crdt.YXmlText
 	var walk func(*crdt.YXmlFragment)
@@ -360,8 +344,6 @@ func paragraphs(fragment *crdt.YXmlFragment) [][]*crdt.YXmlText {
 	return found
 }
 
-// holdsAny reports whether the paragraph made of texts holds one of protect in its plain text,
-// read inside the caller's transaction (YText.ToString would wait on the lock that holds).
 func holdsAny(texts []*crdt.YXmlText, protect []string) bool {
 	if len(protect) == 0 {
 		return false

@@ -3,6 +3,7 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -12,45 +13,206 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// heldPublisher answers no publish until the test answers it, as NATS answers a publish a round
-// trip after it was sent.
 type heldPublisher struct {
 	publishOnly
-	mu       sync.Mutex
-	topics   []string
-	answers  []chan error
-	answered int
-	after    []int
+	mu         sync.Mutex
+	windows    int
+	batch      int
+	topics     []string
+	answers    []heldAnswer
+	answered   int
+	after      []int
+	again      []string
+	batches    []*heldBatch
+	afterBatch []int
+	clock      func() time.Time
+	read       map[<-chan error]time.Time
 }
 
-func (p *heldPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
-	return deadlineWindow{Sender: p, deadline: deadline}
+type heldAnswer struct {
+	window int
+	answer chan error
+	given  bool
+}
+
+type heldBatch struct {
+	topics  []string
+	answers []chan error
+	outcome chan envoybustest.BatchOutcome
+	covered int
+}
+
+func (p *heldPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.windows++
+	return deadlineWindow{Sender: heldWindow{publisher: p, window: p.windows}, deadline: deadline}
 }
 
 func (p *heldPublisher) PublishAsync(item contracts.Envelope) <-chan error {
+	return p.send(0, item)
+}
+
+func (p *heldPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
+	return p.send(0, item)
+}
+
+func (p *heldPublisher) send(window int, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	answer := make(chan error, 1)
+	if p.batch == 0 {
+		p.batch = window
+	}
+	if window != 0 && window != p.batch {
+		p.again = append(p.again, item.Topic)
+		answer <- nil
+		return answer
+	}
 	p.topics = append(p.topics, item.Topic)
-	p.answers = append(p.answers, answer)
+	p.answers = append(p.answers, heldAnswer{window: window, answer: answer})
 	p.after = append(p.after, p.answered)
+	read := 0
+	for index := range p.batches {
+		read += p.batchReadLocked(index)
+	}
+	p.afterBatch = append(p.afterBatch, read)
 	return answer
 }
 
-// Request holds a role forward as PublishAsync holds a publish, by its envelope's topic, the role's.
-func (p *heldPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
-	return p.PublishAsync(item)
+func (p *heldPublisher) batchReadLocked(index int) int {
+	batch := p.batches[index]
+	read := 0
+	for _, answer := range batch.answers[:batch.covered] {
+		if len(answer) == 0 {
+			read++
+		}
+	}
+	return read
+}
+
+func (p *heldPublisher) batchRead(index int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.batchReadLocked(index)
+}
+
+func (p *heldPublisher) sentAfterBatchAnswers() []int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.afterBatch)
+}
+
+func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []contracts.Envelope) envoybustest.BatchSends {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	topics := make([]string, len(items))
+	for i, item := range items {
+		topics[i] = item.Topic
+	}
+	if p.batch == 0 {
+		p.batch = window
+	}
+	if window != p.batch {
+		p.again = append(p.again, topics...)
+		covered := make(chan envoybustest.BatchOutcome, 1)
+		covered <- envoybustest.BatchOutcome{Sent: len(items), Stored: len(items)}
+		return envoybustest.FanOutBatch(len(items), covered)
+	}
+	batch := &heldBatch{topics: topics, outcome: make(chan envoybustest.BatchOutcome, 1)}
+	sends := envoybustest.BatchSends{Outcome: batch.outcome}
+	for range items {
+		answer := make(chan error, 1)
+		batch.answers = append(batch.answers, answer)
+		sends.Answers = append(sends.Answers, answer)
+	}
+	p.batches = append(p.batches, batch)
+	context.AfterFunc(ctx, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		ended := envoybustest.BatchOutcome{Sent: len(items), Stored: batch.covered, Err: ctx.Err()}
+		for i := batch.covered; i < len(items); i++ {
+			batch.answers[i] <- envoybustest.BatchItemAnswer(i, ended)
+		}
+		if batch.covered < len(items) {
+			batch.outcome <- ended
+		}
+	})
+	return sends
+}
+
+func (p *heldPublisher) batched() [][]string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	topics := make([][]string, len(p.batches))
+	for i, batch := range p.batches {
+		topics[i] = slices.Clone(batch.topics)
+	}
+	return topics
+}
+
+func (p *heldPublisher) cover(index int) {
+	p.coverThrough(index, len(p.batched()[index]))
+}
+
+func (p *heldPublisher) coverThrough(index, n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	batch := p.batches[index]
+	for ; batch.covered < n; batch.covered++ {
+		p.acknowledge(batch.answers[batch.covered])
+		batch.answers[batch.covered] <- nil
+		p.answered++
+	}
+	if n == len(batch.topics) {
+		batch.outcome <- envoybustest.BatchOutcome{Sent: n, Stored: n}
+	}
+}
+
+type heldWindow struct {
+	publishOnly
+	publisher *heldPublisher
+	window    int
+}
+
+func (w heldWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	return w.publisher.send(w.window, item)
+}
+
+func (w heldWindow) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
+	return w.publisher.send(w.window, item)
+}
+
+func (w heldWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
+	return w.publisher.sendBatch(ctx, w.window, storedEnvelopes(items))
+}
+
+func (w heldWindow) Stop() {
+	w.publisher.mu.Lock()
+	defer w.publisher.mu.Unlock()
+	for index := range w.publisher.answers {
+		if w.publisher.answers[index].window == w.window {
+			w.publisher.give(index, envoybustest.ErrWindowStopped)
+		}
+	}
+}
+
+func (p *heldPublisher) give(index int, err error) {
+	if held := &p.answers[index]; !held.given {
+		held.given = true
+		held.answer <- err
+	}
 }
 
 func (p *heldPublisher) sent() []string {
@@ -59,69 +221,93 @@ func (p *heldPublisher) sent() []string {
 	return slices.Clone(p.topics)
 }
 
-// answeredBefore records how many answers had been given when each send was made.
+func (p *heldPublisher) sentAgain() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.again)
+}
+
+func (p *heldPublisher) waitFor(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	waitFor(t, what, func() bool {
+		if again := p.sentAgain(); len(again) > 0 {
+			t.Fatalf("the batch ended before %s: a later batch read the events again and sent %v", what, again)
+		}
+		return condition()
+	})
+}
+
 func (p *heldPublisher) answeredBefore() []int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.after)
 }
 
-// accept answers the publishes numbered from through to-1, in send order, as accepted.
 func (p *heldPublisher) accept(from, to int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, answer := range p.answers[from:to] {
-		answer <- nil
+	for index := from; index < to; index++ {
+		p.acknowledge(p.answers[index].answer)
+		p.give(index, nil)
 	}
 	p.answered += to - from
 }
 
-// taken reports whether the batch read each of the answers already given.
+func (p *heldPublisher) acknowledge(answer <-chan error) {
+	if p.clock != nil {
+		p.read[answer] = p.clock()
+	}
+}
+
+func (w heldWindow) AcknowledgedAt(answer <-chan error) time.Time {
+	w.publisher.mu.Lock()
+	defer w.publisher.mu.Unlock()
+	return w.publisher.read[answer]
+}
+
 func (p *heldPublisher) taken(from, to int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, answer := range p.answers[from:to] {
-		if len(answer) != 0 {
+	for _, held := range p.answers[from:to] {
+		if len(held.answer) != 0 {
 			return false
 		}
 	}
 	return true
 }
 
-// An issue's events go to each destination one at a time, in id order: the second event is sent
-// to the issue's topic only once NATS answered the first event's send there, and to the role route
-// only once the first event's role send was answered, while the first event's three destinations
-// go out side by side. The issue's events are recorded once every answer of that owner is in, and
-// an event is marked published only then, with its destinations in the order it has them.
 func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	first := seedThreeDestinationEvent(t, database, broker)
+	first := seedRoutedCommentReply(t, database, broker)
 	second := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Next"}},
 	})
 	publisher := &heldPublisher{}
-	stop := run(t, database, publisher, broker)
+	box := outboxOn(database, publisher, broker)
+	box.deps.LaneWindow = 1
+	stop := runOn(t, box)
 	defer stop()
 
-	firstTopics := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
-	waitFor(t, "the first event's destinations sent", func() bool { return len(publisher.sent()) >= 3 })
+	firstTopics := []string{"notifications.dispatch.issue.TT.T-1.comment.created", roleTopic, "notifications.agent.writer"}
+	publisher.waitFor(t, "the first event's destinations sent", func() bool { return len(publisher.sent()) >= 3 })
 	if got := publisher.sent()[:3]; !slices.Equal(got, firstTopics) {
 		t.Fatalf("sent %v first, want the first event's destinations %v", got, firstTopics)
 	}
 
 	publisher.accept(0, 1)
-	waitFor(t, "the second event's topic sent once the first's was answered", func() bool { return len(publisher.sent()) >= 4 })
-	if got, after := publisher.sent(), publisher.answeredBefore(); got[3] != "notifications.dispatch.issue.T-1.message.created" || after[3] != 1 {
-		t.Fatalf("sent %v with %v answers before each, want the second event's issue topic fourth and after the first topic's answer", got, after)
+	publisher.waitFor(t, "the second event's issue subject sent", func() bool { return len(publisher.sent()) >= 4 })
+	if got, after := publisher.sent(), publisher.answeredBefore(); got[3] != "notifications.dispatch.issue.TT.T-1.message.created" || after[3] != 1 {
+		t.Fatalf("sent %v with %v answers before each, want the second event's issue subject fourth after the first event's issue answer", got, after)
 	}
 	publisher.accept(1, 3)
-	waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) >= 5 })
+	publisher.waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) >= 5 })
 	if got, after := publisher.sent(), publisher.answeredBefore(); got[4] != roleTopic || after[4] != 3 {
-		t.Fatalf("sent %v with %v answers before each, want the role route fifth and after the first role's answer", got, after)
+		t.Fatalf("sent %v with %v answers before each, want the second event's role route after the first role's answer", got, after)
 	}
+	publisher.accept(3, 4)
 	for _, event := range []model.Event{first, second} {
 		if publishedAt(t, database, event.ID) != nil {
 			t.Fatalf("event %d was marked published with an answer of its batch still to come", event.ID)
@@ -131,7 +317,7 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 		}
 	}
 
-	publisher.accept(3, 5)
+	publisher.accept(4, 5)
 	waitFor(t, "both events marked published", func() bool {
 		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil
 	})
@@ -139,78 +325,78 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 		t.Fatalf("published_destinations = %v, want %v", destinations, firstTopics)
 	}
 	if got := publisher.sent(); len(got) != 5 {
-		t.Fatalf("sent %v, want the two events' five destinations once each", got)
+		t.Fatalf("the batch sent %v, want the two events' five destinations once each", got)
+	}
+	if again := publisher.sentAgain(); len(again) > 0 {
+		t.Logf("a batch read again after this one sent %v: the batch's record did not land in time (recordTimeout)", again)
 	}
 }
 
-// An outbox that stops with a batch's answers still coming records what NATS already accepted and
-// releases the rest: the event whose every destination was answered is marked published, and the
-// one still waiting is neither published nor backed off, so it is sent again by the next holder.
 func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	first := seedThreeDestinationEvent(t, database, broker)
-	second := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Next"}},
-	})
+	first := seedRoutedCommentReply(t, database, broker)
+	var behind []model.Event
+	for range minLaneBatch - 1 {
+		behind = append(behind, appendEvent(t, database, broker, model.Event{
+			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Next"}},
+		}))
+	}
 	publisher := &heldPublisher{}
-	stop := run(t, database, publisher, broker)
+	stop := scanOn(t, database, outboxOn(database, publisher, broker))
 	defer stop()
-	waitFor(t, "the first event sent", func() bool { return len(publisher.sent()) == 3 })
-	publisher.accept(0, 3)
-	waitFor(t, "the second event sent", func() bool { return len(publisher.sent()) == 5 })
-	waitFor(t, "the batch to read the first event's three answers", func() bool { return publisher.taken(0, 3) })
+	publisher.waitFor(t, "the topic family's batch and the first event's other sends", func() bool {
+		return len(publisher.batched()) == 1 && len(publisher.sent()) == 2
+	})
+	wantBatch := []string{contracts.DispatchIssueSubject("TT", "T-1", first.Type)}
+	for _, event := range behind {
+		wantBatch = append(wantBatch, contracts.DispatchIssueSubject("TT", "T-1", event.Type))
+	}
+	if got := publisher.batched()[0]; !slices.Equal(got, wantBatch) {
+		t.Fatalf("the batch holds %v, want each event's topic send in order %v", got, wantBatch)
+	}
+	publisher.cover(0)
+	publisher.accept(0, 2)
+	publisher.waitFor(t, "the second event's role route sent", func() bool { return len(publisher.sent()) == 3 })
+	publisher.waitFor(t, "the first event's answers read", func() bool { return publisher.taken(0, 2) })
 	stop()
 
 	if publishedAt(t, database, first.ID) == nil {
 		t.Fatal("the event NATS answered in full was not marked published when the outbox stopped")
 	}
-	if publishedAt(t, database, second.ID) != nil {
-		t.Fatal("the event still waiting for its answers was marked published")
-	}
-	var attempts int
-	var nextAttempt *time.Time
-	if err := database.Pool.QueryRow(context.Background(),
-		`select attempt_count, next_attempt_at from events where id = $1`, second.ID).Scan(&attempts, &nextAttempt); err != nil {
-		t.Fatalf("read the unanswered event: %v", err)
-	}
-	if attempts != 0 || nextAttempt != nil {
-		t.Fatalf("the unanswered event has attempt_count %d and next_attempt_at %v, want it released: 0 and none", attempts, nextAttempt)
+	for _, event := range behind {
+		if row := readEventRow(t, database, event.ID); row.publishedAt != nil || row.attempts != 0 || row.nextAttempt != nil {
+			t.Fatalf("event %d, still waiting for its role route, has published_at %v, attempt_count %d and next_attempt_at %v, want it released: none, 0 and none",
+				event.ID, row.publishedAt, row.attempts, row.nextAttempt)
+		}
 	}
 }
 
-// destinationFamily names the destination key a stream subject belongs to, as the outbox orders
-// sends on it: an issue's subjects are its topic family, and every other subject is its own.
 func destinationFamily(subject string) string {
-	if rest, ok := strings.CutPrefix(subject, "notifications.dispatch.issue."); ok {
+	if rest, ok := strings.CutPrefix(subject, "notifications.dispatch.issue.TT."); ok {
 		issue, _, _ := strings.Cut(rest, ".")
 		return "issue " + issue
 	}
 	return subject
 }
 
-// assertStreamInOrderPerDestination fails t unless the stream holds want messages on the
-// destinations the events were sent to - each issue's topic family, each session's own subject -
-// and each destination's in event id order.
-//
-// The copies a role's kept lane holds are no such destination: nothing was delivered to them, and
-// they are counted and ordered on their own (assertKeptLaneInOrder), so that a kept copy stands
-// in for no message here and a message lost on a destination still fails.
 func assertStreamInOrderPerDestination(t *testing.T, url string, want int) {
 	t.Helper()
 	reader := testnats.Connect(t, url)
 	defer reader.Close()
-	bySubject, _ := streamOrder(t, reader)
+	messages := streamMessages(t, reader)
 	byFamily := map[string][]int64{}
 	sent := 0
-	for subject, ids := range bySubject {
-		if strings.HasPrefix(subject, bus.KeptRoleSubjectPrefix) {
+	for _, message := range messages {
+		subject := message.Subject
+		if strings.HasPrefix(subject, envoybustest.KeptRoleSubjectPrefix) {
 			continue
 		}
-		sent += len(ids)
-		byFamily[destinationFamily(subject)] = append(byFamily[destinationFamily(subject)], ids...)
+		sent++
+		family := destinationFamily(subject)
+		byFamily[family] = append(byFamily[family], envelopeEventID(t, message.Data))
 	}
 	if sent != want {
 		t.Fatalf("the stream holds %d messages on the destinations the events were sent to, want %d, one per destination", sent, want)
@@ -222,17 +408,6 @@ func assertStreamInOrderPerDestination(t *testing.T, url string, want int) {
 	}
 }
 
-// assertKeptLaneInOrder fails t unless role's kept lane holds want copies - one per event of
-// seeded routed to role, no live holder having been there to take any of them - each stored
-// under the id every writer of that lane keeps a copy of that message under (bus.KeptMsgID of the
-// envelope's own dedupe key and the role, what collapses the outbox's copy and a listener's into
-// one), and each issue's copies in event id order.
-//
-// The lane is one destination shared by every issue routed to the role, as a live holder's agent
-// subject is (seedThroughputBacklog routes every issue to role:reviewer): the outbox sends one
-// chain per owner and destination (sendChains), so the owners' copies interleave on the lane as
-// their acknowledgements come back, and the order each owner's copies keep is its own events',
-// which is the order the next holder of the role is handed them in.
 func assertKeptLaneInOrder(t *testing.T, url, role string, seeded []model.Event, want int) {
 	t.Helper()
 	reader := testnats.Connect(t, url)
@@ -241,7 +416,7 @@ func assertKeptLaneInOrder(t *testing.T, url, role string, seeded []model.Event,
 	for _, event := range seeded {
 		issueOf[event.ID] = *event.IssueKey
 	}
-	subject := bus.KeptRoleSubject(role)
+	subject := envoybustest.KeptRoleSubject(role)
 	byIssue := map[string][]int64{}
 	kept := 0
 	for _, message := range streamMessages(t, reader) {
@@ -252,7 +427,7 @@ func assertKeptLaneInOrder(t *testing.T, url, role string, seeded []model.Event,
 		if err := json.Unmarshal(message.Data, &envelope); err != nil {
 			t.Fatalf("decode the copy kept at %d: %v", message.Sequence, err)
 		}
-		if got, want := message.Header.Get(natsgo.MsgIdHdr), bus.KeptMsgID(envelope.DedupeKey, role); got != want {
+		if got, want := message.Header.Get(natsgo.MsgIdHdr), envoybustest.KeptMsgID(envelope.DedupeKey, role); got != want {
 			t.Fatalf("the copy kept at %d is stored under %q, want %q", message.Sequence, got, want)
 		}
 		id := sourceEventID(t, envelope)
@@ -269,28 +444,20 @@ func assertKeptLaneInOrder(t *testing.T, url, role string, seeded []model.Event,
 	}
 }
 
-// A NATS outage holds the backlog back without reordering it. An event the outbox could not send
-// because NATS was unreachable is not the event's failure, so it is released, not backed off
-// behind the events after it: once NATS is back, every issue's events reach each destination in id
-// order, the order the Legion daemon's sequence fence needs.
 func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	t.Parallel()
 	const issues, count = 2, 20
 	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithPromptReconnect())
+	client, err := envoybustest.Connect([]string{proxy.URL()}, envoybustest.WithPromptReconnect(), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seeded := seedThroughputBacklog(t, database, broker, issues, count)
-	// What this backlog leaves on the stream, in two populations counted apart. The destinations
-	// its events are sent to: every event on its issue's topic and the replies - every second
-	// event - on the session's own topic. And the role route every one of its events carries,
-	// which no session holds here, so each leaves one copy kept on role:reviewer's kept lane for
-	// the holder that claims the role next.
 	const wantOnDestinations, wantKept = count + count/2, count
 
 	proxy.Cut()
@@ -299,7 +466,7 @@ func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	outbox := wiredOutbox(t, database, client, client, broker)
 	outbox.clock = timers
 	standby := make(chan struct{}, 1)
-	outbox.afterStandbyWait = notify(standby)
+	setBeforeStandbyWait(t, outbox, notify(standby))
 	stop := runOn(t, outbox)
 	defer stop()
 	testwait.Receive(t, "the standby waiting while NATS is disconnected", standby)
@@ -320,29 +487,16 @@ func TestABacklogPublishedAcrossANATSOutageKeepsItsOrder(t *testing.T) {
 	assertKeptLaneInOrder(t, url, "reviewer", seeded, wantKept)
 }
 
-// One issue's events reach its NATS subject in seq order, which is what the Legion daemon's sequence
-// fence consumes (packages/daemon/internal/admit/admit.go): it applies an issue's fact only above
-// the last seq it applied from that issue and drops the rest as stale. Event ids do not commit in
-// id order across issues (events.Broker.Append takes only its owner's row): here issue Y's first
-// event draws the lowest id and stays open while issue X's two events commit and are published.
-// Then Y's first commits, and Y's second, which can draw its id only once Y's row is free,
-// commits after it. The outbox claims every row still unpublished, lowest id first
-// (claimPendingEvents), so Y's late, lower id is published once it commits, and before Y's
-// second.
-//
-// An outbox that kept a cursor on events.id at the last id it had published, the way a reader
-// could while the ids committed in id order, would pass Y's first event's id when it published X's
-// second, and never send it: Y's subject would carry seq 2 with no seq 1, and the daemon would hold
-// an issue whose earlier fact never arrives.
 func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossThem(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
@@ -360,19 +514,13 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	stop := runOutbox(t, database, client, broker)
 	defer stop()
 
-	// issue.deployed by the system notifies no one, so each event has the issue's subject as its
-	// one destination.
-	deployed := func(key string, run int) model.Event {
-		return model.Event{
-			IssueKey: new(key), Type: "issue.deployed", Actor: model.Actor{Kind: "system", ID: "delivery-timeline"},
-			Payload: map[string]any{"repo": "acme/widgets", "number": 501, "run_id": run, "completed_at": "2024-01-01T02:10:00Z"},
-		}
+	deployed := func(key string, run int64) model.Event {
+		return model.IssueDeployed.New(model.Event{IssueKey: new(key)}, model.Actor{Kind: "system", ID: "delivery-timeline"},
+			model.IssueDeployedEventPayload{Repo: "acme/widgets", Number: 501, RunID: run, CompletedAt: time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC)})
 	}
 	committed := func(event model.Event) model.Event {
 		t.Helper()
-		event = appendEvent(t, database, broker, event)
-		broker.Publish(event)
-		return event
+		return appendEvent(t, database, broker, event)
 	}
 
 	open, err := database.Pool.Begin(ctx)
@@ -397,29 +545,22 @@ func TestOneIssuesEventsReachItsSubjectInSeqOrderWhileAnotherIssueCommitsAcrossT
 	}
 	broker.Publish(y1)
 	y2 := committed(deployed(y, 4))
-	// An owner's events run in one lane, which one batch at a time holds and no other batch reads
-	// into (lanes), and a lane's sends go in id order, so Y's first event is sent and recorded
-	// before its second, however many batches run beside them.
 	waitFor(t, "Y's second event published", func() bool {
 		return publishedAt(t, database, y2.ID) != nil
 	})
 
 	seqs, ids := issueSubjectOrder(t, url)
 	for _, key := range []string{x, y} {
-		if !slices.Equal(seqs[key], []int{1, 2}) {
-			t.Fatalf("issue %s's subject carried seqs %v, want [1 2]", key, seqs[key])
+		subject := contracts.DispatchIssueSubject("TT", key, "issue.deployed")
+		if !slices.Equal(seqs[subject], []int{1, 2}) {
+			t.Fatalf("%s carried seqs %v, want [1 2]", subject, seqs[subject])
 		}
 	}
-	// The stream holds Y's first event after X's second although its id is lower: the write
-	// committed out of id order, and the outbox still sent it.
 	if want := []int64{x1.ID, x2.ID, y1.ID, y2.ID}; !slices.Equal(ids, want) {
 		t.Fatalf("the stream holds events %v, want %v", ids, want)
 	}
 }
 
-// issueSubjectOrder reads every message the notification stream holds on an issue's subject, in
-// stream order, and returns the seq of each event grouped by its issue, and the event ids of all of
-// them in stream order.
 func issueSubjectOrder(t *testing.T, url string) (map[string][]int, []int64) {
 	t.Helper()
 	reader := testnats.Connect(t, url)
@@ -428,14 +569,14 @@ func issueSubjectOrder(t *testing.T, url string) (map[string][]int, []int64) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
 	seqs := map[string][]int{}
 	var ids []int64
 	for sequence := info.State.FirstSeq; sequence <= info.State.LastSeq && info.State.Msgs > 0; sequence++ {
-		message, err := js.GetMsg(bus.Stream, sequence)
+		message, err := js.GetMsg(testnatsstream.NotificationsStream, sequence)
 		if err != nil {
 			t.Fatalf("read stream message %d: %v", sequence, err)
 		}
@@ -450,28 +591,27 @@ func issueSubjectOrder(t *testing.T, url string) (map[string][]int, []int64) {
 		if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil {
 			t.Fatalf("decode the event on %s: %v", message.Subject, err)
 		}
-		if event.IssueKey == nil || !strings.HasPrefix(message.Subject, "notifications.dispatch.issue."+*event.IssueKey+".") {
+		if event.IssueKey == nil || message.Subject != contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type) {
 			t.Fatalf("event %d of issue %v arrived on %s", event.ID, event.IssueKey, message.Subject)
 		}
-		seqs[*event.IssueKey] = append(seqs[*event.IssueKey], event.Seq)
+		seqs[message.Subject] = append(seqs[message.Subject], event.Seq)
 		ids = append(ids, event.ID)
 	}
 	return seqs, ids
 }
 
-// freezeFirstSend holds server replies only after the batch's lookups have finished.
 type freezeFirstSend struct {
-	*bus.Client
+	*envoybustest.Client
 	once   sync.Once
 	freeze func()
 }
 
-func (p *freezeFirstSend) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *freezeFirstSend) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return freezeFirstSender{Sender: p.Client.WindowUntil(deadline), publisher: p}
 }
 
 type freezeFirstSender struct {
-	bus.Sender
+	envoybustest.Sender
 	publisher *freezeFirstSend
 }
 
@@ -480,116 +620,150 @@ func (s freezeFirstSender) PublishAsync(item contracts.Envelope) <-chan error {
 	return s.Sender.PublishAsync(item)
 }
 
-func (s freezeFirstSender) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+func (s freezeFirstSender) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
 	s.publisher.once.Do(s.publisher.freeze)
 	return s.Sender.Request(subject, item, opts)
 }
 
-func (s freezeFirstSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (s freezeFirstSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	s.publisher.once.Do(s.publisher.freeze)
-	return s.Sender.PublishStoredAsync(subject, item, msgID)
+	return s.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
-// A connection cut while a batch is in flight - sent, the server's acknowledgements held by
-// the proxy - keeps the backlog's order. The window sends nothing on the
-// connection that comes back, a send that met the cut stops its chain, and every event that met the
-// cut is released, not backed off, so a later scan sends them again, each destination's in id
-// order, and the stream's MsgId drops the copies of those that had landed. A copy the window had
-// to send again without its id is the exception, which the stream stores as a message of its own.
-// Once the backlog is published, the stream holds every destination once, each issue's events in
-// id order on each, and no event counted an attempt.
+func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
+	s.publisher.once.Do(s.publisher.freeze)
+	return s.Sender.PublishBatchAsync(ctx, items)
+}
+
 func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 	t.Parallel()
-	const issues, count = 4, 2 * batchSize
-	_, url := testnats.Start(t)
-	proxy := testnats.StartProxy(t, url)
-	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithPromptReconnect(),
-		bus.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
-	if err != nil {
-		t.Fatalf("connect the outbox's client: %v", err)
-	}
-	t.Cleanup(func() { bustest.Close(t, client) })
-	reader := testnats.Connect(t, url)
-	defer reader.Close()
-	js, err := reader.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	seeded := seedThroughputBacklog(t, database, broker, issues, count)
-	// Two populations counted apart, as the outage case's: the destinations its events are sent
-	// to - every event on its issue's topic, every second event, the replies, on the session's
-	// own topic - and the copy every event's role route leaves on role:reviewer's kept lane,
-	// since no session holds that role here.
-	const wantOnDestinations, wantKept = count + count/2, count
+	for _, row := range []struct {
+		name    string
+		batches bool
+	}{
+		{"a stream that takes no batch", false},
+		{"a stream that takes batches", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const issues, count = 4, 2 * batchSize
+			_, url := testnats.Start(t)
+			envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+			proxy := testnats.StartProxy(t, url)
+			client, err := envoybustest.Connect([]string{proxy.URL()}, envoybustest.WithPromptReconnect(),
+				envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Time{})), envoybustest.WithLogger(envoybustest.Logger(t)))
+			if err != nil {
+				t.Fatalf("connect the outbox's client: %v", err)
+			}
+			t.Cleanup(func() { envoybustest.Close(t, client) })
+			reader := testnats.Connect(t, url)
+			defer reader.Close()
+			envoybustest.SetStreamAllowsBatches(t, reader, row.batches)
+			js, err := reader.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream: %v", err)
+			}
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			const wantOnDestinations, wantKept = count + count/2, count
 
-	publisher := &freezeFirstSend{Client: client, freeze: proxy.FreezeServerReplies}
-	stop := runOn(t, wiredOutbox(t, database, client, publisher, broker))
-	defer stop()
-	// Cut once the first envelopes reached the stream and before any acknowledgement made it back.
-	waitFor(t, "the first batch reaching the stream", func() bool {
-		info, err := js.StreamInfo(bus.Stream)
-		return err == nil && info.State.Msgs > 0
-	})
-	proxy.Cut()
-	if left := unpublishedCount(t, database); left != count {
-		t.Fatalf("%d events were marked published before the cut; the cut came too late to test anything", count-left)
-	}
-	waitFor(t, "the cut outbox's client reading disconnected", func() bool { return !client.Connected() })
-	proxy.Restore()
+			var publisher Publisher = &freezeFirstSend{Client: client, freeze: proxy.FreezeServerReplies}
+			lanes := &laneRecordingPublisher{Publisher: client}
+			var firsts []*testnats.Withheld
+			if row.batches {
+				publisher = lanes
+				for number := 1; number <= issues; number++ {
+					firsts = append(firsts, proxy.Withhold(contracts.DispatchIssueSubject("TT", fmt.Sprintf("TT-%d", number), "message.created"), ""))
+				}
+			}
+			box := wiredOutbox(t, database, client, publisher, broker)
+			atRest := restReading(t, box)
+			stop := runOn(t, box)
+			defer stop()
+			atRest("the outbox resting under its hold before the backlog commits")
+			seeded := seedThroughputBacklog(t, database, broker, issues, count)
+			firstSubject := contracts.DispatchIssueSubject("TT", *seeded[0].IssueKey, seeded[0].Type)
+			if row.batches {
+				for _, first := range firsts {
+					testwait.Receive(t, "each lane's fast batch's first message handed off", first.Held())
+				}
+				proxy.FreezeServerReplies()
+				for _, first := range firsts {
+					first.Release()
+				}
+				testwait.Until(t, "a lane's fast batch's first message stored", func() (error, bool) {
+					_, err := js.GetLastMsg(testnatsstream.NotificationsStream, firstSubject)
+					return err, err == nil
+				})
+			} else {
+				waitFor(t, "the first batch reaching the stream", func() bool {
+					info, err := js.StreamInfo(testnatsstream.NotificationsStream)
+					return err == nil && info.State.Msgs > 0
+				})
+			}
+			proxy.Cut()
+			if left := unpublishedCount(t, database); left != count {
+				t.Fatalf("%d events were marked published before the cut; the cut came too late to test anything", count-left)
+			}
+			waitFor(t, "the cut outbox's client reading disconnected", func() bool { return !client.Connected() })
+			proxy.Restore()
 
-	waitFor(t, "the backlog published after the cut", func() bool {
-		return unpublishedCount(t, database) == 0
-	})
-	var attempted int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from events where attempt_count <> 0`).Scan(&attempted); err != nil {
-		t.Fatalf("count attempted events: %v", err)
+			waitFor(t, "the backlog published after the cut", func() bool {
+				return unpublishedCount(t, database) == 0
+			})
+			var attempted int
+			if err := database.Pool.QueryRow(context.Background(),
+				`select count(*) from event_delivery where attempt_count <> 0`).Scan(&attempted); err != nil {
+				t.Fatalf("count attempted events: %v", err)
+			}
+			if attempted != 0 {
+				t.Fatalf("%d events were backed off for the cut, want every one released", attempted)
+			}
+			assertStreamInOrderPerDestination(t, url, wantOnDestinations)
+			assertKeptLaneInOrder(t, url, "reviewer", seeded, wantKept)
+			if !row.batches {
+				return
+			}
+			calls, _ := lanes.snapshot()
+			cut := slices.IndexFunc(calls, func(call laneBatchCall) bool {
+				return call.items[0].Topic == firstSubject && call.items[0].SourceEventID == fmt.Sprint(seeded[0].ID)
+			})
+			if cut < 0 || calls[cut].outcome.Sent < 1 || calls[cut].outcome.Err == nil {
+				t.Fatalf("batches %+v, want the one whose first message was withheld sent and then cut off before its commit", calls)
+			}
+		})
 	}
-	if attempted != 0 {
-		t.Fatalf("%d events were backed off for the cut, want every one released", attempted)
-	}
-	assertStreamInOrderPerDestination(t, url, wantOnDestinations)
-	assertKeptLaneInOrder(t, url, "reviewer", seeded, wantKept)
 }
 
-// An outbox that dies after NATS acknowledged an event's destinations and before it marked the
-// event published leaves the event unpublished and the publisher hold its own until the hold
-// lapses, so the process that takes the hold over publishes it again: at least once, never at most
-// once. The repeat adds nothing to the stream, which drops it inside its duplicate window by each
-// destination's MsgId.
 func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *testing.T) {
 	t.Parallel()
 	const issues, count = 2, 10
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seeded := seedThroughputBacklog(t, database, broker, issues, count)
-	// Two populations counted apart, as the outage case's: the destinations its events are sent
-	// to - every event on its issue's topic, every second event, the replies, on the session's
-	// own topic - and the copy every event's role route leaves on role:reviewer's kept lane,
-	// since no session holds that role here.
 	const wantOnDestinations, wantKept = count + count/2, count
 
-	// The mark is what fails, as a process that dies right after the acknowledgements never makes it.
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function refuse_mark() returns trigger language plpgsql as $$
 		begin
 			if new.published_at is not null then raise exception 'the process died before the mark'; end if;
 			return new;
 		end $$;
-		create trigger refuse_mark before update on events for each row execute function refuse_mark();
+		create trigger refuse_mark before update on event_delivery_state for each row execute function refuse_mark();
 	`); err != nil {
 		t.Fatalf("make the mark fail: %v", err)
 	}
 
-	stop := runOutbox(t, database, client, broker)
+	dyingRegistry, dyingCount := publishedCounter()
+	dying := wiredOutbox(t, database, client, client, broker)
+	dying.deps.EventsPublished = dyingCount
+	stop := runOn(t, dying)
 	reader := testnats.Connect(t, url)
 	defer reader.Close()
 	waitFor(t, "every destination and the kept lane acknowledged", func() bool {
@@ -600,24 +774,25 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	if left := unpublishedCount(t, database); left != count {
 		t.Fatalf("%d events were marked published though every mark failed", count-left)
 	}
-	// Keep the dead holder's row live until the standby has read it and armed its lapse timer.
 	dead := uuid.New()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + make_interval(secs => $3))
+		on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
 	`, publisherHold, dead, stagedAhead.Seconds()); err != nil {
 		t.Fatalf("leave the dead holder's row: %v", err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `drop trigger refuse_mark on events`); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `drop trigger refuse_mark on event_delivery_state`); err != nil {
 		t.Fatalf("let the mark succeed: %v", err)
 	}
 	timers := clocktest.New(time.Time{})
 	standby := wiredOutbox(t, database, client, client, broker)
+	standbyRegistry, standbyCount := publishedCounter()
+	standby.deps.EventsPublished = standbyCount
 	standby.clock = timers
-	waits := standbyWaits(standby)
+	waits := standbyWaits(t, standby)
 	stop = runOn(t, standby)
 	defer stop()
 	lapseTimer := testwait.Until(t, "the standby's timer for the still-live dead holder", func() (time.Time, bool) {
-		// Read the timer after checking that the LISTEN catch-up wake was consumed.
 		if standby.Publishing() {
 			t.Fatal("the next holder took the publisher hold while the dead holder's row was live")
 		}
@@ -628,7 +803,6 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 		if len(armed) == 0 || !armed[0].After(timers.Now().Add(publisherHoldOptions.TTL)) {
 			return time.Time{}, false
 		}
-		// The timer for that settled wait is the one the test will move.
 		return armed[0], true
 	})
 	if left := unpublishedCount(t, database); left != count || standby.Publishing() {
@@ -642,15 +816,19 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 		t.Fatalf("make the dead holder's row lapse: %v", err)
 	}
 	timers.Set(lapseTimer)
-	waitFor(t, "the backlog marked published by the next holder", func() bool {
-		return unpublishedCount(t, database) == 0
+	// The outbox counts a batch only after the commit that marks it published.
+	waitFor(t, "the backlog marked published and counted by the next holder", func() bool {
+		return unpublishedCount(t, database) == 0 && publishedTotal(t, standbyRegistry) >= count
 	})
 	var firstPublished time.Time
-	if err := database.Pool.QueryRow(t.Context(), `select min(published_at) from events`).Scan(&firstPublished); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select min(published_at) from event_delivery`).Scan(&firstPublished); err != nil {
 		t.Fatalf("read the first publication: %v", err)
 	}
 	if firstPublished.Before(lapsedAt) {
 		t.Fatalf("first publication at %s preceded the dead holder's lapse at %s", firstPublished, lapsedAt)
+	}
+	if dying, next := publishedTotal(t, dyingRegistry), publishedTotal(t, standbyRegistry); dying != 0 || next != count {
+		t.Fatalf("the dying holder counted %v events published and the next holder %v, want 0 and %d", dying, next, count)
 	}
 	assertStreamInOrderPerDestination(t, url, wantOnDestinations)
 	assertKeptLaneInOrder(t, url, "reviewer", seeded, wantKept)

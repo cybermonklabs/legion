@@ -5,9 +5,9 @@ export const ORIGIN_MAIN = "refs/remotes/origin/main";
 interface Exit {
   code: number;
   stdout: string;
+  stderr: string;
 }
 
-/** Runs `cmd`; throws naming the command, exit code and stderr when `accept` refuses the code. */
 export async function run(cmd: string[], accept: (code: number) => boolean): Promise<Exit> {
   const proc = Bun.spawn(cmd, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([
@@ -16,13 +16,12 @@ export async function run(cmd: string[], accept: (code: number) => boolean): Pro
     proc.exited,
   ]);
   if (!accept(code)) throw new Error(`${cmd.join(" ")} failed (${code}): ${stderr.trim()}`);
-  return { code, stdout };
+  return { code, stdout, stderr };
 }
 
 export const success = (code: number) => code === 0;
-const anyExit = () => true;
+export const anyExit = () => true;
 
-/** A local clone of the measured repository, every call `git --git-dir <gitDir> …`. */
 export class GitRepo {
   constructor(
     readonly gitDir: string,
@@ -57,7 +56,6 @@ export class GitRepo {
     return this.has(oid);
   }
 
-  /** Whether `a` is an ancestor of `b`; throws when git cannot tell (e.g. a missing object). */
   async isAncestor(a: string, b: string): Promise<boolean> {
     const { code } = await this.git(
       ["merge-base", "--is-ancestor", a, b],
@@ -66,7 +64,6 @@ export class GitRepo {
     return code === 0;
   }
 
-  /** The paths `git merge-tree` reports conflicted, sorted unique; [] for a clean merge. */
   async mergeTree(ours: string, theirs: string): Promise<string[]> {
     const { stdout } = await this.git(
       ["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs],
@@ -76,7 +73,6 @@ export class GitRepo {
     return [...new Set(paths)].sort();
   }
 
-  /** origin/main's first-parent tip as it stood at `when`, or null before its first commit. */
   async mainAt(when: string): Promise<string | null> {
     const { stdout } = await this.git([
       "rev-list",

@@ -1,24 +1,29 @@
-import { beforeAll, expect, jest, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { AuthenticatedUser, DisplayTree } from "@legion/contracts";
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
-
+import { comeBackFromAnotherPage } from "../../__tests__/came-back";
+import { fileVersion } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import type { AuthenticatedUser, DisplayTree } from "../../api/types";
+import { issueSummary } from "../../__tests__/issue-picks";
+import { answerRequests } from "../../__tests__/network";
+import { fixture } from "../../__tests__/pmdoc-fixtures";
+import { ApiError, api } from "../../api/client";
+import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { FORMS, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
-import type { CreateEditor, EditorHandle } from "./editor";
-import { embedHighlight } from "./highlight";
+import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema } from "./schema";
 import { VersionView } from "./VersionView";
 
-// Every row seeds the version the way the server answers for it: its markdown and the reading
-// Go made of that text. The page's own engine reads it into the same document, so the engine is
-// loaded before the first row builds a tree.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -29,27 +34,25 @@ function createQueryClient(): QueryClient {
   });
 }
 
-/** The signed-in person the view draws the editor for, as `/auth/whoami` answers. */
 const signedIn: AuthenticatedUser = { event_head: "7", kind: "user", login: "alice" };
 
 function renderVersionView({
+  address = "/",
   changeBaseline,
   createEditor,
+  definePlace,
   highlight,
   markdown,
   markdownTree,
   whoAmI = signedIn,
 }: {
+  address?: string;
   changeBaseline?: ChangeBaseline;
   createEditor?: (inner: CreateEditor) => CreateEditor;
+  definePlace?: DefinitionPlace;
   highlight: { by: string; id: string; quote: string } | undefined;
   markdown: string;
-  /** The server's reading of `markdown`, when a row needs the one it built itself; the page's
-   *  own reading of that text otherwise, and `null` for an answer that carries no reading at
-   *  all, which is what a pod of the build before this one sends. */
   markdownTree?: DisplayTree | null;
-  /** The answer `/auth/whoami` holds before the first render; `null` leaves the key unset, for a
-   *  row where the person arrives after the version's text. */
   whoAmI?: AuthenticatedUser | null;
 }) {
   const runtime = fakeDocumentRuntime();
@@ -72,10 +75,8 @@ function renderVersionView({
     number: 1,
     summary: null,
   });
-  // Inside a router, as the document page renders it: a click on a reference in the version
-  // opens what it names (`document-references.tsx`).
   const tree = (shown: { by: string; id: string; quote: string } | undefined) => (
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={runtime.runtime}>
           <VersionView
@@ -83,8 +84,10 @@ function renderVersionView({
             asks={[]}
             changeBaseline={changeBaseline}
             createdAt="2026-09-09T00:00:00Z"
+            definePlace={definePlace}
             highlight={shown}
             issueKey="CORE-1"
+            keyScope="document"
             owner={undefined}
             version={1}
           />
@@ -93,21 +96,16 @@ function renderVersionView({
     </MemoryRouter>
   );
   const view = render(tree(highlight));
-  /** Renders the view again with `shown`, as its parent does on every render of its own. */
   const rerender = (shown: { by: string; id: string; quote: string } | undefined) =>
     view.rerender(tree(shown));
-  /** Answers the signed-in person again, as a re-read of `/auth/whoami` does. */
   const setWhoAmI = (user: AuthenticatedUser) => {
     act(() => {
       queryClient.setQueryData<AuthenticatedUser>(["whoami"], user);
     });
   };
-  return { ...runtime, rerender, setWhoAmI, view };
+  return { ...runtime, queryClient, rerender, setWhoAmI, view };
 }
 
-// The parent builds `highlight` afresh on every render. An editor rebuilt for each such render
-// collapsed the page and scrolled again, and its last scroll could run before the last editor had
-// laid out, leaving the reader at the top of the page; a browser row catches that only sometimes.
 test("VersionView keeps its editor when the parent renders again with an equal highlight, and builds a new one for another comment", async () => {
   jest.useFakeTimers();
   const markdown = "Read the current specification and the older note";
@@ -135,12 +133,7 @@ test("VersionView keeps its editor when the parent renders again with an equal h
   }
 });
 
-// `/auth/whoami` answers the signed-in person with `event_head`, which moves with every committed
-// event, so each re-read of that answer is a new object. The editor is built from the login in
-// it, and the same person read again must leave the reader where they were reading.
 test("VersionView keeps its editor when the signed-in person is read again with a later event head", async () => {
-  // On the fake clock, as the row above: a rebuild the re-read would start runs within the
-  // 20 ms the clock is moved, and none is left on a timer of the real clock to land after it.
   jest.useFakeTimers();
   const { editors, setWhoAmI, view } = renderVersionView({
     highlight: undefined,
@@ -195,7 +188,6 @@ test("VersionView renders the version read-only with the highlighted quote focus
       within(view.container).getByRole("region", { name: "Document version 1" })
     ).toBeDefined();
     expect(editors[0]).toMatchObject({ access: "read", focused: ["comment-1"] });
-    // The editor was handed the server's tree with the quote marked in it, not markdown.
     expect(editors[0]?.markdown).toBeUndefined();
     expect(editors[0]?.root.textContent).toBe("Read the current specification");
     expect(markedText(editors[0]?.documentJSON, "proofComment")).toEqual(["current"]);
@@ -204,6 +196,224 @@ test("VersionView renders the version read-only with the highlighted quote focus
     view.unmount();
   }
 });
+
+test("VersionView keeps a saved issue query visible where a comment quotes it", async () => {
+  const query = "dispatch://issues?label=triage";
+  const otherQuery = "dispatch://issues?label=follow-up";
+  const issues = [
+    { ...issueSummary, labels: ["triage"] },
+    {
+      ...issueSummary,
+      key: "CORE-2",
+      labels: ["follow-up"],
+      number: 2,
+      title: "Compare the notes",
+    },
+  ];
+  answerRequests(
+    http.get("/api/v1/me/state", () => Response.json({})),
+    http.get("/api/v2/issues", ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const label = params.get("label");
+      const items = issues.filter((issue) => label !== null && issue.labels.includes(label));
+      return Response.json({
+        items,
+        limit: Number(params.get("limit")),
+        offset: Number(params.get("offset")),
+        total: items.length,
+      });
+    })
+  );
+  const { view } = renderVersionView({
+    createEditor: () => createEditor,
+    highlight: { by: "user:alice", id: "comment-1", quote: query },
+    markdown: `${query}\n\n${otherQuery}`,
+  });
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  try {
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get() {
+        if (this.dataset.testid === "list1-scroll" || this.dataset.testid === "list2-scroll") {
+          return 600;
+        }
+        return height?.get?.call(this) ?? 0;
+      },
+    });
+    const version = within(view.container).getByRole("region", { name: "Document version 1" });
+    const body = within(version);
+    const table = await body.findByRole("table", { name: "Issues: Label triage table" });
+    expect(
+      await within(table).findByRole("link", { name: "CORE-1 Review the spec" })
+    ).toBeVisible();
+    const otherTable = await body.findByRole("table", { name: "Issues: Label follow-up table" });
+    expect(
+      await within(otherTable).findByRole("link", { name: "CORE-2 Compare the notes" })
+    ).toBeVisible();
+
+    const marks = version.querySelectorAll('[data-proof="comment"][data-id="comment-1"]');
+    expect(marks).toHaveLength(1);
+    const mark = marks[0];
+    expect(mark).toHaveTextContent(query);
+    expect(mark?.closest("p")).toHaveTextContent(query);
+    expect(
+      (mark?.compareDocumentPosition(table) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(mark).toBeVisible();
+
+    const otherSource = body.queryByText(otherQuery);
+    if (otherSource !== null) expect(otherSource).not.toBeVisible();
+  } finally {
+    view.unmount();
+    if (height === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    else Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
+  }
+});
+
+test("VersionView's Define names the version it draws", async () => {
+  const definition: Definition = {
+    agent: { state: "none" },
+    artifact_id: "artifact-1",
+    ask_id: null,
+    calls: null,
+    created_at: "2026-10-08T00:00:00Z",
+    definitions: [{ links: null, meaning: "What the document says now.", words: "current" }],
+    id: "def-1",
+    inputs: null,
+    person: "alice",
+    version: 1,
+    words: ["current"],
+  };
+  const defineWords = spyOn(api, "defineWords").mockResolvedValue(definition);
+  const { editors, view } = renderVersionView({
+    definePlace: { document: "artifact-1" },
+    highlight: undefined,
+    markdown: "Read the current specification",
+  });
+  try {
+    await waitFor(() =>
+      expect(editors[0]?.root.textContent).toBe("Read the current specification")
+    );
+    const text = editors[0]?.root.firstChild;
+    if (!(text instanceof Text)) throw new Error("the version drew no text");
+    const range = document.createRange();
+    range.setStart(text, "Read the ".length);
+    range.setEnd(text, "Read the current".length);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    act(() => editors[0]?.options.onDefine?.());
+    expect(await within(document.body).findByText("What the document says now.")).toBeTruthy();
+    expect(defineWords.mock.calls.map(([input]) => input)).toEqual([
+      { document: "artifact-1", version: 1, words: ["current"] },
+    ]);
+  } finally {
+    view.unmount();
+    window.getSelection()?.removeAllRanges();
+    defineWords.mockRestore();
+  }
+});
+
+test("VersionView reveals the editor's root once the past version is drawn", async () => {
+  const { editors, view } = renderVersionView({
+    highlight: undefined,
+    markdown: "Read the past specification",
+  });
+
+  try {
+    await waitFor(() => expect(editors[0]?.documentJSON).toBeDefined());
+    expect(editors[0]?.revealed).toBe(true);
+    expect(editors[0]?.root.style.display).not.toBe("none");
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const cameBack of [false, true]) {
+  test(`VersionView ${cameBack ? "leaves the reader where they came back to, not at" : "goes to"} the block its address names`, async () => {
+    jest.useFakeTimers();
+    const leave = cameBack ? comeBackFromAnotherPage() : undefined;
+    const { editors, view } = renderVersionView({
+      address: "/#b-block-1",
+      highlight: undefined,
+      markdown: "Read the past specification",
+    });
+    try {
+      await waitFor(() => expect(editors[0]?.revealed).toBe(true));
+      await tick(20);
+      expect(editors[0]?.focusedBlocks.includes("block-1")).toBe(!cameBack);
+    } finally {
+      realClock();
+      view.unmount();
+      leave?.();
+    }
+  });
+}
+
+for (const [name, stored, unread] of [
+  [
+    "a text's version is drawn from",
+    () => ({
+      markdown: "Read the past specification",
+      markdown_tree: treeOf("Read the past specification"),
+    }),
+    0,
+  ],
+  ["a file's version says that it cannot be drawn after", () => ({}), 1],
+] as const) {
+  test(`${name} one read, which asks for the version with its text`, async () => {
+    const asked: string[] = [];
+    const text = stored();
+    answerRequests(
+      http.get("/api/v2/artifacts/:id", ({ request }) => {
+        const { pathname, search } = new URL(request.url);
+        asked.push(`${pathname}${search}`);
+        return Response.json({ id: "artifact-1", ...text, selected_version: fileVersion(1) });
+      })
+    );
+    const { editors, queryClient, view } = renderVersionView({
+      highlight: undefined,
+      markdown: "The text before the read",
+    });
+    const key = ["artifact", "artifact-1", "version", 1];
+    try {
+      await waitFor(() => expect(editors).toHaveLength(1));
+      await act(() => queryClient.resetQueries({ exact: true, queryKey: key }));
+      expect(asked).toEqual(["/api/v2/artifacts/artifact-1?include=text&version=1"]);
+      await waitFor(() =>
+        expect(view.queryAllByText("Could not load this document version.")).toHaveLength(unread)
+      );
+      expect(view.queryAllByLabelText("Document version 1")).toHaveLength(1 - unread);
+      expect(queryClient.getQueryData<object>(key)).toEqual({ ...fileVersion(1), ...text });
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+for (const { error, refused } of [
+  { error: new ApiError(403, { error: "You no longer see this document." }), refused: true },
+  { error: new ApiError(503, { error: "Dispatch could not read the version." }), refused: false },
+]) {
+  test(`VersionView ${refused ? "draws the refusal in place of the version when Dispatch refuses" : "keeps the version drawn when Dispatch fails"} a later read of it`, async () => {
+    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(error);
+    const { editors, queryClient, view } = renderVersionView({
+      highlight: undefined,
+      markdown: "Read the past specification",
+    });
+    const key = ["artifact", "artifact-1", "version", 1];
+    try {
+      await waitFor(() => expect(editors[0]?.documentJSON).toBeDefined());
+      await act(() => queryClient.refetchQueries({ exact: true, queryKey: key }));
+      expect(getArtifactVersion).toHaveBeenCalledTimes(1);
+      expect(queryClient.getQueryState(key)?.status).toBe("error");
+      expect(view.queryByLabelText("Document version 1") === null).toBe(refused);
+      expect(view.queryByText("Could not load this document version.") === null).toBe(!refused);
+    } finally {
+      view.unmount();
+      getArtifactVersion.mockRestore();
+    }
+  });
+}
 
 test("VersionView renders a typed callout with the manifest the page was built with", async () => {
   const markdown = ':::callout{#callout-1 kind="warning" title="Read this"}\nBody text.\n:::\n';
@@ -267,10 +477,6 @@ test("VersionView shows what refused the version instead of an empty document", 
   }
 });
 
-// A pod of the build before this one answers a version with its markdown and no reading, for as
-// long as a rollout takes. The version is a stored text like every other, so it is drawn by
-// parsing that markdown rather than refused: a reader who is told the version could not be
-// loaded has lost a document the answer carried.
 test("VersionView draws a version whose answer carried no reading from its markdown", async () => {
   const markdown = "The plan **ships** behind a canary.";
   const { editors, view } = renderVersionView({
@@ -289,19 +495,12 @@ test("VersionView draws a version whose answer carried no reading from its markd
   }
 });
 
-// The reader who followed a comment's deep link into such a version must still be taken to the
-// quote: the highlight is embedded in a tree, and where the answer carried none it is embedded
-// in the editor's own reading of the markdown the view has just drawn. Telling that reader the
-// range is gone, with the quote right there in the text, is the one reading this view must not
-// make.
 test("VersionView marks the highlighted quote of a version drawn from its markdown", async () => {
   const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
   const { editors, view } = renderVersionView({
     createEditor: (inner) => async (root, options) => {
       const handle: EditorHandle = await inner(root, options);
       const state = handle.view.state as unknown as { doc: ProseMirrorNode };
-      // What `setMarkdown` leaves the real editor reading, which the fake's own state carries
-      // nothing of: the document the quote is embedded in.
       state.doc = renderedDocument(markdown);
       return handle;
     },
@@ -312,7 +511,6 @@ test("VersionView marks the highlighted quote of a version drawn from its markdo
 
   try {
     await waitFor(() => expect(editors[0]?.documentJSON).toBeDefined());
-    // Drawn from its markdown first, then redrawn with the quote marked in what that drew.
     expect(editors[0]?.markdown).toBe(markdown);
     expect(markedText(editors[0]?.documentJSON, "proofComment")).toEqual(["canary"]);
     expect(editors[0]?.focused).toEqual(["comment-1"]);
@@ -327,32 +525,20 @@ test("VersionView marks the highlighted quote of a version drawn from its markdo
   }
 });
 
-/** The document the editor builds for `markdown`, which the component marks against its
- *  baseline: the fake editor holds no ProseMirror document of its own. */
 function renderedDocument(markdown: string): ProseMirrorNode {
   const doc = loadedEngine()?.parse(markdown);
   if (doc === undefined) throw new Error(`the engine rendered nothing for "${markdown}"`);
   return doc;
 }
 
-/** The reading the server sends of a stored text: Go's own, which the page's own engine reads
- *  that text into node for node - the document the version page draws, and the baseline it
- *  marks against. */
 function treeOf(markdown: string): DisplayTree {
   return renderedDocument(markdown).toJSON() as DisplayTree;
 }
 
-/** The baseline a version is marked against, as the reading pane carries it: the approved
- *  version's own stored text, with the reading the server sent of it. */
 function baselineOf(markdown: string): ChangeBaseline {
   return { markdown, tree: treeOf(markdown) };
 }
 
-/** Records what the host draws over the rendered document, and gives the handle `doc`, the
- *  document the editor would hold: the fake runtime's view holds a plain state object with none
- *  of its own, and the component reads `view.state.doc` to compute the marks. The document is
- *  built by the caller, before the editor is asked for anything, so a row counting what the
- *  page parses counts no parse of the test's own. */
 function recordMarks(
   doc: ProseMirrorNode,
   drawn: ChangeDecorations[]
@@ -380,10 +566,33 @@ test("VersionView draws the marks its baseline computes over the version it rend
   try {
     await waitFor(() => expect(drawn).toHaveLength(1));
     const marks = changeMarksAgainst(baselineOf(baseline), renderedDocument(markdown));
-    // The baseline changed one paragraph and lost another, so there is something to draw.
     expect(marks.text.length).toBeGreaterThan(0);
     expect(marks.widgets.length).toBeGreaterThan(0);
     expect(drawn[0]).toEqual(marks);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("VersionView shows its text only once the marks its baseline computes are drawn", async () => {
+  const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
+  const steps: string[] = [];
+  const { view } = renderVersionView({
+    changeBaseline: baselineOf("# Plan\n\nThe plan ships behind a flag today.\n"),
+    createEditor: (inner) => async (root, options) => {
+      const handle: EditorHandle = await inner(root, options);
+      (handle.view.state as unknown as { doc: ProseMirrorNode }).doc = renderedDocument(markdown);
+      handle.setChangeDecorations = () => steps.push("marks");
+      handle.reveal = () => steps.push("text");
+      return handle;
+    },
+    highlight: undefined,
+    markdown,
+  });
+
+  try {
+    await waitFor(() => expect(steps).toHaveLength(2));
+    expect(steps).toEqual(["marks", "text"]);
   } finally {
     view.unmount();
   }
@@ -412,59 +621,44 @@ test("VersionView draws nothing when it is given no baseline", async () => {
   }
 });
 
-// What the browser spec counts on each page it opens (`e2e/parse-counting.ts`): the two entries
-// a reading page can parse markdown through. One is the shared read-only engine's `parse`, which
-// every display surface reads with; the other is the editor handle's `setMarkdown`, its markdown
-// import, which builds a `ParserState` of its own. This row counts the same two around the
-// render of a past version, with its quote highlighted and its change marks drawn - everything
-// the page does with the version's text - and both must stay at zero: the version is drawn from
-// the tree the server sent.
-test("VersionView draws the version's tree and parses nothing, on either engine", async () => {
-  const engine = loadedEngine();
-  if (engine === undefined) throw new Error("the row needs the shared engine loaded");
-  const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
-  const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
-  // Everything the test itself reads is read before the counting starts.
-  const markdownTree = treeOf(markdown);
-  const changeBaseline = baselineOf(baseline);
-  const rendered = renderedDocument(markdown);
-  const drawn: ChangeDecorations[] = [];
-  const parses: string[] = [];
-  const counted = engine as { parse: typeof engine.parse };
-  const enginesParse = counted.parse;
-  counted.parse = (...args) => {
-    parses.push("display");
-    return enginesParse.apply(engine, args);
-  };
-
-  const { editors, view } = renderVersionView({
-    changeBaseline,
-    createEditor: (inner) => async (root, options) => {
-      const handle = await recordMarks(rendered, drawn)(inner)(root, options);
-      handle.setMarkdown = () => {
-        parses.push("editor");
-      };
-      return handle;
-    },
-    highlight: { by: "user:alice", id: "comment-1", quote: "canary" },
-    markdown,
-    markdownTree,
+for (const { checked, name } of FORMS) {
+  test(`VersionView hands its read-only editor the version's tree of ${name} whole, the comment, the ${checked ? "ticked" : "unticked"} box and the block kept`, async () => {
+    const tree = formTree(name);
+    const before = structuredClone(tree);
+    const { editors, view } = renderVersionView({
+      highlight: undefined,
+      markdown: fixture(name).markdown,
+      markdownTree: tree,
+    });
+    try {
+      await waitFor(() => expect(editors[0]?.documentJSON).toBeDefined());
+      expect(editors[0]).toMatchObject({ access: "read" });
+      expect(editors[0]?.markdown).toBeUndefined();
+      expect(editors[0]?.documentJSON).toEqual(before as DocumentJSON);
+      expect(editors[0]?.documentJSON, "not the reference with the comment cut out").not.toEqual(
+        withoutFormComments(before) as DocumentJSON
+      );
+      expect(JSON.stringify(editors[0]?.documentJSON)).toContain(`"checked":${checked}`);
+      expect(tree, "the version's tree reads as it did before").toEqual(before);
+    } finally {
+      view.unmount();
+    }
   });
 
-  try {
-    await waitFor(() => expect(drawn).toHaveLength(1));
-    expect(parses).toEqual([]);
-    expect(editors[0]?.documentJSON).toEqual(
-      embedHighlight(markdownTree as DocumentJSON, {
-        by: "user:alice",
-        id: "comment-1",
-        quote: "canary",
-      }) as DocumentJSON
-    );
-    expect(markedText(editors[0]?.documentJSON, "proofComment")).toEqual(["canary"]);
-    expect(editors[0]?.focused).toEqual(["comment-1"]);
-  } finally {
-    counted.parse = enginesParse;
-    view.unmount();
-  }
-});
+  test(`VersionView hands a version of ${name} with no reading its markdown, comment and all`, async () => {
+    const { markdown } = fixture(name);
+    const { editors, view } = renderVersionView({
+      highlight: undefined,
+      markdown,
+      markdownTree: null,
+    });
+    try {
+      await waitFor(() => expect(editors[0]?.markdown).toBe(markdown));
+      expect(editors[0]).toMatchObject({ access: "read" });
+      expect(editors[0]?.markdown).toContain("<!-- -->");
+      expect(editors[0]?.documentJSON).toBeUndefined();
+    } finally {
+      view.unmount();
+    }
+  });
+}

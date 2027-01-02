@@ -3,27 +3,30 @@ package enroll
 import (
 	"context"
 	"errors"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// The people and projects of the enrollment's project tests: PRIV is private, owned by carol,
-// with bob on its access list; PUB is public; bob is a restricted member, alice and carol full.
 const (
 	carolLogin = "carol@example.com"
 	bobLogin   = "bob@example.com"
 	aliceLogin = "alice@example.com"
 )
 
-// withProjects gives svc a client of a Dispatch stand-in holding PRIV and PUB, and answers the
-// stand-in so a test can count its calls or take it down.
 func withProjects(t *testing.T, svc *Service) *projectaccesstest.Server {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t,
@@ -36,17 +39,12 @@ func withProjects(t *testing.T, svc *Service) *projectaccesstest.Server {
 	return dispatch
 }
 
-// enrolSession enrols a session of person under a credential of their own, naming projects.
 func enrolSession(t *testing.T, svc *Service, person, runtimeID string, projects ...string) (Enrollment, error) {
 	t.Helper()
 	cred := mintCredential(t, svc, str(person), nil, "devbox")
 	return svc.Create(context.Background(), cred, Enrollment{Kind: "session", RuntimeID: runtimeID, Thumbprint: "tp-" + runtimeID, Projects: projects})
 }
 
-// TestASessionEnrollsWithProjectsItsPersonSees: a session whose person may see every project it
-// names enrolls with that list, held sorted whatever order it was named in, and the enrollment's
-// own read answers it. A restricted member's session enrolls nothing, whatever it names
-// (TestARestrictedMembersSessionEnrollsNothingNamingProjectsOrNot).
 func TestASessionEnrollsWithProjectsItsPersonSees(t *testing.T) {
 	svc := newService(t)
 	withProjects(t, svc)
@@ -72,9 +70,7 @@ func TestASessionEnrollsWithProjectsItsPersonSees(t *testing.T) {
 	}
 }
 
-// TestASessionNamingAProjectItsPersonCannotSeeIsRefused: a project its person may not see, and a
-// project Dispatch does not hold, each refuse the whole enrollment with the same refusal, naming
-// the project the session asked for and saying nothing of whether it exists; nothing is enrolled.
+// If this test fails because it is brittle, delete it.
 func TestASessionNamingAProjectItsPersonCannotSeeIsRefused(t *testing.T) {
 	svc := newService(t)
 	withProjects(t, svc)
@@ -92,14 +88,6 @@ func TestASessionNamingAProjectItsPersonCannotSeeIsRefused(t *testing.T) {
 	}
 }
 
-// TestARestrictedMembersSignInSessionMustNameItsProjects: a session under a restricted member's
-// sign-in, which checkMember does not hold (the broker checked the sign-in's domain itself), is
-// held to #4135's list rule: naming no project it is refused ErrProjectsRequired, since such a
-// person sees only the projects that name them, and naming PRIV, whose list names bob, it enrolls
-// with that list. While Dispatch refuses the broker's own account, or answers a member kind the
-// broker does not know, the empty list is refused ErrProjectsUnchecked, wrapping the cause. A full
-// member's session naming none enrolls as before. (A restricted member's machine login and pod
-// login enroll nothing at all: TestARestrictedMembersLauncherEnrollsNothing.)
 func TestARestrictedMembersSignInSessionMustNameItsProjects(t *testing.T) {
 	ctx := context.Background()
 	enrolUnder := func(t *testing.T, svc *Service, cred Credential, runtimeID string, projects ...string) (Enrollment, error) {
@@ -133,6 +121,16 @@ func TestARestrictedMembersSignInSessionMustNameItsProjects(t *testing.T) {
 			dispatch := projectaccesstest.NewServer(t, nil, map[string]string{bobLogin: "guest"})
 			svc.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 		}, projectaccess.ErrUnknownMemberKind},
+		{"the kept member kind cannot be read while Dispatch is down", func(t *testing.T, svc *Service) {
+			dispatch := withProjects(t, svc)
+			dispatch.SetDown(true)
+			keeps := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+			keeps.Keep(svc.Store, nil, nil)
+			if _, err := svc.Store.Pool.Exec(t.Context(), `insert into person_member_kind (person, member_kind, as_of) values ($1, 'guest', now())`, bobLogin); err != nil {
+				t.Fatal(err)
+			}
+			svc.Projects = keeps
+		}, projectaccess.ErrKeptUnread},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			svc := newService(t)
@@ -140,20 +138,13 @@ func TestARestrictedMembersSignInSessionMustNameItsProjects(t *testing.T) {
 			signIn := personsSignIn(t, svc, bobLogin)
 			if _, err := enrolUnder(t, svc, signIn, "box-bob-signin-unchecked"); !errors.Is(err, ErrProjectsUnchecked) || !errors.Is(err, c.cause) {
 				t.Fatalf("a session under bob's sign-in naming no project = %v; want ErrProjectsUnchecked wrapping %v", err, c.cause)
+			} else if strings.Contains(err.Error(), bobLogin) {
+				t.Errorf("the answer to the enrollment names the person: %v", err)
 			}
 		})
 	}
 }
 
-// TestAnEmptyListEnrollsWhenK3IsDownOrUnset: a broker with no client of Dispatch's project
-// access enrols a session naming no project exactly as before, a restricted member's included, and
-// refuses one naming a project, which could not be checked (ErrProjectsUnchecked). With a client,
-// a person's machine login enrolls nothing while Dispatch cannot say what kind of member the
-// person is (*projectaccess.MemberKindUncheckable, checkMember): Dispatch down, Dispatch refusing
-// the broker's own account (a deployment that has not listed the broker), a member kind the broker
-// does not know, or a token file it cannot read. A person's sign-in, which checkMember does not
-// hold, enrolls a session naming no project while Dispatch is down, unchecked, and is refused one
-// naming a project (ErrProjectsUnchecked).
 func TestAnEmptyListEnrollsWhenK3IsDownOrUnset(t *testing.T) {
 	uncheckable := func(t *testing.T, err error, cause error, what string) {
 		t.Helper()
@@ -181,8 +172,33 @@ func TestAnEmptyListEnrollsWhenK3IsDownOrUnset(t *testing.T) {
 		if _, err := svc.Create(context.Background(), signIn, Enrollment{Kind: "session", RuntimeID: "box-carol-signin-down", Thumbprint: "tp-box-carol-signin-down"}); err != nil {
 			t.Fatalf("a sign-in's session naming no project while Dispatch is down: %v; want it enrolled as before", err)
 		}
-		if _, err := svc.Create(context.Background(), signIn, Enrollment{Kind: "session", RuntimeID: "box-carol-signin-priv", Thumbprint: "tp-box-carol-signin-priv", Projects: []string{"PRIV"}}); !errors.Is(err, ErrProjectsUnchecked) {
+		naming := Enrollment{Kind: "session", RuntimeID: "box-carol-signin-priv", Thumbprint: "tp-box-carol-signin-priv", Projects: []string{"PRIV"}}
+		if _, err := svc.Create(context.Background(), signIn, naming); !errors.Is(err, ErrProjectsUnchecked) {
 			t.Fatalf("a sign-in's session naming PRIV while Dispatch is down = %v; want ErrProjectsUnchecked", err)
+		}
+		svc.Projects = projectaccess.New("http://"+testport.Refused(t), dispatch.Account, nil)
+		_, err = svc.Create(context.Background(), signIn, naming)
+		if !errors.Is(err, ErrProjectsUnchecked) || !errors.Is(err, dispatchread.ErrNoAnswer) {
+			t.Fatalf("a sign-in's session naming PRIV while nobody listens at Dispatch's address = %v; want ErrProjectsUnchecked for dispatchread.ErrNoAnswer", err)
+		}
+		for _, address := range []string{carolLogin, url.QueryEscape(carolLogin)} {
+			if strings.Contains(err.Error(), address) {
+				t.Errorf("a sign-in's session naming PRIV while nobody listens at Dispatch's address = %q; want an error without %s", err, address)
+			}
+		}
+	})
+	t.Run("the answers grow too old while they are read", func(t *testing.T) {
+		svc := newService(t)
+		dispatch := withProjects(t, svc)
+		client, now := projectaccess.New(dispatch.URL, dispatch.Account, nil), time.Now()
+		client.UseClock(func() time.Time {
+			now = now.Add(projectaccess.CacheTTL)
+			return now
+		})
+		svc.Projects = client
+		_, err := svc.Create(context.Background(), personsSignIn(t, svc, carolLogin), Enrollment{Kind: "session", RuntimeID: "box-carol-signin-aged", Thumbprint: "tp-box-carol-signin-aged", Projects: []string{"PRIV"}})
+		if want := ErrProjectsUnchecked.Error() + ": projectaccess: the answers aged past 30s while 1 projects were checked"; !errors.Is(err, ErrProjectsUnchecked) || err.Error() != want {
+			t.Fatalf("a sign-in's session naming PRIV while Dispatch's answers grow too old = %v; want %q", err, want)
 		}
 	})
 	t.Run("Dispatch refuses the broker's account", func(t *testing.T) {
@@ -192,10 +208,6 @@ func TestAnEmptyListEnrollsWhenK3IsDownOrUnset(t *testing.T) {
 		_, err := enrolSession(t, svc, aliceLogin, "box-alice-refused")
 		uncheckable(t, err, dispatchread.ErrBrokerRefused, "a session naming no project while Dispatch refuses the broker's account")
 	})
-	// Base #4119's cfe6a5f216 adds two answers that are neither an outage nor a refusal of the
-	// list: a member kind the broker does not know (projectaccess.ErrUnknownMemberKind), and a
-	// token file the broker cannot read, which ErrBrokerRefused now covers. The exchange mints
-	// through neither, and no session enrols through them either, naming a project or not.
 	t.Run("Dispatch answers a member kind the broker does not know", func(t *testing.T) {
 		svc := newService(t)
 		dispatch := projectaccesstest.NewServer(t, nil, map[string]string{aliceLogin: "guest"})
@@ -215,11 +227,7 @@ func TestAnEmptyListEnrollsWhenK3IsDownOrUnset(t *testing.T) {
 	})
 }
 
-// TestAPodNamesNoProjectOfItsOwn: a service's pod's project is the one its operator's entry maps
-// its account to, never one it names, so a service's pod enrollment naming projects is refused
-// before Dispatch is asked; so is a list that is no list (lower case, a key twice, more than
-// sixteen). A person's pod names its projects as its person's session does
-// (person_pod_test.go).
+// If this test fails because it is brittle, delete it.
 func TestAPodNamesNoProjectOfItsOwn(t *testing.T) {
 	svc := newService(t)
 	dispatch := withProjects(t, svc)
@@ -244,4 +252,65 @@ func TestAPodNamesNoProjectOfItsOwn(t *testing.T) {
 	if calls := dispatch.Calls(); calls != 0 {
 		t.Fatalf("Dispatch was asked %d times; want none, since each refusal comes before the question", calls)
 	}
+}
+
+// TestNoMachineLoginEnrollsOnAnAnswerFromBeforeALoss is two copies of the broker on one database. One has
+// Dispatch's answers about both people in its memory when the other one is told that alice lost access:
+// before her enrolment, or while Dispatch's answer about the project is on its way to it.
+func TestNoMachineLoginEnrollsOnAnAnswerFromBeforeALoss(t *testing.T) {
+	for name, c := range map[string]struct {
+		loss     wire.AccessLoss
+		projects []string
+		asking   bool
+		want     error
+	}{
+		"the person lost the project": {loss: wire.AccessLoss{Person: aliceLogin, Project: "PRIV"}, projects: []string{"PRIV"}, want: ErrProjectNotVisible},
+		"the person became limited":   {loss: wire.AccessLoss{Person: aliceLogin, Limited: true}, want: ErrRestrictedMember},
+		"the person became limited while the project was asked about": {
+			loss: wire.AccessLoss{Person: aliceLogin, Limited: true}, projects: []string{"PRIV"}, asking: true, want: ErrRestrictedMember,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newService(t)
+			dispatch := withProjects(t, svc)
+			dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: carolLogin, Listed: []string{aliceLogin}})
+			svc.Projects = keepingClient(svc, dispatch)
+			for _, person := range []string{aliceLogin, carolLogin} {
+				if _, err := enrolSession(t, svc, person, "before-"+person, c.projects...); err != nil {
+					t.Fatalf("%s's session before the loss: %v", person, err)
+				}
+			}
+
+			loses := func() {
+				if c.loss.Limited {
+					dispatch.SetMemberKind(aliceLogin, projectaccess.MemberRestricted)
+				} else {
+					dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: carolLogin})
+				}
+				c.loss.ID, c.loss.RecordedAt = uuid.NewString(), time.Now()
+				if err := oauthstore.New(svc.Store.Pool).EndLost(context.WithoutCancel(t.Context()), []wire.AccessLoss{c.loss}); err != nil {
+					t.Errorf("EndLost at the other copy: %v", err)
+				}
+			}
+			if c.asking {
+				svc.Projects = keepingClient(svc, dispatch)
+				dispatch.WhileOnItsWay("PRIV", loses)
+			} else {
+				loses()
+			}
+			if _, err := enrolSession(t, svc, aliceLogin, "after-"+aliceLogin, c.projects...); !errors.Is(err, c.want) {
+				t.Fatalf("alice's session after the loss = %v; want %v", err, c.want)
+			}
+			if _, err := enrolSession(t, svc, carolLogin, "after-"+carolLogin, c.projects...); err != nil {
+				t.Errorf("carol's session after alice's loss = %v; want it enrolled", err)
+			}
+		})
+	}
+}
+
+func keepingClient(svc *Service, dispatch *projectaccesstest.Server) *projectaccess.Client {
+	client, now := projectaccess.New(dispatch.URL, dispatch.Account, nil), time.Now()
+	client.UseClock(func() time.Time { return now })
+	client.Keep(svc.Store, nil, nil)
+	return client
 }

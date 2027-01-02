@@ -10,39 +10,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// A claim the daemon fails carries one word for what failed it, beside the sentence it already
-// wrote and the moment it failed, so the architect that must choose between a retry and an
-// escalation reads a word it can decide on rather than building its own classifier out of a
-// sentence that covers four different events.
-//
-// The first case drives every event that can fail a claim to its end and reads the record: the
-// word is the failing site's own, the sentence is the one the daemon writes today, and the four
-// counters are read rather than copied — after the failure they hold whatever the failing path
-// left, which is what a reader is served.
-//
-// The three that follow are the record's own lifetime. A claim no failure stands over carries
-// none, which is every claim the daemon ever ran but one it failed and has not been given
-// another run: the retry clears the record with the counts it names, and the launch of that run
-// clears it again. A claim an operator retired after it failed is the one that keeps it, since
-// nothing has run it again. And a daemon replaced between the event that asked for the relaunch
-// and the budget running out writes the cause of that event, not the refusal that happened to
-// spend the last of the budget: the relaunch lives in the replaced daemon's memory and the
-// cause has to live in the claim (Claim.PendingCause).
 func TestAFailedClaimCarriesItsCause(t *testing.T) {
+	t.Parallel()
 	limit := testLimits().LaunchFailures
 
 	t.Run("every event that fails a claim", func(t *testing.T) {
 		for _, row := range []struct {
-			// name is the event as the issue's own check names it.
-			name string
-			// drive fails a claim and answers it with the clock reading it took immediately
-			// before the step that failed it, which bounds the moment the record must carry.
+			name    string
+			ends    ClaimState
 			drive   func(*testing.T) (*harness, time.Time)
 			cause   FailureCause
 			detail  string
 			budgets Budgets
 		}{{
 			name: "a launch the runtime refuses until the launch budget runs out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
@@ -57,6 +39,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
 			name: "a process that dies with work outstanding until the deaths run out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.reach(StateReady)
@@ -76,6 +59,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{Deaths: limit},
 		}, {
 			name: "a process reported dead again after its charge, until the launch budget runs out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.launch()
@@ -83,10 +67,6 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 					h.observe(runtime.Gone)
 				}
 				h.wantBudgets(Budgets{LaunchFailures: limit - 1})
-				// The relaunch this death raises is refused by a lifecycle check the store will
-				// not answer, which leaves the claim standing over its dead process with that
-				// death already charged. What brings such a claim back is the orphan sweep
-				// reporting the same process again (Claim.DeathCharged, died).
 				dead := h.locator()
 				store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 				h.m.deps.Store = store
@@ -104,6 +84,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
 			name: "an agent that never registers before its deadline, until the launch budget runs out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.reach(StateRegistered)
@@ -122,6 +103,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
 			name: "a relaunch onto the daemon's own plugin contract that runs out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.launch()
@@ -137,8 +119,6 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 						t.Fatalf("the stale registration returned %v, want the refusal naming both contracts", err)
 					}
 				}
-				// The first relaunch is free and marks the claim; every one after it, still
-				// finding a plugin behind this daemon, is charged (staleRegistration).
 				for range limit {
 					register()
 				}
@@ -151,12 +131,11 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{LaunchFailures: limit},
 		}, {
 			name: "prompt retirements that run out",
+			ends: StateExhausted,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := newHarness(t)
 				h.reach(StateReady)
 				h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-				// Two prompts the agent acknowledges and starts no turn on, then the third,
-				// which retires the process and relaunches the same session.
 				for range testLimits().PromptFailures - 1 {
 					h.advance(testRPC)
 					h.observe(runtime.Alive)
@@ -176,6 +155,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			budgets: Budgets{PromptFailures: 3, PromptRetires: 2},
 		}, {
 			name: "a provider error that cannot clear",
+			ends: StateFailed,
 			drive: func(t *testing.T) (*harness, time.Time) {
 				h := workingClaim(t)
 				at := h.clock.Now()
@@ -189,7 +169,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				h, at := row.drive(t)
 
-				h.wantState(StateFailed)
+				h.wantState(row.ends)
 				h.wantFailure(row.cause, row.detail, at)
 				h.wantBudgets(row.budgets)
 				if stored := h.store.load(h.token); stored.FailureCause != row.cause || stored.PendingCause != "" {
@@ -218,18 +198,18 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			name: "a suspended claim",
 			drive: func(t *testing.T) *harness {
 				h := newHarness(t)
-				h.reach(StateSuspended)
+				h.ended()
 				return h
 			},
 		}, {
-			name: "a claim that failed and was launched again",
+			name: "a claim that was exhausted and was launched again",
 			drive: func(t *testing.T) *harness {
 				h := newHarness(t)
 				h.launch()
 				for range limit {
 					h.observe(runtime.Gone)
 				}
-				h.wantState(StateFailed)
+				h.wantState(StateExhausted)
 				h.wantFailure(CauseDied, "launch failures ran out", epoch)
 				h.must(RequestRetry{Claim: h.token})
 				h.wantState(StateLaunching)
@@ -251,9 +231,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 		}
 	})
 
-	// A failed claim an operator stops is retired with its record standing: nothing has launched
-	// it, so what failed it is still what a reader of it must act on.
-	t.Run("an operator's retirement of a failed claim keeps the record", func(t *testing.T) {
+	t.Run("an operator's retirement of an exhausted claim keeps the record", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "the task"})
@@ -265,19 +243,15 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 		}
 		at := h.clock.Now()
 		h.observe(runtime.Gone)
-		h.wantState(StateFailed)
+		h.wantState(StateExhausted)
 
-		h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 		h.wantFailure(CauseDied, "deaths with work outstanding ran out", at)
 		h.wantBudgets(Budgets{Deaths: limit})
 	})
 
-	// The daemon is replaced between the death that asked for the relaunch and the budget running
-	// out. The relaunch itself was in the replaced daemon's memory, and the claim the new one
-	// builds from the store is what the cause has to survive in: without it the refusal that
-	// spends the last of the launch budget would write launch_refused for a claim that died.
 	t.Run("a daemon restart between the death and the budget running out", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -291,8 +265,6 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 		}
 
 		h.restart()
-		// The pod the relaunch started moved, and the repoint's own launches — charged like any
-		// other, and asked for by nothing that failed — are refused until the budget is spent.
 		h.rt.ScriptResume(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
 		at := h.clock.Now()
 		if err := h.handle(RuntimeObservation{Observation: runtime.Observation{
@@ -301,7 +273,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			t.Fatalf("the repoint returned %v, want the runtime's last refusal", err)
 		}
 
-		h.wantState(StateFailed)
+		h.wantState(StateExhausted)
 		h.wantFailure(CauseDied, "launch failures ran out", at)
 		h.wantBudgets(Budgets{LaunchFailures: limit})
 	})

@@ -1,34 +1,29 @@
 package store
 
-// canonicalUUIDForm matches the lower-case hyphenated uuid every id Dispatch hands out is spelled
-// as, and that spelling only: the form the server writes into an anchor's artifact_id and compares
-// as text.
 const canonicalUUIDForm = `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`
 
-// CanonicalUUID is the SQL expression that reads text as a uuid where text is a canonical id and
-// answers null where it is not, so an index build over it never raises over a row an earlier
-// schema allowed: an ask's anchor artifact_id, which asks_anchor_artifact (migration 0032) casts
-// only where block_artifact_id is null, can hold a value no index has ever cast, and an unguarded
-// cast answers SQLSTATE 22P02 for the whole statement rather than null for that one row.
-//
-// The guard is a regex because an index expression must be immutable: `~` is immutable, while
-// pg_input_is_valid is only stable and create index refuses it. This expression is safe in an
-// index, and must stay equal to the literal SQL migration 0148 spells out, since a migration's
-// text is immutable and Postgres reaches an expression index only through a predicate comparing
-// its exact expression: docs.TestRecordedMarkRefsReadsThroughTheAnchorIndexes fails the moment
-// an edit here diverges from 0148.
 func CanonicalUUID(text string) string {
 	return `(case when ` + text + ` ~ '` + canonicalUUIDForm + `' then (` + text + `)::uuid end)`
 }
 
-// CastableUUID is the SQL expression that reads text as a uuid wherever ::uuid accepts it - upper
-// case, braces, no hyphens, as well as the canonical form - and answers null only where that cast
-// would raise, so one unreadable value resolves to nothing rather than answering SQLSTATE 22P02
-// for the whole statement.
-//
-// pg_input_is_valid is the cast's own input function, so this accepts exactly what the cast
-// accepts. It is only stable, so create index refuses it: this expression cannot be indexed.
-// pg_input_is_valid is Postgres 16+, the supported floor.
 func CastableUUID(text string) string {
 	return `(case when pg_input_is_valid(` + text + `, 'uuid') then (` + text + `)::uuid end)`
+}
+
+// RefreshedAnchor is the anchor of the row target with the values of the row refreshed.
+const RefreshedAnchor = `jsonb_set(
+		jsonb_set(
+			jsonb_set(
+				jsonb_set(target.anchor - 'torn_parts', '{quote}', to_jsonb(refreshed.quote)),
+				'{orphaned}', to_jsonb(refreshed.orphaned)),
+			'{block_id}', coalesce(to_jsonb(refreshed.block_id), 'null'::jsonb)),
+		'{cleared_block_id}',
+		coalesce(to_jsonb(refreshed.cleared), target.anchor->'cleared_block_id', 'null'::jsonb),
+		refreshed.cleared is not null)
+		|| case refreshed.torn when '' then '{}'::jsonb else jsonb_build_object('torn_parts', refreshed.torn::jsonb) end`
+
+func LegacyAnchorSpelling(anchor string) string {
+	id := anchor + `->>'artifact_id'`
+	return `(` + anchor + ` is not null and jsonb_typeof(` + anchor + `->'artifact_id') = 'string'
+		  and ` + id + ` !~ '` + canonicalUUIDForm + `' and pg_input_is_valid(` + id + `, 'uuid'))`
 }

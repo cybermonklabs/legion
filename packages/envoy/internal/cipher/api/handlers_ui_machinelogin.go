@@ -1,10 +1,3 @@
-// handlers_ui_machinelogin.go: POST /v1/machine-logins/lookup — resolves a pending machine login
-// by its human-readable confirmation code, for the operator's own page (decision 13: a direct link
-// can never approve a machine login, only the typed code selects it) — and GET
-// /v1/launcher-credentials and POST /v1/launcher-credentials/{id}/revoke-by-approver, the machine
-// logins a person may revoke that can still reach a secret, and the route that ends one. Part of
-// the routes a listed service calls with its own ServiceAccount token (accountAuth); a machine
-// login is decided on the caller's word with its typed code (handlers_ui_records.go).
 package api
 
 import (
@@ -30,7 +23,9 @@ type lookupMachineLoginBody = wire.MachineLookupRequest
 // user code the machine's device authorization minted, and is the only route
 // that selects a machine record. Deciding it takes the same code again (CODE_REQUIRED /
 // CODE_MISMATCH), so a direct link to the record can never approve it (decision 13).
-func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, _ string) {
+// A box-approve request also takes a code. Its lookup requires Dispatch's browser flag and
+// returns the request even after its decision, expiry or revocation.
+func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, callerName string) {
 	var body lookupMachineLoginBody
 	if !readJSON(w, r, &body, "INVALID_LOOKUP") {
 		return
@@ -48,6 +43,14 @@ func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, _ st
 		writeInternal(w, "lookup machine login", err)
 		return
 	}
+	if view.Kind == wire.KindPersonSignInApprove {
+		if !approverAtBrowser(r, callerName) {
+			writeBrowserSignInRequired(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, boxApproveRecordResponse(view))
+		return
+	}
 	detail, err := s.deps.Machine.ReadRecord(r.Context(), view.RecordID)
 	if err != nil {
 		writeInternal(w, "read credential request", err)
@@ -56,6 +59,31 @@ func (s *server) lookupMachineLogin(w http.ResponseWriter, r *http.Request, _ st
 	response := buildRecordResponse(detail)
 	response.DispatchScopes = view.DispatchScopes
 	writeJSON(w, http.StatusOK, response)
+}
+
+// approverAtBrowser trusts a single exact assertion only from a caller that relays decisions.
+func approverAtBrowser(r *http.Request, callerName string) bool {
+	account, known := AccountFor(callerName)
+	values := r.Header.Values(wire.HeaderApproverBrowser)
+	return known && account.may(relaysDecisions) && len(values) == 1 && values[0] == "true"
+}
+
+// writeBrowserSignInRequired is the refusal for a box-approve lookup or decision without the flag.
+func writeBrowserSignInRequired(w http.ResponseWriter) {
+	writeError(w, http.StatusForbidden, "BROWSER_SIGN_IN_REQUIRED", "sign in to Dispatch in a browser to confirm or deny this box sign-in")
+}
+
+// boxApproveRecordResponse shows the person the box key without releasing the code or a credential.
+func boxApproveRecordResponse(view machine.RecordView) recordResponse {
+	resp := recordResponse{
+		Kind: view.Kind, RecordID: view.RecordID, State: view.State, Approver: view.Approver,
+		MachineAccount: &view.MachineAccount, Thumbprint: &view.Thumbprint,
+		RequestedAt: view.CreatedAt, ExpiresAt: view.ExpiresAt, Identifiers: []string{},
+	}
+	if view.DecidedAt != nil {
+		resp.Decided = &wire.RecordDecisionResp{Event: view.State, At: *view.DecidedAt}
+	}
+	return resp
 }
 
 // launcherCredentialsResponse is GET /v1/launcher-credentials's and GET /v1/operator/machines's
@@ -69,14 +97,15 @@ type launcherCredentialsResponse = wire.LauncherCredentialsResponse
 // restricted member, who is no approver of a secret and sees nothing beyond their own projects,
 // and for anyone while Dispatch cannot say what kind of member the person is, their own machine
 // logins alone (enroll.Service.OwnLiveCredentials), as their own machine lists them
-// (machineLoginsOwnOnly).
-func (s *server) listLauncherCredentials(w http.ResponseWriter, r *http.Request, _ string) {
+// (machineLoginsOwnOnly). The operator, which calls while Dispatch is away, gets the person's own
+// logins alone too, and Dispatch is not asked.
+func (s *server) listLauncherCredentials(w http.ResponseWriter, r *http.Request, _, operator string) {
 	approver := r.URL.Query().Get("approver")
 	if !requireApprover(w, approver) {
 		return
 	}
 	list := s.deps.Enroll.LiveCredentials
-	if s.machineLoginsOwnOnly(r, approver, "list") {
+	if operator != "" || s.machineLoginsOwnOnly(r, approver, "list") {
 		list = s.deps.Enroll.OwnLiveCredentials
 	}
 	s.writeLauncherCredentials(w, r, list, approver)
@@ -97,7 +126,7 @@ func (s *server) machineLoginsOwnOnly(r *http.Request, person, route string) boo
 	if s.deps.Enroll.Projects == nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), projectaccess.RelayedReadBound)
+	ctx, cancel := s.clock.WithTimeout(r.Context(), projectaccess.RelayedReadBound)
 	defer cancel()
 	login := record.CanonicalLogin(person)
 	restricted, err := projectaccess.Restricted(ctx, s.deps.Enroll.Projects, login)
@@ -143,7 +172,7 @@ func (s *server) writeLauncherCredentials(w http.ResponseWriter, r *http.Request
 }
 
 // revokeLauncherCredential ends a machine login as the person the caller names
-// (enroll.Service.RevokeCredential, through revokeCredentialAs): a service's as anyone signed in, a
+// (enroll.Service.RevokeCredential): a service's as anyone signed in, a
 // person's machine's as the person who approved it, and a person's pod login as the person
 // BROKER_POD_OPERATORS maps the pod's account to, and as nobody else, although such a login
 // carries a service and a subject. A person Dispatch calls a restricted member ends their own
@@ -151,8 +180,10 @@ func (s *server) writeLauncherCredentials(w http.ResponseWriter, r *http.Request
 // login has; so does anyone while Dispatch cannot say what kind of member the person is
 // (machineLoginsOwnOnly), so a lost machine's login is ended whatever Dispatch answers. The caller
 // that relayed it is logged beside that person, whose name the broker still takes on the caller's
-// word: a revoke only takes power away.
-func (s *server) revokeLauncherCredential(w http.ResponseWriter, r *http.Request, callerName string) {
+// word: a revoke only takes power away. Where operator names an account, Dispatch is not asked, only
+// the person's own logins are found (enroll.Service.RevokeOwnCredentialAsOperator), another person's
+// being 404 as well, and that account is recorded as the one who revoked.
+func (s *server) revokeLauncherCredential(w http.ResponseWriter, r *http.Request, callerName, operator string) {
 	id, ok := pathUUID(w, r, "id", "CREDENTIAL_ID_INPUT", "launcher credential")
 	if !ok {
 		return
@@ -164,25 +195,24 @@ func (s *server) revokeLauncherCredential(w http.ResponseWriter, r *http.Request
 	if !requireApprover(w, body.Approver) {
 		return
 	}
-	// The approver is the caller's word, of any length requireApprover takes, so the line cuts it
-	// (answer.ClipFields).
-	slog.Info("machine login revocation relayed", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver, "credential", id})...)
-	revoke := s.deps.Enroll.RevokeCredential
-	if s.machineLoginsOwnOnly(r, body.Approver, "revoke") {
-		revoke = s.deps.Enroll.RevokeOwnCredential
+	slog.Info("machine login revocation requested", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver, "credential", id})...)
+	var err error
+	switch {
+	case operator != "":
+		err = s.deps.Enroll.RevokeOwnCredentialAsOperator(r.Context(), id, body.Approver, operator)
+	case s.machineLoginsOwnOnly(r, body.Approver, "revoke"):
+		err = s.deps.Enroll.RevokeOwnCredential(r.Context(), id, body.Approver, record.HumanActor(body.Approver))
+	default:
+		err = s.deps.Enroll.RevokeCredential(r.Context(), id, body.Approver, record.HumanActor(body.Approver))
 	}
-	s.revokeCredentialAs(w, r, revoke, id, body.Approver, record.HumanActor(body.Approver))
+	answerCredentialRevoke(w, err)
 }
 
-// revokeCredentialAs ends machine login id, expired or not, with revoke on the word of person
-// (enroll.Service.RevokeCredential: a service's for anyone, a person's machine's for the person who
-// approved it, a person's pod login for the person BROKER_POD_OPERATORS maps the pod's account to;
-// RevokeOwnCredential: a person's machine's and that person's pod logins alone), recording actor on
-// every row it writes: no launcher proof signed with it authenticates again, and every session it
-// enrolled ends — a service's login's pods and a person's pod among them — with their grants and
-// pending requests. Revoking one already revoked answers the same.
-func (s *server) revokeCredentialAs(w http.ResponseWriter, r *http.Request, revoke func(ctx context.Context, id, person, actor string) error, id, person, actor string) {
-	err := revoke(r.Context(), id, person, actor)
+// answerCredentialRevoke answers the revoke of a machine login, expired or not, that returned err.
+// No launcher proof signed with a revoked login authenticates again, and every session it enrolled
+// has ended — a service's login's pods and a person's pod among them — with their grants and pending
+// requests. Revoking one already revoked answers the same.
+func answerCredentialRevoke(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, enroll.ErrNoCredential):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", err.Error())

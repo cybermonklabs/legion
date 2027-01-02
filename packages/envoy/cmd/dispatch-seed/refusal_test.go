@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A --database-url whose password leaves part of itself past its user part (an "@" in it) is
@@ -100,5 +102,68 @@ func TestRunNamesAFlagItRefusesWithoutItsValue(t *testing.T) {
 				t.Errorf("stderr = %q, which quotes the argument", stderr.String())
 			}
 		})
+	}
+}
+
+// TestRunRefusesAScaleBelowItsFloorBeforeWritingARow holds the command to refusing a --scale
+// below minScale with status 2, on a refusal that names the range it takes, before it writes a
+// row: a scale at which the default profile would seed a single issue, and one just below the
+// floor, each run on a migrated database of its own, which refuseFilledDatabase must still find
+// empty afterwards.
+//
+// Negative control: with run's check refusing only a --scale of 0 or below,
+// `!(*scale > 0) || *scale > 1000`, the run at 0.00003 panics in writeIssueLinks on `index out of
+// range [1] with length 1`, which ends the test binary, after it has committed 10 projects rows and
+// 1 issues row; run alone, the subtest at 0.00009999 fails on `run at --scale 0.00009999 = 0, want
+// 2; stderr ""` and on the database holding 10 projects and 2 issues rows.
+func TestRunRefusesAScaleBelowItsFloorBeforeWritingARow(t *testing.T) {
+	t.Parallel()
+	for _, scale := range []string{"0.00003", "0.00009999"} {
+		t.Run(scale, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			var stdout, stderr bytes.Buffer
+			if code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database), "--scale", scale, "--no-migrate"}, &stdout, &stderr); code != 2 {
+				t.Errorf("run at --scale %s = %d, want 2; stderr %q", scale, code, stderr.String())
+			}
+			if want := "dispatch-seed: --scale must be at least 0.0001 and at most 1000"; !strings.HasPrefix(stderr.String(), want) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), want)
+			}
+			if err := refuseFilledDatabase(t.Context(), database); err != nil {
+				t.Errorf("after the run at --scale %s: %v", scale, err)
+			}
+		})
+	}
+}
+
+// --stored-questions writes no seed data set, so it refuses an explicit --application-name, also
+// an empty one, by the flag's name alone.
+func TestRunStoredQuestionsRefusesAnExplicitApplicationName(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"hidden-identity", ""} {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"--stored-questions", "--application-name=" + value}, &stdout, &stderr)
+		if code != 2 || stdout.Len() != 0 ||
+			stderr.String() != "dispatch-seed: --application-name cannot be used with --stored-questions\n" {
+			t.Fatalf("run = %d, stdout %q, stderr %q; want a refusal naming only the flags", code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+// The seed writes the events after the issues, the documents and the comments. Without this refusal it filled those tables first.
+func TestRunRefusesASchemaWithoutTheEventDeliveryStateBeforeWritingARow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	_, err := database.Pool.Exec(t.Context(), `drop table event_delivery_state cascade`)
+	seedRequire(t, err)
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"--database-url", databaseURLOf(t, database), "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 1 {
+		t.Errorf("run on a schema without event_delivery_state = %d, want 1; stderr %q", code, stderr.String())
+	}
+	if want := "dispatch-seed: the database has no table event_delivery_state"; !strings.HasPrefix(stderr.String(), want) {
+		t.Errorf("stderr = %q, want %q", stderr.String(), want)
+	}
+	if err := refuseFilledDatabase(t.Context(), database); err != nil {
+		t.Errorf("after the refused run: %v", err)
 	}
 }

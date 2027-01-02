@@ -1,16 +1,15 @@
-import { createHandoff, createIssue, createProject } from "./api";
+/** @stack real needs the live frame */
+import { createComment, createHandoff, createIssue, createProject } from "./api";
+import { setDefaultFont } from "./default-font";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-// The session that writes both versions, as `dispatch handoff-write` does: under the agent bearer,
-// naming itself, with the title its origin stamps on the write.
 const implementer = {
   id: "e2e-handoff-implementer",
   kind: "session" as const,
   origin: { session_title: "Implementer (e2e)" },
 };
 
-/** An issue carrying v1 and v2 of its `implement` handoff, each body with a two-entry `proof`. */
 async function seedHandoffs(): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Handoffs on the issue" });
@@ -50,7 +49,6 @@ async function seedHandoffs(): Promise<string> {
   return issue.key;
 }
 
-/** The Conversation's top-level card whose title is `title` exactly. */
 function handoffCard(page: Page, title: string) {
   return page
     .getByRole("list", { name: "Conversation turns" })
@@ -58,10 +56,7 @@ function handoffCard(page: Page, title: string) {
     .filter({ has: page.getByText(title, { exact: true }) });
 }
 
-// The Conversation half. Against the build of the commit before the Conversation change, this
-// test fails (no handoff card) while the Activity test below passes: that is the negative control.
-// @pr: The handoff surface's own row: each recorded version is a Conversation card that opens to its fields and every proof entry.
-test("the Conversation lists each handoff version, and expanding one shows its fields and every proof entry @pr", async ({
+test("the Conversation lists each handoff version, and expanding one shows its fields and every proof entry", async ({
   browser,
 }, testInfo) => {
   const key = await seedHandoffs();
@@ -79,7 +74,6 @@ test("the Conversation lists each handoff version, and expanding one shows its f
       .getByRole("list", { name: "Conversation turns" })
       .locator(":scope > li[data-turn]");
     await expect(cards).toHaveCount(2);
-    // Newest first: version 2 was written after version 1.
     await expect(cards.first()).toContainText("implement handoff, version 2");
     await expect(cards.last()).toContainText("implement handoff, version 1");
 
@@ -104,17 +98,14 @@ test("the Conversation lists each handoff version, and expanding one shows its f
     await expect(field("issue")).toContainText(key);
     await expect(field("verified")).toContainText("true");
     await expect(field("summary")).toContainText("Second pass, review addressed");
-    // An array field is indented JSON.
     await expect(field("files").locator("pre")).toContainText('"web/src/a.ts"');
     await expect(field("files").locator("pre")).toContainText('"web/src/b.ts"');
-    // The proof list is one row per entry.
     const proof = field("proof");
     await expect(proof).toHaveCount(2);
     await expect(proof.nth(0)).toContainText("proof 1");
     await expect(proof.nth(0)).toContainText("browser suite green");
     await expect(proof.nth(1)).toContainText("proof 2");
     await expect(proof.nth(1)).toContainText("lint clean");
-    // Version 1 stays folded: its body is not on the page.
     await expect(v1.locator("[data-handoff-field]")).toHaveCount(0);
     await expect(page.getByText("First pass", { exact: true })).toHaveCount(0);
 
@@ -127,11 +118,51 @@ test("the Conversation lists each handoff version, and expanding one shows its f
   }
 });
 
-// A handoff written while the Conversation is open reaches it over the event stream: the write's
-// `handoff.recorded` refreshes the issue's handoff list (`["handoffs", key]` in
-// `web/src/api/event-refresh.ts`), so the new version's card arrives with no reload. With that
-// target taken out of `eventRefreshTargets` the page stays on the two entries it loaded, which is
-// this test's negative control.
+// SLOW(>=2s): Seeds an issue with two handoffs and a comment, and loads its Conversation in a narrow window with a large font
+test("Show fields and Expand thread stay inside their turns in a narrow window with a large font", async ({
+  browser,
+}) => {
+  const key = await seedHandoffs();
+  await createComment(key, { body: "A note under the handoffs." }, { login: "bob" });
+
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 280 } });
+  try {
+    const page = await alice.newPage();
+    await setDefaultFont(page, 32);
+    await page.goto(`/issues/${key}/conversation`);
+    const turns = page
+      .getByRole("list", { name: "Conversation turns" })
+      .locator(":scope > li[data-turn]");
+    for (const name of ["Show fields", "Expand thread"]) {
+      const button = turns.getByRole("button", { exact: true, name }).first();
+      await expect(button).toBeVisible();
+      await expect
+        .poll(
+          () =>
+            button.evaluate((drawn) => {
+              const turn = drawn.closest("[data-turn]");
+              if (turn === null) throw new Error("the button stands in no turn");
+              const words = document.createRange();
+              words.selectNodeContents(drawn);
+              const around = turn.getBoundingClientRect();
+              return Math.round(
+                Math.max(
+                  ...[drawn.getBoundingClientRect(), ...words.getClientRects()].flatMap((own) => [
+                    around.left - own.left,
+                    own.right - around.right,
+                  ])
+                )
+              );
+            }),
+          { message: `how far ${name} or its words leave its turn, in px` }
+        )
+        .toBeLessThanOrEqual(0);
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 test("a handoff written while the Conversation is open arrives without a reload", async ({
   browser,
 }) => {
@@ -145,8 +176,6 @@ test("a handoff written while the Conversation is open arrives without a reload"
       .getByRole("list", { name: "Conversation turns" })
       .locator(":scope > li[data-turn]");
     await expect(cards).toHaveCount(2);
-    // A mark on this document alone: a reload would load a new one, which carries no attribute of
-    // the test's, while a refresh of the list leaves the document as it is.
     await page.evaluate(() => document.documentElement.setAttribute("data-loaded-once", "yes"));
 
     await createHandoff(
@@ -177,7 +206,6 @@ test("a handoff written while the Conversation is open arrives without a reload"
   }
 });
 
-// The Activity half, which the commit before the Conversation change already passes.
 test("the Activity list has one line per recorded handoff version", async ({ browser }) => {
   const key = await seedHandoffs();
 

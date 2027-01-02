@@ -1,7 +1,5 @@
 package proxyrules
 
-//ci:reads packages/envoy/internal/cipher/proxyrules/lean/Airlock/PrintTable.lean TestThePrintTableIsStrconvIsPrint reads the table the Lean copy's goQuote reads and compares it with strconv.IsPrint
-
 import (
 	"flag"
 	"fmt"

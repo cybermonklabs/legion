@@ -1,12 +1,3 @@
-// packages/envoy/internal/cipher/proxyrules/proxyrulestest/stands.go
-// The six stand-ins a Service answers as: Google's token endpoint, Microsoft's authority, an
-// AWS service that checks the signature it was sent, the WebSocket upgrade a bound host answers,
-// and two the broker's model judge reads — Dispatch's two issue reads, and the Compute Engine
-// metadata server a machine reads its own identity token from. The model endpoint the judge
-// calls is in model.go, and GitHub's App endpoints are in github.go, beside this file. Each is a
-// value holding what it answers and what it was asked, and each installs its Answer on a Service
-// (Service.AnswerWith), so one of them may play a host of its own in the command and the same
-// one may play the bound host of a row that already has a service.
 package proxyrulestest
 
 import (
@@ -25,11 +16,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
 
 type GoogleOptions struct {
-	AccessToken string
 	// Lifetime is the answer's expires_in, and zero is an hour. A check that drives a minted
 	// value to within the proxy's five-minute margin names a lifetime of minutes here.
 	Lifetime time.Duration
@@ -59,14 +50,7 @@ func (g *GoogleStand) Answer(w http.ResponseWriter, _ *http.Request, seen Reques
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_request"})
 		return true
 	}
-	// A fresh token for each refresh, numbered, so a caller can tell one mint from the next:
-	// Google answers a new access token every time, and a check that a value was minted again
-	// cannot read a stand-in that answers one fixed string. AccessToken fixes it where a row
-	// wants the same answer twice.
-	token := g.options.AccessToken
-	if token == "" {
-		token = fmt.Sprintf("the-stand-in-google-access-token-%d", g.refreshes.Add(1))
-	}
+	token := fmt.Sprintf("the-stand-in-google-access-token-%d", g.refreshes.Add(1))
 	lifetime := g.options.Lifetime
 	if lifetime <= 0 {
 		lifetime = time.Hour
@@ -195,13 +179,11 @@ func configuration(w http.ResponseWriter, seen Request, tenant string) {
 		"request_uri_parameter_supported": false,
 		"http_logout_supported":           true,
 		"frontchannel_logout_supported":   true,
-		// The three a cloud's own metadata is read from, each this stand's own: the CLI reads
-		// them to tell which cloud it is speaking to.
-		"tenant_region_scope":   "NA",
-		"cloud_instance_name":   seen.Host,
-		"cloud_graph_host_name": seen.Host,
-		"msgraph_host":          seen.Host,
-		"rbac_url":              "https://" + seen.Host,
+		"tenant_region_scope":             "NA",
+		"cloud_instance_name":             seen.Host,
+		"cloud_graph_host_name":           seen.Host,
+		"msgraph_host":                    seen.Host,
+		"rbac_url":                        "https://" + seen.Host,
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(doc)
@@ -323,8 +305,6 @@ func (a *AzureResourceStand) Answer(w http.ResponseWriter, _ *http.Request, seen
 			"state":          "Enabled",
 		}}}
 	case strings.HasPrefix(seen.Path, "/subscriptions/"):
-		// Everything under one subscription - its resource groups, its providers - is empty:
-		// what a check drives here is the call and the token it carried, never a resource.
 		doc = map[string]any{"value": []any{}}
 	default:
 		return false
@@ -603,7 +583,7 @@ type DispatchIssue struct {
 	// such issue is how a check drives that case.
 	Title, Status string
 	// Spec is the markdown of the issue's spec document, and "" is an issue holding no such
-	// document: the text route answers 404 for it, as Dispatch answers an issue with no spec.
+	// document: its list of documents is then empty, as Dispatch answers an issue with no spec.
 	Spec string
 }
 
@@ -635,19 +615,18 @@ type DispatchOptions struct {
 }
 
 // DispatchStand is the three reads the broker's model judge makes of Dispatch: GET
-// /api/v1/issues/{key}, which answers the issue, GET
-// /api/v1/issues/{key}/artifacts/spec/text, which answers that issue's spec document, and GET
-// /api/v1/asks/{id}, which answers one ask of an issue. It answers all three from a fixture,
-// since a Dispatch of its own would want Postgres and a sign-in, and it keeps the one thing of
-// the real API a fixture could quietly lose: a request carrying no bearer is refused 401 before
-// any route is read (api.requireAuthenticated), so a caller that presented no token reads that
+// /api/v2/issues/{key}, which answers the issue, GET
+// /api/v2/issues/{key}/artifacts?slug=spec&include=text, which answers a page that holds that
+// issue's spec document, and GET /api/v2/asks/{id}, which answers one ask of an issue. It answers
+// all three from a fixture, since a Dispatch of its own would want Postgres and a sign-in, and it
+// keeps the one thing of the real API a fixture could quietly lose: a request carrying no bearer
+// is refused 401 before the route reads anything, so a caller that presented no token reads that
 // refusal rather than an issue.
 //
-// Each answer carries the fields of the real one that a reader of those routes reads — key,
-// title and status of api.getIssue's issue, the markdown of api.getArtifactText's document, and
-// the id, issue, state, question, options and answer of api.getAsk's ask — and none of the
-// artifacts, children, open asks, progress, replies, edits and followers those reads also
-// answer: a caller that needs one of those is reading a route this stand does not stand in for.
+// Each answer carries the fields of the real one that a reader of those routes reads: key, title
+// and status of the issue, slug and markdown of the document, and the id, issue, state, question,
+// options and answer of the ask. A caller that needs another field is reading a route this stand
+// does not stand in for.
 type DispatchStand struct {
 	issues map[string]DispatchIssue
 	asks   map[string]DispatchAsk
@@ -674,32 +653,32 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 	if !ok {
 		return false
 	}
-	token, bearer := strings.CutPrefix(seen.Header.Get("Authorization"), "Bearer ")
-	if !bearer || token == "" {
-		dispatchError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "the stand-in Dispatch takes a bearer token")
+	token, dpop := strings.CutPrefix(seen.Header.Get("Authorization"), "DPoP ")
+	if !dpop || token == "" || seen.Header.Get("DPoP") == "" {
+		dispatchError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "the stand-in Dispatch expects a token and its proof")
 		return true
 	}
 	if kind == dispatchAskRoute {
 		ask, held := d.asks[name]
 		if !held {
-			dispatchError(w, http.StatusNotFound, "NOT_FOUND", "the stand-in Dispatch holds no ask "+name)
+			dispatchError(w, http.StatusNotFound, "ASK_NOT_FOUND", "the stand-in Dispatch holds no ask "+name)
 			return true
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"ask": askBody(ask), "replies": []any{}})
+		_ = json.NewEncoder(w).Encode(askBody(ask))
 		return true
 	}
 	issue, held := d.issues[name]
 	switch {
 	case !held:
-		dispatchError(w, http.StatusNotFound, "NOT_FOUND", "the stand-in Dispatch holds no issue "+name)
-	case kind == dispatchSpecRoute && issue.Spec == "":
-		dispatchError(w, http.StatusNotFound, "ARTIFACT_NOT_FOUND", "issue "+name+" holds no spec document")
-	case kind == dispatchSpecRoute:
+		dispatchError(w, http.StatusNotFound, "ISSUE_NOT_FOUND", "the stand-in Dispatch holds no issue "+name)
+	case kind == dispatchDocumentsRoute:
+		documents := []any{}
+		if issue.Spec != "" {
+			documents = append(documents, map[string]any{"slug": "spec", "kind": "doc", "markdown": issue.Spec})
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"markdown": issue.Spec, "version": 1, "token": "sha256:the-stand-in-document-token",
-		})
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": documents, "total": len(documents), "limit": 50, "offset": 0})
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -736,43 +715,37 @@ func askBody(ask DispatchAsk) map[string]any {
 // The three routes this stand serves, which dispatchRoute tells apart.
 const (
 	dispatchIssueRoute = iota
-	dispatchSpecRoute
+	dispatchDocumentsRoute
 	dispatchAskRoute
 )
 
 // dispatchRoute reads which of the three routes a request is and the issue key or ask id it
-// names: the issue read itself, the text of that issue's spec document, and one ask. All three
-// are GETs, and every other request is no route of this stand's.
+// names: the issue read itself, that issue's documents, and one ask. All three are GETs, and every
+// other request is no route of this stand's.
 func dispatchRoute(seen Request) (name string, kind int, ok bool) {
 	if seen.Method != http.MethodGet {
 		return "", 0, false
 	}
-	if id, found := strings.CutPrefix(seen.Path, "/api/v1/asks/"); found {
+	if id, found := strings.CutPrefix(seen.Path, "/api/v2/asks/"); found {
 		return id, dispatchAskRoute, id != "" && !strings.Contains(id, "/")
 	}
-	rest, found := strings.CutPrefix(seen.Path, "/api/v1/issues/")
+	rest, found := strings.CutPrefix(seen.Path, "/api/v2/issues/")
 	if !found {
 		return "", 0, false
 	}
-	if key, found := strings.CutSuffix(rest, "/artifacts/spec/text"); found {
-		return key, dispatchSpecRoute, key != "" && !strings.Contains(key, "/")
+	if key, found := strings.CutSuffix(rest, "/artifacts"); found {
+		return key, dispatchDocumentsRoute, key != "" && !strings.Contains(key, "/") && seen.Query == "slug=spec&include=text"
 	}
 	return rest, dispatchIssueRoute, rest != "" && !strings.Contains(rest, "/")
 }
 
-// dispatchError is a refusal in the shape the API writes one (api.writeError), so a caller that
-// reads the code out of a refusal reads the same field here.
+// dispatchError is a refusal as /api/v2 writes one: an application/problem+json document.
 func dispatchError(w http.ResponseWriter, status int, code, message string) {
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": message, "code": code})
-}
-
-// MetadataOptions is what a MetadataStand answers with.
-type MetadataOptions struct {
-	// Token is the identity token every ask is answered with, and "" is a stand-in token of
-	// its own.
-	Token string
+	_ = json.NewEncoder(w).Encode(dispatchwire.Problem{
+		Type: dispatchwire.ProblemType(code), Title: http.StatusText(status), Status: status, Detail: message, Code: code, Error: message,
+	})
 }
 
 // MetadataStand is the Compute Engine metadata server a machine reads its own Google identity
@@ -785,12 +758,10 @@ type MetadataOptions struct {
 // That is the whole of what that reader asks of a metadata server, so pointing GCE_METADATA_HOST
 // at one of these is what lets a local stack run the production credential path itself rather
 // than a test-only setting standing beside it.
-type MetadataStand struct {
-	options MetadataOptions
-}
+type MetadataStand struct{}
 
 // NewMetadataStand builds one. Install it with Service.AnswerWith(stand.Answer).
-func NewMetadataStand(o MetadataOptions) *MetadataStand { return &MetadataStand{options: o} }
+func NewMetadataStand() *MetadataStand { return &MetadataStand{} }
 
 // metadataIdentityPath is where the instance's default service account's identity token is
 // minted, the path internal/googleidentity asks for.
@@ -806,11 +777,7 @@ func (m *MetadataStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 		http.Error(w, "the stand-in metadata server takes the header Metadata-Flavor: Google", http.StatusForbidden)
 		return true
 	}
-	token := m.options.Token
-	if token == "" {
-		token = "the-stand-in-google-identity-token"
-	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = io.WriteString(w, token)
+	_, _ = io.WriteString(w, "the-stand-in-google-identity-token")
 	return true
 }

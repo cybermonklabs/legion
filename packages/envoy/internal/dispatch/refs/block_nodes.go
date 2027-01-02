@@ -8,125 +8,94 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// blockNodeAddress is a block's address in the store, which document_blocks.node_id and
-// block_refs.from_node hold and which the graph addresses a block by: the document's ref_key,
-// '#' and the block's id.
 func blockNodeAddress(refKey, blockID string) string { return refKey + "#" + blockID }
 
-// MaxBlockNodeBytes bounds a block's address in the store, which is one address of the store:
-// graph_nodes keys a node by (kind, id) in a B-tree, and graph_tuples_once, the repeat key of a
-// relation, keys both of its ends at once, so a block's address and the far end of every tuple
-// out of it have to fit the roughly 2,704 bytes a B-tree entry holds. A block's address is one
-// of two ends, and its far end is not a second block address but a reference target of up to
-// text.MaxTargetBytes (a mention's far end) or another node's address: the store bounds each end
-// at graphstore.MaxAddressBytes, so two ends, the two kinds and the source_event and asserted the
-// key also carries stay well under the entry bound. A block's address holds its document's
-// ref_key, which nothing short of that key's own unique index bounds (migration 0121 hash-indexes
-// document_blocks.node_id for the same reason), so a long-named document's blocks can pass the
-// bound on their own.
-//
-// It is the store's one address bound and is defined there (graphstore.MaxAddressBytes): the
-// census of the store against its projections and the backfill of the rows written before the
-// store existed (internal/dispatch/graphcensus) read the same bound, and a block past it carries
-// no node here, so a census holding such a row to one would report a difference this writer made
-// on purpose.
+func BlockAddress(refKey, blockID string) string {
+	return blockNodeAddress(refKey, storedBlockID(blockID))
+}
+
+func storedBlockID(blockID string) string { return strings.ReplaceAll(blockID, "\x00", "\uFFFD") }
+
 const MaxBlockNodeBytes = graphstore.MaxAddressBytes
 
-// blockIDFits is whether the address a block's id would take is inside that bound, read off
-// the two lengths that make the address rather than off the address itself: a pass over a
-// document's blocks asks this of every block and writes the address of the few it states
-// something about, so building a string per block here would be a string per block thrown
-// away.
 func blockIDFits(refKey, blockID string) bool {
 	return len(refKey)+len("#")+len(blockID) <= MaxBlockNodeBytes
 }
 
-// blockFits is whether each block's address fits the store's key, and how many do not.
-func blockFits(refKey string, nodes []model.ArtifactBlock) ([]bool, int) {
-	fits := make([]bool, len(nodes))
-	past := 0
-	for index, block := range nodes {
-		fits[index] = blockIDFits(refKey, block.ID)
-		if !fits[index] {
-			past++
-		}
+func (p blockPair) fromFits(refKey string) bool {
+	if p.nodeKind != "" && p.nodeKind != BlockNodeKind {
+		return graphstore.AddressFits(p.nodeAddress)
 	}
-	return fits, past
+	return blockIDFits(refKey, p.blockID)
 }
 
-// blockNode is one block's node as a version's index writes it: project-visible, in state, in the
-// project of the document that holds it, made by the version's writer at its time, and with no
-// cause yet - graphstore.Caused gives it the version's event. A node already there keeps its
-// made_at and made_by, so a block is made by the version that first indexed it, and a block an
-// earlier build indexed with no project takes its document's here (graphstore.Write fills a
-// project the row does not hold).
-//
-// The index owns a block's text and its place in its document, not its state or its visibility,
-// so every node it writes restates the block (graphstore.Node's Restates): state is live for a
-// block the version holds and gone for one it dropped, and nothing more. A block already there
-// keeps its visibility, and a block the version holds keeps any state a later release's write
-// marked it with - a requirement marked proposed whose words a version changes stays proposed -
-// while one stored gone, a block a version restores, comes back live. A block the version
-// dropped goes gone whatever it was.
-func blockNode(address string, record IndexedVersion, at time.Time, state string) graphstore.Node {
+func blockNode(address string, record IndexedVersion, at time.Time, state string, nodeType graphstore.NodeType, changed bool) graphstore.Node {
 	return graphstore.Node{
-		Kind: BlockNodeKind, ID: address, Supertag: BlockSupertag,
+		Type: nodeType, ID: address,
 		Visibility: graphstore.VisibilityProject, State: state,
 		Project: record.Project, Parties: record.Parties,
 		MadeAt: at, MadeBy: record.Writer, SourceEvent: graphstore.NoEvent,
-		Restates: true,
+		Restates: true, Changed: changed,
 	}
 }
 
-// membership is the in_document tuple a block's document_blocks row projects: the block a member
-// of the document refKey names, dated joined, the row's created_at, and stated by the version's
-// writer.
 func membership(address, refKey string, joined time.Time, writer model.Actor) graphstore.UncausedTuple {
 	return graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-		FromKind: BlockNodeKind, FromID: address, Kind: TupleInDocument,
+		FromKind: BlockNodeKind, FromID: address, Kind: graphstore.LinkInDocument,
 		ToKind: "artifact", ToID: refKey,
 		At: joined, Who: writer, Asserted: true,
 	}}
 }
 
-// BlockInDocument is block blockID's node, live, and its in_document tuple, its membership of the
-// document record names, both as the index pass states them (blockNode, membership): in the
-// document's project or between its parties, made, dated and stated by record's writer at at, and
-// caused by event. fits is false, and the two are zero, for a block whose address is past
-// MaxBlockNodeBytes, which is no node of the store. It is the one statement of a block's node and
-// its membership for a writer that holds its cause already: the backfill of the block rows
-// written before the store (graphcensus), under the event that recorded each row's version.
+func unwritten(nodes, written []graphstore.Node) []graphstore.Node {
+	if len(nodes) == 0 {
+		return nil
+	}
+	held := make(map[[2]string]struct{}, len(written)+len(nodes))
+	for _, node := range written {
+		held[[2]string{node.Type.Kind(), node.ID}] = struct{}{}
+	}
+	kept := make([]graphstore.Node, 0, len(nodes))
+	for _, node := range nodes {
+		key := [2]string{node.Type.Kind(), node.ID}
+		if _, already := held[key]; already {
+			continue
+		}
+		held[key] = struct{}{}
+		kept = append(kept, node)
+	}
+	return kept
+}
+
 func BlockInDocument(record IndexedVersion, blockID string, at time.Time, event int64) (node graphstore.Node, member graphstore.Tuple, fits bool) {
 	if !blockIDFits(record.RefKey, blockID) {
 		return graphstore.Node{}, graphstore.Tuple{}, false
 	}
 	address := blockNodeAddress(record.RefKey, blockID)
-	node = blockNode(address, record, at, graphstore.StateLive)
+	node = blockNode(address, record, at, graphstore.StateLive, graphstore.TypeBlock, false)
 	node.SourceEvent = event
 	member = membership(address, record.RefKey, at, record.Writer).Tuple
 	member.SourceEvent = event
 	return node, member, true
 }
 
-// ReadIndexedVersion is what the version's own row and its document's row say of the pass
-// (IndexedVersion), read through q: the document's ref_key, the first actor the version's row
-// records as its writer, and the project the document belongs to or the session whose
-// conversation holds it.
-func ReadIndexedVersion(ctx context.Context, q Queryer, artifactID string, version int) (IndexedVersion, error) {
+func ReadIndexedVersion(ctx context.Context, q store.Queryer, artifactID string, version int) (IndexedVersion, error) {
 	var record IndexedVersion
-	var project, session *string
+	var project, session, issue *string
 	var authors []byte
 	if err := q.QueryRow(ctx, `
-		select a.ref_key, a.project_key, a.session_id, v.authors
+		select a.ref_key, a.project_key, a.session_id, a.issue_key, v.authors
 		from artifacts a
 		left join artifact_versions v on v.artifact_id = a.id and v.number = $2
 		where a.id = $1::uuid
-	`, artifactID, version).Scan(&record.RefKey, &project, &session, &authors); err != nil {
+	`, artifactID, version).Scan(&record.RefKey, &project, &session, &issue, &authors); err != nil {
 		return IndexedVersion{}, fmt.Errorf("read version %d of %s for its block index: %w", version, artifactID, err)
 	}
 	var projectKey, conversation string
@@ -137,6 +106,9 @@ func ReadIndexedVersion(ctx context.Context, q Queryer, artifactID string, versi
 		conversation = *session
 	}
 	record.Project, record.Parties = graphstore.SessionScope(projectKey, conversation)
+	if issue != nil {
+		record.Issue = *issue
+	}
 	writers, err := storedActors(authors)
 	if err != nil {
 		return IndexedVersion{}, fmt.Errorf("decode the authors of version %d of %s: %w", version, artifactID, err)
@@ -147,95 +119,68 @@ func ReadIndexedVersion(ctx context.Context, q Queryer, artifactID string, versi
 	return record, nil
 }
 
-// nodelessBlock is one block of the version whose document_blocks row names no node: its id,
-// the time that row was written, which the membership PlanBlocks states for it is dated from,
-// and whether its address fits the store's key, as blockFits answered it for the version's
-// blocks.
 type nodelessBlock struct {
-	id     string
-	joined time.Time
-	fits   bool
+	id, typ string
+	joined  time.Time
+	fits    bool
 }
 
-// planBlockNodes is the step of a pass that plans the nodes it states and the in_document tuples
-// of the blocks that join the document (membership), as the start of what the pass states
-// (BlockIndexing.stated), from what planBlockTexts found of the version's blocks (texts): a node
-// for each block whose row the pass writes, each block the version deleted and each block whose
-// row names no node. Where the store's statement of the document is stale it reads that
-// statement (heldDocumentBlocks) and answers it, for the link step to compare the version's pairs
-// with (unheldLinks), and it answers nil elsewhere. now is the transaction's now(), the time a
-// row the pass inserts is dated by.
 func (b *BlockIndexing) planBlockNodes(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	stale bool,
-	nodes []model.ArtifactBlock,
+	nodes versionNodes,
 	texts blockTexts,
 	version VersionBlocks,
 	now time.Time,
-) (map[string][]heldLink, error) {
+) (map[string][]heldLink, []graphstore.Tuple, error) {
 	refKey, versionAt := b.refKey, b.versionAt
-	record, writer := version.Record, version.Record.Writer
-	// The nodes this pass states are the blocks whose document_blocks row it writes - the new,
-	// the changed and the restored - the ids the version dropped, and the blocks whose row
-	// names no node, and no other. The first two are exactly the set R16's foreign key needs a
-	// node for where every row of the document already names one, and that is what makes the
-	// write cost what the edit changed rather than what the document holds: a version that
-	// moves one word of a two-thousand-block document states two node rows, not four thousand.
-	// A block whose text this version left alone already has its node from the version that
-	// first indexed it, and its placement, which may still have moved, is a tuple
-	// planBlockParents states against that node.
-	//
-	// Every node the pass writes restates its block (blockNode): a block this version holds is
-	// written live and keeps a state another write marked it with, so a version that changes a
-	// proposed requirement's words leaves it proposed, and comes back live only from gone.
+	record, typed, writer := version.Record, version.Typed, version.Record.Writer
 	blockNodes := make([]graphstore.Node, 0, len(b.ids)+len(b.deleted)+len(texts.nodeless))
 	for position, id := range b.ids {
 		if !texts.written[position].fits {
 			continue
 		}
-		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateLive))
+		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateLive, typed.nodeType(id, b.types[position]), true))
 	}
-	// A block the version no longer holds has its node stated gone, whatever state it held: a
-	// restating write that says gone is written gone, and keeps only the visibility. The tuple
-	// that says so is not built here: the node write states a base attribute it moved, with this
-	// write's own time and writer, so a block restored by a later version is stated live by the
-	// same rule and no writer of this store states a base attribute of its own. A deleted block
-	// is none of the version's blocks, so blockFits answered nothing of it, and its address is
-	// measured here, once.
-	for _, id := range b.deleted {
-		if !blockIDFits(refKey, id) {
-			continue
-		}
-		blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateGone))
-	}
-	// Where the store's statement of the document is stale, a block another release's version
-	// dropped has no row left for deleted to name, and its node stands: the store's own
-	// statement of the document names it (goneSinceStated), and it is stated gone by the rule
-	// above. Every address the store holds is inside the bound, since a block past it is no node.
 	var statement map[string][]heldLink
+	var sinceStated []string
 	if stale {
 		var err error
 		if statement, err = heldDocumentBlocks(ctx, q, refKey); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		for _, id := range goneSinceStated(statement, nodes, b.deleted) {
-			blockNodes = append(blockNodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateGone))
-		}
+		sinceStated = goneSinceStated(statement, nodes, b.deleted)
 	}
-	// A row written before this release names no node: migration 20261109022248 added the
-	// columns and filled none of them, and the backfill has not reached the document or has
-	// not been run at all. The parents' projection names this block's node on every row of the
-	// document whose columns differ, and document_blocks_node is checked inside that statement,
-	// so each of those rows takes its node here or that update is refused. The membership goes
-	// with it: the insert states one only for a row it truly inserts, so a pre-store block whose
-	// text this version changed would otherwise keep its row, state no in_document, and be
-	// skipped by the backfill for naming a node by then.
-	//
-	// Each membership is dated from its row's own created_at, as a row the insert writes afresh
-	// is, so the tuple arm of graph_edges answers what the document_blocks arm answered for it. A
-	// block past the address bound is no node of the store: it takes neither, and its row keeps
-	// its null columns, which is what keeps the old arm answering it.
+	gone := b.deleted
+	if len(sinceStated) > 0 {
+		gone = slices.Concat(b.deleted, sinceStated)
+	}
+	addresses := make([]string, len(gone))
+	for position, id := range gone {
+		addresses[position] = blockNodeAddress(refKey, id)
+	}
+	types, err := graphstore.StoredTypes(ctx, q, BlockNodeKind, addresses)
+	if err != nil {
+		return nil, nil, err
+	}
+	goneNodes := make([]string, 0, len(gone))
+	for position, id := range gone {
+		if !blockIDFits(refKey, id) {
+			continue
+		}
+		address := addresses[position]
+		nodeType, stored := types[address]
+		if !stored {
+			nodeType = graphstore.TypeBlock
+		}
+		goneNodes = append(goneNodes, address)
+		blockNodes = append(blockNodes, blockNode(address, record, versionAt, graphstore.StateGone, nodeType, position < len(b.deleted)))
+	}
+	copies, err := heldCopiedFrom(ctx, q, refKey, gone)
+	if err != nil {
+		return nil, nil, err
+	}
 	var memberships []graphstore.UncausedTuple
 	for _, block := range texts.nodeless {
 		if !block.fits {
@@ -243,64 +188,73 @@ func (b *BlockIndexing) planBlockNodes(
 		}
 		address := blockNodeAddress(refKey, block.id)
 		if _, stated := texts.changed[block.id]; !stated {
-			blockNodes = append(blockNodes, blockNode(address, record, versionAt, graphstore.StateLive))
+			blockNodes = append(blockNodes, blockNode(address, record, versionAt, graphstore.StateLive, typed.nodeType(block.id, block.typ), false))
 		}
 		memberships = append(memberships, membership(address, refKey, block.joined, writer))
 	}
-	// The nodes go in before any projection row that names one: the foreign key is checked
-	// inside the statement writing that row, so a node written afterwards would be too late.
-	// The base attributes that write states are appended with the pass's own tuples under the
-	// caller's event (graphstore.Uncaused), as the first of them. They carry no
-	// legacy_source_seq: no legacy row states a node's visibility or its state.
-	b.stated = graphstore.PlanUncaused(blockNodes, nil)
+	typedNodes, typedTuples := typed.indexedFacts(versionAt, blockNodes)
+	indexed := slices.Concat(blockNodes, typedNodes)
+	b.stated = graphstore.PlanUncaused(append(indexed, unwritten(version.Beside.Nodes, indexed)...), nil)
 	b.stated.Tuples = append(b.stated.Tuples, memberships...)
-	// A block whose row the insert writes afresh joins the document there; one whose row was
-	// already there - a block whose text alone changed - keeps that row and the membership it
-	// already states.
+	retracted, err := retractGonePointers(ctx, q, goneNodes, versionAt, writer)
+	if err != nil {
+		return nil, nil, fmt.Errorf("retract the pointers at the blocks version %d of %s no longer holds: %w", b.version, b.artifactID, err)
+	}
+	b.stated.Tuples = append(b.stated.Tuples, retracted...)
 	for position, id := range b.ids {
 		if written := texts.written[position]; !written.inserted || !written.fits {
 			continue
 		}
 		b.stated.Tuples = append(b.stated.Tuples, membership(blockNodeAddress(refKey, id), refKey, now, writer))
 	}
-	return statement, nil
+	for _, id := range gone {
+		for _, ask := range copies[id] {
+			b.stated.Tuples = append(b.stated.Tuples, retractedLink(BlockNodeKind, blockNodeAddress(refKey, id), graphstore.LinkCopiedFrom,
+				Target{Kind: graphstore.KindAsk, ID: ask}, versionAt, writer))
+		}
+	}
+	return statement, typedTuples, nil
 }
 
-// blockFarEnd is one far end a block's part_of points at now.
 type blockFarEnd struct{ kind, id string }
 
-// planBlockParents plans the parent of every block of the version and its projection into
-// document_blocks (queueBlockParents). It answers the tuples it states, which PlanBlocks appends
-// to the pass's write as it appends the reference pass's, and where each block sits once the
-// indexing is written, for a later indexing of the document in the same transaction (Held).
-//
-// It reads the parent each block holds in the store, over every block of the document and not
-// the changed ones alone, so a block another block now holds, whose own text no version changed,
-// gets its new parent here. It states a tuple only where the render disagrees with what the store
-// asserts: one retraction for the parent that changed, one assertion for the new one. A re-index
-// of a document nothing moved states nothing, which is what keeps a second pass from asserting a
-// parent twice, since no code may update or delete a tuple row. A block an earlier indexing of
-// this transaction placed (BlockIndex.placed) is compared with where that indexing put it, which
-// the store holds only once the write phase has run.
-//
-// The comparison is the read's own (heldBlockParentDifferences): the parent the render gives
-// travels with the probe, so a document nothing moved reads back no row at all rather than one
-// row per block for Go to compare. Both statements name a block by its id and build its node
-// address from the document's ref_key, as the insert of document_blocks does, so a pass over
-// thousands of blocks holds no address for the thousands it states nothing about.
 func (b *BlockIndexing) planBlockParents(
 	ctx context.Context,
-	q Queryer,
+	q store.Queryer,
 	index BlockIndex,
-	nodes []model.ArtifactBlock,
-	fits []bool,
+	nodes versionNodes,
+	askParents map[string]string,
+	only map[string]struct{},
 	writer model.Actor,
 ) ([]graphstore.UncausedTuple, map[string]blockFarEnd, error) {
 	placement := maps.Clone(index.placed)
-	if len(nodes) == 0 {
+	if len(nodes.blocks) == 0 {
 		return nil, placement, nil
 	}
-	placed, parents := placeBlocks(nodes, fits)
+	placed, parents := placeBlocks(nodes)
+	// The blocks of a partial index have no number in it, and their rows keep theirs until the pass that reads them.
+	numbers := make([]*int32, len(placed))
+	if !index.partial {
+		stored := make([]storedNumber, len(placed))
+		for position, block := range placed {
+			held := index.blocks[nodes.id(block)]
+			stored[position] = storedNumber{number: held.number, joined: held.joined}
+		}
+		given := numberBlocks(stored, only == nil)
+		for position := range given {
+			numbers[position] = &given[position]
+		}
+	}
+	if only != nil {
+		kept := 0
+		for position, block := range placed {
+			if _, own := only[nodes.id(block)]; own {
+				placed[kept], parents[kept], numbers[kept] = block, parents[position], numbers[position]
+				kept++
+			}
+		}
+		placed, parents, numbers = placed[:kept], parents[:kept], numbers[:kept]
+	}
 	if len(placed) == 0 {
 		return nil, placement, nil
 	}
@@ -310,25 +264,40 @@ func (b *BlockIndexing) planBlockParents(
 	refKey := b.refKey
 	b.placedIDs = make([]string, len(placed))
 	b.placedParents = make([]*string, len(placed))
+	b.placedPositions = numbers
 	wanted := make([]blockFarEnd, len(placed))
+	var asks []*string
+	if len(askParents) > 0 {
+		asks = make([]*string, len(placed))
+	}
 	for position, block := range placed {
-		b.placedIDs[position] = nodes[block].ID
+		b.placedIDs[position] = nodes.id(block)
 		wanted[position] = blockFarEnd{kind: "artifact", id: refKey}
-		if parents[position] >= 0 {
-			b.placedParents[position] = &nodes[parents[position]].ID
-			wanted[position] = blockFarEnd{kind: BlockNodeKind, id: blockNodeAddress(refKey, nodes[parents[position]].ID)}
+		if parent := parents[position]; parent >= 0 {
+			b.placedParents[position] = &nodes.blocks[parent].ID
+			wanted[position] = blockFarEnd{kind: BlockNodeKind, id: blockNodeAddress(refKey, nodes.id(parent))}
+		}
+		if ask, held := askParents[nodes.id(block)]; held {
+			asks[position] = &ask
+			wanted[position] = blockFarEnd{kind: graphstore.KindAsk, id: ask}
 		}
 	}
-	// Each placed block's difference, by its place among them: the ones an earlier indexing of
-	// this transaction placed, compared here, and the rest read from the store in one probe.
 	differences := make([]*blockParentDifference, len(placed))
 	var readIDs []string
-	var readParents []*string
+	var readParents, readAsks []*string
 	var readAt []int
+	projected, prefix := index.stand.projectsTheStore(), refKey+"#"
 	for position, id := range b.placedIDs {
 		far, known := index.placed[id]
 		if !known {
+			underAsk := asks != nil && asks[position] != nil
+			if projected && !underAsk && index.blocks[id].projectsParent(prefix, id, b.placedParents[position]) {
+				continue
+			}
 			readIDs, readParents, readAt = append(readIDs, id), append(readParents, b.placedParents[position]), append(readAt, position)
+			if asks != nil {
+				readAsks = append(readAsks, asks[position])
+			}
 			continue
 		}
 		if far != wanted[position] {
@@ -336,7 +305,7 @@ func (b *BlockIndexing) planBlockParents(
 		}
 	}
 	if len(readIDs) > 0 {
-		read, err := heldBlockParentDifferences(ctx, q, refKey, readIDs, readParents)
+		read, err := heldBlockParentDifferences(ctx, q, refKey, readIDs, readParents, readAsks)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the parents the blocks of %s hold: %w", b.artifactID, err)
 		}
@@ -363,93 +332,161 @@ func (b *BlockIndexing) planBlockParents(
 	return tuples, placement, nil
 }
 
-// queueBlockParents queues the projection of every placed block's parent into document_blocks.
-// The projection is a statement of its own rather than a column of the insert of the blocks a
-// version changed, so that insert keeps firing only for a block whose text changed: a block that
-// only moved keeps its changed_version and changed_at. The statement carries the node columns
-// beside the parent, so a row the insert did not touch learns the address of its node here.
+func (b *BlockIndexing) takeUpsertPlacements() ([]*string, []*int32) {
+	if len(b.ids) == 0 || len(b.placedIDs) == 0 {
+		return nil, nil
+	}
+	parents := make([]*string, len(b.ids))
+	positions := make([]*int32, len(b.ids))
+	var remainingIDs []string
+	var remainingParents []*string
+	var remainingPositions []*int32
+	placed := 0
+	for i, id := range b.ids {
+		if placed == len(b.placedIDs) {
+			break
+		}
+		if b.placedIDs[placed] != id && b.held.blocks[id].node == "" {
+			continue
+		}
+		for b.placedIDs[placed] != id {
+			remainingIDs = append(remainingIDs, b.placedIDs[placed])
+			remainingParents = append(remainingParents, b.placedParents[placed])
+			remainingPositions = append(remainingPositions, b.placedPositions[placed])
+			placed++
+		}
+		parents[i], positions[i] = b.placedParents[placed], b.placedPositions[placed]
+		placed++
+	}
+	b.placedIDs = b.placedIDs[placed:]
+	b.placedParents = b.placedParents[placed:]
+	b.placedPositions = b.placedPositions[placed:]
+	if len(remainingIDs) > 0 {
+		b.placedIDs = append(remainingIDs, b.placedIDs...)
+		b.placedParents = append(remainingParents, b.placedParents...)
+		b.placedPositions = append(remainingPositions, b.placedPositions...)
+	}
+	return parents, positions
+}
+
+// numberHeld gives the rows of held the numbers that the plan writes.
+func (b *BlockIndexing) numberHeld(held map[string]storedBlock) {
+	for position, id := range b.placedIDs {
+		if row, stored := held[id]; stored && b.placedPositions[position] != nil {
+			row.number = b.placedPositions[position]
+			held[id] = row
+		}
+	}
+}
+
+func (s storedBlock) projectsParent(prefix, id string, parent *string) bool {
+	named, own := strings.CutPrefix(s.node, prefix)
+	if !own || named != id || s.typ == readingType {
+		return false
+	}
+	if parent == nil {
+		return s.parent == ""
+	}
+	return s.parent == *parent
+}
+
 func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	if len(b.placedIDs) == 0 {
 		return
 	}
-	batch.Queue(fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
+	batch.QueueList(len(b.placedIDs), fmt.Sprintf("project the parents of the blocks of %s", b.artifactID), `
 		update document_blocks d
-		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent
-		from unnest($2::text[], $5::text[]) as p (block_id, parent)
+		set node_kind = $3, node_address = $4 || '#' || p.block_id, parent_block_id = p.parent, position = coalesce(p.position, d.position)
+		from unnest($2::text[], $5::text[], $6::integer[]) as p (block_id, parent, position)
 		where d.artifact_id = $1::uuid and d.block_id = p.block_id
 		  and (d.parent_block_id is distinct from p.parent
+		       or d.position is distinct from coalesce(p.position, d.position)
 		       or d.node_kind is distinct from $3
-		       or d.node_address is distinct from $4 || '#' || p.block_id)
-	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents)
+		       or d.node_address is distinct from $4 || '#' || p.block_id)`+store.EndListPlan(len(b.placedIDs))+`
+	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents, b.placedPositions)
 }
 
-// planBlockRefs plans the reconciliation of the document's block_refs with the indexing's pairs,
-// against the links index holds, and answers what it states in the store, with the links the
-// index holds once it is written. It adds to the indexing's moved targets the targets of the
-// links it drops and inserts and of those whose block types it changes.
-//
-// Beside them it states what each row it inserts or drops is the projection of: one tuple out of
-// the block, under that pair's own kind - a pointer attribute's name, or `mentions` for a block's
-// mention - asserted for each pair the insert inserts and retracted for each pair the delete
-// drops, so the tuple and the row arrive and leave together. A surviving pair earns none: it
-// keeps its dates and its source event and takes this version's to_types, and a tuple appended
-// for it would carry this version's time and win the current read over the one that matches the
-// row.
-//
-// The insert writes a row's node columns only where it inserts the row. A surviving row that
-// names no node - a pair a build before the store wrote, or one the release before this one
-// inserted after this build's mark was set or after the store last stated the document - takes
-// its node in a statement of its own wherever such a row may be another release's
-// (BlockIndexing.namesSurvivingRows): on the drain of this build's mark, and where the pass reads
-// the store's statement of the document as stale. It takes the one tuple out of the block that
-// row projects, dated, written and caused as the tuple of a pair the insert inserts. That
-// statement names only rows that name no node, so a surviving pair whose row names its node still
-// earns no tuple. Any other pass leaves such a row its nulls, which the old block_refs arm
-// answers, until the backfill names it and marks the document.
-func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
+func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
 	written := make(map[blockPairKey]struct{}, len(b.pairs))
 	for _, pair := range b.pairs {
 		written[pair.key()] = struct{}{}
 	}
 	indexed := make(map[blockPairKey]indexedLink, len(index.links))
 	var tuples []graphstore.UncausedTuple
+	var kept []indexedLink
+	needsPublicationRead := false
+	stillHeld := 0
 	for _, link := range index.links {
 		indexed[link.key()] = link
 		if _, still := written[link.key()]; still {
+			stillHeld++
+			needsPublicationRead = needsPublicationRead || b.publicationSeq != nil && link.named && link.sourceSeq == nil
+			continue
+		}
+		if !b.scope.reaches(link.blockPair) || !b.batch.drops(link.key()) {
+			kept = append(kept, link)
 			continue
 		}
 		b.moved = append(b.moved, link.target)
-		address := blockNodeAddress(b.refKey, link.blockID)
-		// A mention's or a pointer's far end is a reference target, which the block's row holds
-		// up to text.MaxTargetBytes but the store keys whole beside the block's own address: a
-		// tuple whose far end is past graphstore.MaxAddressBytes was never written, so its
-		// retraction is not written either, and the row kept its null node columns (the insert
-		// below), which the old block_refs arm answers.
+		b.dropped = append(b.dropped, link.blockPair)
+		fromKind, address := link.from(b.refKey)
 		if !graphstore.AddressFits(address) || !graphstore.AddressFits(link.target.ID) {
 			continue
 		}
-		// The row is gone, so no source_seq is ever written for it and the retraction carries
-		// none: its time is this version's, the moment the pair stopped being held.
-		tuples = append(tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-			FromKind: BlockNodeKind, FromID: address, Kind: link.kind,
-			ToKind: link.target.Kind, ToID: link.target.ID,
-			At: b.versionAt, Who: writer, Asserted: false,
-		}})
+		tuples = append(tuples, retractedLink(fromKind, address, graphstore.WithdrawnLink(link.kind.String()), link.target, b.versionAt, writer))
 	}
-	// On the document's first indexing a new pair dates from the document's own refs row for its
-	// target, when one exists, as the insert dates its row: the read is of the rows that insert
-	// joins, which no statement of this write changes before it.
 	var cited map[Target]citedRef
-	if b.firstIndexing && len(b.pairs) > 0 {
+	var heldTargets map[Target]bool
+	if (b.firstIndexing || b.publicationSeq != nil) && stillHeld < len(written) {
 		var err error
 		if cited, err = documentRefs(ctx, q, b.artifactID); err != nil {
 			return nil, nil, err
 		}
+		if b.publicationSeq != nil && len(index.links) > 0 {
+			heldTargets = make(map[Target]bool, len(index.links))
+			for _, link := range index.links {
+				heldTargets[link.target] = true
+			}
+		}
 	}
-	links := make([]indexedLink, 0, len(b.pairs))
-	for _, pair := range b.pairs {
+	textSince, err := b.citingTextSince(ctx, q, indexed, cited, heldTargets)
+	if err != nil {
+		return nil, nil, err
+	}
+	var publications map[blockPairKey]blockPublication
+	if needsPublicationRead {
+		var err error
+		if publications, err = blockPublications(ctx, q, b.artifactID); err != nil {
+			return nil, nil, err
+		}
+	}
+	links := make([]indexedLink, 0, len(kept)+len(b.pairs))
+	links = append(links, kept...)
+	b.unchanged = make([]bool, len(b.pairs))
+	for position, pair := range b.pairs {
 		link, already := indexed[pair.key()]
+		if already && b.publicationSeq != nil && link.sourceSeq == nil {
+			publication, asserted := publications[link.key()]
+			link.sourceSeq = publication.sequence
+			if link.sourceSeq != nil && *link.sourceSeq > 0 {
+				b.copied = append(b.copied, link)
+			}
+			if link.sourceSeq == nil {
+				link.sourceSeq = b.publicationSeq
+				if link.named && asserted {
+					reasserted := b.assertedLink(link, writer)
+					reasserted.SourceEvent, reasserted.KeepsCause = publication.cause, true
+					tuples = append(tuples, reasserted)
+				}
+			}
+		}
+		if already {
+			var moved []graphstore.UncausedTuple
+			link, moved = b.rehome(link, pair, writer)
+			tuples = append(tuples, moved...)
+		}
 		if already && slices.Equal(link.toTypes, pair.toTypes) {
+			b.unchanged[position] = link.toTypes == nil || len(pair.toTypes) > 0
 			links = append(links, link)
 			continue
 		}
@@ -459,49 +496,153 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index Bloc
 			links = append(links, link)
 			continue
 		}
-		fits := blockIDFits(b.refKey, pair.blockID) && graphstore.AddressFits(pair.target.ID)
+		_, address := pair.from(b.refKey)
+		fits := graphstore.AddressFits(address) && graphstore.AddressFits(pair.target.ID)
 		link = indexedLink{blockPair: pair, createdAt: b.versionAt, named: fits}
-		if ref, found := cited[pair.target]; found {
-			link.createdAt, link.sourceSeq = ref.createdAt, ref.sourceSeq
+		// A text newer than the document's reference cites the target at an event after that one. At the older
+		// event, a reader of later mentions who was given the reference would never be given this link.
+		ref, found := cited[pair.target]
+		if found && !heldTargets[pair.target] && !textSince[pair.blockID].After(ref.createdAt) {
+			if b.firstIndexing {
+				link.createdAt = ref.createdAt
+			}
+			link.sourceSeq = ref.sourceSeq
+		}
+		if link.sourceSeq == nil && b.publicationSeq != nil {
+			link.sourceSeq = b.publicationSeq
 		}
 		links = append(links, link)
 		if fits {
-			tuples = append(tuples, assertedLink(b.refKey, link, writer))
+			tuples = append(tuples, b.assertedLink(link, writer))
 		}
 	}
+	b.planned = links[len(kept):]
 	if !b.namesSurvivingRows {
 		return tuples, links, nil
 	}
-	// The pairs whose row survived naming no node. Every block a pair is held by is a block of
-	// the version whose node this pass wrote or found named on its document_blocks row, so the
-	// foreign key on the columns finds that node; a block or a far end past the address bound is
-	// no node of the store, and its row keeps its nulls, as the insert leaves them. Naming the
-	// row moves no count: the old arm answered the row, and the tuple arm answers the same link
-	// once the row names its node.
-	for position, link := range links {
+	for position, pair := range b.pairs {
+		link := &links[len(kept)+position]
 		if _, survives := indexed[link.key()]; !survives || link.named {
 			continue
 		}
-		if !blockIDFits(b.refKey, link.blockID) || !graphstore.AddressFits(link.target.ID) {
+		if _, address := pair.from(b.refKey); !graphstore.AddressFits(address) || !graphstore.AddressFits(link.target.ID) {
 			continue
 		}
-		links[position].named = true
-		tuples = append(tuples, assertedLink(b.refKey, link, writer))
+		link.nodeKind, link.nodeAddress, link.named = pair.nodeKind, pair.nodeAddress, true
+		tuples = append(tuples, b.assertedLink(*link, writer))
 	}
 	return tuples, links, nil
 }
 
-// citedRef is when the document's own refs row for a target was written and the source event
-// it stands at, which a new pair of the document's first indexing takes.
+// citingTextSince is since when the text stands of each block whose new link can take the position of the document's
+// reference. The plan has no date of a block whose row it does not write, such as one that an earlier batch wrote
+// without all of its links: the row of the block has it.
+func (b *BlockIndexing) citingTextSince(ctx context.Context, q store.Queryer, indexed map[blockPairKey]indexedLink, cited map[Target]citedRef, held map[Target]bool) (map[string]time.Time, error) {
+	since := make(map[string]time.Time, len(b.ids))
+	for position, id := range b.ids {
+		since[id] = b.sinceAt[position]
+	}
+	var undated []string
+	for _, pair := range b.pairs {
+		_, dated := since[pair.blockID]
+		_, already := indexed[pair.key()]
+		if _, found := cited[pair.target]; found && !dated && !already && !held[pair.target] {
+			undated = append(undated, pair.blockID)
+		}
+	}
+	if len(undated) == 0 {
+		return since, nil
+	}
+	rows, err := q.Query(ctx, `
+		select block_id, changed_at from document_blocks where artifact_id = $1::uuid and block_id = any($2::text[])
+	`, b.artifactID, undated)
+	if err != nil {
+		return nil, fmt.Errorf("read since when the citing blocks of %s hold their texts: %w", b.artifactID, err)
+	}
+	var id string
+	var at time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&id, &at}, func() error {
+		since[id] = at
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read since when the citing blocks of %s hold their texts: %w", b.artifactID, err)
+	}
+	return since, nil
+}
+
+// rehomes says that the stored link l hangs on another node in the version, which holds it as pair.
+func (l indexedLink) rehomes(pair blockPair, refKey string) bool {
+	if !l.named {
+		return !l.fromFits(refKey) && pair.fromFits(refKey) && graphstore.AddressFits(l.target.ID)
+	}
+	heldKind, held := l.from(refKey)
+	wantedKind, wanted := pair.from(refKey)
+	return heldKind != wantedKind || held != wanted
+}
+
+func (b *BlockIndexing) rehome(link indexedLink, pair blockPair, writer model.Actor) (indexedLink, []graphstore.UncausedTuple) {
+	if !link.rehomes(pair, b.refKey) {
+		return link, nil
+	}
+	var stated []graphstore.UncausedTuple
+	named := true
+	if link.named {
+		heldKind, held := link.from(b.refKey)
+		_, wanted := pair.from(b.refKey)
+		stated = append(stated, retractedLink(heldKind, held, graphstore.WithdrawnLink(link.kind.String()), link.target, b.versionAt, writer))
+		named = graphstore.AddressFits(wanted)
+	}
+	link.nodeKind, link.nodeAddress, link.named = pair.nodeKind, pair.nodeAddress, named
+	if named {
+		stated = append(stated, b.assertedLink(link, writer))
+	}
+	b.rehomed = append(b.rehomed, link)
+	b.moved = append(b.moved, link.target)
+	return link, stated
+}
+
+type blockPublication struct {
+	sequence *int64
+	cause    int64
+}
+
+func blockPublications(ctx context.Context, q store.Queryer, artifactID string) (map[blockPairKey]blockPublication, error) {
+	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
+		select b.block_id, b.kind, b.to_kind, b.to_id, newest.legacy_source_seq, newest.source_event
+		from block_refs b
+		cross join lateral (`+graphstore.CurrentTupleRead(
+		blockRefTupleRelation,
+		`t.legacy_source_seq, t.source_event, t.asserted`,
+		blockRefTupleFilter)+`
+		) newest
+		where b.artifact_id = $1 and b.source_seq is null and b.node_kind is not null and newest.asserted
+	`, artifactID)
+	if err != nil {
+		return nil, fmt.Errorf("read the published block mentions of %s: %w", artifactID, err)
+	}
+	defer rows.Close()
+	publications := map[blockPairKey]blockPublication{}
+	for rows.Next() {
+		var key blockPairKey
+		var field string
+		var publication blockPublication
+		if err := rows.Scan(&key.blockID, &field, &key.target.Kind, &key.target.ID,
+			&publication.sequence, &publication.cause); err != nil {
+			return nil, fmt.Errorf("scan a published block mention of %s: %w", artifactID, err)
+		}
+		key.kind = graphstore.SchemaLink(field)
+		publications[key] = publication
+	}
+	return publications, rows.Err()
+}
+
 type citedRef struct {
 	createdAt time.Time
 	sourceSeq *int64
 }
 
-// documentRefs reads the document's own refs rows, by target, as the insert of a first
-// indexing's pairs joins them.
-func documentRefs(ctx context.Context, q Queryer, artifactID string) (map[Target]citedRef, error) {
-	rows, err := q.Query(ctx, `
+func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[Target]citedRef, error) {
+	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
 		select to_kind, to_id, created_at, source_seq from refs
 		where from_kind = 'artifact' and from_id = $1::uuid::text
 	`, artifactID)
@@ -521,388 +662,234 @@ func documentRefs(ctx context.Context, q Queryer, artifactID string) (map[Target
 	return cited, rows.Err()
 }
 
-// assertedLink is the tuple a block_refs row the pass writes or names is the projection of: the
-// link out of the row's block under the pair's own kind, dated from the row's created_at and
-// stated by the version's writer. Its legacy_source_seq is the row's source_seq, and a row that
-// holds none takes the cause's (LegacyFromCause): outside a first indexing the insert leaves
-// source_seq null and the version's event fills it in this same transaction.
-func assertedLink(refKey string, link indexedLink, writer model.Actor) graphstore.UncausedTuple {
+func retractedLink(fromKind, from string, kind graphstore.LinkKind, to Target, at time.Time, writer model.Actor) graphstore.UncausedTuple {
+	return graphstore.UncausedTuple{Tuple: graphstore.Tuple{FromKind: fromKind, FromID: from, Kind: kind, ToKind: to.Kind, ToID: to.ID, At: at, Who: writer}, Derived: true}
+}
+
+func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graphstore.UncausedTuple {
+	fromKind, address := link.from(b.refKey)
 	return graphstore.UncausedTuple{
 		Tuple: graphstore.Tuple{
-			FromKind: BlockNodeKind, FromID: blockNodeAddress(refKey, link.blockID), Kind: link.kind,
+			FromKind: fromKind, FromID: address, Kind: link.kind,
 			ToKind: link.target.Kind, ToID: link.target.ID,
 			At: link.createdAt, Who: writer, LegacySourceSeq: link.sourceSeq, Asserted: true,
 		},
-		LegacyFromCause: true,
+		LegacyFromCause: b.publicationSeq == nil,
+		Derived:         true,
 	}
 }
 
-// queueBlockRefs queues the reconciliation of the document's block_refs with the indexing's pairs,
-// matching on the five columns of its key (planBlockRefs planned what it states): the delete of
-// the pairs the version drops, the insert of those it adds, which names a row's node only where
-// it inserts the row, and, where the rows may be another release's (namesSurvivingRows: on the
-// drain of this build's mark and where the store's statement is stale), the naming of each
-// surviving row that names none.
-func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
-	pairs := b.pairs
-	blockIDs := make([]string, len(pairs))
-	kinds := make([]string, len(pairs))
-	toKinds := make([]string, len(pairs))
-	toIDs := make([]string, len(pairs))
-	// A pair's to_types travel as one space-joined text, null for no limit: a block type's name is
-	// a directive name (pmdoc), which holds no space.
-	toTypes := make([]*string, len(pairs))
+func pairColumns(pairs []blockPair) (blockIDs, kinds, toKinds, toIDs []string) {
+	blockIDs = make([]string, len(pairs))
+	kinds = make([]string, len(pairs))
+	toKinds = make([]string, len(pairs))
+	toIDs = make([]string, len(pairs))
 	for i, pair := range pairs {
-		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind, pair.target.Kind, pair.target.ID
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = pair.blockID, pair.kind.String(), pair.target.Kind, pair.target.ID
+	}
+	return blockIDs, kinds, toKinds, toIDs
+}
+
+func namedLinks(arrays, columns string) string {
+	return `with p as materialized (
+			select $1::uuid as owner_id, named.*
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[]` + arrays + `) as named (block_id, kind, to_kind, to_id` + columns + `)
+		)`
+}
+
+const isLinkOfItsBlock = `r.block_id = p.block_id
+		  and (r.to_kind, r.to_id, r.kind) >= (p.to_kind, p.to_id, p.kind)
+		  and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)
+		  and (r.to_id || '') = p.to_id`
+
+const isNamedLink = `r.artifact_id = p.owner_id and ` + isLinkOfItsBlock
+
+func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, b.queueOwnBlockRefs)
+}
+
+func (b BlockIndexing) queueOwnBlockRefs(batch *store.WriteBatch) {
+	if len(b.dropped) > 0 {
+		blockIDs, kinds, toKinds, toIDs := pairColumns(b.dropped)
+		batch.QueueList(len(b.dropped), fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
+			`+namedLinks("", "")+`
+			delete from block_refs r using p where `+isNamedLink+`
+		`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
+	}
+	if len(b.pairs) == 0 {
+		return
+	}
+	b.queueChangedBlockRefs(batch)
+	b.queueCopied(batch)
+	b.queueRehomed(batch)
+	if !b.namesSurvivingRows {
+		return
+	}
+	blockIDs, kinds, toKinds, toIDs := pairColumns(b.pairs)
+	nodeKinds := make([]*string, len(b.pairs))
+	nodeAddresses := make([]*string, len(b.pairs))
+	for i, pair := range b.pairs {
+		if pair.nodeKind != "" {
+			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
+		}
+	}
+	batch.QueueList(len(b.pairs), fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
+		`+namedLinks(", $9::text[], $10::text[]", ", node_kind, node_address")+`
+		update block_refs r
+		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
+		from p
+		where `+isNamedLink+` and num_nulls(r.node_kind, p.block_id) = 1
+		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
+		  and octet_length(r.to_id) <= $8`+store.EndListPlan(len(b.pairs))+`
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
+}
+
+func (b BlockIndexing) queueChangedBlockRefs(batch *store.WriteBatch) {
+	pairs := make([]blockPair, 0, len(b.pairs))
+	createdAts := make([]time.Time, 0, len(b.pairs))
+	sourceSeqs := make([]*int64, 0, len(b.pairs))
+	for position, pair := range b.pairs {
+		if position < len(b.unchanged) && b.unchanged[position] {
+			continue
+		}
+		pairs = append(pairs, pair)
+		var createdAt time.Time
+		var sourceSeq *int64
+		if position < len(b.planned) {
+			link := b.planned[position]
+			createdAt = link.createdAt
+			if link.sourceSeq != nil && *link.sourceSeq > 0 {
+				sourceSeq = link.sourceSeq
+			}
+		}
+		createdAts = append(createdAts, createdAt)
+		sourceSeqs = append(sourceSeqs, sourceSeq)
+	}
+	if len(pairs) == 0 {
+		return
+	}
+	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
+	toTypes := make([]*string, len(pairs))
+	nodeKinds := make([]*string, len(pairs))
+	nodeAddresses := make([]*string, len(pairs))
+	for i, pair := range pairs {
 		if len(pair.toTypes) > 0 {
 			joined := strings.Join(pair.toTypes, " ")
 			toTypes[i] = &joined
 		}
+		if pair.nodeKind != "" {
+			nodeKinds[i], nodeAddresses[i] = &pair.nodeKind, &pair.nodeAddress
+		}
 	}
-	batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
-		delete from block_refs r
-		where r.artifact_id = $1 and not exists (
-			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
-	if len(pairs) == 0 {
-		return
-	}
-	// A surviving pair takes this version's to_types, so a change of an attribute's targets
-	// reaches it here; PlanBlocks named the targets it moves. Adding the node columns to the
-	// conflict update would rewrite a surviving row no version changed, so a surviving row that
-	// names no node learns its node in the statement after this one, and only where the pass names
-	// surviving rows (namesSurvivingRows).
 	batch.Queue(fmt.Sprintf("record the block mentions of version %d of %s", b.version, b.artifactID), `
 		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types, created_version, created_at, source_seq)
 		select $1::uuid, p.block_id, a.ref_key || '#' || p.block_id,
-		       case when octet_length(a.ref_key || '#' || p.block_id) <= $11 and octet_length(p.to_id) <= $11 then $10 end,
-		       case when octet_length(a.ref_key || '#' || p.block_id) <= $11 and octet_length(p.to_id) <= $11 then a.ref_key || '#' || p.block_id end,
-		       p.to_kind, p.to_id, p.kind, string_to_array(p.to_types, ' '), $6,
-		       coalesce(case when $8 then r.created_at end, $7), case when $8 then r.source_seq end
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[]) as p (block_id, kind, to_kind, to_id, to_types)
+		       case when octet_length(p.to_id) > $11 then null
+		            when p.node_kind is not null then p.node_kind
+		            when octet_length(a.ref_key || '#' || p.block_id) <= $11 then $10 end,
+		       case when octet_length(p.to_id) > $11 then null
+		            when p.node_kind is not null then p.node_address
+		            when octet_length(a.ref_key || '#' || p.block_id) <= $11 then a.ref_key || '#' || p.block_id end,
+		       p.to_kind, p.to_id, p.kind, string_to_array(p.to_types, ' '), $6, p.created_at, p.source_seq
+		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[], $7::timestamptz[], $8::bigint[])
+		     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address, created_at, source_seq)
 		cross join (select ref_key from artifacts where id = $1::uuid) a
-		left join refs r on r.from_kind = 'artifact' and r.from_id = $1::uuid::text
-		                and r.to_kind = p.to_kind and r.to_id = p.to_id
 		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
 		where block_refs.to_types is distinct from excluded.to_types
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, b.versionAt, b.firstIndexing, toTypes, BlockNodeKind, MaxBlockNodeBytes)
-	if !b.namesSurvivingRows {
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, createdAts, sourceSeqs, toTypes, BlockNodeKind, MaxBlockNodeBytes,
+		nodeKinds, nodeAddresses)
+}
+
+func (b BlockIndexing) queueCopied(batch *store.WriteBatch) {
+	if len(b.copied) == 0 {
 		return
 	}
-	batch.Queue(fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
+	blockIDs := make([]string, len(b.copied))
+	kinds := make([]string, len(b.copied))
+	toKinds := make([]string, len(b.copied))
+	toIDs := make([]string, len(b.copied))
+	sourceSeqs := make([]int64, len(b.copied))
+	for i, link := range b.copied {
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = link.blockID, link.kind.String(), link.target.Kind, link.target.ID
+		sourceSeqs[i] = *link.sourceSeq
+	}
+	batch.QueueList(len(b.copied), fmt.Sprintf("copy published block mention positions of %s", b.artifactID), `
+		`+namedLinks(", $6::bigint[]", ", source_seq")+`
+		update block_refs r set source_seq = p.source_seq
+		from p
+		where `+isNamedLink+` and num_nulls(r.source_seq, p.block_id) = 1
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, sourceSeqs)
+}
+
+func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
+	if len(b.rehomed) == 0 {
+		return
+	}
+	blockIDs := make([]string, len(b.rehomed))
+	kinds := make([]string, len(b.rehomed))
+	toKinds := make([]string, len(b.rehomed))
+	toIDs := make([]string, len(b.rehomed))
+	nodeKinds := make([]*string, len(b.rehomed))
+	nodeAddresses := make([]*string, len(b.rehomed))
+	for i, link := range b.rehomed {
+		blockIDs[i], kinds[i], toKinds[i], toIDs[i] = link.blockID, link.kind.String(), link.target.Kind, link.target.ID
+		if link.named {
+			kind, address := link.from(b.refKey)
+			nodeKinds[i], nodeAddresses[i] = &kind, &address
+		}
+	}
+	batch.QueueList(len(b.rehomed), fmt.Sprintf("move the block mentions of version %d of %s to the node each hangs on now", b.version, b.artifactID), `
+		`+namedLinks(", $6::text[], $7::text[]", ", node_kind, node_address")+`
 		update block_refs r
-		set node_kind = $6, node_address = $7 || '#' || r.block_id
-		from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
-		  and r.to_kind = p.to_kind and r.to_id = p.to_id and r.node_kind is null
-		  and octet_length($7 || '#' || r.block_id) <= $8 and octet_length(r.to_id) <= $8
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes)
+		set node_kind = p.node_kind, node_address = p.node_address
+		from p where `+isNamedLink+store.EndListPlan(len(b.rehomed))+`
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, nodeKinds, nodeAddresses)
 }
 
-// PlaceBlocks is where the block index places each block of a version of the document refKey
-// names. It answers the version's unique blocks (the first block of each id), the index among
-// them of each block it states a part_of for, in document order, and beside each of those the
-// index among them of the block that holds it, -1 for a block the document holds. blocks are
-// the version's rendered blocks, as IndexBlocks takes them.
-//
-// It is the one walk the index states each part_of from (planBlockParents) and the sizing
-// counts the parents a version moved with (graphcensus), so what the sizing counts and what the
-// writer appends cannot drift.
-func PlaceBlocks(refKey string, blocks []model.ArtifactBlock) (nodes []model.ArtifactBlock, placed, parents []int) {
-	nodes, _, _ = uniqueBlocks(blocks)
-	fits, _ := blockFits(refKey, nodes)
-	placed, parents = placeBlocks(nodes, fits)
-	return nodes, placed, parents
-}
-
-// placeBlocks is PlaceBlocks over a version's unique blocks and whether each one's address fits
-// the store's key. A block whose address is no key of the store is no node of it: nothing is
-// stated about the block itself, and a block it holds is placed in the nearest block above it
-// that is a node, or in the document.
-func placeBlocks(nodes []model.ArtifactBlock, fits []bool) (placed, parents []int) {
+func placeBlocks(nodes versionNodes) (placed, parents []int) {
 	held := blockParents(nodes)
-	placed = make([]int, 0, len(nodes))
-	parents = make([]int, 0, len(nodes))
-	for index := range nodes {
-		if !fits[index] {
+	placed = make([]int, 0, len(nodes.blocks))
+	parents = make([]int, 0, len(nodes.blocks))
+	for position := range nodes.blocks {
+		if !nodes.node(position) || !nodes.fits(position) {
 			continue
 		}
 		parent := -1
-		for above := held[index]; above >= 0; above = held[above] {
-			if fits[above] {
+		for above := held[position]; above >= 0; above = held[above] {
+			if nodes.fits(above) {
 				parent = above
 				break
 			}
 		}
-		placed = append(placed, index)
+		placed = append(placed, position)
 		parents = append(parents, parent)
 	}
 	return placed, parents
 }
 
-// parentTuple is one statement about the block that holds another: an assertion of the parent
-// the render gives, or a retraction of the one the store still asserts.
 func parentTuple(address, toKind, toID string, at time.Time, writer model.Actor, asserted bool) graphstore.UncausedTuple {
 	return graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-		FromKind: BlockNodeKind, FromID: address, Kind: graphstore.TuplePartOf,
+		FromKind: BlockNodeKind, FromID: address, Kind: graphstore.LinkPartOf,
 		ToKind: toKind, ToID: toID,
 		At: at, Who: writer, Asserted: asserted,
 	}}
 }
 
-// blockParentDifference is one block whose part_of in the store is not what the render gives:
-// where the block sits in the arrays the read was handed, the far ends the store still asserts
-// and the render does not give, and whether the render's own parent is among the far ends it
-// asserts. A block the store already places where the render does answers no difference at all.
-type blockParentDifference struct {
-	block   int
-	retract []blockFarEnd
-	holds   bool
-}
-
-// heldBlockParentDifferences is each block of a document whose parent in the store is not the
-// one the render gives, read the way the store reads a current relation - the newest tuple per
-// far end, kept while it asserts (graphstore.CurrentTupleRead) - but in one statement for every
-// block of the document rather than one per block, which on a document of thousands of blocks
-// would be thousands of round trips. The lateral is keyed on the block's address and part_of: it
-// reads through graph_tuples_current under a custom plan, where the bound kind proves that
-// index's predicate, and through graph_tuples_as_of_out under a generic plan, which sees no kind.
-//
-// blockIDs are the blocks that are nodes of the store, in document order, and parentIDs the
-// block each of them sits in, nil for a block the document itself holds. The statement builds
-// both addresses from refKey, as the insert of document_blocks does, so the caller hands over
-// one ref_key and not one address per block.
-//
-// The comparison is the statement's: a block answers a row only where the store asserts a far
-// end the render does not give, or asserts none the render does, so an edit that moved nothing
-// reads back no row and a document of thousands of blocks costs its probe and nothing more. The
-// having clause is that rule, and the two array_aggs carry the far ends the pass retracts.
-func heldBlockParentDifferences(
-	ctx context.Context,
-	q Queryer,
-	refKey string,
-	blockIDs []string,
-	parentIDs []*string,
-) ([]blockParentDifference, error) {
-	rows, err := q.Query(ctx, `
-		select block.ordinality,
-		       array_agg(current.to_kind) filter (where not current.wanted),
-		       array_agg(current.to_id) filter (where not current.wanted),
-		       coalesce(bool_or(current.wanted), false)
-		from unnest($1::text[], $2::text[]) with ordinality as block (id, parent)
-		left join lateral (
-			select held.to_kind, held.to_id,
-			       held.to_kind = case when block.parent is null then $6 else $3 end
-			       and held.to_id = case when block.parent is null then $7 else $7 || '#' || block.parent end
-			         as wanted
-			from (
-				`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = $3 and t.from_id = $7 || '#' || block.id and t.kind = $4
-				  and t.to_kind <> $5`)+`
-			) held
-			where held.asserted
-		) current on true
-		group by block.ordinality
-		having not coalesce(bool_or(current.wanted), false)
-		    or count(*) filter (where not current.wanted) > 0
-		order by block.ordinality
-	`, blockIDs, parentIDs, BlockNodeKind, graphstore.TuplePartOf, graphstore.KindValue, "artifact", refKey)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var differences []blockParentDifference
-	for rows.Next() {
-		var ordinality int64
-		var kinds, ids []string
-		var holds bool
-		if err := rows.Scan(&ordinality, &kinds, &ids, &holds); err != nil {
-			return nil, err
-		}
-		difference := blockParentDifference{block: int(ordinality) - 1, holds: holds}
-		for index, kind := range kinds {
-			difference.retract = append(difference.retract, blockFarEnd{kind: kind, id: ids[index]})
-		}
-		differences = append(differences, difference)
-	}
-	return differences, rows.Err()
-}
-
-// heldLink is one link a block node states beside its membership of its document and its
-// placement: a mention's or a pointer's, under the kind its pair names, to its far end.
-type heldLink struct{ kind, toKind, toID string }
-
-// heldDocumentBlocks is what the store states now of the blocks of the document refKey names, by
-// block id: each block node that states itself a member of the document (an in_document tuple
-// into the document's artifact address) and that the store holds in any state but gone, with
-// every link it states now beside that membership and its placement, read the way the store reads
-// a current relation (graphstore.CurrentTupleRead), in kind and far-end order. A member that
-// states no link is in the map with none, and one whose address does not start with the
-// document's ref_key is no block the pass addresses and is left out.
-//
-// The state read is every state but gone, not live alone: a later release marks a block
-// proposed, settled or overtaken, and the index pass keeps such a state unless the pass itself
-// makes the block gone (blockNode). A block in one of those states that another release's
-// version dropped is as gone as a live one, and a read of the live blocks alone would leave it
-// standing in that state for ever, with nothing projecting it.
-//
-// It is the store's own side of the document, and IndexBlocks reads it only where that side is
-// stale (blockStand.stale): another release indexed the document after the store last stated its
-// blocks, and that release deleted the rows of the blocks and the links its version dropped and
-// retracted nothing, so no row is left to say what the store still holds. The pass's input stays
-// the version's render: this read is what the store would otherwise go on asserting against it,
-// as heldBlockParentDifferences is for the parents. The members come through
-// graph_tuples_as_of_in in one probe and each member's links through graph_tuples_as_of_out in
-// one probe a block, in one statement: the links are every kind but two, which proves nothing of
-// graph_tuples_current's predicate, and that index leaves delivered_to out. The kinds and the
-// value kind are written into the text so the planner can prove each index's partial predicate
-// whatever plan it caches.
-//
-// Each member probes its own node through graph_nodes' primary key, in a subquery behind an
-// offset 0 the planner cannot flatten. Joined plainly, the planner took `kind = 'block'` alone
-// for the index's condition wherever the table's statistics counted few blocks, and read every
-// block node again for each member, its id left to a join filter: on a document of 1,000 blocks
-// that removed 499,500 rows, and a document of 150,000 blocks is the read this pass makes
-// (TestTheHeldDocumentReadProbesEachMembersNodeOnce).
-func heldDocumentBlocks(ctx context.Context, q Queryer, refKey string) (map[string][]heldLink, error) {
-	rows, err := q.Query(ctx, `
-		select member.id, held.kind, held.to_kind, held.to_id
-		from (
-			select distinct t.from_id as id from graph_tuples t
-			where t.to_kind = 'artifact' and t.to_id = $1
-			  and t.kind = '`+TupleInDocument+`' and t.from_kind = '`+BlockNodeKind+`'
-		) member
-		cross join lateral (
-			select n.state from graph_nodes n
-			where n.kind = '`+BlockNodeKind+`' and n.id = member.id
-			offset 0
-		) node
-		left join lateral (
-			select current.kind, current.to_kind, current.to_id
-			from (
-				`+graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = '`+BlockNodeKind+`' and t.from_id = member.id
-				  and t.to_kind <> '`+graphstore.KindValue+`'
-				  and t.kind not in ('`+TupleInDocument+`', '`+graphstore.TuplePartOf+`')`)+`
-			) current
-			where current.asserted
-		) held on true
-		where node.state <> '`+graphstore.StateGone+`'
-		order by member.id, held.kind, held.to_kind, held.to_id
-	`, refKey)
-	if err != nil {
-		return nil, fmt.Errorf("read what the store states of the blocks of %s: %w", refKey, err)
-	}
-	defer rows.Close()
-	prefix := refKey + "#"
-	held := map[string][]heldLink{}
-	for rows.Next() {
-		var address string
-		var kind, toKind, toID *string
-		if err := rows.Scan(&address, &kind, &toKind, &toID); err != nil {
-			return nil, fmt.Errorf("scan what the store states of a block of %s: %w", refKey, err)
-		}
-		id, ours := strings.CutPrefix(address, prefix)
-		if !ours {
+func blockParents(nodes versionNodes) []int {
+	parents := make([]int, len(nodes.blocks))
+	stack := make([]int, 0, 8)
+	for position, block := range nodes.blocks {
+		parents[position] = -1
+		if !nodes.node(position) {
 			continue
 		}
-		links := held[id]
-		if kind != nil {
-			links = append(links, heldLink{kind: *kind, toKind: *toKind, toID: *toID})
-		}
-		held[id] = links
-	}
-	return held, rows.Err()
-}
-
-// goneSinceStated is, in id order, each block the store holds in the document in any state but
-// gone (held) that the version holds no node of (nodes, its unique blocks) and that the rows did
-// not hold either (deleted, the blocks of the rows the version dropped, which IndexBlocks states
-// gone itself): a block another release's version dropped after the store last stated the
-// document. That release deleted the block's row and stated nothing, so its node stands, and it is
-// gone exactly as a block the rows dropped is, by the version that does not hold it.
-func goneSinceStated(held map[string][]heldLink, nodes []model.ArtifactBlock, deleted []string) []string {
-	if len(held) == 0 {
-		return nil
-	}
-	holds := make(map[string]struct{}, len(nodes)+len(deleted))
-	for _, block := range nodes {
-		holds[block.ID] = struct{}{}
-	}
-	for _, id := range deleted {
-		holds[id] = struct{}{}
-	}
-	var gone []string
-	for id := range held {
-		if _, kept := holds[id]; !kept {
-			gone = append(gone, id)
-		}
-	}
-	slices.Sort(gone)
-	return gone
-}
-
-// unheldLinks retracts each link the store states now out of a block of the document (held) that
-// no pair of the version writes, at the version's time and by its writer, as planBlockRefs
-// retracts the pair of a row the pass drops: a link another release's version dropped after the
-// store last stated the document, deleting its block_refs row and retracting nothing. The links
-// of a block goneSinceStated names are among them, as a dropped block's rows are among the rows
-// queueBlockRefs drops. stated is the tuples planBlockRefs answered, and a link it already
-// retracts, the pair of a row the pass dropped, is not retracted twice. The retractions come in
-// block id order and in the read's order within a block, so a reader of the log can predict them.
-func unheldLinks(held map[string][]heldLink, refKey string, pairs []blockPair, stated []graphstore.UncausedTuple, at time.Time, writer model.Actor) []graphstore.UncausedTuple {
-	if len(held) == 0 {
-		return nil
-	}
-	type blockLink struct {
-		blockID string
-		link    heldLink
-	}
-	kept := make(map[blockLink]struct{}, len(pairs)+len(stated))
-	for _, pair := range pairs {
-		kept[blockLink{pair.blockID, heldLink{pair.kind, pair.target.Kind, pair.target.ID}}] = struct{}{}
-	}
-	prefix := refKey + "#"
-	for _, tuple := range stated {
-		if id, ours := strings.CutPrefix(tuple.FromID, prefix); ours && !tuple.Asserted {
-			kept[blockLink{id, heldLink{tuple.Kind, tuple.ToKind, tuple.ToID}}] = struct{}{}
-		}
-	}
-	var retracted []graphstore.UncausedTuple
-	for _, id := range slices.Sorted(maps.Keys(held)) {
-		for _, link := range held[id] {
-			if _, ok := kept[blockLink{id, link}]; ok {
-				continue
-			}
-			retracted = append(retracted, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: blockNodeAddress(refKey, id), Kind: link.kind,
-				ToKind: link.toKind, ToID: link.toID,
-				At: at, Who: writer, Asserted: false,
-			}})
-		}
-	}
-	return retracted
-}
-
-// blockParents names, for each block, the index of the tightest block of the same document
-// that holds it, or -1 for a block at the document's top level. blocks are in document order,
-// each parent before its children, which is the order innermostBlocks walks too; over a
-// block's own From that helper answers the block itself, because it pushes every block
-// starting at or before the offset before it reads the top of its stack, so the parent is the
-// entry below the block on the stack and not the top of it.
-func blockParents(blocks []model.ArtifactBlock) []int {
-	parents := make([]int, len(blocks))
-	stack := make([]int, 0, 8)
-	for index, block := range blocks {
-		for len(stack) > 0 && blocks[stack[len(stack)-1]].To <= block.From {
+		for len(stack) > 0 && nodes.blocks[stack[len(stack)-1]].To <= block.From {
 			stack = stack[:len(stack)-1]
 		}
-		parents[index] = -1
 		if len(stack) > 0 {
-			parents[index] = stack[len(stack)-1]
+			parents[position] = stack[len(stack)-1]
 		}
-		stack = append(stack, index)
+		stack = append(stack, position)
 	}
 	return parents
 }

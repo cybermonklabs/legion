@@ -1,21 +1,17 @@
-// packages/envoy/cmd/cipher/secret_gcp_test.go
-//
-// The GCP secret forms run in-process here, against a fake Secret Manager gRPC server
-// (gcptest.FakeSecretManager) standing in for the real API, with the writer's credential sources
-// armed in its options (gcp.Options, through gcptest's helpers) so no form makes a network call
-// for its identity, a stub gcloud alone on PATH (gcptest.UseGcloud) where a form can reach for a
-// gcloud login, and the shared fake broker (secretBroker, secret_test.go) answering GET
-// /v1/settings with the GCP store's shape and the reread.
-// Which source signs a call, and the words of a sign-in's or a store's refusal, are the writer's,
-// and internal/cipher/secretstore/gcp tests them; these test what a form adds: its exit code, the
-// lines it prints, the broker's rereads, the value it reads or refuses to, and --owner me.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,7 +20,10 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
@@ -32,15 +31,11 @@ import (
 )
 
 const (
-	// testGCPProject is a project NUMBER, the form the broker's gcp_project setting and the
-	// secrets' own resource-name prefix take.
 	testGCPProject = "100000000001"
 	testKMSKeyName = "projects/acme-deployment/locations/global/keyRings/agent-secrets/cryptoKeys/agent-secrets"
 	testGCPPrefix  = "projects/100000000001/secrets/agent-secrets-"
 )
 
-// gcpTestSettings are a GCP broker's settings, as the clean address https://broker.example
-// answered them (Settings.answeredBy), so a refusal a test calls directly names their fields.
 func gcpTestSettings() Settings {
 	return Settings{
 		Store:         gcp.Name,
@@ -51,13 +46,6 @@ func gcpTestSettings() Settings {
 	}
 }
 
-// gcpServedBy answers a reread as the broker would from what f holds: absent for a secret it does
-// not hold, or one scheduled for deletion (expire_time set, whether or not it has passed - a
-// broker reread treats a scheduled deletion as absent the moment it is scheduled, as AWS's
-// DeletedDate does), pending-value for one with no version that carries the create label (a
-// create waiting for its value: the fake makes every secret now, so it is always young enough),
-// no-current-value for any other with no version, and otherwise what its annotations answer
-// (servedAs): refused for a type without the GitHub owners it needs, served as its type if not.
 func gcpServedBy(f *gcptest.FakeSecretManager, settings Settings) func(name string) Reread {
 	return func(name string) Reread {
 		slug, err := policy.NameToSlug(name)
@@ -81,12 +69,8 @@ func gcpServedBy(f *gcptest.FakeSecretManager, settings Settings) func(name stri
 	}
 }
 
-// machineEmail is the service account a machine's own Application Default Credentials and its
-// own gcloud login name.
 const machineEmail = "robot@acme-deployment.iam.gserviceaccount.com"
 
-// refuseValueReads makes reading a secret's value fail t for the rest of it (failingStdin): no
-// value may be asked for before the sign-in is settled.
 func refuseValueReads(t *testing.T) {
 	t.Helper()
 	restore := secretStdin
@@ -96,8 +80,8 @@ func refuseValueReads(t *testing.T) {
 
 func alwaysServed(name string) Reread { return Reread{Name: name, Served: true} }
 
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:115); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -108,8 +92,6 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("create: exit %d, stderr %q", code, stderr)
 	}
-	// Each line names the store it wrote to, so an answer of this CLI's is never read as
-	// another secrets CLI's (source.go).
 	if !strings.Contains(stdout, "created SCRATCH_TEST in GCP Secret Manager project ") || !strings.Contains(stdout, "(owner=ada@example.com, tier=agent)") {
 		t.Fatalf("create stdout: %q", stdout)
 	}
@@ -126,9 +108,12 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	}
 
 	useStdin(t, "shh2")
-	_, stderr, code = runSecretOn(t, stores, "set", "SCRATCH_TEST")
+	stdout, stderr, code = runSecretOn(t, stores, "set", "SCRATCH_TEST")
 	if code != 0 {
 		t.Fatalf("set: exit %d, stderr %q", code, stderr)
+	}
+	if !slices.Contains(strings.Split(stdout, "\n"), "version: projects/100000000001/secrets/agent-secrets-scratch-test/versions/2") {
+		t.Errorf("set stdout = %q; want the exact Secret Manager version it wrote", stdout)
 	}
 
 	stdout, stderr, code = runSecretOn(t, stores, "retag", "SCRATCH_TEST", "--tier", "human")
@@ -172,7 +157,349 @@ func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	}
 }
 
-// fakeOwnerOf is the owner annotation of the secret f holds under slug, "" when it holds none.
+// Not parallel: the test sets process environment and provides stdin to the command.
+func TestGCPSecretSetRequiresSignedVersionConfirmation(t *testing.T) {
+	const id = testGCPPrefix + "app-key"
+	for _, row := range []struct {
+		name, confirmedVersion, diagnostic      string
+		supportsVersion                         bool
+		wantWrites, wantExit                    int
+		targetChange, storeChange, brokerChange string
+		dropType, unsigned, jsonReceipt         bool
+		hideBrokerWords                         bool
+	}{
+		{name: "match", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1},
+		{name: "JSON receipt", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1, targetChange: "match", jsonReceipt: true},
+		{name: "JSON receipt withheld on a failed confirmation", confirmedVersion: id + "/versions/3", diagnostic: "broker confirmed", supportsVersion: true, wantWrites: 1, wantExit: 1, jsonReceipt: true},
+		{name: "broker version beside a credentialed address", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1, hideBrokerWords: true},
+		{name: "another version", confirmedVersion: id + "/versions/3", diagnostic: "broker confirmed", supportsVersion: true, wantWrites: 1, wantExit: 1},
+		{name: "lost type after another version", confirmedVersion: id + "/versions/3", diagnostic: "type tag there is none", supportsVersion: true, wantWrites: 1, wantExit: 1, dropType: true},
+		{name: "lost type after broker failure", diagnostic: "type tag there is none", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "internal", dropType: true},
+		{name: "reason preserved", diagnostic: "reason=value-malformed", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "reason"},
+		{name: "expired proof after write", diagnostic: "signed reread failed", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "unauthorized", unsigned: true},
+		{name: "helper cannot sign", diagnostic: "nothing was written", supportsVersion: true, wantExit: 1, brokerChange: "dead-helper"},
+		{name: "no broker identity", diagnostic: "nothing was written", supportsVersion: true, wantExit: 1, brokerChange: "no-signer"},
+		{name: "no version", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1},
+		{name: "broker returns another name", confirmedVersion: id + "/versions/2", diagnostic: "no confirmed version", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "name"},
+		{name: "broker returns another type", confirmedVersion: id + "/versions/2", diagnostic: "serves APP_KEY as google-login", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "type"},
+		{name: "type tag changes during confirmation", confirmedVersion: id + "/versions/2", diagnostic: "type tag", supportsVersion: true, wantWrites: 1, wantExit: 1, brokerChange: "retag"},
+		{name: "untyped secret", diagnostic: "requires a typed secret", supportsVersion: true, wantExit: 1, storeChange: "untyped"},
+		{name: "old broker", diagnostic: "broker does not support", wantExit: 1},
+		{name: "target-bound match", confirmedVersion: id + "/versions/2", supportsVersion: true, wantWrites: 1, targetChange: "match"},
+		{name: "first write", confirmedVersion: id + "/versions/1", supportsVersion: true, wantWrites: 1, targetChange: "empty"},
+		{name: "different target owner", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "owner"},
+		{name: "different Google sign-in", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "sign-in"},
+		{name: "different App", diagnostic: "App ID changed", supportsVersion: true, wantExit: 1, targetChange: "app"},
+		{name: "different person", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "person"},
+		{name: "different resource", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "resource"},
+		{name: "different versions", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "versions"},
+		{name: "unknown versions", diagnostic: "version history is unknown", supportsVersion: true, wantExit: 1, targetChange: "unknown"},
+		{name: "unknown creation time", diagnostic: "creation time is unknown", supportsVersion: true, wantExit: 1, targetChange: "no-creation"},
+		{name: "no replacement decision", diagnostic: "owner must authorize replacement", supportsVersion: true, wantExit: 1, targetChange: "no-replace"},
+		{name: "empty target path", diagnostic: "requires --confirm-version and a target file", supportsVersion: true, wantExit: 2, targetChange: "empty-path"},
+		{name: "missing target value state", diagnostic: "version history is unknown", supportsVersion: true, wantExit: 1, targetChange: "no-value-state"},
+		{name: "different latest version", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "latest"},
+		{name: "duplicate target member", diagnostic: "cannot decode the expected App key target", supportsVersion: true, wantExit: 1, targetChange: "duplicate"},
+		{name: "unknown target member", diagnostic: "cannot decode the expected App key target", supportsVersion: true, wantExit: 1, targetChange: "extra-member"},
+		{name: "missing target format", diagnostic: "cannot decode the expected App key target", supportsVersion: true, wantExit: 1, targetChange: "no-format"},
+		{name: "different recorded owner", diagnostic: "recorded owner", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "owner"},
+		{name: "store GitHub accounts changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "accounts"},
+		{name: "store GitHub accounts missing", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "no-accounts", storeChange: "no-accounts"},
+		{name: "store type changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "type"},
+		{name: "store returned another resource", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "other-store-resource", storeChange: "resource"},
+		{name: "store creation time changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "creation"},
+		{name: "store creation time missing", diagnostic: "creation time is unknown", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "no-creation"},
+		{name: "store versions changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "versions"},
+		{name: "store history unreadable", diagnostic: "confirm the App key target metadata", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "history"},
+		{name: "store current value changed", diagnostic: "target metadata changed", supportsVersion: true, wantExit: 1, targetChange: "match", storeChange: "value"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			isolateChain(t)
+			value := policytest.TypeValue(policy.TypeGitHubApp)
+			created := time.Now().UTC()
+			fixture := gcptest.Stored{
+				Annotations: map[string]string{
+					policy.TagOwner: "ada@example.com", policy.TagTier: policy.TierAgent,
+					policy.TagType: policy.TypeGitHubApp, policy.TagGitHubOwners: policytest.FixtureGitHubOwners,
+				},
+				ReplicationKey: testKMSKeyName, VersionKey: testKMSKeyName,
+				State: secretmanagerpb.SecretVersion_ENABLED, Value: []byte(value),
+				Created:   created,
+				NoVersion: row.targetChange == "empty",
+			}
+			if row.storeChange == "untyped" {
+				delete(fixture.Annotations, policy.TagType)
+			}
+			fake := gcptest.NewFake(map[string]gcptest.Stored{id: fixture})
+			stores := newTestStores(t)
+			gcptest.UseFake(t, &stores.gcp, fake)
+			login := "ada@example.com"
+			if row.targetChange == "sign-in" {
+				login = "grace@example.com"
+			}
+			gcptest.UseIdentity(t, &stores.gcp, "authorized_user", login)
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /v1/settings", func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(w, map[string]any{
+					"store": gcp.Name, "secrets_prefix": testGCPPrefix, "secret_type_tag": true,
+					"gcp_project": testGCPProject, "kms_key_name": testKMSKeyName, "secret_version_readback": row.supportsVersion,
+				})
+			})
+			mux.HandleFunc("GET /v1/enrollments/self", func(w http.ResponseWriter, r *http.Request) {
+				if proofEID(r) != testEnrollmentID {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				writeJSON(w, map[string]any{"enrollment_id": testEnrollmentID})
+			})
+			unsigned := make(chan struct{}, 1)
+			mux.HandleFunc("POST /v1/secrets/APP_KEY/reread", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Proof") == "" && row.unsigned {
+					unsigned <- struct{}{}
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = w.Write([]byte(`{"accepted":true}`))
+					return
+				}
+				if proofEID(r) != testEnrollmentID {
+					t.Error("version confirmation request carried no enrollment proof")
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				if r.URL.Query().Get("confirm_version") != "true" {
+					t.Error("the signed reread did not request version confirmation")
+				}
+				if row.dropType {
+					fake.Mu.Lock()
+					delete(fake.Secrets[id].Secret.Annotations, policy.TagType)
+					fake.Mu.Unlock()
+				}
+				name, kind := "APP_KEY", policy.TypeGitHubApp
+				switch row.brokerChange {
+				case "internal":
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				case "unauthorized":
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case "reason":
+					writeJSON(w, map[string]any{"name": name, "served": false, "reason": policy.ReasonValueMalformed})
+					return
+				case "name":
+					name = "APP_OTHER"
+				case "type":
+					kind = policy.TypeGoogleLogin
+				case "retag":
+					fake.Mu.Lock()
+					fake.Secrets[id].Secret.Annotations[policy.TagType] = policy.TypeGoogleLogin
+					fake.Mu.Unlock()
+				}
+				writeJSON(w, map[string]any{"name": name, "served": true, "type": kind, "version": row.confirmedVersion})
+			})
+			broker := httptest.NewServer(mux)
+			t.Cleanup(broker.Close)
+			brokerURL := broker.URL
+			if row.hideBrokerWords {
+				brokerURL = strings.Replace(brokerURL, "http://", "http://demouser7q:demopass9z-not-a-secret@", 1)
+			}
+			t.Setenv("AGENT_SECRETS_URL", brokerURL)
+			t.Setenv("AGENT_SECRETS_KEY_DIR", newKeyDir(t))
+			switch row.brokerChange {
+			case "dead-helper":
+				sock, _ := fakeHelper(t, helper.Response{Code: helper.CodeNotEnrolled, Error: "the session is still enrolling"})
+				t.Setenv("AGENT_SECRETS_KEY_DIR", t.TempDir())
+				t.Setenv("AGENT_SECRETS_HELPER_SOCK", sock)
+			case "no-signer":
+				withNoBrokerIdentity(t)
+			case "", "internal", "unauthorized", "reason", "name", "type", "retag":
+			default:
+				t.Fatalf("unrecognized broker fixture: %q", row.brokerChange)
+			}
+			args := []string{"set", "APP_KEY", "--confirm-version"}
+			if row.jsonReceipt {
+				args = append(args, "--json")
+			}
+			if row.targetChange == "empty-path" {
+				args = append(args, "--expect-app-key-target=")
+			} else if row.targetChange != "" {
+				show, stderr, code := runSecretOn(t, stores, "show", "APP_KEY", "--json", "--expect-writer", login)
+				if code != 0 {
+					t.Fatalf("show exited %d: %s", code, stderr)
+				}
+				var view map[string]any
+				if err := json.Unmarshal([]byte(show), &view); err != nil {
+					t.Fatal(err)
+				}
+				target := map[string]any{"format": "app-key-target-v1"}
+				for _, field := range []string{"name", "secret_name", "owner", "type", "github_owners", "created", "versions", "has_value", "current_version"} {
+					target[field] = view[field]
+				}
+				target["app_id"] = "123456"
+				target["replace"] = row.targetChange != "empty"
+				switch row.targetChange {
+				case "empty":
+					if versions, ok := target["versions"].(map[string]any); !ok || len(versions) != 0 {
+						t.Errorf("show returned %q; want an explicit empty versions object", show)
+					}
+				case "owner":
+					target["owner"] = "grace@example.com"
+				case "app":
+					target["app_id"] = "654321"
+				case "person":
+					target["name"] = "APP_OTHER"
+				case "resource":
+					target["secret_name"] = testGCPPrefix + "app-other"
+				case "versions":
+					target["versions"] = map[string][]string{"1": {"DISABLED"}}
+				case "latest":
+					target["current_version"] = "2"
+				case "unknown":
+					delete(target, "versions")
+				case "no-creation":
+					delete(target, "created")
+				case "no-value-state":
+					delete(target, "has_value")
+				case "no-accounts":
+					delete(target, "github_owners")
+				case "other-store-resource":
+					target["secret_name"] = testGCPPrefix + "app-other"
+				case "no-replace":
+					target["replace"] = false
+				case "extra-member":
+					target["extra_member"] = "unexpected"
+				case "no-format":
+					delete(target, "format")
+				case "match", "sign-in", "duplicate":
+				default:
+					t.Fatalf("unrecognized target fixture: %q", row.targetChange)
+				}
+				path := filepath.Join(t.TempDir(), "target.json")
+				body, err := json.Marshal(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row.targetChange == "duplicate" {
+					body = append([]byte(`{"owner":"grace@example.com",`), body[1:]...)
+				}
+				if err := os.WriteFile(path, body, 0600); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, "--expect-app-key-target", path)
+			}
+			switch row.storeChange {
+			case "", "untyped", "owner", "accounts", "no-accounts", "type", "resource", "creation", "no-creation", "versions", "history", "value":
+			default:
+				t.Fatalf("unrecognized store fixture: %q", row.storeChange)
+			}
+			if row.storeChange == "untyped" {
+				refuseValueReads(t)
+			} else {
+				useStdinThen(t, value, func() {
+					fake.Mu.Lock()
+					defer fake.Mu.Unlock()
+					stored := fake.Secrets[id]
+					switch row.storeChange {
+					case "owner":
+						stored.Secret.Annotations[policy.TagOwner] = "grace@example.com"
+					case "accounts":
+						stored.Secret.Annotations[policy.TagGitHubOwners] = "another-org"
+					case "no-accounts":
+						delete(stored.Secret.Annotations, policy.TagGitHubOwners)
+					case "type":
+						stored.Secret.Annotations[policy.TagType] = policy.TypeGoogleLogin
+					case "resource":
+						stored.Secret.Name = testGCPPrefix + "app-other"
+						fake.Secrets[stored.Secret.Name] = stored
+					case "creation":
+						changed := fixture
+						changed.Created = created.Add(time.Hour)
+						fake.Secrets[id] = changed.Secret(id)
+					case "no-creation":
+						stored.Secret.CreateTime = nil
+					case "versions":
+						changed := fixture
+						changed.Number = "2"
+						second := changed.Secret(id)
+						stored.Versions = append(stored.Versions, second.Versions[0])
+						stored.Payloads = append(stored.Payloads, second.Payloads[0])
+					case "history":
+						fake.RefuseMethods = map[string]codes.Code{"ListSecretVersions": codes.PermissionDenied}
+					case "value":
+						disabled := fixture
+						disabled.State = secretmanagerpb.SecretVersion_DISABLED
+						fake.Secrets[id] = disabled.Secret(id)
+						fake.BeforeCall = func(method string) {
+							if method == "ListSecretVersions" {
+								fake.Mu.Lock()
+								fake.Secrets[id] = stored
+								fake.Mu.Unlock()
+							}
+						}
+					}
+				})
+			}
+
+			stdout, stderr, code := runSecretOn(t, stores, args...)
+			if code != row.wantExit || !strings.Contains(stderr, row.diagnostic) {
+				t.Errorf("set exit %d, stderr %q; want exit %d with %q", code, stderr, row.wantExit, row.diagnostic)
+			}
+			fake.Mu.Lock()
+			writes := fake.Calls["AddSecretVersion"]
+			fake.Mu.Unlock()
+			if writes != row.wantWrites {
+				t.Errorf("AddSecretVersion called %d times; want %d", writes, row.wantWrites)
+			}
+			if row.unsigned != (len(unsigned) == 1) {
+				t.Errorf("received %d unsigned rereads; want unsigned reread = %t", len(unsigned), row.unsigned)
+			}
+			if row.wantWrites > 0 && row.wantExit != 0 && !strings.Contains(stderr, "stands") {
+				t.Errorf("stderr = %q; want to say that the write stands", stderr)
+			}
+			if row.brokerChange == "type" && strings.Contains(stderr, "no confirmed version") {
+				t.Errorf("a wrong broker type got two diagnostics: %q", stderr)
+			}
+			if row.jsonReceipt && row.wantExit != 0 && stdout != "" {
+				t.Errorf("a failed confirmation printed a receipt: %q", stdout)
+			}
+			if row.wantExit == 0 {
+				if row.jsonReceipt {
+					var receipt map[string]string
+					if err := json.Unmarshal([]byte(stdout), &receipt); err != nil || len(receipt) != 2 ||
+						receipt["version"] != row.confirmedVersion || receipt["broker_version"] != row.confirmedVersion {
+						t.Errorf("set stdout = %q (%v); want both versions in one JSON object", stdout, err)
+					}
+				} else {
+					wantVersion := row.confirmedVersion
+					if row.hideBrokerWords {
+						wantVersion = cipheraddr.WordsNotPrinted
+					}
+					if !slices.Contains(strings.Split(stdout, "\n"), "broker version: "+wantVersion) {
+						t.Errorf("set stdout = %q; want a broker version line with %q", stdout, wantVersion)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestSettingsRoundTripsNullJudgeKeys(t *testing.T) {
+	t.Parallel()
+	var settings Settings
+	if err := json.Unmarshal([]byte(`{"store":"gcp-secret-manager","secrets_prefix":"projects/1/secrets/a-","judge_keys":null,"gcp_project":"1"}`), &settings); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip Settings
+	if err := json.Unmarshal(raw, &roundTrip); err != nil {
+		t.Fatalf("decode marshaled settings %s: %v", raw, err)
+	}
+	if roundTrip.JudgeKeys != nil || roundTrip.Fields["gcp_project"] != "1" {
+		t.Fatalf("round-trip settings = %+v; want no judge keys and the store's project field", roundTrip)
+	}
+}
+
 func fakeOwnerOf(f *gcptest.FakeSecretManager, slug string) string {
 	f.Mu.Lock()
 	defer f.Mu.Unlock()
@@ -183,8 +510,6 @@ func fakeOwnerOf(f *gcptest.FakeSecretManager, slug string) string {
 	return entry.Secret.GetAnnotations()[policy.TagOwner]
 }
 
-// requireNothingWritten fails t unless Secret Manager holds no secret and the broker was asked
-// for no reread: what a refused write leaves.
 func requireNothingWritten(t *testing.T, fake *gcptest.FakeSecretManager, broker *secretBroker) {
 	t.Helper()
 	if n := fake.Written(); n != 0 {
@@ -200,8 +525,9 @@ func requireNothingWritten(t *testing.T, fake *gcptest.FakeSecretManager, broker
 // create, set, retag, delete and restore each exit 0, and the broker is asked to reread each.
 // Where the store's IAM then refuses the identity (PermissionDenied), a retag exits 1, its refusal
 // naming the source and the principal the store refused.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:308); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestGCPSecretWriteUnderAMachineIdentityRunsUnderIt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:297); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -240,8 +566,9 @@ func TestGCPSecretWriteUnderAMachineIdentityRunsUnderIt(t *testing.T) {
 // CLOUDSDK_AUTH_ACCESS_TOKEN and minted for the cloud-platform scope alone, whose account Google's
 // userinfo endpoint refuses to name, writes an existing secret all the same: set, retag, and
 // delete then restore each exit 0, and the broker is asked to reread each.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:207); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestGCPSecretWritesUnderALentTokenWithoutAnEmailScope(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:206); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	for _, row := range []struct {
 		name  string
 		stdin string
@@ -275,8 +602,9 @@ func TestGCPSecretWritesUnderALentTokenWithoutAnEmailScope(t *testing.T) {
 // person the sign-in is, which Google's userinfo endpoint does not answer for a token without an
 // email scope, so create and retag refuse it (exit 2), naming --owner <email>, before the value is
 // read and with nothing written or reread.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseCloudPlatformToken's t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.refuseValueReads, which sets secretStdin).
 func TestGCPSecretOwnerMeUnderALentTokenWithoutAnEmailScopeIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:206); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.refuseValueReads, secretStdin set at secret_gcp_test.go:93).
 	for _, args := range [][]string{{"create", "NEW_TEST", "--owner", "me", "--tier", "agent"}, {"retag", "SCRATCH_TEST", "--owner", "me"}} {
 		t.Run(args[0], func(t *testing.T) {
 			fake := gcptest.NewFakeSecretManager()
@@ -308,8 +636,9 @@ func TestGCPSecretOwnerMeUnderALentTokenWithoutAnEmailScopeIsRefused(t *testing.
 // on create and on retag, so a sign-in whose person Google cannot name - here a lent token without
 // an email scope - creates a secret for its person and gives one to another, and the broker is
 // asked to reread each.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:207); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestGCPSecretOwnerNamedByEmail(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken, t.Setenv at use.go:206); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -335,12 +664,9 @@ func TestGCPSecretOwnerNamedByEmail(t *testing.T) {
 	}
 }
 
-// TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates: a form signed in with a gcloud login
-// whose caller's own gcloud settings impersonate a service account
-// (CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT) exits 0, and its using line names the login and the
-// account it impersonates.
+// If this test fails because it is brittle, delete it.
 func TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:349); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.useStdin, which sets secretStdin).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -359,13 +685,8 @@ func TestGCPSecretUsingLineNamesTheAccountGcloudImpersonates(t *testing.T) {
 	}
 }
 
-// TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice: the command a write prints for piping a
-// value in, after refusing a value of more than one line at the prompt (exit 2), starts with the
-// sign-in's prefix for running again (RerunPrefix), here the CLOUDSDK_CORE_ACCOUNT that chose the
-// gcloud login among several, so running it picks the same login; the refused create leaves
-// nothing.
 func TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at secret_gcp_test.go:374); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill) at secret_prompt_unix.go:520); it sets a package variable the package's other tests read (readHidden set at secret_gcp_test.go:377).
+	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (var main.readHidden, main.readHiddenAtTerminal, (*promptTerminal).raise, a signal to this process (unix.Kill in (*promptTerminal).raise)); it sets a package variable the package's other tests read (readHidden).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -387,22 +708,74 @@ func TestGCPSecretPipeCommandKeepsTheGcloudAccountChoice(t *testing.T) {
 // TestGCPSecretGcloudSettingsReadIsBestEffort: the gcloud source reads gcloud's auth settings only
 // to name whom its token acts as (R2), so a `gcloud config list` that does not answer within
 // gcp.DefaultGcloudSettingsDeadline, the deadline of a form's writer, never stops the form: it
-// exits 0, and its using line names the login with the principal unknown. The form is timed
-// against gcp.DefaultGcloudSettingsDeadline, less the time this process was held up
-// (requireOnTime).
+// exits 0, and its using line names the login with the principal unknown. The read's bound runs
+// on a fake clock (gcp.Options.Clock): while the stub's `gcloud config list` hangs, the one bound
+// armed is at exactly gcp.DefaultGcloudSettingsDeadline and the form has not returned; the row
+// moves the clock to that bound only then, and the form returns with nothing left armed. The
+// bound, not the stub's own end 30 s on, ends the read: the form's runner sees `gcloud config
+// list` killed by a signal.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers' t.Setenv); it signals the test process or changes its signal handling (main.runSecretIn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns' signal.Notify); it sets a package variable the package's other tests read (main.runSecretIn, (*testStores).env, main.runChild, which sets runningChildren).
 func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloudThatAnswers, t.Setenv at use.go:456); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77); it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireOnTime, onTimeWithin at waits_test.go:64).
+	start := time.Date(2026, time.November, 30, 9, 0, 0, 0, time.UTC)
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
-	gcptest.UseGcloudThatAnswers(t, &stores.gcp, "ada@example.com", "", "hang")
+	clk := clocktest.New(start)
+	stores.gcp.Clock = clk
+	gcloud := gcptest.UseGcloudThatAnswers(t, &stores.gcp, "ada@example.com", "", "hang")
 	startSecretBrokerWith(t, gcpTestSettings(), gcpServedBy(fake, gcpTestSettings()))
-	meter := testwait.StartStallMeter(t)
-	started := time.Now()
-	_, stderr, code := runSecretOn(t, stores, "list")
-	took := requireOnTime(t, meter, "the form whose gcloud settings read hangs", started, gcp.DefaultGcloudSettingsDeadline)
+	var ended *os.ProcessState
+	opts := stores.env()
+	opts.Run = func(cmd *exec.Cmd) error {
+		args := strings.Join(cmd.Args[1:], " ")
+		err := runChild(cmd)
+		if args == "config list --format=json" {
+			ended = cmd.ProcessState
+		}
+		return err
+	}
+	var stdout, stderr string
+	var code int
+	done := make(chan struct{})
+	go func() {
+		stdout, stderr, code = runSecretIn(opts, "list")
+		close(done)
+	}()
+	t.Cleanup(func() {
+		clk.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 {
+				return now, false
+			}
+			return armed[len(armed)-1], true
+		})
+		testwait.Receive(t, "the form to return once its clock passed every bound armed on it", done)
+	})
+	testwait.Until(t, "the stub's `gcloud config list` to run", func() ([]string, bool) {
+		commands := gcloud.Commands(t)
+		return commands, slices.Contains(commands, "config list --format=json")
+	})
+	if armed, want := clk.Armed(), start.Add(gcp.DefaultGcloudSettingsDeadline); len(armed) != 1 || !armed[0].Equal(want) {
+		t.Fatalf("while `gcloud config list` hangs the settings read has armed %v on its clock, want only %s (%s after %s)", armed, want, gcp.DefaultGcloudSettingsDeadline, start)
+	}
+	select {
+	case <-done:
+		t.Fatalf("the form returned (exit %d, stderr %q) while `gcloud config list` hung, before its clock reached the read's bound", code, stderr)
+	default:
+	}
+	clk.Advance(gcp.DefaultGcloudSettingsDeadline)
+	testwait.Receive(t, "the form whose gcloud settings read hangs to return", done)
+	if ended == nil {
+		t.Fatal("the form returned, and `gcloud config list` never ran to its end through the form's runner")
+	}
+	if status, ok := ended.Sys().(syscall.WaitStatus); !ok || !status.Signaled() {
+		t.Fatalf("`gcloud config list` ended with %s, want killed by a signal: the read's bound, not the stub's own end, must end the read", ended)
+	}
+	if armed := clk.Armed(); len(armed) != 0 {
+		t.Fatalf("the settings read left %v armed on its clock after the form returned, want none", armed)
+	}
 	if code != 0 {
-		t.Fatalf("exit %d after %s, stderr %q; want 0", code, took, stderr)
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 	}
 	if want := "agent-secrets secret list: using the active gcloud account (gcloud configuration default): ada@example.com (principal unknown: gcloud's auth settings could not be read)\n"; !strings.Contains(stderr, want) {
 		t.Fatalf("stderr %q does not say %q", stderr, want)
@@ -412,8 +785,9 @@ func TestGCPSecretGcloudSettingsReadIsBestEffort(t *testing.T) {
 // TestGCPSecretWithNoApplicationDefaultCredentialsUsesTheGcloudLogin: where there are no
 // Application Default Credentials and GOOGLE_APPLICATION_CREDENTIALS is unset, a list lists what
 // Secret Manager holds, and a create's --owner me is the email of the gcloud login.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:308); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestGCPSecretWithNoApplicationDefaultCredentialsUsesTheGcloudLogin(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:297); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -451,8 +825,9 @@ func TestGCPSecretWithNoApplicationDefaultCredentialsUsesTheGcloudLogin(t *testi
 // TestGCPSecretCreateWithLentPersonsAccessToken: without ADC or a gcloud login, a person's lent
 // token whose account Google's userinfo endpoint names creates the secret and supplies its
 // --owner me email.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseLentAccessToken, t.Setenv at use.go:193); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestGCPSecretCreateWithLentPersonsAccessToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseLentAccessToken, t.Setenv at use.go:192); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -473,8 +848,9 @@ func TestGCPSecretCreateWithLentPersonsAccessToken(t *testing.T) {
 // TestGCPSecretListSucceedsWithoutUserinfoScope: a list asks Google's userinfo endpoint nothing,
 // so it succeeds even under a sign-in whose token lacks the scope that call needs: here a gcloud
 // login beside the machine's own identity, with a userinfo read that fails and counts each call.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:308); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestGCPSecretListSucceedsWithoutUserinfoScope(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseGcloud, t.Setenv at use.go:297); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -499,8 +875,9 @@ func TestGCPSecretListSucceedsWithoutUserinfoScope(t *testing.T) {
 // TestGCPSecretRetagKeepsUnrelatedAnnotations: retag changes only owner and tier, never an
 // annotation it does not know about (an UpdateSecret whose mask names "annotations" replaces the
 // whole map unless retag reads and merges the current one first).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestGCPSecretRetagKeepsUnrelatedAnnotations(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:115); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -530,8 +907,9 @@ func TestGCPSecretRetagKeepsUnrelatedAnnotations(t *testing.T) {
 
 // TestGCPSecretRetagOnlyNamedFieldReplacesHeldOne: retag with only --tier keeps the held owner,
 // sending both as one UpdateSecret call (the annotations map is written whole).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestGCPSecretRetagOnlyNamedFieldReplacesHeldOne(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:115); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, gcptest.NewFakeSecretManager())
 	gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
@@ -552,8 +930,9 @@ func TestGCPSecretRetagOnlyNamedFieldReplacesHeldOne(t *testing.T) {
 
 // TestGCPSecretRetagOfASharedSecretSaysAnAdministratorChangesIt: IAM (PermissionDenied) refuses a
 // person's change to a shared secret's annotations; the retag exits 1 and says whose change it is.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestGCPSecretRetagOfASharedSecretSaysAnAdministratorChangesIt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:115); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	fake := gcptest.NewFakeSecretManager()
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, fake)
@@ -579,8 +958,9 @@ func TestGCPSecretRetagOfASharedSecretSaysAnAdministratorChangesIt(t *testing.T)
 
 // TestGCPSecretListShowsOwnerTierAndValue: list shows every secret under the prefix, its owner,
 // tier and whether it has a value, never the value.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestGCPSecretListShowsOwnerTierAndValue(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:115); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	stores := newTestStores(t)
 	gcptest.UseFake(t, &stores.gcp, gcptest.NewFakeSecretManager())
 	gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
@@ -607,8 +987,9 @@ func TestGCPSecretListShowsOwnerTierAndValue(t *testing.T) {
 // and how to choose another, in the writer's words (Identity, ChooseAnother), with no userinfo call
 // to learn either. The sign-in is the active gcloud configuration's login, on a Google VM whose
 // metadata server and a person's gcloud configuration are there too.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.StartMetadataServer, its t.Setenv of GCE_METADATA_HOST); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 func TestGCPSecretRefusalNamesTheSourceAndTheChoice(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.StartMetadataServer, t.Setenv at google.go:141); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
 	const (
 		refused = "the active gcloud account (gcloud configuration box): box@example.iam.gserviceaccount.com"
 		choice  = "choose another with a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME, an account in CLOUDSDK_CORE_ACCOUNT, or a credentials file in GOOGLE_APPLICATION_CREDENTIALS (gcloud configurations here: box, person)"

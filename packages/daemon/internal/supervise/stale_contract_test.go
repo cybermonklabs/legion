@@ -1,50 +1,25 @@
 package supervise
 
-import "testing"
+import (
+	"testing"
+)
 
-// A live claim whose registration declared a plugin contract below PodUpdateContract — a worker
-// started from the image of the release before this one, which is what every roll of this
-// deployment leaves behind for a moment — has no ready_for_update op: the op list is a closed enum
-// compiled into its plugin. An update round still asks it, and the round ends at its bound
-// whether or not it answers: the end of a turn is no answer. Outside a round, the stale-plugin
-// relaunch is what brings an Oh My Pi worker onto this daemon's plugin; it keeps the pod and the
-// disk and resumes the claim's own session. Once it has registered at this daemon's contract it
-// answers with the op.
-//
-// It is relaunched when it is not in a turn, and not before. A relaunch ends the process, and the
-// stale-plugin lane asks the worker nothing first, so ending a turn in flight where it stands
-// throws away whatever it had not pushed, which is the harm this issue exists to end. The wait
-// costs nothing: the claim holds no round open, nothing else of its pod is waiting on it, and the
-// turn ends on its own. The machine already waits out a turn this way for a held suspension
-// (TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNothing).
-//
-// Observed live on 2026-10-30: after a daemon boot on a newer contract, an issue's claims came up
-// on the previous image at plugin contract 42, every `legion` tool call failed, and the daemon
-// went on routing work to them until an operator moved the issue by hand.
-//
-// The claim is one contract below this daemon's, which is the worker of the release before this
-// one: the plugin main has released, and the plugin every live worker runs at the first boot of
-// this release. It is the case this change exists for, and the one a bound rather than a pin on
-// PodUpdateContract let through — with the constant left at 45 while the op moved to 46, such a
-// worker read as able to answer an op its plugin does not have, and neither this relaunch nor
-// the turn's-end answer ran, so every round of the first roll stalled. The relative form is
-// safe to write now because api's TestPodUpdateContractIsTheContractThatIntroducedTheOp pins the
-// constant to the contract that introduced the op, so PodUpdateContract-1 cannot name anything
-// but the released plugin.
-func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testing.T) {
-	t.Run("idle, so it is relaunched at once", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract-1)
+func TestAStalePluginBelowTheUpdateContractMovesOnlyForWorkItOwes(t *testing.T) {
+	t.Parallel()
+	t.Run("between turns with a task owed, so it is relaunched at once", func(t *testing.T) {
+		h := updateHarness(t, podUpdateContract-1)
 		h.reach(StateReady)
-		h.m.deps.PluginContract = PodUpdateContract
+		h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = podUpdateContract, true
 		recorded := h.locator()
+		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+		h.wantPrompts(0)
 
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 
 		h.wantState(StateLaunching)
-		h.wantPrompts(0)
 		c := h.wantRound("")
-		if c.PluginRelaunchFor != PodUpdateContract {
-			t.Errorf("PluginRelaunchFor = %d, want this daemon's %d", c.PluginRelaunchFor, PodUpdateContract)
+		if c.PluginRelaunchFor != podUpdateContract {
+			t.Errorf("PluginRelaunchFor = %d, want this daemon's %d", c.PluginRelaunchFor, podUpdateContract)
 		}
 		resume := h.wantCalls("Resume", 1)[0]
 		if resume.Previous == nil || *resume.Previous != recorded {
@@ -53,107 +28,129 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 		if resume.Spec.ResumeSessionFile != sessionFile {
 			t.Errorf("resumed session file %q, want the claim's own %q", resume.Spec.ResumeSessionFile, sessionFile)
 		}
+		if p := h.pending(); p.Task != "implement the plan" || !p.ConfirmedAt.IsZero() {
+			t.Errorf("pending after the relaunch = %+v, want the owed task kept for the new process", p)
+		}
 	})
 
-	t.Run("in a turn, so it is relaunched once that turn ends", func(t *testing.T) {
-		h := updateHarness(t, PodUpdateContract-1)
+	t.Run("in a turn whose end owes nothing, so it keeps its process", func(t *testing.T) {
+		h := updateHarness(t, podUpdateContract-1)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 		h.must(StreamTurnStart{Claim: h.token})
-		h.m.deps.PluginContract = PodUpdateContract
+		sent := h.wantPrompts(1)
+		kept, spawned := h.locator(), len(h.calls("Spawn"))
+		h.m.deps.PluginContract = podUpdateContract
 
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 
 		if got := h.claim().State; got != StateWorking {
-			t.Fatalf("the claim is %s while its worker runs a turn, want it left %s: ending that turn throws away whatever the worker had not pushed, and a worker below this contract cannot be asked to push first",
+			t.Fatalf("the claim is %s while its worker runs a turn, want it left %s: ending that turn throws away whatever the worker had not pushed",
 				got, StateWorking)
 		}
-		h.wantCalls("Resume", 0)
 		if p := h.pending(); p.Interrupted {
 			t.Errorf("the task was taken back as interrupted while its turn still runs: %+v", p)
 		}
 
 		h.must(StreamTurnEnd{Claim: h.token})
 
+		h.wantState(StateIdle)
+		h.wantCalls("Resume", 0)
+		h.wantCalls("Spawn", spawned)
+		h.wantPrompts(len(sent))
+		if c := h.claim(); c.PluginRelaunchFor != 0 || c.Locator == nil || *c.Locator != kept {
+			t.Errorf("claim after the turn ended = %+v, want the process %+v kept and no relaunch recorded", c, kept)
+		}
+	})
+
+	t.Run("in a turn with a task waiting behind it, so it is relaunched once that turn ends", func(t *testing.T) {
+		h := updateHarness(t, podUpdateContract-1)
+		h.reach(StateReady)
+		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
+		h.must(StreamTurnStart{Claim: h.token})
+		h.m.deps.PluginContract = podUpdateContract
+		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
+		h.wantCalls("Resume", 0)
+		h.oweNextTask()
+
+		h.must(StreamTurnEnd{Claim: h.token})
+
 		h.wantState(StateLaunching)
 		h.wantCalls("Resume", 1)
-		if c := h.claim(); c.PluginRelaunchFor != PodUpdateContract {
-			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, PodUpdateContract)
+		if c := h.claim(); c.PluginRelaunchFor != podUpdateContract {
+			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, podUpdateContract)
+		}
+	})
+
+	t.Run("the reconnected shim replays the end of a turn a restart left open", func(t *testing.T) {
+		h := updateHarness(t, podUpdateContract-1)
+		h.reach(StateIdle)
+		h.must(StreamTurnStart{Claim: h.token})
+		h.wantState(StateWorking)
+		h.restart()
+		h.wantState(StateWorking)
+		if !h.m.restoredTurn {
+			t.Fatal("the restored claim does not hold the turn a restart left open; this test needs that open turn")
+		}
+		h.m.deps.PluginContract = podUpdateContract
+		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
+		if h.m.staleRelaunch == nil {
+			t.Fatal("no relaunch is held for the turn")
+		}
+		h.oweNextTask()
+
+		if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true}); err != nil {
+			t.Fatalf("the reconnected shim's hello = %v, want nil", err)
+		}
+		h.wantState(StateWorking)
+		h.wantCalls("Resume", 0)
+
+		h.mustQuiet(StreamTurnEnd{Claim: h.token, Generation: h.generation(), Number: 1})
+
+		h.wantState(StateLaunching)
+		h.wantCalls("Resume", 1)
+		if c := h.claim(); c.PluginRelaunchFor != podUpdateContract {
+			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, podUpdateContract)
 		}
 	})
 }
 
-// The turn the relaunch waited for ends as any turn does, and its own finished task retires
-// before the relaunch rather than being taken back and sent again: the worker did that task, and
-// a relaunch that re-delivered it would have the resumed agent do it twice. The relaunch itself
-// prompts the stale process nothing — it is being replaced in the same decision.
-func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches(t *testing.T) {
-	h := updateHarness(t, PodUpdateContract-2)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
-	h.must(StreamTurnStart{Claim: h.token})
-	sent := h.wantPrompts(1)
-	h.m.deps.PluginContract = PodUpdateContract
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-
-	h.must(StreamTurnEnd{Claim: h.token})
-
-	h.wantState(StateLaunching)
-	h.wantCalls("Resume", 1)
-	h.wantPrompts(len(sent))
-	if p := h.claim().Pending; p != nil {
-		t.Errorf("pending after the relaunch = %+v, want the finished turn's task retired, not taken back for the new process", p)
-	}
-}
-
-// A claim whose process goes while its relaunch waits for the turn — it died, the operator
-// suspended it, its tree closed — drops the hold with the process it was made for (letGo), so
-// nothing relaunches a claim that has no process to replace, and the launch that brings it back
-// installs this daemon's plugin anyway.
 func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t *testing.T) {
-	h := updateHarness(t, PodUpdateContract-2)
+	t.Parallel()
+	h := updateHarness(t, podUpdateContract-2)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
-	h.m.deps.PluginContract = PodUpdateContract
+	h.m.deps.PluginContract = podUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
 	}
 
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
 	if h.m.staleRelaunch != nil {
-		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %q", *h.m.staleRelaunch)
+		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %q", h.m.staleRelaunch.trigger)
 	}
 	h.wantCalls("Resume", 0)
 }
 
-// A held relaunch that decides nothing at the turn's end still sends the task that waited behind
-// it. refreshPlugin decides the relaunch again as the claim stands then, and by then a
-// registration may have recorded this daemon's own contract — the case holdStaleRelaunch's own
-// rule allows — so nothing is relaunched and nothing is launching. The queued task must go then:
-// the turn's end is what sends it, no relaunch is coming to send it instead, and a claim left
-// holding a task nobody sends waits for an event nothing posts.
 func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testing.T) {
-	h := updateHarness(t, PodUpdateContract-2)
+	t.Parallel()
+	h := updateHarness(t, podUpdateContract-2)
 	h.reach(StateIdle)
-	// A turn of the agent's own — an Envoy notice, a person's steer — with the next task queued
-	// behind it: what holds that task back here is the turn, not a round.
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
-	h.m.deps.PluginContract = PodUpdateContract
+	h.m.deps.PluginContract = podUpdateContract
 	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch is held for the turn")
 	}
 	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request"})
 	sent := len(h.prompts())
-	// The claim's process registers again, at this daemon's own contract, while its turn runs, so
-	// the relaunch the turn's end re-decides has nothing left to do.
 	h.must(RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: PodUpdateContract,
+		CapabilityHash: []byte("capability"), PluginContract: podUpdateContract,
 	})
 
 	h.must(StreamTurnEnd{Claim: h.token})
@@ -166,35 +163,22 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 	}
 }
 
-// A claim whose launch installs no plugin is never relaunched for its contract, whatever that
-// contract is. A Claude Code role's plugin is its pod image's own claude-envoy, which no install
-// reaches, so the relaunch keeps the pod, brings the same plugin back, and lands in
-// staleRegistration again with PluginRelaunchFor already naming this daemon — the charged path,
-// which walks the claim's launch budget down to failed for a plugin no launch of this deployment
-// can change.
-//
-// The contract it records decides nothing. The rule used to read "below PodUpdateContract", which
-// left exactly one claim unprotected: a Claude Code worker at this release's own contract under
-// the next release's daemon. Its registration was charged, and the next bump walked it to failed
-// the same way the bump before had. What moves such a worker's plugin is a new image, and the
-// update round over its pod is what brings one.
 func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T) {
+	t.Parallel()
 	for _, testCase := range []struct {
 		name     string
 		declared int
 	}{
-		{name: "below the update contract", declared: PodUpdateContract - 1},
-		{name: "at the update contract, under a later daemon", declared: PodUpdateContract},
-		{name: "above the update contract, under a later daemon still", declared: PodUpdateContract + 1},
+		{name: "below the update contract", declared: podUpdateContract - 1},
+		{name: "at the update contract, under a later daemon", declared: podUpdateContract},
+		{name: "above the update contract, under a later daemon still", declared: podUpdateContract + 1},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			h := updateHarness(t, testCase.declared)
 			h.reach(StateReady)
-			h.m.deps.PluginContract = PodUpdateContract + 2
+			h.m.deps.PluginContract = podUpdateContract + 2
 			h.m.deps.PluginRelaunchable = true
 			h.m.deps.NoPluginInstall = func(Claim) bool { return true }
-			// The mark a relaunch of this claim already left, which is what turns the next
-			// stale registration into the charged path (relaunchAfterFailure).
 			h.m.claim.PluginRelaunchFor = h.m.deps.PluginContract
 
 			h.must(RequestRegister{

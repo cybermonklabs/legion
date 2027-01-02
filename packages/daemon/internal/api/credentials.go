@@ -4,21 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// GrantRequest is a request to mint one short-lived grant, in one of three forms. The claim form
-// preserves the shipped route wire shape: a registered pane identifies its session, tree, issue,
-// and capability secret. The controller-session form is the session registered with the current
-// controller capability and its registration secret, with no tree and no issue (the shipped
-// controller form, credentials.ts:26-47). An empty form is the operator's and must instead carry
-// the operator bearer header.
+// GrantRequest asks for a grant of a claim (all four fields), of the controller's registered session
+// (SessionID and Secret), of the controller by the secret that it was started with (Secret alone), or of
+// the operator, whose bearer is in the header (none).
 type GrantRequest struct {
 	SessionID string `json:"sessionId"`
 	Secret    string `json:"secret"`
@@ -26,30 +29,18 @@ type GrantRequest struct {
 	Issue     string `json:"issue"`
 }
 
-// GrantResponse is the bearer handle a pane stores in its per-command grant file.
 type GrantResponse struct {
 	GrantID   string `json:"grantId"`
 	ExpiresAt string `json:"expiresAt"`
 }
 
-// Failure is the refusal shape for the credential and workflow routes. Its stable code lets a CLI
-// distinguish an expired bearer from an unavailable grant without exposing the bearer itself.
 type Failure struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
 }
 
-// refusalNoter is a writer that asks to be told the code of the refusal written through it: the
-// completion route's completionAnswer, whose log line names it (handoffComplete). writeFailure
-// tells it, since the code is in hand here and the writer would otherwise read the body back.
 type refusalNoter interface{ noteRefusal(code string) }
 
-// writeFailure is the one writer of a refusal in the Failure shape. The message passes the URL
-// rule (redact.URLCredentials): a refusal can quote a far side's error, a Dispatch or GitHub
-// transport error that names the URL it asked (dispatch_url's user name, a redirect's query), and
-// the answer goes to an agent. A refusal is an answer of the table like any other (AnswerRefusal),
-// so it goes through the shaping every answer goes through, and the request is threaded here for
-// that.
 func (s *server) writeFailure(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 	if noter, ok := w.(refusalNoter); ok {
 		noter.noteRefusal(code)
@@ -57,19 +48,10 @@ func (s *server) writeFailure(w http.ResponseWriter, r *http.Request, status int
 	s.writeAnswer(w, r, AnswerRefusal, status, Failure{Code: code, Error: redact.URLCredentials(message)})
 }
 
-// refuse is the one writer of a refusal in the sentence-only shape the claim and operator routes
-// use, as writeFailure is the one writer of the coded shape, and its message passes the same URL
-// rule. The body is a claim.Refusal, so the refusal's row of shapeAnswer reads one type for every
-// sentence-only refusal, and its status rides beside it, as refuse's own argument. A refusal is an
-// answer of the table like any other (AnswerRefusal), so it goes through the shaping every answer
-// goes through, and the request is threaded here for that.
 func (s *server) refuse(w http.ResponseWriter, r *http.Request, status int, message string) {
 	s.writeAnswer(w, r, AnswerRefusal, status, claim.Refusal{Message: redact.URLCredentials(message)})
 }
 
-// requireFailureFields refuses the first field that is blank, by its wire name, in the Failure
-// shape every credential and workflow refusal takes. The claim and operator routes refuse with
-// their sentence alone (requireFields).
 func (s *server) requireFailureFields(w http.ResponseWriter, r *http.Request, fields ...field) bool {
 	for _, f := range fields {
 		if strings.TrimSpace(f.value) == "" {
@@ -90,6 +72,8 @@ func (s *server) grant(w http.ResponseWriter, r *http.Request) {
 		if s.requireFailureFields(w, r, field{"sessionId", req.SessionID}, field{"secret", req.Secret}, field{"tree", req.Tree}, field{"issue", req.Issue}) {
 			s.claimGrant(w, r, req)
 		}
+	case req.SessionID == "" && req.Secret != "":
+		s.controllerStartGrant(w, r, req.Secret)
 	case req.SessionID != "" || req.Secret != "":
 		if s.requireFailureFields(w, r, field{"sessionId", req.SessionID}, field{"secret", req.Secret}) {
 			s.controllerSessionGrant(w, r, req)
@@ -102,10 +86,8 @@ func (s *server) grant(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// claimGrant is the claim form: the claim registered as req's session on its tree and issue,
-// proving its registration secret, mints a grant for that claim.
 func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantRequest) {
-	machine, authenticated, err := s.claimForGrant(r.Context(), req.SessionID, req.Secret, req.Tree, req.Issue)
+	machine, c, authenticated, err := s.claimForGrant(r.Context(), req.SessionID, req.Secret, req.Tree, req.Issue)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: list claims to mint grant")
 		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
@@ -115,41 +97,160 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", claim.InvalidSecret.Message)
 		return
 	}
-	c := machine.Claim()
-	if s.refuseIfStaleClaimFailure(w, r, c) {
-		return
-	}
-	grant, err := s.grants.Mint(c)
-	if err != nil {
-		s.log.Error("api: mint claim grant", "error", err)
-		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
+	grant, ok := s.mintFor(w, r, machine, c)
+	if !ok {
 		return
 	}
 	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
 }
 
-// claimForGrant finds the claim session, tree and issue name and authenticates it with secret, as
-// the claim form of the grants route does; the lenient identity read of an undecodable grants
-// body (grantIdentityCheck) uses it too.
-func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, bool, error) {
-	claims, err := s.supervisor.Claims(ctx)
+func (s *server) mintFor(w http.ResponseWriter, r *http.Request, machine *supervise.Machine, c supervise.Claim) (credential.Grant, bool) {
+	if s.refuseIfStaleClaimFailure(w, r, c) {
+		return credential.Grant{}, false
+	}
+	now := machine.Claim()
+	if now.Generation != c.Generation {
+		s.refuseStaleGeneration(w, r, "grant", BootToken{Claim: c.Token, Generation: c.Generation}, now.Generation)
+		return credential.Grant{}, false
+	}
+	if s.refuseIfStaleClaimFailure(w, r, now) {
+		return credential.Grant{}, false
+	}
+	c, ended, err := s.workEnded(r.Context(), c)
 	if err != nil {
-		return nil, false, err
+		s.logRequestFailure(r, err, "api: read the claim's issue and tree root to mint grant")
+		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
+		return credential.Grant{}, false
 	}
-	for _, current := range claims {
-		if !current.HoldsSession(sessionID) || current.Tree != tree || current.Issue != issue {
-			continue
-		}
-		m, _, ok := s.authenticated(current.Token, secret)
-		return m, ok, nil
+	if ended != "" {
+		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", ended)
+		return credential.Grant{}, false
 	}
-	return nil, false, nil
+	grant, err := s.grants.Mint(c)
+	if err != nil {
+		s.log.Error("api: mint claim grant", "error", err)
+		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
+		return credential.Grant{}, false
+	}
+	return grant, true
 }
 
-// grantIdentityCheck is readBody's identity check for the grants route: the claim form
-// ({sessionId, secret, tree, issue}) or the controller form ({sessionId, secret}), told apart the
-// same way grant's own dispatch does. The operator form (neither session nor secret) has no stale
-// identity.
+// workEnded names why a tree root's or member's claim may no longer work, or "" when it may. Its
+// issue has left the workflow, or its tree's root closed done and lingers. Dispatch's verified close
+// can pass while a child's done has not reached the record, so the child's old run is still live at
+// the root's close; the root's leave queues the end_session of each claim of the root and of each
+// member, and until that row runs the old run could otherwise mint a grant. The answer is the one
+// that claim gets once its session ends. The claims the linger keeps are spared as workflow's
+// beginLinger spares them (record.LingerRetroAgents, record.LingerCheckWorkers): the agent of an
+// open retro of the tree at the issue, and the worker of an open production check of the issue
+// that can run in it, unless a stop holds the issue: a stop keeps no check's worker, since
+// workflow's stopMembers spares only retros and a holding leave spares no checking worker. A retro
+// that is a task in Dispatch goes on after its issue's close too (record.Store.ServesRetroTask). A
+// worker on an open task of its issue works in the tree that the issue is in, also while its claim
+// still names the tree the issue left (record.Store.ServesTask): the claim answered names that tree,
+// and the grant is minted from it. The
+// root's architect is left to its own fence, the retro wake (workflow.retroWake,
+// endArchitectAfterRetros), which starts it again while the tree takes a retro's wake, and a root
+// that left the workflow while the operator holds its tree ends no claim (workflow's
+// leaveUnderOperator leaves the operator's tree alone).
+func (s *server) workEnded(ctx context.Context, c supervise.Claim) (supervise.Claim, string, error) {
+	if s.pool == nil || s.records == nil {
+		return c, "", nil
+	}
+	var ended string
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if c, err = claimInIssueTree(ctx, s.records, tx, c); err != nil {
+			return err
+		}
+		ended, err = claimWorkEnded(ctx, s.records, tx, c)
+		return err
+	})
+	return c, ended, err
+}
+
+func claimInIssueTree(ctx context.Context, records record.Store, tx pgx.Tx, c supervise.Claim) (supervise.Claim, error) {
+	if c.Issue == "" {
+		return c, nil
+	}
+	issue, err := records.Issue(ctx, tx, c.Issue)
+	if err != nil || issue == nil || issue.Tree == c.Tree {
+		return c, err
+	}
+	serves, err := records.ServesTask(ctx, tx, c.Issue, c.Token)
+	if serves {
+		c.Tree = issue.Tree
+	}
+	return c, err
+}
+
+func claimWorkEnded(ctx context.Context, records record.Store, tx pgx.Tx, c supervise.Claim) (string, error) {
+	rooted := c.Issue == c.Tree
+	if c.Issue == "" || rooted && c.Role == claim.RoleArchitect {
+		return "", nil
+	}
+	issue, err := records.Issue(ctx, tx, c.Issue)
+	if err != nil || issue == nil {
+		return "", err
+	}
+	root := issue
+	if !rooted {
+		if root, err = records.Issue(ctx, tx, c.Tree); err != nil {
+			return "", err
+		}
+	}
+	end, err := record.WorkEnded(ctx, records, tx, *issue, root)
+	if err != nil {
+		return "", err
+	}
+	var ended string
+	switch end {
+	case record.WorkEndLeft:
+		ended = fmt.Sprintf("%s has left the workflow (phase %s, status %s), so the work of %s ended and no grant is minted for it",
+			c.Issue, issue.Phase, issue.Status, c.Token)
+	case record.WorkEndRootDone:
+		ended = fmt.Sprintf("the root %s of %s closed done, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
+	case record.WorkEndRootStopped:
+		ended = fmt.Sprintf("the stop of the root %s left the tree of %s, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
+	default:
+		return "", nil
+	}
+	spared, err := lingerKeeps(ctx, records, tx, *issue, !rooted && root != nil && record.LingerHolds(*root), c.Token)
+	if err != nil || spared {
+		return "", err
+	}
+	return ended, nil
+}
+
+func lingerKeeps(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, held bool, token claim.Token) (bool, error) {
+	retros, err := records.OpenRetrosOfTree(ctx, tx, issue.Tree)
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(record.LingerRetroAgents(retros)[issue.Key], token) {
+		return true, nil
+	}
+	if issue.StoppedBy != "" {
+		return false, nil
+	}
+	if issue.Closed() {
+		if serves, err := records.ServesRetroTask(ctx, tx, issue.Key, token); err != nil || serves {
+			return serves, err
+		}
+	}
+	workers, err := record.LingerCheckWorkers(ctx, records, tx, issue, held)
+	return err == nil && slices.Contains(workers, token), err
+}
+
+func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, supervise.Claim, bool, error) {
+	current, found, err := s.supervisor.GrantClaim(ctx, issue, tree, sessionID)
+	if err != nil || !found {
+		return nil, supervise.Claim{}, false, err
+	}
+	m, held, ok := s.authenticated(current.Token, secret)
+	return m, held, ok, nil
+}
+
 func (s *server) grantIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	var id GrantRequest
 	if json.Unmarshal(body, &id) != nil {
@@ -160,11 +261,11 @@ func (s *server) grantIdentityCheck(w http.ResponseWriter, r *http.Request, body
 		if id.SessionID == "" || id.Secret == "" {
 			return false
 		}
-		machine, authenticated, err := s.claimForGrant(r.Context(), id.SessionID, id.Secret, id.Tree, id.Issue)
+		_, held, authenticated, err := s.claimForGrant(r.Context(), id.SessionID, id.Secret, id.Tree, id.Issue)
 		if err != nil || !authenticated {
 			return false
 		}
-		return s.refuseIfStaleClaimFailure(w, r, machine.Claim())
+		return s.refuseIfStaleClaimFailure(w, r, held)
 	case id.SessionID != "" || id.Secret != "":
 		return s.refuseIfStaleControllerSession(w, r, id.SessionID, id.Secret)
 	default:
@@ -174,24 +275,6 @@ func (s *server) grantIdentityCheck(w http.ResponseWriter, r *http.Request, body
 
 const timeFormat = "2006-01-02T15:04:05.999999999Z07:00"
 
-// redeem is every route's one grant check. A grant serves each request of the command it was
-// minted for until it expires, and a claim grant only while its claim is supervised under the
-// registration that minted it; the credential routes check that again after their GitHub await. A
-// claim grant whose claim speaks another plugin contract than the daemon's is refused the
-// stale-caller 409 here, once every other check has passed: every grant-bearing route takes its
-// claim caller's staleness from this one place. A claim grant it takes notes its claim as the
-// request's requester (noteRequester), whose stream apply waits for.
-//
-// A controller grant is returned here without consulting the controller record at all (LEGION-164):
-// its own staleness is refused at mint (controllerSessionGrant -> refuseIfStaleController), grants
-// live in process memory and die with a daemon restart, and a registration that changes the
-// record's contract comes after a mint whose commit revokes every controller grant of a lower
-// generation (credential.Grants.RevokeControllersBelow), so a redeemable controller grant was
-// always minted for a controller current at the time. Refusing here on the record's contract
-// would also catch the operator-bearer grant `legion issue status`
-// redeems on this route — also Controller: true — which after migration 0042 leaves every existing
-// controllers row at plugin_contract 0 until its next registration, refusing the operator's own
-// call at the first boot on this release.
 func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (credential.Grant, bool) {
 	grant, err := s.grants.Redeem(id)
 	if errors.Is(err, credential.ErrExpired) {
@@ -205,12 +288,12 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 	if grant.Controller {
 		return grant, true
 	}
-	machine, holds := s.claimHolds(grant)
+	held, holds := s.claimHolds(grant)
 	if !holds {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return credential.Grant{}, false
 	}
-	if s.refuseIfStaleClaimFailure(w, r, machine.Claim()) {
+	if s.refuseIfStaleClaimFailure(w, r, held) {
 		return credential.Grant{}, false
 	}
 	noteRequester(r.Context(), grant.Claim)
@@ -219,21 +302,15 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 
 const grantRevoked = "grant no longer belongs to an authenticated claim"
 
-// claimHolds says whether grant's claim is supervised and still holds the capability that minted
-// it, and the machine when it does.
-func (s *server) claimHolds(grant credential.Grant) (*supervise.Machine, bool) {
+func (s *server) claimHolds(grant credential.Grant) (supervise.Claim, bool) {
 	machine, supervised := s.supervisor.Machine(grant.Claim)
-	if !supervised || !s.grants.StillMatches(grant, machine.Claim()) {
-		return nil, false
+	if !supervised {
+		return supervise.Claim{}, false
 	}
-	return machine, true
+	held := machine.Claim()
+	return held, s.grants.StillMatches(grant, held)
 }
 
-// redeemIdentityCheck is readBody's identity check for every grant-bearing route: {grantId}. A
-// claim grant that still redeems, naming a claim whose recorded contract differs, gets the 409
-// instead of the 400 every other undecodable body gets; an expired, unavailable, or revoked
-// grant, a controller grant (redeem consults no controller record for one; see redeem), or a
-// current claim's, leaves the body's own decode error standing.
 func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	var id struct {
 		GrantID string `json:"grantId"`
@@ -248,11 +325,11 @@ func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, bod
 	if grant.Controller {
 		return false
 	}
-	machine, holds := s.claimHolds(grant)
+	held, holds := s.claimHolds(grant)
 	if !holds {
 		return false
 	}
-	return s.refuseIfStaleClaimFailure(w, r, machine.Claim())
+	return s.refuseIfStaleClaimFailure(w, r, held)
 }
 
 func (s *server) operatorAuthorized(r *http.Request) bool {

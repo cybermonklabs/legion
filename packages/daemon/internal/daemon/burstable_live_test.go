@@ -1,18 +1,5 @@
 //go:build e2e
 
-// The Burstable issue pod live proof's driver (scripts/e2e/burstable-kind.sh, which builds it with
-// `-tags e2e`, owns the throwaway kind cluster it runs on, runs `legion config check` on
-// the files this writes, and reads the pods' QoS class back with kubectl). Two legion.yaml files,
-// one giving the issue pod a memory request below its limit and one with no `resources` block,
-// are each read by the daemon's own loader and translated by the daemon's own sandboxOptions, and
-// the Agent Sandbox runtime they configure launches one issue's root on the cluster, through Agent
-// Sandbox's controller and the gvisor runtime class (burstable_kind_test.go builds both). What the
-// proof stands in for lies outside the reservation path: the agent is a sleep stub (no model, no
-// Dispatch, no NATS), the store answers as the daemon's does for an issue's first launch, the
-// repository is a public one GitHub clones without a credential, the roles' gh files hold a
-// placeholder token, the project's providers Secret, which the driver creates as an operator does
-// (putLiveProvidersSecret), holds placeholders, and the shared public leak check is read from a
-// stand-in GitHub in this process (serveLiveLeakCheck).
 package daemon
 
 import (
@@ -32,6 +19,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -42,11 +30,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 )
 
-// TestABurstableIssuePodRendersLive launches an issue pod from each case's configuration
-// and holds it to the case's reservation and QoS class, as the API server recorded them. It writes
-// `<case> <namespace>/<pod> <legion.yaml>` per case to LEGION_E2E_RESULT for the script.
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestABurstableIssuePodRendersLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK", "LEGION_E2E_RESULT"} {
@@ -54,8 +39,6 @@ func TestABurstableIssuePodRendersLive(t *testing.T) {
 			t.Fatalf("%s is unset; scripts/e2e/burstable-kind.sh sets it", name)
 		}
 	}
-	// The proof creates pods, so it runs only on a kind cluster, the one its script made, and
-	// never on whatever the operator's current context is.
 	if !strings.HasPrefix(env["LEGION_E2E_KUBE_CONTEXT"], "kind-") {
 		t.Fatalf("LEGION_E2E_KUBE_CONTEXT %q is no kind cluster's context (kind-<name>); the proof runs only on the cluster its script creates", env["LEGION_E2E_KUBE_CONTEXT"])
 	}
@@ -79,9 +62,10 @@ func TestABurstableIssuePodRendersLive(t *testing.T) {
 		roles := liveContainer(t, pod, runtime.IssuePodContainer)
 		fmt.Printf("   pod %s/%s: qosClass %s, runtimeClassName %s, node %s, PodScheduled %s\n", pod.Namespace, pod.Name,
 			pod.Status.QOSClass, liveString(pod.Spec.RuntimeClassName), pod.Spec.NodeName, liveCondition(pod, corev1.PodScheduled))
+		fmt.Printf("   stop-eviction annotations: %s=%q, %s=%q\n", liveDoNotDisruptAnnotation, pod.Annotations[liveDoNotDisruptAnnotation],
+			liveSafeToEvictAnnotation, pod.Annotations[liveSafeToEvictAnnotation])
 		fmt.Printf("   roles container: requests cpu %s memory %s; limits cpu %s memory %s\n",
 			roles.Resources.Requests.Cpu(), roles.Resources.Requests.Memory(), roles.Resources.Limits.Cpu(), roles.Resources.Limits.Memory())
-		// failed is this case's own errors, so its ok line is printed only for a case that held.
 		failed := false
 		errorf := func(format string, args ...any) {
 			t.Helper()
@@ -91,6 +75,7 @@ func TestABurstableIssuePodRendersLive(t *testing.T) {
 		if pod.Status.QOSClass != tc.qos {
 			errorf("%s: pod %s is %q, want %s", tc.name, pod.Name, pod.Status.QOSClass, tc.qos)
 		}
+		checkBurstableLiveStopEviction(t, tc.name, pod, tc.extendedRunTime)
 		for _, kind := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage} {
 			if got, want := roles.Resources.Requests[kind], tc.issue.Requests[kind]; got.Cmp(want) != 0 {
 				errorf("%s: the roles container requests %s %s, want %s", tc.name, kind, got.String(), want.String())
@@ -112,26 +97,16 @@ func TestABurstableIssuePodRendersLive(t *testing.T) {
 	}
 }
 
-// launchBurstableLiveRoot runs the cluster check, creates cfg's providers Secret
-// (putLiveProvidersSecret), builds the Agent Sandbox runtime from cfg (burstableLiveRuntime) on a
-// worker stream at cfg's bind, launches the root architect of an issue of cfg's project through
-// the runtime's Spawn, and returns the issue pod as the API server holds it once the launch
-// returned.
 func launchBurstableLiveRoot(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger) *corev1.Pod {
 	t.Helper()
 	return launchLiveRoot(ctx, t, cfg, log, burstableLiveRepository, "master")
 }
 
-// launchLiveRoot is launchBurstableLiveRoot on the public repository repo, whose default branch is
-// defaultBranch (liveRootSpec), with repo the runtime's cache set.
 func launchLiveRoot(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger, repo ghrepo.Repository, defaultBranch string) *corev1.Pod {
 	t.Helper()
 	return startLiveRoots(ctx, t, cfg, log, repo, defaultBranch).launch(cfg.Project + "-1")
 }
 
-// liveRoots is the Agent Sandbox runtime a kind proof builds from its legion.yaml
-// (burstableLiveRuntime), with the public repository it launches on as its cache set, on a worker
-// stream at the file's bind that admits the boot token of each root it launches.
 type liveRoots struct {
 	ctx           context.Context
 	t             *testing.T
@@ -141,14 +116,16 @@ type liveRoots struct {
 	defaultBranch string
 	rt            *sandbox.Runtime
 	clients       *kubernetes.Clientset
+	restConfig    *rest.Config
+	listener      *stream.Listener
+	leakCheckAPI  string
+	stopRuntime   context.CancelFunc
 	prompt        string
 	mu            sync.Mutex
 	boots         map[string]claim.Token
 }
 
-// startLiveRoots runs the cluster check, creates cfg's providers Secret (putLiveProvidersSecret)
-// and builds the runtime of liveRoots from cfg.
-func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger, repo ghrepo.Repository, defaultBranch string) *liveRoots {
+func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger, repo ghrepo.Repository, defaultBranch string, options ...burstableLiveRuntimeOption) *liveRoots {
 	t.Helper()
 	k := *cfg.Runtime.Kubernetes
 	project, err := claim.ProjectToken(cfg.Project)
@@ -168,7 +145,7 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		t.Fatal(err)
 	}
 	l := &liveRoots{ctx: ctx, t: t, namespace: k.Namespace, project: project, repo: repo, defaultBranch: defaultBranch,
-		clients: clients, boots: map[string]claim.Token{}}
+		clients: clients, restConfig: rc, boots: map[string]claim.Token{}}
 	resolve := func(presented string) (claim.Token, uint64, bool, bool, error) {
 		l.mu.Lock()
 		defer l.mu.Unlock()
@@ -186,7 +163,8 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 		for range listener.Events() {
 		}
 	}()
-	if l.rt, _, err = burstableLiveRuntime(ctx, cfg, rc, listener, serveLiveLeakCheck(t), log, repo); err != nil {
+	l.listener, l.leakCheckAPI = listener, serveLiveLeakCheck(t)
+	if err := l.startRuntime(cfg, log, options...); err != nil {
 		t.Fatalf("the Sandbox runtime: %v", err)
 	}
 	l.prompt = filepath.Join(t.TempDir(), "role.md")
@@ -196,8 +174,21 @@ func startLiveRoots(ctx context.Context, t *testing.T, cfg config.Config, log *s
 	return l
 }
 
-// launch launches the root architect of issue through the runtime's Spawn and returns the issue
-// pod as the API server holds it once the launch returned.
+func (l *liveRoots) startRuntime(cfg config.Config, log *slog.Logger, options ...burstableLiveRuntimeOption) error {
+	if l.stopRuntime != nil {
+		l.stopRuntime()
+	}
+	ctx, cancel := context.WithCancel(l.ctx)
+	l.stopRuntime = cancel
+	rt, _, err := burstableLiveRuntime(ctx, cfg, l.restConfig, l.listener, l.leakCheckAPI, log, l.repo, options...)
+	if err != nil {
+		cancel()
+		return err
+	}
+	l.rt = rt
+	return nil
+}
+
 func (l *liveRoots) launch(issue string) *corev1.Pod {
 	l.t.Helper()
 	token, err := claim.NewToken(l.project, issue, claim.RoleArchitect)
@@ -225,10 +216,6 @@ func (l *liveRoots) launch(issue string) *corev1.Pod {
 	return nil
 }
 
-// putLiveProvidersSecret puts cfg's providers Secret (liveProvidersSecret) on cfg's cluster: the
-// operator's step before any pod of the project launches, since every pod mounts it. One already
-// there is an earlier driver's on the same cluster (controller-sweep-kind.sh's negative control
-// runs its driver after the proof's own), and its data is set to this one's.
 func putLiveProvidersSecret(ctx context.Context, t *testing.T, cfg config.Config, log *slog.Logger) {
 	t.Helper()
 	secret, err := liveProvidersSecret(cfg, log)
@@ -260,8 +247,6 @@ func putLiveProvidersSecret(ctx context.Context, t *testing.T, cfg config.Config
 	fmt.Printf("   providers Secret %s/%s %s: keys %v, each a placeholder\n", secret.Namespace, secret.Name, verb, slices.Sorted(maps.Keys(secret.Data)))
 }
 
-// awaitCache waits, within limit, for the repository cache of the proof's repository to be Ready
-// as the runtime's stores show it, and answers it.
 func (l *liveRoots) awaitCache(limit time.Duration) sandbox.CacheStatus {
 	l.t.Helper()
 	deadline := time.Now().Add(limit)

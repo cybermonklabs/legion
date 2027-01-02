@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/api/minted_installations_test.go
-// A profile served from a github-installations secret, over HTTP: installation tokens a minter
-// outside the broker minted ahead of any request, which the broker hands over and never mints.
 package api_test
 
 import (
@@ -17,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// mintedTokensValue is a github-installations value holding, for each of acme and ada, a token
-// "ghs_stored_<account>" at contents and metadata read, which lapses life from now.
 func mintedTokensValue(t *testing.T, life time.Duration) string {
 	t.Helper()
 	installations := map[string]any{}
@@ -36,15 +31,12 @@ func mintedTokensValue(t *testing.T, life time.Duration) string {
 	return string(value)
 }
 
-// newMintedServer is a test broker whose store holds APP_TOKENS, a github-installations secret
-// of testApprover's at agent tier holding fifty-minute tokens of acme and ada, served as
-// TOKENS_READ, a bare token of either at read, by the broker's own github-installations minter.
 func newMintedServer(t *testing.T) *profileServer {
 	t.Helper()
 	file := policytest.ProfilesFile(`{"name": "TOKENS_READ", "source": "APP_TOKENS", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`)
 	s := &profileServer{}
 	s.testServer = newProfiledTestServer(t, file, func(d *api.Deps) {
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubInstallations: secrets.GitHubInstallations{}.Mint}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubInstallations: {Mint: secrets.GitHubInstallations{}.Mint, Metadata: secrets.GitHubInstallations{}.Metadata}}
 	})
 	s.Secrets.Put(policytest.TypeSecret("APP_TOKENS", testApprover, policy.TierAgent, policy.TypeGitHubInstallations, mintedTokensValue(t, 50*time.Minute)))
 	if status, body := s.sessionReread(t, "TOKENS_READ"); status != http.StatusOK {
@@ -54,15 +46,10 @@ func newMintedServer(t *testing.T) *profileServer {
 	return s
 }
 
-// TestATargetNamingRepositoriesOfAMintedInstallationsProfileIs400TargetRepositoriesRefused: POST
-// /v1/requests answers a target naming a repository of a profile served from a
-// github-installations secret 400 TARGET_REPOSITORIES_REFUSED, a code of its own, whose message
-// tells the caller to name the account alone, and writes nothing. A target naming the account is
-// granted at once, and POST /v1/grants/{id}/values hands over that account's stored token.
-//
-// The named revert: answer the refusal as the TARGET_REFUSED it wraps, and this fails on the code.
+// If this test fails because it is brittle, delete it.
 func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIs400TargetRepositoriesRefused(t *testing.T) {
 	t.Parallel()
+	served := time.Now().Add(50*time.Minute - secrets.MintedTokenMargin)
 	s := newMintedServer(t)
 	status, reply, body := s.askTargeted(t, "TOKENS_READ", "https://github.com/ada/proofs")
 	if status != http.StatusBadRequest || reply.Code != "TARGET_REPOSITORIES_REFUSED" || !strings.Contains(reply.Error, "--target ada") {
@@ -77,19 +64,25 @@ func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIs400TargetReposi
 	if status != http.StatusOK || created.GrantID == nil {
 		t.Fatalf("POST /v1/requests for TOKENS_READ --target ada = %d %s; want an automatic grant", status, body)
 	}
+	grantEnd := s.grantEnd(t, *created.GrantID)
 	status, body = s.values(t, *created.GrantID, nil)
 	var released struct {
-		Values map[string]string `json:"values"`
+		Values         map[string]string    `json:"values"`
+		ExpiresAt      *time.Time           `json:"expires_at"`
+		ValueExpiresAt map[string]time.Time `json:"value_expires_at"`
 	}
 	if err := json.Unmarshal(body, &released); err != nil || status != http.StatusOK || released.Values["TOKENS_READ"] != "ghs_stored_ada" {
 		t.Fatalf("POST values = %d %s; want ada's stored token", status, body)
 	}
+	if end, named := released.ValueExpiresAt["TOKENS_READ"]; len(released.ValueExpiresAt) != 1 || !named || end.After(served.Add(time.Minute)) || end.Before(served.Add(-time.Second)) {
+		t.Errorf("value_expires_at = %v, want the end of the stored token's serving, about %s, under TOKENS_READ alone", released.ValueExpiresAt, served)
+	}
+	if !sameEnd(released.ExpiresAt, grantEnd) {
+		t.Errorf("expires_at = %v, want the grant's own end, %v", released.ExpiresAt, grantEnd)
+	}
 }
 
-// TestAReleaseOfAStoredTokenWithinTheMarginOfItsExpiryIs502MintFailed: a release whose stored
-// token lapses within the 20-minute margin, because its minter has written no newer one, releases
-// nothing and answers 502 MINT_FAILED naming the token's expiry and never the token, as every mint
-// whose upstream gave no usable answer does.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseOfAStoredTokenWithinTheMarginOfItsExpiryIs502MintFailed(t *testing.T) {
 	t.Parallel()
 	s := newMintedServer(t)

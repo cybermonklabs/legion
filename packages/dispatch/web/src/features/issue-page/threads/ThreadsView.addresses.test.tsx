@@ -1,9 +1,12 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import type { CommentThreadPage, CommentWithTrees, MessageThreadPage } from "@legion/contracts";
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
+import { movedThreadPage } from "../../../__tests__/comment-fixture";
+import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -12,28 +15,16 @@ import ask404Body from "./fixtures/ask-404.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import comment404Body from "./fixtures/comment-404.json";
 import commentsInBody from "./fixtures/comments-in.json";
-import message404Body from "./fixtures/message-404.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
-/**
- * The addresses of Threads (dispatch://INFRA-5704/spec#b-r-addresses, R12, R15) over the server's
- * answers captured at the stack base (`fixtures/README.md`): a row pressed, Back, Escape with no
- * caret and with one, a cold load of `/threads/<id>`, and how lookups draw in the view (the
- * record a lookup gives under its own choice, and the line for an address that names no record).
- */
-
-/** The newest thread of All's first pages, the reader's comment: a record a page holds. */
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
-/** The roots of All's message threads. */
 const MESSAGE_ROOTS = new Set(
   ((messagesInBody as unknown as MessageThreadPage).threads ?? []).map((row) => row.message.id)
 );
-/** The thread between agents, Agents' one row, which no page of All holds. */
 const AGENTS_ROW = (messagesNoneBody as unknown as MessageThreadPage).threads?.[0];
 const AGENTS = AGENTS_ROW?.message.id ?? "";
-/** An id that names nothing on the server. */
 const NOBODY = "00000000-0000-4000-8000-000000000000";
 
 const rows = () => [...document.querySelectorAll<HTMLElement>("[data-thread-row]")];
@@ -46,50 +37,36 @@ const footField = () =>
     document.querySelector<HTMLElement>('[data-thread-box="foot"]') ?? document.body
   ).getByRole("textbox");
 
-/** How many times each lookup was read, by the route. */
 interface Lookups {
   asks: number;
   comments: number;
-  messages: number;
 }
 
-/**
- * Answers R12's three lookups: the ask and the comment route each with its `404`, and the message
- * route with the thread between agents read by its root, as `GET /api/v1/messages/{id}` answers
- * a thread (its root and its replies), and its `404` for every other id. Agents' page is the
- * server's own, the thread between agents. Every other read is Threads' own (`answerThreads`).
- */
 function answerLookups(): Lookups {
-  const sent: Lookups = { asks: 0, comments: 0, messages: 0 };
+  const sent: Lookups = { asks: 0, comments: 0 };
+  const agents = movedThreadPage(messagesNoneBody as unknown as MessageThreadPage);
+  const agentsThread = agents.threads?.[0];
   answerRequests(
     http.get("/api/v1/asks/:id", () => {
       sent.asks += 1;
       return Response.json(ask404Body, { status: 404 });
     }),
-    http.get("/api/v1/comments/:id", () => {
+    http.get("/api/v1/comments/:id", ({ params }) => {
       sent.comments += 1;
-      return Response.json(comment404Body, { status: 404 });
+      return params.id === AGENTS && agentsThread !== undefined
+        ? Response.json({ comment: agentsThread.comment, replies: agentsThread.replies })
+        : Response.json(comment404Body, { status: 404 });
     }),
-    http.get("/api/v1/messages/:id", ({ params }) => {
-      sent.messages += 1;
-      return params.id === AGENTS && AGENTS_ROW !== undefined
-        ? Response.json({ message: AGENTS_ROW.message, replies: AGENTS_ROW.replies })
-        : Response.json(message404Body, { status: 404 });
-    }),
-    http.get("/api/v1/issues/:key/messages", ({ request }) =>
-      new URL(request.url).searchParams.get("person") === "none"
-        ? Response.json(messagesNoneBody)
-        : undefined
+    http.get("/api/v1/issues/:key/comments", ({ request }) =>
+      new URL(request.url).searchParams.get("person") === "none" ? Response.json(agents) : undefined
     )
   );
   return sent;
 }
 
-/** Threads at 1440 px at `path`, every read answered. */
 function drawAt(path: string, { lookups = false } = {}) {
   const window = stubWindow(1440);
   answerThreads();
-  // Answered last, so each runs before Threads' own.
   const sent = lookups ? answerLookups() : undefined;
   const drawn = drawThreads(path);
   return {
@@ -102,7 +79,6 @@ function drawAt(path: string, { lookups = false } = {}) {
   };
 }
 
-/** Presses the link of the row of `id`. */
 async function pressRow(user: UserEvent, id: string): Promise<void> {
   const row = rows().find((one) => one.getAttribute("data-thread-row") === id);
   if (row === undefined) throw new Error(`The list draws no row of ${id}.`);
@@ -179,12 +155,37 @@ describe("open, Back and Escape (R12)", () => {
     }
   });
 
+  test.each(COMPOSITION_MARKS)(
+    "an Escape that ends an IME composition in a message's box, marked by %s, leaves the caret and the words there and the record open",
+    async (_mark, composing) => {
+      const drawn = drawAt(threadsAt());
+      const user = userEvent.setup();
+      try {
+        await waitFor(() => expect(rows().length).toBe(20));
+        const message = rowIds().find((id) => id !== null && MESSAGE_ROOTS.has(id)) ?? "";
+        expect(message, "All's first rows hold no message thread").not.toBe("");
+        await pressRow(user, message);
+        await user.click(footField());
+        await user.type(footField(), "Words kept.");
+        // user-event has no form for this: it cannot mark a key as an IME composition.
+        fireEvent.keyDown(footField(), { ...composing, key: "Escape" });
+        expect(footField(), "the composition's Escape took the caret out of the box").toHaveFocus();
+        expect(footField(), "the composition's Escape took the box's words").toHaveValue(
+          "Words kept."
+        );
+        expect(record(), "the composition's Escape closed the record").toHaveAttribute(
+          "data-thread-record",
+          message
+        );
+        expect(drawn.address()).toBe(threadsAt(message));
+      } finally {
+        drawn.done();
+      }
+    }
+  );
+
   test("a cold load of /threads/<id> that All's first pages hold opens the record with its row drawn, and sends no lookup", async () => {
-    const lookups = [
-      spyOn(api, "getAsk"),
-      spyOn(api, "getComment"),
-      spyOn(api, "getMessageThread"),
-    ];
+    const lookups = [spyOn(api, "getAsk"), spyOn(api, "getComment")];
     const drawn = drawAt(threadsAt(FIRST));
     try {
       await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", FIRST));
@@ -220,20 +221,49 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       expect(sent, "a lookup went before All's first pages answered").toEqual({
         asks: 0,
         comments: 0,
-        messages: 0,
       });
       asks.resolve();
       await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", AGENTS));
       expect(choice(THREADS_WORDS.choices.agents)).toHaveAttribute("aria-pressed", "true");
       await waitFor(() => expect(rowIds(), "Agents draws no row of the record").toEqual([AGENTS]));
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      expect(sent, "a lookup was sent other than once").toEqual({
-        asks: 1,
-        comments: 1,
-        messages: 1,
-      });
+      expect(sent, "a lookup was sent other than once").toEqual({ asks: 1, comments: 1 });
     } finally {
       asks.resolve();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("a thread between agents that no page of All holds and whose quoted post was deleted opens under All", async () => {
+    const window = stubWindow(1440);
+    answerThreads();
+    answerLookups();
+    const thread = movedThreadPage(messagesNoneBody as unknown as MessageThreadPage).threads?.[0];
+    const [answer, ...later] = thread?.replies ?? [];
+    if (thread === undefined || answer === undefined) throw new Error("The page holds no answer.");
+    const quoting: CommentWithTrees = {
+      ...answer,
+      reply_block: {
+        block_id: "b1",
+        deleted_at: answer.created_at,
+        node: `comment/${AGENTS}#b1`,
+        quote_withheld: true,
+        removed: true,
+        text: "",
+      },
+    };
+    answerRequests(
+      http.get("/api/v1/comments/:id", () =>
+        Response.json({ comment: thread.comment, replies: [quoting, ...later] })
+      )
+    );
+    const drawn = drawThreads(threadsAt(AGENTS));
+    try {
+      await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", AGENTS));
+      await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
+      expect(choice(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
+    } finally {
       drawn.done();
       window.restore();
     }
@@ -248,7 +278,7 @@ describe("lookups in the view: record and line (R12, R15)", () => {
         )
       );
       expect(record()).toBeNull();
-      expect(drawn.sent).toEqual({ asks: 1, comments: 1, messages: 1 });
+      expect(drawn.sent).toEqual({ asks: 1, comments: 1 });
     } finally {
       drawn.done();
     }
@@ -257,7 +287,6 @@ describe("lookups in the view: record and line (R12, R15)", () => {
   test("the line for an address that names no record stays drawn while an event reads the list's pages again, and no lookup is sent again", async () => {
     const drawn = drawAt(threadsAt(NOBODY), { lookups: true });
     const asks = Promise.withResolvers<void>();
-    // The text of the main column at each moment it drew something other than the line.
     const gone: string[] = [];
     const watch = new MutationObserver(() => {
       const text = main()?.textContent ?? "";
@@ -266,7 +295,6 @@ describe("lookups in the view: record and line (R12, R15)", () => {
     try {
       await waitFor(() => expect(main()).toHaveTextContent(ANSWER_LINES.threads_not_found));
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      // The asks' pages read again are held until the case answers them.
       let asksRead = 0;
       answerRequests(
         http.get("/api/v1/issues/:key/asks", async () => {
@@ -276,7 +304,6 @@ describe("lookups in the view: record and line (R12, R15)", () => {
         })
       );
       watch.observe(document.body, { characterData: true, childList: true, subtree: true });
-      // An ask event of the issue reads the asks' pages again (`api/event-refresh.ts`).
       await act(async () => {
         void drawn.client.invalidateQueries({ queryKey: ["asks", KEY] });
       });
@@ -290,7 +317,7 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
       expect(gone, "the main column drew no line for a moment").toEqual([]);
       expect(main()).toHaveTextContent(ANSWER_LINES.threads_not_found);
-      expect(drawn.sent).toEqual({ asks: 1, comments: 1, messages: 1 });
+      expect(drawn.sent).toEqual({ asks: 1, comments: 1 });
     } finally {
       watch.disconnect();
       asks.resolve();
@@ -304,7 +331,7 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       await waitFor(() => expect(main()).toHaveTextContent(ANSWER_LINES.threads_not_found));
       await waitFor(() => expect(rows().length).toBe(20));
       await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
-      expect(drawn.sent).toEqual({ asks: 0, comments: 0, messages: 0 });
+      expect(drawn.sent).toEqual({ asks: 0, comments: 0 });
     } finally {
       drawn.done();
     }

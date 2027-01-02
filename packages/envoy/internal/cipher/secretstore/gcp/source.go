@@ -1,8 +1,3 @@
-// The sources the GCP writer takes its credential from, in the order it tries them (newWriter): a
-// token or a credentials file the environment names, then a gcloud configuration or login it
-// chooses, then a file the person set up, then the active gcloud login, then the machine's own
-// identity. A source that is absent is skipped; one that is present but fails stops the command.
-
 package gcp
 
 import (
@@ -16,27 +11,17 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// gcpSource is one Google credential source, in the order newWriter tries them.
 type gcpSource int
 
 const (
-	// sourceLentToken is the access token CLOUDSDK_AUTH_ACCESS_TOKEN holds.
 	sourceLentToken gcpSource = iota
-	// sourceCredentialsFile is the credentials file GOOGLE_APPLICATION_CREDENTIALS names.
 	sourceCredentialsFile
-	// sourceChosenGcloud is the gcloud configuration CLOUDSDK_ACTIVE_CONFIG_NAME names, or the
-	// gcloud login CLOUDSDK_CORE_ACCOUNT names.
 	sourceChosenGcloud
-	// sourceWellKnownFile is gcloud's application_default_credentials.json
-	// (wellKnownCredentialsFile).
 	sourceWellKnownFile
-	// sourceActiveGcloud is the login of gcloud's active configuration.
 	sourceActiveGcloud
-	// sourceMetadata is the machine's own service account, as the metadata server names it.
 	sourceMetadata
 )
 
-// name is how a refusal that found no source names s.
 func (s gcpSource) name() string {
 	switch s {
 	case sourceLentToken:
@@ -55,10 +40,6 @@ func (s gcpSource) name() string {
 	return "an unknown source"
 }
 
-// gcloudConfigDir is gcloud's own configuration directory, where gcloud itself looks for it
-// (googlecloudsdk/core/config.py): a non-empty CLOUDSDK_CONFIG, else %APPDATA%\gcloud on Windows
-// and $HOME/.config/gcloud elsewhere; "" where none of those is set. Go's own Application
-// Default Credentials lookup ignores CLOUDSDK_CONFIG, so it is read here rather than there.
 func gcloudConfigDir() string {
 	if dir := os.Getenv("CLOUDSDK_CONFIG"); dir != "" {
 		return dir
@@ -75,9 +56,6 @@ func gcloudConfigDir() string {
 	return ""
 }
 
-// WellKnownCredentialsFile is the Application Default Credentials file
-// `gcloud auth application-default login` writes, in gcloudConfigDir; "" where there is no such
-// directory.
 func WellKnownCredentialsFile() string {
 	dir := gcloudConfigDir()
 	if dir == "" {
@@ -86,11 +64,6 @@ func WellKnownCredentialsFile() string {
 	return filepath.Join(dir, "application_default_credentials.json")
 }
 
-// wellKnownCredentialsName is the well-known credentials file as a message names it: by the
-// setting or default its directory comes from, never by its path. The file holds a credential,
-// and CLOUDSDK_CONFIG, the setting that names its directory, is where a person who pasted the
-// credential itself puts it: a value that is no directory (too long a name, or a file) is not
-// absent, so the file is read, and its refusal would otherwise print the value.
 func wellKnownCredentialsName() string {
 	const file = "the well-known credentials file (application_default_credentials.json in "
 	switch {
@@ -103,8 +76,6 @@ func wellKnownCredentialsName() string {
 	}
 }
 
-// gcloudConfigurations is the name of every gcloud configuration gcloudConfigDir holds
-// (configurations/config_<name>), sorted; none where it holds none or cannot be read.
 func gcloudConfigurations() []string {
 	dir := gcloudConfigDir()
 	if dir == "" {
@@ -124,8 +95,6 @@ func gcloudConfigurations() []string {
 	return names
 }
 
-// gcloudConfigurationList is gcloudConfigurations for a sentence: the names joined with commas,
-// or "none".
 func gcloudConfigurationList() string {
 	if names := gcloudConfigurations(); len(names) > 0 {
 		return strings.Join(names, ", ")
@@ -133,17 +102,6 @@ func gcloudConfigurationList() string {
 	return "none"
 }
 
-// gcloudConfigurationAccount is the account the gcloud configuration name itself names: the
-// [core] account property of its file in gcloudConfigDir, as gcloud's configparser reads it
-// (`key = value` or `key: value`, `#` and `;` comments); "" where it names none. It is read from
-// the file, not from `gcloud config list`, which on a Compute Engine VM answers a configuration
-// that names no account with the metadata server's service account (gcloud's core/account
-// callback), so a person's empty configuration would read as the machine's: measured on a
-// developer's Compute Engine VM on 2026-11-15, where `config list --configuration=<name>` for a
-// person's configuration named the VM's account and `config configurations describe <name>` named
-// none. A file it cannot read is an error, with the system's reason alone (redact.File): the name
-// is one this machine holds (newWriter refuses any other first), and the path is gcloud's
-// directory's.
 func gcloudConfigurationAccount(name string) (string, error) {
 	data, err := os.ReadFile(filepath.Join(gcloudConfigDir(), "configurations", "config_"+name))
 	if err != nil {
@@ -165,9 +123,6 @@ func gcloudConfigurationAccount(name string) (string, error) {
 	return account, nil
 }
 
-// activeGcloudConfiguration is the configuration gcloud runs under when nothing names one: the
-// name active_config holds in gcloudConfigDir, else default, as gcloud itself reads it
-// (googlecloudsdk/core/configurations/named_configs.py).
 func activeGcloudConfiguration() string {
 	if dir := gcloudConfigDir(); dir != "" {
 		if data, err := os.ReadFile(filepath.Join(dir, "active_config")); err == nil {

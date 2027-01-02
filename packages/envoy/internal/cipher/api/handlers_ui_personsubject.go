@@ -1,8 +1,3 @@
-// handlers_ui_personsubject.go: POST /v1/person-subjects/revoke, the route Dispatch's server
-// calls when another Google account takes an address it holds for a person. Part of the
-// routes a listed service calls with its own ServiceAccount token (accountAuth), relaying what
-// Dispatch decided: the token proves which service is calling, and the service names the address,
-// the account that no longer holds it and the account that does.
 package api
 
 import (
@@ -49,6 +44,9 @@ type personSubjectRevokedResponse = wire.PersonSubjectRevokedResponse
 // recorded for that account under the address, so it signs in and approves there again. It lifts
 // nothing else, and only a caller that relays decisions (relaysDecisions), the power that recorded
 // the refusal, can lift one.
+//
+// The line it logs names the key thumbprint of each sign-in it ended, for the same use as the line of
+// one sign-in's revoke (revokePersonSignIn). A repeat ended none, so its line names none.
 func (s *server) revokePersonSubject(w http.ResponseWriter, r *http.Request, callerName string) {
 	var body revokePersonSubjectBody
 	if !readJSON(w, r, &body, "INVALID_REVOKE") {
@@ -84,7 +82,6 @@ func (s *server) revokePersonSubject(w http.ResponseWriter, r *http.Request, cal
 		writeInternal(w, "revoke person subject", err)
 		return
 	}
-	// The accounts are the caller's word, of any length, so each line cuts them (answer.ClipFields).
 	if revoked.SupersededBy != nil {
 		slog.Warn("person subject revocation superseded: a later replacement at the address has been applied, so this one changed nothing",
 			answer.ClipFields([]any{"caller", callerName, "person", person, "issuer", issuer, "subject", body.Subject,
@@ -94,7 +91,7 @@ func (s *server) revokePersonSubject(w http.ResponseWriter, r *http.Request, cal
 	}
 	slog.Info("person subject revocation relayed", answer.ClipFields([]any{"caller", callerName, "person", person, "issuer", issuer,
 		"subject", body.Subject, "holder_subject", body.HolderSubject, "session_generation", *body.SessionGeneration,
-		"signins", revoked.SignIns, "machine_logins", revoked.MachineLogins, "tokens_ended", revoked.Tokens,
+		"signins", revoked.SignIns, "thumbprints", revoked.Thumbprints, "machine_logins", revoked.MachineLogins, "tokens_ended", revoked.Tokens,
 		"approval_sessions", revoked.ApprovalSessions})...)
 	writeJSON(w, http.StatusOK, personSubjectRevokedResponse{
 		State: wire.PersonSubjectRevoked, SignIns: revoked.SignIns, MachineLogins: revoked.MachineLogins, TokensEnded: revoked.Tokens,

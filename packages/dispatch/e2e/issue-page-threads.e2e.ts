@@ -1,13 +1,17 @@
-/** What each thread of an issue lists under is the server's decision: which threads a person wrote
+/** @stack real
+ *  What each thread of an issue lists under is the server's decision: which threads a person wrote
  *  in or no person wrote in (`person=`), each thread's last activity and its page position
  *  (`order=activity`, `before`, `remaining`), which threads the reader wrote in and has not read
  *  (`me/replies` and its read marks), the reader's last read of the issue and the event log past
  *  it, and the records each write the rows send is stored as, which a recording would freeze. */
 
-import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
-import type { Locator, Page, Response } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+
+import { DISPATCH_WRITING_BOXES, type LiveServerFrame } from "@legion/contracts";
+import type { Locator, Page, Response, Route } from "@playwright/test";
 
 import { plainDelivery } from "../web/src/features/conversation/delivery";
+import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   CONTROL_LABELS,
@@ -15,21 +19,33 @@ import {
   PRESET_NAMES,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
-import { buildIssuePath } from "../web/src/features/refs/routes";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
+  changeIssueStatus,
   createComment,
   createIssue,
   createMessage,
+  createProject,
+  deleteComment,
+  editArtifact,
+  editComment,
   getAsk,
   getComment,
-  getMessage,
+  getIssue,
   listComments,
+  putIssueState,
+  resolveComment,
 } from "./api";
 import { literal } from "./dashboard-support";
-import { nextFrames } from "./frames";
+import { readsBlocks } from "./document-reads";
+import { documentEditor, expectMark, markSpan } from "./editor";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { afterPress, holdEnter, holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { replyRowId } from "./inbox-threads";
 import {
+  closeDetails,
   contentsPane,
   gotoIssue,
   issuePage,
@@ -38,6 +54,8 @@ import {
   openMenu,
   phase,
   presetChooser,
+  presetMenu,
+  presetMenuItem,
   presetRow,
   presetToggles,
   viewportAt,
@@ -53,9 +71,11 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { pinsList } from "./issue-page-h";
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
+import { withIssuePage } from "./issue-page-option";
 import {
   agentsPages,
   allFirstPages,
@@ -109,6 +129,7 @@ import {
   seedParties,
   seedThreads,
   showNextControl,
+  TESTER,
   THREADS,
   type ThreadRecord,
   type ThreadsSeed,
@@ -123,89 +144,71 @@ import {
   threadsView,
   waitingPages,
 } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
+import { isLiveSocket } from "./live-socket-watch";
+import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
+import { sqlLiteral } from "./seed";
+import { settingsDrawn } from "./settings-drawn";
+import { settledState } from "./settled";
 import { expect, test } from "./test";
-import { type ApiRequest, expectLoadSettled, watchApiRequests } from "./traffic";
+import {
+  type ApiRequest,
+  expectNothingLater,
+  expectQueriesSettled,
+  watchApiRequests,
+  watchLoad,
+} from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
-/**
- * The Threads view of the new issue page (dispatch://INFRA-5704), read on the real stack. Each
- * row is one row of the Verification document's "The browser file", under its title, and each
- * reading the Verification document's "Owed" paragraph lists is a `test.skip` of its own, tagged
- * `@owed`, with an annotation naming the work it waits for.
- *
- * Each row but row 14 turns the new page on with `phase` (`e2e/issue-page.ts`, which calls
- * `withIssuePage`), seeds its own issue under a fresh project key (`seedThreads`), and reads what
- * it expects from the server's records through the API (`e2e/issue-page-threads.ts`), never
- * from a count written here. Each row's first reading of Threads is an assertion of its own, so
- * at the stack base, which draws no Threads, each row fails there and not on its deadline.
- *
- * The rows read the view only through the contract `e2e/issue-page-threads.ts` states. Rows
- * tagged `@phone` also run in the `iphone` project at its own viewport; the others read 1440 px
- * and, where R2 names it, 390 px.
- */
-
-/** The widths the rows read, the width from which the view row is a toolbar of toggles
- *  (`IssuePresets.tsx`), and the width from which the list and the main column stand side by
- *  side (R2). */
 const DESKTOP_WIDTH = 1440;
 const PHONE_WIDTH = 390;
 const TOOLBAR_FROM = 1280;
 const SIDE_BY_SIDE_FROM = 1024;
 
-/** The widths R2 holds the view to one direction of scrolling at. */
 const SCROLL_WIDTHS = [320, 390, 1024, 1440, 1920] as const;
 
-/** The most requests under `/api/` a cold load sends (R15, root R21). */
 const COLD_LOAD_AT_MOST = 40;
 
-/** The widths a row reads in the project it runs in: the phone's alone in the `iphone`
- *  project, and both in the desktop one. */
 function rowWidths(): number[] {
   return test.info().project.name === "iphone" ? [PHONE_WIDTH] : [DESKTOP_WIDTH, PHONE_WIDTH];
 }
 
-/** The seed with the second issue, for the rows that read it. */
 function seedWithSecond(): Promise<ThreadsSeed> {
   return seedThreads({ second: true });
 }
 
-/** The seed with New thread's parties: the planner live and the reviewer's stopped role. */
 async function seedWithParties(): Promise<ThreadsSeed> {
   const seed = await seedThreads();
   await seedParties(seed);
   return seed;
 }
 
-/** The URL of `path`, as a pattern a page's address ends with. */
 function endsWith(path: string): RegExp {
   return new RegExp(`${literal(path)}$`);
 }
 
-/** The names of the view row's controls, in the order drawn: the toggles' names from 1280 px up,
- *  and the names of the one control's menu items below. */
 async function viewRowNames(page: Page): Promise<string[]> {
   await presetRow(page).waitFor();
-  // The view row is mounted and chooses toggles or one chooser synchronously from viewport width.
   if ((await presetChooser(page).count()) === 0) {
     return (await presetToggles(page).locator("[data-preset-name]").allTextContents()).map((name) =>
       name.trim()
     );
   }
   await presetChooser(page).click();
-  const names = await openMenu(page).evaluate((menu) =>
-    [...menu.querySelectorAll('[role="menuitemradio"]')].map((item) => {
-      const nameId = (item.getAttribute("aria-labelledby") ?? "").split(" ")[0] ?? "";
-      return (document.getElementById(nameId)?.textContent ?? "").trim();
+  const names = await presetMenu(page).evaluate((menu) =>
+    [...menu.querySelectorAll('input[type="radio"]')].map((radio) => {
+      const choice = radio.closest("label")?.cloneNode(true);
+      if (!(choice instanceof Element)) return "";
+      for (const signal of choice.querySelectorAll("[data-signal]")) signal.remove();
+      return (choice.textContent ?? "").trim();
     })
   );
   await page.keyboard.press("Escape");
   return names;
 }
 
-/** Fails unless the Threads control carries `count` in R1's words: as its description from
- *  1280 px up, and in its menu item's name below. */
 async function expectThreadsCount(page: Page, width: number, count: number): Promise<void> {
   const at = `at ${width} px`;
   if (width >= TOOLBAR_FROM) {
@@ -227,9 +230,6 @@ async function expectThreadsCount(page: Page, width: number, count: number): Pro
   await expect(openMenu(page)).toHaveCount(0);
 }
 
-/** Fails where Threads draws what R1 leaves out of it: the outline, the Contents pane, the
- *  children's section, the three sentences, a version control, and the foot's box and read mark
- *  (R16). */
 async function expectOnlyThreads(page: Page, where: string): Promise<void> {
   await expect(tree(page), `${where} draws the outline`).toHaveCount(0);
   await expect(contentsPane(page), `${where} draws the Contents pane`).toHaveCount(0);
@@ -253,9 +253,6 @@ async function expectOnlyThreads(page: Page, where: string): Promise<void> {
   await expect(outlineEnd(page), `${where} draws the issue's read mark`).toHaveCount(0);
 }
 
-/** Fails unless R2's layout holds at `width` with the record `id` opened and closed: from
- *  1024 px up the list at the left and the main column beside it, with its one line and then the
- *  record; below, the list alone, then the record alone with the control back to the list. */
 async function expectLayout(page: Page, key: string, width: number, id: string): Promise<void> {
   const at = `at ${width} px`;
   await expect(threadsList(page), `Threads draws no list ${at}`).toBeVisible();
@@ -296,7 +293,6 @@ async function expectLayout(page: Page, key: string, width: number, id: string):
   await expect(openedRecord(page)).toHaveCount(0);
 }
 
-/** The id of the record a `201` answer holds. */
 async function createdId(response: Response): Promise<string> {
   const body: unknown = await response.json();
   if (typeof body !== "object" || body === null || !("id" in body) || typeof body.id !== "string") {
@@ -305,8 +301,6 @@ async function createdId(response: Response): Promise<string> {
   return body.id;
 }
 
-/** Fails where an element of the view scrolls sideways or the page is wider than its viewport
- *  (R2, root R18). */
 async function expectOneDirection(page: Page, where: string): Promise<void> {
   const sideways = await threadsView(page).evaluate((view) =>
     [view, ...view.querySelectorAll("*")]
@@ -323,14 +317,11 @@ async function expectOneDirection(page: Page, where: string): Promise<void> {
   await assertPageFits(page);
 }
 
-/** Presses `t` and then `t`, with the focus on the page itself. */
 async function chordTT(page: Page): Promise<void> {
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("t");
+  await pressChord(page, "t", "t");
 }
 
-/** Every record of every thread of All, by the record's id. */
 async function recordsById(
   key: string
 ): Promise<ReadonlyMap<string, { readonly record: ThreadRecord; readonly thread: ServerThread }>> {
@@ -341,12 +332,10 @@ async function recordsById(
   return records;
 }
 
-/** The ids of each page's rows. */
 function pageIds(pages: readonly ChoicePage[]): string[][] {
   return pages.map((page) => page.rows.map((record) => record.id));
 }
 
-/** Waits for the answer to `method` on `path` (a path with no query), and answers it. */
 function answerTo(page: Page, method: string, path: string) {
   return page.waitForResponse(
     (response) =>
@@ -354,8 +343,6 @@ function answerTo(page: Page, method: string, path: string) {
   );
 }
 
-/** Writes `words` into the box `box` and sends it, and answers the id of the record the server
- *  stored and the body the page sent, read from the `POST` to `path`. */
 async function sendFromBox(
   page: Page,
   box: Locator,
@@ -372,26 +359,16 @@ async function sendFromBox(
   return { id: await createdId(response), sent };
 }
 
-/** The GETs of `requests` that read one thread of `ids` through its own route, as Dashboard's
- *  thread item reads it (`threadQuery`): an ask, a comment thread or an issue message. */
-function threadReads(
-  requests: readonly ApiRequest[],
-  key: string,
-  ids: ReadonlySet<string>
-): string[] {
+function threadReads(requests: readonly ApiRequest[], ids: ReadonlySet<string>): string[] {
   return requests
     .filter((sent) => sent.method === "GET")
     .map((sent) => new URL(sent.path, "http://dispatch").pathname)
     .filter((path) => {
-      const id =
-        /^\/api\/v1\/(?:asks|comments)\/([^/]+)$/.exec(path)?.[1] ??
-        new RegExp(`^/api/v1/issues/${literal(key)}/messages/([^/]+)$`).exec(path)?.[1];
+      const id = /^\/api\/v1\/(?:asks|comments)\/([^/]+)$/.exec(path)?.[1];
       return id !== undefined && ids.has(id);
     });
 }
 
-/** The entries of `record` in the order an opened record draws them: each reply after the entry
- *  it answers and that entry's earlier replies, with its depth (R9). */
 function preorder(record: ThreadRecord): { readonly id: string; readonly depth: number }[] {
   const children = new Map<string, ThreadRecord["entries"][number][]>();
   for (const entry of record.entries.slice(1)) {
@@ -408,8 +385,6 @@ function preorder(record: ThreadRecord): { readonly id: string; readonly depth: 
   return order.filter((entry) => !entry.id.includes("#"));
 }
 
-/** Fails unless the opened record draws `record`'s entries in R9's order and depth, each reply to
- *  the right of the entry it answers, each with its time. */
 async function expectEntriesDrawn(page: Page, record: ThreadRecord, where: string): Promise<void> {
   const expected = preorder(record);
   const drawn = await drawnEntries(page);
@@ -435,8 +410,6 @@ async function expectEntriesDrawn(page: Page, record: ThreadRecord, where: strin
   }
 }
 
-/** Every text of the view that is no value: each visible text node outside `[data-author-text]`
- *  and `time`, and each placeholder. */
 function viewWords(page: Page): Promise<string[]> {
   return threadsView(page).evaluate((view) => {
     const found: string[] = [];
@@ -455,14 +428,7 @@ function viewWords(page: Page): Promise<string[]> {
   });
 }
 
-// =============================================================================================
-// Row 1
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then at each width four loads with the view row's presses and
-// chords, a record opened and closed and Dashboard read at rest; at 1440 px a reply target held in
-// Conversation, each counted thread opened until its read mark is written, and five widths read
-// for scrolling.
 test("Threads is the control after Decisions, a press or t t opens and closes it, and its count is the rows of Waiting on me @phone", async ({
   browser,
 }) => {
@@ -476,8 +442,8 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       const at = `at ${width} px`;
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, presetPath(key, "conversation"));
+      await expectOpeningLanded(page);
 
-      // R1: the control after Decisions, named Threads, in root R2's order.
       const names = await viewRowNames(page);
       expect(
         names.slice(
@@ -487,11 +453,8 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
         `the view row ${at} holds no control named Threads right after Decisions`
       ).toEqual([PRESET_NAMES.decisions, THREADS]);
 
-      // Its count is the rows of Waiting on me, in R1's words, and not the read's total, which
-      // holds the daemon's thread.
       await expectThreadsCount(page, width, counted);
 
-      // A press opens Threads at its own address, with All on, and nothing R1 leaves out.
       await pressThreads(page);
       await expect(page, `the Threads control ${at} did not open /threads`).toHaveURL(
         endsWith(threadsPath(key))
@@ -505,26 +468,19 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
       await expectRowsDrawn(page, `Threads ${at}`);
       await expectOnlyThreads(page, `Threads at rest ${at}`);
 
-      // R2: the list and the record side by side from 1024 px, and in turn below.
       await expectLayout(page, key, width, firstRecord);
 
-      // A press while Threads is on returns to Conversation. The one control's menu keeps the
-      // view that is on when its item is chosen, so below 1280 px the Conversation item is the
-      // press that leaves Threads.
       if (width >= TOOLBAR_FROM) {
         await threadsToggle(page).click();
       } else {
         await presetChooser(page).click();
-        await openMenu(page)
-          .getByRole("menuitemradio", { name: new RegExp(`^${PRESET_NAMES.conversation}( |$)`) })
-          .click();
+        await presetMenuItem(page, "conversation").click();
       }
       await expect(page, `the press that leaves Threads ${at} did not open Conversation`).toHaveURL(
         endsWith(presetPath(key, "conversation"))
       );
       await expect(threadsView(page), `Conversation ${at} draws Threads`).toHaveCount(0);
 
-      // t t does what a press does: it opens Threads, and again returns to Conversation.
       if (width >= TOOLBAR_FROM) await expectOpeningLanded(page);
       await chordTT(page);
       await expect(page, `t t did not open Threads ${at}`).toHaveURL(endsWith(threadsPath(key)));
@@ -534,10 +490,6 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
         endsWith(presetPath(key, "conversation"))
       );
 
-      // R16: Dashboard at rest draws neither the box at the foot nor the issue's read mark. B
-      // holds Dashboard and INFRA-5702's fix of its foot, so a row that read this alone would
-      // pass at B; read here, once R1's control is proved, the row fails at B on its own
-      // assertion, as c-before-after asks of every row but row 14.
       await gotoIssue(page, presetPath(key, "dashboard"));
       await expectActivePreset(page, PRESET_NAMES.dashboard);
       await expect(composer(page), `Dashboard at rest draws the box ${at}`).toBeHidden();
@@ -546,7 +498,6 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     if (test.info().project.name === "iphone") return;
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
 
-    // R16: a reply target held in Conversation draws no box in Threads.
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
     const remark = await focusRow(page, seed.comments.remark);
@@ -560,8 +511,6 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     ).toBeHidden();
     await expect(outlineEnd(page), "Threads draws the read mark with a held target").toHaveCount(0);
 
-    // R2: one direction of scrolling from 320 px to 1920 px, with the list and with the record
-    // whose root's first line is the longest.
     for (const width of SCROLL_WIDTHS) {
       await page.setViewportSize(viewportAt(width));
       await loadThreads(page, key);
@@ -573,15 +522,33 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     }
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
 
-    // The count draws nothing at 0: each counted thread opened, its newest record first, until
-    // the read mark is written.
+    await page.clock.install();
     const records = await recordsById(key);
     const threads = new Map([...records.values()].map(({ thread }) => [thread.id, thread]));
     for (const row of waiting.rows) {
       const newest = threads.get(row.thread_id)?.records[0];
       expect(newest, `${row.thread_id} of Waiting on me is in no page of All`).toBeDefined();
-      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`);
+      let answered = false;
+      const marked = answerTo(page, "PUT", `/api/v1/me/threads/${row.thread_id}/read`).then(
+        (response) => {
+          answered = true;
+          return response;
+        }
+      );
       await loadThreads(page, key, newest?.id);
+      await expect(openedRecord(page).locator("[data-thread-read]").first()).toBeAttached();
+      await expect
+        .poll(
+          async () => {
+            if (!answered) await page.clock.runFor(DWELL_MS);
+            return answered;
+          },
+          {
+            intervals: [50, 50, 100, 100, 250],
+            message: `the read mark of ${row.thread_id} was not written`,
+          }
+        )
+        .toBe(true);
       await marked;
     }
     await gotoIssue(page, presetPath(key, "conversation"));
@@ -593,13 +560,8 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
   });
 });
 
-// =============================================================================================
-// Row 2
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then every page of All drawn and read against every page of the
-// three routes.
-test("All merges the three pages by last activity, 20 at a time, and says how many are left", async ({
+test("All merges the two pages by last activity, 20 at a time, and says how many are left", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -628,7 +590,6 @@ test("All merges the three pages by last activity, 20 at a time, and says how ma
     const every = drawn.pages.flat();
     expect(new Set(every).size, "All draws a record on two pages").toBe(every.length);
 
-    // What All holds and leaves out (R3).
     expect(every, "All draws no row of the open ask").toContain(seed.asks.open);
     expect(every.indexOf(seed.messages.second), "All puts the unread first").toBeLessThan(
       every.indexOf(seed.messages.first)
@@ -644,12 +605,7 @@ test("All merges the three pages by last activity, 20 at a time, and says how ma
   });
 });
 
-// =============================================================================================
-// Row 3
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed with the resolved question, then every page of Waiting on me, Mine
-// and Agents drawn, each read against its own route's pages and the requests the page sent.
 test("Mine, Waiting on me and Agents each list their own threads from their own reads", async ({
   browser,
 }) => {
@@ -657,22 +613,17 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
   const seedWithResolvedQuestion = () => seedThreads({ resolved: true });
   await phase(browser, seedWithResolvedQuestion, async (page, seed) => {
     const key = seed.key;
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
     expect(
       await threadsView(page).locator(SELECTORS.choices).getByRole("button").allTextContents(),
       "the four choices are not drawn in R2's order"
     ).toEqual(CHOICE_ORDER.map((choice) => CHOICES[choice]));
-    await expectLoadSettled(reads);
+    await expectNothingLater(page, reads, () => expectRowsDrawn(page, "All"));
     const held = await allFirstPages(key);
 
-    // Waiting on me: the rows of `me/replies` less the daemon's, in the route's order, each
-    // drawn from a page the view holds, else from its thread's own read.
     const waiting = await waitingPages(key, seed.project);
-    // The resolved question: the route lists it by its newest reply, below the reader's remark,
-    // while its resolution, newer than every other entry of either thread, makes its last
-    // activity the newer, so the route's order and last activity's order differ.
     const resolved = seed.asks.resolved ?? "";
     const routeOrder = waiting.rows.map((row) => row.thread_id);
     expect(routeOrder, "the route lists no row of the reader's remark").toContain(
@@ -719,21 +670,21 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     expect(waitingIds, "Waiting on me draws the Legion daemon's thread").not.toContain(
       seed.messages.daemon
     );
-    await expectLoadSettled(reads);
+    await expectNothingLater(page, reads, () =>
+      expect(threadsView(page).locator(SELECTORS.choices)).toBeVisible()
+    );
     const unheld = new Set(
       waiting.rows.map((row) => row.thread_id).filter((thread) => !held.has(thread))
     );
     expect(
-      threadReads(reads.requests, key, new Set(waiting.rows.map((row) => row.thread_id))).sort(),
+      threadReads(reads.requests, new Set(waiting.rows.map((row) => row.thread_id))).sort(),
       "Waiting on me reads a thread a page of All holds, or reads a thread twice"
-    ).toEqual(threadReads(reads.requests, key, unheld).sort());
+    ).toEqual(threadReads(reads.requests, unheld).sort());
     expect(
-      threadReads(reads.requests, key, unheld).length,
+      threadReads(reads.requests, unheld).length,
       "Waiting on me does not read each thread no page holds once"
     ).toBe(Math.min(unheld.size, 20));
 
-    // Mine: the three pages with `author=` the reader, less the records the reader did not
-    // write in, 20 rows a page while 20 are left.
     const mine = await minePages(key);
     reads.reset();
     await pickChoice(page, "mine");
@@ -766,13 +717,12 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     const authored = reads.requests
       .filter((sent) => sent.method === "GET")
       .map((sent) => new URL(sent.path, "http://dispatch"))
-      .filter((url) => /\/(comments|messages|asks)$/.test(url.pathname));
+      .filter((url) => /\/(comments|asks)$/.test(url.pathname));
     expect(
       authored.length > 0 && authored.every((url) => url.searchParams.get("author") === READER),
       "Mine reads a page with no author="
     ).toBe(true);
 
-    // Agents: `messages?person=none` alone, and the thread between agents alone.
     const agents = await agentsPages(key);
     reads.reset();
     await pickChoice(page, "agents");
@@ -780,37 +730,30 @@ test("Mine, Waiting on me and Agents each list their own threads from their own 
     expect(agentsDrawn.pages, "Agents is not the route's threads between agents").toEqual(
       pageIds(agents)
     );
-    expect(agentsDrawn.pages.flat(), "Agents holds other than the thread between agents").toEqual([
-      seed.messages.agents,
-    ]);
+    expect(agentsDrawn.pages.flat(), "Agents lacks the thread between agents").toContain(
+      seed.messages.agents
+    );
     const routes = reads.requests
       .filter((sent) => sent.method === "GET")
       .map((sent) => new URL(sent.path, "http://dispatch"));
     expect(
       routes.some(
         (url) =>
-          url.pathname === `/api/v1/issues/${key}/messages` &&
+          url.pathname === `/api/v1/issues/${key}/comments` &&
           url.searchParams.get("person") === "none"
       ),
       "Agents sends no read with person=none"
     ).toBe(true);
     expect(
       routes.filter(
-        (url) =>
-          /\/(comments|asks)$/.test(url.pathname) && url.searchParams.get("person") === "none"
+        (url) => /\/asks$/.test(url.pathname) && url.searchParams.get("person") === "none"
       ),
-      "a read of comments or asks carries person=none"
+      "a read of asks carries person=none"
     ).toEqual([]);
   });
 });
 
-// =============================================================================================
-// Row 4
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed with the second issue's 205 events, then at each width every page of
-// All drawn and every row read against the server's records, a record opened, and the second
-// issue's list read.
 test("each row draws its kind, its first line, who is in it, its last activity and its count of new writes @phone", async ({
   browser,
 }) => {
@@ -823,7 +766,6 @@ test("each row draws its kind, its first line, who is in it, its last activity a
       await loadThreads(page, key);
       await drawEveryPage(page, `All ${at}`);
       const [records, reads] = await Promise.all([recordsById(key), markReads(key)]);
-      // Every page of All has already settled in drawEveryPage above before this read runs.
       const drawn = await drawnRows(page);
       for (const row of drawn) {
         const known = records.get(row.id);
@@ -846,14 +788,12 @@ test("each row draws its kind, its first line, who is in it, its last activity a
         expect(row.mark, `${where} counts other than its new writes`).toBe(expected.mark);
       }
 
-      // The marks the Verification document names.
       const markOfRow = (id: string) => drawn.find((row) => row.id === id)?.mark ?? null;
       if (width === rowWidths()[0]) {
         expect(markOfRow(seed.messages.first), "the first message thread's mark").toBe("2");
       }
       expect(markOfRow(seed.messages.third), "the third message thread's mark").toBe("1");
       expect(markOfRow(seed.asks.open), "the open ask's mark").toBe("1");
-      expect(markOfRow(seed.messages.note), "the agent's note carries a mark").toBeNull();
       expect(
         drawn.find((row) => row.id === seed.comments.remark)?.people,
         `the remark's row ${at} does not name the Legion daemon by its words and key`
@@ -865,7 +805,6 @@ test("each row draws its kind, its first line, who is in it, its last activity a
         "Waits on you"
       );
 
-      // The longest first line is cut at a word in script, and by no style.
       const long = threadRow(page, seed.messages.second).locator(SELECTORS.firstLine);
       const longText = ((await long.textContent()) ?? "").replace(/\s+/g, " ").trim();
       expect(longText.endsWith("…"), `the long first line ${at} is drawn whole in the DOM`).toBe(
@@ -879,7 +818,6 @@ test("each row draws its kind, its first line, who is in it, its last activity a
       );
       expect(styled, `the long first line ${at} is cut by a style`).toBe(false);
 
-      // The first message thread's mark goes once the reader opens it.
       if (width === rowWidths()[0]) {
         const marked = answerTo(page, "PUT", `/api/v1/me/threads/${seed.messages.first}/read`);
         await openRow(page, key, seed.messages.first);
@@ -891,10 +829,17 @@ test("each row draws its kind, its first line, who is in it, its last activity a
           `the first message thread keeps its mark ${at} once opened`
         ).toHaveCount(0);
       }
+
+      await pickChoice(page, "agents");
+      await drawEveryPage(page, `Agents ${at}`);
+      const agentsNote = threadRow(page, seed.messages.note);
+      await expect(agentsNote, `Agents ${at} draws no row of the agent's note`).toHaveCount(1);
+      await expect(
+        agentsNote.locator(SELECTORS.mark),
+        `the agent's note carries a mark ${at}`
+      ).toHaveCount(0);
     }
 
-    // The second issue: more than 200 events past the reader's last read, so the count of the
-    // note, whose write is one of them, carries "+".
     const second = seed.second;
     expect(second, "the seed wrote no second issue").not.toBeNull();
     if (second === null) return;
@@ -916,13 +861,7 @@ test("each row draws its kind, its first line, who is in it, its last activity a
   });
 });
 
-// =============================================================================================
-// Row 5
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then every page of All drawn, four records opened, one reply sent
-// from a record a reply with a quote begins and read back after a reload, and two records' links
-// to their nodes followed.
 test("a reply with a quote begins its own record, and a thread on a deleted node keeps its row with a mark", async ({
   browser,
 }) => {
@@ -930,17 +869,14 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const { comments, messages } = seed;
-    // Each record of `linked` is one that a reply with a quote begins: `id` is the record's,
-    // `post` its node's, and `segment` the route segment of that node's address.
     const linked = [
       { id: comments.postQuote, post: comments.post, segment: "comments" },
-      { id: messages.quotingReply, post: messages.quoting, segment: "messages" },
+      { id: messages.quotingReply, post: messages.quoting, segment: "comments" },
     ] as const;
     const [records, reads] = await Promise.all([recordsById(key), markReads(key)]);
     await loadThreads(page, key);
     await drawEveryPage(page, "All");
 
-    // The post and the record its quoting reply begins are two rows, the reply in one of them.
     for (const { id: quote, post } of linked) {
       await expect(
         threadRow(page, quote),
@@ -968,13 +904,6 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
       "the reply with a quote inside a record on text begins a row of its own"
     ).toHaveCount(0);
 
-    // Each record drawn opened: the quoting record with its quoted words above its root, the
-    // post's without the quoting reply's entries, and the record on text with the reply that
-    // joined it. A record that a quoting reply begins links to its node, where a view draws that
-    // node (R8): the post or the message that reply answers, which Conversation's outline draws.
-    // The post's own record is on no text, and the link of the comment on the spec's text is owed
-    // until dispatch://INFRA-1253's node anchor is on the base, so neither draws a link. Each
-    // record of `linked` draws one.
     const nodeLinks = new Map(
       linked.map(({ id, post, segment }) => [id, `/issues/${key}/${segment}/${post}`] as const)
     );
@@ -1009,7 +938,6 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
       await expect(openedRecord(page)).toHaveCount(0);
     }
 
-    // A reply sent from the quoting record's box at its foot is drawn in it after a reload.
     await openRow(page, key, comments.postQuote);
     const reply = await sendFromBox(
       page,
@@ -1025,9 +953,6 @@ test("a reply with a quote begins its own record, and a thread on a deleted node
     const stored = (await getComment(comments.post)).replies?.find((one) => one.id === reply.id);
     expect(stored?.answers, "the reply is stored answering another entry").toBe(comments.postQuote);
 
-    // Each link opens the view that draws its node, Conversation, with the focus on the post or
-    // the message its record's quoting reply answers. Each record is loaded at its own address
-    // before its link is followed.
     for (const { id, post } of linked) {
       await loadThreads(page, key, id);
       await openedRecord(page).locator(SELECTORS.nodeLink).click();
@@ -1054,7 +979,6 @@ test.skip("a reply with a quote begins its own record, and a thread on a deleted
   },
 }, async ({ browser }) => {
   await phase(browser, seedThreads, async (page, seed) => {
-    // The server's comment page with the node anchor: the threads whose node is gone.
     const page1 = await readAs<{
       readonly threads: readonly {
         readonly comment: {
@@ -1090,12 +1014,7 @@ test.skip("a reply with a quote begins its own record, and a thread on a deleted
   });
 });
 
-// =============================================================================================
-// Row 6
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then at each width two records opened, two replies sent from the
-// first message thread and read back after a reload, and its read mark waited on.
 test("an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read @phone", async ({
   browser,
 }) => {
@@ -1111,7 +1030,6 @@ test("an opened thread draws each reply under the entry it answers, with one box
       await expectRowsDrawn(page, `All ${at}`);
       const opened = new Set<string>();
 
-      // The first message thread: each reply under the entry it answers, to every depth.
       const records = await recordsById(key);
       const record = records.get(first)?.record;
       expect(record, "the first message thread is in no page of All").toBeDefined();
@@ -1133,13 +1051,18 @@ test("an opened thread draws each reply under the entry it answers, with one box
         `the record ${at} draws no box at its foot`
       ).toHaveCount(1);
       expect(
-        (await drawnEntries(page)).filter((entry) => entry.edit),
-        `a message ${at} carries Edit`
-      ).toEqual([]);
+        (await drawnEntries(page))
+          .filter((entry) => entry.edit)
+          .map((entry) => entry.id)
+          .sort(),
+        `Edit ${at} stands on other than the reader's own posts`
+      ).toEqual(
+        record.entries
+          .filter(({ author }) => author.kind === "user" && author.id === READER)
+          .map((entry) => entry.id)
+          .sort()
+      );
 
-      // The read mark, read before the reader writes in the thread, since a write of the
-      // reader's own moves the server's mark too: the PUT once the newest entry has stood on
-      // screen, and no mark on the row after a reload.
       if (marked !== null) {
         await marked;
         await loadThreads(page, key);
@@ -1151,8 +1074,6 @@ test("an opened thread draws each reply under the entry it answers, with one box
         await openRow(page, key, first);
       }
 
-      // A reply control opens a box under its entry, one at a time, and its reply is drawn
-      // under that entry.
       await recordEntry(page, first).getByRole("button", { exact: true, name: REPLY }).click();
       await expect(recordBox(page, first)).toHaveCount(1);
       await recordEntry(page, firstAgentReply)
@@ -1167,20 +1088,19 @@ test("an opened thread draws each reply under the entry it answers, with one box
         page,
         recordBox(page, firstAgentReply),
         `Under the agent's reply ${at}.`,
-        `/api/v1/issues/${key}/messages`
+        `/api/v1/issues/${key}/comments`
       );
-      expect(
-        underEntry.sent.in_reply_to,
-        `the reply control's box ${at} answers another entry`
-      ).toBe(firstAgentReply);
+      expect(underEntry.sent.reply_to, `the reply control's box ${at} answers another entry`).toBe(
+        firstAgentReply
+      );
       const atFoot = await sendFromBox(
         page,
         recordBox(page, "foot"),
         `At the foot ${at}.`,
-        `/api/v1/issues/${key}/messages`
+        `/api/v1/issues/${key}/comments`
       );
       expect(
-        atFoot.sent.in_reply_to,
+        atFoot.sent.reply_to,
         `the box at the foot ${at} answers another entry than the root`
       ).toBe(first);
       await page.reload();
@@ -1203,17 +1123,20 @@ test("an opened thread draws each reply under the entry it answers, with one box
       expect(entries.at(-1)?.id, `the foot's reply ${at} is not drawn at the record's foot`).toBe(
         atFoot.id
       );
-      const stored = (await getMessage(key, first)).replies ?? [];
+      const stored = await listComments(key);
+      const storedReply = (id: string) => {
+        const one = stored.find((comment) => comment.id === id);
+        return { answers: one?.answers, replyTo: one?.reply_to };
+      };
       expect(
-        stored.find((one) => one.id === underEntry.id)?.in_reply_to,
-        "the reply control's reply is stored answering another entry"
-      ).toBe(firstAgentReply);
+        storedReply(underEntry.id),
+        "the reply control's reply is stored under another root or answering another entry"
+      ).toEqual({ answers: firstAgentReply, replyTo: first });
       expect(
-        stored.find((one) => one.id === atFoot.id)?.in_reply_to,
-        "the foot's reply is stored answering another entry"
-      ).toBe(first);
+        storedReply(atFoot.id),
+        "the foot's reply is stored under another root or answering another entry"
+      ).toEqual({ answers: first, replyTo: first });
 
-      // The reader's own comment carries Edit, and no other entry does.
       await loadThreads(page, key);
       await expectRowsDrawn(page, `All ${at}`);
       await openRow(page, key, seed.comments.remark);
@@ -1227,7 +1150,6 @@ test("an opened thread draws each reply under the entry it answers, with one box
         `an entry ${at} that is not the reader's carries Edit`
       ).toEqual([seed.comments.remark]);
 
-      // The read mark: a PUT only for a thread opened, and one for the first message thread.
       const puts = reads.requests
         .filter((sent) => sent.method === "PUT")
         .map(
@@ -1252,7 +1174,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
 test.skip("an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read: the selection control in the opened record @owed", {
   annotation: {
     description:
-      "Owed on dispatch://INFRA-5706 (R16): its selection control is mounted in the opened record, under its gate THREADS, only once that part is on the base, so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main the Threads list draws no row for the thread this test writes in.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1276,12 +1198,7 @@ test.skip("an opened thread draws each reply under the entry it answers, with on
   });
 });
 
-// =============================================================================================
-// Row 7
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then the open ask opened, answered in its ask body, and read until
-// the server holds it settled.
 test("an open ask opened in Threads draws the ask body, its replies and one box", async ({
   browser,
 }) => {
@@ -1292,7 +1209,7 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
     const record = (await recordsById(key)).get(ask)?.record;
     expect(record, "the open ask is in no page of All").toBeDefined();
     if (record === undefined) return;
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
     await openRow(page, key, ask);
@@ -1303,10 +1220,9 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
       openedRecord(page).locator(`${SELECTORS.box}, [data-ask-answer]`),
       "the open ask draws other than one box"
     ).toHaveCount(1);
-    await expect(body.locator("[data-ask-answer]"), "the ask body draws no answer box").toHaveCount(
-      1
+    await expectNothingLater(page, reads, () =>
+      expect(body.locator("[data-ask-answer]"), "the ask body draws no answer box").toHaveCount(1)
     );
-    await expectLoadSettled(reads);
     expect(
       reads.requests.filter(
         (sent) =>
@@ -1316,7 +1232,6 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
       "the open ask's replies are read through GET /api/v1/asks/{id}"
     ).toEqual([]);
 
-    // Answered in the ask body, the ask settles, and its record's foot draws a reply box.
     await body.locator("[data-ask-answer]").fill("Yes, leave them out.");
     await body.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect
@@ -1332,13 +1247,15 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
   });
 });
 
-// =============================================================================================
-// Row 8
-// =============================================================================================
+// The shell rereads the pending credential requests, and the agent registry the states of the
+// agents that it names, every 15 s, with New thread open or not.
+const SHELL_POLLS: ReadonlySet<string> = new Set([
+  "/api/v2/agents/states",
+  "/api/v1/credential-requests",
+]);
 
 // SLOW(>=2s): the whole seed with two parties, then New thread opened twice, each send read back
-// from the server, an agent's reply written through the API, and the Inbox opened.
-test("New thread sends a message to an agent, and the agent's reply comes back in that thread @phone", async ({
+test("New thread sends a post that mentions an agent, and the agent's reply comes back in that thread @phone", async ({
   browser,
 }) => {
   test.setTimeout(300_000);
@@ -1356,15 +1273,13 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
     if (live === undefined || stopped === undefined) return;
     const reads = watchApiRequests(page);
     await loadThreads(page, key);
-    await expectRowsDrawn(page, "All");
-    await expectLoadSettled(reads);
+    await expectQueriesSettled(page, reads, () => expectRowsDrawn(page, "All"));
 
     for (const [party, delivery] of [
       [live, plainDelivery([live.capabilities])],
       [stopped, "aside"],
     ] as const) {
       const words = `A new thread to ${party.title}.`;
-      // On pass one the list is open; on pass two the previous loop settled on the opened record.
       if (width < SIDE_BY_SIDE_FROM && (await backToList(page).count()) > 0) {
         await backToList(page).click();
       }
@@ -1379,7 +1294,6 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
       const box = panel.getByRole("textbox", { exact: true, name: NEW_THREAD_BOX });
       await expect(box, "New thread puts no caret in its box").toBeFocused();
 
-      // The chooser lists the parties the `@` picker offers, each an agent, with a filter.
       const chooser = panel.getByRole("listbox", { exact: true, name: CHOOSER });
       await expect(chooser.getByRole("option").first()).toBeVisible();
       const offered = await chooser
@@ -1395,7 +1309,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         [...offered].sort(),
         "New thread's chooser lists other parties than the picker"
       ).toEqual(parties.map((one) => one.target).sort());
-      const filter = panel.getByRole("textbox", { exact: true, name: CHOOSER_FILTER });
+      const filter = panel.getByRole("combobox", { exact: true, name: CHOOSER_FILTER });
       await filter.fill(live.title);
       await expect
         .poll(
@@ -1423,39 +1337,43 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
           .filter((sent) => sent.method === "GET")
           .map((sent) => new URL(sent.path, "http://dispatch").pathname)
           .filter(
-            (path) => path !== "/api/v1/agents" && path !== `/api/v1/issues/${key}/collaborators`
+            (path) =>
+              path !== "/api/v1/agents" &&
+              path !== `/api/v1/issues/${key}/collaborators` &&
+              !SHELL_POLLS.has(path)
           ),
         "New thread's chooser reads what the @ picker does not"
       ).toEqual([]);
 
-      // Send writes a root message with the target and the delivery, and opens its thread.
-      const answered = answerTo(page, "POST", `/api/v1/issues/${key}/messages`);
+      const answered = answerTo(page, "POST", `/api/v1/issues/${key}/comments`);
       await send.click();
       const response = await answered;
       expect(response.status(), "New thread's send was not stored").toBe(201);
       const sent: Record<string, unknown> = response.request().postDataJSON();
-      expect(sent, "New thread sent another message").toMatchObject({
-        body: words,
+      expect(sent, "New thread sent another post").toMatchObject({
         delivery,
-        target: party.target,
+        mentions: [{ target: party.target }],
       });
-      expect(sent.in_reply_to ?? null, "New thread's message answers a thread").toBeNull();
+      expect(String(sent.body), "New thread sent other words").toContain(words);
+      expect(sent.reply_to ?? null, "New thread's post answers a thread").toBeNull();
       const id = await createdId(response);
       await expect(page, "the new thread is not opened at its address").toHaveURL(
         endsWith(threadsPath(key, id))
       );
       await expect(openedRecord(page)).toHaveAttribute("data-thread-record", id);
-      const stored = await getMessage(key, id);
-      expect(stored.message.target, "the stored message names another target").toBe(party.target);
+      const { comment: stored } = await getComment(id);
       expect(
-        stored.message.deliveries?.find((attempt) => attempt.attempt === 1)?.delivery,
-        "the stored message carries another delivery"
+        (stored.mentions ?? []).map((mention) => mention.target),
+        "the stored post mentions another party"
+      ).toEqual([party.target]);
+      expect(
+        stored.deliveries?.find((attempt) => attempt.attempt === 1)?.delivery,
+        "the stored post's attempt is in another mode"
       ).toBe(delivery);
 
-      // The agent's reply comes back in the thread, with no reload.
-      const reply = await createMessage(
+      const reply = await createComment(
         key,
-        { body: "On my way.", in_reply_to: id },
+        { body: "On my way.", reply_to: id },
         { actor: PLANNER, as: "agent" }
       );
       await expect(
@@ -1463,7 +1381,6 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         "the agent's reply is not drawn in the thread"
       ).toBeVisible();
 
-      // The thread is the first row of All and of Mine.
       if (width < SIDE_BY_SIDE_FROM) await backToList(page).click();
       for (const choice of ["all", "mine"] as const) {
         await pickChoice(page, choice);
@@ -1474,7 +1391,6 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
           .toBe(id);
       }
       if (party === live) {
-        // The Inbox lists the thread by its own rule.
         await page.goto("/");
         await expect(
           page.locator(`[data-inbox-row="${replyRowId(id)}"]`),
@@ -1487,10 +1403,10 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
   });
 });
 
-test.skip("New thread sends a message to an agent, and the agent's reply comes back in that thread: the new thread is no row of the outline @owed", {
+test.skip("New thread sends a post that mentions an agent, and the agent's reply comes back in that thread: the new thread is no row of the outline @owed", {
   annotation: {
     description:
-      "Owed on dispatch://INFRA-4062: the outline draws a message thread a person wrote in until that part's read is on the base (R10), so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main the outline can draw a new thread's message as one of its rows.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1507,25 +1423,19 @@ test.skip("New thread sends a message to an agent, and the agent's reply comes b
       page,
       panel,
       "No row of the outline.",
-      `/api/v1/issues/${seed.key}/messages`,
+      `/api/v1/issues/${seed.key}/comments`,
       NEW_THREAD_BOX
     );
     await gotoIssue(page, presetPath(seed.key, "conversation"));
     await expectIssuePageDrawn(page);
-    await expect(
-      nodeRow(page, sent.id),
-      "New thread's message is a row of the outline"
-    ).toHaveCount(0);
+    await expect(nodeRow(page, sent.id), "New thread's post is a row of the outline").toHaveCount(
+      0
+    );
   });
 });
 
-// =============================================================================================
-// Row 9
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed with the live planner, then each box of Threads the writing list
-// names typed into, and one comment with a mention sent and read back.
-test("@ in a box that writes a comment names an agent, and a box that writes a message offers no @", async ({
+test("@ in a box that writes a comment names an agent, and New thread's box offers no @", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -1534,8 +1444,6 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
 
-    // The comment box of the reader's remark: `@` lists the parties, and the agent chosen is
-    // stored in the comment's mentions.
     await openRow(page, key, seed.comments.remark);
     const commentBox = recordBox(page, "foot");
     await commentBox.getByRole("textbox", { exact: true, name: REPLY_BOX }).fill("@");
@@ -1557,14 +1465,14 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
       "the comment sent from Threads stores no mention of the agent chosen"
     ).toContain("role:planner");
 
-    // The message box of the first message thread offers no `@`.
     await page.goBack();
     await openRow(page, key, seed.messages.first);
     await recordBox(page, "foot").getByRole("textbox", { exact: true, name: REPLY_BOX }).fill("@");
-    await nextFrames(page);
-    await expect(refPicker(page), "@ in a message box of Threads opens the picker").toHaveCount(0);
+    await expect(
+      refPicker(page),
+      "@ in an agent thread's box of Threads opens no picker"
+    ).toBeVisible();
 
-    // New thread's box offers no `@`.
     await loadThreads(page, key);
     await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
     await newThreadPanel(page)
@@ -1572,81 +1480,76 @@ test("@ in a box that writes a comment names an agent, and a box that writes a m
       .fill("@");
     await expect(refPicker(page), "@ in New thread's box opens the picker").toHaveCount(0);
 
-    // Each box the writing list names under Threads: a covered one writes a comment and carries
-    // the picker, and one that writes a message carries none (R11).
     const rows = DISPATCH_WRITING_BOXES.filter((row) =>
       row.files.some((file) => file.includes("/features/issue-page/threads/"))
     );
     expect(rows.length, "the writing boxes' list names no box of Threads").toBeGreaterThan(0);
     for (const row of rows) {
-      const write: string = row.write;
+      const newThread = row.box === "threads-new-thread";
       expect(
         row.covered,
-        `the box ${row.box} writing ${write} carries the picker where it writes a message, or none where it writes a comment's words, a comment or its edit`
-      ).toBe(write === "comment" || write === "comment-edit");
+        `the box ${row.box} carries no picker where it writes a comment or its edit, or one where it is New thread's`
+      ).toBe(!newThread);
       await loadThreads(page, key);
       await expectRowsDrawn(page, "All");
       let scope: Locator;
-      if (write === "comment") {
-        await openRow(page, key, seed.comments.remark);
-        scope = openedRecord(page);
-      } else if (write === "comment-edit") {
-        // The edit box opens only from Edit on the reader's own comment, as a reader opens it.
+      if (newThread) {
+        await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
+        scope = newThreadPanel(page);
+      } else if (row.write === "comment-edit") {
         await openRow(page, key, seed.comments.remark);
         await recordEntry(page, seed.comments.remark)
           .getByRole("button", { exact: true, name: EDIT })
           .click();
         scope = openedRecord(page);
-      } else if (write === "message-reply") {
-        await openRow(page, key, seed.messages.first);
-        scope = openedRecord(page);
       } else {
-        await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
-        scope = newThreadPanel(page);
+        await openRow(page, key, seed.comments.remark);
+        scope = openedRecord(page);
       }
       const reached = row.reach.startsWith("[")
         ? scope.locator(row.reach)
         : scope.getByRole("textbox", { exact: true, name: row.reach });
       await expect(reached.first(), `the box ${row.box} is not where its row says`).toBeVisible();
-      await reached.first().fill("@");
-      if (row.covered) {
-        await expect(refPicker(page), `@ in the box ${row.box} opens no picker`).toBeVisible();
-      } else {
-        await expect(refPicker(page), `@ in the box ${row.box} opens the picker`).toHaveCount(0);
+      for (const trigger of ["@", "#", "[["]) {
+        await reached.first().fill(trigger);
+        if (row.covered) {
+          await expect(
+            refPicker(page),
+            `${trigger} in the box ${row.box} opens no picker`
+          ).toBeVisible();
+        } else {
+          await nextFrames(page);
+          await expect(
+            refPicker(page),
+            `${trigger} in the box ${row.box} opens the picker`
+          ).toHaveCount(0);
+        }
       }
     }
   });
 });
 
-// =============================================================================================
-// Row 10
-// =============================================================================================
-
-/** One address of R12 and what it opens: its record, under which choice. */
 interface Address {
   readonly path: string;
   readonly record: string;
   readonly under: Choice;
-  /** The message the address names, which holds the focus. */
-  readonly focus?: string;
 }
 
-// SLOW(>=2s): the whole seed with the second issue, then eleven loads of R12's addresses, six
-// rows followed by their links, and the record closed by Back and by Escape.
-test("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list", async ({
+// SLOW(>=2s): the whole seed with the second issue, then twelve loads of R12's addresses, six
+test("/threads and /threads/<id> open Threads, a message's address opens where the outline or the history draws it, and Back and Escape return to the list", async ({
   browser,
 }) => {
   test.setTimeout(300_000);
   await phase(browser, seedWithSecond, async (page, seed) => {
     const key = seed.key;
-    const reads = watchApiRequests(page);
+    await sql(`UPDATE comments SET moved = true WHERE id = ${sqlLiteral(seed.messages.note)}`);
+    const reads = await watchLoad(page);
     const [allFirst, agentsFirst] = await Promise.all([allPages(key), agentsPages(key)]);
     const heldRows = {
       agents: new Set(pageIds(agentsFirst.slice(0, 1)).flat()),
       all: new Set(pageIds(allFirst.slice(0, 1)).flat()),
     };
 
-    // `/threads`: Threads with All on and no record open.
     await gotoIssue(page, threadsPath(key));
     await expectThreadsDrawn(page, "/threads");
     await expect(choiceButton(page, "all"), "/threads opens with All off").toHaveAttribute(
@@ -1655,7 +1558,6 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
     );
     await expect(openedRecord(page), "/threads opens a record").toHaveCount(0);
 
-    // `/threads/<id>` of each kind of id, and `/messages/<id>` of the two kinds no view draws.
     const addresses: Address[] = [
       { path: threadsPath(key, seed.asks.open), record: seed.asks.open, under: "all" },
       { path: threadsPath(key, seed.comments.remark), record: seed.comments.remark, under: "all" },
@@ -1671,18 +1573,6 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
         under: "agents",
       },
       { path: threadsPath(key, seed.messages.note), record: seed.messages.note, under: "all" },
-      {
-        focus: seed.messages.agentsReply,
-        path: buildIssuePath({ id: seed.messages.agentsReply, key, kind: "message" }),
-        record: seed.messages.agents,
-        under: "agents",
-      },
-      {
-        focus: seed.messages.note,
-        path: buildIssuePath({ id: seed.messages.note, key, kind: "message" }),
-        record: seed.messages.note,
-        under: "all",
-      },
     ];
     for (const address of addresses) {
       await gotoIssue(page, address.path);
@@ -1705,16 +1595,8 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
           `${address.path} draws no row of its record`
         ).toHaveCount(1);
       }
-      if (address.focus !== undefined) {
-        await expect
-          .poll(() => focusInside(recordEntry(page, address.focus ?? "")), {
-            message: `${address.path} does not focus its message`,
-          })
-          .toBe(true);
-      }
     }
 
-    // The same records by their rows' links.
     let opened = 0;
     for (const address of addresses.slice(0, 6)) {
       await loadThreads(page, key);
@@ -1728,9 +1610,6 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
       `row 10 opened ${opened} held records by their rows' links, expected at least 1`
     ).toBeGreaterThan(0);
 
-    // `/messages/<id>` of a thread the outline draws opens there, as `main` opens it; the message
-    // of the thread the Legion daemon began opens Details at the history, marked and on screen
-    // (root R20, dispatch://INFRA-3948 R4).
     const outlinePath = buildIssuePath({ id: seed.messages.first, key, kind: "message" });
     await gotoIssue(page, outlinePath);
     await expect(
@@ -1744,22 +1623,22 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
         message: `${outlinePath} does not focus its row in the outline`,
       })
       .toBe(seed.messages.first);
-    const daemonPath = buildIssuePath({ id: seed.messages.daemon, key, kind: "message" });
-    await gotoIssue(page, daemonPath);
-    await expect(
-      threadsView(page),
-      `${daemonPath} opens Threads where the history draws it`
-    ).toHaveCount(0);
-    await expect(marginShell(page), `${daemonPath} does not open Details`).toBeVisible();
-    const turn = historyItem(page, seed.messages.daemon);
-    await expect(turn, `${daemonPath} does not mark its turn in the history`).toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    await expect(turn, `${daemonPath} leaves its turn off screen`).toBeInViewport();
+    for (const id of [seed.messages.daemon, seed.messages.agentsReply, seed.messages.note]) {
+      const historyPath = buildIssuePath({ id, key, kind: "message" });
+      await gotoIssue(page, historyPath);
+      await expect(
+        threadsView(page),
+        `${historyPath} opens Threads where the history draws it`
+      ).toHaveCount(0);
+      await expect(marginShell(page), `${historyPath} does not open Details`).toBeVisible();
+      const turn = historyItem(page, id);
+      await expect(turn, `${historyPath} does not mark its turn in the history`).toHaveAttribute(
+        "aria-current",
+        "true"
+      );
+      await expect(turn, `${historyPath} leaves its turn off screen`).toBeInViewport();
+    }
 
-    // An id of another issue's thread, and an id that is no UUID, name no record of this issue;
-    // the second is refused before any read.
     const second = seed.second;
     expect(second, "the seed wrote no second issue").not.toBeNull();
     for (const id of [second?.note ?? "", "not-a-thread"]) {
@@ -1772,14 +1651,14 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
       ).toBeVisible();
       await expect(openedRecord(page), `/threads/${id} opens a record`).toHaveCount(0);
     }
-    await expectLoadSettled(reads);
+    await expectNothingLater(page, reads, () =>
+      expect(threadsMain(page).getByText(NOT_FOUND_LINE, { exact: true })).toBeVisible()
+    );
     expect(
       reads.requests.filter((sent) => sent.path.includes("/not-a-thread")),
       "an id that is no UUID is looked up"
     ).toEqual([]);
 
-    // Back returns to the list, and so does Escape with no caret in a box; with a caret, Escape
-    // leaves the record and the words.
     const target = [...heldRows.all][0] ?? "";
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
@@ -1809,8 +1688,7 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
 
 test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a message's context row opens its record in Threads @owed", {
   annotation: {
-    description:
-      "Owed on dispatch://INFRA-4062: a message's context row in Conversation, a message under which a node it produced stands, comes with that part's read, so this reading is skipped until it is on the base.",
+    description: "Owed on INFRA-1196: on main the outline draws no context row for a message.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1829,39 +1707,1329 @@ test.skip("/threads, /threads/<id> and the address of a message only Threads dra
   });
 });
 
-test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a comment on text opens by INFRA-5706's rule @owed", {
-  annotation: {
-    description:
-      "Owed on dispatch://INFRA-5706 (R12): a comment on text opens in the view that draws its node, with its margin thread open, only once that part is on the base, so this reading is skipped until then.",
-    type: "owed",
-  },
-}, async ({ browser }) => {
+// SLOW(>=2s): seeds the thread matrix, opens four comment addresses, and retries a failed position read.
+test("addresses of a comment on Outline text open its thread and focus the named post", async ({
+  browser,
+}) => {
   await phase(browser, seedThreads, async (page, seed) => {
-    const path = buildIssuePath({ id: seed.comments.text, key: seed.key, kind: "comment" });
-    await gotoIssue(page, path);
-    await expect(
-      threadsView(page),
-      `${path} opens Threads where a view draws its node`
-    ).toHaveCount(0);
-    await expect(
-      issuePage(page).locator("[data-text-margin]").getByText("Is a tie broken by the id?"),
-      `${path} opens no margin thread of the comment`
-    ).toBeVisible();
+    const { text, textReply } = seed.comments;
+    const read = await page.request.get(`/api/v1/comments/${text}`);
+    expect(read.status()).toBe(200);
+    const {
+      comment: { anchor_block: position, ...comment },
+      ...envelope
+    } = await read.json();
+    expect(comment.anchor?.quote).toBe("merges them by last activity");
+    expect(position?.id).toBe(comment.anchor.block_id);
+    expect(position?.id).not.toBe("r1");
+    expect(position?.path.map(({ id }: { id: string }) => id)).toContain("r1");
+    const lead = "The next paragraph gives the order of the list.";
+    await editArtifact(
+      comment.anchor.artifact_id,
+      { ops: [{ before: `block:${position.id}`, markdown: lead, op: "insert" }] },
+      OUTLINE_WRITER
+    );
+
+    const rootPath = `/issues/${seed.key}/comments/${text}`;
+
+    const firstWidth = rowWidths()[0] ?? DESKTOP_WIDTH;
+    for (const [path, named, width] of [
+      [rootPath, text, firstWidth],
+      [`/issues/${seed.key}/conversation?comment=${textReply}`, textReply, PHONE_WIDTH],
+    ] as const) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, path);
+      await expectIssuePageDrawn(page);
+      await expectActivePreset(page, PRESET_NAMES.conversation);
+      await expect(threadsView(page)).toHaveCount(0);
+      const row = nodeRow(page, "spec#b-r1");
+      await expect(
+        row.locator("[data-node-words]").getByText("merges them by last activity", { exact: false })
+      ).toBeVisible();
+      const card = row.locator(`[data-text-margin] [data-margin-item="${text}"]`);
+      await expect(card.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
+      await expect(
+        card.getByText("Yes, the larger id comes first.", { exact: true })
+      ).toBeVisible();
+      const post = named === text ? card : card.locator(`[data-issue-comment-result="${named}"]`);
+      await expect(post).toBeFocused();
+      await expect(post).toBeInViewport();
+      if (width === DESKTOP_WIDTH) {
+        const prose = row.locator("[data-node-words]");
+        await expect(prose.getByText(lead, { exact: true })).toBeVisible();
+        const paragraph = prose.getByText(COMMENTED_PARAGRAPH, { exact: true });
+        await expect
+          .poll(
+            async () => {
+              const line = await paragraph.evaluate((element) => {
+                const quote = "merges them by last activity";
+                const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+                for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                  const start = node.textContent?.indexOf(quote) ?? -1;
+                  if (start < 0) continue;
+                  const range = document.createRange();
+                  range.setStart(node, start);
+                  range.setEnd(node, start + quote.length);
+                  return range.getClientRects()[0]?.top ?? null;
+                }
+                return null;
+              });
+              const words = await prose.boundingBox();
+              const margin = await card.boundingBox();
+              return (
+                line !== null &&
+                words !== null &&
+                margin !== null &&
+                line - words.y >= 12 &&
+                margin.x >= words.x + words.width &&
+                Math.abs(margin.y - line) <= 3
+              );
+            },
+            { message: "the wide comment is not beside the quoted line below the first paragraph" }
+          )
+          .toBe(true);
+      }
+      const composer = card.getByRole("form", { name: "Comment composer" });
+      await expect(composer).toHaveCount(0);
+      const reply = card.getByRole("button", { exact: true, name: "Reply" });
+      await reply.click();
+      const field = composer.getByRole("textbox");
+      await expect(field).toBeFocused();
+      await field.fill("Keep this draft in the margin");
+      await composer.getByRole("button", { name: "Cancel reply" }).click();
+      await expect(composer).toHaveCount(0);
+      await expect(reply).toBeFocused();
+      await expect(post).toBeVisible();
+      await reply.click();
+      await expect(field).toHaveValue("Keep this draft in the margin");
+      await field.clear();
+      await composer.getByRole("button", { name: "Cancel reply" }).click();
+    }
+
+    const readsPosition = (url: URL) => url.pathname === `/api/v1/comments/${text}`;
+    const failPosition = (route: Route) =>
+      route.fulfill({
+        json: {
+          ...envelope,
+          comment: { ...comment, anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+        },
+      });
+    await page.route(readsPosition, failPosition);
+    await untilRoutesSeeRequests(page);
+    await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+    await gotoIssue(page, rootPath);
+    await page.addStyleTag({ content: "[data-issue-body] { max-width: 720px; }" });
+    const failure = issuePage(page).locator("[data-issue-body] [data-failed-read]");
+    await expect(failure).toBeVisible();
+    await expect(issuePage(page).locator("[data-text-margin]")).toHaveCount(0);
+    const row = nodeRow(page, "spec#b-r1");
+    const addressed = tree(page).locator(`[data-node-row][data-issue-comment-result="${text}"]`);
+    await expect(tree(page)).toBeVisible();
+    await expect(row.getByText("merges them by last activity", { exact: false })).toBeVisible();
+    await expect(addressed.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
+    await expect(addressed).toBeFocused();
+    await page.unroute(readsPosition, failPosition);
+    await failure.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect(failure).toHaveCount(0);
+    const card = row.locator(`[data-text-margin] [data-margin-item="${text}"]`);
+    await expect(card).toBeFocused();
+    await expect(card.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
+    await expect
+      .poll(async () => {
+        const prose = await row.locator("[data-node-words]").boundingBox();
+        const margin = await card.boundingBox();
+        return prose !== null && margin !== null && margin.y >= prose.y + prose.height;
+      })
+      .toBe(true);
+
+    await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    const replyField = card.getByRole("form", { name: "Comment composer" }).getByRole("textbox");
+    await expect(replyField).toBeFocused();
+    const draft = "A draft held through the position refresh.";
+    await replyField.fill(draft);
+
+    await page.route(readsPosition, failPosition);
+    await untilRoutesSeeRequests(page);
+    const traffic = watchApiRequests(page);
+    const refreshed = page.waitForResponse((response) => readsPosition(new URL(response.url())));
+    const reply = "A new reply while the editor is open.";
+    await createComment(seed.key, { body: reply, reply_to: text });
+    await expectQueriesSettled(page, traffic, async () => {
+      expect(await (await refreshed).json()).toMatchObject({
+        comment: { anchor_block_error: "DOC_SERVICE_UNAVAILABLE" },
+      });
+    });
+    await expect(card.getByText(reply, { exact: true })).toBeVisible();
+    await expect(replyField).toHaveValue(draft);
+    await replyField.clear();
+    await page.unroute(readsPosition, failPosition);
+
+    await changeIssueStatus(seed.key, { status: "done" });
+    await gotoIssue(page, rootPath);
+    await expect(card).toBeFocused();
+    await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    await expect(replyField).toBeFocused();
   });
 });
 
-// =============================================================================================
-// Row 11
-// =============================================================================================
+const MARGIN_REFUSAL = "The first send is refused.";
+const KEPT_REPLY = /your reply.*\bis kept\b/i;
+
+function outlineCommentAddress(key: string, id: string): string {
+  return `/issues/${key}/comments/${id}`;
+}
+
+function marginCard(scope: Page | Locator, id: string): Locator {
+  return scope.locator(`[data-margin-item="${id}"]`);
+}
+
+function outlineTextCard(page: Page, root: string): Locator {
+  return marginCard(issuePage(page).getByRole("complementary", { name: "Comments on text" }), root);
+}
+
+function commentForm(card: Locator): Locator {
+  return card.getByRole("form", { name: "Comment composer" });
+}
+
+async function followCommentAddress(page: Page, card: Locator, key: string, id: string) {
+  const address = outlineCommentAddress(key, id);
+  await card
+    .getByRole("link")
+    .and(card.locator(`a[href="${address}"]`))
+    .click();
+  await expect(page).toHaveURL(endsWith(address));
+}
+
+async function pressOutlineReply(page: Page, root: string, target: string): Promise<Locator> {
+  const card = outlineTextCard(page, root);
+  const post = target === root ? card : card.locator(`[data-issue-comment-result="${target}"]`);
+  await expect(post).toBeFocused();
+  await page.keyboard.press("r");
+  const field = commentForm(card).getByRole("textbox");
+  await expect(field).toBeFocused();
+  return field;
+}
+
+async function refuseNextMarginPost(page: Page, path: string): Promise<void> {
+  let refused = false;
+  await page.route(endsWith(path), (route) => {
+    if (route.request().method() !== "POST" || refused) return route.fallback();
+    refused = true;
+    return route.fulfill({
+      json: { code: "UNAVAILABLE", error: MARGIN_REFUSAL },
+      status: 409,
+    });
+  });
+}
+
+async function sendMarginReply(page: Page, form: Locator, path: string): Promise<Response> {
+  const [response] = await Promise.all([
+    answerTo(page, "POST", path),
+    form.getByRole("button", { exact: true, name: SEND }).click(),
+  ]);
+  return response;
+}
+
+async function expectStoredMarginReply(
+  response: Response,
+  root: string,
+  target: string,
+  words: string
+): Promise<string> {
+  expect(response.status()).toBe(201);
+  expect(response.request().postDataJSON()).toMatchObject({ body: words, reply_to: target });
+  const id = await createdId(response);
+  expect((await getComment(id)).comment).toMatchObject({
+    answers: target,
+    body: words,
+    reply_to: root,
+  });
+  return id;
+}
+
+async function expectRefusedMarginReply(form: Locator, words: string): Promise<void> {
+  await expect(form.getByRole("textbox")).toHaveValue(words);
+  await expect(form.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+}
+
+async function seedOutlineReplyAddresses() {
+  const {
+    key,
+    comments: { text: root },
+  } = await seedThreads();
+  const nested = await createComment(
+    key,
+    { body: "A person replies to the comment on the list.", reply_to: root },
+    { login: "bob" }
+  );
+  await createComment(key, {
+    body:
+      `[Read the root comment](dispatch://${key}/comment/${root}) and ` +
+      `[read the nested comment](dispatch://${key}/comment/${nested.id}).`,
+    reply_to: root,
+  });
+  return { key, nested: nested.id, root };
+}
+
+test.describe("Outline reply address changes", () => {
+  // SLOW(>=2s): opens a signed thread, follows its root link, goes Back, sends and reopens the root draft.
+  test("Back from a typed root reply lets r send to the nested post and keeps the root draft", async ({
+    browser,
+  }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      const path = `/api/v1/issues/${key}/comments`;
+      const nestedAddress = outlineCommentAddress(key, nested);
+      const card = outlineTextCard(page, root);
+      const form = commentForm(card);
+      const rootWords = "These words stay with the root.";
+      const nestedWords = "These words answer the nested post.";
+      await gotoIssue(page, nestedAddress);
+      await followCommentAddress(page, card, key, root);
+      const rootField = await pressOutlineReply(page, root, root);
+      await page.keyboard.type(rootWords);
+      await expect(rootField).toHaveValue(rootWords);
+
+      await page.goBack();
+      await expect(page).toHaveURL(endsWith(nestedAddress));
+      const nestedField = await pressOutlineReply(page, root, nested);
+      await expect(nestedField).toHaveValue("");
+      await page.keyboard.type(nestedWords);
+      await expect(nestedField).toHaveValue(nestedWords);
+      const response = await sendMarginReply(page, form, path);
+      await expectStoredMarginReply(response, root, nested, nestedWords);
+
+      await followCommentAddress(page, card, key, root);
+      await expect(await pressOutlineReply(page, root, root)).toHaveValue(rootWords);
+    });
+  });
+
+  for (const from of ["nested", "root"] as const) {
+    const to = from === "nested" ? "root" : "nested";
+    // SLOW(>=2s): refuses a real browser send, follows two signed addresses and reads back the accepted send.
+    test(`a refused ${from} reply leaves r free to send to the ${to} post`, async ({ browser }) => {
+      await phase(browser, seedOutlineReplyAddresses, async (page, seed) => {
+        const { key, root } = seed;
+        const path = `/api/v1/issues/${key}/comments`;
+        const card = outlineTextCard(page, root);
+        const form = commentForm(card);
+        const refusedWords = `Keep these refused words for the ${from} post.`;
+        const sentWords = `Send these fresh words to the ${to} post.`;
+        await refuseNextMarginPost(page, path);
+        await gotoIssue(page, outlineCommentAddress(key, seed[from]));
+        await pressOutlineReply(page, root, seed[from]);
+        await page.keyboard.type(refusedWords);
+        const refused = await sendMarginReply(page, form, path);
+        expect(refused.status()).toBe(409);
+        expect(refused.request().postDataJSON()).toMatchObject({
+          body: refusedWords,
+          reply_to: seed[from],
+        });
+        await expectRefusedMarginReply(form, refusedWords);
+
+        await followCommentAddress(page, card, key, seed[to]);
+        const fresh = await pressOutlineReply(page, root, seed[to]);
+        await expect(fresh).toHaveValue("");
+        await page.keyboard.type(sentWords);
+        await expect(fresh).toHaveValue(sentWords);
+        const response = await sendMarginReply(page, form, path);
+        await expectStoredMarginReply(response, root, seed[to], sentWords);
+
+        await card.getByRole("button", { name: /^Continue reply\b/ }).click();
+        await expectRefusedMarginReply(form, refusedWords);
+        const [retry] = await Promise.all([
+          answerTo(page, "POST", path),
+          form.getByRole("button", { exact: true, name: "Retry" }).click(),
+        ]);
+        await expectStoredMarginReply(retry, root, seed[from], refusedWords);
+      });
+    });
+  }
+
+  // SLOW(>=2s): opens a signed thread, cancels, follows the root link and sends the restored nested draft.
+  test("a cancelled nested reply is discoverable at the root and still answers the nested post", async ({
+    browser,
+  }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      const path = `/api/v1/issues/${key}/comments`;
+      const card = outlineTextCard(page, root);
+      const form = commentForm(card);
+      const words = "Restore these cancelled words to the nested post.";
+      await gotoIssue(page, outlineCommentAddress(key, nested));
+      const field = await pressOutlineReply(page, root, nested);
+      await page.keyboard.type(words);
+      await expect(field).toHaveValue(words);
+      await form.getByRole("button", { name: "Cancel reply" }).click();
+      await expect(form).toHaveCount(0);
+      await expect(card.getByRole("status").filter({ hasText: KEPT_REPLY })).toBeVisible();
+
+      await followCommentAddress(page, card, key, root);
+      const recover = card.getByRole("button", { name: /^Continue reply\b/ });
+      await expect(recover).toBeVisible();
+      await expect(form).toHaveCount(0);
+      await recover.click();
+      await expect(field).toBeFocused();
+      await expect(field).toHaveValue(words);
+      await expect(page).toHaveURL(endsWith(outlineCommentAddress(key, root)));
+      await expectStoredMarginReply(await sendMarginReply(page, form, path), root, nested, words);
+    });
+  });
+
+  // SLOW(>=2s): refuses a reply, exercises the focused Retry control and reads back the accepted send.
+  test("r on Retry preserves the refused nested reply", async ({ browser }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      const path = `/api/v1/issues/${key}/comments`;
+      const form = commentForm(outlineTextCard(page, root));
+      const words = "Keep this retry on the nested post.";
+      await refuseNextMarginPost(page, path);
+      await gotoIssue(page, outlineCommentAddress(key, nested));
+      const field = await pressOutlineReply(page, root, nested);
+      await field.fill(words);
+      const refused = await sendMarginReply(page, form, path);
+      expect(refused.status()).toBe(409);
+      expect(refused.request().postDataJSON()).toMatchObject({ body: words, reply_to: nested });
+      await expectRefusedMarginReply(form, words);
+
+      const retry = form.getByRole("button", { exact: true, name: "Retry" });
+      await retry.focus();
+      await expect(retry).toBeFocused();
+      await page.keyboard.press("r");
+      await expectRefusedMarginReply(form, words);
+      await expect(field).toBeFocused();
+
+      const [accepted] = await Promise.all([answerTo(page, "POST", path), retry.click()]);
+      await expectStoredMarginReply(accepted, root, nested, words);
+    });
+  });
+
+  // SLOW(>=2s): types in two boxes of a signed thread and waits for a real edit to arrive.
+  test("an edit that names an agent leaves the reader's focus and both drafts alone", async ({
+    browser,
+  }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      await gotoIssue(page, outlineCommentAddress(key, nested));
+      const field = await pressOutlineReply(page, root, nested);
+      const replyWords = "My reply stays in the margin.";
+      await page.keyboard.type(replyWords);
+      await expect(field).toHaveValue(replyWords);
+      const foot = composer(page).getByRole("textbox", { exact: true, name: "Comment" });
+      const first = "These words belong at the foot";
+      const rest = " and this continues them.";
+      await foot.click();
+      await page.keyboard.type(first);
+      await expect(foot).toHaveValue(first);
+
+      const edited = "The planner can answer this too";
+      await editComment(
+        nested,
+        { body: `${edited}: [@Planner (threads)](dispatch://agent/threads-planner).` },
+        { login: "bob" }
+      );
+      expect((await getComment(nested)).comment).toMatchObject({
+        mentions: [expect.objectContaining({ target: "session:threads-planner" })],
+      });
+      await expect(
+        outlineTextCard(page, root).locator(`[data-issue-comment-result="${nested}"]`)
+      ).toContainText(edited);
+      await nextFrames(page);
+      await expect(foot).toBeFocused();
+      await page.keyboard.type(rest);
+      await expect(foot).toHaveValue(first + rest);
+      await expect(field).toHaveValue(replyWords);
+    });
+  });
+
+  // SLOW(>=2s): opens a nested reply and deletes its target through a different reader's session.
+  test("deleting a nested Outline reply target returns focus to the thread card", async ({
+    browser,
+  }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      await gotoIssue(page, outlineCommentAddress(key, root));
+      const card = outlineTextCard(page, root);
+      await expect(card).toBeFocused();
+      const copy = card
+        .locator(`[data-issue-comment-result="${nested}"]`)
+        .getByRole("button", { name: /^Copy reference / });
+      await copy.focus();
+      await expect(copy).toBeFocused();
+      await page.keyboard.press("r");
+      const nestedEditor = card.locator(`[data-thread-reply-editor="${nested}"]`);
+      const field = nestedEditor.getByRole("textbox");
+      await expect(field).toBeFocused();
+      const words = "These unsent words answer the nested post.";
+      await field.fill(words);
+      await expect(field).toHaveValue(words);
+
+      await deleteComment(nested, { login: "bob" });
+      await expect(nestedEditor).toHaveCount(0);
+      await expect(card).toBeFocused();
+    });
+  });
+});
+
+for (const target of ["root", "reply"] as const) {
+  // SLOW(>=2s): seeds the thread matrix, opens the named post, and reads back the reply sent with r.
+  test(`r at an Outline text ${target} address replies to the named post`, async ({ browser }) => {
+    await phase(browser, target === "reply" ? seedWithParties : seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text, textReply },
+      } = seed;
+      const named = target === "root" ? text : textReply;
+      await gotoIssue(page, `/issues/${key}/comments/${named}`);
+      const card = nodeRow(page, "spec#b-r1").locator(
+        `[data-text-margin] [data-margin-item="${text}"]`
+      );
+      const post =
+        target === "root" ? card : card.locator(`[data-issue-comment-result="${named}"]`);
+      await expect(post).toBeFocused();
+
+      await page.keyboard.press("r");
+      const composer = issuePage(page)
+        .locator("form")
+        .filter({ has: page.getByRole("textbox").and(page.locator(":focus")) });
+      const field = composer.getByRole("textbox");
+      await expect(field).toBeFocused();
+      const words = `A keyboard reply to the ${target}.`;
+      const prefix =
+        target === "reply" ? "[@Planner (threads)](dispatch://agent/threads-planner) " : "";
+      await expect(field).toHaveValue(prefix);
+      await page.keyboard.type(words);
+      const body = prefix + words;
+      await expect(field).toHaveValue(body);
+      const response = await sendMarginReply(page, composer, `/api/v1/issues/${key}/comments`);
+      const id = await expectStoredMarginReply(response, text, named, body);
+      if (target === "reply") {
+        expect(response.request().postDataJSON()).toMatchObject({ delivery: "steer" });
+        await expect
+          .poll(async () => (await getComment(id)).comment)
+          .toMatchObject({
+            deliveries: expect.arrayContaining([
+              expect.objectContaining({
+                delivery: "steer",
+                state: "sent",
+                target: "session:threads-planner",
+              }),
+            ]),
+            mentions: [
+              expect.objectContaining({ delivery: "steer", target: "session:threads-planner" }),
+            ],
+          });
+      }
+    });
+  });
+}
+
+for (const action of ["draft", "quote"] as const) {
+  // SLOW(>=2s): opens a signed reply address and sends from the composer after reopening or quoting.
+  test(`an Outline text reply preserves its ${action} on the named post`, async ({ browser }) => {
+    await phase(browser, seedThreads, async (page, { key, comments: { text, textReply } }) => {
+      await gotoIssue(page, `/issues/${key}/comments/${textReply}`);
+      const card = nodeRow(page, "spec#b-r1").locator(
+        `[data-text-margin] [data-margin-item="${text}"]`
+      );
+      const post = card.locator(`[data-issue-comment-result="${textReply}"]`);
+      await expect(post).toBeFocused();
+      const form = card.getByRole("form", { name: "Comment composer" });
+      const field = form.getByRole("textbox");
+      const passage = "Yes, the larger id comes first.";
+      const words = "The reply I want to send.";
+      if (action === "quote") {
+        await post.getByText(passage, { exact: true }).evaluate((text) => {
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+        });
+        await page.keyboard.press("q");
+        await expect(field).toHaveValue(`> ${passage}\n\n`);
+        await page.keyboard.type(words);
+      } else {
+        await page.keyboard.press("r");
+        await expect(field).toBeFocused();
+        await field.fill(words);
+        await form.getByRole("button", { name: "Cancel reply" }).click();
+        const reopen = card.getByRole("button", { exact: true, name: REPLY });
+        await expect(reopen).toBeFocused();
+        await reopen.click();
+        await expect(field).toHaveValue(words);
+      }
+      const body = action === "quote" ? `> ${passage}\n\n${words}` : words;
+      const response = await sendMarginReply(page, form, `/api/v1/issues/${key}/comments`);
+      await expectStoredMarginReply(response, text, textReply, body);
+    });
+  });
+}
+
+async function specForText(key: string, root: string) {
+  const {
+    comment: { anchor },
+  } = await getComment(root);
+  const artifact = (await getIssue(key)).artifacts?.find(({ id }) => id === anchor?.artifact_id);
+  if (artifact === undefined || !anchor?.block_id)
+    throw new Error("the reply has no Spec paragraph");
+  return {
+    artifact,
+    paragraph: anchor.block_id,
+    path: `/issues/${key}/artifacts/${encodeURIComponent(artifact.slug)}`,
+  };
+}
+
+function detailsButton(page: Page): Locator {
+  return page.getByTestId("issue-details-control");
+}
+
+async function openSpecFromFiles(page: Page, path: string): Promise<void> {
+  const file = page.getByTestId("issue-files").locator(`a[href="${path}"]`);
+  const state = await settledState("the Spec link in Details", [
+    ["open", file],
+    ["closed", detailsButton(page).and(page.locator('[aria-expanded="false"]'))],
+  ]);
+  if (state === "closed") await detailsButton(page).click();
+  await file.click();
+  await expect(page).toHaveURL(endsWith(path));
+  await expect(documentEditor(page)).toHaveCount(0);
+}
+
+async function refuseNestedOutlineReply(
+  page: Page,
+  seed: ThreadsSeed,
+  words: string
+): Promise<void> {
+  const {
+    key,
+    comments: { text, textReply },
+  } = seed;
+  const path = `/api/v1/issues/${key}/comments`;
+  await refuseNextMarginPost(page, path);
+  await gotoIssue(page, outlineCommentAddress(key, textReply));
+  const field = await pressOutlineReply(page, text, textReply);
+  await field.fill(words);
+  const form = commentForm(outlineTextCard(page, text));
+  const refusal = await sendMarginReply(page, form, path);
+  expect(refusal.status()).toBe(409);
+  expect(refusal.request().postDataJSON()).toMatchObject({ body: words, reply_to: textReply });
+  await expect(form.getByText(`Couldn't send — ${MARGIN_REFUSAL}`, { exact: true })).toBeVisible();
+}
+
+const THIRD_REQUIREMENT = "Read the third requirement";
+
+type TextSpec = Awaited<ReturnType<typeof specForText>>;
+
+async function linkThirdRequirement(key: string, { artifact, paragraph }: TextSpec): Promise<void> {
+  await editArtifact(
+    artifact.id,
+    {
+      ops: [
+        {
+          after: `block:${paragraph}`,
+          markdown: `[${THIRD_REQUIREMENT}](dispatch://${key}/artifact/${artifact.slug}#b-r3)`,
+          op: "insert",
+        },
+      ],
+    },
+    OUTLINE_WRITER
+  );
+}
+
+async function followThirdRequirement(page: Page, { artifact, path }: TextSpec): Promise<void> {
+  const link = tree(page).getByRole("link", { exact: true, name: THIRD_REQUIREMENT });
+  const destination = `${path}#b-r3`;
+  await expect(link).toHaveAttribute("href", destination);
+  await link.click();
+  await expect(page).toHaveURL(endsWith(destination));
+  const requirement = nodeRow(page, `${artifact.slug}#b-r3`);
+  await expect(requirement).toHaveText(/A press opens the whole thread/);
+  await expect(requirement).toBeInViewport();
+  await nextFrames(page);
+  await expect(requirement).toBeFocused();
+}
+
+function visibleSpecCards(page: Page): Promise<string[]> {
+  return marginShell(page)
+    .locator("[data-margin-item]:visible")
+    .evaluateAll((cards) =>
+      cards.map((card) => card.getAttribute("data-margin-item") ?? "").sort()
+    );
+}
+
+test.describe("Spec refused reply recovery", () => {
+  // SLOW(>=2s): opens the signed Spec tree and then its actual editor through the two normal paths.
+  test("an ordinary Spec visit shows comment cards only with the editor open", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, { key, comments: { text } }) => {
+      const { artifact, path } = await specForText(key, text);
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await openSpecFromFiles(page, path);
+      await openDetails(page);
+      const requirement = await focusRow(page, `${artifact.slug}#b-r1`);
+      await expect(requirement.getByText(COMMENTED_PARAGRAPH, { exact: true })).toBeVisible();
+      const drawer = marginShell(page);
+      const comment = marginCard(drawer, text);
+      await expect(drawer).toBeVisible();
+      await expect(documentEditor(page)).toHaveCount(0);
+      await expect(comment).toHaveCount(0);
+
+      await requirement.press("Enter");
+      await expect(documentEditor(page)).toBeVisible();
+      await expect(comment.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
+    });
+  });
+
+  for (const width of [DESKTOP_WIDTH, PHONE_WIDTH]) {
+    // SLOW(>=2s): follows the Files link and a saved link between requirements of the same Spec.
+    test(`closing Details keeps it closed at another requirement of the same Spec at ${width} px`, async ({
+      browser,
+    }) => {
+      await phase(browser, seedThreads, async (page, seed) => {
+        const {
+          key,
+          comments: { text },
+        } = seed;
+        const spec = await specForText(key, text);
+        const words = "Keep this reply while I read another requirement.";
+        await linkThirdRequirement(key, spec);
+        await page.setViewportSize(viewportAt(width));
+        await refuseNestedOutlineReply(page, seed, words);
+        await openSpecFromFiles(page, spec.path);
+        const thread = page.getByRole("dialog", { exact: true, name: "Thread" });
+        const details = page.getByRole("dialog", { exact: true, name: "Details" });
+        const drawer = width === PHONE_WIDTH ? thread : marginShell(page);
+        await expectRefusedMarginReply(commentForm(marginCard(drawer, text)), words);
+        await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "true");
+
+        if (width === PHONE_WIDTH) {
+          await expect(thread).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(thread).toBeHidden();
+          await expect(details).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(details).toBeHidden();
+          await expect(thread).toBeHidden();
+        } else {
+          await closeDetails(page);
+        }
+        await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+
+        await followThirdRequirement(page, spec);
+        await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+        await expect(drawer).toBeHidden();
+        await expect(details).toBeHidden();
+      });
+    });
+  }
+
+  // SLOW(>=2s): refuses a signed send, loads a card's address and follows a link in the same Spec.
+  test("Details that a card's address opened stays closed at another requirement of its Spec", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text },
+      } = seed;
+      const spec = await specForText(key, text);
+      const words = "Keep this reply after I close its card.";
+      await linkThirdRequirement(key, spec);
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await refuseNestedOutlineReply(page, seed, words);
+      await gotoIssue(page, `${spec.path}?mark=${text}`);
+      await expectRefusedMarginReply(commentForm(marginCard(marginShell(page), text)), words);
+      await closeDetails(page);
+
+      await followThirdRequirement(page, spec);
+      await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+      await expect(marginShell(page)).toBeHidden();
+    });
+  });
+
+  // SLOW(>=2s): refuses a signed send, then follows it from Spec to the Outline and back.
+  test("words added to a refused reply in Spec are in the Outline's box after an immediate Back", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text, textReply },
+      } = seed;
+      const { path } = await specForText(key, text);
+      const words = "Keep this refused reply";
+      const added = " and the words I add in Spec";
+      const spec = commentForm(marginCard(marginShell(page), text));
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await refuseNestedOutlineReply(page, seed, words);
+      await openSpecFromFiles(page, path);
+      await expectRefusedMarginReply(spec, words);
+      const field = spec.getByRole("textbox");
+      await field.click();
+      await page.keyboard.press("ControlOrMeta+End");
+      await page.keyboard.insertText(added);
+      await page.goBack();
+      await expect(page).toHaveURL(endsWith(outlineCommentAddress(key, textReply)));
+      await expectRefusedMarginReply(commentForm(outlineTextCard(page, text)), words + added);
+      await openSpecFromFiles(page, path);
+      await expectRefusedMarginReply(spec, words + added);
+    });
+  });
+
+  // SLOW(>=2s): refuses a signed send, then holds the Spec's comments until the reader has moved on.
+  test("late comments leave a closed Details closed, with the refused reply in it", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text },
+      } = seed;
+      const spec = await specForText(key, text);
+      const words = "Keep this reply until I open Details.";
+      await linkThirdRequirement(key, spec);
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await refuseNestedOutlineReply(page, seed, words);
+      const commentsPath = `/api/v1/issues/${key}/comments`;
+      const traffic = watchApiRequests(page);
+      const held = await holdRequests(page, "GET", new RegExp(`${literal(commentsPath)}(?:\\?|$)`));
+      try {
+        await gotoIssue(page, spec.path);
+        await expect.poll(held.count).toBeGreaterThan(0);
+        await openDetails(page);
+        await closeDetails(page);
+        await followThirdRequirement(page, spec);
+
+        await held.release();
+        const card = marginCard(marginShell(page), text);
+        await expectQueriesSettled(page, traffic, async () => {
+          await expect(card).toHaveCount(1);
+        });
+        await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+        await expect(marginShell(page)).toBeHidden();
+        await openDetails(page);
+        await expectRefusedMarginReply(commentForm(card), words);
+      } finally {
+        await held.release();
+      }
+    });
+  });
+
+  // SLOW(>=2s): resolves a thread, refuses a signed send to it and lands the retry while the reader types.
+  test("a retried reply that reopens its thread leaves the reader's other answer alone", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text, textReply },
+        asks: { open },
+      } = seed;
+      const { path } = await specForText(key, text);
+      const commentsPath = `/api/v1/issues/${key}/comments`;
+      const words = "Send this reply to the resolved thread.";
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await resolveComment(text, { login: "bob" });
+      await refuseNestedOutlineReply(page, seed, words);
+      await expect(
+        outlineTextCard(page, text).getByRole("button", { exact: true, name: "Reopen" })
+      ).toBeVisible();
+      await openSpecFromFiles(page, path);
+      const drawer = marginShell(page);
+      const resolved = drawer.getByRole("region", { exact: true, name: "Resolved" });
+      const anchored = drawer.getByRole("region", { exact: true, name: "Anchored comments" });
+      const form = commentForm(marginCard(resolved, text));
+      await expectRefusedMarginReply(form, words);
+
+      const held = await holdRequests(page, "POST", endsWith(commentsPath));
+      try {
+        await form.getByRole("button", { exact: true, name: "Retry" }).click();
+        await expect.poll(held.count, { message: "Retry sent one held POST" }).toBe(1);
+        const answer = marginCard(drawer, open).getByRole("textbox", {
+          exact: true,
+          name: "Your answer",
+        });
+        const first = "I started this answer";
+        const rest = " while the reply reopened its thread.";
+        await answer.click();
+        await page.keyboard.type(first);
+        await expect(answer).toHaveValue(first);
+
+        const sent = answerTo(page, "POST", commentsPath);
+        await held.release();
+        await expectStoredMarginReply(await sent, text, textReply, words);
+        const reopened = marginCard(anchored, text);
+        await expect(reopened.getByText(words, { exact: true })).toBeVisible();
+        await nextFrames(page);
+        await expect(answer).toBeFocused();
+        await page.keyboard.type(rest);
+        await expect(answer).toHaveValue(first + rest);
+        await expect(reopened.locator("[data-thread-reply-editor]")).toHaveAttribute(
+          "data-thread-reply-editor",
+          textReply
+        );
+      } finally {
+        await held.release();
+      }
+    });
+  });
+
+  // SLOW(>=2s): opens the signed Spec editor with Details and waits for a sent reply to move its thread.
+  test("a reply that reopens a resolved thread leaves the reader in its reply box", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, { key, comments: { text } }) => {
+      const { artifact, path } = await specForText(key, text);
+      await resolveComment(text, { login: "bob" });
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await openSpecFromFiles(page, path);
+      await openDetails(page);
+      const requirement = await focusRow(page, `${artifact.slug}#b-r1`);
+      await requirement.press("Enter");
+      await expect(documentEditor(page)).toBeVisible();
+      const drawer = marginShell(page);
+      await drawer.getByRole("button", { name: /^Resolved \(\d+\)$/ }).click();
+      const card = marginCard(drawer, text);
+      await card.getByRole("button", { expanded: false }).click();
+      const field = commentForm(card).getByRole("textbox");
+      await expect(field).toBeFocused();
+      const words = "The tie needs one more look.";
+      await page.keyboard.type(words);
+      await page.keyboard.press("Control+Enter");
+
+      const anchored = drawer.getByRole("region", { exact: true, name: "Anchored comments" });
+      await expect(marginCard(anchored, text).getByText(words, { exact: true })).toBeVisible();
+      await expect(field).toHaveValue("");
+      await expect(field).toBeEditable();
+      await nextFrames(page);
+      await expect(field).toBeFocused();
+      await page.keyboard.type("next words");
+      await expect(field).toHaveValue("next words");
+    });
+  });
+
+  // SLOW(>=2s): recovers a refused reply through the Files link and selects another card in the real list.
+  test("selecting another Spec thread leaves the Details list open", async ({ browser }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { agentText, text },
+        asks: { open },
+      } = seed;
+      const { path } = await specForText(key, text);
+      const words = "Keep the list when I open the other thread.";
+      await refuseNestedOutlineReply(page, seed, words);
+      await openSpecFromFiles(page, path);
+      const drawer = marginShell(page);
+      const card = marginCard(drawer, agentText);
+      await expectRefusedMarginReply(commentForm(marginCard(drawer, text)), words);
+      const select = card.getByRole("button", { name: /This count needs the events read/ });
+      await expect(select).toHaveAttribute("aria-expanded", "false");
+      const before = await visibleSpecCards(page);
+      expect(before).toEqual(expect.arrayContaining([text, agentText, open]));
+
+      await select.click();
+      await expect(card.getByRole("button", { exact: true, name: "Resolve" })).toBeVisible();
+      await expect(drawer).toBeVisible();
+      await expect.poll(() => visibleSpecCards(page)).toEqual(before);
+    });
+  });
+
+  // SLOW(>=2s): opens a signed Spec editor, waits for its real highlight, and clicks it from closed Details.
+  test("clicking the highlight of a refused reply reopens Details in the Spec editor", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const { text } = seed.comments;
+      const { path, artifact } = await specForText(seed.key, text);
+      const mark = (await getComment(text)).comment.anchor?.mark_id;
+      if (!mark) throw new Error("the commented words have no editor highlight");
+      const words = "Keep these words until I click the highlight.";
+      await refuseNestedOutlineReply(page, seed, words);
+      await openSpecFromFiles(page, path);
+      const drawer = marginShell(page);
+      const reply = commentForm(marginCard(drawer, text));
+      await expectRefusedMarginReply(reply, words);
+
+      const requirement = await focusRow(page, `${artifact.slug}#b-r1`);
+      await requirement.press("Enter");
+      await expect(documentEditor(page)).toBeVisible();
+      await expectMark(page, mark, "merges them by last activity");
+      await closeDetails(page);
+      await expect(documentEditor(page)).toBeVisible();
+      await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+      await expect(drawer).toBeHidden();
+      await expect(reply).toBeHidden();
+
+      await markSpan(page, mark).first().click();
+      await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "true");
+      await expect(drawer).toBeVisible();
+      await expectRefusedMarginReply(reply, words);
+      await expect(marginCard(drawer, seed.comments.agentText)).toBeVisible();
+    });
+  });
+});
+
+// SLOW(>=2s): refuses a signed send, then holds the real position read through a reload and typing.
+test("a late Outline position read restores a refused reply without taking focus from the footer", async ({
+  browser,
+}) => {
+  await phase(browser, seedThreads, async (page, seed) => {
+    const { text } = seed.comments;
+    const refusedWords = "These refused words belong in the margin.";
+    await refuseNestedOutlineReply(page, seed, refusedWords);
+    const positionPath = `/api/v1/comments/${text}`;
+    const traffic = watchApiRequests(page);
+    const held = await holdRequests(page, "GET", endsWith(positionPath));
+    try {
+      await page.reload();
+      await expect
+        .poll(held.count, { message: "the root comment position GET was held" })
+        .toBeGreaterThan(0);
+      const form = commentForm(outlineTextCard(page, text));
+      await expect(form).toHaveCount(0);
+      const foot = composer(page).getByRole("textbox", { exact: true, name: "Comment" });
+      const first = "These words belong at the foot";
+      const rest = " and this continues the same draft.";
+      await foot.click();
+      await page.keyboard.type(first);
+      await expect(foot).toHaveValue(first);
+      await expect(foot).toBeFocused();
+
+      const response = answerTo(page, "GET", positionPath);
+      await held.release();
+      await expectQueriesSettled(page, traffic, async () => {
+        const read = await response;
+        expect(read.status()).toBe(200);
+        expect(await read.json()).toMatchObject({
+          comment: {
+            id: text,
+            anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
+          },
+        });
+        await expectRefusedMarginReply(form, refusedWords);
+      });
+      await expect(foot).toBeFocused();
+      await page.keyboard.type(rest);
+      await expect(foot).toHaveValue(first + rest);
+      await expect(foot).toBeFocused();
+      await expectRefusedMarginReply(form, refusedWords);
+    } finally {
+      await held.release();
+    }
+  });
+});
+
+for (const width of [DESKTOP_WIDTH, PHONE_WIDTH]) {
+  // SLOW(>=2s): a refused send is recovered in Spec and Outline, then retried with its named parent.
+  test(`a held nested Outline reply follows its thread across views at ${width} px`, async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text, textReply, agentText },
+        asks: { open },
+      } = seed;
+      const address = outlineCommentAddress(key, textReply);
+      const { path: documentPath } = await specForText(key, text);
+      const path = `/api/v1/issues/${key}/comments`;
+      const phoneThread = page.getByRole("dialog", { exact: true, name: "Thread" });
+      const outline = commentForm(outlineTextCard(page, text));
+      const specCard = marginCard(width === PHONE_WIDTH ? phoneThread : marginShell(page), text);
+      const spec = commentForm(specCard);
+      const words = "Read this refused reply in each view.";
+      await page.setViewportSize(viewportAt(width));
+      await refuseNestedOutlineReply(page, seed, words);
+      await openSpecFromFiles(page, documentPath);
+      await expectRefusedMarginReply(spec, words);
+      if (width === PHONE_WIDTH) {
+        await phoneThread
+          .locator(`[data-issue-comment-result="${textReply}"]`)
+          .getByText("Yes, the larger id comes first.", { exact: true })
+          .click();
+      }
+      await page.goBack();
+      await expect(page).toHaveURL(endsWith(address));
+      await expect(phoneThread, "the recovered thread stayed open after leaving Spec").toHaveCount(
+        0
+      );
+      await closeDetails(page);
+      await expectRefusedMarginReply(outline, words);
+      await openSpecFromFiles(page, documentPath);
+      await expectRefusedMarginReply(spec, words);
+
+      const retry = spec.getByRole("button", { exact: true, name: "Retry" });
+      if (width === PHONE_WIDTH) {
+        const [sent] = await Promise.all([answerTo(page, "POST", path), retry.click()]);
+        await expectStoredMarginReply(sent, text, textReply, words);
+      } else {
+        await test.step("Retry lands while the reader types another Spec answer", async () => {
+          const traffic = watchApiRequests(page);
+          const held = await holdRequests(page, "POST", endsWith(path));
+          try {
+            const answer = marginCard(marginShell(page), open).getByRole("textbox", {
+              exact: true,
+              name: "Your answer",
+            });
+            await expect(answer).toBeVisible();
+            const before = await visibleSpecCards(page);
+            expect(before).toEqual(expect.arrayContaining([text, open, agentText]));
+            await retry.click();
+            await expect.poll(held.count, { message: "Retry sent one held POST" }).toBe(1);
+            const first = "I started this answer";
+            const rest = " while the reply was being retried.";
+            await answer.click();
+            await page.keyboard.type(first);
+            await expect(answer).toBeFocused();
+            await expect(answer).toHaveValue(first);
+
+            const sent = answerTo(page, "POST", path);
+            await held.release();
+            await expectQueriesSettled(page, traffic, async () => {
+              await expectStoredMarginReply(await sent, text, textReply, words);
+              await expect(
+                specCard.getByRole("list", { name: "Replies" }).getByText(words, { exact: true })
+              ).toBeVisible();
+            });
+            await expect.poll(() => visibleSpecCards(page)).toEqual(before);
+            await expect(answer).toBeFocused();
+            await page.keyboard.type(rest);
+            await expect(answer).toHaveValue(first + rest);
+            await expect(answer).toBeFocused();
+          } finally {
+            await held.release();
+          }
+        });
+      }
+    });
+  });
+}
+
+const COMMENTED_PARAGRAPH = "The list reads three routes and merges them by last activity.";
+const SIBLING_PARAGRAPH = "The sibling paragraph stays under the first requirement.";
+const DESTINATION_PARAGRAPH = "Each row names who is in the thread and counts what is new.";
+const OUTLINE_WRITER = { actor: PLANNER, as: "agent" } as const;
+
+async function seedTextThreadWithSibling() {
+  const {
+    key,
+    comments: { text },
+  } = await seedThreads();
+  const {
+    comment: { anchor },
+  } = await getComment(text);
+  const { artifact_id: spec, block_id: paragraph } = anchor ?? {};
+  if (!spec || !paragraph) throw new Error(`the seeded comment ${text} has no document paragraph`);
+  await editArtifact(
+    spec,
+    { ops: [{ after: `block:${paragraph}`, markdown: SIBLING_PARAGRAPH, op: "insert" }] },
+    OUTLINE_WRITER
+  );
+  return { key, paragraph, spec, text };
+}
+
+// SLOW(>=2s): seeds the thread matrix and waits for a live document deletion with the draft open.
+test("a margin reply stays focused when its commented paragraph is deleted", async ({
+  browser,
+}) => {
+  await phase(browser, seedTextThreadWithSibling, async (page, { key, paragraph, spec, text }) => {
+    const traffic = watchApiRequests(page);
+    await gotoIssue(page, `/issues/${key}/comments/${text}`);
+    const row = nodeRow(page, "spec#b-r1");
+    const words = row.locator("[data-node-words]");
+    const deleted = words.getByText(COMMENTED_PARAGRAPH, { exact: true });
+    const sibling = words.getByText(SIBLING_PARAGRAPH, { exact: true });
+    await expect(deleted).toBeVisible();
+    await expect(sibling).toBeVisible();
+    const card = row.locator(`[data-text-margin] [data-margin-item="${text}"]`);
+    await card.getByRole("button", { exact: true, name: REPLY }).click();
+    const field = card.getByRole("form", { name: "Comment composer" }).getByRole("textbox");
+    await expect(field).toBeFocused();
+    const first = "Keep this draft";
+    const rest = " after the paragraph is gone.";
+    await page.keyboard.type(first);
+    await expect(field).toHaveValue(first);
+    await field.evaluate((input) => input.setAttribute("data-test-kept-draft", ""));
+
+    await editArtifact(spec, { ops: [{ block: paragraph, op: "delete" }] }, OUTLINE_WRITER);
+    await expectQueriesSettled(page, traffic, async () => {
+      await expect(deleted).toHaveCount(0);
+      await expect(sibling).toBeVisible();
+    });
+    await expect(field).toBeVisible();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAttribute("data-test-kept-draft", "");
+    await page.keyboard.type(rest);
+    await expect(field).toHaveValue(first + rest);
+    await expect(field).toBeFocused();
+
+    const loaded = page.waitForResponse((response) => readsBlocks(new URL(response.url()), spec));
+    await editArtifact(spec, { ops: [{ block: "r1", op: "delete" }] }, OUTLINE_WRITER);
+    await expectQueriesSettled(page, traffic, async () => {
+      const response = await loaded;
+      expect(response.status()).toBe(200);
+      const { blocks }: { blocks: { id: string }[] } = await response.json();
+      expect(blocks.map(({ id }) => id)).toContain("r2");
+      expect(blocks.map(({ id }) => id)).not.toContain("r1");
+    });
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAttribute("data-test-kept-draft", "");
+    await page.keyboard.type(" Still typing.");
+    await expect(field).toHaveValue(`${first}${rest} Still typing.`);
+
+    const { comment: saved } = await getComment(text);
+    expect(saved.anchor_block).toBeUndefined();
+    expect(saved.anchor_block_error).toBeUndefined();
+    await field.clear();
+    await card.getByRole("button", { name: "Cancel reply" }).click();
+    await expect(
+      issuePage(page).locator(`[data-text-margin] [data-margin-item="${text}"]`)
+    ).toHaveCount(0);
+    const addressed = tree(page).locator(`[data-node-row][data-issue-comment-result="${text}"]`);
+    await expect(addressed.getByText("Is a tie broken by the id?", { exact: true })).toBeVisible();
+    await expect(issuePage(page).locator("[data-issue-body] [data-failed-read]")).toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): seeds the thread matrix and waits for a live document move and the margin to follow.
+test("an addressed text thread follows its paragraph to another Outline node", async ({
+  browser,
+}) => {
+  await phase(browser, seedTextThreadWithSibling, async (page, { key, paragraph, spec, text }) => {
+    await gotoIssue(page, `/issues/${key}/comments/${text}`);
+    const from = nodeRow(page, "spec#b-r1");
+    const to = nodeRow(page, "spec#b-r2");
+    const original = from.locator("[data-node-words]").getByText(COMMENTED_PARAGRAPH, {
+      exact: true,
+    });
+    const moved = to.locator("[data-node-words]").getByText(COMMENTED_PARAGRAPH, { exact: true });
+    const margin = `[data-text-margin] [data-margin-item="${text}"]`;
+    await expect(original).toBeVisible();
+    await expect(from.locator(margin)).toBeFocused();
+    await focusRow(page, "spec#b-r2");
+    await expect(
+      to.locator("[data-node-words]").getByText(DESTINATION_PARAGRAPH, { exact: true })
+    ).toBeVisible();
+    await expect(to.locator(margin)).toHaveCount(0);
+
+    await editArtifact(
+      spec,
+      { ops: [{ after: DESTINATION_PARAGRAPH, block: paragraph, op: "move" }] },
+      OUTLINE_WRITER
+    );
+    await expect(moved).toBeVisible();
+    await expect(original).toHaveCount(0);
+    await expect(to.locator(margin)).toBeVisible();
+    await expect(from.locator(margin)).toHaveCount(0);
+  });
+});
+
+// SLOW(>=2s): seeds the thread matrix and holds the position read through the reader's zoom.
+test("a late text comment position answer keeps the reader's zoom", async ({ browser }) => {
+  await phase(browser, seedThreads, async (page, seed) => {
+    const { text } = seed.comments;
+    await gotoIssue(page, presetPath(seed.key, "conversation"));
+    const path = `/api/v1/comments/${text}`;
+    const traffic = watchApiRequests(page);
+    const held = await holdRequests(page, "GET", endsWith(path));
+
+    try {
+      await gotoIssue(page, `/issues/${seed.key}/comments/${text}`);
+      await expect.poll(held.count).toBeGreaterThan(0);
+      const outside = nodeRow(page, "spec#b-r1");
+      await expect(outside).toBeVisible();
+      const branch = await focusRow(page, "spec#b-r3");
+      await page.keyboard.press(".");
+      await expect(outside).toHaveCount(0);
+      await expect(branch).toBeInViewport();
+      await nextFrames(page);
+      const offsets = await scrollOffsets(page);
+      const zoomedOffsets = await offsets();
+
+      const answered = answerTo(page, "GET", path);
+      await held.release();
+      await expectQueriesSettled(page, traffic, async () => {
+        const response = await answered;
+        expect(response.status()).toBe(200);
+        expect(await response.json()).toMatchObject({
+          comment: {
+            anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
+          },
+        });
+      });
+      await expect(outside).toHaveCount(0);
+      await expect(branch).toBeFocused();
+      await expect(branch).toBeInViewport();
+      expect(await offsets()).toEqual(zoomedOffsets);
+    } finally {
+      await held.release();
+    }
+  });
+});
+
+// SLOW(>=2s): holds the real position response until a choice from Contents zooms the Outline.
+test("a late text comment position answer keeps the Focus branch choice from Contents", async ({
+  browser,
+}) => {
+  await phase(browser, seedThreads, async (page, seed) => {
+    await gotoIssue(page, presetPath(seed.key, "conversation"));
+    const path = `/api/v1/comments/${seed.comments.text}`;
+    const traffic = watchApiRequests(page);
+    const held = await holdRequests(page, "GET", endsWith(path));
+    try {
+      await gotoIssue(page, outlineCommentAddress(seed.key, seed.comments.text));
+      await expect.poll(held.count).toBeGreaterThan(0);
+      const outside = nodeRow(page, "spec#b-r1");
+      await expect(outside).toBeVisible();
+      const contents = contentsPane(page);
+      const focusBranch = contents.getByRole("switch", { exact: true, name: "Focus branch" });
+      await expect(focusBranch).toHaveAttribute("aria-checked", "false");
+      await focusBranch.click();
+      await expect(focusBranch).toHaveAttribute("aria-checked", "true");
+      const question = seed.asks.open;
+      const entry = contents
+        .getByRole("treeitem")
+        .and(contents.locator(`[data-contents-entry="${question}"]`));
+      await entry.click();
+      const branch = nodeRow(page, question);
+      await expect(branch).toBeFocused();
+      await expect(outside).toHaveCount(0);
+      await nextFrames(page);
+      const offsets = await scrollOffsets(page);
+      const zoomedOffsets = await offsets();
+
+      const response = answerTo(page, "GET", path);
+      await held.release();
+      await expectQueriesSettled(page, traffic, async () => {
+        const read = await response;
+        expect(read.status()).toBe(200);
+        expect(await read.json()).toMatchObject({
+          comment: {
+            id: seed.comments.text,
+            anchor_block: { path: expect.arrayContaining([expect.objectContaining({ id: "r1" })]) },
+          },
+        });
+      });
+      await expect(outside).toHaveCount(0);
+      await expect(branch).toBeFocused();
+      await expect(branch).toBeInViewport();
+      await expect(entry).toHaveAttribute("aria-selected", "true");
+      expect(await offsets()).toEqual(zoomedOffsets);
+    } finally {
+      await held.release();
+    }
+  });
+});
 
 // SLOW(>=2s): the whole seed, then every page of each choice drawn, and the outline read.
-test("an agent's note and a thread between agents are drawn in Threads and nowhere else on the page", async ({
+test("an agent's note is drawn under All in Threads and a thread between agents under Agents, each in no other choice and not in the outline", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
     const { messages, comments } = seed;
+    await sql(`UPDATE comments SET moved = true WHERE id = ${sqlLiteral(messages.note)}`);
     await loadThreads(page, key);
     const drawn: Record<Choice, string[]> = { agents: [], all: [], mine: [], waiting: [] };
     for (const choice of CHOICE_ORDER) {
@@ -1873,18 +3041,17 @@ test("an agent's note and a thread between agents are drawn in Threads and nowhe
       messages.agents
     );
     for (const choice of CHOICE_ORDER) {
+      expect(drawn[choice], `${CHOICES[choice]} draws the Legion daemon's thread`).not.toContain(
+        messages.daemon
+      );
       if (choice !== "all") {
         expect(drawn[choice], `${CHOICES[choice]} draws the agent's note`).not.toContain(
           messages.note
         );
       }
-      if (choice !== "agents") {
-        expect(drawn[choice], `${CHOICES[choice]} draws the thread between agents`).not.toContain(
-          messages.agents
-        );
-      }
+      if (choice === "agents") continue;
       for (const [id, what] of [
-        [messages.daemon, "the Legion daemon's thread"],
+        [messages.agents, "the thread between agents"],
         [comments.agentsTalk, "the agents' comments to each other"],
         [comments.status, "the agent's status note"],
       ] as const) {
@@ -1901,7 +3068,7 @@ test("an agent's note and a thread between agents are drawn in Threads and nowhe
   });
 });
 
-test("an agent's note and a thread between agents are drawn in Threads and nowhere else on the page: the history in Details", async ({
+test("an agent's note and a thread between agents are drawn in the history in Details, beside the daemon's thread and the agents' post", async ({
   browser,
 }) => {
   await phase(browser, seedThreads, async (page, seed) => {
@@ -1918,30 +3085,22 @@ test("an agent's note and a thread between agents are drawn in Threads and nowhe
     ).toBeVisible();
     await expect(
       panelEntry(page, "The planner reads the spec before it writes the plan."),
-      "the history holds the agent's note"
-    ).toHaveCount(0);
+      "the history holds no agent's note"
+    ).toBeVisible();
     await expect(
       panelEntry(page, "Which reads does the list send?"),
-      "the history holds the thread between agents"
-    ).toHaveCount(0);
+      "the history holds no thread between agents"
+    ).toBeVisible();
   });
 });
 
-// =============================================================================================
-// Row 12
-// =============================================================================================
-
-/** Where the page keeps what `watchListRows` records, until `seenListRows` reads it. */
 const ROWS_SEEN = "threadsRowsSeen";
 
-/** What the page keeps under `ROWS_SEEN`: the observer, and the list's row ids at each change. */
 interface RowsSeen {
   readonly observer: MutationObserver;
   readonly seen: string[][];
 }
 
-/** Starts recording the ids of the rows the list draws at every change of the page, so a row
- *  that goes and is drawn again between two of a row's readings is still seen gone (R14). */
 async function watchListRows(page: Page): Promise<void> {
   await page.evaluate(
     ({ key, list, row }) => {
@@ -1952,7 +3111,6 @@ async function watchListRows(page: Page): Promise<void> {
         );
       const observer = new MutationObserver(() => seen.push(read()));
       observer.observe(document.body, { characterData: true, childList: true, subtree: true });
-      // The window holds the recording under a name of the row's own, which no type declares.
       const held = window as unknown as Record<string, RowsSeen>;
       held[key] = { observer, seen };
     },
@@ -1960,10 +3118,8 @@ async function watchListRows(page: Page): Promise<void> {
   );
 }
 
-/** Stops the recording `watchListRows` started, and answers each list of row ids it recorded. */
 async function seenListRows(page: Page): Promise<string[][]> {
   return page.evaluate((key) => {
-    // The same name `watchListRows` wrote the recording under.
     const held = window as unknown as Record<string, RowsSeen | undefined>;
     held[key]?.observer.disconnect();
     return held[key]?.seen ?? [];
@@ -1971,7 +3127,6 @@ async function seenListRows(page: Page): Promise<string[][]> {
 }
 
 // SLOW(>=2s): the whole seed, then All's second page drawn, a record of it opened, an agent's
-// reply written through the API and the reader's own reply sent, each waited on in the list.
 test("a write that lands while Threads is open is drawn with no reload, and the rows paged to stay", async ({
   browser,
 }) => {
@@ -1997,14 +3152,11 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
       pageIds(expected.slice(0, 2)).flat()
     );
     await openRow(page, key, target.id);
-    // The rows of the second page drawn before the write, which the list draws at every moment
-    // from the write until the row moves (R14), and not only where it comes to rest.
     const secondPageDrawn = paged.slice(expected[0]?.rows.length ?? 0);
     let replyId = "";
     let seen: string[][] = [];
     await watchListRows(page);
     try {
-      // Another's write: an agent's reply, through the API.
       const reply = await createComment(
         key,
         { body: "A reply while the list is open.", reply_to: target.id },
@@ -2017,7 +3169,6 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
         })
         .toBe(target.id);
     } finally {
-      // seenListRows disconnects the mutation observer and returns snapshots already recorded before the poll settled.
       seen = await seenListRows(page);
     }
     expect(seen.length, "the list drew nothing as the agent's reply landed").toBeGreaterThan(0);
@@ -2044,7 +3195,6 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
     ).toEqual([]);
     await expect(recordEntry(page, replyId), "the open record draws no new reply").toBeVisible();
 
-    // The reader's own write, from the open record: its row stays first with no mark.
     const own = await sendFromBox(
       page,
       recordBox(page, "foot"),
@@ -2072,12 +3222,7 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
   });
 });
 
-// =============================================================================================
-// Row 13
-// =============================================================================================
-
-/** One read of the cold load, by what the six reads of R15 are. */
-const SIX_READS = {
+const THREADS_READS = {
   asks: (url: URL, key: string) =>
     url.pathname === `/api/v1/issues/${key}/asks` &&
     url.searchParams.get("order") === "activity" &&
@@ -2085,6 +3230,10 @@ const SIX_READS = {
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
+  "check-in": (url: URL, key: string) =>
+    url.pathname === `/api/v2/issues/${key}` &&
+    url.searchParams.getAll("include").includes("check_in") &&
+    url.searchParams.get("exclude") === "artifacts",
   comments: (url: URL, key: string) =>
     url.pathname === `/api/v1/issues/${key}/comments` &&
     url.searchParams.get("order") === "activity" &&
@@ -2096,13 +3245,6 @@ const SIX_READS = {
     url.pathname === `/api/v1/issues/${key}/events` &&
     url.searchParams.get("order") === "desc" &&
     url.searchParams.get("limit") === "200",
-  messages: (url: URL, key: string) =>
-    url.pathname === `/api/v1/issues/${key}/messages` &&
-    url.searchParams.get("order") === "activity" &&
-    url.searchParams.get("person") === "in" &&
-    url.searchParams.get("limit") === "20" &&
-    !url.searchParams.has("before") &&
-    !url.searchParams.has("author"),
   replies: (url: URL, key: string) =>
     url.pathname === "/api/v1/me/replies" &&
     url.searchParams.get("issue") === key &&
@@ -2111,7 +3253,6 @@ const SIX_READS = {
   state: (url: URL) => url.pathname === "/api/v1/me/state",
 } as const;
 
-/** A request as one string of its method, path and sorted query, so two loads compare. */
 function readKey(sent: ApiRequest): string {
   const url = new URL(sent.path, "http://dispatch");
   const query = [...url.searchParams]
@@ -2121,47 +3262,137 @@ function readKey(sent: ApiRequest): string {
   return `${sent.method} ${url.pathname}${query === "" ? "" : `?${query}`}`;
 }
 
+function isStatesRead(sent: ApiRequest): boolean {
+  return new URL(sent.path, "http://dispatch").pathname === "/api/v2/agents/states";
+}
+
+function expectDrawnStatesReads(
+  gets: readonly ApiRequest[],
+  drawn: readonly string[],
+  what: string,
+  at: (url: URL) => string
+) {
+  expect(
+    gets
+      .map((sent) => new URL(sent.path, "http://dispatch"))
+      .filter((url) => url.pathname === "/api/v1/agents")
+      .map((url) => url.search),
+    `${what} reads the full agents list`
+  ).toEqual([]);
+  for (const sent of gets.filter(isStatesRead)) {
+    const url = new URL(sent.path, "http://dispatch");
+    expect(
+      url.searchParams.getAll("id").filter((id) => !drawn.includes(id)),
+      `${at(url)} names a session the page does not draw`
+    ).toEqual([]);
+  }
+}
+
+function expectStatesReads(gets: readonly ApiRequest[], drawn: readonly string[], what: string) {
+  const urls = gets.filter(isStatesRead).map((sent) => new URL(sent.path, "http://dispatch"));
+  const same = (set: readonly string[], ids: readonly string[]) =>
+    set.length === ids.length && set.every((id) => ids.includes(id));
+  const sets: string[][] = [];
+  for (const url of urls) {
+    const ids = url.searchParams.getAll("id");
+    if (!sets.some((set) => same(set, ids))) sets.push(ids);
+  }
+  const named = (index: number, ids: readonly string[]) =>
+    `${what}: states read ${index + 1} (${ids.join(", ")})`;
+  expectDrawnStatesReads(gets, drawn, what, (url) => {
+    const ids = url.searchParams.getAll("id");
+    return named(
+      sets.findIndex((set) => same(set, ids)),
+      ids
+    );
+  });
+  for (const url of urls) {
+    expect(url.searchParams.getAll("role"), `${what}: a states read names a role`).toEqual([]);
+  }
+  expect(sets.length, `${what} reads no states of the sessions it draws`).toBeGreaterThan(0);
+  sets.forEach((ids, index) => {
+    expect(
+      (sets[index - 1] ?? []).filter((id) => !ids.includes(id)),
+      `${named(index, ids)} leaves out an id of the read before it`
+    ).toEqual([]);
+  });
+  expect(
+    drawn.filter((id) => !(sets.at(-1) ?? []).includes(id)),
+    `${what}: the last states read leaves out a session the page draws`
+  ).toEqual([]);
+}
+
+function expectOpeningStatesReads(
+  gets: readonly ApiRequest[],
+  drawn: readonly string[],
+  roles: readonly string[],
+  what: string
+) {
+  const at = (url: URL) => `${what}: a states read (${url.search})`;
+  expectDrawnStatesReads(gets, drawn, what, at);
+  for (const sent of gets.filter(isStatesRead)) {
+    const url = new URL(sent.path, "http://dispatch");
+    const ids = url.searchParams.getAll("id");
+    expect(
+      drawn.filter((id) => !ids.includes(id)),
+      `${at(url)} leaves out a session the list still draws`
+    ).toEqual([]);
+    expect(
+      url.searchParams.getAll("role").filter((role) => !roles.includes(role)),
+      `${at(url)} names a role the page does not draw`
+    ).toEqual([]);
+  }
+}
+
 // SLOW(>=2s): the whole seed, then a cold load of /plan and one of /threads, each read until it
-// settles, and two rows opened, each read until its read mark is answered.
-test("opening Threads sends six reads and none for each row", async ({ browser }) => {
+test("Threads reads the issue's check-in once and sends no read per row", async ({ browser }) => {
   test.setTimeout(240_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
 
-    // The same issue's Plan view, cold, in a tab of its own: what the page sends beside Threads.
     const plan = await page.context().newPage();
-    const planReads = watchApiRequests(plan);
-    await gotoIssue(plan, presetPath(key, "plan"));
-    await expectLoadSettled(planReads);
+    const planReads = await watchLoad(plan);
+    await expectNothingLater(plan, planReads, () => gotoIssue(plan, presetPath(key, "plan")));
     const planKeys = new Set(
       planReads.requests.filter((sent) => sent.method === "GET").map(readKey)
     );
     await plan.close();
 
-    // `/threads`, cold, in a tab of its own.
     const cold = await page.context().newPage();
-    const reads = watchApiRequests(cold);
+    const reads = await watchLoad(cold);
+    const markEvents: string[] = [];
+    cold.on("websocket", (socket) => {
+      if (!isLiveSocket(socket)) return;
+      socket.on("framereceived", ({ payload }) => {
+        const frame = JSON.parse(String(payload)) as LiveServerFrame;
+        if (frame.type === "event" && frame.event.type === "user_thread_state.updated") {
+          markEvents.push(frame.event.payload.thread_id ?? "");
+        }
+      });
+    });
     await loadThreads(cold, key);
-    await expectRowsDrawn(cold, "a cold load of /threads");
-    await expectLoadSettled(reads);
-    const gets = reads.requests.filter((sent) => sent.method === "GET");
-    for (const [name, matches] of Object.entries(SIX_READS)) {
+    await expectNothingLater(cold, reads, () => expectRowsDrawn(cold, "a cold load of /threads"));
+    const all = reads.requests.filter((sent) => sent.method === "GET");
+    expectStatesReads(all, [PLANNER.id, TESTER.id, REVIEWER.id], "a cold load of /threads");
+    const gets = all.filter((sent) => !isStatesRead(sent));
+    for (const [name, matches] of Object.entries(THREADS_READS)) {
       expect(
         gets.filter((sent) => matches(new URL(sent.path, "http://dispatch"), key)).length,
         `a cold load of /threads sends other than one ${name} read`
       ).toBe(1);
     }
-    // Each read the Plan view does not send, named by the read of R15 it is, else by its path.
     const named = (sent: ApiRequest) => {
       const url = new URL(sent.path, "http://dispatch");
-      const read = Object.entries(SIX_READS).find(([, matches]) => matches(url, key));
+      const read = Object.entries(THREADS_READS).find(([, matches]) => matches(url, key));
       return read?.[0] ?? `${url.pathname}${url.search}`;
     };
     const extra = gets.filter((sent) => !planKeys.has(readKey(sent))).map(named);
-    expect(
-      [...new Set(extra)].sort(),
-      "a cold load of /threads sends other reads than All's three pages and the events read"
-    ).toEqual(["asks", "comments", "events", "messages"]);
+    expect([...new Set(extra)].sort(), "reads that Threads adds beside those of Plan").toEqual([
+      "asks",
+      "check-in",
+      "comments",
+      "events",
+    ]);
     expect(
       gets
         .map((sent) => new URL(sent.path, "http://dispatch"))
@@ -2176,7 +3407,6 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     expect(
       threadReads(
         reads.requests,
-        key,
         new Set((await allPages(key))[0]?.rows.map((record) => record.threadId))
       ),
       "a cold load of /threads reads a row's thread"
@@ -2186,11 +3416,19 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       `a cold load of /threads sent more than ${COLD_LOAD_AT_MOST} requests under /api/: ${JSON.stringify(reads.byRoute())}`
     ).toBeLessThanOrEqual(COLD_LOAD_AT_MOST);
 
-    // The first row opened sends the read mark's read and its PUT, and the second its PUT alone.
-    // Each window opens once the page has gone quiet, so the reads a mark that landed sets off -
-    // its own refresh of the unread threads and its event's - fall before the next press.
-    for (const [at, thread] of [seed.messages.first, seed.comments.remark].entries()) {
-      await expectLoadSettled(reads);
+    const opened = [seed.messages.first, seed.comments.remark] as const;
+    for (const [at, thread] of opened.entries()) {
+      const before = at === 0 ? undefined : opened[at - 1];
+      await expectQueriesSettled(cold, reads, async () => {
+        if (before !== undefined) {
+          await expect
+            .poll(() => markEvents.includes(before), {
+              message: `the live socket brought no event of row ${at}'s read mark`,
+            })
+            .toBe(true);
+        }
+        await expect(threadRow(cold, thread).getByRole("link")).toBeVisible();
+      });
       reads.reset();
       const marked = answerTo(cold, "PUT", `/api/v1/me/threads/${thread}/read`);
       await threadRow(cold, thread).getByRole("link").click();
@@ -2200,8 +3438,15 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
         window.filter((sent) => sent.method === "PUT").map((sent) => sent.path),
         `opening row ${at + 1} sends other than its one read mark`
       ).toEqual([`/api/v1/me/threads/${thread}/read`]);
+      const gets = window.filter((sent) => sent.method === "GET");
+      expectOpeningStatesReads(
+        gets,
+        [PLANNER.id, TESTER.id, REVIEWER.id],
+        at === 0 ? ["planner"] : [],
+        `opening row ${at + 1}`
+      );
       expect(
-        window.filter((sent) => sent.method === "GET").map(readKey),
+        gets.filter((sent) => !isStatesRead(sent)).map(readKey),
         `opening row ${at + 1} sends other reads than the read mark's`
       ).toEqual(at === 0 ? [`GET /api/v1/me/replies?issue=${key}&limit=200`] : []);
       await cold.goBack();
@@ -2211,24 +3456,12 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
   });
 });
 
-// =============================================================================================
-// Row 14
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed and one more issue opened on today's page, then two loads of
-// /threads addresses, each on a page of its own read until it settles and the search bar opened
-// over it, and one of today's Dashboard, every item drawn.
 test("with the setting off, today's page draws for /threads what main draws", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   const seed = await seedThreads();
-  // The one item the reader opens before the /threads loads: another issue, on today's page. The
-  // context is new, so Recents holds that issue alone, and the seeded issue is opened at no
-  // address of today's page before the Dashboard below: a recent item naming it is one a
-  // /threads load added. Recents is the context's `localStorage`, so it carries from page to
-  // page. Each load is a page of its own, watched from before its navigation, so a read that
-  // another document left out when it was replaced is no read of this load's.
   const earlier = await createIssue({ project: seed.project, title: "An issue opened before" });
   const context = await asUser(browser, READER);
   try {
@@ -2236,11 +3469,12 @@ test("with the setting off, today's page draws for /threads what main draws", as
     await first.setViewportSize(viewportAt(DESKTOP_WIDTH));
     const firstTraffic = watchApiRequests(first);
     await first.goto(`/issues/${earlier.key}`);
-    await expect(
-      first.getByTestId("margin-sheet"),
-      "the earlier issue's page draws no review column"
-    ).toBeVisible();
-    await expectLoadSettled(firstTraffic);
+    await expectQueriesSettled(first, firstTraffic, () =>
+      expect(
+        first.getByTestId("margin-sheet"),
+        "the earlier issue's page draws no review column"
+      ).toBeVisible()
+    );
     await first.close();
     for (const path of [threadsPath(seed.key), threadsPath(seed.key, seed.messages.first)]) {
       const page = await context.newPage();
@@ -2248,7 +3482,6 @@ test("with the setting off, today's page draws for /threads what main draws", as
       const traffic = watchApiRequests(page);
       const margin = page.getByTestId("margin-sheet");
       const bar = page.getByRole("dialog", { name: "Search" });
-      // A recent item's row reads its issue's key, and then the title once the issue is read.
       const recent = bar.getByRole("group", { name: "Recent" });
       await page.goto(path);
       await expect(
@@ -2256,11 +3489,9 @@ test("with the setting off, today's page draws for /threads what main draws", as
         `today's page draws for ${path} other than main's page not found`
       ).toHaveText("Page not found");
       await expect(page.locator("[data-issue-page]"), `${path} draws the new page`).toHaveCount(0);
-      // The shell around it is main's too. Once the load has settled - the margin's code fetched
-      // and every read the page sends answered - no margin column stands at 1440 px, and the
-      // search bar opened over the page lists the earlier issue among the reader's recent items
-      // but not this one, and acts on no issue.
-      await expectLoadSettled(traffic);
+      await expectQueriesSettled(page, traffic, () =>
+        expect(page.getByRole("heading", { level: 1 })).toHaveText("Page not found")
+      );
       await expect(
         margin,
         "the shell draws the margin column beside the not-found page of a /threads address"
@@ -2283,7 +3514,6 @@ test("with the setting off, today's page draws for /threads what main draws", as
       await page.close();
     }
 
-    // Today's Dashboard links each thread item to the thread's own address.
     const page = await context.newPage();
     await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
     await page.goto(`/issues/${seed.key}/dashboard`);
@@ -2292,12 +3522,11 @@ test("with the setting off, today's page draws for /threads what main draws", as
     const waiting = panel.getByRole("region", { exact: true, name: "Waiting on you" });
     await expect(waiting).toBeVisible();
     const next = waiting.getByRole("button", { name: /^Show the next five/ });
-    // Today's Dashboard renders Waiting on you only after its single replies read has settled.
     while ((await next.count()) > 0) {
       await next.click();
     }
     for (const [id, kind] of [
-      [seed.messages.first, "message"],
+      [seed.messages.first, "comment"],
       [seed.comments.remark, "comment"],
     ] as const) {
       const address = buildIssuePath({ id, key: seed.key, kind });
@@ -2314,10 +3543,6 @@ test("with the setting off, today's page draws for /threads what main draws", as
     await context.close();
   }
 });
-
-// =============================================================================================
-// Row 15
-// =============================================================================================
 
 // SLOW(>=2s): the whole seed, then three cold loads of /threads/<id>, each read until it settles.
 test("a cold load of /threads/<id> stays within 40 requests, for a record past All's first pages and for an id that names no record", async ({
@@ -2342,28 +3567,25 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
       { id: nobody, thread: null, what: "an id that names no record" },
     ]) {
       const cold = await page.context().newPage();
-      const reads = watchApiRequests(cold);
+      const reads = await watchLoad(cold);
       await loadThreads(cold, key, load.id);
-      if (load.id === nobody) {
-        await expect(
-          threadsMain(cold).getByText(NOT_FOUND_LINE, { exact: true }),
-          `a cold load of ${load.what} draws no line for an address it cannot find`
-        ).toBeVisible();
-      } else {
-        await expect(
-          openedRecord(cold),
-          `a cold load of ${load.what} opens no record`
-        ).toHaveAttribute("data-thread-record", load.id);
-      }
-      await expectLoadSettled(reads);
+      await expectNothingLater(cold, reads, async () => {
+        if (load.id === nobody) {
+          await expect(
+            threadsMain(cold).getByText(NOT_FOUND_LINE, { exact: true }),
+            `a cold load of ${load.what} draws no line for an address it cannot find`
+          ).toBeVisible();
+        } else {
+          await expect(
+            openedRecord(cold),
+            `a cold load of ${load.what} opens no record`
+          ).toHaveAttribute("data-thread-record", load.id);
+        }
+      });
       const paths = reads.requests
         .filter((sent) => sent.method === "GET")
         .map((sent) => new URL(sent.path, "http://dispatch").pathname);
-      for (const lookup of [
-        `/api/v1/asks/${load.id}`,
-        `/api/v1/comments/${load.id}`,
-        `/api/v1/messages/${load.id}`,
-      ]) {
+      for (const lookup of [`/api/v1/asks/${load.id}`, `/api/v1/comments/${load.id}`]) {
         expect(
           paths.filter((path) => path === lookup).length,
           `a cold load of ${load.what} sends ${lookup} other than once`
@@ -2384,12 +3606,7 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
   });
 });
 
-// =============================================================================================
-// Row 16
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed with the parties, then at each width every choice drawn, a record
-// opened and New thread opened, each read for the view's words.
 test("every word that Threads draws outside the text of an entry is in the page's declared list @phone", async ({
   browser,
 }) => {
@@ -2435,12 +3652,7 @@ test("every word that Threads draws outside the text of an entry is in the page'
   });
 });
 
-// =============================================================================================
-// Row 17
-// =============================================================================================
-
 // SLOW(>=2s): the whole seed, then two replies sent in Threads and read in Conversation, and one
-// sent in Conversation and read in Threads, each read back from the server.
 test("a thread is one record: a reply sent in Threads is drawn in Conversation, and one sent in Conversation is drawn in Threads", async ({
   browser,
 }) => {
@@ -2450,8 +3662,6 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
     await loadThreads(page, key);
     await expectRowsDrawn(page, "All");
 
-    // In Threads: a reply to the reader's remark from its foot, and one to the reader's reply in
-    // the open ask's thread from that entry's reply control.
     await openRow(page, key, seed.comments.remark);
     const toRemark = await sendFromBox(
       page,
@@ -2483,10 +3693,9 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
       seed.asks.openReply
     );
 
-    // In Conversation, each under its entry. The outline folds a thread's replies into its
-    // parent's row, so every branch is opened before a reply's row is read.
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
     await unfoldEveryBranch(page);
     for (const [reply, parent] of [
       [toRemark.id, seed.comments.remark],
@@ -2503,7 +3712,6 @@ test("a thread is one record: a reply sent in Threads is drawn in Conversation, 
         .toBe(parent);
     }
 
-    // A reply sent in Conversation, drawn in the record in Threads.
     const words = "A reply from Conversation to the remark.";
     await replyFromRow(page, seed.comments.remark, words);
     await expect
@@ -2544,5 +3752,307 @@ test.skip("a thread is one record: a reply sent in Threads is drawn in Conversat
         .getByText("A reply from Threads on the spec's words."),
       `the margin beside the node draws no reply ${reply.id} sent in Threads`
     ).toBeVisible();
+  });
+});
+
+// SLOW(>=2s): seeds the thread matrix and holds the comments read through the reader's first Tab.
+test("a message address whose turn lands after Tab keeps the focus on the reader's control", async ({
+  browser,
+}) => {
+  const seed = await seedThreads();
+  const note = seed.messages.note;
+  const reader = await asUser(browser, READER);
+  try {
+    await withIssuePage(reader, READER);
+    const page = await reader.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const released = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${seed.key}/comments`,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await released.promise;
+        }
+        await route.continue();
+      }
+    );
+    const address = buildIssuePath({ id: note, key: seed.key, kind: "message" });
+    await gotoIssue(page, address);
+    await expect.poll(() => held).toBeGreaterThan(0);
+    expect(new URL(page.url()).pathname).toBe(address);
+    await expect(threadsView(page)).toHaveCount(0);
+    const skip = page.getByRole("link", { exact: true, name: "Skip to content" });
+    await skip.focus();
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Tab");
+    await page.evaluate(() => document.activeElement?.setAttribute("data-reader-placed", ""));
+    const placed = page.locator("[data-reader-placed]");
+    await expect(placed).toHaveCount(1);
+    await expect(placed).toBeFocused();
+    await expect(issuePage(page).locator("[data-reader-placed]")).toHaveCount(0);
+    released.resolve();
+    await expect(historyItem(page, note)).toHaveAttribute("aria-current", "true");
+    await expect(threadsView(page)).toHaveCount(0);
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+    await nextFrames(page);
+    await expect(placed).toBeFocused();
+  } finally {
+    await reader.close();
+  }
+});
+
+// SLOW(>=2s): seeds an issue, loads Threads, then turns off the new issue page in a second tab.
+test("an issue page choice another tab stores, under the focus at a Threads address, leaves the focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  const project = `P${randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
+  await createProject({ key: project, name: "Issue page choice" });
+  const { key } = await createIssue({ project, title: "A page identity another tab moves" });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await gotoIssue(page, threadsPath(key));
+    await expectThreadsDrawn(page, threadsPath(key));
+    const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
+    await newThread.focus();
+    await expect(newThread, "New thread took no focus").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    const second = await alice.newPage();
+    await second.setViewportSize({ height: 900, width: 1440 });
+    await second.goto("/settings");
+    await settingsDrawn(second);
+    const choice = second
+      .getByRole("region", { name: "Preview" })
+      .getByRole("checkbox", { exact: true, name: "New issue page" });
+    await expect(choice, "Settings says the new issue page is off").toBeChecked();
+    await choice.uncheck();
+    await expect(choice, "Settings kept the new issue page on").not.toBeChecked();
+
+    await expect(issuePage(page), "the first tab still draws the new issue page").toHaveCount(0);
+    await expect(
+      page.getByRole("heading", { exact: true, level: 1, name: "Page not found" }),
+      "the first tab draws no not-found page at the Threads address"
+    ).toBeVisible();
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab's issue page choice redrew the Threads address under the focus"
+    );
+  } finally {
+    await alice.close();
+  }
+});
+
+async function seedClosings(): Promise<{ key: string; twelfth: string }> {
+  await createProject({ key: "CLOSE", name: "Closed threads" });
+  const { key } = await createIssue({ project: "CLOSE", title: "Threads the reader closes" });
+  const ids: string[] = [];
+  for (let index = 1; index <= 15; index += 1) {
+    ids.push((await createComment(key, { body: `Thread ${index}.` })).id);
+  }
+  return { key, twelfth: ids.at(-12) ?? "" };
+}
+
+// SLOW(>=2s): fifteen threads seeded, then Threads read at two widths.
+test("a thread the reader closes by key gives the focus to its entry in the list", async ({
+  browser,
+}) => {
+  await phase(browser, seedClosings, async (page, { key, twelfth }) => {
+    const entry = threadRow(page, twelfth).getByRole("link");
+    const open = async () => {
+      await gotoIssue(page, threadsPath(key));
+      await entry.click();
+      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", twelfth);
+    };
+    const expectOnEntry = async (what: string) => {
+      await expect(openedRecord(page), `${what}: the thread closes`).toHaveCount(0);
+      await afterPress(page);
+      await expect(entry, `${what}: the entry of the thread has the focus`).toBeFocused();
+      await expect(entry, `${what}: the entry is whole in the window`).toBeInViewport({ ratio: 1 });
+    };
+    for (const width of [PHONE_WIDTH, DESKTOP_WIDTH]) {
+      await page.setViewportSize(viewportAt(width));
+      if (width === PHONE_WIDTH) {
+        await open();
+        await holdEnter(page, backToList(page));
+        await expectOnEntry("Back to the list");
+        const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
+        await newThread.press("Enter");
+        await holdEnter(page, backToList(page));
+        await afterPress(page);
+        await expect(newThread, "Back from a new thread: New thread has the focus").toBeFocused();
+      }
+      await open();
+      await openedRecord(page)
+        .getByRole("button", { exact: true, name: REPLY })
+        .first()
+        .press("Escape");
+      await expectOnEntry(`Escape at ${width} px`);
+    }
+  });
+});
+
+async function expectHeadlineCopy(timestamp: Locator, utc: string): Promise<void> {
+  const page = timestamp.page();
+  await page.evaluate(() => navigator.clipboard.writeText("pending headline copy"));
+  const selected = await timestamp.evaluate((time) => {
+    const selection = document.getSelection();
+    selection?.selectAllChildren(time);
+    return selection?.toString();
+  });
+  expect(selected).toBe("3/8/2026, 1:30:00 AM EST");
+  await page.keyboard.press("ControlOrMeta+C");
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        const plain = await navigator.clipboard.readText();
+        if (!item?.types.includes("text/html")) return { plain, rich: undefined };
+        const html = await (await item.getType("text/html")).text();
+        const time = new DOMParser().parseFromString(html, "text/html").querySelector("time");
+        return { plain, rich: time?.textContent };
+      })
+    )
+    .toEqual({ plain: utc, rich: utc });
+  await page.evaluate(() => document.getSelection()?.removeAllRanges());
+}
+
+// SLOW(>=2s): real message and pin writes, then signed-in loads of the record, list and Details
+test("Threads localizes the stored session reply and keeps the human message as written", async ({
+  browser,
+}) => {
+  const utc = "2026-03-08T06:30:00Z";
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Deployment window" });
+  const human = await createMessage(issue.key, { body: `The window opens at ${utc}.` });
+  const session = await createMessage(
+    issue.key,
+    { body: `I will check it at ${utc}.`, in_reply_to: human.id },
+    { actor: PLANNER, as: "agent" }
+  );
+  const sessionRoot = await createMessage(
+    issue.key,
+    { body: `Window ${utc} with \`${utc}\` and [${utc}](https://example.test).` },
+    { actor: PLANNER, as: "agent" }
+  );
+  const context = await asUser(browser, READER, {
+    locale: "en-US",
+    timezoneId: "America/New_York",
+  });
+  try {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    await page.setViewportSize({ width: DESKTOP_WIDTH, height: 900 });
+    await loadThreads(page, issue.key, human.id);
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", human.id);
+
+    const stamp = `time[datetime="${utc}"]`;
+    const replyBody = recordEntry(page, session.id).locator(".dispatch-markdown");
+    await expect(replyBody.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    const rootBody = recordEntry(page, human.id).locator(".dispatch-markdown");
+    await expect(rootBody).toHaveText(`The window opens at ${utc}.`);
+    await expect(rootBody.locator(stamp)).toHaveCount(0);
+
+    await loadThreads(page, issue.key);
+    const sessionLine = threadRow(page, sessionRoot.id).locator("[data-thread-first-line]");
+    const humanLine = threadRow(page, human.id).locator("[data-thread-first-line]");
+    await expect(sessionLine.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    await expect(sessionLine).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
+    await expect(humanLine).toHaveText(`The window opens at ${utc}.`);
+    await expect(humanLine.locator(stamp)).toHaveCount(0);
+    await expectHeadlineCopy(sessionLine.locator(stamp), utc);
+
+    const pinnedSession = conversationItemId("comment", sessionRoot.id);
+    const pinnedHuman = conversationItemId("comment", human.id);
+    await putIssueState(issue.key, {
+      dismissed: [pinnedItemMarker(pinnedSession), pinnedItemMarker(pinnedHuman)],
+    });
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await openDetails(page);
+    const pins = pinsList(page);
+    const sessionPin = pins.locator(`[data-pin="${pinnedSession}"]`).getByRole("link");
+    const humanPin = pins.locator(`[data-pin="${pinnedHuman}"]`).getByRole("link");
+    await expect(sessionPin.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    await expect(sessionPin).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
+    await expect(humanPin).toHaveText(`The window opens at ${utc}.`);
+    await expect(humanPin.locator(stamp)).toHaveCount(0);
+    await expectHeadlineCopy(sessionPin.locator(stamp), utc);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): it seeds the threads of two issues and goes Back while the Inbox is loading.
+test("an opened record drawn again after the shell's fallback keeps the focus on the reader's entry", async ({
+  browser,
+}) => {
+  await phase(browser, seedWithSecond, async (page, seed) => {
+    const message = seed.messages.agentsReply;
+    const address = threadsPath(seed.key, seed.messages.agents);
+    const inboxCode = Promise.withResolvers<void>();
+    const inboxResponses: Promise<Response | null>[] = [];
+    let asked = 0;
+    await page.route(
+      (url) => /\/assets\/inbox-surface-[^/]*\.js$/.test(url.pathname),
+      async (route) => {
+        asked += 1;
+        inboxResponses.push(route.request().response());
+        await inboxCode.promise;
+        await route.continue();
+      }
+    );
+    try {
+      await gotoIssue(page, address);
+      await expectThreadsDrawn(page, address);
+      await recordEntry(page, message).getByRole("button", { exact: true, name: REPLY }).focus();
+      expect(await focusInside(recordEntry(page, message)), "the entry's Reply took no focus").toBe(
+        true
+      );
+
+      await page
+        .getByTestId("icon-rail")
+        .getByRole("link", { exact: true, name: "Dispatch" })
+        .click();
+      await expect
+        .poll(() => asked, { message: "the press on Dispatch asked for no Inbox code" })
+        .toBeGreaterThan(0);
+      await expect(
+        page.locator("main [aria-busy='true']"),
+        "the shell took the page away rather than hiding it under its fallback"
+      ).toHaveCount(1);
+      await page.goBack();
+      await expect(openedRecord(page), "Back opened no record again").toHaveAttribute(
+        "data-thread-record",
+        seed.messages.agents
+      );
+      await expect(
+        recordEntry(page, message),
+        "the shell drew the record without the reader's entry"
+      ).toHaveCount(1);
+      await expect
+        .poll(() => focusInside(recordEntry(page, message)), {
+          message: "the record drawn again leaves the focus off the reader's entry",
+        })
+        .toBe(true);
+    } finally {
+      inboxCode.resolve();
+    }
+    const inboxResponse = await inboxResponses[0];
+    expect(inboxResponse?.ok(), "the held Inbox code loads after Back").toBe(true);
+    expect(await inboxResponse?.finished()).toBeNull();
+    await nextFrames(page);
+    expect(
+      await focusInside(recordEntry(page, message)),
+      "the reader's entry loses the focus once the Inbox code loads"
+    ).toBe(true);
   });
 });

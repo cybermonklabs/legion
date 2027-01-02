@@ -7,35 +7,21 @@ import (
 	"testing"
 )
 
-// A document holding a shape only the browser editor's parser and this one read alike is refused
-// where this parser cannot read its blocks as that parser does, and the same text without such a
-// shape still parses, since goldmark's looseness is how Dispatch has read it. The spacing it
-// reads, in quotes and footnote definitions included, is the list-spacing-in-containers and
-// footnote-placement corpus documents', which the fixtures compare with the engine's reading.
 func TestBrowserListSpacingRefusesWhatItCannotRead(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// refused holds a shape only the browser editor and this parser read alike; readable, when
-		// set, is the same text without one.
+		name              string
 		refused, readable string
 	}{
 		{
-			// Goldmark ends the quote and the items around the empty item there, and re-opens the
-			// quote for the next line, which the browser editor keeps in the inner list.
 			name:    "an empty list item followed by a blank line in a list in a quote in a list item",
 			refused: "- > 1. - a\n  >\n  >    -\n  >\n  >    - c\n",
 		},
 		{
-			// Every blank line goes on with the quote around the outer item, so the browser editor
-			// keeps the next block in that item, whether its text or a quote opening at the item's
-			// content column.
 			name:    "an empty list item followed by a blank quote line in a list item in two quotes",
 			refused: "> > - a\n> >\n> >   -\n> >\n> >   x\n",
 		},
 		{
-			// Goldmark ends every item around the empty one at the blank line, so a block the
-			// browser editor keeps in an item further out is refused too.
 			name:    "an empty list item followed by a blank quote line and the next item of a list further out",
 			refused: "> 1. ---\n>    2. *\n>\n>    3. Setext\n",
 		},
@@ -56,8 +42,6 @@ func TestBrowserListSpacingRefusesWhatItCannotRead(t *testing.T) {
 			refused: "* - 1.\n\n  [^m]:     indented code\n",
 		},
 		{
-			// An item's content starts one column past its marker where its marker line holds
-			// nothing, or indented code, however far in its first block stands.
 			name:    "an empty list item in an item whose marker line holds nothing, then that item's next list item",
 			refused: "2. \n     ===\n\n   - 1.\n\n   - *\n",
 		},
@@ -66,8 +50,6 @@ func TestBrowserListSpacingRefusesWhatItCannotRead(t *testing.T) {
 			refused: "*     indented code\n  > ===\n\n  > 1.\n  >\n  > text a\n",
 		},
 		{
-			// The empty item's content starts on the next line, so the ordered list is the outer
-			// item's, and so is the paragraph after the blank line.
 			name:    "an empty list item holding a list on its next line, then a blank line and a paragraph",
 			refused: "-\n  1.\n\n  para\n",
 		},
@@ -80,8 +62,6 @@ func TestBrowserListSpacingRefusesWhatItCannotRead(t *testing.T) {
 			refused: "- t\n\n  -\n\n  para\n",
 		},
 		{
-			// A definition's later lines start four columns past its quote's content, not past its
-			// marker, so "- c" stands inside the item "a" as both parsers measure it.
 			name:    "an empty list item in an item opening a definition indented in its quote",
 			refused: ">   [^n]: - a\n>\n>       -\n>\n>       - c\n",
 		},
@@ -104,14 +84,6 @@ func TestBrowserListSpacingRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// The blank lines that end a typed block in a quoted list item are no blank lines of the item to
-// the browser editor's parser where a list the block ends with takes them - it ends that list past
-// the quotes' markers on the line after it - or where the block, closed by no fence, ends before
-// the last of them, which ends the item (readSpreads). Each document below carries the
-// outer item's spread that parser was measured reading for it. The corpus holds them as well, in
-// quoted-item-typed-blocks-ending-in-blank-lines and
-// quoted-item-typed-block-code-ending-in-a-blank-line, which lock the tree that parser reads;
-// this test names the spread those documents turn on.
 func TestQuotedItemsAreTightWhereTheirTypedBlocksEndInBlankLines(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -137,18 +109,13 @@ func TestQuotedItemsAreTightWhereTheirTypedBlocksEndInBlankLines(t *testing.T) {
 			if item == nil {
 				t.Fatalf("ParseForWrite(%q) read no list item", test.markdown)
 			}
-			if spread, _ := item.Attrs["spread"].(bool); spread {
+			if listSpread(item).Value() {
 				t.Errorf("ParseForWrite(%q) reads its outer item spread, want tight, as the browser editor's parser reads it", test.markdown)
 			}
 		})
 	}
 }
 
-// A list in a quote is spread by where the browser editor's parser puts the list's exit event and
-// how many line endings it crosses walking back from there: an exit after a quote marker leaves
-// the blank line's ending and the item's last line ending behind it, so one blank line spreads the
-// list, and an exit at the start of a line needs two. Each document below carries the spread that
-// parser was measured reading for it, and the list under test is each document's first.
 func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -157,8 +124,6 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 		spread   bool
 	}{
 		{
-			// The list's quote ends where the typed block's content starts on the line "> a", past
-			// the marker of the quote around the typed block, so one blank line spreads the list.
 			name:     "a list in a quote in a typed block in a quote, then a blank line and a line of the typed block",
 			markdown: "> :::callout{}\n> > - x\n> >\n> a\n",
 			spread:   true,
@@ -169,8 +134,6 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			spread:   true,
 		},
 		{
-			// The typed block's fence is no line of its content, so the list ends before it and
-			// one blank line only ends the list's quote.
 			name:     "the same, one blank line before the typed block's fence",
 			markdown: "> :::callout{}\n> > - x\n> >\n> :::\n",
 			spread:   false,
@@ -181,8 +144,6 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			spread:   true,
 		},
 		{
-			// The quote the item ends in holds the first blank line's ending, so the list needs
-			// one more.
 			name:     "the same, one blank line after an item ending in a quote",
 			markdown: "> :::callout{}\n> > - x\n> >   > q\n> >\n> a\n",
 			spread:   false,
@@ -193,8 +154,6 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			spread:   true,
 		},
 		{
-			// A footnote definition opening in the quote around the list's ends the list past that
-			// quote's marker on its own line, so one blank line spreads it.
 			name:     "a blank line, then a footnote definition opening in the quote around the list's",
 			markdown: "> > - a\n> >\n> [^f]: b\n",
 			spread:   true,
@@ -205,8 +164,6 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			spread:   true,
 		},
 		{
-			// Text opens no container, so the list ends at the start of its line and two blank
-			// lines are needed.
 			name:     "a blank line, then text in the quote around the list's",
 			markdown: "> > - a\n> >\n> a\n",
 			spread:   false,
@@ -217,15 +174,11 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			spread:   false,
 		},
 		{
-			// A line holding a space past the quote's marker is a line of the typed block no fence
-			// closes, and ends the list on it, so two blank lines spread the list.
 			name:     "a typed block in a quote no fence closes, ending in a line of spaces past the quote's marker",
 			markdown: "> :::callout{}\n> - a\n>\n>   \n",
 			spread:   true,
 		},
 		{
-			// A line holding nothing past the marker is no line of the typed block, which ends
-			// before it, so a third blank line is needed.
 			name:     "the same, ending in a line holding nothing past the quote's marker",
 			markdown: "> :::callout{}\n> - a\n>\n> \n",
 			spread:   false,
@@ -245,17 +198,13 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			if list == nil {
 				t.Fatalf("ParseForWrite(%q) read no list", test.markdown)
 			}
-			if spread, _ := list.Attrs["spread"].(bool); spread != test.spread {
+			if spread := listSpread(list).Value(); spread != test.spread {
 				t.Errorf("ParseForWrite(%q) reads its list spread = %v, want %v, as the browser editor's parser reads it", test.markdown, spread, test.spread)
 			}
 		})
 	}
 }
 
-// The corpus-errors documents whose list item the browser editor spreads otherwise than this
-// parser would store it are refused by every reader of caller markdown: a definition inside a
-// typed block with a list item around it, whose lines and the blank lines next to it that parser
-// counts otherwise.
 func TestCorpusErrorsOfItemSpreadReadOtherwiseAreRefused(t *testing.T) {
 	t.Parallel()
 	for name, refusal := range map[string]string{
@@ -289,16 +238,6 @@ func TestCorpusErrorsOfItemSpreadReadOtherwiseAreRefused(t *testing.T) {
 	}
 }
 
-// A list inside a footnote definition inside a typed block, with a blank line in its first item, is
-// one the browser editor reads with that item spread, as it reads the same definition outside any
-// typed block. A document write either refuses it or reads the item spread, so the blank line the
-// writer put there is kept; storing the item tight drops it, which the writer before
-// sjawhar/legion#2403 avoided by refusing every
-// footnote definition in a typed block (INFRA-581).
-// All three are refused today, each as a definition holding a block other than a paragraph
-// (typedDefinitionHoldingBlock), so the refusal is pinned by its
-// reason: a reader that lifted it for another reason would still pass. The spread branch stands for
-// the reader that reads one of them instead.
 func TestAListInADefinitionInATypedBlockIsReadSpreadAsTheBrowserReadsItOrRefused(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
@@ -322,7 +261,7 @@ func TestAListInADefinitionInATypedBlockIsReadSpreadAsTheBrowserReadsItOrRefused
 			t.Errorf("ParseForWrite(%q) read no list item", markdown)
 			continue
 		}
-		if spread, _ := item.Attrs["spread"].(bool); !spread {
+		if !listSpread(item).Value() {
 			t.Errorf("ParseForWrite(%q) stores its first list item tight; the browser editor reads it spread, so a write must read it spread or refuse it", markdown)
 		}
 	}

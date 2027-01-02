@@ -1,17 +1,26 @@
 package rendering_test
 
 import (
+	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testexec"
 )
 
-// listenerEnv is a ListenerEnv that Check passes, with both webhooks.
 func listenerEnv() rendering.ListenerEnv {
 	appID, trigger := "1234567", "@legion"
 	return rendering.ListenerEnv{
@@ -24,69 +33,176 @@ func listenerEnv() rendering.ListenerEnv {
 	}
 }
 
-// withoutGitHub drops github's own inputs, as a listener that does not list github gives none.
 func withoutGitHub(e *rendering.ListenerEnv) {
 	e.ReviewerAppId, e.VerdictAppId, e.MentionTrigger = nil, nil, nil
 }
 
-// Check refuses each value the listener cannot run on, naming its input. This is the one table of
-// these refusals: aws:WebhookListener tests that its validate runs Check, and `envoy-infra render
-// webhook-listener-env` the flag each refused input maps to. core.ListenerConfig.Check's own
-// refusals are core's; one row here shows that Check runs it.
+func TestTheListenersHealthCommandAsksForLifeOnceTheListenerServed(t *testing.T) {
+	t.Parallel()
+	env := listenerEnv()
+	env.NatsUrls, env.Webhooks = []string{"nats://hub.internal.example:4222"}, nil
+	withoutGitHub(&env)
+	rendered, err := rendering.ListenerContainerDefinitions(rendering.ListenerContainer{Env: env, ApiTokenSecretArn: "arn:example"})
+	require.NoError(t, err)
+	var containers []struct {
+		HealthCheck struct{ Command []string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(rendered), &containers))
+	require.Len(t, containers, 1)
+	require.Equal(t, "CMD-SHELL", containers[0].HealthCheck.Command[0])
+
+	type health struct {
+		code   int
+		status string
+	}
+	var answer atomic.Pointer[health]
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now := answer.Load()
+		if now == nil {
+			panic(http.ErrAbortHandler)
+		}
+		switch r.URL.Path {
+		case "/healthz":
+			w.WriteHeader(now.code)
+			_ = json.NewEncoder(w).Encode(listenerwire.Health{Status: now.status})
+		case "/livez":
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	host, port, err := net.SplitHostPort(listener.Listener.Addr().String())
+	require.NoError(t, err)
+	failed := &health{http.StatusServiceUnavailable, listenerwire.HealthUnhealthy}
+	for _, served := range []string{listenerwire.HealthHealthy, listenerwire.HealthDegraded} {
+		t.Run(served, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, testexec.WriteFile(filepath.Join(dir, "hostname"), []byte("#!/bin/sh\necho "+host+" 192.0.2.1\n"), 0o755))
+			command := strings.NewReplacer(":9020", ":"+port, "/tmp/has-served", filepath.Join(dir, "has-served")).Replace(containers[0].HealthCheck.Command[1])
+			require.Contains(t, command, dir)
+			for _, step := range []struct {
+				what   string
+				answer *health
+				passes bool
+			}{
+				{"a listener whose start NATS refuses", failed, false},
+				{"one that starts while the task before it still holds its durable", &health{http.StatusOK, listenerwire.HealthStarting}, true},
+				{"one whose start is refused after that", failed, false},
+				{"one that serves", &health{http.StatusOK, served}, true},
+				{"one that served and lost NATS", failed, true},
+				{"one that answers nothing", nil, false},
+			} {
+				answer.Store(step.answer)
+				check := exec.CommandContext(t.Context(), "/bin/sh", "-c", command)
+				check.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
+				output, err := check.CombinedOutput()
+				t.Logf("%s: %v %s", step.what, err, output)
+				require.Equal(t, step.passes, err == nil, step.what)
+			}
+		})
+	}
+}
+
+func TestListenerStartsAfterTheRoleTokenWriters(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	env := listenerEnv()
+	env.NatsUrls, env.Webhooks = []string{"nats://hub.internal.example:4222"}, nil
+	withoutGitHub(&env)
+	env.Settings.NATSServiceTokenFile = filepath.Join(dir, "nats-token")
+	env.Settings.AgentSecretsAccountTokenFile = filepath.Join(dir, "broker-token")
+	env.Settings.AgentSecretsURL = "https://broker.example"
+	env.Settings.PublicURL = "https://listener.example"
+	require.NoError(t, os.WriteFile(env.Settings.AgentSecretsAccountTokenFile, nil, 0o600))
+
+	rendered, err := rendering.ListenerContainerDefinitions(rendering.ListenerContainer{Env: env, ApiTokenSecretArn: "arn:example"})
+	require.NoError(t, err)
+	var containers []struct {
+		EntryPoint  []string
+		Command     []string
+		Environment []struct{ Name, Value string }
+	}
+	require.NoError(t, json.Unmarshal([]byte(rendered), &containers))
+	require.Len(t, containers, 1)
+
+	launcher := filepath.Join(dir, "envoy-listener")
+	require.NoError(t, testexec.WriteFile(launcher, []byte(`#!/bin/sh
+set -eu
+test "$#" -eq 0
+test "$(cat "$NATS_SERVICE_TOKEN_FILE")" = nats-fixture
+test "$(cat "$ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE")" = broker-fixture
+printf 'listener started\n'
+`), 0o700))
+	// Advance the delayed writers only when the launch command waits. Each
+	// writer publishes a complete file through a rename, like the sidecars.
+	require.NoError(t, testexec.WriteFile(filepath.Join(dir, "sleep"), []byte(`#!/bin/sh
+set -eu
+if [ ! -s "$NATS_SERVICE_TOKEN_FILE" ]; then
+    token=nats-fixture
+    file="$NATS_SERVICE_TOKEN_FILE"
+elif [ ! -s "$ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE" ]; then
+    token=broker-fixture
+    file="$ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
+else
+    exit 1
+fi
+printf '%s\n' "$token" > "$file.tmp"
+mv "$file.tmp" "$file"
+printf 'writer published %s\n' "$token"
+`), 0o700))
+
+	listener := containers[0]
+	args := append(listener.EntryPoint, listener.Command...)
+	for i, arg := range args {
+		if arg == "/usr/local/bin/envoy-listener" {
+			args[i] = launcher
+		}
+	}
+	require.NotEmpty(t, args)
+	cmd := exec.CommandContext(t.Context(), args[0], args[1:]...)
+	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH")}
+	for _, variable := range listener.Environment {
+		cmd.Env = append(cmd.Env, variable.Name+"="+variable.Value)
+	}
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.Equal(t, "writer published nats-fixture\nwriter published broker-fixture\nlistener started\n", string(out))
+}
+
 func TestListenerEnvCheck(t *testing.T) {
 	appID := func(v string) *string { return &v }
 	intRef := func(v int) *int { return &v }
 	for _, row := range []struct {
 		name   string
 		mutate func(*rendering.ListenerEnv)
-		input  string // the input a refusal names
+		input  string
 		err    string
 	}{
 		{name: "github and slack", mutate: func(*rendering.ListenerEnv) {}},
 		{name: "no webhook", mutate: func(e *rendering.ListenerEnv) { withoutGitHub(e); e.Webhooks = []string{} }},
-		// The webhooks lists this version takes: none, or github then slack.
-		{
-			name:   "github alone",
-			mutate: func(e *rendering.ListenerEnv) { e.Webhooks = []string{"github"} },
-			input:  "webhooks", err: `webhooks ["github"] is not supported: this version takes [] or ["github" "slack"]`,
-		},
-		{
-			name:   "slack alone",
-			mutate: func(e *rendering.ListenerEnv) { withoutGitHub(e); e.Webhooks = []string{"slack"} },
-			input:  "webhooks", err: `webhooks ["slack"] is not supported: this version takes [] or ["github" "slack"]`,
-		},
-		{
-			name:   "both in the other order",
-			mutate: func(e *rendering.ListenerEnv) { e.Webhooks = []string{"slack", "github"} },
-			input:  "webhooks", err: `webhooks ["slack" "github"] is not supported: this version takes [] or ["github" "slack"]`,
-		},
+		{name: "github alone", mutate: func(e *rendering.ListenerEnv) { e.Webhooks = []string{"github"} }},
+		{name: "slack alone", mutate: func(e *rendering.ListenerEnv) { withoutGitHub(e); e.Webhooks = []string{"slack"} }},
+		{name: "both in the other order", mutate: func(e *rendering.ListenerEnv) { e.Webhooks = []string{"slack", "github"} }},
 		{
 			name:   "a webhook this version does not know",
 			mutate: func(e *rendering.ListenerEnv) { e.Webhooks = []string{"github", "slack", "ghostwispr"} },
-			input:  "webhooks", err: `webhooks ["github" "slack" "ghostwispr"] is not supported`,
+			input:  "webhooks", err: `webhooks[2] "ghostwispr" must be github or slack`,
 		},
-		// github's inputs while github is listed.
 		{
-			name:   "github without reviewerAppId",
+			name:   "github without an App ID",
 			mutate: func(e *rendering.ListenerEnv) { e.ReviewerAppId = nil },
-			input:  "reviewerAppId", err: `reviewerAppId is required with webhook "github"`,
+			input:  "verdictAppId", err: `verdictAppId or the legacy reviewerAppId is required with webhook "github"`,
 		},
 		{
 			name:   "github with a blank reviewerAppId",
 			mutate: func(e *rendering.ListenerEnv) { e.ReviewerAppId = appID(" ") },
-			input:  "reviewerAppId", err: `reviewerAppId is required with webhook "github"`,
+			input:  "reviewerAppId", err: `reviewerAppId is blank`,
 		},
-		{
-			name:   "github without mentionTrigger",
-			mutate: func(e *rendering.ListenerEnv) { e.MentionTrigger = nil },
-			input:  "mentionTrigger", err: `mentionTrigger is required with webhook "github"`,
-		},
-		// The verdict App's id, which github takes and does not require.
+		{name: "github with the default mention trigger", mutate: func(e *rendering.ListenerEnv) { e.MentionTrigger = nil }},
 		{name: "github with a verdictAppId", mutate: func(e *rendering.ListenerEnv) { e.VerdictAppId = appID("5341240") }},
 		{
 			name:   "github with a blank verdictAppId",
 			mutate: func(e *rendering.ListenerEnv) { e.VerdictAppId = appID(" ") },
-			input:  "verdictAppId", err: "verdictAppId is blank: give the verdict App's id, or leave it out",
+			input:  "verdictAppId", err: "verdictAppId is blank",
 		},
 		{
 			name:   "github with a verdictAppId that is not a number",
@@ -106,7 +222,6 @@ func TestListenerEnvCheck(t *testing.T) {
 			},
 			input: "verdictAppId", err: `verdictAppId is given for webhook "github", which webhooks does not list`,
 		},
-		// github's inputs while github is not listed, which would otherwise be dropped silently.
 		{
 			name:   "a reviewerAppId with github unlisted",
 			mutate: func(e *rendering.ListenerEnv) { e.Webhooks, e.MentionTrigger = []string{"slack"}, nil },
@@ -127,7 +242,6 @@ func TestListenerEnvCheck(t *testing.T) {
 			mutate: func(e *rendering.ListenerEnv) { e.Webhooks, e.ReviewerAppId = []string{}, nil },
 			input:  "mentionTrigger", err: `mentionTrigger is given for webhook "github", which webhooks does not list`,
 		},
-		// The rest of the environment.
 		{
 			name:   "a machineId holding '%', refused by core.ListenerConfig.Check",
 			mutate: func(e *rendering.ListenerEnv) { e.MachineID = "example%2Ehost" },
@@ -153,7 +267,6 @@ func TestListenerEnvCheck(t *testing.T) {
 			name:   "five NATS replicas",
 			mutate: func(e *rendering.ListenerEnv) { e.NatsReplicas = 5 },
 		},
-		// The sender limit, core.CheckSenderLimit's rule, whose own refusals are core's.
 		{
 			name:   "a sender limit",
 			mutate: func(e *rendering.ListenerEnv) { e.SenderMessagesPerMinute, e.SenderMessageBurst = intRef(4), intRef(8) },
@@ -180,8 +293,7 @@ func TestListenerEnvCheck(t *testing.T) {
 	}
 }
 
-// The verdict App's id is written as ENVOY_VERDICT_APP_ID, after the other GitHub variables, only
-// when it is given: a listener given none writes the environment it wrote before the input.
+// If this test fails because it is brittle, delete it.
 func TestListenerEnvWritesTheVerdictAppIdOnlyWhenGiven(t *testing.T) {
 	e := listenerEnv()
 	e.NatsUrls = []string{"nats://example-bus.example-namespace.internal.example:4222"}

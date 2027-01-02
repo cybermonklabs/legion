@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -8,18 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A re-admitted root whose re-admission start was lost is sent that start again, although its
-// architect's claim still holds the unconfirmed task of the run before (dispatch://INFRA-2614 R4,
-// R5). The root ran at generation 1 and its architect was sent that run's task and confirmed none
-// of it; a person parked the root and set it todo again, which re-admits it at generation 2 and
-// raises its architect's entry to 2 in the same pass. The start that pass wrote is lost before any
-// lane runs it.
-//
-// The task the claim holds is of a run re-admission ended, so it is no start of entry 2 on its way:
-// the admission pass passes over it (workflow.ArchitectStartPending) and writes the start of entry
-// 2, once however many passes read it. The outbox runs that start, the start's task takes the
-// held task's place (supervise.Delivery.SupersededBy), and the relaunched architect's first prompt
-// is generation 2's task, the claim holding nothing of generation 1.
 func TestALostReadmissionStartIsWrittenAgainPastTheTaskOfTheRunBefore(t *testing.T) {
 	t.Parallel()
 	r := newMainPathRig(t, true)
@@ -44,12 +33,12 @@ func TestALostReadmissionStartIsWrittenAgainPastTheTaskOfTheRunBefore(t *testing
 	}
 	sent := len(r.prompts())
 
-	for range 3 {
-		r.admitPass()
+	for i := range 3 {
+		applyFactPass(t, r.pool, r.key, fmt.Sprintf("lost-start-pass-%d", i), r.engine, r.admission)
 	}
 	starts := roleStartRows(t, r.pool, mainPathRoot, claim.RoleArchitect)
 	if len(starts) != 1 {
-		t.Fatalf("three admission passes wrote %d architect start rows of %s, want the one start of entry 2: a task of the run "+
+		t.Fatalf("three fact passes wrote %d architect start rows of %s, want the one start of entry 2: a task of the run "+
 			"re-admission ended is no start on its way", len(starts), mainPathRoot)
 	}
 	if got := starts[0].request; got.Entry != 2 || got.Generation != 2 || got.Task == "" {

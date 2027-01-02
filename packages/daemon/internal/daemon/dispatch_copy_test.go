@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,19 +21,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
-// The copy of Dispatch's issues holds each issue's labels and its rank from every reading that
-// carries them, each at the sequence of that reading: an issue event, a listing of the project,
-// the periodic turn's re-read of one issue, and Dispatch's answer to the daemon's own status
-// write. Each reaches the copy through the daemon's own wiring (copyRuntime): the event and the
-// answer through the runtime's own handlers, the listing through the boot's reconcile, and the
-// re-read through the turn itself, the last three read over HTTP by the daemon's own Dispatch
-// client from a board whose JSON names each field as Dispatch's own model does.
 func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-3"
@@ -60,7 +58,6 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	t.Run("the turn's re-read of one issue", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{key: boardIssue(key, "in_progress", 7, labels, rank)}}, 1)
-		// A root waits on the issue, so the turn reads it (waitedOn).
 		seedWaitingRoot(t, pool, "CAPTURE-1", "A")
 		seedTickMirror(t, pool, "CAPTURE-1", "todo", 1, key)
 		seedTickMirror(t, pool, key, "todo", 1)
@@ -72,13 +69,16 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	t.Run("the answer to the daemon's own status write", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{issues: map[string]map[string]any{key: boardIssue(key, "backlog", 9, labels, rank)}}, 1)
-		written, err := w.dispatch.SetStatus(context.Background(), key, "todo")
+		read, err := w.dispatch.IssueRow(context.Background(), key)
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		written, err := w.dispatch.SetStatusAt(context.Background(), read, "todo")
 		if err != nil {
 			t.Fatalf("write the status of %s: %v", key, err)
 		}
 
-		// The fact api's recordOwnStatusWrite applies for a write Dispatch answered at a sequence.
-		event := intake.OwnStatusWrite(written)
+		event := intake.OwnStatusWrite(written, "", "")
 		fact := intake.ObservedIssue(written)
 		fact.Delivered = &event
 		applyCopyFact(t, w, "api", "status/own-write", fact)
@@ -87,23 +87,6 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	})
 }
 
-// Every kind of reading of Dispatch writes the blockers it carries at its own sequence, before the
-// decisions that read them, so admission starts no issue an unfinished blocker holds. In each case
-// W waits on B and B is unfinished: an issue event of W names B, while the copy shows B in
-// progress; the first boot's listing, which refills the project's rows of the copy, lists W
-// waiting on B and B in progress; the periodic turn re-reads B; and the release's read of W, as it
-// adopts W into a live tree, shows W waiting on B. In the first three W is a labelled todo root on
-// the waiting line with a slot free for it; in the fourth the tree's root waits on W, its open
-// child, in awaiting_children and holds no slot (dispatch://INFRA-3320 R11), so both slots stand
-// free. In each W takes a slot only if the pass of the same fact reads a copy in which W waits on
-// nothing.
-//
-// The turn re-reads a blocker only while the copy shows it unfinished
-// (TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn), so its case holds B todo in the copy,
-// where W already waits on it, and makes B a labelled todo root on the waiting line too, behind W:
-// the turn reads B in progress and waiting on another issue, and B, which the copy showed waiting
-// on nothing, takes no slot, which is the tick's admission pass reading B's row as that reading
-// wrote it.
 func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 	t.Parallel()
 	const waiter, blocker, other = "CAPTURE-3", "CAPTURE-7", "CAPTURE-8"
@@ -124,19 +107,27 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		}
 	})
 	t.Run("the first boot's listing", func(t *testing.T) {
+		const typed = "CAPTURE-5"
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{listing: []map[string]any{
+		w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true, listing: []map[string]any{
 			boardSummary(waiter, "todo", 4, []string{"legion"}, "A", blocker),
+			boardSummary(typed, "todo", 3, []string{"legion"}, "D", blocker),
 			boardSummary(blocker, "in_progress", 6, []string{}, "B"),
-		}}, 1)
+			boardSummary(other, "done", 5, []string{}, "C", "OTHER-1"),
+		}, workflows: map[string]map[string]any{typed: {
+			"issue": typed, "project": "CAPTURE", "revision": 3, "open": true, "labeled": true, "status": "todo",
+			"admission": map[string]any{"eligible": false, "blocked_by": []string{blocker}},
+		}}}, 1)
 		w.consumers = bootClaimConsumers(t, pool)
+		w.taskIssues = &taskIssueQueue{work: w}
 		seedWaitingRoot(t, pool, waiter, "A")
+		seedWaitingRoot(t, pool, typed, "D")
 		if _, err := pool.Exec(context.Background(), `insert into dispatch_issue_refills (project) values ($1)`, "CAPTURE"); err != nil {
 			t.Fatalf("mark CAPTURE for the refill: %v", err)
 		}
 
-		if err := w.reconcile(context.Background()); err != nil {
-			t.Fatalf("the boot's reconcile of the listing: %v", err)
+		if err := w.reconcileTaskAdmissionAtBoot(context.Background()); err != nil {
+			t.Fatalf("the production boot's reconcile of the listing: %v", err)
 		}
 
 		if got := copied(t, pool, waiter); !slices.Equal(got.blockers, []string{blocker}) || got.blockersSeq != 4 {
@@ -144,6 +135,14 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		}
 		if got := copied(t, pool, blocker); got.status != "in_progress" || got.statusSeq != 6 {
 			t.Fatalf("the copy holds %s %q at %d, want in_progress at the listed 6", blocker, got.status, got.statusSeq)
+		}
+		if got := copied(t, pool, typed); len(got.blockers) != 0 || got.blockersSeq != 0 {
+			t.Fatalf("the copy holds %s waiting on %q at %d, want no blockers: the boot asked Dispatch, which gives typed admission",
+				typed, got.blockers, got.blockersSeq)
+		}
+		if got := copied(t, pool, other); got.status != "done" || !slices.Equal(got.blockers, []string{"OTHER-1"}) || got.blockersSeq != 5 {
+			t.Fatalf("the copy holds %s %q waiting on %q at %d, want done waiting on OTHER-1 at the listed 5: the boot asked Dispatch nothing of it, so the refill keeps the listing's blockers",
+				other, got.status, got.blockers, got.blockersSeq)
 		}
 		if marks := refillMarks(t, pool); marks["CAPTURE"] == "" {
 			t.Fatalf("the refill marks = %q, want CAPTURE's stamped by the boot that refilled", marks)
@@ -174,7 +173,7 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 				slotted, waiter, blocker, blocker, other)
 		}
 	})
-	t.Run("the release's read", func(t *testing.T) {
+	t.Run("a reparented queued issue's Dispatch event", func(t *testing.T) {
 		const tree = "CAPTURE-1"
 		pool := isolatedOutboxPool(t)
 		w := copyRuntime(t, pool, &copyBoard{}, 2)
@@ -182,8 +181,10 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		seedWaitingRoot(t, pool, waiter, "B")
 		seedTickMirror(t, pool, blocker, "in_progress", 1)
 
-		applyCopyFact(t, w, "api", "waves/adopt", intake.ChildAdoption{Tree: tree, Children: []intake.AdoptedChild{
-			{Issue: waiter, Parent: tree, Status: "todo", BlockedBy: []string{blocker}, Seq: 4}}})
+		applyCopyFact(t, w, "dispatch", "queued-root-reparented", intake.DispatchIssue{
+			Key: waiter, Parent: tree, Status: "todo", Blockers: []string{blocker}, Seq: 4,
+			Type: "issue.updated", Title: waiter, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets",
+		})
 
 		if got := copied(t, pool, waiter); !slices.Equal(got.blockers, []string{blocker}) || got.blockersSeq != 4 {
 			t.Fatalf("the copy holds %s waiting on %q at %d, want %s at the read's 4", waiter, got.blockers, got.blockersSeq, blocker)
@@ -195,33 +196,59 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		if recorded == nil || recorded.Tree != tree || recorded.Phase != phase.Admitted {
 			t.Fatalf("%s = %#v, want it in the tree of %s at admitted: its first phase waits on %s", waiter, recorded, tree, blocker)
 		}
-		// The tree's root, in planning, now waits on its open child W in awaiting_children and holds
-		// no slot (dispatch://INFRA-3320 R11), so the one slot this case can show is one W took.
-		if got := recordedPhase(t, w, tree); got != phase.AwaitingChildren {
-			t.Fatalf("%s after the adoption = %s, want awaiting_children: %s is its open child", tree, got, waiter)
-		}
-		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
-			t.Fatalf("slots = %v, want none: %s waits on %s, which is in progress, and %s holds no slot in awaiting_children", slotted, waiter, blocker, tree)
+		if slotted := tickSlotted(t, pool); slices.Contains(slotted, waiter) {
+			t.Fatalf("slots = %v, want none for %s: it waits on %s, which is in progress", slotted, waiter, blocker)
 		}
 	})
 }
 
-// An event that moves a child to another parent is in the copy before that same event's decisions
-// read it: P is a root at admitted whose design gate is open, and its one open child C, in backlog
-// under P in the copy at 5, holds P's first phase by the children-first rule
-// (record.ChildrenFirstCandidates, record.ChildWaitsOf), with a slot free. A fact that changes
-// nothing leaves P waiting. C's event at 6 shows C under another parent, and after that one fact P
-// has started its first phase: the event's own admission pass read C under its new parent, so the
-// wait ended in that pass and not at a later fact. With the mirror after admission in the handler
-// list, P would still wait after the event, so the test holds the order of the handlers.
 func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	t.Parallel()
 	const root, child, elsewhere = "CAPTURE-1", "CAPTURE-3", "CAPTURE-9"
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	w := copyRuntime(t, pool, &copyBoard{}, 1)
-	// The seeds of admit's children-first tests (cfTree, seedMirrorChild): the root holds its
-	// slot at admitted, its tree runs and its spec's gate is registered and not yet approved.
+	w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true}, 1)
+	var read sync.Mutex
+	var reads []string
+	w.admission.UseTaskReader(func(key string) {
+		read.Lock()
+		defer read.Unlock()
+		reads = append(reads, key)
+	})
+	taskReads := func() []string {
+		read.Lock()
+		defer read.Unlock()
+		return slices.Clone(reads)
+	}
+	apply := func(source, id string, fact intake.Fact) {
+		t.Helper()
+		if result, err := intake.ApplyFact(ctx, w.pool, source, id, fact, w.handlers...); err != nil || result.Refusal != nil {
+			t.Fatalf("apply %s = %+v, %v; want it accepted", id, result.Refusal, err)
+		}
+	}
+	settle := func(id string) {
+		t.Helper()
+		work := pg.Worker(ctx, pg.ClassSupervise)
+		for paid := 0; ; paid++ {
+			answers, err := w.readOwedTaskAdmission(work)
+			if err != nil {
+				t.Fatalf("read Dispatch's admission answers after %s: %v", id, err)
+			}
+			if err := testrank.DrainAdmission(answers, w.pool, w.admission, w.handlers...); err != nil {
+				t.Fatalf("answer the rank asks after %s: %v", id, err)
+			}
+			owed, settled, last := w.admission.OwedPasses()
+			if owed <= settled {
+				return
+			}
+			if paid == 3 {
+				t.Fatalf("the owed passes after %s did not settle: owed %d, paid %d", id, owed, settled)
+			}
+			if _, err := w.applyOwedAdmissionPass(work, fmt.Sprintf("owed-pass:%s:%d", id, paid), intake.OwedPass{Since: last.Began}); err != nil {
+				t.Fatalf("pay the owed pass %d after %s: %v", paid, id, err)
+			}
+		}
+	}
 	seedTickIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "CAPTURE", Title: root, Tree: root, Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true})
 	holdSlot(t, pool, root)
@@ -234,37 +261,36 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the copy's row of %s: %v", child, err)
 	}
-	// A person's approval of the root's spec opens its gate (admit's openGate).
-	applyCopyFact(t, w, "dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}})
-
-	applyCopyFact(t, w, "controller", "tick", intake.ControllerTick{})
-	if got := recordedPhase(t, w, root); got != phase.Admitted {
-		t.Fatalf("%s after a fact that changes nothing = %s, want it at admitted: %s, open under it, holds its first phase", root, got, child)
+	apply("dispatch", "gate-approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-1",
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: time.Now().Add(-time.Hour).UTC()}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
+	settle("gate-approved")
+	apply("controller", "tick", intake.ControllerTick{})
+	settle("tick")
+	if got, asked := recordedPhase(t, w, root), taskReads(); got != phase.Admitted || len(asked) != 0 {
+		t.Fatalf("%s after its approval and a tick = %s with the task reads %v, want it at admitted and no read: Dispatch has no workflow route, so the copy decides, and %s, open under it there, holds its first phase",
+			root, got, asked, child)
 	}
 
-	applyCopyFact(t, w, "dispatch", "moved", capturedDispatchEvent(t, child, 6,
+	apply("dispatch", "moved", capturedDispatchEvent(t, child, 6,
 		eventEdit{`"parent":null`, `"parent":` + jsonOf(t, elsewhere)}, eventEdit{`"status":"todo"`, `"status":"backlog"`}))
-
 	if got := copied(t, pool, child); got.parent != elsewhere || got.parentSeq != 6 {
 		t.Fatalf("the copy holds %s under %q at %d, want %s at the event's 6", child, got.parent, got.parentSeq, elsewhere)
 	}
-	if got := recordedPhase(t, w, root); got != phase.Planning {
-		t.Fatalf("%s after the event that moved %s = %s, want it planning: that event's own admission pass reads %s under %s",
-			root, child, got, child, elsewhere)
+	if asked := taskReads(); len(asked) != 0 {
+		t.Fatalf("the event that moved %s asked for the task reads %v, want none: it carries no answer of Dispatch for %s, so the pass that reads one decides",
+			child, asked, root)
+	}
+	settle("moved")
+	if asked := taskReads(); !slices.Contains(asked, root) {
+		t.Fatalf("the pass after the event that moved %s asked for the task reads %v, want %s's: Dispatch has no workflow route, so that pass reads %s under %s in the copy and starts %s's first phase from its task read",
+			child, asked, root, child, elsewhere, root)
 	}
 }
 
-// copyRuntime is the boot's own workflow runtime (openWorkflow) over pool, as bootedTickWorkflow
-// builds it: its handlers are the production list, the mirror before the engine and admission,
-// and its Dispatch client is the production one (dispatch.HTTPClient) on board, with slots
-// admission slots and the project's controller registered. pool is a database of the test's own
-// (isolatedOutboxPool), never the package's shared run database: a refill mark acts on every row
-// of its project in the database it is in.
 func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *workflowRuntime {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -273,8 +299,8 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 	cfg := config.Config{Project: "CAPTURE", DispatchURL: dispatchBoard(t, board.serve(t)), AdmissionCap: slots,
 		Projects: map[string]config.Project{"CAPTURE": {}}}
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
-	w, err := openWorkflow(ctx, cfg, st, "project-id", dispatch.BearerTransport(workflowDispatchToken, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-		appauth.NewInstalled(), slog.New(slog.NewTextHandler(io.Discard, nil)), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil)
+	w, err := openWorkflow(ctx, cfg, st, stateTestRun, "project-id", sharedScratchBroker().daemonTransport(cfg.Project, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
+		appauth.NewInstalled(), slog.New(slog.NewTextHandler(io.Discard, nil)), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, nil, func() {})
 	if err != nil {
 		t.Fatalf("open the workflow: %v", err)
 	}
@@ -282,14 +308,11 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 	return w
 }
 
-// copyBoard is Dispatch as a copyRuntime reads it, through the daemon's own client: the calls
-// every boot makes (servedBootCall), the project's listing, and each issue it serves by key, to a
-// read of that issue and to the daemon's status write on it, which it answers with the issue as
-// the write leaves it. A test fills it before the runtime reads it and never changes it after.
-// Any other request fails the test.
 type copyBoard struct {
-	listing []map[string]any
-	issues  map[string]map[string]any
+	listing         []map[string]any
+	issues          map[string]map[string]any
+	workflows       map[string]map[string]any
+	noWorkflowRoute bool
 }
 
 func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
@@ -297,14 +320,23 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		if servedBootCall(t, w, r, "CAPTURE") {
 			return
 		}
-		key := strings.TrimPrefix(r.URL.Path, "/api/v1/issues/")
+		key, v2 := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
 		var body any
 		switch issue := b.issues[key]; {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-			body = b.listing
-		case r.Method == http.MethodGet && issue != nil:
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+			body = dispatchtest.Page(r.URL.Query(), b.listing)
+		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/events") &&
+			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
+			body = dispatchtest.Page(r.URL.Query(), []json.RawMessage{})
+		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow") && b.workflows[strings.TrimSuffix(key, "/workflow")] != nil:
+			body = b.workflows[strings.TrimSuffix(key, "/workflow")]
+		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
-		case r.Method == http.MethodPatch && issue != nil:
+		case r.Method == http.MethodGet && v2 && b.noWorkflowRoute && strings.HasSuffix(key, "/workflow"):
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
+		case r.Method == http.MethodPatch && v2 && issue != nil:
 			var write struct {
 				Status string `json:"status"`
 			}
@@ -326,31 +358,19 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 	}
 }
 
-// boardSummary is key as Dispatch's listing serves it (model.IssueSummary) at seq: in status,
-// carrying labels and rank, waiting on blockedBy, under no parent, claimed by nobody, and on the
-// project's one repository.
 func boardSummary(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {
 	return map[string]any{"key": key, "title": key, "status": status, "rank": rank, "labels": labels, "parent": nil,
 		"blocked_by": append([]string{}, blockedBy...), "last_seq": seq, "claim": nil, "resolved_repo": "acme/widgets"}
 }
 
-// boardIssue is key as Dispatch's read of one issue, and its answer to a write, serve it
-// (model.Issue): the summary's fields and the issue's project.
 func boardIssue(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {
 	issue := boardSummary(key, status, seq, labels, rank, blockedBy...)
 	issue["project"] = "CAPTURE"
 	return issue
 }
 
-// eventEdit is one change a test makes to the captured event's JSON text: the first from in it
-// becomes to.
 type eventEdit struct{ from, to string }
 
-// capturedDispatchEvent is Dispatch's captured issue.updated event (intake's testdata), as
-// Dispatch's event log serves it, made the event of key at seq on the project's one repository,
-// with each of edits written into its own JSON text, and decoded by the daemon's own decoder. The
-// captured project is this daemon's, and the captured issue is in todo, carries no label and no
-// parent, waits on nothing (the payload has no blocked_by) and is ranked UUU.
 func capturedDispatchEvent(t *testing.T, key string, seq int64, edits ...eventEdit) intake.Fact {
 	t.Helper()
 	captured, err := os.ReadFile("../intake/testdata/dispatch/issue-updated.json")
@@ -382,7 +402,6 @@ func capturedDispatchEvent(t *testing.T, key string, seq int64, edits ...eventEd
 	return fact
 }
 
-// jsonOf is value's JSON text, for an edit of the captured event.
 func jsonOf(t *testing.T, value any) string {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -392,9 +411,6 @@ func jsonOf(t *testing.T, value any) string {
 	return string(encoded)
 }
 
-// applyCopyFact applies fact through the runtime's own handlers, as the daemon applies every fact
-// (intake.ApplyFact), and fails the test on an error or a refusal: no fact here is one a handler
-// refuses.
 func applyCopyFact(t *testing.T, w *workflowRuntime, source, id string, fact intake.Fact) {
 	t.Helper()
 	result, err := intake.ApplyFact(context.Background(), w.pool, source, id, fact, w.handlers...)
@@ -404,10 +420,9 @@ func applyCopyFact(t *testing.T, w *workflowRuntime, source, id string, fact int
 	if result.Refusal != nil {
 		t.Fatalf("apply %s: refused %#v", id, result.Refusal)
 	}
+	drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.handlers...)
 }
 
-// copiedValues is a row of the copy of Dispatch's issues as these tests read it by SQL: each of
-// its five values with the sequence of the reading that wrote it, a parent of none read as "".
 type copiedValues struct {
 	status      string
 	statusSeq   int64
@@ -421,7 +436,6 @@ type copiedValues struct {
 	rankSeq     int64
 }
 
-// copied is key's row of the copy, read by SQL.
 func copied(t *testing.T, pool *store.Pool, key string) copiedValues {
 	t.Helper()
 	var row copiedValues
@@ -433,8 +447,6 @@ func copied(t *testing.T, pool *store.Pool, key string) copiedValues {
 	return row
 }
 
-// assertLabelsAndRank requires key's row of the copy to hold labels and rank, each at seq, the
-// sequence of the reading that carried them.
 func assertLabelsAndRank(t *testing.T, pool *store.Pool, key string, labels []string, rank string, seq int64) {
 	t.Helper()
 	got := copied(t, pool, key)
@@ -444,7 +456,6 @@ func assertLabelsAndRank(t *testing.T, pool *store.Pool, key string, labels []st
 	}
 }
 
-// recordedPhase is the phase the daemon's record of key stands in, which must be recorded.
 func recordedPhase(t *testing.T, w *workflowRuntime, key string) phase.Phase {
 	t.Helper()
 	recorded, err := w.recordedIssue(context.Background(), key)
@@ -454,10 +465,6 @@ func recordedPhase(t *testing.T, w *workflowRuntime, key string) phase.Phase {
 	return recorded.Phase
 }
 
-// seedLiveTree records tree as a running root of this project in planning, as api's
-// adoptionHarness records its live tree: holding an admission slot, its tree lifecycle open under
-// the workflow and its spec's gate approved, so a todo child that joins it with a slot free
-// starts planning at once.
 func seedLiveTree(t *testing.T, pool *store.Pool, tree string) {
 	t.Helper()
 	seedTickIssue(t, pool, record.Issue{Key: tree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

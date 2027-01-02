@@ -1,19 +1,12 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/signin_renewer_unix_test.go
-//
-// The sign-in renewer's loop in this process, on a clock of the test's own (signInRenewer's after
-// and now) against a broker stand-in: where it stops without a broker answer it can read, how long
-// a grant with an end keeps it, a refusal for good, a sign-in leaving the machine, a request the
-// broker no longer holds, and the second look at the state that keeps a command's use from being
-// lost while the renewer stops. The renewer against the real broker, as the built binary, is
-// signin_renewer_linux_test.go's.
 package main
 
 import (
 	"context"
 	"crypto/ecdsa"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -22,19 +15,19 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// renewerClock is a clock that moves only when the renewer sleeps on it: each after(d) moves it on
-// by d and fires at once. It fails the test past maxSleeps, so a loop that never stops fails rather
-// than spins.
 type renewerClock struct {
 	t      *testing.T
 	mu     sync.Mutex
@@ -64,12 +57,7 @@ func (c *renewerClock) after(d time.Duration) <-chan time.Time {
 	return fired
 }
 
-// unitRenewer is a renewer of ada@example.com's sign-in, whose record names enrollment-1, in a
-// store of the test's own, against the broker broker serves, on clock. Its trade answers a
-// credential that lasts a day, as a machine that trades without fault, and a test of the trade
-// replaces it. Its renewal directory is not made: the renewer makes nothing (keptSignIn.prepare
-// is a command's).
-func unitRenewer(t *testing.T, clock *renewerClock, broker http.Handler) (*signInRenewer, *strings.Builder) {
+func unitRenewer(t *testing.T, clk *renewerClock, broker http.Handler) (*signInRenewer, *strings.Builder) {
 	t.Helper()
 	server := httptest.NewServer(broker)
 	t.Cleanup(server.Close)
@@ -94,30 +82,18 @@ func unitRenewer(t *testing.T, clock *renewerClock, broker http.Handler) (*signI
 		renewal: keptSignIn{person: person, record: store.Path(person), dir: store.RenewalDir(person)},
 		store:   store, broker: newClient(cipheraddr.New(server.URL)), stderr: &log,
 		trade: func(context.Context, cipherclient.SignInRecord, *ecdsa.PrivateKey) (time.Time, error) {
-			return clock.now().Add(24 * time.Hour), nil
+			return clk.now().Add(24 * time.Hour), nil
 		},
-		after: clock.after, now: clock.now, release: func() {},
+		after: clk.after, now: clk.now, bounds: clock.Real(), release: func() {},
 	}, &log
 }
 
-// TestARenewerKeepsItsSignInsCredentialLive: the broker renews a sign-in's session only while
-// its credential is live, and the credential lasts an hour from each trade. The stand-in broker
-// refuses a renewal, 401 ENROLLMENT_NOT_LIVE, once the credential's expiry has passed. Rows:
-// every trade goes through, so the renewer keeps the enrollment for the five hours a grant keeps
-// it, trading at its start and each time a third of the credential's life has passed; every
-// trade after the first fails, as for a person whose Google account was suspended, so the
-// credential lapses within its hour after several tries, the broker refuses the renewal, and the
-// renewer exits 76; the machine is told of no sign-in client, so it tries once, says so, and the
-// enrollment ends at the expiry its registration gave it; and the broker's answer names no expiry,
-// or one already past, which no retry mends, so the renewer says so once, trades no more, and
-// exits 76 once the credential its one trade moved lapses.
 func TestARenewerKeepsItsSignInsCredentialLive(t *testing.T) {
+	t.Parallel()
 	const lease, life = 15 * time.Minute, time.Hour
 	for _, row := range []struct {
-		name  string
-		trade func(n int) error
-		// answered is the expiry a trade that went through names, given the one it moved the
-		// credential to; nil names that one.
+		name                  string
+		trade                 func(n int) error
 		answered              func(now, moved time.Time) time.Time
 		wantCode              int
 		wantLog               string
@@ -128,10 +104,6 @@ func TestARenewerKeepsItsSignInsCredentialLive(t *testing.T) {
 		{name: "every trade goes through", wantCode: 0, wantLog: "stopped: nothing has used it",
 			trade:      func(int) error { return nil },
 			ranAtLeast: 5 * time.Hour, ranAtMost: 5*time.Hour + lease, tradesAtLeast: 14, tradesAtMost: 17},
-		// The first trade moves the expiry to an hour on; the next is due 20 minutes later, and
-		// the rest are retries. A retry once the smaller of a third of the lease and a third of the
-		// credential's remaining life has passed makes 17 of them before the credential lapses (18
-		// trades in all); one at a third of the lease alone makes 8 (9 in all).
 		{name: "every trade after the first fails", wantCode: exitRenewRefused, wantLog: "the trade of the person's identity failed",
 			trade: func(n int) error {
 				if n == 1 {
@@ -145,9 +117,6 @@ func TestARenewerKeepsItsSignInsCredentialLive(t *testing.T) {
 				return &unrenewableSignIn{reason: "this machine is told of no sign-in client", why: "no sign-in client is set"}
 			},
 			ranAtLeast: life, ranAtMost: life + lease/3 + time.Minute, tradesAtLeast: 1, tradesAtMost: 1},
-		// The broker moves the credential at each trade but its answer names no expiry: the
-		// renewer says so once and trades no more, so the credential lapses an hour after that one
-		// trade and the broker refuses the next renewal.
 		{name: "the answer names no expiry", wantCode: exitRenewRefused, wantLog: "the trade of the person's identity got an answer no retry mends",
 			trade:      func(int) error { return nil },
 			answered:   func(time.Time, time.Time) time.Time { return time.Time{} },
@@ -161,15 +130,16 @@ func TestARenewerKeepsItsSignInsCredentialLive(t *testing.T) {
 			clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
 			start := clock.now()
 			var mu sync.Mutex
-			// expires is the credential's expiry at the broker: the registration's, an hour from
-			// the start, and moved by each trade that goes through.
-			expires, trades, refusals := start.Add(life), 0, 0
+			expires, leaseEnds, trades, refusals := start.Add(life), start.Add(lease), 0, 0
 			mux := http.NewServeMux()
 			mux.HandleFunc("POST /v1/enrollments/enrollment-1/renew", func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
-				lapsed := !clock.now().Before(expires)
+				now := clock.now()
+				lapsed := !now.Before(expires) || !now.Before(leaseEnds)
 				if lapsed {
 					refusals++
+				} else {
+					leaseEnds = now.Add(lease)
 				}
 				mu.Unlock()
 				if lapsed {
@@ -197,7 +167,6 @@ func TestARenewerKeepsItsSignInsCredentialLive(t *testing.T) {
 				return expires, nil
 			}
 			holdLock(t, renewer)
-			// No command used the sign-in after the start: the grant alone keeps the enrollment.
 			if err := os.Chtimes(renewer.renewal.path(renewalUsedFile), start, start); err != nil {
 				t.Fatal(err)
 			}
@@ -220,12 +189,8 @@ func TestARenewerKeepsItsSignInsCredentialLive(t *testing.T) {
 	}
 }
 
-// TestANewSignInIsTradedWhereTheLastOneCouldNotBe: what the renewer knows of a sign-in's
-// credential is about one box key. The first sign-in's trade cannot be made (no sign-in client
-// for it), so the renewer trades no more for it; the person signs in again, which writes a record
-// with a box key and an enrollment of its own, and the renewer, renewing the new enrollment,
-// trades the new sign-in: what it learnt of the old box key is not carried to the new one.
-func TestANewSignInIsTradedWhereTheLastOneCouldNotBe(t *testing.T) {
+func TestARenewerStopsWhenALaterLoginReplacesItsSignIn(t *testing.T) {
+	t.Parallel()
 	const lease = 15 * time.Minute
 	clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
 	start := clock.now()
@@ -265,6 +230,7 @@ func TestANewSignInIsTradedWhereTheLastOneCouldNotBe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	renewer.renewal.lineage = first.Binding().Lineage
 	tradesFor := map[string]int{}
 	renewer.trade = func(_ context.Context, record cipherclient.SignInRecord, _ *ecdsa.PrivateKey) (time.Time, error) {
 		mu.Lock()
@@ -279,46 +245,204 @@ func TestANewSignInIsTradedWhereTheLastOneCouldNotBe(t *testing.T) {
 	if err := os.Chtimes(renewer.renewal.path(renewalUsedFile), start, start); err != nil {
 		t.Fatal(err)
 	}
-	if code := runSignInRenewer(context.Background(), renewer); code != 0 {
-		t.Fatalf("run = %d, want 0 once the grant has ended (log %q)", code, log.String())
+	if code := runSignInRenewer(context.Background(), renewer); code != 1 || !strings.Contains(log.String(), errRenewerSelectionChanged.Error()) {
+		t.Fatalf("run = %d, want the selected-sign-in refusal after the record changed", code)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if renewals["enrollment-2"] == 0 {
-		t.Fatalf("the renewer never renewed the new sign-in's enrollment (renewals %v, log %q)", renewals, log.String())
+	if renewals["enrollment-2"] != 0 {
+		t.Fatalf("the old renewer contacted the broker using the replacement enrollment %d times", renewals["enrollment-2"])
+	}
+	if renewals["enrollment-1"] != 3 {
+		t.Fatalf("the renewer renewed the first sign-in's enrollment %d times; want 3, none after the record named the new sign-in's (log %q)", renewals["enrollment-1"], log.String())
 	}
 	if tradesFor["enrollment-1"] != 1 {
 		t.Fatalf("the first sign-in was traded %d times; want once, the try that found no sign-in client (log %q)", tradesFor["enrollment-1"], log.String())
 	}
-	if tradesFor["enrollment-2"] == 0 {
-		t.Fatalf("the new sign-in was never traded: what the renewer learnt of the old box key was carried to the new one (log %q)", log.String())
+	if tradesFor["enrollment-2"] != 0 {
+		t.Fatalf("the old renewer traded the replacement sign-in %d times", tradesFor["enrollment-2"])
 	}
 }
 
-// renewsFor answers a renewal with a lease of lease from clock's now, as the broker does.
+//nolint:paralleltest // the fixture changes the sign-in store and renewer launcher for the process.
+func TestAnOlderRenewersRefusalLeavesAnotherOwnersPendingRequest(t *testing.T) {
+	const requestID = "shared-request"
+	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
+		for _, otherBroker := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/other-broker=%t", status, otherBroker), func(t *testing.T) {
+				clk := &renewerClock{t: t, at: time.Now().Add(time.Hour)}
+				inFlight, reply := make(chan string, 1), make(chan struct{})
+				releaseReply := sync.OnceFunc(func() { close(reply) })
+				defer releaseReply()
+				handler := func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/v1/enrollments/enrollment-1/renew":
+						if proofEID(r) != "enrollment-1" {
+							t.Error("the old renewer did not sign with its original enrollment")
+							w.WriteHeader(http.StatusUnauthorized)
+							return
+						}
+						renewsFor(clk, time.Minute)(w, r)
+					case "/v1/requests/" + requestID:
+						if proofEID(r) == "enrollment-2" {
+							writeJSON(w, map[string]string{"state": "pending"})
+							return
+						}
+						inFlight <- proofEID(r)
+						<-reply
+						w.WriteHeader(status)
+						fmt.Fprint(w, `{"error":"fixture request is unknown to this identity"}`)
+					case "/v1/enrollments/self":
+						writeJSON(w, map[string]any{"grants": []any{}})
+					default:
+						http.NotFound(w, r)
+					}
+				}
+				first, _ := unitRenewer(t, clk, http.HandlerFunc(handler))
+				t.Setenv(cipherclient.SignInDirVar, first.store.Dir)
+				record, err := first.store.Choose("")
+				if err != nil {
+					t.Fatal(err)
+				}
+				first.renewal = renewalFor(first.store, record, first.broker.baseURL)
+				holdLock(t, first)
+				t.Cleanup(first.release)
+				launch := launchRenewer
+				launchRenewer = func(keptSignIn) error { return nil }
+				defer func() { launchRenewer = launch }()
+				if err := first.renewal.notePending(requestID); err != nil {
+					t.Fatal(err)
+				}
+				second := *first
+				ctx := testwait.Context(t)
+				done := make(chan int, 1)
+				go func() { done <- runSignInRenewer(ctx, first) }()
+				if id := testwait.Receive(t, "the first broker's held request lookup", inFlight); id != "enrollment-1" {
+					t.Fatalf("first broker received proof for %q, want enrollment-1", id)
+				}
+
+				if otherBroker {
+					broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path != "/v1/requests/"+requestID || proofEID(r) != "enrollment-1" {
+							t.Errorf("second broker received an unexpected request")
+							http.NotFound(w, r)
+							return
+						}
+						writeJSON(w, map[string]string{"state": "pending"})
+					}))
+					t.Cleanup(broker.Close)
+					second.broker = newClient(cipheraddr.New(broker.URL))
+				} else {
+					replacement := record
+					replacement.EnrollmentID = "enrollment-2"
+					replacement.RefreshToken = "different-fixture-login"
+					if err := first.store.Write(replacement); err != nil {
+						t.Fatal(err)
+					}
+				}
+				current, err := first.store.Choose("")
+				if err != nil {
+					t.Fatal(err)
+				}
+				second.renewal = renewalFor(second.store, current, second.broker.baseURL)
+				if err := second.renewal.notePending(requestID); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Contains(second.state().pending, requestID) {
+					t.Fatal("the second command did not record the pending request before the refusal")
+				}
+				releaseReply()
+				wantCode := 1
+				if otherBroker {
+					wantCode = 0
+				}
+				if code := testwait.Receive(t, "the first renewer to handle the refusal", done); code != wantCode {
+					t.Fatalf("old renewer exited %d after the refusal, want %d", code, wantCode)
+				}
+				if slices.Contains(first.state().pending, requestID) {
+					t.Fatal("first renewer did not remove its own refused request")
+				}
+				kept, err := second.store.Choose(current.Person)
+				if err != nil || kept.Binding() != current.Binding() {
+					t.Fatal("the sign-in changed after the old renewer's refusal")
+				}
+				key, err := kept.Key()
+				if err != nil {
+					t.Fatal(err)
+				}
+				signer := &fileSigner{key: key, enrollmentID: kept.EnrollmentID}
+				if got := second.need(context.Background(), signer, second.state(), time.Minute); got != stillNeeded {
+					t.Fatalf("the second renewer lost its pending request after the first broker answered %d", status)
+				}
+			})
+		}
+	}
+}
+
+func TestADetachedRenewerRefusesALoginReplacedBeforeItsFirstSelection(t *testing.T) {
+	// Not parallel: it changes which sign-in and broker the command sees.
+	var called atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called.Store(true)
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, `{"code":"ENROLLMENT_NOT_LIVE","error":"terminal fixture refusal"}`)
+	}))
+	t.Cleanup(server.Close)
+	const person = "ada@example.com"
+	t.Setenv(cipherclient.SignInDirVar, t.TempDir())
+	t.Setenv(cipherclient.PersonVar, person)
+	t.Setenv(brokerURLVar, server.URL)
+	t.Setenv(renewerStageVar, "")
+	store := cipherclient.SignIns(homeGetenv)
+	write := func(id string) {
+		t.Helper()
+		record := cipherclient.SignInRecord{
+			Person: person, EnrollmentID: id, RefreshToken: "synthetic-refresh-" + id,
+			BoxKey: string(writeSessionFiles(t, t.TempDir(), id)),
+		}
+		if err := store.Write(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("original")
+	prior, err := store.Choose(person)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := renewalFor(store, prior, cipheraddr.New(server.URL))
+	if err := r.prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if release, _, err := tryRenewerLock(r.path(renewalLockFile), true); err != nil {
+		t.Fatal(err)
+	} else {
+		release()
+	}
+	t.Setenv(renewerLineageVar, r.lineage)
+	write("replacement")
+	var stderr strings.Builder
+	if code := cmdRenewSignIn(&stderr); code != 1 || !strings.Contains(stderr.String(), errRenewerSelectionChanged.Error()) || called.Load() {
+		t.Fatalf("renew --sign-in exited %d, contacted the broker %v, want refusal before the call", code, called.Load())
+	}
+}
+
 func renewsFor(clock *renewerClock, lease time.Duration) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{"lease_expires_at": clock.now().Add(lease)})
 	}
 }
 
-// unavailable answers 503, a failure a retry may cure.
 func unavailable(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusServiceUnavailable)
 	_, _ = w.Write([]byte(`{"code":"UNAVAILABLE","error":"the broker is not serving"}`))
 }
 
-// TestARenewerThatCannotRenewStopsAtTheBlindLimit: a renewer whose renewals fail retries at renew's
-// backoff and stops once none got through for the blind limit, rather than retry forever on a
-// machine whose broker went away. Rows: every renewal fails, so it stops 30 minutes on; the first
-// renewal granted an hour's lease, so it stops two leases after that renewal, not 30 minutes; and a
-// command used the sign-in as the limit came, so the stop sees the use and the renewer tries once
-// more before it stops.
 func TestARenewerThatCannotRenewStopsAtTheBlindLimit(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name         string
-		firstLease   time.Duration // the first renewal's lease; 0 where it fails too
+		firstLease   time.Duration
 		useAtLimit   bool
 		wantStop     string
 		ranAtLeast   time.Duration
@@ -370,11 +494,8 @@ func TestARenewerThatCannotRenewStopsAtTheBlindLimit(t *testing.T) {
 	}
 }
 
-// TestARetriedRenewalAsksTheBrokerNothingElse: whether the machine needs the enrollment is asked
-// once a cycle, so a failed renewal is retried at once at renew's backoff, without the broker reads
-// first; each of those reads may take a third of the lease. Here each renewal after the first fails
-// three times before it goes through, and a grant with an end 25 minutes on keeps the enrollment.
 func TestARetriedRenewalAsksTheBrokerNothingElse(t *testing.T) {
+	t.Parallel()
 	const lease = 15 * time.Minute
 	clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
 	start := clock.now()
@@ -406,24 +527,18 @@ func TestARetriedRenewalAsksTheBrokerNothingElse(t *testing.T) {
 	if code := runSignInRenewer(context.Background(), renewer); code != 0 {
 		t.Fatalf("run = %d, want 0 once the grant ended (log %q)", code, log.String())
 	}
-	// One read for each cycle after the first: each renewal that went through but the first, and
-	// the look that stopped the renewer.
 	if renewed < 3 || selfReads != renewed {
 		t.Fatalf("%d renewals went through, of %d attempts, and the broker answered %d reads of the grants; want a read for each renewal after the first and one to stop, %d (log %q)",
 			renewed, attempts, selfReads, renewed, log.String())
 	}
 }
 
-// TestARenewerStopsByWhatTheBrokerSaysOnceUseIsOld: once no command used the sign-in for a lease,
-// the renewer asks the broker. Rows: no grant and no request, so it stops at once; a grant with no
-// end, which lasts until its session ends, so it stops at once too; a grant with an end two hours
-// on, so it renews until that end and then stops; and a broker whose answer it cannot read, so it
-// renews for renewerBlindLimit and then stops.
 func TestARenewerStopsByWhatTheBrokerSaysOnceUseIsOld(t *testing.T) {
+	t.Parallel()
 	const lease = 15 * time.Minute
 	rows := []struct {
 		name       string
-		grantFor   time.Duration // a grant whose end is this far from the start; 0 for none, -1 for one with no end
+		grantFor   time.Duration
 		selfFails  bool
 		wantCode   int
 		wantStop   string
@@ -469,55 +584,139 @@ func TestARenewerStopsByWhatTheBrokerSaysOnceUseIsOld(t *testing.T) {
 	}
 }
 
-// TestASlowBrokerReadDoesNotHoldTheRenewal: a broker that holds the renewer's read of its grants
-// unanswered costs each renewal a third of the lease at most, in real time, so the renewal still
-// goes out before the lease lapses, and goes on going out while the read hangs. The lease here is
-// 1.5 s, so the reads give up after 500 ms; the renewer's own sleeps are on the test's clock and
-// take no real time, so each gap between two renewals is that read alone.
+func TestARenewerStopsAfterRecentUseDespiteALateRenewalStamp(t *testing.T) {
+	t.Parallel()
+	const lease = 6 * time.Second
+	for _, row := range []struct {
+		name       string
+		stampDelay time.Duration
+		wantExpiry time.Duration
+	}{
+		{name: "no delay", wantExpiry: 11 * time.Second},
+		{name: "a late stamp", stampDelay: 3500 * time.Millisecond, wantExpiry: 14500 * time.Millisecond},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 1, 0, time.UTC)}
+			used := clock.now().Add(-time.Second)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			var mu sync.Mutex
+			expires, renewals := used.Add(lease), 0
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/enrollments/enrollment-1/renew", func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				at := clock.now()
+				if !at.Before(used.Add(lease)) {
+					t.Errorf("renewal decided at %s, %s after the last use; want none once the %s lease of use is old", at, at.Sub(used), lease)
+					cancel()
+				}
+				renewals++
+				if renewals == 3 {
+					clock.mu.Lock()
+					clock.at = clock.at.Add(row.stampDelay)
+					clock.mu.Unlock()
+				}
+				if !clock.now().Before(expires) {
+					t.Errorf("renewal stamped at %s after the prior lease ended at %s; want a still-live enrollment", clock.now(), expires)
+					cancel()
+					notLive(w, r)
+					return
+				}
+				expires = clock.now().Add(lease)
+				writeJSON(w, map[string]any{"lease_expires_at": expires})
+			})
+			mux.HandleFunc("GET /v1/enrollments/self", func(w http.ResponseWriter, _ *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				writeJSON(w, map[string]any{"enrollment_id": "enrollment-1", "kind": "session", "lease_expires_at": expires, "grants": []map[string]any{}})
+			})
+			renewer, log := unitRenewer(t, clock, mux)
+			renewer.bounds = clocktest.New(clock.now())
+			renewer.broker.http.Timeout = 0
+			holdLock(t, renewer)
+			if err := os.Chtimes(renewer.renewal.path(renewalUsedFile), used, used); err != nil {
+				t.Fatal(err)
+			}
+			if code := runSignInRenewer(ctx, renewer); code != 0 {
+				t.Fatalf("run = %d, want 0 (log %q)", code, log.String())
+			}
+			mu.Lock()
+			gotExpiry, gotRenewals := expires, renewals
+			mu.Unlock()
+			if want := used.Add(row.wantExpiry); !gotExpiry.Equal(want) || gotRenewals != 3 {
+				t.Fatalf("%d renewals left the lease ending %s; want three renewals for recent use and a final expiry of %s (log %q)", gotRenewals, gotExpiry, want, log.String())
+			}
+			if !strings.Contains(log.String(), "stopped: nothing has used it") {
+				t.Fatalf("the log %q; want the idle stop", log.String())
+			}
+		})
+	}
+}
+
 func TestASlowBrokerReadDoesNotHoldTheRenewal(t *testing.T) {
+	t.Parallel()
 	const lease = 1500 * time.Millisecond
-	// margin is what a loaded machine under -race adds to a gap: the reads' own calls and the
-	// loop. A read bounded by the whole lease takes 1.5 s, three times the bound.
-	const margin = 400 * time.Millisecond
+	bound := leasetime.RenewAfter(lease)
 	clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
+	bounds := clocktest.New(clock.now())
 	var mu sync.Mutex
-	var renewals []time.Time
+	renewals := 0
+	renewed := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return renewals
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/enrollments/enrollment-1/renew", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		renewals = append(renewals, time.Now())
+		renewals++
 		mu.Unlock()
 		renewsFor(clock, lease)(w, r)
 	})
-	mux.HandleFunc("GET /v1/enrollments/self", func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	reads := make(chan struct{})
+	mux.HandleFunc("GET /v1/enrollments/self", func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case reads <- struct{}{}:
+		case <-r.Context().Done():
+			return
+		}
+		<-r.Context().Done()
+	})
 	renewer, log := unitRenewer(t, clock, mux)
+	renewer.broker.http.Timeout = 0
+	renewer.bounds = bounds
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done := make(chan int, 1)
 	go func() { done <- runSignInRenewer(ctx, renewer) }()
-	testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "four renewals while the grants read hangs", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(renewals) >= 4
-	})
+	for read := 1; read <= 4; read++ {
+		testwait.Receive(t, fmt.Sprintf("the renewer's read %d of the grants", read), reads)
+		if n := renewed(); n != read {
+			t.Fatalf("read %d of the grants came after %d renewals, want %d: one renewal before each read", read, n, read)
+		}
+		if armed, want := bounds.Armed(), bounds.Now().Add(bound); len(armed) != 1 || !armed[0].Equal(want) {
+			t.Fatalf("while the broker holds read %d the renewer has armed %v on its bounds clock, want only %s (a third of the %s lease after %s)", read, armed, want, lease, bounds.Now())
+		}
+		if n := renewed(); n != read {
+			t.Fatalf("renewal %d went out while read %d of the grants was held, before its bound", n, read)
+		}
+		bounds.Advance(bound)
+		if n := testwait.Until(t, fmt.Sprintf("renewal %d once read %d's bound passed", read+1, read), func() (int, bool) {
+			n := renewed()
+			return n, n > read
+		}); n != read+1 {
+			t.Fatalf("%d renewals once read %d's bound passed, want %d", n, read, read+1)
+		}
+	}
 	cancel()
 	if code := testwait.Receive(t, "the renewer to end once cancelled", done); code != 0 {
 		t.Fatalf("run = %d, want 0 once cancelled (log %q)", code, log.String())
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	for i := 1; i < len(renewals); i++ {
-		if gap := renewals[i].Sub(renewals[i-1]); gap > leasetime.RenewAfter(lease)+margin {
-			t.Fatalf("renewal %d came %s after the one before; want a third of the lease, %s, and %s at most", i+1, gap, leasetime.RenewAfter(lease), margin)
-		}
-	}
 }
 
-// TestAStoppingRenewerTakesTheLockBackForWhatItDidNotSee: a renewer that decided to stop lets its
-// lock go and reads the state again. A use a command wrote after the renewer read the state, a
-// request it recorded, or another enrollment it registered and wrote to the record, makes the
-// renewer take the lock back and go on, since that command found the lock held and started no
-// renewer. With nothing new, the renewer stops and the lock is free.
 func TestAStoppingRenewerTakesTheLockBackForWhatItDidNotSee(t *testing.T) {
+	t.Parallel()
 	rows := []struct {
 		name     string
 		write    func(t *testing.T, r *signInRenewer)
@@ -566,8 +765,6 @@ func TestAStoppingRenewerTakesTheLockBackForWhatItDidNotSee(t *testing.T) {
 	}
 }
 
-// holdLock makes r's renewal directory as a command does, and has r hold its lock as a renewer
-// does.
 func holdLock(t *testing.T, r *signInRenewer) {
 	t.Helper()
 	if err := r.renewal.prepare(); err != nil {
@@ -580,8 +777,6 @@ func holdLock(t *testing.T, r *signInRenewer) {
 	r.release = release
 }
 
-// rewriteEnrollment writes r's sign-in record again naming enrollmentID, as a command that
-// registered the next enrollment does.
 func rewriteEnrollment(t *testing.T, r *signInRenewer, enrollmentID string) {
 	t.Helper()
 	record, err := r.store.Read(r.renewal.record)
@@ -594,8 +789,6 @@ func rewriteEnrollment(t *testing.T, r *signInRenewer, enrollmentID string) {
 	}
 }
 
-// notLive answers a renewal as the broker answers one of an enrollment it ended: 401
-// ENROLLMENT_NOT_LIVE, a refusal for good.
 func notLive(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusUnauthorized)
@@ -609,6 +802,8 @@ func notLive(w http.ResponseWriter, _ *http.Request) {
 // command registered enrollment-2 meanwhile and wrote it to the record: the renewer renews that
 // one. The refused enrollment is recorded in the lock file, so a renewer started later sends it
 // no more, and no command starts one for it.
+//
+//nolint:paralleltest // it replaces the package variable launchRenewer, which the commands of the package's other tests call.
 func TestARenewerRefusedForGoodRenewsThatEnrollmentOnce(t *testing.T) {
 	t.Run("a use meanwhile", func(t *testing.T) {
 		clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
@@ -622,8 +817,6 @@ func TestARenewerRefusedForGoodRenewsThatEnrollmentOnce(t *testing.T) {
 			n := refusals
 			mu.Unlock()
 			if n <= 3 {
-				// A command used the sign-in after the renewer read the state; bounded, so a
-				// renewer that goes on for it ends after three rather than spin.
 				later := time.Now().Add(time.Duration(n) * time.Minute)
 				_ = os.Chtimes(renewer.renewal.path(renewalUsedFile), later, later)
 			}
@@ -641,14 +834,12 @@ func TestARenewerRefusedForGoodRenewsThatEnrollmentOnce(t *testing.T) {
 			t.Fatalf("the lock file records %q as refused; want enrollment-1", got)
 		}
 
-		// A renewer started after it sends the refused enrollment nothing.
 		later, laterLog := unitRenewer(t, clock, mux)
 		later.renewal, later.store = renewer.renewal, renewer.store
 		holdLock(t, later)
 		if code := runSignInRenewer(context.Background(), later); code != exitRenewRefused || refusals != 1 {
 			t.Fatalf("a later renewer: run = %d after %d refusals; want %d with none more (log %q)", code, refusals, exitRenewRefused, laterLog.String())
 		}
-		// And no command starts one for it; one for the next enrollment, it does.
 		launches := 0
 		launch := launchRenewer
 		launchRenewer = func(keptSignIn) error { launches++; return nil }
@@ -662,7 +853,8 @@ func TestARenewerRefusedForGoodRenewsThatEnrollmentOnce(t *testing.T) {
 		}
 	})
 	t.Run("the next enrollment meanwhile", func(t *testing.T) {
-		clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
+		start := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+		clock := &renewerClock{t: t, at: start}
 		var renewer *signInRenewer
 		var mu sync.Mutex
 		renewed := map[string]int{}
@@ -685,6 +877,9 @@ func TestARenewerRefusedForGoodRenewsThatEnrollmentOnce(t *testing.T) {
 		})
 		renewer, log := unitRenewer(t, clock, mux)
 		holdLock(t, renewer)
+		if err := os.Chtimes(renewer.renewal.path(renewalUsedFile), start, start); err != nil {
+			t.Fatal(err)
+		}
 		if code := runSignInRenewer(context.Background(), renewer); code != 0 {
 			t.Fatalf("run = %d, want 0 once nothing needs enrollment-2 (log %q)", code, log.String())
 		}
@@ -694,9 +889,8 @@ func TestARenewerRefusedForGoodRenewsThatEnrollmentOnce(t *testing.T) {
 	})
 }
 
-// TestARenewerStopsWithinItsPollOfTheSignInLeavingTheMachine: a sign-in taken off the machine
-// stops its renewer within renewerPoll, not a third of the lease (5 minutes here).
 func TestARenewerStopsWithinItsPollOfTheSignInLeavingTheMachine(t *testing.T) {
+	t.Parallel()
 	clock := &renewerClock{t: t, at: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}
 	var renewer *signInRenewer
 	var removedAt time.Time
@@ -718,10 +912,8 @@ func TestARenewerStopsWithinItsPollOfTheSignInLeavingTheMachine(t *testing.T) {
 	}
 }
 
-// TestARequestTheBrokerNoLongerHoldsIsForgotten: a recorded request the broker answers 404 (it
-// holds none such) or 403 (not this session's), or answers decided, keeps the enrollment no
-// longer: its file is removed, and with nothing else live the renewer stops at its first look.
 func TestARequestTheBrokerNoLongerHoldsIsForgotten(t *testing.T) {
+	t.Parallel()
 	const lease = 15 * time.Minute
 	for _, row := range []struct {
 		name   string
@@ -752,7 +944,6 @@ func TestARequestTheBrokerNoLongerHoldsIsForgotten(t *testing.T) {
 			})
 			renewer, log := unitRenewer(t, clock, mux)
 			holdLock(t, renewer)
-			// No command used the sign-in: only the recorded request could keep it.
 			if err := os.Chtimes(renewer.renewal.path(renewalUsedFile), time.Unix(0, 0), time.Unix(0, 0)); err != nil {
 				t.Fatal(err)
 			}
@@ -773,14 +964,13 @@ func TestARequestTheBrokerNoLongerHoldsIsForgotten(t *testing.T) {
 	}
 }
 
-// TestRenewerEnvironmentKeepsOnlyWhatItReads: the renewer keeps each AGENT_SECRETS_ variable and
-// the listed ones, the two that say where this machine's own identity is found for the trade
-// among them, names the person it renews for, and drops the rest, the stage marker and any other
-// person's name among them.
+// If this test fails because it is brittle, delete it.
 func TestRenewerEnvironmentKeepsOnlyWhatItReads(t *testing.T) {
+	t.Parallel()
 	got := renewerEnv([]string{
 		"HOME=/home/ada",
 		"AGENT_SECRETS_URL=https://broker.example",
+		renewerLineageVar + "=fixture-lineage",
 		"HTTPS_PROXY=http://proxy.example:3128",
 		"GOOGLE_APPLICATION_CREDENTIALS=/etc/agent-secrets/credentials.json",
 		"GCE_METADATA_HOST=metadata.example",
@@ -791,6 +981,7 @@ func TestRenewerEnvironmentKeepsOnlyWhatItReads(t *testing.T) {
 	want := []string{
 		"HOME=/home/ada",
 		"AGENT_SECRETS_URL=https://broker.example",
+		renewerLineageVar + "=fixture-lineage",
 		"HTTPS_PROXY=http://proxy.example:3128",
 		"GOOGLE_APPLICATION_CREDENTIALS=/etc/agent-secrets/credentials.json",
 		"GCE_METADATA_HOST=metadata.example",
@@ -801,12 +992,8 @@ func TestRenewerEnvironmentKeepsOnlyWhatItReads(t *testing.T) {
 	}
 }
 
-// TestARenewersPathsAreTheCommandsPaths: the renewer runs in /, so each path a kept variable names
-// relative to the command's working directory is made absolute against it, an entry of
-// SSL_CERT_DIR's list and each AGENT_SECRETS_ variable whose name ends in _FILE, _DIR or _SOCK
-// included, while an absolute path, an empty value and a variable that names no path are kept as
-// they came.
 func TestARenewersPathsAreTheCommandsPaths(t *testing.T) {
+	t.Parallel()
 	got := renewerEnv([]string{
 		"GOOGLE_APPLICATION_CREDENTIALS=credentials.json",
 		cipherclient.SignInClientSecretFileVar + "=secrets/client-secret",
@@ -845,11 +1032,9 @@ func TestARenewersPathsAreTheCommandsPaths(t *testing.T) {
 	}
 }
 
-// TestTheProcessThatMovesTheRenewerToRootMakesItsPathsAbsolute: a command starts the first stage
-// in its own directory, with the paths as the command has them and the stage marker; the first
-// stage, run here from a directory of the test's own with that environment, starts the renewer in
-// /, with each path made absolute against the directory it runs in, and no stage marker.
+// If this test fails because it is brittle, delete it.
 func TestTheProcessThatMovesTheRenewerToRootMakesItsPathsAbsolute(t *testing.T) {
+	// Not parallel: it calls t.Chdir and t.Setenv.
 	environ := []string{"GOOGLE_APPLICATION_CREDENTIALS=credentials.json", "AGENT_SECRETS_URL=https://broker.example"}
 	first := firstStageCommand(context.Background(), "/usr/bin/agent-secrets", environ, "ada@example.com")
 	if first.Dir != "" || !slices.Equal(first.Env, []string{
@@ -877,5 +1062,77 @@ func TestTheProcessThatMovesTheRenewerToRootMakesItsPathsAbsolute(t *testing.T) 
 	}
 	if renewer.Dir != "/" || slices.ContainsFunc(renewer.Env, func(entry string) bool { return strings.HasPrefix(entry, renewerStageVar+"=") }) {
 		t.Fatalf("the renewer runs in %q with %q; want / and no stage marker", renewer.Dir, renewer.Env)
+	}
+}
+
+func TestABoundGrantKeepsItsBrokerWhenTheRenewerStarts(t *testing.T) {
+	t.Parallel()
+	rig := newChainRig(t, chainBinary(t), nil)
+	config := filepath.Join(rig.home, ".config", "agent-secrets", "config")
+	if err := os.MkdirAll(filepath.Dir(config), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const person, enrollment = "ada@example.com", "fixture-enrollment"
+	store := cipherclient.SignIns(rig.getenv)
+	record := cipherclient.SignInRecord{
+		Person: person, EnrollmentID: enrollment, RefreshToken: "fixture-refresh-token",
+		BoxKey: string(writeSessionFiles(t, t.TempDir(), enrollment)),
+	}
+	if err := store.Write(record); err != nil {
+		t.Fatal(err)
+	}
+	type signedRequest struct{ broker, enrollment string }
+	renewed := make(chan signedRequest, 2)
+	granted := make(chan string, 1)
+	var swapOnUse atomic.Bool
+	server := func(name string) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case name == "original" && r.Method == http.MethodGet && r.URL.Path == "/v1/enrollments/self":
+				if swapOnUse.CompareAndSwap(true, false) {
+					if err := os.Rename(config+".replacement", config); err != nil {
+						t.Errorf("replace the settings before the renewer starts: %v", err)
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+				}
+				fmt.Fprint(w, `{}`)
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/enrollments/"+enrollment+"/renew":
+				w.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprint(w, `{"code":"ENROLLMENT_NOT_LIVE","error":"this enrollment is not live"}`)
+				renewed <- signedRequest{name, proofEID(r)}
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/requests":
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":"the fixture denied the request"}`)
+				granted <- name
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"error":"the fixture has no such endpoint"}`)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	a, b := server("original"), server("replacement")
+	for path, address := range map[string]string{config: a.URL, config + ".replacement": b.URL} {
+		if err := os.WriteFile(path, []byte(brokerURLVar+"="+address+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	binding, _ := rig.requireBindingReport(a.URL, "sign-in", enrollment)
+	swapOnUse.Store(true)
+	if code, stdout, _ := rig.run("TEST_KEY", "--identity-binding", binding, "--", "true"); code == 0 || stdout != "" {
+		t.Fatalf("the refused grant exited %d and wrote %d bytes", code, len(stdout))
+	}
+	if moved, err := os.ReadFile(config); err != nil || string(moved) != brokerURLVar+"="+b.URL+"\n" {
+		t.Fatalf("the original broker did not trigger the settings swap: %v", err)
+	}
+	if broker := testwait.Receive(t, "grant request", granted); broker != "original" {
+		t.Errorf("grant was sent to %s, want original", broker)
+	}
+	if request := testwait.Receive(t, "signed detached renewal", renewed); request != (signedRequest{"original", enrollment}) {
+		t.Errorf("detached renewal = %+v, want the original broker and the selected enrollment", request)
 	}
 }

@@ -11,6 +11,36 @@ index 829f6f0..ef6a8e6 100644
  	// Match the subscriptions. We will use our own L1 map if
  	// it's still valid, avoiding contention on the shared sublist.
  	var r *SublistResult
+diff --git a/server/consumer.go b/server/consumer.go
+index c2f6961..57ef37d 100644
+--- a/server/consumer.go
++++ b/server/consumer.go
+@@ -3921,7 +3921,9 @@ func (o *consumer) processInboundAcks(qch chan struct{}) {
+ 		case <-o.ackMsgs.ch:
+ 			acks := o.ackMsgs.pop()
+ 			for _, ack := range acks {
++				measureAck(s, mset, o, ack.subject, "ack.process")
+ 				o.processAck(ack.subject, ack.reply, ack.hdr, ack.msg)
++				measureAck(s, mset, o, ack.subject, "ack.processed")
+ 				ack.returnToPool()
+ 			}
+ 			o.ackMsgs.recycle(&acks)
+@@ -4036,6 +4038,7 @@ func (o *consumer) loopAndGatherMsgs(qch chan struct{}) {
+ 			wrn, wrb int
+ 		)
+ 
++		measure(&MeasureEvent{Point: "consumer.gather", Server: s.Name(), Stream: stream, Name: o.name})
+ 		o.mu.Lock()
+ 
+ 		// consumer is closed when mset is set to nil.
+@@ -4125,6 +4128,7 @@ func (o *consumer) loopAndGatherMsgs(qch chan struct{}) {
+ 				// and add it back.
+ 				o.decDeliveryCount(pmsg.seq)
+ 				o.addToRedeliverQueue(pmsg.seq)
++				measure(&MeasureEvent{Point: "consumer.requeued", Server: s.Name(), Stream: stream, Name: o.name, Seq: pmsg.seq})
+ 			}
+ 			pmsg.returnToPool()
+ 			goto waitForMsgs
 diff --git a/server/filestore.go b/server/filestore.go
 index da5acb1..e049a8a 100644
 --- a/server/filestore.go
@@ -157,11 +187,43 @@ index 61f3478..2fc8923 100644
  				// Process the actual message here.
  				err = mset.processJetStreamMsg(subject, reply, hdr, msg, lseq, ts)
  
+diff --git a/server/sendq.go b/server/sendq.go
+index 178ec5d..e5c7e00 100644
+--- a/server/sendq.go
++++ b/server/sendq.go
+@@ -46,6 +46,7 @@ func (sq *sendq) internalLoop() {
+ 
+ 	c := s.createInternalSystemClient()
+ 	c.registerWithAccount(s.SystemAccount())
++	measureSendQ(s, c, "sendq.registered")
+ 	c.noIcb = true
+ 
+ 	defer c.closeConnection(ClientClosed)
 diff --git a/server/server.go b/server/server.go
-index 77cd75c..9efacb9 100644
+index 77cd75c..df5834e 100644
 --- a/server/server.go
 +++ b/server/server.go
-@@ -2422,6 +2422,9 @@ func (s *Server) Shutdown() {
+@@ -1696,6 +1696,9 @@ func (s *Server) setSystemAccount(acc *Account) error {
+ 	}
+ 	acc.mu.Unlock()
+ 
++	// Store in atomic for fast lookup.
++	s.sysAcc.Store(acc)
++
+ 	s.sys = &internal{
+ 		account: acc,
+ 		client:  s.createInternalSystemClient(),
+@@ -1716,8 +1719,7 @@ func (s *Server) setSystemAccount(acc *Account) error {
+ 	s.sys.wg.Add(1)
+ 	s.mu.Unlock()
+ 
+-	// Store in atomic for fast lookup.
+-	s.sysAcc.Store(acc)
++	measureServer(s, "system.account")
+ 
+ 	// Register with the account.
+ 	s.sys.client.registerWithAccount(acc)
+@@ -2422,6 +2424,9 @@ func (s *Server) Shutdown() {
  	if s == nil {
  		return
  	}
@@ -171,7 +233,7 @@ index 77cd75c..9efacb9 100644
  	// This is for JetStream R1 Pull Consumers to allow signaling
  	// that pending pull requests are invalid.
  	s.signalPullConsumers()
-@@ -2565,6 +2568,7 @@ func (s *Server) Shutdown() {
+@@ -2565,6 +2570,7 @@ func (s *Server) Shutdown() {
  
  	// Wait for go routines to be done.
  	s.grWG.Wait()
@@ -179,7 +241,7 @@ index 77cd75c..9efacb9 100644
  
  	if opts.PortsFileDir != _EMPTY_ {
  		s.deletePortsFile(opts.PortsFileDir)
-@@ -4171,6 +4175,7 @@ func (s *Server) lameDuckMode() {
+@@ -4171,6 +4177,7 @@ func (s *Server) lameDuckMode() {
  		gp *= -1
  	}
  	s.mu.Unlock()
@@ -187,3 +249,15 @@ index 77cd75c..9efacb9 100644
  
  	// If we are running any raftNodes transfer leaders.
  	if hadTransfers := s.transferRaftLeaders(); hadTransfers {
+diff --git a/server/stream.go b/server/stream.go
+index dbf23fb..3e2ff88 100644
+--- a/server/stream.go
++++ b/server/stream.go
+@@ -4822,6 +4822,7 @@ func (mset *stream) signalConsumersLoop() {
+ 			for _, m := range cms {
+ 				seq, subj := m.seq, m.subj
+ 				m.returnToPool()
++				measureApply(s, mset, subj, seq, false, "stream.signal")
+ 				// Signal all appropriate consumers.
+ 				mset.signalConsumers(subj, seq)
+ 			}

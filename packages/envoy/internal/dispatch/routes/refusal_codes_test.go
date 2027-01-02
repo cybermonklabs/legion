@@ -10,18 +10,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
-// codedRefusal is a refusal's body as a client reads it.
 type codedRefusal struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
 	Hint  string `json:"hint"`
 }
 
-// requireCodedRefusal fails unless response is status with a JSON body naming code and a message.
 func requireCodedRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) codedRefusal {
 	t.Helper()
 	var body codedRefusal
@@ -31,14 +32,12 @@ func requireCodedRefusal(t *testing.T, what string, response *httptest.ResponseR
 	return body
 }
 
-// failingSignIns is a people store whose sign-ins cannot be recorded.
 type failingSignIns struct{ *memoryPeopleStore }
 
-func (failingSignIns) SignIn(context.Context, string, string) error {
+func (failingSignIns) SignIn(context.Context, string, string, string) error {
 	return errors.New("the people store is down")
 }
 
-// failingSessions is a session store that cannot ensure or revoke a generation.
 type failingSessions struct{ *memorySessionStore }
 
 func (failingSessions) EnsureSession(context.Context, string) (int64, error) {
@@ -49,8 +48,6 @@ func (failingSessions) RevokeSessions(context.Context, string) error {
 	return errors.New("the session store is down")
 }
 
-// rebuilt is the rig's router built again with options changed by change: another process
-// holding the same keys, so a sign-in the rig started completes on it.
 func (r *signInRig) rebuilt(t *testing.T, change func(*AppContextOptions)) http.Handler {
 	t.Helper()
 	options := r.options
@@ -60,24 +57,19 @@ func (r *signInRig) rebuilt(t *testing.T, change func(*AppContextOptions)) http.
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, _ := New(ctx)
+	handler, _ := New(ctx, api.Register, roles.All)
 	return handler
 }
 
-// A refusal of the /auth routes, of the cookie-origin guard and of an unknown API path is a
-// {code, error} body a client can tell apart by its code (R7, R3.2), the /auth refusals and the
-// origin guard among them, but GET /auth/callback's 403 for a person the issuer vouched for
-// and Dispatch does not admit is a browser page, not a refusal an API client reads. The callback
-// is a top-level navigation back from the issuer, so it renders an HTML sign-in refusal page for
-// the person (writeSignInRefusedPage, text/html), which carries no code.
 func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 	t.Parallel()
 	t.Run("a callback with an expired state", func(t *testing.T) {
 		rig := newSignInRig(t, "")
 		rig.issuer.SignInAs(personClaims(rigGroup))
+		started := time.Now()
 		authURL, stateCookie := rig.start(t, "http://dispatch.test/auth/start")
 		code, state := rig.issuer.Authorize(t, authURL.String())
-		signed, ok := verifyOAuthState(testSigningKey, stateCookie.Value, time.Now())
+		signed, ok := verifyOAuthState(testSigningKey, stateCookie.Value, started)
 		if !ok {
 			t.Fatalf("the start's state cookie %q does not verify", stateCookie.Value)
 		}
@@ -87,19 +79,19 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 			t.Fatalf("sign the expired state: %v", err)
 		}
 		stateCookie.Value = expired
-		requireCodedRefusal(t, "expired state", callbackOn(rig.handler, code, state, stateCookie), http.StatusBadRequest, codeAuthStateInvalid)
+		requireCodedRefusal(t, "expired state", callbackOn(rig.handler, code, state, stateCookie), http.StatusBadRequest, apicode.AuthStateInvalid.ServerName())
 	})
 
 	t.Run("a callback with no state cookie", func(t *testing.T) {
 		rig := newSignInRig(t, "")
-		requireCodedRefusal(t, "no state cookie", callbackOn(rig.handler, "a-code", "a-state", nil), http.StatusBadRequest, codeAuthStateInvalid)
+		requireCodedRefusal(t, "no state cookie", callbackOn(rig.handler, "a-code", "a-state", nil), http.StatusBadRequest, apicode.AuthStateInvalid.ServerName())
 	})
 
 	t.Run("a callback missing its code and state", func(t *testing.T) {
 		rig := newSignInRig(t, "")
 		response := httptest.NewRecorder()
 		rig.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback", nil))
-		requireCodedRefusal(t, "no code or state", response, http.StatusBadRequest, codeAuthParamsInvalid)
+		requireCodedRefusal(t, "no code or state", response, http.StatusBadRequest, apicode.AuthParamsInvalid.ServerName())
 	})
 
 	t.Run("a code the issuer refuses", func(t *testing.T) {
@@ -107,7 +99,7 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 		rig.issuer.SignInAs(personClaims(rigGroup))
 		authURL, stateCookie := rig.start(t, "http://dispatch.test/auth/start")
 		callback := callbackOn(rig.handler, "a-code-the-issuer-never-issued", authURL.Query().Get("state"), stateCookie)
-		requireCodedRefusal(t, "refused exchange", callback, http.StatusBadGateway, codeSigninFailed)
+		requireCodedRefusal(t, "refused exchange", callback, http.StatusBadGateway, apicode.SigninFailed.ServerName())
 	})
 
 	t.Run("a sign-in the people store cannot record", func(t *testing.T) {
@@ -116,7 +108,7 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 		rig.issuer.SignInAs(personClaims(rigGroup))
 		authURL, stateCookie := rig.start(t, "http://dispatch.test/auth/start")
 		code, state := rig.issuer.Authorize(t, authURL.String())
-		requireCodedRefusal(t, "unrecorded sign-in", callbackOn(handler, code, state, stateCookie), http.StatusInternalServerError, codeSigninRecordFailed)
+		requireCodedRefusal(t, "unrecorded sign-in", callbackOn(handler, code, state, stateCookie), http.StatusInternalServerError, apicode.SigninRecordFailed.ServerName())
 	})
 
 	t.Run("a sign-in whose session cannot be ensured", func(t *testing.T) {
@@ -125,12 +117,12 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 		rig.issuer.SignInAs(personClaims(rigGroup))
 		authURL, stateCookie := rig.start(t, "http://dispatch.test/auth/start")
 		code, state := rig.issuer.Authorize(t, authURL.String())
-		requireCodedRefusal(t, "no session generation", callbackOn(handler, code, state, stateCookie), http.StatusInternalServerError, codeSessionFailed)
+		requireCodedRefusal(t, "no session generation", callbackOn(handler, code, state, stateCookie), http.StatusInternalServerError, apicode.SessionFailed.ServerName())
 	})
 
 	t.Run("a logout whose sessions cannot be revoked", func(t *testing.T) {
 		people := newMemoryPeople()
-		if err := people.SignIn(context.Background(), "sami@d.example", "refresh-token"); err != nil {
+		if err := people.SignIn(context.Background(), "sami@d.example", "refresh-token", ""); err != nil {
 			t.Fatalf("record sign-in: %v", err)
 		}
 		sessions := failingSessions{&memorySessionStore{generations: map[string]int64{"sami@d.example": 0}}}
@@ -145,7 +137,7 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 			t.Fatalf("build context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, _ := New(ctx)
+		handler, _ := New(ctx, api.Register, roles.All)
 		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("sami@d.example", 0, testSigningKey, true))
 		if err != nil {
 			t.Fatalf("parse session cookie: %v", err)
@@ -155,7 +147,7 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 		logout.AddCookie(cookie)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, logout)
-		requireCodedRefusal(t, "unrevoked logout", response, http.StatusInternalServerError, codeSessionFailed)
+		requireCodedRefusal(t, "unrevoked logout", response, http.StatusInternalServerError, apicode.SessionFailed.ServerName())
 	})
 
 	t.Run("an anonymous whoami and logout", func(t *testing.T) {
@@ -180,21 +172,26 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 	t.Run("a cross-origin cookie write", func(t *testing.T) {
 		handler, cookie, _ := cookieRouter(t, "https://dispatch.example")
 		for _, path := range []string{"/auth/logout", "/api/v1/issues", "/api/v2/issues"} {
-			request := httptest.NewRequest(http.MethodPost, "https://dispatch.example"+path, strings.NewReader(`{}`))
-			request.AddCookie(cookie)
-			request.Header.Set("Origin", "https://other.dispatch.example")
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			requireCodedRefusal(t, "foreign-origin POST "+path, response, http.StatusForbidden, "ORIGIN_REFUSED")
+			for name, origin := range map[string]string{"foreign-origin": "https://other.dispatch.example", "origin-less": ""} {
+				request := httptest.NewRequest(http.MethodPost, "https://dispatch.example"+path, strings.NewReader(`{}`))
+				request.AddCookie(cookie)
+				if origin != "" {
+					request.Header.Set("Origin", origin)
+				}
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, request)
+				requireCodedRefusal(t, name+" POST "+path, response, http.StatusForbidden, "ORIGIN_REFUSED")
+			}
 		}
 	})
 
-	t.Run("an unknown path under each API version", func(t *testing.T) {
+	t.Run("an unknown path outside /api/v1", func(t *testing.T) {
 		handler, _ := newTestRouter(t)
+		const index = "GET /api/v2 lists every route"
 		for _, test := range []struct{ path, code, hint string }{
-			{"/api/v2/does-not-exist", "NO_ROUTE", "GET /api/v2 lists every route"},
-			{"/api/v1/does-not-exist", "NOT_FOUND", "GET /api/v1 lists every route"},
-			{"/v1/issues", "NOT_FOUND", "GET /api/v1 lists every route"},
+			{"/api/v2/does-not-exist", "NO_ROUTE", index},
+			{"/api/internal/does-not-exist", "NO_ROUTE", "GET /api/internal/openapi describes every call"},
+			{"/v1/issues", "NOT_FOUND", index},
 		} {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test"+test.path, nil))

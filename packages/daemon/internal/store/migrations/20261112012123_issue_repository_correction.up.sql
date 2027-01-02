@@ -78,6 +78,9 @@
 -- missing lower version late, on a database that already ran those.
 --
 -- There is no down file: migrations here are forward-only.
+--
+-- It carries no way back: the earlier release names its columns in no statement, and a rollback to
+-- a release before it needs no statement for it.
 alter table issues add column repo_before text not null default '';
 alter table issues add column repo_corrected_at timestamptz;
 alter table issues add column repo_change_pending text not null default '';

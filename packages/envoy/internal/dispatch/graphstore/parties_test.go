@@ -13,25 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A node's parties are stored as one value, joined on a space, and the column is split back on a
-// space, so a party that held white space would become two parties in the column, and an empty
-// party would be none. PartiesValue is the one place that joins them, and it refuses such a party
-// with ErrBadParty. Every write that binds parties goes through it - a node write (Write,
-// QueueNodes, the publisher's arms) and the backfill's fill (FillScopes) - so no row ever holds
-// a party the writer did not mean, and nothing of the refused write reaches the store.
-//
-// The control of both tests is the refusal taken out of PartiesValue: the join then answers
-// "session:a b" as the two parties "session:a" and "b", and every case below fails.
-
-// badParties are the parties PartiesValue refuses: white space of each class strings.TrimSpace
-// knows, at the end and inside, and the empty party.
 var badParties = []string{"session:a b", "session:a\tb", "session:a\u00a0b", " session:a", ""}
 
-// TestPartiesValueRefusesAPartyThatHoldsWhiteSpace is the join itself and the one caller that
-// binds nothing: the publisher's arms, which build their statement without a database. QueueWrite
-// builds its statements' arguments as the write phase sends them (store.WriteBatch's QueueBuilt),
-// so its refusal is the batch's, which TestAWriteBetweenAPartyThatHoldsWhiteSpaceWritesNothing
-// holds through Write.
 func TestPartiesValueRefusesAPartyThatHoldsWhiteSpace(t *testing.T) {
 	at := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
@@ -44,13 +27,11 @@ func TestPartiesValueRefusesAPartyThatHoldsWhiteSpace(t *testing.T) {
 			t.Errorf("WriteArms of a node between %q answered %v, want ErrBadParty", party, err)
 		}
 	}
-	if value, err := PartiesValue([]string{PartySession("s-2"), PartyPerson("Bob"), PartySession("s-2")}); err != nil || value != "person:bob session:s-2" {
+	if value, err := PartiesValue([]string{PartySession("s-2"), party(KindPerson, "bob"), PartySession("s-2")}); err != nil || value != "person:bob session:s-2" {
 		t.Errorf("PartiesValue of good parties answered %q, %v, want %q", value, err, "person:bob session:s-2")
 	}
 }
 
-// TestAWriteBetweenAPartyThatHoldsWhiteSpaceWritesNothing is the writers that bind parties into a
-// statement of their own, against the store: each refuses, and no row of the node is written.
 func TestAWriteBetweenAPartyThatHoldsWhiteSpaceWritesNothing(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

@@ -1,164 +1,112 @@
-// Package workspace provisions the one Jujutsu working copy for a Legion issue.
 package workspace
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// CommandTimeout is the slow-command budget both runtimes' provisioning gives every command it
-// runs — a fetch, a jj operation, or a git configuration edit — each bounded independently. The
-// exceptions are the fetch's checks of what the repository cache streamed and its transfers from
-// GitHub, under FetchTimeout (the repository cache's own first fill under CacheFetchTimeout
-// instead), the stream from the repository cache, under the low-speed bound and no clock at all
-// (CacheStreamLowSpeedBytes), the shared clone's own clone, under CloneTimeout, the issue's
-// checkout, under CheckoutTimeout (all below), and the cache's repack (repocache.repackTimeout, through CacheGitWithin).
 const CommandTimeout = 5 * time.Minute
 
-// FetchTimeout bounds each clocked size-following transfer stage. For an issue-pod fill,
-// StreamCache verifies its cache tar within one FetchTimeout and the subsequent GitHub delta gets
-// another. The repository cache's refresh uses one; its first fill uses CacheFetchTimeout. The
-// cache tar itself is held by its low-speed rule, not a clock.
 const FetchTimeout = 30 * time.Minute
 
-// CacheStreamLowSpeedBytes and CacheStreamLowSpeedTime bound the repository-cache tar stream into
-// an issue clone. The stream ends once a whole CacheStreamLowSpeedTime has passed in which fewer
-// than CacheStreamLowSpeedBytes arrived, and one that keeps receiving more runs for as long as the
-// repository needs (countingReader.watchStall). The rule is git's own for transfers it makes,
-// http.lowSpeedLimit over http.lowSpeedTime, here 1 MiB in 5 minutes: about 3.5 KiB/s, far under
-// the share of a cache's sending rate a pod gets even when every stream the cache allows at once
-// is running (repocache.maxStreams), so only a transfer that has stopped falls below it.
 const (
 	CacheStreamLowSpeedBytes = 1 << 20
 	CacheStreamLowSpeedTime  = 5 * time.Minute
 )
 
-// CloneTimeout is the one bound ensureRepoClone gives the shared clone's size-following steps
-// (cloneSteps): on the tmux runtime its whole `jj git clone` from GitHub; in a Kubernetes issue pod
-// its `git init`, and then afresh, once the fill's transfers are done, the Jujutsu setup after
-// them: `jj git init --colocate`, the sparse clear and abandon, and default bookmark tracking.
-// FetchBudget separately bounds the cache wait and data transfers between those steps.
 const CloneTimeout = 30 * time.Minute
 
-// CheckoutTimeout is the bound of a command that writes a whole working copy — every file of the
-// repository's tree into a workspace that holds none — which is the issue's checkout alone today
-// (`jj sparse reset`, Provision), so the next such command takes this constant rather than a third
-// one. One write of the largest repository a project then worked in,
-// example-org/oss-verify-proofs-internal, 282,134 files and 11.56 GiB, took 548.8 s and 554.9 s
-// in an issue pod: this is 6.5 times that measured run, and three times it at the worst rate
-// measured over a 60-second window of it (10.0 MiB/s, which writes the 11.56 GiB in 19.7
-// minutes).
 const CheckoutTimeout = time.Hour
 
-// Command is one process the provisioner runs, each bounded independently of every other: most
-// hold the runner's own slow-command budget (RunChecked), each of the fetch's transfers and checks
-// holds what remains of its request's bound instead (Fetch, FetchRequest.Bound), a command run with
-// CacheGitWithin holds the timeout it is given, each size-following step of the shared
-// clone's clone holds what remains of CloneTimeout (ensureRepoClone), and the issue's checkout
-// holds CheckoutTimeout (Provision, Request.CheckoutBound) — never a budget shared
-// across the whole provisioning sequence. Stdin is the whole of what the process reads on its
-// standard input (CacheGitStdin); "" leaves it the null device's empty input.
+// ProvisionBound is the longest workspace-init's provision of an issue may take: its fetch's
+// clocked budget (FetchBudget), its Jujutsu setup (CloneTimeout) and its checkout
+// (CheckoutTimeout). The daemon counts it in a launch's bound (sandbox.Runtime.ProvisionBound), and
+// a warm pod's launcher stops the provision it runs at adoption once it is spent.
+const ProvisionBound = FetchBudget + CloneTimeout + CheckoutTimeout
+
 type Command struct {
-	Argv    []string
-	Env     []string
-	Dir     string
-	Stdin   string
-	Timeout time.Duration
-	// Clone is the shared clone whose workspace Dir is, for a jj command run in a workspace's own
-	// directory (RunCheckedIn, which also names Dir with -R): the runner refuses one whose `.jj`
-	// is missing or not a real directory, or whose `.jj/repo` names any other repository
-	// (disarmLegacyConfig). "" for a command that opens the shared clone itself (-R, onClone) or
-	// no repository.
-	Clone string
+	Argv        []string
+	Env         []string
+	Dir         string
+	Stdin       string
+	Timeout     time.Duration
+	stdoutLimit int64
+	Clone       string
 }
 
-// exitedHook, when set, is handed each command execRunner.Run ran and its process's state once it
-// ended, for a test of this package that must tell how a command ended: Result's ExitCode is -1
-// for every signaled process, so it cannot tell a SIGTERM from a SIGKILL. Nothing outside the
-// package's tests sets it.
 var exitedHook atomic.Pointer[func(Command, *os.ProcessState)]
 
-// Result is the process result. A non-zero ExitCode, or TimedOut, is a process failure; a
-// non-nil Run error means the process could not be started or observed, or a signal other than
-// its timeout's ended it, which leaves it no exit code of its own.
 type Result struct {
-	Stdout   string
-	Stderr   string
-	ExitCode int
-	TimedOut bool
+	Stdout      string
+	Stderr      string
+	ExitCode    int
+	TimedOut    bool
+	stdoutBytes []byte
+	trace       *gitTrace
 }
 
-// Runner is injected so provisioning's exact argv, environment, directory, and timeout are
-// testable without a network. Its Timeout is the daemon's slow-command budget.
+var errCommandStdoutTooLarge = errors.New("workspace command stdout limit exceeded")
+
+type boundedStdout struct {
+	buffer   bytes.Buffer
+	limit    int64
+	cancel   context.CancelFunc
+	tooLarge bool
+}
+
+func (b *boundedStdout) Write(p []byte) (int, error) {
+	if int64(len(p)) > b.limit-int64(b.buffer.Len()) {
+		b.tooLarge = true
+		b.cancel()
+		return 0, errCommandStdoutTooLarge
+	}
+	return b.buffer.Write(p)
+}
+
 type Runner interface {
 	Timeout() time.Duration
 	Run(context.Context, Command) (Result, error)
 }
 
-// Request contains the credential and identity of the repository to provision. Repo is the
-// configured GitHub owner/repository name, for example "sjawhar/legion-smoke". DefaultBranch is
-// the repository's default branch as GitHub names it, a branch name used verbatim
-// (release/v7.1): the base an issue with no branch starts at, and the branch an issue pod's clone
-// fetches beside the issue's own.
 type Request struct {
 	StateDir         string
 	Repo             ghrepo.Repository
 	Issue            string
 	DefaultBranch    string
 	CredentialHelper string
-	// Source is how FromGitHub or ForIssuePod reaches the repository.
-	Source Source
-	// Log takes the one line provisioning logs: the commits it set aside when it started a merged
-	// issue's workspace at the default branch (createWorkspace).
-	Log func(line string)
-	// StoreLock, when set, is held around every command provisioning runs on the repository's
-	// shared clone — its clone, fetch, bookmark reads and writes, the workspace's registration,
-	// git worktree bookkeeping and configuration — and let go before the checkout writes the
-	// issue's own working copy (`jj sparse reset` in the workspace the registration made with no
-	// files): of the steps whose time follows the repository's size, the one that writes nothing of
-	// the clone's. A daemon that provisions several issues of one repository at once hands each the
-	// clone's one lock, so their checkouts run side by side and nothing else of the clone ever does.
-	// Nil holds nothing: a pod provisions its one issue alone.
-	StoreLock sync.Locker
-	// CheckoutSlot, when set, waits for one of the places a daemon bounds its checkouts by and
-	// returns the release of the place it took, or ctx's error once ctx ends first. Provision waits
-	// for a place only after it has let StoreLock go, and holds it around the checkout alone, the
-	// step the bound exists for: a provision waiting on its repository's store lock holds no place,
-	// so no other repository's checkout waits behind it. The order is StoreLock, let go, then a
-	// place, and nothing that holds a place waits on a store lock. Nil bounds nothing: a pod checks
-	// out its one issue alone.
-	CheckoutSlot func(ctx context.Context) (release func(), err error)
-	// CheckoutBound is the time the checkout gets, in place of CheckoutTimeout when set: the bound
-	// of the one provisioning command that writes the issue's whole working copy (`jj sparse
-	// reset`), whose time follows the repository's size. Production leaves it unset and takes
-	// CheckoutTimeout; a test sets a short one to prove the checkout is bounded by this and not by
-	// the runner's slow-command budget.
-	CheckoutBound time.Duration
-	// Steps, when set, is the step clock of the provision (Steps): Provision begins its own steps
-	// on it, and hands it to the issue pod's fill, which begins the fill's. workspace-init's
-	// provision sets it, and logs its lines through its own log; the tmux runtime leaves it nil,
-	// which logs nothing, so a pane's provision gains no line.
-	Steps *Steps
+	Source           Source
+	Origin           GitOrigin
+	Log              func(line string)
+	StoreLock        sync.Locker
+	CheckoutSlot     func(ctx context.Context) (release func(), err error)
+	CheckoutBound    time.Duration
+	Steps            Steps
+	WorkspaceRoot    string
+	Listing          vwsv1.Listing
 }
 
-// checkoutPlace waits for one of request's checkout places (CheckoutSlot) and returns its release;
-// a request with no CheckoutSlot takes none.
 func (r Request) checkoutPlace(ctx context.Context) (func(), error) {
 	if r.CheckoutSlot == nil {
 		return func() {}, nil
@@ -166,7 +114,6 @@ func (r Request) checkoutPlace(ctx context.Context) (func(), error) {
 	return r.CheckoutSlot(ctx)
 }
 
-// checkoutBound is the time the checkout gets: CheckoutBound, or CheckoutTimeout.
 func (r Request) checkoutBound() time.Duration {
 	if r.CheckoutBound > 0 {
 		return r.CheckoutBound
@@ -174,8 +121,6 @@ func (r Request) checkoutBound() time.Duration {
 	return CheckoutTimeout
 }
 
-// storeLock is a Request's StoreLock, or nothing when it names none, and whether this provision
-// holds it.
 type storeLock struct {
 	locker sync.Locker
 	held   bool
@@ -195,68 +140,46 @@ func (l *storeLock) unlock() {
 	}
 }
 
-// Workspace is the durable location and branch bookmark for one issue. Dir has the shape
-// <state>/workspaces/<owner>/<repo>/<lowercase issue>; Clone, the clone the workspace is a jj
-// workspace of, <state>/repos/github.com/<owner>/<repo> — under tmux the one every issue workspace
-// of the repository shares, under Kubernetes the issue pod's own on its own volume. Repo is the
-// repository, and DefaultBranch its default branch, which Provision sets from its request (Location
-// leaves it empty: no path depends on it).
 type Workspace struct {
 	Dir           string
 	Bookmark      string
 	Clone         string
 	Repo          ghrepo.Repository
 	DefaultBranch string
+	TaskCopy      bool
 }
 
-// No runtime keeps the provisioning token from a tree agent with a boundary. In a Kubernetes issue
-// pod, workspace-init holds the token and runs git in the clone the issue's agents write on the
-// issue's volume; on the tmux runtime the credentialed clone and fetch run in the shared clone, and
-// panes share the daemon's uid and can read the daemon's files anyway. On both, what the runner
-// adds below is defence: no hook runs, no git starts its automatic maintenance (pinnedGitConfig),
-// git reaches a remote over https alone (transportEnvironment), and each legacy configuration file
-// jj would migrate is removed before jj runs (disarmLegacyConfig). The clone's other git
-// configuration applies to its fetch, and nothing here claims that nothing else it names can run.
+var pinnedGitConfig = slices.Concat([][2]string{{"core.hooksPath", "/dev/null"}}, noAutoMaintenance)
 
-// pinnedGitConfig is git configuration every process provisioning starts reads last, after the
-// shared clone's and after the command's own: no hook runs, wherever the clone's hooks directory
-// or its core.hooksPath points, and no git starts git's automatic maintenance, whatever the
-// clone's own gc.auto, gc.autoPackLimit or maintenance.auto say. Every git fetch, the one jj
-// starts included, otherwise starts `git maintenance run --auto --detach`, whose `git gc --auto`
-// outlives the fetch and takes the clone's ref locks, HEAD's among them, while jj is still
-// exporting the refs that fetch moved: jj gives up on such a lock and fails the provision
-// (#5349). git 2.51 made that maintenance let go of the locks, and the image's git
-// is older. So no process provisioning starts holds a lock of the clone once it has returned. git
-// would read GIT_CONFIG_PARAMETERS (its `-c`) after the pins, so no process provisioning starts
-// inherits it.
-var pinnedGitConfig = [][2]string{{"core.hooksPath", "/dev/null"}, {"gc.auto", "0"}, {"maintenance.auto", "false"}}
+var noAutoMaintenance = [][2]string{{"gc.auto", "0"}, {"maintenance.auto", "false"}}
 
-// transportEnvironment is set on every process provisioning starts before the command's own
-// environment: git reaches a remote over https alone, so a url.<base>.insteadOf the tree wrote
-// cannot turn a clone or fetch into an ext:: command, an ssh command, or a local path.
 var transportEnvironment = []string{"GIT_ALLOW_PROTOCOL=https"}
 
 type execRunner struct {
-	timeout time.Duration
-	// tools maps each command's name to the executable boot resolved for it.
-	tools map[string]string
-	// environ is the environment each child's is built from (Run), or nil for this process's own
-	// (os.Environ, read at each command).
-	environ []string
+	start        procgroup.Starter
+	timeout      time.Duration
+	tools        map[string]string
+	environ      []string
+	podGitConfig bool
+	enter        func(*syscall.SysProcAttr)
+	graceNow     func() time.Time
+	log          func(line string)
 }
 
-// NewRunner returns the production process runner. The supplied timeout is applied to every
-// command separately, rather than bounding the whole provisioning sequence. Each child's
-// environment is built from this process's own.
-func NewRunner(timeout time.Duration, tools map[string]string) Runner {
-	return execRunner{timeout: timeout, tools: tools}
+func NewRunner(start procgroup.Starter, timeout time.Duration, tools map[string]string) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools}
 }
 
-// NewRunnerIn is NewRunner whose children's environments are built from environ instead of this
-// process's: the environment `legion workspace-init` was handed, which a test of the command run
-// inside its test process hands it without changing that process's own.
-func NewRunnerIn(environ []string, timeout time.Duration, tools map[string]string) Runner {
-	return execRunner{timeout: timeout, tools: tools, environ: slices.Clone(environ)}
+func NewRunnerIn(start procgroup.Starter, environ []string, timeout time.Duration, tools map[string]string) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ)}
+}
+
+func NewPodRunner(start procgroup.Starter, environ []string, timeout time.Duration, tools map[string]string) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ), podGitConfig: true}
+}
+
+func NewPodRunnerEntering(start procgroup.Starter, timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, enter: enter, podGitConfig: true}
 }
 
 func (r execRunner) Timeout() time.Duration {
@@ -264,96 +187,75 @@ func (r execRunner) Timeout() time.Duration {
 }
 
 func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
-	if command.Timeout <= 0 {
-		return Result{}, fmt.Errorf("workspace command has no timeout: %s", strings.Join(command.Argv, " "))
-	}
-	// A child with an empty Dir inherits the working directory of the process that starts it, and
-	// a relative Dir resolves against that same directory: either way exec would chdir somewhere
-	// the caller never chose, and a git or jj that searches upward from there opens a repository
-	// the caller never named. It is one rule, so it is one refusal: every call site in this
-	// package names an absolute directory it owns and knows is there.
-	if !filepath.IsAbs(command.Dir) {
-		return Result{}, fmt.Errorf("workspace command names no absolute working directory of its own (%q): %s", command.Dir, strings.Join(command.Argv, " "))
-	}
-	bounded, cancel := context.WithTimeout(ctx, command.Timeout)
-	defer cancel()
-
-	executable, ok := r.tools[command.Argv[0]]
-	if !ok {
-		return Result{}, fmt.Errorf("workspace command %s is not a tool the daemon resolved at boot", command.Argv[0])
-	}
-	args := command.Argv[1:]
-	if command.Argv[0] == "jj" {
-		root := jjWorkspaceRoot(command)
-		if root == "" {
-			// A jj command that names no -R is one of provisioning's two that create a repository,
-			// and jj would read an enclosing one's configuration as well as creating its own, and
-			// write that one when it still holds a legacy .jj/repo/config.toml to migrate.
-			if err := refuseEnclosingWorkspace(command.Dir); err != nil {
-				return Result{}, err
-			}
-		}
-		guarded, err := guardWorkspace(root, command.Clone, true)
-		if err != nil {
-			return Result{}, err
-		}
-		if err := disarmLegacyConfig(guarded.jjDir, guarded.repo); err != nil {
-			return Result{}, err
-		}
-		// jj starts the git its configuration names, and a tree agent can still set that where
-		// disarmLegacyConfig does not reach: on the tmux runtime a pane shares the config home jj
-		// keeps a repository's configuration in. A --config flag outranks every configuration
-		// file, so jj starts the git boot resolved.
-		git, ok := r.tools["git"]
-		if !ok {
-			return Result{}, errors.New("workspace command jj needs the git the daemon resolved at boot")
-		}
-		args = append([]string{"--config=git.executable-path=" + TOMLString(git)}, args...)
-	}
-	child := exec.CommandContext(bounded, executable, args...)
-	child.Dir = command.Dir
-	// Provisioning's children take their git configuration from the caller's intent, never from
-	// the process that happens to start them: the GIT_CONFIG_* block the environment carries goes
-	// before transportEnvironment and the command's own entries are merged in, so pinGitConfig
-	// counts the command's own pairs alone (withoutGitConfigPairs). A Legion pod hands every
-	// process such a block, a role's GitHub credential helper among them, which no clone or fetch
-	// provisioning starts may read. The environment those entries are taken from is the one the
-	// runner was made with (NewRunnerIn), or this process's own.
-	environ := r.environ
-	if environ == nil {
-		environ = os.Environ()
-	}
-	base := withoutGitConfigPairs(runtime.WithoutNATSSeeds(environ))
-	env, err := pinGitConfig(without(merge(merge(base, transportEnvironment), command.Env), "GIT_CONFIG_PARAMETERS"))
+	env, err := r.env(command)
 	if err != nil {
 		return Result{}, err
 	}
-	child.Env = env
+	if r.podGitConfig {
+		env = inGitsOwnWords(command.Argv, env)
+	}
+	deadline := time.Now().Add(command.Timeout)
+	result, err := r.runOnce(ctx, command, env)
+	if err != nil || !r.podGitConfig || ctx.Err() != nil {
+		return result, err
+	}
+	bounded, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	line, direct, past := pastUnreachedRoute(command.Argv, result, env, func(args ...string) (string, error) {
+		probe, err := r.runOnce(bounded, Command{Argv: slices.Concat([]string{"git"}, args), Dir: command.Dir, Timeout: time.Until(deadline)}, env)
+		if err == nil && (probe.TimedOut || probe.ExitCode != 0) {
+			err = fmt.Errorf("git config exited %d", probe.ExitCode)
+		}
+		return probe.Stdout, err
+	})
+	if command.Timeout = time.Until(deadline); !past || command.Timeout <= 0 {
+		return result, nil
+	}
+	log := r.log
+	if log == nil {
+		log = func(line string) { fmt.Fprintln(os.Stderr, "workspace: "+line) }
+	}
+	log(line)
+	return r.runOnce(bounded, command, direct)
+}
+
+func (r execRunner) runOnce(ctx context.Context, command Command, env []string) (Result, error) {
+	if command.Timeout <= 0 {
+		return Result{}, fmt.Errorf("workspace command has no timeout: %s", strings.Join(command.Argv, " "))
+	}
+	bounded, cancelDeadline := context.WithTimeout(ctx, command.Timeout)
+	defer cancelDeadline()
+	child, killed, err := r.child(bounded, command, env)
+	if err != nil {
+		return Result{}, err
+	}
+	traced := traceTransfer(child, command.Argv)
+	defer traced.close()
 	if command.Stdin != "" {
 		child.Stdin = strings.NewReader(command.Stdin)
 	}
-	// A command that reaches a remote over https can have git spawn git-remote-https, a helper
-	// holding the same stdout/stderr pipes: exec.CommandContext alone only kills the direct child
-	// when bounded expires, and that helper, now reparented, can keep the pipe open forever,
-	// leaving Wait (and so Run) never returning. procgroup.Configure's Setpgid plus Cancel stops
-	// the whole process group instead, helper and all: SIGTERM to the group, a grace in which a
-	// git that handles it removes the lock files it holds, then SIGKILL to whatever of the group
-	// outlived the grace. After that, Wait normally returns an ordinary *exec.ExitError for the
-	// signaled process.
-	killed := procgroup.Configure(child)
 	var stdout, stderr bytes.Buffer
-	child.Stdout = &stdout
+	var limited *boundedStdout
+	if command.stdoutLimit > 0 {
+		limited = &boundedStdout{limit: command.stdoutLimit, cancel: cancelDeadline}
+		child.Stdout = limited
+	} else {
+		child.Stdout = &stdout
+	}
 	child.Stderr = &stderr
-	err = child.Run()
+	err = procgroup.Run(child, r.start)
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
 	}
-	result := Result{Stdout: stdout.String(), Stderr: stderr.String()}
-	// TimedOut is read before the run's own error is propagated, not after: exec reports a command
-	// whose Cancel succeeded and which then exited cleanly as the context's error (watchCtx), and
-	// procgroup.Err passes context.DeadlineExceeded through, so a git that handles its SIGTERM,
-	// removes its lock and exits 0 inside the grace would otherwise be reported as a command that
-	// could not be run rather than as the timeout it is.
+	result := Result{Stderr: stderr.String(), trace: traced.trace()}
+	if limited != nil {
+		if limited.tooLarge {
+			return result, errCommandStdoutTooLarge
+		}
+		result.stdoutBytes = limited.buffer.Bytes()
+	} else {
+		result.Stdout = stdout.String()
+	}
 	result.TimedOut = killed() && errors.Is(bounded.Err(), context.DeadlineExceeded)
 	if runErr := procgroup.Err(err); runErr != nil && !result.TimedOut {
 		return result, runErr
@@ -362,45 +264,81 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	return result, nil
 }
 
-// guardedWorkspace is what a jj command has opened after guardWorkspace held each untrusted path
-// to the Location layout. disarmLegacyConfig only removes the legacy files jj would migrate.
+func (r execRunner) child(ctx context.Context, command Command, env []string) (*exec.Cmd, func() bool, error) {
+	if !filepath.IsAbs(command.Dir) {
+		return nil, nil, fmt.Errorf("workspace command names no absolute working directory of its own (%q): %s", command.Dir, strings.Join(command.Argv, " "))
+	}
+	executable, ok := r.tools[command.Argv[0]]
+	if !ok {
+		return nil, nil, fmt.Errorf("workspace command %s is not a tool the daemon resolved at boot", command.Argv[0])
+	}
+	args := command.Argv[1:]
+	if command.Argv[0] == "jj" {
+		root := jjWorkspaceRoot(command)
+		if root == "" {
+			if err := refuseEnclosingWorkspace(command.Dir); err != nil {
+				return nil, nil, err
+			}
+		}
+		guarded, err := guardWorkspace(root, command.Clone, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := disarmLegacyConfig(guarded.jjDir, guarded.repo); err != nil {
+			return nil, nil, err
+		}
+		git, ok := r.tools["git"]
+		if !ok {
+			return nil, nil, errors.New("workspace command jj needs the git the daemon resolved at boot")
+		}
+		args = append([]string{"--config=git.executable-path=" + TOMLString(git)}, args...)
+	}
+	child := exec.CommandContext(ctx, executable, args...)
+	child.Dir = command.Dir
+	child.Env = env
+	graceNow := r.graceNow
+	if graceNow == nil {
+		graceNow = time.Now
+	}
+	killed := procgroup.ConfigureOn(child, graceNow)
+	if r.enter != nil {
+		r.enter(child.SysProcAttr)
+	}
+	return child, killed, nil
+}
+
+func (r execRunner) env(command Command) ([]string, error) {
+	environ := r.environ
+	if environ == nil {
+		environ = os.Environ()
+	}
+	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
+	if !r.podGitConfig {
+		base = slices.DeleteFunc(base, isGitConfigPair)
+	}
+	env, err := mergeGitConfigEnvironment(base, command.Env)
+	if err != nil {
+		return nil, err
+	}
+	return pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
+}
+
 type guardedWorkspace struct {
 	jjDir string
 	repo  string
 }
 
-// guardWorkspace holds every refusal a jj command can reach, in order: the workspace and clone
-// layout components; the .jj a workspace command opens; the shared clone's .jj and .jj/repo; and
-// the workspace's .jj/repo pointer. Callers that will write a workspace path but not yet open jj
-// (Provision and Remove) pass requireJJ false: the same layout guard refuses a
-// symlinked target before it creates, renames or removes anything outside the layout.
-//
-// jj 0.38 and later keep a repository's and a workspace's own configuration in the config home,
-// under the id an id file inside `.jj` names. While that id is missing, jj migrates the legacy file
-// beside it into the config home and reads it (lib/src/secure_config.rs, maybe_load_config and
-// maybe_migrate_legacy_config; automatic until jj 0.49). Those are a workspace's
-// `.jj/workspace-config.toml` beside `.jj/workspace-config-id`, and its repository's
-// `config.toml` beside `config-id`. Removing the legacy file leaves jj to open an empty
-// configuration of its own, never one a tree agent wrote. The worker image's jj is 0.46; the tmux
-// daemon refuses a host jj older than 0.38 (internal/daemon's resolveTools).
-//
-// A workspace with no `.jj` is refused when requireJJ and clone are set: it was provisioned with
-// one, and without it a jj command lacking -R walks up to an ancestor holding a `.jj`
-// (cli_util.rs, find_workspace_dir). RunCheckedIn names its workspace with -R, under which jj
-// never walks up; the refusal names the missing `.jj` before jj runs at all. A missing `.jj` with
-// no clone (a command that opens the clone itself with -R, or `jj git clone`, which opens none) is
-// left for jj.
-//
-// This holds against a tree-written path present before the command begins. A write in the instant
-// between this guard and jj's own read is outside it: a hostile role already has every sibling
-// workspace on the volume to delete directly.
+type workspaceLayoutError struct{ error }
+
+func (e workspaceLayoutError) Unwrap() error { return e.error }
+
 func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error) {
 	if root == "" {
 		return guardedWorkspace{}, nil
 	}
 	for _, dir := range []string{root, clone} {
 		if err := refuseSymlinkedLayout(root, dir); err != nil {
-			return guardedWorkspace{}, err
+			return guardedWorkspace{}, workspaceLayoutError{err}
 		}
 	}
 	if !requireJJ {
@@ -413,22 +351,17 @@ func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error
 	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return guardedWorkspace{}, fmt.Errorf("refusing to run jj in %s: it has no .jj of its own, which a workspace of the shared clone %s always has", root, clone)
+		return guardedWorkspace{}, workspaceLayoutError{fmt.Errorf("refusing to run jj in %s: it has no .jj of its own, which a workspace of the shared clone %s always has", root, clone)}
 	case err != nil || !info.IsDir():
-		return guardedWorkspace{}, fmt.Errorf("refusing to run jj in %s: its .jj is not a real directory (%v)", root, describeEntry(info, err))
+		return guardedWorkspace{}, workspaceLayoutError{fmt.Errorf("refusing to run jj in %s: its .jj is not a real directory (%v)", root, describeEntry(info, err))}
 	}
 	repo, err := sharedRepository(jjDir, clone)
 	if err != nil {
-		return guardedWorkspace{}, err
+		return guardedWorkspace{}, workspaceLayoutError{err}
 	}
 	return guardedWorkspace{jjDir: jjDir, repo: repo}, nil
 }
 
-// disarmLegacyConfig removes each legacy configuration file jj would migrate. guardWorkspace has
-// already held jjDir and repo to a real workspace and the shared clone, respectively. An empty
-// jjDir is a command that opens no workspace yet (jj git clone): it is an invariant that disarming
-// only operates on a path the guard actually resolved, never a relative path that falls through to
-// the daemon's current working directory.
 func disarmLegacyConfig(jjDir, repo string) error {
 	if jjDir == "" {
 		return nil
@@ -449,15 +382,6 @@ func disarmLegacyConfig(jjDir, repo string) error {
 	return nil
 }
 
-// GuardJJ holds the workspace at dir to the layout before a jj command that a process other than
-// the daemon's own runner starts there, with the guards that runner runs before each of its own
-// (execRunner.Run): the layout's components and the workspace's .jj, its .jj/repo naming the shared
-// clone that Location puts beside it (guardWorkspace), and no legacy configuration file that jj
-// would migrate into the configuration it reads (disarmLegacyConfig, which removes each). The clone
-// is derived from dir's place in the layout and from nothing inside dir, by the derivation
-// WorkspaceOf makes (layoutWorkspace). The Kubernetes issue pod's launcher calls it before its
-// workspace read (R6 of #5285). An error is a workspace in which no jj command is
-// to run.
 func GuardJJ(dir string) error {
 	located, err := layoutWorkspace(dir)
 	if err != nil {
@@ -470,12 +394,6 @@ func GuardJJ(dir string) error {
 	return disarmLegacyConfig(guarded.jjDir, guarded.repo)
 }
 
-// refuseSymlinkedLayout refuses an operation at root when dir, or any of the directories above it
-// up to the state directory (layoutDepth of them in all), is a symlink, naming it. Provisioning
-// creates every one as a real directory; a symlink there would make jj open, and workspace
-// creation, removal or the legacy-file disarm write into, a copy outside the workspace layout
-// below the state directory. The state directory itself is not checked: an operator may reach it
-// through a symlink. A component that does not exist is no symlink, so it is passed over.
 func refuseSymlinkedLayout(root, dir string) error {
 	for range layoutDepth {
 		if dir == "" || dir == filepath.Dir(dir) {
@@ -493,30 +411,6 @@ func refuseSymlinkedLayout(root, dir string) error {
 	return nil
 }
 
-// refuseEnclosingWorkspace refuses a jj command that creates a repository of its own — `jj git
-// clone` and `jj git init --colocate`, the only two provisioning runs that name no -R — when dir,
-// or any directory above it, holds a `.jj`.
-//
-// jj has no ceiling option: it searches upward from the directory it runs in for the closest
-// `.jj` and opens that repository, which is how a test in a Legion issue pod came to write the
-// pod's shared clone at /legion/repos/github.com/cybermonklabs/legion. The walk counts only a `.jj`
-// that is a directory, because that is all jj counts: a regular file named `.jj` is not jj's
-// workspace pointer — that is the file `.jj/repo` inside a `.jj` directory — and jj 0.45.1 run
-// below a directory holding a regular file named `.jj` answers `Error: There is no jj repo in
-// "."`. The entry is read with os.Stat, which follows symlinks as jj does, so a `.jj` symlink
-// pointing at a directory counts; a component that does not exist holds no `.jj`, so it is
-// passed over, as refuseSymlinkedLayout does. The walk costs a handful of os.Stat calls once per
-// clone, which is why nothing here is cached.
-//
-// The walk starts at the directory read physically, not at the path the caller named: a child
-// chdir'd into a path that holds a symlink asks the kernel where it stands, and the kernel
-// answers with the resolved path, so jj walks up from the link's target. A lexical walk with
-// filepath.Dir would pass over every `.jj` above that target and let the command open that
-// repository and read its configuration, writing a config-id there when it still holds a legacy
-// `.jj/repo/config.toml` to migrate — which is exactly the state directory an operator reaches
-// through a symlink, the one refuseSymlinkedLayout deliberately allows, standing on a checkout.
-// The refusal names both paths when they differ, so an operator reading a symlinked state
-// directory sees the path it configured and the path jj stands in as one fact.
 func refuseEnclosingWorkspace(dir string) error {
 	resolved, err := resolvedPath(dir)
 	if err != nil {
@@ -542,18 +436,6 @@ func refuseEnclosingWorkspace(dir string) error {
 	}
 }
 
-// sharedRepository is the repository directory jj opens for the workspace whose `.jj` is jjDir,
-// held to the shared clone's own `.jj/repo`: clone's when the command names one (a workspace of
-// it), else the root's own (the command opens the clone itself). The clone's `.jj` and its
-// `.jj/repo` must each be a real directory, not a symlink or a file. A workspace names its
-// repository in its `.jj/repo` file, which a tree agent can rewrite. The path that file names is
-// built as jj builds it (workspaceRepository, never cleaned) and stat'ed by the kernel, which
-// resolves it physically as jj's canonicalize does; it must be the same directory as the clone's
-// own (os.SameFile), or the command is refused, naming both, before jj opens a repository Legion
-// did not provision and before anything there is removed. The refusal names the path the file
-// holds quoted (%q), as data: a role writes it, and the refusal reaches the issue's architect and
-// the controller as a read's error (the Legion reviewer's point 14 on R6 of
-// #5285), so a path of several lines reaches them as one quoted string.
 func sharedRepository(jjDir, clone string) (string, error) {
 	own := filepath.Join(jjDir, "repo")
 	if clone != "" {
@@ -588,21 +470,6 @@ func sharedRepository(jjDir, clone string) (string, error) {
 	return expected, nil
 }
 
-// workspaceRepository is the path jj opens as the repository of the workspace whose `.jj` is
-// jjDir, built as jj's DefaultWorkspaceLoader builds it (lib/src/workspace.rs, verified against
-// jj 0.46.0-sami): `.jj/repo` itself unless it is a regular file, else the path that file holds,
-// appended to `.jj` unless it is absolute. It is never cleaned: jj canonicalizes it physically,
-// each symlink resolved before a `..` after it, and filepath.Join would cancel `link/..` before
-// anything resolved `link`, naming a different directory than the one jj opens.
-//
-// The pointer file is read through readGitdir, the bounded read of a pointer file a role can
-// write, with no link followed and no wait: a tree agent can write it, and this read runs under
-// whatever the runner's caller holds — the tmux daemon's outbox provisions with the repository's
-// store lock held, which every later provision of the repository waits on. A `.jj/repo` that is
-// neither a directory nor a regular file (a FIFO, a socket, a device), even one swapped in after
-// the stat that tells a directory from a file, is refused rather than waited on, one larger than
-// any path jj writes (4096 bytes) is refused rather than read whole into memory, and a symlink to
-// a regular file, which jj never writes there, is refused rather than followed.
 func workspaceRepository(jjDir string) (string, error) {
 	repo := filepath.Join(jjDir, "repo")
 	info, err := os.Stat(repo)
@@ -622,7 +489,6 @@ func workspaceRepository(jjDir string) (string, error) {
 	return jjDir + string(filepath.Separator) + pointer, nil
 }
 
-// describeEntry says what a path that should be a directory is instead.
 func describeEntry(info fs.FileInfo, err error) string {
 	switch {
 	case err != nil:
@@ -634,14 +500,6 @@ func describeEntry(info fs.FileInfo, err error) string {
 	}
 }
 
-// jjWorkspaceRoot is the workspace a jj command acts on: the value of its last -R (or
-// --repository) flag, and nothing else. Command.Dir is purely the working directory the child
-// runs in, so a command that names no -R names no workspace here. Provisioning names a directory
-// for its two rootless commands too — `jj git clone` and `jj git init --colocate`, neither of
-// which takes a -R — and reading that directory as a workspace root would send them through
-// guardWorkspace into refuseSymlinkedLayout, which walks layoutDepth ancestors and would there
-// Lstat the state directory itself, the one directory deliberately left unchecked because an
-// operator may reach it through a symlink.
 func jjWorkspaceRoot(command Command) string {
 	root := ""
 	for i, arg := range command.Argv {
@@ -655,7 +513,6 @@ func jjWorkspaceRoot(command Command) string {
 	return root
 }
 
-// merge is base with each override entry replacing the entry of the same name, or appended.
 func merge(base, overrides []string) []string {
 	environment := append([]string(nil), base...)
 	positions := make(map[string]int, len(environment))
@@ -674,45 +531,485 @@ func merge(base, overrides []string) []string {
 	return environment
 }
 
-// without is environment with no entry named key.
 func without(environment []string, key string) []string {
 	return slices.DeleteFunc(environment, func(entry string) bool { return environmentKey(entry) == key })
 }
 
-// withoutGitConfigPairs is environment with no GIT_CONFIG_COUNT and none of the
-// GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pairs it counts. The whole block goes, rather than the
-// count alone, because either half left behind misleads pinGitConfig: an inherited count with no
-// matching keys has git read pairs that are not there and numbers the pins past them, and
-// inherited keys with no count are the pairs the pins are then numbered over. A command that
-// needs a pair names it in Command.Env, which is merged in after this.
-func withoutGitConfigPairs(environment []string) []string {
-	return slices.DeleteFunc(environment, func(entry string) bool {
-		key := environmentKey(entry)
-		return key == "GIT_CONFIG_COUNT" || strings.HasPrefix(key, "GIT_CONFIG_KEY_") || strings.HasPrefix(key, "GIT_CONFIG_VALUE_")
-	})
+const PodGitIncludesEnv = "LEGION_POD_GIT_INCLUDES"
+
+func RoleGitEnvironment(container, launch []string) ([]string, error) {
+	count, err := gitConfigCount(container)
+	if err != nil {
+		return nil, err
+	}
+	pairs, err := readGitConfigPairs(container, count)
+	if err != nil {
+		return nil, err
+	}
+	env, err := mergeGitConfigEnvironment(container, launch)
+	if err != nil {
+		return nil, err
+	}
+	env = without(env, PodGitIncludesEnv)
+	var includes []string
+	for _, pair := range pairs {
+		if strings.EqualFold(pair[0], "include.path") {
+			includes = append(includes, pair[1])
+		}
+	}
+	if len(includes) != 0 {
+		marker, err := json.Marshal(includes)
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, PodGitIncludesEnv+"="+string(marker))
+	}
+	return env, nil
 }
 
-// pinGitConfig appends pinnedGitConfig after the GIT_CONFIG_COUNT/GIT_CONFIG_KEY_n/
-// GIT_CONFIG_VALUE_n pairs environment already carries, so git reads the pins after every other
-// entry. They travel in the environment rather than as -c flags because jj, not this code, starts
-// the git that clones and fetches.
+// GitPushEnvironment is env without the git includes that the pod's container named
+// (PodGitIncludesEnv) and without that list. It does not change env.
+func GitPushEnvironment(env []string) ([]string, error) {
+	var marker string
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, PodGitIncludesEnv+"="); ok {
+			marker = value
+		}
+	}
+	if marker == "" {
+		return env, nil
+	}
+	var includes []string
+	if err := json.Unmarshal([]byte(marker), &includes); err != nil {
+		return nil, errors.New("invalid pod Git include list")
+	}
+	direct, _, err := withoutIncludes(env, includes)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(direct, func(entry string) bool { return strings.HasPrefix(entry, PodGitIncludesEnv+"=") }), nil
+}
+
+func withoutIncludes(env, files []string) (direct, leftOut []string, err error) {
+	count, err := gitConfigCount(env)
+	if err != nil {
+		return nil, nil, err
+	}
+	pairs, err := readGitConfigPairs(env, count)
+	if err != nil {
+		return nil, nil, err
+	}
+	home := environValue(env, "HOME")
+	kept := slices.DeleteFunc(slices.Clone(pairs), func(pair [2]string) bool {
+		if !strings.EqualFold(pair[0], "include.path") || !slices.ContainsFunc(files, func(file string) bool { return sameConfigFile(pair[1], file, home) }) {
+			return false
+		}
+		if !slices.Contains(leftOut, pair[1]) {
+			leftOut = append(leftOut, pair[1])
+		}
+		return true
+	})
+	base := slices.DeleteFunc(slices.Clone(env), isGitConfigPair)
+	return appendGitConfig(base, 0, kept), leftOut, nil
+}
+
+func sameConfigFile(include, file, home string) bool {
+	if include == file {
+		return true
+	}
+	include, file = expandHome(include, home), expandHome(file, home)
+	if include == file {
+		return true
+	}
+	included, err := os.Stat(include)
+	if err != nil {
+		return false
+	}
+	named, err := os.Stat(file)
+	return err == nil && os.SameFile(included, named)
+}
+
+func expandHome(path, home string) string {
+	if rest, ok := strings.CutPrefix(path, "~/"); ok && home != "" {
+		return home + "/" + rest
+	}
+	return path
+}
+
+func environValue(env []string, key string) string {
+	for i := len(env) - 1; i >= 0; i-- {
+		if value, ok := strings.CutPrefix(env[i], key+"="); ok {
+			return value
+		}
+	}
+	return ""
+}
+
+var rewriteProbe = []string{"config", "--show-origin", "-z", "--get-regexp", `^url\..*\.insteadof$`}
+
+func rewritesTo(out string, hosts []string) []string {
+	var files []string
+	fields := strings.Split(out, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		file, fromFile := strings.CutPrefix(fields[i], "file:")
+		key, _, _ := strings.Cut(fields[i+1], "\n")
+		base, rewrite := strings.CutPrefix(key, "url.")
+		base, insteadOf := strings.CutSuffix(base, ".insteadof")
+		to, err := url.Parse(base)
+		if !fromFile || !rewrite || !insteadOf || err != nil || to.Hostname() == "" || slices.Contains(files, file) {
+			continue
+		}
+		if slices.ContainsFunc(hosts, func(host string) bool { return strings.EqualFold(host, to.Hostname()) }) {
+			files = append(files, file)
+		}
+	}
+	return files
+}
+
+type unreachedEndpoint struct{ host, port string }
+
+var (
+	accessReport    = regexp.MustCompile(`^fatal: unable to access '.*?': (.*)`)
+	unreachedReport = regexp.MustCompile(`^(?:Failed to connect to (\S+) port (\d+) after \d+ ms: |Could not resolve host: (\S+))`)
+)
+
+func gitsAccessReport(stderr string) (curl string, ok bool) {
+	for line := range strings.SplitSeq(stderr, "\n") {
+		for part := range strings.SplitSeq(line, "\r") {
+			if strings.HasPrefix(part, "remote:") {
+				return "", false
+			}
+			if strings.HasPrefix(part, "fatal: ") {
+				report := accessReport.FindStringSubmatch(part)
+				if report == nil {
+					return "", false
+				}
+				return report[1], true
+			}
+		}
+	}
+	return "", false
+}
+
+func gitsAccess(result Result) (curl string, ok bool) {
+	if result.trace != nil {
+		report := result.trace.report(result.Stderr)
+		return report.cause, report.accessed
+	}
+	return gitsAccessReport(result.Stderr)
+}
+
+func unreachedEndpointIn(result Result) (unreachedEndpoint, bool) {
+	curl, ok := gitsAccess(result)
+	match := unreachedReport.FindStringSubmatch(curl)
+	if !ok || match == nil {
+		return unreachedEndpoint{}, false
+	}
+	return unreachedEndpoint{host: match[1] + match[3], port: match[2]}, true
+}
+
+var transferValueOptions = map[string][]string{
+	"git fetch": {"--depth", "--deepen", "--shallow-since", "--shallow-exclude", "--negotiation-tip", "--upload-pack", "-o", "--server-option",
+		"--refmap", "--recurse-submodules-default", "--submodule-prefix", "-j", "--jobs", "--filter"},
+	"git ls-remote": {"--upload-pack", "--exec", "--sort", "-o", "--server-option"},
+	"git clone": {"-o", "--origin", "-b", "--branch", "--revision", "-u", "--upload-pack", "--reference", "--reference-if-able", "--separate-git-dir",
+		"--depth", "--shallow-since", "--shallow-exclude", "-c", "--config", "--filter", "--template", "--server-option", "-j", "--jobs",
+		"--bundle-uri", "--ref-format"},
+	"jj git clone": {"--remote", "--depth", "-b", "--branch", "-t", "--tag", "--object-hash", "--fetch-tags", "-R", "--repository", "--at-operation",
+		"--at-op", "--color", "--config", "--config-toml", "--config-file"},
+}
+
+func sourceOperand(transfer string, args []string) string {
+	takesValue, ok := transferValueOptions[transfer]
+	for at := 0; ok && at < len(args); at++ {
+		arg := args[at]
+		switch {
+		case arg == "--":
+			if at+1 < len(args) {
+				return args[at+1]
+			}
+			return ""
+		case strings.HasPrefix(arg, "--"):
+			if strings.Contains(arg, "=") {
+				continue
+			}
+			if slices.Contains(takesValue, arg) {
+				at++
+				continue
+			}
+			if slices.ContainsFunc(takesValue, func(option string) bool { return strings.HasPrefix(option, arg) }) {
+				return ""
+			}
+		case strings.HasPrefix(arg, "-") && len(arg) > 1:
+			for short := 1; short < len(arg); short++ {
+				if slices.Contains(takesValue, "-"+arg[short:short+1]) {
+					if short == len(arg)-1 {
+						at++
+					}
+					break
+				}
+			}
+		default:
+			return arg
+		}
+	}
+	return ""
+}
+
+func namesUnreached(source string, unreached unreachedEndpoint) bool {
+	to, err := url.Parse(source)
+	if err != nil || to.Scheme != "https" && to.Scheme != "http" || !strings.EqualFold(to.Hostname(), unreached.host) {
+		return false
+	}
+	return unreached.port == "" || unreached.port == cmp.Or(to.Port(), map[string]string{"https": "443", "http": "80"}[to.Scheme])
+}
+
+func inGitsOwnWords(argv, env []string) []string {
+	if _, _, ok := gitTransfer(argv); ok {
+		return merge(env, []string{"LC_ALL=C"})
+	}
+	return env
+}
+
+func pastUnreachedRoute(argv []string, result Result, env []string, ask func(args ...string) (string, error)) (line string, direct []string, ok bool) {
+	transfer, args, isTransfer := gitTransfer(argv)
+	if !isTransfer || result.TimedOut || result.ExitCode == 0 {
+		return "", nil, false
+	}
+	unreached, found := unreachedEndpointIn(result)
+	if !found || namesUnreached(sourceOperand(transfer, args), unreached) {
+		return "", nil, false
+	}
+	rewrites, err := ask(rewriteProbe...)
+	if err != nil {
+		return "", nil, false
+	}
+	hosts := []string{unreached.host}
+	direct, routes, err := withoutIncludes(env, rewritesTo(rewrites, hosts))
+	if err != nil || len(routes) == 0 {
+		return "", nil, false
+	}
+	return pastRouteLine(transfer, hosts), direct, true
+}
+
+func pastRouteLine(transfer string, hosts []string) string {
+	return transfer + " could not reach " + strings.Join(hosts, ", ") + "; running it again at once without the include that routes to it"
+}
+
+// RunPastUnreachedRoutes is runIn(env), except that a git transfer runs with LC_ALL=C, so that git
+// reports a failure in its own words, and a transfer that could not reach a host that an include of
+// env sends a URL to runs once more at once, through runIn, in env without that include, as a pod
+// runner runs it. git is the git that names the include, and log takes the line written before the
+// second run.
+func RunPastUnreachedRoutes(log func(string), git string, env []string, runIn func(env []string) func(args ...string) (string, error)) func(args ...string) (string, error) {
+	return func(args ...string) (string, error) {
+		env := inGitsOwnWords(args, env)
+		run := runIn(env)
+		out, err := run(args...)
+		if err == nil {
+			return out, nil
+		}
+		line, direct, past := pastUnreachedRoute(args, exitOf(err), env, func(probe ...string) (string, error) {
+			return run(slices.Concat([]string{git}, probe)...)
+		})
+		if !past {
+			return out, err
+		}
+		log(line)
+		return runIn(direct)(args...)
+	}
+}
+
+func gitTransfer(argv []string) (transfer string, rest []string, ok bool) {
+	if len(argv) == 0 {
+		return "", nil, false
+	}
+	args := argv[1:]
+	switch filepath.Base(argv[0]) {
+	case "git":
+		if at := GitSubcommand(args); at >= 0 && slices.Contains([]string{"fetch", "clone", "ls-remote"}, args[at]) {
+			return "git " + args[at], args[at+1:], true
+		}
+	case "jj":
+		if at := JJCommandWord(args); at >= 0 && args[at] == "git" {
+			words := args[at+1:]
+			if sub := JJCommandWord(words); sub >= 0 && slices.Contains([]string{"fetch", "clone"}, words[sub]) {
+				return "jj git " + words[sub], words[sub+1:], true
+			}
+		}
+	}
+	return "", nil, false
+}
+
+// GitSubcommand is the index in args, git's arguments, of its subcommand, past git's own options
+// and their values, or -1 where git runs none: for help, its version or one of its paths.
+func GitSubcommand(args []string) int {
+	value := false
+	for i, arg := range args {
+		switch {
+		case value:
+			value = false
+		case slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file"}, arg):
+			value = true
+		case slices.Contains([]string{"--help", "-h", "--version", "-v", "--html-path", "--man-path", "--info-path"}, arg),
+			strings.HasPrefix(arg, "--exec-path") && !strings.HasPrefix(arg, "--exec-path="):
+			return -1
+		case !strings.HasPrefix(arg, "-"):
+			return i
+		}
+	}
+	return -1
+}
+
+// JJWordValues are jj's global options that take a value, as the next argument or after = or, for
+// a short one, joined to it.
+var JJWordValues = []string{"-R", "--repository", "--at-operation", "--at-op", "--color", "--config", "--config-file"}
+
+var jjWordFlags = []string{"--ignore-working-copy", "--no-integrate-operation", "--ignore-immutable", "--debug", "--quiet", "--no-pager"}
+
+// JJCommandWord is the index in args, jj's arguments, of its first command word, past jj's global
+// options and their values, or -1 where an option jj takes no further word for comes first.
+func JJCommandWord(args []string) int {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if _, offset, ok := JJOption(arg, JJWordValues); ok {
+			if offset < 0 {
+				i++
+			}
+			continue
+		}
+		switch {
+		case slices.Contains(jjWordFlags, arg), arg == "--", JJHelpWord(arg):
+		case len(arg) > 1 && arg[0] == '-':
+			return -1
+		default:
+			return i
+		}
+	}
+	return -1
+}
+
+// JJHelpWord says whether arg asks jj for its help or its version.
+func JJHelpWord(arg string) bool {
+	return arg == "--help" || arg == "--version" || strings.HasPrefix(arg, "-h") || strings.HasPrefix(arg, "-V")
+}
+
+// JJOption is the option of values that arg is, and where its value starts in arg: -1 where the
+// value is the next argument.
+func JJOption(arg string, values []string) (name string, offset int, ok bool) {
+	for _, value := range values {
+		switch {
+		case arg == value:
+			return value, -1, true
+		case strings.HasPrefix(value, "--"):
+			if strings.HasPrefix(arg, value+"=") {
+				return value, len(value) + 1, true
+			}
+		case strings.HasPrefix(arg, value):
+			if arg[len(value)] == '=' {
+				return value, len(value) + 1, true
+			}
+			return value, len(value), true
+		}
+	}
+	return "", 0, false
+}
+
+func mergeGitConfigEnvironment(base, command []string) ([]string, error) {
+	count, err := gitConfigCount(command)
+	if err != nil {
+		return nil, err
+	}
+	if count == 0 {
+		if slices.ContainsFunc(command, isGitConfigPair) {
+			command = slices.DeleteFunc(slices.Clone(command), isGitConfigPair)
+		}
+		return merge(base, command), nil
+	}
+	inheritedCount, err := gitConfigCount(base)
+	if err != nil {
+		return nil, err
+	}
+	own, err := readGitConfigPairs(command, count)
+	if err != nil {
+		return nil, err
+	}
+	inherited, err := readGitConfigPairs(base, inheritedCount)
+	if err != nil {
+		return nil, err
+	}
+	pairs := make([][2]string, 0, inheritedCount+count)
+	if own[0] == [2]string{"credential.helper", ""} {
+		pairs = append(pairs, own[0])
+		own = own[1:]
+	}
+	pairs = append(pairs, inherited...)
+	pairs = append(pairs, own...)
+	env := slices.DeleteFunc(merge(base, command), isGitConfigPair)
+	return appendGitConfig(env, 0, pairs), nil
+}
+
+func isGitConfigPair(entry string) bool {
+	return strings.HasPrefix(entry, "GIT_CONFIG_COUNT=") || strings.HasPrefix(entry, "GIT_CONFIG_KEY_") || strings.HasPrefix(entry, "GIT_CONFIG_VALUE_")
+}
+
+func readGitConfigPairs(environment []string, count int) ([][2]string, error) {
+	if count == 0 {
+		return nil, nil
+	}
+	if count > len(environment)/2 {
+		return nil, errors.New("GIT_CONFIG_COUNT names more pairs than the environment holds")
+	}
+	values := make(map[string]string, 2*count)
+	for _, entry := range environment {
+		if isGitConfigPair(entry) {
+			key, value, _ := strings.Cut(entry, "=")
+			values[key] = value
+		}
+	}
+	pairs := make([][2]string, count)
+	for i := range pairs {
+		index := strconv.Itoa(i)
+		key, hasKey := values["GIT_CONFIG_KEY_"+index]
+		value, hasValue := values["GIT_CONFIG_VALUE_"+index]
+		if !hasKey || !hasValue {
+			return nil, fmt.Errorf("git configuration pair %d is incomplete", i)
+		}
+		pairs[i] = [2]string{key, value}
+	}
+	return pairs, nil
+}
+
 func pinGitConfig(environment []string) ([]string, error) {
+	count, err := gitConfigCount(environment)
+	if err != nil {
+		return nil, err
+	}
+	return appendGitConfig(environment, count, pinnedGitConfig), nil
+}
+
+func gitConfigCount(environment []string) (int, error) {
 	count := 0
 	for _, entry := range environment {
 		if value, ok := strings.CutPrefix(entry, "GIT_CONFIG_COUNT="); ok {
 			parsed, err := strconv.Atoi(value)
-			if err != nil || parsed < 0 {
-				return nil, fmt.Errorf("GIT_CONFIG_COUNT is %q, not a count of configuration pairs", value)
+			if err != nil || parsed < 0 || parsed > len(environment)/2 {
+				return 0, errors.New("GIT_CONFIG_COUNT does not name a valid number of configuration pairs")
 			}
 			count = parsed
 		}
 	}
-	pins := []string{"GIT_CONFIG_COUNT=" + strconv.Itoa(count+len(pinnedGitConfig))}
-	for offset, pair := range pinnedGitConfig {
+	return count, nil
+}
+
+func appendGitConfig(environment []string, count int, pairs [][2]string) []string {
+	overrides := make([]string, 1, 1+2*len(pairs))
+	overrides[0] = "GIT_CONFIG_COUNT=" + strconv.Itoa(count+len(pairs))
+	for offset, pair := range pairs {
 		index := strconv.Itoa(count + offset)
-		pins = append(pins, "GIT_CONFIG_KEY_"+index+"="+pair[0], "GIT_CONFIG_VALUE_"+index+"="+pair[1])
+		overrides = append(overrides, "GIT_CONFIG_KEY_"+index+"="+pair[0], "GIT_CONFIG_VALUE_"+index+"="+pair[1])
 	}
-	return merge(environment, pins), nil
+	return merge(environment, overrides)
 }
 
 func environmentKey(entry string) string {
@@ -720,10 +1017,6 @@ func environmentKey(entry string) string {
 	return key
 }
 
-// TOMLString is value as one TOML basic string, the form jj reads a --config value in: jj
-// refuses a bare value such as legion-implementer[bot]. A `"` and a `\` are escaped, and each
-// control character, which a TOML basic string may not hold bare, is written as \uXXXX. Every
-// other byte is value's own.
 func TOMLString(value string) string {
 	var quoted strings.Builder
 	quoted.Grow(len(value) + 2)
@@ -743,18 +1036,8 @@ func TOMLString(value string) string {
 	return quoted.String()
 }
 
-// jjString is name as a jj string literal, the form every jj argument here takes a bookmark name
-// in: jj parses a bookmark argument, a `--branch` and a bookmark list's name pattern (`exact:`
-// selects how a pattern matches, not that its text is literal) and a revset symbol as expressions,
-// so a bare `release#stable` fails to parse and a bare `release|stable` matches `release` or
-// `stable`. Quoted, every name git accepts is the one name it is. jj's string literal escapes `\`
-// and `"` as a TOML basic string does. It reads no \uXXXX, which TOMLString writes for a control
-// character, but no name here holds one: git refuses a control character in a ref name
-// (git check-ref-format).
 func jjString(name string) string { return TOMLString(name) }
 
-// runCommand runs argv with the runner's own slow-command budget: run is nil-checked before
-// run.Timeout() is ever read, so a nil Runner always returns the error below rather than a panic.
 func runCommand(ctx context.Context, run Runner, argv []string, env []string, dir string) (Result, error) {
 	if run == nil {
 		return Result{}, errors.New("workspace runner is required")
@@ -762,11 +1045,6 @@ func runCommand(ctx context.Context, run Runner, argv []string, env []string, di
 	return runCommandTimeout(ctx, run, argv, env, dir, run.Timeout())
 }
 
-// runCommandTimeout is runCommand, but for timeout instead of the runner's own slow-command
-// budget: runCommand itself calls it with run.Timeout(); Fetch calls it with what remains of its
-// request's bound (FetchRequest.Bound, FetchTimeout by default) for each of its transfers and
-// checks; CacheGitWithin with the timeout its caller gives it (the repository cache's repack); and
-// ensureRepoClone with CloneTimeout.
 func runCommandTimeout(ctx context.Context, run Runner, argv []string, env []string, dir string, timeout time.Duration) (Result, error) {
 	if run == nil {
 		return Result{}, errors.New("workspace runner is required")
@@ -777,17 +1055,11 @@ func runCommandTimeout(ctx context.Context, run Runner, argv []string, env []str
 	return run.Run(ctx, Command{Argv: argv, Env: env, Dir: dir, Timeout: timeout})
 }
 
-// RunChecked runs argv with the runner's budget, env over the process environment, in dir: a
-// process that could not start, exited non-zero, or outlived the budget is an error naming the
-// command.
 func RunChecked(ctx context.Context, run Runner, argv []string, env []string, dir string) (Result, error) {
 	result, err := runCommand(ctx, run, argv, env, dir)
 	return checkedResult(argv, result, err)
 }
 
-// RunCheckedIn is RunChecked for a jj command run in ws's own workspace, under the runner's own
-// slow-command budget: run is nil-checked before run.Timeout() is ever read, so a nil Runner
-// always returns the error below rather than a panic.
 func RunCheckedIn(ctx context.Context, run Runner, ws Workspace, argv []string) (Result, error) {
 	if run == nil {
 		return Result{}, errors.New("workspace runner is required")
@@ -795,14 +1067,6 @@ func RunCheckedIn(ctx context.Context, run Runner, ws Workspace, argv []string) 
 	return runCheckedInWithin(ctx, run, ws, run.Timeout(), argv)
 }
 
-// runCheckedInWithin is RunCheckedIn, but for timeout instead of the runner's own slow-command
-// budget: RunCheckedIn itself calls it with run.Timeout(), and Provision calls it with the
-// checkout's own bound (Request.CheckoutBound, CheckoutTimeout by default). It names the workspace
-// with -R and runs the command in ws.Dir itself, which is what makes that -R safe
-// (runCheckedOnClone states the invariant), and names ws's shared clone so the runner can hold
-// the workspace's `.jj` and `.jj/repo` to it (Command.Clone, guardWorkspace). Both Location paths
-// must be non-empty: otherwise -R "" is exactly the rootless command an empty guard cannot bind
-// to a workspace.
 func runCheckedInWithin(ctx context.Context, run Runner, ws Workspace, timeout time.Duration, argv []string) (Result, error) {
 	if run == nil {
 		return Result{}, errors.New("workspace runner is required")
@@ -818,11 +1082,6 @@ func runCheckedInWithin(ctx context.Context, run Runner, ws Workspace, timeout t
 	return checkedResult(argv, result, err)
 }
 
-// checkedResult is the checked runners' shared answer: a process that could not start, that a
-// signal ended, that exited non-zero, or that outlived its budget is an error naming the command
-// (answered, commandFailure). A clean exit whose I/O draining outlived WaitDelay
-// (exec.ErrWaitDelay) is not this: execRunner.Run already reads that as the process's own true
-// ExitCode, so it passes through the same as any other answer.
 func checkedResult(argv []string, result Result, err error) (Result, error) {
 	if err := answered(argv, result, err); err != nil {
 		return Result{}, err
@@ -833,12 +1092,6 @@ func checkedResult(argv []string, result Result, err error) (Result, error) {
 	return result, nil
 }
 
-// answered is nil when a run's status is an answer to read, and otherwise the error naming the
-// command: a run that could not start or that a signal ended (runFailure), and one its budget
-// ended (commandFailure). A read whose non-zero exit can mean something calls this first, since
-// the exit such a run leaves is no answer: 0 for a run that erred, and for one its budget ended,
-// whatever its kill left (-1 when the signal ended it, or the code of a git that handled its
-// SIGTERM and exited inside the grace). Then it reads its answer.
 func answered(argv []string, result Result, err error) error {
 	if err != nil {
 		return runFailure(argv, result, err)
@@ -849,29 +1102,22 @@ func answered(argv []string, result Result, err error) error {
 	return nil
 }
 
-// runFailure is a run that answered no status of its own, as an error naming the command: `run
-// <argv>: <err>`, and beneath it the stderr the command wrote when a signal ended it
-// (procgroup.Said). The runner leaves that stderr out of its own error, so a caller whose command
-// can echo a credential scrubs result.Stderr before it reaches here, as Fetch's transfers
-// (transferWithRetries), the shared clone's steps (cloneSteps.runIn) and its fetch
-// (ensureFetchConfiguration) do.
 func runFailure(argv []string, result Result, err error) error {
 	return fmt.Errorf("run %s: %w", strings.Join(argv, " "), procgroup.Said(err, result.Stderr))
 }
+
+type workspaceCommandExit struct{ error }
+
+func (e workspaceCommandExit) Unwrap() error { return e.error }
 
 func commandFailure(argv []string, result Result) error {
 	command := strings.Join(argv, " ")
 	if result.TimedOut {
 		return fmt.Errorf("command timed out: %s\n%s", command, strings.TrimSpace(result.Stderr))
 	}
-	return fmt.Errorf("command failed (exit %d): %s\n%s", result.ExitCode, command, strings.TrimSpace(result.Stderr))
+	return workspaceCommandExit{fmt.Errorf("command failed (exit %d): %s\n%s", result.ExitCode, command, strings.TrimSpace(result.Stderr))}
 }
 
-// onClone is a jj command against the shared clone: never a snapshot of its working copy, which
-// would run the working-copy filter, fsmonitor and signing programs a tree agent can configure,
-// and never colored, so every read parses. `jj workspace add` is the one command on the clone jj
-// refuses --ignore-working-copy on (createWorkspace). cloneDir must be non-empty, so it never
-// builds -R "" — jjWorkspaceRoot treats that exactly as no -R.
 func onClone(cloneDir string, args ...string) ([]string, error) {
 	if cloneDir == "" {
 		return nil, errors.New("workspace clone directory is required")
@@ -879,15 +1125,6 @@ func onClone(cloneDir string, args ...string) ([]string, error) {
 	return append(append([]string{"jj"}, args...), "--ignore-working-copy", "--color=never", "-R", cloneDir), nil
 }
 
-// runCheckedOnClone is RunChecked for an onClone command, including its empty-clone refusal. One
-// cloneDir reaches both the command's -R and Command.Dir, which is how every -R this package
-// builds is kept safe: a jj command that names -R is safe because it runs in that same directory,
-// not because the flag fences jj in. jj 0.45.1 loads the repository its working directory sits in
-// before it applies -R — `jj -R <b> log` run inside a repository a that still held a legacy
-// `.jj/repo/config.toml` migrated it, writing a/.jj/repo/config-id — so a -R whose Dir is some
-// other directory still opens whatever repository that directory sits in. A child of
-// provisioning's takes its working directory from the caller's intent, never from the process
-// that starts it, and the clone is there whenever a command is built against it.
 func runCheckedOnClone(ctx context.Context, run Runner, cloneDir string, args ...string) (Result, error) {
 	argv, err := onClone(cloneDir, args...)
 	if err != nil {
@@ -896,13 +1133,8 @@ func runCheckedOnClone(ctx context.Context, run Runner, cloneDir string, args ..
 	return RunChecked(ctx, run, argv, nil, cloneDir)
 }
 
-// ensureFetchConfiguration writes the clone's jj settings, the step jj-configuration, and fetches
-// from GitHub: for an issue pod's kept clone its delta (fetchIssuePod), imported into jj
-// (jj-import) with the default branches tracked (jj-track); for a clone the issue pod's fill just
-// made, nothing more (issuePodClone fetched it); and for the tmux runtime's clone, the default
-// branch and the issue's.
 func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, source remote) error {
-	source.steps.Begin("jj-configuration")
+	source.steps().Begin("jj-configuration")
 	setting, err := runCheckedOnClone(ctx, run, cloneDir, "config", "get", "git.abandon-unreachable-commits")
 	if err != nil {
 		return err
@@ -919,15 +1151,15 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 		if source.issue.fetched {
 			return nil
 		}
-		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false)
+		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false, 0)
 		if err != nil {
 			return err
 		}
-		source.steps.Begin("jj-import")
+		source.steps().Begin("jj-import")
 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "git", "import"); err != nil {
 			return err
 		}
-		source.steps.Begin("jj-track")
+		source.steps().Begin("jj-track")
 		for _, branch := range defaults {
 			if _, err := runCheckedOnClone(ctx, run, cloneDir, "bookmark", "track", originRow(branch)); err != nil {
 				return err
@@ -937,10 +1169,6 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 			source.issue.repository, groupedBytes(bytes), refCount(refs)))
 		return nil
 	}
-	// The fetch takes no snapshot of the clone's working copy: a snapshot runs the working-copy
-	// filter, fsmonitor, and signing programs jj's configuration names, which a tree agent can set,
-	// and on the tmux runtime this fetch holds the one-shot credential. A failed fetch returns its
-	// own error.
 	fetch := []string{"git", "fetch"}
 	for _, branch := range source.branches {
 		fetch = append(fetch, "--branch", exactName(branch))
@@ -955,26 +1183,16 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 	return err
 }
 
-// GitHubCredentialHelper is the `credential.helper` every shared clone gets: `legion
-// git-credential`, which answers git from the hosts.yml of the owner the repository's path names
-// (the owner's directory of LEGION_GH_OWNERS_DIR; ghconfig.HostsFile), since every shared clone
-// also sets credential.useHttpPath so git passes that path. For a repository of an owner with no
-// such directory it reads the repository from GitHub with GH_CONFIG_DIR's token, and answers a
-// fork with the token of its parent's owner, or else of its source's owner, where the bundle
-// holds that directory (cmd/legion's forkUpstreamDir). The `legion` in it
-// is resolved on PATH when git runs it, so the one it reaches is the process's own (a pane's
-// launcher directory, the image's /opt/legion/bin), and the value names no path of this machine's
-// that the clone would carry to another.
 const GitHubCredentialHelper = "!legion git-credential"
 
-// ConfigureRepositoryCredential brings the shared clone's helper to GitHubCredentialHelper and its
-// credential.useHttpPath to true (configureRepositoryCredential) and reports whether it wrote
-// anything: the daemon runs it at every boot over a clone an earlier daemon provisioned, whose
-// helper may still name that daemon's (`legion credential`, or `gh auth git-credential`, which
-// answers every repository from one owner's files), so a pane's git answers from the owner's gh
-// files as a clone provisioned now does. A clone whose two helper keys already end in
-// GitHubCredentialHelper and whose useHttpPath is true is left as it is, so the ordinary boot runs
-// one read per key rather than six writes, and logs no rewrite.
+var gitHubCredentialPairs = [][2]string{
+	{"credential.https://github.com.helper", ""},
+	{"credential.https://github.com.helper", GitHubCredentialHelper},
+	{"credential.https://github.com.useHttpPath", "true"},
+}
+
+func GitHubCredentialPairs() [][2]string { return slices.Clone(gitHubCredentialPairs) }
+
 func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir string) (bool, error) {
 	gitDir := cloneDir + "/.git"
 	current := true
@@ -983,10 +1201,6 @@ func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir str
 		{"credential.https://github.com.helper", GitHubCredentialHelper},
 		{"credential.useHttpPath", "true"},
 	} {
-		// `git config --get-all` exits 1 for a key the clone never set, which is as stale as an old
-		// helper, once the read answered (answered). Each read runs in the clone itself, the
-		// directory --git-dir names the repository of: the daemon runs this over a clone it has
-		// just provisioned or found, so it is there.
 		argv := []string{"git", "--git-dir=" + gitDir, "config", "--get-all", check.key}
 		result, err := runCommand(ctx, run, argv, nil, cloneDir)
 		if err := answered(argv, result, err); err != nil {
@@ -1003,12 +1217,6 @@ func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir str
 	return true, configureRepositoryCredential(ctx, run, cloneDir, GitHubCredentialHelper)
 }
 
-// configureRepositoryCredential keeps the clone's persisted helper for worker panes after the
-// one-shot clone/fetch environment has been removed: the clone's own credential.helper, and the
-// one for github.com, each reset and then set to credentialHelper, with credential.interactive
-// off so a helper that answers nothing fails rather than prompts, and credential.useHttpPath on so
-// git tells the helper which repository it asks for, whose owner picks the token. This ports the
-// helper writes in workspace.ts's provisionIssueWorkspace.
 func configureRepositoryCredential(ctx context.Context, run Runner, cloneDir, credentialHelper string) error {
 	gitDir := cloneDir + "/.git"
 	for _, argv := range [][]string{
@@ -1026,29 +1234,185 @@ func configureRepositoryCredential(ctx context.Context, run Runner, cloneDir, cr
 	return nil
 }
 
-// configureCloneReads sets core.warnAmbiguousRefs to false in the shared clone's own
-// configuration, which every workspace of the clone reads too (a git worktree reads its clone's
-// config). With the warning on, git looks up each revision argument as a ref name, to warn when a
-// ref of the same name exists. A leak check's `git rev-list` with about 4,970 `^<sha>` arguments
-// spent 13 s of a measured 78 s on those lookups. The setting turns only the warning off: git
-// resolves every revision the same way. The repository cache does not take it: Fetch checks the
-// cache configuration key by key (cacheConfigKeys), so an extra key makes the cache foreign and
-// triggers its replacement.
 func configureCloneReads(ctx context.Context, run Runner, cloneDir string) error {
 	argv := []string{"git", "--git-dir=" + cloneDir + "/.git", "config", "core.warnAmbiguousRefs", "false"}
 	_, err := RunChecked(ctx, run, argv, nil, cloneDir)
 	return err
 }
 
-// configureIssueCloneMaintenance persists the two settings that prevent a role's ordinary git or
-// Jujutsu command from starting automatic maintenance in its issue pod. The tmux shared clone is
-// intentionally unchanged.
-func configureIssueCloneMaintenance(ctx context.Context, run Runner, cloneDir string) error {
-	return replaceCloneConfig(ctx, run, cloneDir, [][2]string{{"gc.auto", "0"}, {"maintenance.auto", "false"}})
+const agentMaintenanceMigration = "legion.agentMaintenanceMigration"
+
+var ErrAgentMaintenanceMigration = errors.New("agent Git maintenance migration did not finish")
+
+func restoreAgentMaintenance(ctx context.Context, run Runner, workspace Workspace, previousDirs ...string) error {
+	cloneDir := workspace.Clone
+	gitDir := filepath.Join(cloneDir, ".git")
+	config := func(location []string, absent int, args ...string) (string, error) {
+		command := slices.Concat([]string{"git", "--git-dir=" + gitDir, "config", "--no-includes"}, location, args)
+		result, err := runCommand(ctx, run, command, nil, cloneDir)
+		if err := answered(command, result, err); err != nil {
+			return "", err
+		}
+		switch result.ExitCode {
+		case 0:
+			return result.Stdout, nil
+		case absent:
+			return "", nil
+		default:
+			return "", commandFailure(command, result)
+		}
+	}
+	state, err := config([]string{"--local"}, 1, "--null", "--get-all", agentMaintenanceMigration)
+	if err != nil || state != "" {
+		return err
+	}
+
+	path := filepath.Join(gitDir, "config")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("cannot record agent maintenance decision in non-regular config %s", path)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	staged, err := os.CreateTemp(gitDir, "config-agent-maintenance-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged.Name())
+	_, writeErr := staged.Write(original)
+	if err := errors.Join(writeErr, staged.Close()); err != nil {
+		return err
+	}
+	location := []string{"--file", staged.Name()}
+	read := func(key string) (string, error) {
+		return config(location, 1, "--null", "--get-all", key)
+	}
+	if state, err := read(agentMaintenanceMigration); err != nil || state != "" {
+		return err
+	}
+
+	legacy := workspace.Bookmark != ""
+	for _, setting := range noAutoMaintenance {
+		if !legacy {
+			break
+		}
+		value, err := read(setting[0])
+		if err != nil {
+			return err
+		}
+		legacy = value == setting[1]+"\x00"
+	}
+	// Both provisioners install this issue's narrow refspec in the clone before the
+	// old writer ran. The clone retains it when a workspace is reset or falls back.
+	if legacy {
+		fetch, err := read("remote.origin.fetch")
+		if err != nil {
+			return err
+		}
+		defaultRef, issueRefs, _ := strings.Cut(fetch, "\x00")
+		defaultBranch, _, _ := strings.Cut(strings.TrimPrefix(defaultRef, "+refs/heads/"), ":")
+		tagOpt, err := read("remote.origin.tagOpt")
+		if err != nil {
+			return err
+		}
+		configured, err := read("core.warnAmbiguousRefs")
+		if err != nil {
+			return err
+		}
+		refspecs := strings.Join(issuePodRefspecs(defaultBranch, workspace.Bookmark), "\x00") + "\x00"
+		beforeKept := strings.Join(issuePodRefspecsBeforeKept(defaultBranch, workspace.Bookmark), "\x00") + "\x00"
+		configuredByLegion := defaultBranch != "" && !strings.Contains(defaultBranch, "*") &&
+			tagOpt == "--no-tags\x00" && configured == "false\x00"
+		legacy = configuredByLegion && (fetch == refspecs || fetch == beforeKept)
+		partial := configuredByLegion && !legacy && strings.HasPrefix(refspecs, fetch)
+		if partial && issueRefs == "" {
+			imports, err := runCheckedOnClone(ctx, run, cloneDir, "op", "log", "--no-graph", "-T", initialGitImportTemplate)
+			if err != nil {
+				return err
+			}
+			operations := OutputLines(imports.Stdout)
+			partial = len(operations) == 1 && operationID.MatchString(operations[0])
+		}
+		if partial {
+			created, err := maintenanceCreationRecorded(cloneDir, append([]string{workspace.Dir}, previousDirs...))
+			if err != nil {
+				return err
+			}
+			if created {
+				tags, err := runCheckedOnClone(ctx, run, cloneDir, "config", "list", "--repo", "--include-overridden",
+					"-T", `value ++ "\n"`, "remotes.origin.fetch-tags")
+				if err != nil {
+					return err
+				}
+				legacy = strings.TrimSpace(tags.Stdout) == `"~*"`
+			}
+		}
+	}
+	decision := "preserved"
+	if legacy {
+		for _, setting := range noAutoMaintenance {
+			if _, err := config(location, -1, "--fixed-value", "--unset", setting[0], setting[1]); err != nil {
+				return err
+			}
+		}
+		decision = "complete"
+	}
+	if _, err := config(location, -1, agentMaintenanceMigration, decision); err != nil {
+		return err
+	}
+	if err := os.Chmod(staged.Name(), info.Mode().Perm()); err != nil {
+		return err
+	}
+
+	// Hold Git's config lock only for the compare and rename. The config and marker
+	// become visible together, and an intervening Git write invalidates the staged edit.
+	lock := path + ".lock"
+	if err := os.Link(staged.Name(), lock); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(lock)
+		}
+	}()
+	currentInfo, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, currentInfo) || info.Mode() != currentInfo.Mode() || !bytes.Equal(original, current) {
+		return errors.New("repository config changed during agent maintenance migration")
+	}
+	if err := os.Rename(lock, path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
-// replaceCloneConfig sets each of pairs in the shared clone's own configuration, in order, with
-// --replace-all, so one line of each key stays whatever the file held.
+func migrateIssueAgentMaintenance(ctx context.Context, run Runner, workspace Workspace, previousDirs ...string) error {
+	if err := restoreAgentMaintenance(ctx, run, workspace, previousDirs...); err != nil {
+		// Provisioning can install the same Git settings that identify an old clone.
+		// Stop before doing that if the migration could not record its decision.
+		return fmt.Errorf("%w for %s: %w", ErrAgentMaintenanceMigration, workspace.Clone, err)
+	}
+	return nil
+}
+
+func UseWatchman(ctx context.Context, run Runner, cloneDir string) error {
+	_, err := runCheckedOnClone(ctx, run, cloneDir, "config", "set", "--repo", "fsmonitor.backend", "watchman")
+	return err
+}
+
 func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs [][2]string) error {
 	for _, pair := range pairs {
 		argv := []string{"git", "--git-dir=" + cloneDir + "/.git", "config", "--replace-all", pair[0], pair[1]}
@@ -1059,36 +1423,18 @@ func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs 
 	return nil
 }
 
-// packWindowConfig is the git configuration that bounds how much of a repository's packs one git
-// process holds in memory: pack data mapped 32 MiB at a time (core.packedGitWindowSize) and 256 MiB
-// at most at once (core.packedGitLimit), 64 MiB for the delta search window of pack-objects
-// (pack.windowMemory) and 64 MiB of cached delta bases (core.deltaBaseCacheLimit). git 2.47's
-// defaults on a 64-bit machine map 1 GiB windows up to 32 TiB, and gVisor, which runs every issue
-// pod and repository cache, counts the whole of each window a process has touched as the pod's
-// memory. On one pack of 5.94 GB or 12.3 GB, `git log`, `git status`, a push and a fetch in an issue
-// pod reached 5.2 GiB to 8.8 GB with the defaults, and two pods were killed at their 8 GiB limit
-// (2026-11-16 and 2026-11-18); with these four, that push peaked at 760 MB. In a gVisor Job of
-// 2026-11-19, `git log --first-parent -- <file>` on firefox's one 5.86 GB pack peaked at
-// 6,778,128 KiB with the defaults and at 1,283,352 KiB with these. The first two settings do not
-// bound the pack-objects a push runs, which is why the last two are here. A pack's .idx is mapped
-// whole whatever these say.
-//
-// Every git of an issue pod and of a repository cache gets them, the cache's repack apart, from four
-// places, each for gits the others miss: the role environment's GIT_CONFIG pairs (sandbox's
-// gitConfigPairs, through PackWindowConfig), for every role's git and the git jj runs for a push or
-// a fetch; the worker image's /etc/gitconfig (packages/daemon/docker/worker.Dockerfile), for
-// provisioning's git, whose runner removes the role's pairs (execRunner.Run); the shared clone's
-// own configuration (configurePackWindows), for the shared public leak check's git; and the
-// isolatedGit command prefix, which reads no system file (isolatedGitConfig).
-// The Dockerfile cannot read this list, so it writes the four values out twice: its `git config
-// --system` writes, and the smoke list its build holds /etc/gitconfig to. What holds both copies to
-// this list in CI is TestTheWorkerImageWritesPackWindowConfig (sharedclone_test.go), which reads
-// them out of the Dockerfile and requires each, in order, to equal this list. The pack-memory
-// measurement Job (scripts/e2e/pack-memory-job.sh) measures the built image itself: its
-// `c-pack-window-config system <key>` rows hold the image's `git config --system` to the probe's
-// copy of the four values, and its `c-git-rows role scope <key>` rows hold the pairs rolegitconfig
-// prints from this list to that same copy. A value changed here is changed in the Dockerfile, which
-// that test requires, and in that probe too.
+func unsetCloneConfig(ctx context.Context, run Runner, cloneDir, key string) error {
+	argv := []string{"git", "--git-dir=" + filepath.Join(cloneDir, ".git"), "config", "--unset-all", key}
+	result, err := runCommand(ctx, run, argv, nil, cloneDir)
+	if err := answered(argv, result, err); err != nil {
+		return err
+	}
+	if result.ExitCode != 0 && result.ExitCode != 5 {
+		return commandFailure(argv, result)
+	}
+	return nil
+}
+
 var packWindowConfig = [][2]string{
 	{"core.packedGitWindowSize", "32m"},
 	{"core.packedGitLimit", "256m"},
@@ -1096,44 +1442,12 @@ var packWindowConfig = [][2]string{
 	{"core.deltaBaseCacheLimit", "64m"},
 }
 
-// PackWindowConfig is packWindowConfig, for the role environment's pairs (sandbox's
-// gitConfigPairs), which carry it after their own.
 func PackWindowConfig() [][2]string { return slices.Clone(packWindowConfig) }
 
-// configurePackWindows sets packWindowConfig in the shared clone's own configuration, which
-// every workspace of the clone reads too, for the one git of a pod that reads nothing else: the
-// shared public leak check's, which every push runs with every GIT_CONFIG variable removed and
-// GIT_CONFIG_NOSYSTEM set, so neither the role environment's pairs nor the image's /etc/gitconfig
-// reach it. Every other git of a pod's clone reads this file beside one of those two, which hold the
-// same values. Every provision writes it, so every shared clone takes them, a host clone of the tmux
-// runtime too (the daemon's Provision with FromGitHub), where they only bound git's pack windows; a
-// clone made before the setting existed, or one whose file a role changed, takes it at its next
-// provision. --replace-all leaves one line of each key whatever the file held, a key a role set
-// twice included. The repository cache does not take them, for the reason configureCloneReads gives.
 func configurePackWindows(ctx context.Context, run Runner, cloneDir string) error {
 	return replaceCloneConfig(ctx, run, cloneDir, packWindowConfig)
 }
 
-// configureCloneDefaultRepository marks origin as gh's default repository in the shared clone's
-// own configuration, `remote.origin.gh-resolved base`, the line `gh repo set-default` writes for
-// it, which every workspace of the clone reads too (each jj workspace of the clone is a git
-// worktree, and a git worktree reads its clone's config). gh 2.98.0 resolves the repository a
-// command of the groups that read the marker acts on (cli/cli pkg/cmd/root/root.go,
-// SmartBaseRepoFunc) to the first remote marked `base` (context/context.go,
-// ResolvedRemotes.BaseRepo), and, where none is and gh cannot prompt, to the first of its sorted
-// remotes, in which an `upstream` comes before origin. So with the marker, a worker who adds an
-// `upstream` remote leaves gh on origin, the issue's repository, and `legion gh` counts origin
-// alone there too (internal/ghroute's markedOrigin).
-//
-// A clone whose own configuration holds any gh-resolved line gets nothing written: a marker a
-// person set stays as they set it, and so does one that moved with a renamed remote (`gh repo
-// fork --remote` renames origin to upstream, and git renames the remote's keys with it, so gh
-// stays on the repository the fork was made from). The read names the clone's own file alone
-// (--local), so a line of the global or system configuration cannot stop the write. Its exit is
-// the answer once the read answered (answered): exit 0, a gh-resolved line the clone holds, writes
-// nothing; exit 1, which git gives, printing nothing, where no key matches, writes the marker; and
-// any other answer fails the provision. The repository cache does not take the line, for the reason
-// configureCloneReads gives.
 func configureCloneDefaultRepository(ctx context.Context, run Runner, cloneDir string) error {
 	gitDir := cloneDir + "/.git"
 	read := []string{"git", "--git-dir=" + gitDir, "config", "--local", "--get-regexp", `^remote\..*\.gh-resolved$`}
@@ -1152,9 +1466,6 @@ func configureCloneDefaultRepository(ctx context.Context, run Runner, cloneDir s
 	return err
 }
 
-// removeRepositoryIdentity ports workspace.ts's removeRepoScopedIdentity. A per-repository
-// identity would be shared by every issue workspace, while pane identity is deliberately provided
-// through the pane's env.
 func removeRepositoryIdentity(ctx context.Context, run Runner, cloneDir string) error {
 	for _, key := range []string{"user.name", "user.email"} {
 		probe := []string{"config", "list", "--repo", "--include-overridden", key}

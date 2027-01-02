@@ -1,8 +1,8 @@
-import { $remark } from '@milkdown/kit/utils';
-import remarkFrontmatter from 'remark-frontmatter';
+import { $remark } from "@milkdown/kit/utils";
+import remarkFrontmatter from "remark-frontmatter";
 
 export const libraryRemarkFrontmatterPlugin = $remark(
-  'remarkFrontmatter',
+  "remarkFrontmatter",
   () => remarkFrontmatter,
-  ['yaml'],
+  ["yaml"]
 );

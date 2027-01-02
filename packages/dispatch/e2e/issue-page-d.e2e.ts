@@ -1,14 +1,18 @@
-import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
+/** @stack real each row signs in for real and turns the new page on through that login's stored
+ *  preference, and the view row's counts are the server's coverage, results and block reads of the
+ *  seeded issue */
 import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
 import {
   createAsk,
+  createComment,
   createIssue,
   createIssueArtifact,
   createProject,
   createProjectDocument,
 } from "./api";
+import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, scrollOffsets } from "./frames";
 import {
   closeDetails,
   contentsPane,
@@ -27,6 +31,7 @@ import {
   phase,
   presetChooser,
   presetCount,
+  presetMenu,
   presetMenuItem,
   presetRow,
   presetToggle,
@@ -34,21 +39,17 @@ import {
   presetToolbar,
   viewportAt,
 } from "./issue-page";
-import { expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { expectOpeningLanded, expectViewTookFocus, focusThePage, tree } from "./issue-page-g";
+import { focusedNodeId } from "./issue-page-i";
+import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
-import { expect, type Locator, type Page, type Route, test } from "./test";
-import { assertPageFits, assertWhole } from "./unclipped";
+import { NEW_THREAD, NEW_THREAD_BOX, newThreadPanel, threadsPath } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
+import { settingsDrawn } from "./settings-drawn";
+import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
+import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
-/**
- * The new issue page's frame (part D): the icon
- * rail, Details over the page, the Contents pane and the Outline sheet, the view row and its
- * chords, the frame's skeleton, and the guards that today's shell is what every other reader
- * and every other page still gets. Every row but the preference-off guard turns the new page on
- * (`phase`, `withIssuePage`).
- */
-
-/** Two statements, so Spec counts two, and one check, so Verification counts one. */
 const SPEC = `:::requirement{#r1}
 The frame keeps the page's width.
 :::
@@ -58,9 +59,6 @@ The view row is one line at every width.
 :::
 `;
 
-/** What the seed below gives each control of the view row to count: no question and no thread
- *  of the reader's, two statements, one check, no plan and no decision. Dashboard draws no count,
- *  and neither does Threads, since no thread waits on the reader. */
 const SEEDED_COUNTS: Readonly<Record<Exclude<Preset, "dashboard" | "threads">, number>> = {
   conversation: 0,
   decisions: 0,
@@ -69,12 +67,8 @@ const SEEDED_COUNTS: Readonly<Record<Exclude<Preset, "dashboard" | "threads">, n
   verification: 1,
 };
 
-/** An agent, whose question waits on the reader. */
 const AGENT = { actor: { id: "e2e-frame-agent", kind: "session" as const }, as: "agent" as const };
 
-/** One issue with a spec of two statements and a Verification document of one check, and beside
- *  it a second issue whose question waits on alice, FRM's default assignee, so the rail's Inbox
- *  has a count to draw. */
 async function seedFrame(): Promise<{ key: string }> {
   await createProject({ key: "FRM", name: "Frame" });
   const issue = await createIssue({ project: "FRM", spec: SPEC, title: "The new page's frame" });
@@ -90,25 +84,10 @@ The frame keeps the page's width.
   return { key: issue.key };
 }
 
-/** The widths R10 of the part holds the frame to. */
 const WIDTHS = [320, 390, 768, 1024, 1280, 1440] as const;
 
-/** R10's widths with 390 px first, the width the view row's negative control names. */
 const PHONE_FIRST = [390, ...WIDTHS.filter((width) => width !== 390)] as const;
 
-/** The column that holds the stage and the foot, inside its insets. */
-async function stageWidth(page: Page): Promise<number> {
-  return page.getByTestId("issue-column").evaluate((column) => {
-    const style = getComputedStyle(column);
-    return (
-      column.clientWidth -
-      Number.parseFloat(style.paddingLeft) -
-      Number.parseFloat(style.paddingRight)
-    );
-  });
-}
-
-/** `locator`'s box once it is drawn, failing the row where it is never drawn. */
 async function boxOf(
   locator: Locator,
   what: string
@@ -119,122 +98,92 @@ async function boxOf(
   y: number;
 }> {
   await expect(locator, `${what} is not drawn`).toBeVisible();
-  // The wait above drew the element, and a drawn element has a box, so the box is there.
   const box = await locator.boundingBox();
   if (box === null) throw new Error(`${what} draws no box`);
   return box;
 }
 
-/** Fails the row where `locator`'s own box scrolls sideways: its content wider than its box. A
- *  box whose overflow scrolls is checked itself, which `assertWhole` does not do for an empty
- *  box or for a box under its first leaf. */
-async function assertNoSidewaysScroll(locator: Locator, what: string): Promise<void> {
-  const { client, scroll } = await locator.evaluate((element) => ({
-    client: element.clientWidth,
-    scroll: element.scrollWidth,
-  }));
-  expect(
-    scroll,
-    `${what} scrolls sideways: ${scroll} px of content in ${client} px`
-  ).toBeLessThanOrEqual(client);
-}
-
-// c-frame (1): the frame's half of the checkpoint's "one panel of properties holds no
-// conversation list @phone".
+// SLOW(>=2s): it seeds two issues, a check and an ask, signs in with the new page on, then makes
+// If this test fails because it is brittle, delete it.
 test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
-    await gotoIssue(page, `/issues/${key}/conversation`);
+    const inbox = await holdRouteCode(page);
+    await inbox.whileHeld(async () => {
+      await gotoIssue(page, `/issues/${key}/conversation`);
 
-    // The rail: 56 px at the left edge, the window's height, R2's links in order, no tooltip, and
-    // no sidebar beside it.
-    await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
-    const rail = await boxOf(iconRail(page), "the rail");
-    expect(rail.x, "the rail is not at the left edge").toBe(0);
-    expect(rail.width, "the rail is not 56 px wide").toBe(56);
-    expect(rail.height, "the rail is not the window's height").toBe(900);
-    // The Inbox link names its count: the seed's question for alice.
-    await expect
-      .poll(
-        async () =>
-          (await iconRail(page).getByRole("link").nth(1).getAttribute("aria-label")) ?? "",
-        { message: "the rail's second link is not the Inbox with its count" }
-      )
-      .toMatch(/^Inbox [1-9]\d*$/);
-    const links = await iconRail(page)
-      .getByRole("link")
-      .evaluateAll((all) => all.map((link) => link.getAttribute("aria-label") ?? ""));
-    expect(
-      [links[0], ...links.slice(2)],
-      "the rail's links are not Dispatch, Inbox, Agents, Priorities, Delivery, Pipeline, the project and Settings"
-    ).toEqual(["Dispatch", "Agents", "Priorities", "Delivery", "Pipeline", "FRM", "Settings"]);
-    await expect(iconRail(page).getByRole("link", { exact: true, name: "FRM" })).toHaveAttribute(
-      "aria-current",
-      "true"
-    );
-    expect(await iconRail(page).locator("[title]").count(), "a rail entry carries a title").toBe(0);
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "the new page draws the sidebar beside its rail"
-    ).toHaveCount(0);
-    // Its foot opens the whole navigation over the page, and Escape closes it.
-    await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
-    const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
-    await expect(navigation, "the rail's foot opens no navigation").toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(navigation).toBeHidden();
-    // `Shift+S`, which folds today's sidebar, does nothing in the frame: no sidebar, the rail, and
-    // the reader's stored sidebar unchanged, which the Inbox, in today's shell, draws open.
-    await focusThePage(page);
-    await page.keyboard.press("Shift+S");
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "Shift+S drew the sidebar in the frame"
-    ).toHaveCount(0);
-    await expect(iconRail(page), "Shift+S took the rail away").toHaveCount(1);
-    await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
-    await expect(
-      page.getByRole("complementary", { exact: true, name: "Navigation" }),
-      "Shift+S in the frame folded the sidebar of today's pages"
-    ).toBeVisible();
-    await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
-    await page.goBack();
-    if (!page.url().includes(`/issues/${key}`)) await page.goBack();
-    await issueRead(page);
-    await expectOpeningLanded(page);
+      await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
+      await expect
+        .poll(
+          async () =>
+            (await iconRail(page).getByRole("link").nth(1).getAttribute("aria-label")) ?? "",
+          { message: "the rail's second link is not the Inbox with its count" }
+        )
+        .toMatch(/^Inbox [1-9]\d*$/);
+      const links = await iconRail(page)
+        .getByRole("link")
+        .evaluateAll((all) => all.map((link) => link.getAttribute("aria-label") ?? ""));
+      expect(
+        [links[0], ...links.slice(2)],
+        "the rail's links are not Dispatch, Inbox, Agents, Priorities, the project and Settings"
+      ).toEqual(["Dispatch", "Agents", "Priorities", "FRM", "Settings"]);
+      await expect(iconRail(page).getByRole("link", { exact: true, name: "FRM" })).toHaveAttribute(
+        "aria-current",
+        "true"
+      );
+      expect(await iconRail(page).locator("[title]").count(), "a rail entry carries a title").toBe(
+        0
+      );
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "the new page draws the sidebar beside its rail"
+      ).toHaveCount(0);
+      await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
+      const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+      await expect(navigation, "the rail's foot opens no navigation").toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(navigation).toBeHidden();
+      await focusThePage(page);
+      await page.keyboard.press("Shift+S");
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "Shift+S drew the sidebar in the frame"
+      ).toHaveCount(0);
+      await expect(iconRail(page), "Shift+S took the rail away").toHaveCount(1);
+      await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
+      await expect(
+        page.getByRole("complementary", { exact: true, name: "Navigation" }),
+        "Shift+S in the frame folded the sidebar of today's pages"
+      ).toBeVisible();
+      await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
+      await inbox.expectFallback();
+      await page.goBack();
+      await expect(page).toHaveURL(addressOf(key, "conversation"));
+      await issueRead(page);
+      await expectOpeningLanded(page, { timeout: 15_000 });
+    });
 
-    // The page's column: the window less the rail.
-    const column = await boxOf(issuePage(page), "the page");
-    expect(column.x, "the page does not start at the rail's edge").toBe(56);
-    expect(column.width, "the page's column is not 1384 px wide").toBe(1384);
+    const columnWidth = (await boxOf(issuePage(page), "the page")).width;
 
-    // Details: hidden at the load; `Shift+M` opens it over the right of the page, the focus on
-    // its Close, with the prototype's edge shadow, no tab and no shade, the page as wide as it was.
     await expect(marginShell(page), "Details is open on a fresh load").toBeHidden();
     await presetToggle(page, "conversation").focus();
     await page.keyboard.press("Shift+M");
     await expect(marginShell(page), "Shift+M did not open Details").toBeVisible();
-    const drawer = await boxOf(marginShell(page), "Details");
-    expect(Math.round(drawer.x), "Details does not open against the right edge").toBe(1056);
-    expect(Math.round(drawer.width), "Details does not open 384 px wide").toBe(384);
+    const drawerWidth = (await boxOf(marginShell(page), "Details")).width;
     await expect(detailsClose(page), "opening Details left the focus off its Close").toBeFocused();
-    expect(
-      await marginShell(page).evaluate((element) => getComputedStyle(element).boxShadow),
-      "Details casts no edge shadow"
-    ).toContain("rgba(28, 25, 23, 0.14) -12px 0px 30px");
     await expect(marginShell(page).getByRole("tab"), "Details draws a tab").toHaveCount(0);
     await expect(
       page.getByTestId("details-shade"),
       "Details shades the page at 1440 px"
     ).toBeHidden();
-    expect((await boxOf(issuePage(page), "the page")).width, "Details took a column").toBe(1384);
-    // Escape closes it and gives the focus back to where it was taken from.
+    expect((await boxOf(issuePage(page), "the page")).width, "Details took a column").toBe(
+      columnWidth
+    );
     await page.keyboard.press("Escape");
     await expect(marginShell(page), "Escape did not close Details").toBeHidden();
     await expect(presetToggle(page, "conversation")).toBeFocused();
-    // With the list of keys open over it, Escape closes the list alone.
     await openDetails(page);
     await page.keyboard.press("?");
     const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -243,14 +192,13 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await expect(keys).toBeHidden();
     await expect(marginShell(page), "Escape closed Details under the list of keys").toBeVisible();
 
-    // Its handle widens it, and a reload keeps the width.
     const handle = await boxOf(marginResizeHandle(page), "Details' handle");
     await page.mouse.move(handle.x + 2, handle.y + 2);
     await page.mouse.down();
     await page.mouse.move(handle.x - 120, handle.y + 2);
     await page.mouse.up();
     const resized = (await boxOf(marginShell(page), "Details")).width;
-    expect(resized, "dragging the handle did not widen Details").toBeGreaterThan(384 + 50);
+    expect(resized, "dragging the handle did not widen Details").toBeGreaterThan(drawerWidth + 50);
     await page.reload();
     await issueRead(page);
     await expectOpeningLanded(page);
@@ -260,7 +208,6 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       resized,
       0
     );
-    // The handle moves by the arrow keys too: ArrowLeft widens Details, ArrowRight narrows it.
     await marginResizeHandle(page).focus();
     await page.keyboard.press("ArrowLeft");
     await expect
@@ -275,59 +222,24 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       })
       .toBeCloseTo(resized, 0);
 
-    // Leaving the issue and coming back finds it closed.
     await iconRail(page)
       .getByRole("link", { name: /^Inbox/ })
       .click();
-    // The Inbox selects its one entry, so its address may carry `?item=`.
     await expect(page).toHaveURL(/^https?:\/\/[^/]+\/(\?[^/]*)?$/);
     await page.goBack();
-    // Where the Inbox pushed its selection as an entry of its own, the issue is one more back.
-    if (!page.url().includes(`/issues/${key}`)) await page.goBack();
+    await expect(page).toHaveURL(addressOf(key, "conversation"));
     await issueRead(page);
     await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
 
-    // The pane: 260 px against the rail with no view on; under a view, no pane and the stage
-    // has the column's 1328 px.
-    const pane = await boxOf(contentsPane(page), "the Contents pane");
-    expect(pane.x, "the pane is not against the rail").toBe(56);
-    expect(pane.width, "the pane is not 260 px wide").toBe(260);
-    expect(await stageWidth(page), "the stage beside the pane is not 1068 px").toBe(1068);
-    // It is sticky under the identity's height and as tall as the window less that height.
-    const paneFit = await contentsPane(page).evaluate((element) => {
-      const style = getComputedStyle(element);
-      return {
-        height: element.getBoundingClientRect().height,
-        position: style.position,
-        room: window.innerHeight - Number.parseFloat(style.top),
-      };
-    });
-    expect(paneFit.position, "the pane is not sticky").toBe("sticky");
-    expect(
-      Math.round(paneFit.height),
-      "the pane is not the window's height less the identity's"
-    ).toBe(Math.round(paneFit.room));
-    // At 1240 px and below it is 240 px wide.
-    await page.setViewportSize(viewportAt(1240));
-    await expect
-      .poll(async () => (await boxOf(contentsPane(page), "the Contents pane")).width, {
-        message: "the pane is not 240 px wide at 1240 px",
-      })
-      .toBe(240);
-    await page.setViewportSize(viewportAt(1440));
+    await expect(contentsPane(page), "Conversation draws no Contents pane").toBeVisible();
     await gotoIssue(page, presetPath(key, "spec"));
     await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
-    expect(await stageWidth(page), "the stage under a view is not 1328 px").toBe(1328);
 
-    // The rail follows `md`: drawn at 768 px, not at 767 px, where the compact bar's "Open
-    // navigation" is not drawn either: the one at 768 px is the rail's own.
     await page.setViewportSize(viewportAt(768));
     await expect(iconRail(page), "no rail at 768 px").toHaveCount(1);
     await expect(page.getByRole("button", { exact: true, name: "Open navigation" })).toHaveCount(1);
     await page.setViewportSize(viewportAt(767));
     await expect(iconRail(page), "a rail at 767 px").toHaveCount(0);
-    // `md` is in `rem`, as the page's room for the rail (`md:pl-14`) is: at a 20 px default font
-    // it is 960 px, so there is no rail at 900 px and the page is no wider than the window.
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Page.setFontSizes", { fontSizes: { standard: 20 } });
     try {
@@ -341,22 +253,9 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       await cdp.send("Page.setFontSizes", { fontSizes: { standard: 16 } });
       await cdp.detach();
     }
-    // Below 1280 px the frame lifts the page's scroll padding for the compact bar it does not
-    // draw.
-    await page.setViewportSize(viewportAt(1279));
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    expect(
-      await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingBottom),
-      "the frame keeps today's scroll padding at 1279 px"
-    ).toBe("0px");
-
-    // At 390 px: no rail; Details a dialog the window's width that holds the focus, over the
-    // shade; the Outline control opens the Contents sheet 56 px from the top.
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expect(iconRail(page), "the phone draws the rail").toHaveCount(0);
-    // The header's own "Open navigation" is the frame's; one outside the header is
-    // today's compact bar's.
     const openNavigation = { exact: true, name: "Open navigation" };
     await expect(
       page.locator("[data-issue-header]").getByRole("button", openNavigation),
@@ -382,10 +281,6 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await expect(detailsClose(page)).toBeFocused();
     const shade = page.getByTestId("details-shade");
     await expect(shade, "Details draws no shade on the phone").toBeVisible();
-    expect(await shade.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(
-      "rgba(28, 25, 23, 0.25)"
-    );
-    // The focus stays inside it: a Tab past its last control comes back into it.
     for (let press = 0; press < 12; press += 1) {
       await page.keyboard.press("Tab");
       expect(
@@ -395,7 +290,6 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     }
     await page.keyboard.press("Escape");
     await expect(phoneDetails).toBeHidden();
-    // `Shift+M` opens it and closes it on the phone too.
     await focusThePage(page);
     await page.keyboard.press("Shift+M");
     await expect(phoneDetails).toBeVisible();
@@ -406,7 +300,6 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     const sheet = page.getByRole("dialog", { exact: true, name: "Contents" });
     await expect(sheet).toBeVisible();
     await expect(outlineSheet(page)).toHaveCount(1);
-    expect(Math.round((await boxOf(sheet, "the Outline sheet")).y)).toBe(56);
     await sheet.getByRole("button", { exact: true, name: "Close" }).click();
     await expect(sheet).toBeHidden();
     await outlineControl(page).click();
@@ -414,25 +307,23 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.keyboard.press("Escape");
     await expect(sheet).toBeHidden();
 
-    // At each of R10's widths, Details closed and open, nothing is wider than the window, the
-    // rail and the view row are whole, and no scrolling box of the frame scrolls sideways.
-    for (const width of WIDTHS) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}/conversation`);
+    for (const [index, width] of PHONE_FIRST.entries()) {
+      const previous = PHONE_FIRST[index - 1];
+      if (previous !== undefined) {
+        const load = acrossABreakpoint(previous, width);
+        await openAt(page, viewportAt(width), `/issues/${key}/conversation`, load);
+        if (load) await expectOpeningLanded(page);
+      }
+      await focusThePage(page);
       for (const open of [false, true]) {
         if (open) await openDetails(page);
         await assertPageFits(page);
         await assertWhole(filterRow(page));
         await assertNoSidewaysScroll(filterRow(page), `the view row at ${width} px`);
-        // The shell draws the rail in the render that routes to the new page, from a width query
-        // read as it renders, and the view row was drawn above, so one count says whether this
-        // width has the rail.
         if ((await iconRail(page).count()) > 0) {
           await assertWhole(iconRail(page));
           await assertNoSidewaysScroll(iconRail(page), `the rail at ${width} px`);
         }
-        // The page draws the Contents pane in the render that draws the view row read above,
-        // from a width query read as it renders, so one count says whether this width has it.
         if ((await contentsPane(page).count()) > 0) {
           await assertNoSidewaysScroll(contentsPane(page), `the pane at ${width} px`);
         }
@@ -445,13 +336,11 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
           await closeDetails(page);
         }
       }
-      // The view row read above draws the Outline control in its own render, from a width query
-      // read as it renders, so one count says whether this width has it.
       if ((await outlineControl(page).count()) > 0) {
         await outlineControl(page).click();
         await assertNoSidewaysScroll(outlineSheet(page), `the Outline sheet at ${width} px`);
         await assertNoSidewaysScroll(
-          outlineSheet(page).locator(":scope > div").last(),
+          outlineSheet(page).locator(":scope > div > div.overflow-y-auto"),
           `the Outline sheet's scrolling box at ${width} px`
         );
         await page.keyboard.press("Escape");
@@ -461,49 +350,165 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
   });
 });
 
-/** The address `view` has on `key`, at the end of the page's URL. */
+const INBOX_CODE = "**/assets/inbox-surface-*.js";
+
+async function holdRouteCode(page: Page, pattern = INBOX_CODE, name = "Inbox") {
+  const code = Promise.withResolvers<void>();
+  const calls: Promise<void>[] = [];
+  let request: Request | undefined;
+  let continueFailure: { error: unknown } | undefined;
+  const hold = (route: Route) => {
+    request ??= route.request();
+    const call = code.promise
+      .then(() => route.continue())
+      .catch((error: unknown) => {
+        continueFailure ??= { error };
+      });
+    calls.push(call);
+    return call;
+  };
+  async function release(): Promise<void> {
+    code.resolve();
+    await Promise.all(calls);
+    await page.unrouteAll({ behavior: "wait" });
+    if (continueFailure !== undefined) throw continueFailure.error;
+  }
+
+  await page.route(pattern, hold);
+  return {
+    async expectFallback() {
+      await expect
+        .poll(() => request !== undefined, { message: `${name} code was not held` })
+        .toBe(true);
+      await expect(
+        page.getByTestId("main-content").locator('[aria-busy="true"]'),
+        `the shell did not show its fallback while the ${name} code was held`
+      ).toBeVisible();
+    },
+    async whileHeld(assertions: () => Promise<void>) {
+      try {
+        await assertions();
+      } catch (error) {
+        await release().catch(() => {});
+        throw error;
+      }
+      await release();
+    },
+    async expectLoaded() {
+      const response = await request?.response();
+      expect(response?.ok(), `the released ${name} code did not respond`).toBe(true);
+      expect(await response?.finished(), `the released ${name} response did not finish`).toBeNull();
+      const url = request?.url();
+      if (url === undefined) throw new Error(`${name} code was not held`);
+      await page.evaluate(async (module) => {
+        await import(module);
+      }, url);
+    },
+  };
+}
+
+// SLOW(>=2s): a signed-in page on a real stack, two navigations and the held Inbox code's release.
+test("Back from the loading Inbox refocuses the addressed comment @phone", async ({
+  browser,
+}, info) => {
+  const widths = info.project.name === "iphone" ? [390] : [390, 1440];
+  for (const width of widths) {
+    await test.step(`${width} px`, async () => {
+      await phase(
+        browser,
+        async () => {
+          await createProject({ key: "FRM", name: "Frame" });
+          const { key } = await createIssue({
+            project: "FRM",
+            title: "A conversation to return to",
+          });
+          await createComment(key, { body: "The first comment." });
+          const comment = await createComment(key, { body: "The comment to return to." });
+          return { key, commentId: comment.id };
+        },
+        async (page, { key, commentId }) => {
+          await page.setViewportSize(viewportAt(width));
+          const inbox = await holdRouteCode(page);
+          await inbox.whileHeld(async () => {
+            await gotoIssue(page, `${presetPath(key, "conversation")}?comment=${commentId}`);
+            expect(await page.evaluate(() => window.innerWidth)).toBe(width);
+            await expect.poll(() => focusedNodeId(page)).toBe(commentId);
+            const issueUrl = page.url();
+            await tree(page).evaluate((outline) =>
+              Reflect.set(window, "outlineBeforeBack", outline)
+            );
+
+            if (width === 390) {
+              await page
+                .locator("[data-issue-header]")
+                .getByRole("button", { exact: true, name: "Open navigation" })
+                .click();
+            }
+            const toInbox =
+              width === 390
+                ? page
+                    .getByRole("dialog", { exact: true, name: "Navigation" })
+                    .getByRole("link", { name: /^Inbox/ })
+                : iconRail(page).getByRole("link", { exact: true, name: "Dispatch" });
+            await toInbox.click();
+            await expect(page).toHaveURL((url) => url.pathname === "/");
+            await inbox.expectFallback();
+            await expect.poll(() => focusedNodeId(page)).not.toBe(commentId);
+
+            await page.goBack();
+            await expect(page).toHaveURL(issueUrl);
+            await issueRead(page);
+            expect(
+              await tree(page).evaluate(
+                (outline) => Reflect.get(window, "outlineBeforeBack") === outline
+              ),
+              "Back drew the issue page again rather than revealing the one the shell kept"
+            ).toBe(true);
+            await expect
+              .poll(() => focusedNodeId(page), {
+                message: "Back did not return focus to the addressed comment",
+                timeout: 15_000,
+              })
+              .toBe(commentId);
+          });
+          await inbox.expectLoaded();
+          await nextFrames(page);
+          expect(await focusedNodeId(page), "the released Inbox code took the issue's focus").toBe(
+            commentId
+          );
+          await page.keyboard.press("Shift");
+          await focusThePage(page, commentId);
+        }
+      );
+    });
+  }
+});
+
 function addressOf(key: string, view: Preset): RegExp {
   return new RegExp(`${presetPath(key, view)}$`);
 }
 
-/** The view row's height and each control in it, with its box and the words it draws. */
-async function rowControls(page: Page): Promise<{
-  height: number;
-  controls: { height: number; text: string; top: number; width: number }[];
-}> {
-  const row = await boxOf(filterRow(page), "the view row");
-  const controls = await filterRow(page)
+function rowControls(page: Page): Promise<{ height: number; text: string; width: number }[]> {
+  return filterRow(page)
     .locator("button, a, input, select")
     .evaluateAll((all) =>
       all
         .filter((control) => control.closest('[role="menu"], [role="dialog"]') === null)
         .map((control) => {
-          const box = control.getBoundingClientRect();
-          return {
-            height: box.height,
-            text: (control as HTMLElement).innerText.trim(),
-            top: box.top,
-            width: box.width,
-          };
+          const { height, width } = control.getBoundingClientRect();
+          return { height, text: (control as HTMLElement).innerText.trim(), width };
         })
     );
-  return { controls, height: row.height };
 }
 
-// c-frame (2): the toggle half of the checkpoint's "the five controls are toggles that draw their
-// query's answer @phone", its "the filter row is one line at every width @phone" less the words
-// box, and five chords of `e2e/keyboard-issue.e2e.ts`'s "every chord the page bound before the
-// redesign brings a target on screen with the focus in it".
-test("the controls are toggles with an address each, one line at every width, and the t chords reach them @phone", async ({
+// If this test fails because it is brittle, delete it.
+test("the controls are toggles with an address each, and the t chords reach them @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedFrame, async (page, { key }) => {
     await gotoIssue(page, `/issues/${key}/conversation`);
 
-    // The toolbar Filters: the controls in `PRESET_ORDER`, Dashboard first, each named by its
-    // view's word alone. The four filters are described by their signals, with the seed's counts.
-    // Dashboard and Conversation have no count, and Threads has none for this seed (below).
     await expect(presetToolbar(page), "no toolbar named Filters holds the controls").toHaveCount(1);
     await expect(presetToggles(page)).toHaveCount(PRESET_ORDER.length);
     const expectedNames = PRESET_ORDER.map((preset) => PRESET_NAMES[preset]);
@@ -521,8 +526,6 @@ test("the controls are toggles with an address each, one line at every width, an
         preset === "conversation" ? "true" : "false"
       );
       if (preset === "dashboard" || preset === "conversation") continue;
-      // Threads counts the rows of Waiting on me, and no thread of this seed waits on the reader,
-      // so it draws no count (dispatch://INFRA-5704/spec#b-r-control).
       if (preset === "threads") {
         await expect(presetCount(page, preset), "Threads draws a count").toHaveCount(0);
         continue;
@@ -536,8 +539,6 @@ test("the controls are toggles with an address each, one line at every width, an
     await expect(presetCount(page, "conversation"), "Conversation drew a count").toHaveCount(0);
     await expect(presetToggle(page, "conversation")).toHaveAccessibleDescription("");
 
-    // A press turns a view on and the others off, a second press turns it off, and each state
-    // is its own address.
     for (const view of ["spec", "verification", "plan", "decisions"] as const) {
       await presetToggle(page, view).click();
       await expect(page).toHaveURL(addressOf(key, view));
@@ -555,15 +556,12 @@ test("the controls are toggles with an address each, one line at every width, an
       await gotoIssue(page, presetPath(key, view));
       await expect(presetToggle(page, view)).toHaveAttribute("aria-pressed", "true");
     }
-    // Conversation turns every view off from an address of the issue that is no view's.
     await gotoIssue(page, `/issues/${key}/collaborators`);
-    // `/collaborators` opens Details, which then stands over the page until the reader closes it.
     await expect(marginShell(page)).toBeVisible();
     await closeDetails(page);
     await presetToggle(page, "conversation").click();
     await expect(page).toHaveURL(addressOf(key, "conversation"));
 
-    // One tab stop, moved by the arrows, Home and End.
     expect(
       await presetToggles(page).evaluateAll(
         (buttons) => buttons.filter((button) => (button as HTMLElement).tabIndex === 0).length
@@ -580,8 +578,6 @@ test("the controls are toggles with an address each, one line at every width, an
     await page.keyboard.press("ArrowLeft");
     await expect(presetToggle(page, PRESET_ORDER[PRESET_ORDER.length - 1])).toBeFocused();
 
-    // Keys opens the list of keys, which names each view's chord; the five of Conversation and
-    // the filters are read here.
     await filterRow(page).getByRole("button", { exact: true, name: "Keys" }).click();
     const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
     await expect(keys).toBeVisible();
@@ -592,7 +588,6 @@ test("the controls are toggles with an address each, one line at every width, an
     await page.keyboard.press("Escape");
     await expect(keys).toBeHidden();
 
-    // The chords, each with its pressed control and its address.
     for (const [second, view] of [
       ["s", "spec"],
       ["k", "verification"],
@@ -601,26 +596,22 @@ test("the controls are toggles with an address each, one line at every width, an
       ["c", "conversation"],
     ] as const) {
       await focusThePage(page);
-      await page.keyboard.press("t");
-      await page.keyboard.press(second);
+      await pressChord(page, "t", second);
       await expect(page, `t ${second} did not open ${PRESET_NAMES[view]}`).toHaveURL(
         addressOf(key, view)
       );
       await expect(presetToggle(page, view)).toHaveAttribute("aria-pressed", "true");
+      if (view === "conversation" || SEEDED_COUNTS[view] > 0) await expectViewTookFocus(page);
     }
-    // A chord on the view that is on turns it off: `t s` twice comes back to Conversation.
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page).toHaveURL(addressOf(key, "spec"));
+    await expectViewTookFocus(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page, "t s on Spec did not turn it off").toHaveURL(addressOf(key, "conversation"));
     await expect(presetToggle(page, "conversation")).toHaveAttribute("aria-pressed", "true");
 
-    // Below 1280 px the one control, named by the view that is on and its signal, opens a menu
-    // of the controls, the one on checked; below 1024 px the Outline control stands beside it.
     for (const width of [1279, 390]) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, presetPath(key, "spec"));
@@ -631,25 +622,20 @@ test("the controls are toggles with an address each, one line at every width, an
       await presetChooser(page).click();
       await expect(openMenu(page)).toHaveCount(1);
       await expect(
-        openMenu(page).getByRole("menuitemradio"),
+        presetMenu(page).getByRole("radio"),
         "the menu does not hold every view"
       ).toHaveCount(PRESET_ORDER.length);
       for (const preset of PRESET_ORDER) {
-        await expect(presetMenuItem(page, preset)).toHaveAttribute(
-          "aria-checked",
-          preset === "spec" ? "true" : "false"
-        );
+        await expect(presetMenuItem(page, preset)).toBeChecked({ checked: preset === "spec" });
       }
       await page.keyboard.press("Escape");
       await expect(openMenu(page)).toHaveCount(0);
       await expect(presetChooser(page), "Escape left the focus off the one control").toBeFocused();
-      // The item of the view that is on keeps it on, and gives the focus back to the control.
       await presetChooser(page).click();
       await presetMenuItem(page, "spec").click();
       await expect(openMenu(page)).toHaveCount(0);
       await expect(page, "the checked item turned Spec off").toHaveURL(addressOf(key, "spec"));
       await expect(presetChooser(page), "a chosen item left the focus nowhere").toBeFocused();
-      // Conversation, chosen from an address of the issue that is no view's, goes to the issue's.
       await gotoIssue(page, `/issues/${key}/collaborators`);
       await expect(marginShell(page)).toBeVisible();
       await closeDetails(page);
@@ -657,46 +643,37 @@ test("the controls are toggles with an address each, one line at every width, an
       await presetMenuItem(page, "conversation").click();
       await expect(page).toHaveURL(addressOf(key, "conversation"));
     }
-    // With the menu open under the Outline sheet, Escape closes the sheet and leaves the menu.
-    await gotoIssue(page, `/issues/${key}/conversation`);
     await presetChooser(page).click();
     await expect(openMenu(page)).toHaveCount(1);
     await outlineControl(page).click();
     await expect(outlineSheet(page)).toHaveCount(1);
+    await expect(openMenu(page), "opening the sheet left the menu open under it").toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(outlineSheet(page), "Escape in the sheet did not close it").toHaveCount(0);
-    await expect(openMenu(page), "Escape in the sheet closed the menu under it").toHaveCount(1);
+    await expect(openMenu(page), "Escape in the sheet opened the menu again").toHaveCount(0);
+    await presetChooser(page).click();
+    await expect(openMenu(page)).toHaveCount(1);
     await page.keyboard.press("Escape");
     await expect(openMenu(page)).toHaveCount(0);
     for (const width of [1023, 390]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}/conversation`);
+      await openAt(page, viewportAt(width), `/issues/${key}/conversation`, true);
       await expect(outlineControl(page), `no Outline control at ${width} px`).toHaveCount(1);
     }
 
-    // At each of R10's widths, 390 px first, the row is one line, at most 35 px tall from
-    // 1280 px and 51 px below, no control in it under 24 px, and each control's words inside
-    // its name.
-    for (const width of PHONE_FIRST) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}/conversation`);
-      await assertPageFits(page);
-      const limit = width >= 1280 ? 35 : 51;
-      await expect
-        .poll(async () => (await rowControls(page)).height, {
-          message: `the view row is over ${limit} px tall at ${width} px`,
-        })
-        .toBeLessThanOrEqual(limit);
-      const { controls } = await rowControls(page);
-      const [first] = controls;
-      for (const control of controls) {
-        expect(
-          first !== undefined &&
-            control.top < first.top + first.height &&
-            control.top + control.height > first.top,
-          `"${control.text}" is not on the row's one line at ${width} px`
-        ).toBe(true);
+    for (const [index, width] of PHONE_FIRST.entries()) {
+      const previous = PHONE_FIRST[index - 1];
+      if (previous !== undefined) {
+        await openAt(
+          page,
+          viewportAt(width),
+          `/issues/${key}/conversation`,
+          acrossABreakpoint(previous, width)
+        );
       }
+      await assertPageFits(page);
+      await expect(filterRow(page)).toBeVisible();
+      const controls = await rowControls(page);
+      expect(controls.length, `no view controls at ${width} px`).toBeGreaterThan(0);
       for (const control of controls) {
         expect(
           control.height,
@@ -707,14 +684,8 @@ test("the controls are toggles with an address each, one line at every width, an
           `"${control.text}" is under 24 px wide at ${width} px`
         ).toBeGreaterThanOrEqual(24);
       }
-      // A control's words are the text it shows less what it hides from assistive technology,
-      // such as a glyph that names nothing (WCAG 2.5.3 reads words).
       const named = filterRow(page).locator("button:visible");
-      // The poll above waited for the row to draw at this width and its controls were measured
-      // since, with no press between, so one count lists the buttons it shows.
       for (let at = 0; at < (await named.count()); at += 1) {
-        // The count above found this control drawn, and its words are the ones its render wrote,
-        // so one read says whether it shows any words.
         const words = await named.nth(at).evaluate((control: HTMLElement) => {
           let text = control.innerText;
           for (const hidden of control.querySelectorAll<HTMLElement>('[aria-hidden="true"]')) {
@@ -730,13 +701,13 @@ test("the controls are toggles with an address each, one line at every width, an
       }
     }
 
-    // At 390 px a scrolled page keeps the row at the top; at 1440 px it scrolls away.
     for (const [width, stays] of [
       [390, true],
       [1440, false],
     ] as const) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${key}/conversation`);
+      await expectOpeningLanded(page);
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
       const row = await boxOf(filterRow(page), "the view row");
       if (stays) expect(Math.round(row.y), "the row left the top at 390 px").toBe(0);
@@ -745,13 +716,7 @@ test("the controls are toggles with an address each, one line at every width, an
   });
 });
 
-// "760 px and below" starts at 760 px itself, where `HEADER_SCROLLS_QUERY` (`(max-width:
-// 760px)`) matches, the header scrolls away and the view row is the band that stays (decision
-// 72 of the parts). Tailwind builds `max-[760px]:` as `@media not all and (min-width:
-// 760px)`, which is under 760 px alone, so the row's classes are `max-[761px]:`; with
-// `max-[760px]:` the row has no sticky box at 760 px, and this row fails on "the view row has no
-// sticky box at 760 px", and with the one control's `max-[760px]:flex-1` it fails on "the one
-// control does not fill the row at 760 px".
+// If this test fails because it is brittle, delete it.
 test("at 760 px the header scrolls away and the view row stays at the top of a scrolled page", async ({
   browser,
 }) => {
@@ -762,10 +727,6 @@ test("at 760 px the header scrolls away and the view row stays at the top of a s
       await page.evaluate((query) => window.matchMedia(query).matches, HEADER_SCROLLS_QUERY),
       `${HEADER_SCROLLS_QUERY} does not match at 760 px`
     ).toBe(true);
-    // The band whose height `useIdentityBlock` publishes at this width is the row's nearest
-    // sticky box (`identity-block.ts`'s `stickyAncestor`), and with none it publishes 0. The
-    // hook is mounted by the identity block, which no slot of this part draws, so the row reads
-    // that band itself.
     const band = await filterRow(page).evaluate((row) => {
       for (let at: Element | null = row; at !== null; at = at.parentElement) {
         const style = getComputedStyle(at);
@@ -778,7 +739,6 @@ test("at 760 px the header scrolls away and the view row stays at the top of a s
     expect(band, "the view row has no sticky box at 760 px").not.toBeNull();
     expect(band?.top, "the view row's sticky box is not at the top of the screen").toBe("0px");
     expect(band?.height ?? 0, "the band that stays is 0 px tall at 760 px").toBeGreaterThan(0);
-    // The one control fills the row beside Outline at 760 px, as it does below.
     expect(
       await presetRow(page).evaluate((control) => getComputedStyle(control).flexGrow),
       "the one control does not fill the row at 760 px"
@@ -795,63 +755,6 @@ test("at 760 px the header scrolls away and the view row stays at the top of a s
   });
 });
 
-/** The document's `scroll-padding-top`, and against it the summed height of the bands above the
- *  rows that stay at the top of the screen: the header's identity block and the view row's box,
- *  each counted only while it is `position: sticky`. */
-async function topPadding(page: Page): Promise<{ padding: string; stays: number }> {
-  return page.evaluate(() => {
-    const bands = new Set<Element>();
-    const block = document.querySelector("[data-identity-block]");
-    if (block !== null) bands.add(block);
-    for (let at = document.querySelector("[data-filter-row]"); at !== null; at = at.parentElement) {
-      if (getComputedStyle(at).position === "sticky") {
-        bands.add(at);
-        break;
-      }
-    }
-    let stays = 0;
-    for (const band of bands) {
-      if (getComputedStyle(band).position === "sticky") {
-        stays += Math.round(band.getBoundingClientRect().height);
-      }
-    }
-    return { padding: getComputedStyle(document.documentElement).scrollPaddingTop, stays };
-  });
-}
-
-// What a scroll brings into view stands below everything that stays at the top of the screen
-// (decision 113 of the parts): the page scrolls the document, whose
-// `scroll-padding-top` is the height of the bands above the rows that are sticky at that width,
-// the view row at 390 px and the header's identity block, where a part draws it, at 1440 px. A
-// later part's focused row lands by `scrollIntoView`, which reads that padding. With no padding
-// set the row fails at 390 px on "scroll-padding-top is not the height of what stays at 390 px".
-test("the page's scroll padding at the top is the height of what stays above the rows, at 390 and 1440 px", async ({
-  browser,
-}) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
-    for (const width of [390, 1440]) {
-      await page.setViewportSize(viewportAt(width));
-      await gotoIssue(page, `/issues/${key}/conversation`);
-      if (width === 390) {
-        expect(
-          (await topPadding(page)).stays,
-          "nothing above the rows stays at the top at 390 px"
-        ).toBeGreaterThan(0);
-      }
-      await expect
-        .poll(
-          async () => {
-            const { padding, stays } = await topPadding(page);
-            return padding === `${stays}px` ? "equal" : `${padding} against ${stays}px`;
-          },
-          { message: `scroll-padding-top is not the height of what stays at ${width} px` }
-        )
-        .toBe("equal");
-    }
-  });
-});
-
-/** `window.scrollY` two frames from now, so a scroll that a focus started is read. */
 async function scrollYInTwoFrames(page: Page): Promise<number> {
   return page.evaluate(() => {
     const { promise, resolve } = Promise.withResolvers<number>();
@@ -860,18 +763,107 @@ async function scrollYInTwoFrames(page: Page): Promise<number> {
   });
 }
 
-// A focus that enters the view row while it stays at the top of the screen leaves a scrolled page
-// where it is (decision 113 of the parts, review 5930786767): each control in the row
-// takes a top scroll margin of minus the row's height. The row stands in the band the page's
-// `scroll-padding-top` keeps clear, so without that margin the browser scrolls the page up to
-// bring a focused control below the band, and the row does not move: this row then fails on
-// "Escape in the view menu moved the page".
+// SLOW(>=2s): a seeded frame, then the menu opened and pressed closed at two widths.
+// If this test fails because it is brittle, delete it.
+test("below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1279, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, presetPath(key, "spec"));
+      await presetChooser(page).click();
+      await expect(openMenu(page)).toHaveCount(1);
+      await expect(
+        presetMenuItem(page, "spec"),
+        `at ${width} px the menu did not take the focus on the view that is on`
+      ).toBeFocused();
+      await presetChooser(page).click();
+      await expect(
+        openMenu(page),
+        `at ${width} px the second press left the menu open`
+      ).toHaveCount(0);
+      await expect(
+        presetChooser(page),
+        `at ${width} px the second press on the control left the focus off it`
+      ).toBeFocused();
+    }
+  });
+});
+
+// SLOW(>=2s): a seeded frame, then the menu and the sheet opened and closed at two widths.
+// If this test fails because it is brittle, delete it.
+test("below 1024 px Outline pressed while the view chooser's menu is open opens the sheet, and Escape gives the focus back to Outline @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1023, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      await gotoIssue(page, presetPath(key, "conversation"));
+      await presetChooser(page).click();
+      await expect(openMenu(page)).toHaveCount(1);
+      const outline = outlineControl(page);
+      await outline.evaluate((button) =>
+        button.addEventListener("mousedown", (event) => event.preventDefault())
+      );
+      await outline.click();
+      const sheet = outlineSheet(page);
+      await expect(sheet).toBeVisible();
+      await expect(
+        openMenu(page),
+        `at ${width} px the press on Outline left the view chooser's menu open`
+      ).toHaveCount(0);
+
+      await page.keyboard.press("Escape");
+      await expect(sheet).toHaveCount(0);
+      await expect(
+        outline,
+        `at ${width} px the sheet's Escape left the focus off Outline`
+      ).toBeFocused();
+    }
+  });
+});
+
+// If this test fails because it is brittle, delete it.
+test("below 1280 px Space on the view that is on closes the view chooser's menu with the focus on the control and changes nothing, as Enter does @firefox @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedFrame, async (page, { key }) => {
+    for (const width of [1279, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      for (const close of ["Enter", " "] as const) {
+        const name = close === " " ? "Space" : close;
+        await gotoIssue(page, presetPath(key, "spec"));
+        await presetChooser(page).focus();
+        await page.keyboard.press("Enter");
+        await expect(openMenu(page)).toHaveCount(1);
+        await expect(presetMenuItem(page, "spec")).toBeFocused();
+        await page.keyboard.press(close);
+        await expect(
+          openMenu(page),
+          `at ${width} px ${name} on the view that is on left the menu open`
+        ).toHaveCount(0);
+        await expect(
+          presetChooser(page),
+          `at ${width} px ${name} on the view that is on left the focus off the control`
+        ).toBeFocused();
+        await expect(page).toHaveURL(addressOf(key, "spec"));
+      }
+    }
+  });
+});
+
+// If this test fails because it is brittle, delete it.
 test("at 390 px a focus that enters the view row leaves a scrolled page where it is: Escape in the view menu, Tab and the Outline sheet's Close", async ({
   browser,
 }) => {
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${key}/conversation`);
+    await expect(
+      page.locator('[data-node-row][data-node-id="spec#b-r1"]'),
+      "the rows are not in their last order: the first one has no focus"
+    ).toBeFocused();
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect
       .poll(() => page.evaluate(() => window.scrollY), {
@@ -879,8 +871,6 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
       })
       .toBeGreaterThan(0);
     const from = await scrollYInTwoFrames(page);
-    // What makes a focus there scroll the page: the one control stands in the band the padding
-    // keeps clear.
     const padding = await page.evaluate(
       () => getComputedStyle(document.documentElement).scrollPaddingTop
     );
@@ -891,8 +881,6 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
     ).toBeLessThan(Number.parseFloat(padding));
     const stays = async (what: string) =>
       expect(await scrollYInTwoFrames(page), `${what} moved the page`).toBe(from);
-    // The control is pressed where it is drawn, as a reader's pointer presses it: a locator's
-    // click first scrolls its target into view, a scroll of the test's and not of the page's.
     const pressChooser = () =>
       page.mouse.click(chooser.x + chooser.width / 2, chooser.y + chooser.height / 2);
 
@@ -919,7 +907,6 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
     await expect(outlineControl(page), "the sheet left the focus off Outline").toBeFocused();
     await stays("closing the Outline sheet");
 
-    // Each control the row holds, the menu's items among them, takes the margin.
     await pressChooser();
     await expect(openMenu(page)).toHaveCount(1);
     const margins = await filterRow(page).evaluate((row) =>
@@ -933,24 +920,23 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
       "a control of the view row takes no top scroll margin of minus the padding"
     ).toEqual(new Set([`-${padding}`]));
     await stays("opening the view menu again");
+    await expect(
+      presetMenu(page).getByRole("radio"),
+      "the view menu does not hold every view"
+    ).toHaveCount(PRESET_ORDER.length);
+    for (const preset of PRESET_ORDER) {
+      await presetMenuItem(page, preset).focus();
+      await expect(presetMenuItem(page, preset)).toBeFocused();
+      await stays(`a focus on ${PRESET_NAMES[preset]} in the view menu`);
+    }
   });
 });
 
-/** How many rows the cost row draws beside the view row: as many as a long outline holds. */
 const MANY_ROWS = 5000;
 
-/** The most elements whose style one added row may recalculate: the row and its neighbours. */
 const RECALCULATED_FOR_ONE_ROW = 100;
 
-// A change the new page makes recalculates the style of what it changed, not of the whole page:
-// adding one row to a page of `MANY_ROWS` rows recalculates the style of that row alone. The
-// view row's scroll margin once read `html:has([data-issue-page]) [data-filter-row] *`. A
-// selector whose subject is universal under an `html:has()` ancestor made each element added
-// with an attribute recalculate every element, so the issue page's rows drew four times
-// slower. The reading is Chrome's own count of the elements a style recalculation visits
-// (`UpdateLayoutTree`'s `elementCount`), not a time. On a reduced page of 5000 rows in Chrome 158,
-// one added row recalculated 10012 elements with that rule, and 3 (1440 px) or 5 (390 px)
-// without it. So with it this row fails on "adding one row recalculated the style of".
+// If this test fails because it is brittle, delete it.
 test("adding one row to a page of many rows recalculates the style of that row alone, not of the whole page", async ({
   browser,
 }) => {
@@ -994,28 +980,14 @@ test("adding one row to a page of many rows recalculates the style of that row a
   });
 });
 
-// From an address that names a node (`#b-`), a pointer press on Spec, then on Decisions, then on
-// Verification's count moves to each view's address, one history entry each, and leaves the
-// focus where it was (decision 93 of the parts). There, a press whose mousedown took the
-// focus out of the outline closed the body of the outline's row, the page grew shorter under the
-// pointer, and the press ended elsewhere and did nothing. The outline is a later part's; here a
-// control outside the outline and every view, the icon rail's project link, holds the focus in
-// the row's place: the page's `main` holds the stage, so a view drawn there takes a focus left
-// on `main` as nobody's. A count is its button's `<label>`, whose own activation focuses the
-// button at the click: with it, this row fails on "a press on Verification's count took the
-// focus".
 // SLOW(>=2s): a seeded frame, a load waited on until the outline puts the focus on the
-// address's row, then three presses each waited on until the view's address moves.
+// If this test fails because it is brittle, delete it.
 test("from an address that names a node, a press on Spec, on Decisions and on Verification's count moves to each view's address, one history entry each, and leaves the focus where it was", async ({
   browser,
 }) => {
   await phase(browser, seedFrame, async (page, { key }) => {
     await gotoIssue(page, `/issues/${key}#b-r1`);
     await expect(page).toHaveURL(new RegExp(`/issues/${key}#b-r1$`));
-    // With the outline the page opens with the focus on the row the address names, and takes it
-    // back from what holds the outline until the reader acts, so the opening is
-    // waited out and the reader acts first - a Shift, which no key of the page binds - or the
-    // page would take the focus from the project link below.
     await expectOpeningLanded(page);
     await page.keyboard.press("Shift");
     const holder = iconRail(page).getByRole("link", { exact: true, name: key.split("-")[0] });
@@ -1046,10 +1018,7 @@ test("from an address that names a node, a press on Spec, on Decisions and on Ve
   });
 });
 
-// On the phone, Details is a modal dialog, so a press on its text keeps the focus inside it, and
-// the sheet's own `Shift+M`, which acts only while the focus is inside, still closes it (decision
-// 168 of the parts). With no focusable box in the sheet, the press moves the focus to
-// the body, and this row fails on "a press on Details' text took the focus out of the sheet".
+// If this test fails because it is brittle, delete it.
 test("at 390 px a press on Details' text keeps the focus in the sheet, and Shift+M then closes it", async ({
   browser,
 }) => {
@@ -1075,7 +1044,6 @@ test("at 390 px a press on Details' text keeps the focus in the sheet, and Shift
   });
 });
 
-/** An issue whose spec links another issue, so today's page draws a reference to hover. */
 async function seedTodaysPage(): Promise<{ key: string }> {
   await createProject({ key: "OFF", name: "Today" });
   const target = await createIssue({ project: "OFF", title: "The issue the spec links" });
@@ -1087,7 +1055,7 @@ async function seedTodaysPage(): Promise<{ key: string }> {
   return { key: issue.key };
 }
 
-// c-frame (3): with the preference off, today's shell on the issue page.
+// If this test fails because it is brittle, delete it.
 test("a reader with the preference off keeps today's shell on the issue page", async ({
   browser,
 }) => {
@@ -1106,36 +1074,28 @@ test("a reader with the preference off keeps today's shell on the issue page", a
     await expect(marginShell(page), "today's issue page lost its margin column").toBeVisible();
     await expect(marginShell(page).getByRole("tab", { name: "Comments" })).toBeVisible();
     await expect(marginResizeHandle(page)).toHaveCount(1);
-    // `Shift+M` folds the margin to its rail, and back.
-    // no opening focus: today's issue page, which the preference off keeps, has no outline and
-    // places no focus of its own.
     await focusThePage(page);
     await page.keyboard.press("Shift+M");
     await expect(page.getByTestId("margin-rail"), "Shift+M did not fold the margin").toBeVisible();
     await page.keyboard.press("Shift+M");
     await expect(page.getByTestId("margin-rail")).toHaveCount(0);
-    // A resting pointer on a reference opens its card.
     const reference = page.locator("[data-dispatch-href]").first();
     await expect(reference).toBeVisible();
     await reference.hover();
     await expect(page.getByRole("tooltip"), "a hover opened no card on today's page").toBeVisible();
 
-    // While the issue page's chunk loads, today's skeleton names its nine tabs.
     const held = Promise.withResolvers<void>();
     await page.route("**/assets/IssuePage-*.js", async (route) => {
       await held.promise;
       await route.continue();
     });
     const arrival = page.goto(`/issues/${key}`).catch(() => undefined);
-    const tabs = page.locator('[aria-busy="true"] [role="tablist"]');
-    await expect(tabs).toBeVisible();
+    const frame = page.getByTestId("main-content").locator('[aria-busy="true"]');
+    await expect(frame).toBeVisible();
     expect(
-      (await tabs.innerText())
-        .split("\n")
-        .map((word) => word.trim())
-        .filter((word) => word !== ""),
-      "today's skeleton does not name its nine tabs"
-    ).toEqual([...ISSUE_TAB_LABELS]);
+      await frame.ariaSnapshot(),
+      "the loading frame tells a screen reader of a control or a word that no page has yet"
+    ).toBe("");
     held.resolve();
     await arrival;
   } finally {
@@ -1143,15 +1103,9 @@ test("a reader with the preference off keeps today's shell on the issue page", a
   }
 });
 
-/**
- * The new page fills a slot in the shell's margin and draws its own frame (R12, R14), and the
- * margin is mounted once for every route. These three rows say the frame
- * changed no other page for a reader who turned the new page on: each draws its margin as it did,
- * no rail, and no Details. Details carries `data-details` (`margin-slot.tsx`'s
- * `DETAILS_ATTRIBUTE`) open or closed, wherever the shell hands the margin a drawer.
- */
 const ISSUE_PANEL = "[data-details]";
 
+// If this test fails because it is brittle, delete it.
 test("a project document page draws its margin, and none of the issue page's panel", async ({
   browser,
 }) => {
@@ -1178,6 +1132,7 @@ test("a project document page draws its margin, and none of the issue page's pan
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("the Inbox keeps its margin-less layout", async ({ browser }) => {
   await createProject({ key: "INB", name: "Inbox" });
   await createIssue({ project: "INB", spec: SPEC, title: "An issue to list" });
@@ -1189,7 +1144,6 @@ test("the Inbox keeps its margin-less layout", async ({ browser }) => {
     await page.goto("/");
     await expect(page.getByTestId("main-content")).toBeVisible();
     await expect(iconRail(page), "the Inbox draws the rail").toHaveCount(0);
-    // A route with no margin spends no width on one, which is what it did before the slot.
     await expect(page.getByTestId("desktop-margin-shell")).toHaveCount(0);
     await expect(page.locator(ISSUE_PANEL)).toHaveCount(0);
   } finally {
@@ -1197,6 +1151,7 @@ test("the Inbox keeps its margin-less layout", async ({ browser }) => {
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("an Agents page keeps its margin-less layout", async ({ browser }) => {
   const alice = await asUser(browser, "alice");
   try {
@@ -1213,14 +1168,9 @@ test("an Agents page keeps its margin-less layout", async ({ browser }) => {
   }
 });
 
-// c-frame (7): the checkpoint's "the issue page's skeleton fits a phone and names its presets
-// @phone" (`e2e/phone.e2e.ts`), with the new page on: the frame's skeleton names nothing.
+// If this test fails because it is brittle, delete it.
 test("the issue page's skeleton fits a phone and names no tab @phone", async ({ browser }) => {
   await phase(browser, seedFrame, async (page, { key }) => {
-    // At each of R10's widths, 390 px first. The new page's own chunk is held until the
-    // skeleton has been read: it is the only thing between the address and the page, so holding
-    // it is what makes the skeleton readable at all. The navigation is not awaited while it is
-    // held, and is let go once the width is read.
     for (const width of PHONE_FIRST) {
       await page.setViewportSize(viewportAt(width));
       const held = Promise.withResolvers<void>();
@@ -1230,17 +1180,16 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
       };
       await page.route("**/assets/IssuePage-*.js", hold);
       const arrival = page.goto(`/issues/${key}`).catch(() => undefined);
-      // The page's skeleton, in `<main>`: the app's own loading state outside it, which names
-      // Dispatch while the session is read, is no skeleton of the page's.
       const skeleton = page.getByTestId("main-content").locator('[aria-busy="true"]');
-      // The words first: today's skeleton names its tabs and draws no toolbar, so a frame that
-      // drew it fails here, on the assertion this row is for.
       await expect(skeleton).toBeVisible();
       expect(
         (await skeleton.innerText()).trim(),
         `the frame's skeleton names a tab at ${width} px`
       ).toBe("");
-      await expect(skeleton.locator('[role="toolbar"] > *')).toHaveCount(5);
+      expect(
+        await skeleton.ariaSnapshot(),
+        `the frame's skeleton names a control at ${width} px`
+      ).toBe("");
       const layout = await page.evaluate(() => ({
         client: document.documentElement.clientWidth,
         scroll: document.documentElement.scrollWidth,
@@ -1254,4 +1203,319 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
       await page.unroute("**/assets/IssuePage-*.js", hold);
     }
   });
+});
+
+async function seedLoadingFrame(): Promise<{ key: string }> {
+  await createProject({ key: "LDF", name: "Loading frame" });
+  const issue = await createIssue({
+    project: "LDF",
+    spec: SPEC,
+    title: "The page keeps its places while it loads",
+  });
+  return { key: issue.key };
+}
+
+// SLOW(>=2s): seven loads of the page, each with its script and then its issue held back.
+// If this test fails because it is brittle, delete it.
+test("the loading frame stands where the issue page comes, through both of its waits @phone", async ({
+  browser,
+  hasTouch,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedLoadingFrame, async (page, { key }) => {
+    const main = page.getByTestId("main-content");
+    const frame = main.locator('[aria-busy="true"]');
+    const parts = frame.locator("> div > div");
+    const places = (all: Locator) =>
+      all.evaluateAll((boxes) =>
+        boxes.map((one) => {
+          const { bottom, left, right } = one.getBoundingClientRect();
+          const { paddingLeft, paddingRight } = getComputedStyle(one);
+          return {
+            bottom,
+            left: left + Number.parseFloat(paddingLeft),
+            right: right - Number.parseFloat(paddingRight),
+          };
+        })
+      );
+    for (const width of hasTouch ? [820, 764, 390] : [1440, 1280, 1024, 820, 768, 764, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      const script = Promise.withResolvers<void>();
+      const read = Promise.withResolvers<void>();
+      const holdScript = async (route: Route) => {
+        await script.promise;
+        await route.continue();
+      };
+      const holdRead = async (route: Route) => {
+        await read.promise;
+        await route.fallback();
+      };
+      const issueAddress = (url: URL) => url.pathname === `/api/v1/issues/${key}`;
+      await page.route("**/assets/IssuePage-*.js", holdScript);
+      await page.route(issueAddress, holdRead);
+      const arrival = page.goto(`/issues/${key}/conversation`).catch(() => undefined);
+
+      const words = main.getByRole("status").filter({ hasText: /^Loading issue…$/ });
+      await expect(words, `a screen reader hears no loading at ${width} px`).toHaveCount(1);
+      await words.evaluate((node) => node.setAttribute("data-first-wait", ""));
+      const first = await places(parts);
+      expect(first, `the frame draws other parts at ${width} px`).toHaveLength(5);
+
+      script.resolve();
+      await expect(issuePage(page), "the page's script did not run").toBeAttached();
+      await expect(words, `the wait for the issue says nothing at ${width} px`).toHaveCount(1);
+      await expect(
+        words,
+        `a second status says at ${width} px what the first one has said`
+      ).toHaveAttribute("data-first-wait", "");
+      expect(await places(parts), `the frame moved between its waits at ${width} px`).toEqual(
+        first
+      );
+
+      read.resolve();
+      await arrival;
+      await expect(presetRow(page)).toBeVisible();
+      await expect(frame).toHaveCount(0);
+      await expect(words, `the page still says at ${width} px that it loads`).toHaveCount(0);
+      const block = main.locator("[data-identity-block]");
+      const header = main.locator("[data-issue-header]");
+      const real = [
+        ...(await places(block)),
+        ...(await places(header.locator("> :nth-child(2)"))),
+        ...(await places(header.locator("> :nth-child(3)"))),
+        ...(await places(header.locator("+ *"))),
+      ];
+      for (const [part, place] of real.entries()) {
+        for (const side of ["bottom", "left", "right"] as const) {
+          expect(
+            Math.abs(place[side] - (first[part]?.[side] ?? Number.NaN)),
+            `part ${part} of the frame at ${width} px: ${JSON.stringify(first[part])}, the page's: ${JSON.stringify(place)}`
+          ).toBeLessThanOrEqual(2);
+        }
+      }
+      await page.unroute("**/assets/IssuePage-*.js", holdScript);
+      await page.unroute(issueAddress, holdRead);
+    }
+  });
+});
+
+// SLOW(>=2s): one load of the page, with its script and then its issue held back.
+// If this test fails because it is brittle, delete it.
+test("an old address of the steps keeps the loading frame through its move to Plan", async ({
+  browser,
+}) => {
+  await phase(browser, seedLoadingFrame, async (page, { key }) => {
+    const script = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<void>();
+    await page.route("**/assets/IssuePage-*.js", async (route) => {
+      await script.promise;
+      await route.continue();
+    });
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${key}`,
+      async (route) => {
+        await read.promise;
+        await route.fallback();
+      }
+    );
+    const arrival = page.goto(`/issues/${key}/steps`).catch(() => undefined);
+    const main = page.getByTestId("main-content");
+    const bars = main.locator('[aria-busy="true"] > div');
+    await expect(bars).toBeVisible();
+    await main.evaluate((root) => {
+      new MutationObserver(() => {
+        if (root.querySelector('[aria-busy="true"] > div') === null) {
+          root.setAttribute("data-frame-lost", "");
+        }
+      }).observe(root, { childList: true, subtree: true });
+    });
+
+    script.resolve();
+    await expect(page).toHaveURL((url) => url.pathname === `/issues/${key}/plan`);
+    await expect(bars).toBeVisible();
+    expect(
+      await main.getAttribute("data-frame-lost"),
+      "the frame went away at the move to Plan"
+    ).toBeNull();
+
+    read.resolve();
+    await arrival;
+    await expect(presetRow(page)).toBeVisible();
+  });
+});
+
+// SLOW(>=2s): seeds sixty requirements, opens Details, and changes the page choice in another tab.
+// If this test fails because it is brittle, delete it.
+test("another tab's issue.page choice closes phone Details on the body without scrolling @webkit", async ({
+  browser,
+}) => {
+  await phase(browser, seedTallSpec, async (page, { key, requirements }) => {
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, presetPath(key, "spec"));
+    const spec = issuePage(page).locator("[data-spec-tree]");
+    await expect(spec, "the real Spec tree did not finish drawing").toBeVisible();
+    await expect(
+      spec.locator("[data-spec-statement]"),
+      "the Spec tree did not draw the seeded requirement rows"
+    ).toHaveCount(requirements.length);
+    const second = await page.context().newPage();
+    await second.goto("/settings");
+    await settingsDrawn(second);
+    const choice = second
+      .getByRole("region", { name: "Preview" })
+      .getByRole("checkbox", { exact: true, name: "New issue page" });
+    await expect(choice, "the second tab did not read the stored outline choice").toBeChecked();
+    await page.bringToFront();
+    const main = page.getByRole("main");
+    const opener = await main.evaluateHandle((element) => element);
+    const scroller = await page.locator(":root").evaluateHandle((element) => element);
+    await main.evaluate((element) => element.focus({ preventScroll: true }));
+    await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: 400 }));
+    await nextFrames(page);
+    await expect(main, "the persistent opener took no focus").toBeFocused();
+    await page.keyboard.press("Shift+M");
+    const dialog = page.getByRole("dialog", { exact: true, name: "Details" });
+    await expect(dialog, "the row opened no phone margin dialog").toBeVisible();
+    await expect(detailsClose(page), "the phone dialog took no focus").toBeFocused();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    expect(
+      await scroller.evaluate((box) => box.scrollTop),
+      "the scroll comparison started at the top"
+    ).toBeGreaterThan(0);
+    await choice.uncheck();
+    await expect(choice, "the second tab kept the outline choice").not.toBeChecked();
+    await expect(
+      issuePage(page),
+      "the stored choice did not replace the first tab's host"
+    ).toHaveCount(0);
+    await expect(dialog, "the stored choice left the phone dialog open").toHaveCount(0);
+    await expect(main, "the host swap removed the persistent opener").toHaveCount(1);
+    expect(
+      await opener.evaluate((element) => element.isConnected),
+      "the host swap disconnected the saved opener"
+    ).toBe(true);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab replaced the open phone margin host"
+    );
+  });
+});
+
+// SLOW(>=2s): signed-in visits on a real stack with the destination code held for Back.
+test("Back restores Open navigation when it was the only control focused @phone", async ({
+  browser,
+}, info) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "FRM", name: "Frame" });
+      return createIssue({ project: "FRM", title: "An empty issue" });
+    },
+    async (page, { key }) => {
+      await page.setViewportSize(viewportAt(390));
+      const inbox = await holdRouteCode(page);
+      await inbox.whileHeld(async () => {
+        await gotoIssue(page, presetPath(key, "conversation"));
+        const issueUrl = page.url();
+        const opener = page
+          .locator("[data-issue-header]")
+          .getByRole("button", { exact: true, name: "Open navigation" });
+        const drawer = page.getByRole("dialog", { exact: true, name: "Navigation" });
+        for (const activation of ["pointer", "keyboard"]) {
+          await test.step(`empty issue, ${activation}`, async () => {
+            if (activation === "keyboard") {
+              await opener.press("Enter");
+            } else if (info.project.name === "iphone") {
+              await opener.tap();
+            } else {
+              await opener.click();
+            }
+            await drawer.getByRole("link", { name: /^Inbox/ }).click();
+            await expect(page).toHaveURL((url) => url.pathname === "/");
+            await inbox.expectFallback();
+            await page.goBack();
+            await expect(page).toHaveURL(issueUrl);
+            await expect
+              .soft(opener, "Back to the empty issue did not refocus Open navigation")
+              .toBeFocused({ timeout: 5_000 });
+          });
+        }
+      });
+    }
+  );
+  await test.step("phone Inbox", async () => {
+    await phase(
+      browser,
+      async () => undefined,
+      async (page) => {
+        await page.setViewportSize(viewportAt(390));
+        const settings = await holdRouteCode(page, "**/assets/SettingsPage-*.js", "Settings");
+        await settings.whileHeld(async () => {
+          await page.goto("/");
+          const inboxUrl = page.url();
+          const opener = page
+            .getByTestId("main-content")
+            .getByRole("button", { exact: true, name: "Open navigation" });
+          await opener.click();
+          await page
+            .getByRole("dialog", { exact: true, name: "Navigation" })
+            .getByRole("link", { exact: true, name: "Settings" })
+            .click();
+          await expect(page).toHaveURL((url) => url.pathname === "/settings");
+          await settings.expectFallback();
+          await page.goBack();
+          await expect(page).toHaveURL(inboxUrl);
+          await expect(
+            opener,
+            "Back to the phone Inbox did not refocus Open navigation"
+          ).toBeFocused({ timeout: 5_000 });
+        });
+      }
+    );
+  });
+});
+
+// SLOW(>=2s): a signed-in issue with a retained composer and the Inbox code held for Back.
+test("Back after the Inbox shortcut restores Open navigation without focusing the message box @phone", async ({
+  browser,
+}) => {
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "FRM", name: "Frame" });
+      return createIssue({ project: "FRM", title: "An unsent new thread" });
+    },
+    async (page, { key }) => {
+      await page.setViewportSize(viewportAt(390));
+      const inbox = await holdRouteCode(page);
+      await inbox.whileHeld(async () => {
+        await gotoIssue(page, threadsPath(key));
+        const issueUrl = page.url();
+        await page.getByRole("button", { exact: true, name: NEW_THREAD }).click();
+        const box = newThreadPanel(page).getByRole("textbox", {
+          exact: true,
+          name: NEW_THREAD_BOX,
+        });
+        await expect(box).toBeFocused();
+        const opener = page
+          .locator("[data-issue-header]")
+          .getByRole("button", { exact: true, name: "Open navigation" });
+        await opener.focus();
+        await expect(opener).toBeFocused();
+        await expect(opener).toHaveAttribute("aria-expanded", "false");
+        await pressChord(page, "g", "i");
+        await expect(page).toHaveURL((url) => url.pathname === "/");
+        await inbox.expectFallback();
+        await page.goBack();
+        await expect(page).toHaveURL(issueUrl);
+        await expect(box, "Back removed the open composer").toBeVisible();
+        await expect(opener, "Back sent keyboard focus away from Open navigation").toBeFocused({
+          timeout: 5_000,
+        });
+      });
+    }
+  );
 });

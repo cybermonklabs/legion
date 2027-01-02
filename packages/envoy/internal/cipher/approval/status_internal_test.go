@@ -2,20 +2,22 @@ package approval
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"golang.org/x/oauth2"
+
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestSignInFailureCodeReadsATokenEndpointCodeOnlyFromARefusal pins signInFailureCode on the
-// token endpoint's raw answer, as an exchange that is no outage returns it: the code is written
-// only from a refusal, a 4xx that is no 408 or 429, and only when it is one of the four the status
-// names. A 5xx, a 408 or a 429 naming one of the four, a 2xx naming one, a refusal naming another
-// code and one naming none write nothing, and so does an exchange whose caller left mid-answer,
-// which oidc returns as its context's error (TestCodeFlowExchangeReadsACallerWhoLeavesMidBodyAsGone).
 func TestSignInFailureCodeReadsATokenEndpointCodeOnlyFromARefusal(t *testing.T) {
 	answered := func(status int, code string) error {
 		return &oauth2.RetrieveError{Response: &http.Response{StatusCode: status}, ErrorCode: code}
@@ -40,6 +42,30 @@ func TestSignInFailureCodeReadsATokenEndpointCodeOnlyFromARefusal(t *testing.T) 
 		t.Run(c.name, func(t *testing.T) {
 			if got := signInFailureCode(c.err); got != c.want {
 				t.Fatalf("signInFailureCode(%v) = %q, want %q", c.err, got, c.want)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestAProvidersRefusalLogsNoCredentialInItsCode(t *testing.T) {
+	pending, err := json.Marshal(pendingSignIn{State: "a-state", Next: approvePrefix + strings.Repeat("a", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, code, want string }{
+		{"a code", "access_denied", "error=access_denied"},
+		{"a URL in its place", "https://demouser7q:demopass9z-not-a-secret@id.example.test", `error="(not printed)"`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			request := httptest.NewRequest(http.MethodGet, "/signin/callback?"+url.Values{"state": {"a-state"}, "error": {c.code}}.Encode(), nil)
+			request.AddCookie(&http.Cookie{Name: signInCookie, Value: base64.RawURLEncoding.EncodeToString(pending)})
+			response := httptest.NewRecorder()
+			(&Page{}).ServeCallback(response, request, Session{})
+			if response.Code != http.StatusForbidden || !strings.Contains(logged.String(), c.want) || strings.Contains(logged.String(), "demopass9z") {
+				t.Errorf("the callback answered %d and logged:\n%s\nwant 403 and %s", response.Code, logged.String(), c.want)
 			}
 		})
 	}

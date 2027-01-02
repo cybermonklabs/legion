@@ -1,13 +1,23 @@
 import { expect, test } from "bun:test";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type MouseEvent, type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
+import { disarm } from "../__tests__/armed-press";
+import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld } from "../__tests__/held-press";
-import { RefusableButton } from "./RefusableButton";
+import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { PAGE_LOOKS, RefusableButton, refusableLook } from "./RefusableButton";
 
-/** A form whose submit starts a write that stays out, and whose Save reads `Saving…` while it
- *  is: the form's own submit refuses nothing, so a second press that submits is a second write. */
+test.each(Object.keys(PAGE_LOOKS) as (keyof typeof PAGE_LOOKS)[])(
+  "a refused %s button is drawn as refused, on the page and in the app",
+  (look) => {
+    for (const tooltips of [true, false]) {
+      expect(refusableLook(look, tooltips)).toMatch(/(?:^| )refused:(?:bg|opacity|text)-/u);
+    }
+  }
+);
+
 function SaveForm({ onSave }: { onSave: () => void }): ReactNode {
   const [saving, setSaving] = useState(false);
   return (
@@ -25,9 +35,6 @@ function SaveForm({ onSave }: { onSave: () => void }): ReactNode {
   );
 }
 
-/** A button whose press starts a write that stays out, and which reads `Removing…` while it is.
- *  It is refused too while the write is out, so a press the busy hold let through to the refusal
- *  would be a refused press. */
 function RemoveButton({
   onRefusedPress,
   onRemove,
@@ -51,10 +58,6 @@ function RemoveButton({
   );
 }
 
-// A busy button is held, never disabled: the browser takes the focus off a button that turns
-// disabled (`emulateChromiumFocusFixup`, on in `pressHeld`), which would leave the reader who
-// pressed it on the page's body. Held, it keeps the focus and reads its busy label, and a press
-// of it - Enter, or a click - does nothing: a submit button's submits no form.
 test("a busy submit button keeps the focus, and a press of it submits nothing", async () => {
   const user = userEvent.setup();
   let saves = 0;
@@ -89,38 +92,78 @@ test("a busy button keeps the focus, and a press of it does nothing and is no re
   }
 });
 
-// A host that keeps the focus where it is (main's #6046: the live view's composer keeps the
-// phone's keyboard up) hears the press start through `onMouseDown` and prevents its default. A
-// held button - busy, or refused - still hands that event on, so the focus the host keeps stays
-// put through a press of a held button too.
-test("a held button still hands its mousedown to the host, so a host that keeps the focus keeps it", async () => {
-  const user = userEvent.setup();
-  const pressStarts: string[] = [];
-  const keepFocus = (event: MouseEvent<HTMLButtonElement>) => {
-    pressStarts.push(event.currentTarget.textContent ?? "");
-    event.preventDefault();
-  };
-  render(
-    <>
-      <textarea aria-label="Message" />
-      <RefusableButton busy="Sending…" onMouseDown={keepFocus} refusal={null}>
-        Send
-      </RefusableButton>
-      <RefusableButton onMouseDown={keepFocus} refusal="Nothing to send.">
-        Steer
-      </RefusableButton>
-    </>
+function Removal({
+  answer,
+  loss,
+}: {
+  answer: Promise<void>;
+  loss: "removed at landing" | "disabled at landing" | "removed at press";
+}): ReactNode {
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const control = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (done && loss === "disabled at landing") {
+      const button = control.current?.querySelector("button");
+      if (button !== undefined && button !== null) button.disabled = true;
+    }
+  }, [done, loss]);
+  return (
+    <main>
+      <button type="button">Back</button>
+      <div ref={control}>
+        {!done || loss === "disabled at landing" ? (
+          <RefusableButton
+            busy={busy ? "Removing…" : undefined}
+            onPress={() => {
+              if (loss === "removed at press") setDone(true);
+              else {
+                setBusy(true);
+                void answer.then(() => {
+                  setBusy(false);
+                  setDone(true);
+                });
+              }
+            }}
+            refusal={null}
+          >
+            Remove
+          </RefusableButton>
+        ) : null}
+      </div>
+    </main>
   );
+}
 
+test.each([
+  [
+    "a busy RefusableButton hands the focus on when the landing takes it away",
+    "removed at landing",
+  ],
+  ["a busy RefusableButton hands the focus on when the landing disables it", "disabled at landing"],
+  ["a busy RefusableButton hands the focus on when its press takes it away", "removed at press"],
+] as const)("%s", async (_name, loss) => {
+  const answer = Promise.withResolvers<void>();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = render(<Removal answer={answer.promise} loss={loss} />);
   try {
-    const message = screen.getByRole("textbox", { name: "Message" });
-    await user.click(message);
-    await user.click(screen.getByRole("button", { name: "Sending…" }));
-    expect(document.activeElement).toBe(message);
-    await user.click(screen.getByRole("button", { name: "Steer" }));
-    expect(document.activeElement).toBe(message);
-    expect(pressStarts).toEqual(["Sending…", "Steer"]);
+    const back = screen.getByRole("button", { name: "Back" });
+    const remove = screen.getByRole("button", { name: "Remove" });
+    act(() => remove.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    if (loss !== "removed at press") {
+      await afterFrameAndTasks();
+      expect(remove).toHaveAttribute("aria-disabled", "true");
+      expect(document.activeElement).toBe(remove);
+      await act(async () => answer.resolve());
+    }
+    await afterFrameAndTasks();
+    if (loss === "disabled at landing") expect(remove).toBeDisabled();
+    else expect(remove).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(back);
   } finally {
-    cleanup();
+    disarm();
+    view.unmount();
+    stopFocusFixup();
   }
 });

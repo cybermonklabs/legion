@@ -1,9 +1,5 @@
 package policy
 
-//ci:reads packages/envoy/internal/cipher/policy/lean/README.md TestTheLeanREADMENamesEvaluatesCallTree holds the README's coverage rows to Evaluate's call tree
-//ci:reads packages/envoy/internal/cipher/policy/lean/**/*.lean !packages/envoy/internal/cipher/policy/lean/.lake/** TestTheLeanREADMENamesEvaluatesCallTree checks each Lean definition a row names exists
-//ci:reads packages/envoy/internal/cipher/record/*.go !packages/envoy/internal/cipher/record/*_test.go TestTheLeanREADMENamesEvaluatesCallTree walks the record functions Evaluate calls
-
 import (
 	"bytes"
 	"encoding/json"
@@ -25,20 +21,18 @@ import (
 const (
 	policyPath = "github.com/sjawhar/envoy/internal/cipher/policy"
 	recordPath = "github.com/sjawhar/envoy/internal/cipher/record"
+	foldPath   = "github.com/sjawhar/envoy/internal/fold"
 )
 
-// TestTheLeanREADMENamesEvaluatesCallTree holds lean/README.md to Evaluate's and ProjectRule's
-// call tree in packages policy and record, as the type checker resolves each call (a method of an
-// interface counts, with no body to walk), and to every non-test file of the two packages: each
-// function of the tree has a row naming the Lean definitions that copy it, and each file is named,
-// beside the functions it holds or as a file outside the copy with its reason. It needs no Lean
-// toolchain; it runs `go list -export` for the packages' dependencies' export data.
 func TestTheLeanREADMENamesEvaluatesCallTree(t *testing.T) {
-	functions := callTree(t, "Set.Evaluate", "ProjectRule")
-	if !slices.Contains(functions, "record.GroupStanding") || !slices.Contains(functions, "Secret.lists") {
-		t.Fatalf("the call tree %v misses calls Evaluate makes; the walk resolved too little to judge the README", functions)
+	functions := callTree(t, "Set.Evaluate", "ProjectRule", "notServed.Error", "notServed.Unwrap")
+	for _, want := range []string{"Secret.lists", "Set.Withholds", "record.Groups.Membership", "record.GroupStanding", "fold.ASCII"} {
+		if !slices.Contains(functions, want) {
+			t.Fatalf("the call tree %v misses %s; the walk resolved too little to judge the README", functions, want)
+		}
 	}
 	files := append(goFiles(t, "."), prefixed("record.", goFiles(t, "../record"))...)
+	files = append(files, prefixed("fold.", goFiles(t, "../../fold"))...)
 	leanwire.CheckCoverage(t, "lean/README.md", "lean", functions, files)
 }
 
@@ -49,7 +43,6 @@ func prefixed(prefix string, names []string) []string {
 	return names
 }
 
-// goFiles is every non-test Go file of the package in dir.
 func goFiles(t *testing.T, dir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(dir)
@@ -65,8 +58,6 @@ func goFiles(t *testing.T, dir string) []string {
 	return files
 }
 
-// checked is one package type-checked from its source: its declarations by README name and the
-// type checker's record of what each identifier names.
 type checked struct {
 	decls map[string]*ast.FuncDecl
 	info  *types.Info
@@ -111,8 +102,6 @@ func declName(fd *ast.FuncDecl) string {
 	return fd.Name.Name
 }
 
-// funcName names a function as the README does: Name or Receiver.Name, and record's with
-// "record." before it.
 func funcName(fn *types.Func) string {
 	name := fn.Name()
 	if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
@@ -124,13 +113,9 @@ func funcName(fn *types.Func) string {
 			name = n.Obj().Name() + "." + name
 		}
 	}
-	if fn.Pkg() != nil && fn.Pkg().Path() == recordPath {
-		name = "record." + name
-	}
 	return name
 }
 
-// exportImporter imports each dependency from the export data `go list -export` writes for it.
 func exportImporter(t *testing.T, fset *token.FileSet) types.Importer {
 	t.Helper()
 	cmd := exec.Command("go", "list", "-export", "-deps", "-json=ImportPath,Export", policyPath)
@@ -154,8 +139,6 @@ func exportImporter(t *testing.T, fset *token.FileSet) types.Importer {
 	})
 }
 
-// callTree is every function of policy and record that roots call, directly or through others,
-// by README name, roots included.
 func callTree(t *testing.T, roots ...string) []string {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -163,6 +146,7 @@ func callTree(t *testing.T, roots ...string) []string {
 	pkgs := map[string]checked{
 		policyPath: checkPackage(t, fset, imp, policyPath, "."),
 		recordPath: checkPackage(t, fset, imp, recordPath, "../record"),
+		foldPath:   checkPackage(t, fset, imp, foldPath, "../../fold"),
 	}
 	seen := map[string]bool{}
 	type item struct {
@@ -177,17 +161,17 @@ func callTree(t *testing.T, roots ...string) []string {
 		it := queue[0]
 		queue = queue[1:]
 		key := it.name
-		if it.pkg == recordPath {
-			key = "record." + strings.TrimPrefix(it.name, "record.")
+		if it.pkg != policyPath {
+			key = it.pkg[strings.LastIndexByte(it.pkg, '/')+1:] + "." + key
 		}
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
 		p := pkgs[it.pkg]
-		fd := p.decls[strings.TrimPrefix(it.name, "record.")]
+		fd := p.decls[it.name]
 		if fd == nil || fd.Body == nil {
-			continue // a method of an interface: nothing to walk
+			continue
 		}
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
@@ -209,9 +193,8 @@ func callTree(t *testing.T, roots ...string) []string {
 			if !ok || fn.Pkg() == nil {
 				return true
 			}
-			if path := fn.Pkg().Path(); path == policyPath || path == recordPath {
-				name := funcName(fn)
-				queue = append(queue, item{path, strings.TrimPrefix(name, "record.")})
+			if path := fn.Pkg().Path(); pkgs[path].decls != nil {
+				queue = append(queue, item{path, funcName(fn)})
 			}
 			return true
 		})

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In a repository with a queue cap, the `merge-window` check now counts a pull request whose move into the merge queue waits for a read, that the recorded queue does not name and that the check does not judge, for example one with no approval. Before, a pull request could pass with the last place under the cap while that queue place, read as queued, filled the queue.
+  A pull request that such queue places could keep out of the last place is now "Not judged", naming them. Places that nothing compares with the pull request are tried together, all of them queued against none, so many of them count as one of the four facts that the check tries; each other such place is tried alone.
+  A pull request also no longer waits for the cap or for a lower layer where such a queue place at its own head or in a layer of its stack would free it, read as queued: it is "Not judged", naming that place.
+time: 2026-12-31T15:06:31Z
+custom:
+  Issue: INFRA-10216

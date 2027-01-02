@@ -8,6 +8,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/tls"
 	"io"
 	"net"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/tunnelconn"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -25,8 +27,13 @@ import (
 // enrollment, is bound to is decrypted and read, any other host is a tunnel. Both are refused
 // before any dial when the host resolves somewhere this proxy never goes; the private
 // destination's bound host, when it is bound for the session, is refused when the destination
-// resolves anywhere but where upstreamAddresses allows.
-func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholder string, grant requests.AirlockConnection) {
+// resolves anywhere but where upstreamAddresses allows. reads is the context of the CONNECT's
+// grant reads (grantReads), which its enrollment read runs under; the lookup, the dial and the
+// tunnel keep the request's own, since a tunnel runs for as long as its service answers. user is
+// the caller the CONNECT's proxy credential named, which each refusal of the CONNECT names, and
+// which the decrypted connection carries for its calls' lines. admitted is when the reads that
+// proved the grant began, which a tunnel joins the watch with.
+func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyCaller, grant requests.AirlockConnection, admitted admission) {
 	target := r.Host
 	if _, _, err := net.SplitHostPort(target); err != nil {
 		target = net.JoinHostPort(target, "443")
@@ -38,7 +45,7 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholde
 	// placeholder among it.
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {
-		s.refuse(w, r, call{grant: grant, host: requestHost(r)}, http.StatusBadRequest, codeConnectTarget, fold.ASCII(r.Host)+" is no host and port")
+		s.refuse(w, r, call{grant: grant, host: requestHost(r), caller: user}, http.StatusBadRequest, codeConnectTarget, fold.ASCII(r.Host)+" is no host and port")
 		return
 	}
 	// An address literal written as every address check reads it (netaddr.Host): the bound-host
@@ -49,12 +56,12 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholde
 	// port: the text that is no port is the command's own, which may be anything at all.
 	connectPort, ok := portNumber(port)
 	if !ok {
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusBadRequest, codeConnectTarget, "the CONNECT to "+host+" names no port from 1 to 65535")
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusBadRequest, codeConnectTarget, "the CONNECT to "+host+" names no port from 1 to 65535")
 		return
 	}
 	port = strconv.FormatUint(uint64(connectPort), 10)
 	target = net.JoinHostPort(host, port)
-	if s.mintedHostOnly(w, r, grant, host, connectPort) {
+	if s.mintedHostOnly(w, r, user, grant, host, connectPort) {
 		return
 	}
 	// Whether this CONNECT may be decrypted and read: whether a (name, slot) pair of the grant,
@@ -73,9 +80,14 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholde
 	// port is in it because every name the decision compares - the CONNECT host, the TLS name
 	// and the Host header - carries no port, so 443 is the only port a kind's hosts speak
 	// about and another port of one name is another service.
-	bound, err := s.sessionBinds(r.Context(), s.grants.AirlockRules(), grant, host, connectPort)
+	bound, err := s.sessionBinds(reads, s.grants.AirlockRules(), grant, host, connectPort)
 	if err != nil {
-		s.refuseRead(w, r, call{grant: grant, host: host}, "enrollment", err)
+		s.refuseRead(reads, w, r, call{grant: grant, host: host, caller: user}, "enrollment", err)
+		return
+	}
+	if !bound && onBoundOnlyPort(r.Context()) {
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeHostNotBound,
+			"this airlock port carries only hosts a grant binds: refusing a tunnel to "+target)
 		return
 	}
 	// The addresses this name has, read and checked once: the tunnel below dials these and
@@ -92,7 +104,7 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholde
 		addrs, err = s.checkedAddresses(r.Context(), host, port)
 	}
 	if err != nil {
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusForbidden, codeAddressRefused, err.Error())
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeAddressRefused, err.Error())
 		return
 	}
 	hijacker, ok := w.(http.Hijacker)
@@ -101,10 +113,12 @@ func (s *Server) serveConnect(w http.ResponseWriter, r *http.Request, placeholde
 		return
 	}
 	if bound {
-		s.connectBound(w, hijacker, placeholder, grant, target, host, connectPort)
+		s.connectBound(w, hijacker, placeholder, user, grant, target, host, connectPort)
 		return
 	}
-	s.connectTunnel(w, r, hijacker, target, host, addrs, port)
+	s.connectTunnel(w, r, hijacker, connInfo{
+		target: target, host: host, port: connectPort, password: placeholder, caller: user, grant: grant, unbound: true,
+	}, admitted, addrs)
 }
 
 // portNumber is the port a caller wrote as the number it names, and false for text that names no
@@ -128,12 +142,13 @@ func portNumber(port string) (uint16, bool) {
 // reads, so its placeholder opens no tunnel and no plain forward to any other host or port, and is no
 // egress password of the broker's address. Every other grant keeps the airlock's rule that it
 // blocks nothing it does not bind. It is answered before anything is resolved or dialled, with
-// codeMintedHostOnly and the rule's words.
-func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, grant requests.AirlockConnection, host string, port uint16) bool {
+// codeMintedHostOnly and the rule's words, and its line names user, the caller the request's
+// proxy credential named, as every refusal's line does.
+func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, user proxyCaller, grant requests.AirlockConnection, host string, port uint16) bool {
 	if !grant.Minted || len(candidates(s.grants.AirlockRules(), grant, host, port)) > 0 {
 		return false
 	}
-	s.refuse(w, r, call{grant: grant, host: host}, http.StatusForbidden, codeMintedHostOnly,
+	s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeMintedHostOnly,
 		"a minted capability's grant carries its requests to the host its grant binds and nowhere else: refusing "+net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10)))
 	return true
 }
@@ -145,7 +160,7 @@ func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, grant re
 // grant again with that password and builds its own candidates from what that read answers
 // (serveBound), so a grant that ends or a name that is withheld between two requests stops at
 // the second one.
-func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, placeholder string, grant requests.AirlockConnection, target, host string, port uint16) {
+func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, placeholder string, user proxyCaller, grant requests.AirlockConnection, target, host string, port uint16) {
 	client, err := hijack(hijacker)
 	if err != nil {
 		return
@@ -154,7 +169,10 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 		client.Close()
 		return
 	}
-	cut := &cutConn{Conn: newIdleConn(client, s.idle, s.clock)}
+	// The idle limit wraps the client's own connection, through which every byte of the
+	// decrypted connection passes in both directions, so one wrapper bounds both: a read is a
+	// byte from the command and a write is a byte on its way back to it.
+	cut := &cutConn{Conn: tunnelconn.Idle(client, s.idle, s.clock)}
 	decrypted := tls.Server(cut, &tls.Config{
 		// http/1.1 first and h2 after it, and crypto/tls answers the first protocol of this
 		// list the client offers too, so a client that offers both - net/http's own, curl,
@@ -179,9 +197,9 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 		},
 	})
 	connection := net.Conn(decrypted)
-	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, grant: grant, cut: cut})
+	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, caller: user, grant: grant, cut: cut})
 	s.track(connection)
-	if !s.innerLn.hand(connection) {
+	if !s.innerLn.Hand(connection) {
 		// The drain closed the listener between the hijack and here.
 		s.conns.Delete(connection)
 		s.forget(connection)
@@ -189,24 +207,62 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 	}
 }
 
+// tunnelCutMessage is the message of the line the end of a tunnel whose grant stopped carrying it
+// logs, as cutMessage is for a call to a bound host.
+const tunnelCutMessage = "airlock proxy: a tunnel its grant no longer carries"
+
 // connectTunnel answers a CONNECT to every other host: bytes in both directions and nothing
-// read. The dial comes before the hijack, so a service that cannot be reached is a 502 the
-// command's own HTTP client reports, rather than a tunnel that opens and then dies. It dials
-// the addresses serveConnect checked, in order, and resolves nothing of its own.
+// read. The watch holds the tunnel to the grant its password proves, from before the dial until both
+// of its ends have closed, and a cut closes the two together. The dial comes before the hijack, so a
+// service that cannot be reached is a 502 the command's own HTTP client reports, rather than a
+// tunnel that opens and then dies. It dials the addresses serveConnect checked, in order, and
+// resolves nothing of its own.
 //
 // The socket that opened writes one line (logTunnel) as soon as it is open, and a dial that
 // failed writes one (logUnreachable): no request of a tunnel is read, so these are the whole of
 // what the broker knows about where a command went through it. The line comes before the hijack
 // and the 200, so a command that went away between its dial and its answer, whose tunnel never
 // carries a byte, still leaves the line of the socket the proxy opened for it.
-func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker http.Hijacker, target, host string, addrs []netip.Addr, port string) {
-	upstream, dialed, err := s.dialAddrs(r.Context(), "tcp", addrs, port)
-	if err != nil {
-		s.logUnreachable(r.Context(), host, port, addrs, err)
-		fail(w, http.StatusBadGateway, codeUpstream, "dial "+target+": "+err.Error())
+func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker http.Hijacker, info connInfo, admitted admission, addrs []netip.Addr) {
+	// The tunnel's own context: net/http ends the request's as this function returns, which the
+	// tunnel outlives. Until then the command's leaving ends the tunnel too.
+	parent := r.Context()
+	carried, cut := context.WithCancelCause(context.WithoutCancel(parent))
+	release := context.AfterFunc(parent, func() { cut(context.Cause(parent)) })
+	defer release()
+	r = r.WithContext(carried)
+	joined := s.watchCarried(info.grant, admitted, info, r, pair{}, answerOf(w).ID(), tunnelCutMessage,
+		func(why *cutCall) { cut(why) })
+	leave := func() {
+		s.leaveCarried(joined)
+		cut(nil)
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			leave()
+		}
+	}()
+	if !s.mayLeave(w, r, joined, info, pair{}, "") {
 		return
 	}
-	s.logTunnel(r.Context(), host, port, dialed)
+	port := strconv.FormatUint(uint64(info.port), 10)
+	upstream, dialed, err := s.dialAddrs(carried, "tcp", addrs, port)
+	if err != nil {
+		if why := cutOf(carried); why != nil {
+			s.refuseCut(w, r, info, pair{}, why)
+			return
+		}
+		s.logUnreachable(carried, info.host, port, addrs, err)
+		fail(w, http.StatusBadGateway, codeUpstream, "dial "+info.target+": "+err.Error())
+		return
+	}
+	s.logTunnel(carried, info.host, port, dialed)
+	if why := cutOf(carried); why != nil {
+		upstream.Close()
+		s.refuseCut(w, r, info, pair{}, why)
+		return
+	}
 	client, err := hijack(hijacker)
 	if err != nil {
 		upstream.Close()
@@ -223,19 +279,23 @@ func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker 
 	// nothing never ends, and closing the command's side would not wake it. Both wrappers see
 	// the same bytes at the same moment - every byte read from one end is written to the
 	// other - so the window is the one window, counted twice.
-	bounded := newIdleConn(client, s.idle, s.clock)
-	boundedUpstream := newIdleConn(upstream, s.idle, s.clock)
+	bounded := tunnelconn.Idle(client, s.idle, s.clock)
+	boundedUpstream := tunnelconn.Idle(upstream, s.idle, s.clock)
 	ends := bothEnds{client: bounded, upstream: boundedUpstream}
 	s.track(ends)
-	// The one end of this tunnel, whichever copy reaches it first: both connections closed and
-	// the registry's entry dropped, so nothing of a tunnel outlives the copy that ended it.
+	// The one end of this tunnel, whichever of the two copies and the watch reaches it first: both
+	// connections closed, the registry's entry dropped and the watch left, so nothing of a tunnel
+	// outlives what ended it.
+	opened = true
 	var closed sync.Once
 	end := func() {
 		closed.Do(func() {
 			ends.Close()
 			s.forget(ends)
+			leave()
 		})
 	}
+	context.AfterFunc(carried, end)
 	go func() {
 		if _, err := io.Copy(boundedUpstream, bounded); err != nil {
 			// The command's side is gone, or the idle limit closed it: there is nothing left

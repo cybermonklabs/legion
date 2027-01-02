@@ -1,30 +1,24 @@
 import { expect, test } from "bun:test";
+import { Dialog, DialogPopup, holdModal } from "@legion/design/ui";
 import { render, screen } from "@testing-library/react";
 import { type CSSProperties, type ReactNode, useRef } from "react";
 
 import { nextFrame } from "../../__tests__/frames";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import {
   CLEARANCE_PROPERTY,
+  DIALOG_FOOT_ATTRIBUTE,
+  DIALOG_FOOT_PROPERTY,
   DOCUMENT_SCROLL_ATTRIBUTE,
-  FOOT_LAYERS,
+  type FootLayer,
   MARK_ATTRIBUTE,
   useFootInset,
 } from "../../hooks/useFootInset";
 
-/** The property the page layer publishes for the floats above it, which the update banner reads
- *  (`FOOT_LAYERS`). */
-const PAGE_INSET = FOOT_LAYERS[0].property;
+const INSET = "--foot-layer-inset";
 
-/** The height of the float each case shows, in pixels. */
 const FLOAT_HEIGHT = 40;
 
-/**
- * A box `height` px tall whose bottom edge stands `gap` px above the screen's bottom edge, an
- * element of the foot's page layer as the issue page's box is (`slots/foot.tsx`), with `style`
- * as its position. happy-dom lays nothing out, so the box's place on screen is this harness's:
- * the element answers `getBoundingClientRect` with it. happy-dom computes no initial value for
- * `top` and `bottom`, so each box states its own, as a browser's computed style reads them.
- */
 function FootBox({
   gap,
   height,
@@ -44,17 +38,15 @@ function FootBox({
         node.getBoundingClientRect = () =>
           new DOMRect(0, window.innerHeight - gap - height, 400, height);
       }}
+      data-testid="page-foot"
       style={style}
     />
   );
 }
 
-/** A float of the banner layer, fixed and with no floor, as the update banner is
- *  (`DeploymentResilience`). With no float the page layer publishes nothing, so each case shows
- *  this one and reads where the page layer puts it. */
-function Float(): ReactNode {
+function Float({ layer = "banner" }: { layer?: FootLayer }): ReactNode {
   const float = useRef<HTMLElement | null>(null);
-  useFootInset(float, true, "banner");
+  useFootInset(float, true, layer);
   return (
     <div
       ref={(node) => {
@@ -69,19 +61,12 @@ function Float(): ReactNode {
   );
 }
 
-/** What the document element publishes for the floats above the page layer. */
-function published(): string {
-  return document.documentElement.style.getPropertyValue(PAGE_INSET);
+function bannerInset(): string {
+  return screen.getByTestId("float").style.getPropertyValue(INSET);
 }
 
-/** The issue page's box: `sticky bottom-0`, which holds it at the foot of its column. */
 const HELD: CSSProperties = { bottom: 0, position: "sticky", top: "auto" };
 
-// The issue page's box is not fixed: `sticky bottom-0` holds it at the foot of its column while
-// the outline scrolls under it. Standing at the screen's bottom edge it is an obstacle the floats
-// keep clear of, so the float rides 1rem above its top edge; a box's edge landing on a fraction
-// of a pixel moves that by as much. Once the page has moved it up from that edge with room under
-// it for the float, the float sits on its floor and the page layer publishes nothing.
 test("a box held at the screen's foot lifts the float above it, and one scrolled away with room under it lifts nothing", () => {
   const held = render(
     <>
@@ -89,9 +74,10 @@ test("a box held at the screen's foot lifts the float above it, and one scrolled
       <Float />
     </>
   );
-  expect(published()).toBe("58px");
+  const heldFloat = screen.getByTestId("float");
+  expect(bannerInset()).toBe("58px");
   held.unmount();
-  expect(published()).toBe("");
+  expect(heldFloat.style.getPropertyValue(INSET)).toBe("");
 
   const nearlyHeld = render(
     <>
@@ -99,9 +85,10 @@ test("a box held at the screen's foot lifts the float above it, and one scrolled
       <Float />
     </>
   );
-  expect(published()).toBe("58.5px");
+  const nearlyHeldFloat = screen.getByTestId("float");
+  expect(bannerInset()).toBe("58.5px");
   nearlyHeld.unmount();
-  expect(published()).toBe("");
+  expect(nearlyHeldFloat.style.getPropertyValue(INSET)).toBe("");
 
   const scrolledAway = render(
     <>
@@ -109,14 +96,146 @@ test("a box held at the screen's foot lifts the float above it, and one scrolled
       <Float />
     </>
   );
-  expect(published()).toBe("");
+  expect(bannerInset()).toBe("");
   scrolledAway.unmount();
 });
 
-// Today's docked composer is sticky too, held at the top of its column from 640 px up, and keeps
-// the 64 px `bottom` of its fixed look below 640 px. A box sticky to the top is in the page
-// wherever it stands, even where a short window puts its bottom edge on the screen's, so it lifts
-// nothing and the float sits where `main` draws it.
+test("a box held at the page's foot lifts no float over an open dialog, and lifts it again once the dialog closes", () => {
+  const view = render(
+    <>
+      <FootBox gap={0} height={186} style={HELD} />
+      <div data-testid="dialog" />
+      <Float />
+    </>
+  );
+  try {
+    expect(bannerInset()).toBe("186px");
+    const close = holdModal(screen.getByTestId("dialog"));
+    expect(bannerInset()).toBe("");
+    close();
+    expect(bannerInset()).toBe("186px");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a box held at the foot of the open dialog lifts the float above it", () => {
+  const view = render(
+    <>
+      <FootBox gap={0} height={186} style={HELD} />
+      <div data-testid="dialog">
+        <FootBox gap={0} height={58} style={HELD} />
+      </div>
+      <Float />
+    </>
+  );
+  const close = holdModal(screen.getByTestId("dialog"));
+  try {
+    expect(bannerInset()).toBe("58px");
+  } finally {
+    close();
+    view.unmount();
+  }
+});
+
+test("an open dialog under a float is told the height that the float takes at the foot, and one beside it is not", () => {
+  const view = render(
+    <>
+      <div data-testid="dialog" />
+      <Float />
+    </>
+  );
+  const dialogFoot = () => document.documentElement.style.getPropertyValue(DIALOG_FOOT_PROPERTY);
+  const dialog = screen.getByTestId("dialog");
+  try {
+    expect(dialogFoot()).toBe("");
+    for (const [left, told] of [
+      [500, `${FLOAT_HEIGHT + 2 * 16}px`],
+      [100, ""],
+    ] as const) {
+      dialog.getBoundingClientRect = () => new DOMRect(left, 80, 400, window.innerHeight - 96);
+      const close = holdModal(dialog);
+      expect(dialogFoot()).toBe(told);
+      expect(document.documentElement.hasAttribute(DIALOG_FOOT_ATTRIBUTE)).toBe(told !== "");
+      close();
+      expect(dialogFoot()).toBe("");
+      expect(document.documentElement.hasAttribute(DIALOG_FOOT_ATTRIBUTE)).toBe(false);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a dialog of the shared frame is told the height of the update notice and not of Pending changes, which stands behind it", () => {
+  const withFloats = (floats: ReactNode) => (
+    <>
+      <Dialog open>
+        <DialogPopup aria-label="Invite" />
+      </Dialog>
+      {floats}
+    </>
+  );
+  const view = render(withFloats(<Float layer="status" />));
+  const dialogFoot = () => document.documentElement.style.getPropertyValue(DIALOG_FOOT_PROPERTY);
+  try {
+    screen.getByRole("dialog").getBoundingClientRect = () =>
+      new DOMRect(500, 80, 400, window.innerHeight - 96);
+    window.dispatchEvent(new Event("resize"));
+    expect(dialogFoot()).toBe("");
+    view.rerender(
+      withFloats(
+        <>
+          <Float layer="status" />
+          <Float />
+        </>
+      )
+    );
+    expect(dialogFoot()).toBe(`${FLOAT_HEIGHT + 2 * 16}px`);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an open dialog is told nothing of a button that the page floats behind it", () => {
+  const view = render(
+    <>
+      <div data-testid="dialog" />
+      <Float layer="top" />
+    </>
+  );
+  const dialog = screen.getByTestId("dialog");
+  dialog.getBoundingClientRect = () => new DOMRect(500, 80, 400, window.innerHeight - 96);
+  const close = holdModal(dialog);
+  try {
+    expect(document.documentElement.style.getPropertyValue(DIALOG_FOOT_PROPERTY)).toBe("");
+  } finally {
+    close();
+    view.unmount();
+  }
+});
+
+test("a growing foot box moves the banner without changing the document's style", () => {
+  const sizes = installResizeObserver();
+  const view = render(
+    <>
+      <FootBox gap={0} height={58} style={HELD} />
+      <Float />
+    </>
+  );
+  try {
+    const root = document.documentElement;
+    const before = root.style.cssText;
+    const foot = screen.getByTestId("page-foot");
+    foot.getBoundingClientRect = () => new DOMRect(0, window.innerHeight - 82, 400, 82);
+    sizes.resize(foot);
+    expect(root.style.cssText).toBe(before);
+    expect(bannerInset()).toBe("82px");
+  } finally {
+    view.unmount();
+    sizes.restore();
+  }
+});
+
 test("a box sticky to the top lifts nothing, even where its bottom edge meets the screen's", () => {
   const docked = render(
     <>
@@ -124,13 +243,10 @@ test("a box sticky to the top lifts nothing, even where its bottom edge meets th
       <Float />
     </>
   );
-  expect(published()).toBe("");
+  expect(bannerInset()).toBe("");
   docked.unmount();
 });
 
-/** The frame's column (`IssueOutlinePage.tsx`), a column flexbox whose content the document
- *  scrolls, holding the outline's last row and, while `box`, the box at the column's foot at
- *  `order` (`slots/foot.tsx`). */
 function FrameColumn({ box, order }: { box: boolean; order: number }): ReactNode {
   return (
     <div
@@ -144,15 +260,6 @@ function FrameColumn({ box, order }: { box: boolean; order: number }): ReactNode
   );
 }
 
-// The frame's column ends with the box, sticky to its foot, and the float rides above it, over the
-// outline's last row. Room under the box would lift it and the float with it, so the column takes
-// the room above it, as the spacer the box's `order: 1` puts above the box: 1rem above the float's
-// top, less the box's top. The float stands at 72-112 px over the box's 0-56 px, so that is 72 px;
-// the padding the column took before the box came, 1rem above the float on its floor at 16-56 px,
-// goes for it. A box at `order: 0`, which the spacer would land under, holds the room off as
-// before. happy-dom has no hit test, so every point of the float hits it and then the last row,
-// as `hooks/useFootInset.test.tsx` has it, and lays out no spacer, so this case reads the room
-// the column takes, and the page at its end is read in a browser (`e2e/foot-sweep.e2e.ts`).
 test("the frame's column takes the room above a box sticky to its foot that its spacer lands above, and none above one it would land under", async () => {
   Object.defineProperty(document, "elementsFromPoint", {
     configurable: true,

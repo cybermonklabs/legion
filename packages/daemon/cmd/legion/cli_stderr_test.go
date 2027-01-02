@@ -10,15 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// stderrToken is the fake credential these tests put in a URL; no real token is ever used.
 const stderrToken = "FAKEtok3nZQ9x"
 
-// What `legion gh` prints itself passes the URL rule on its way to stderr (newRoot). It refuses a
-// call in a checkout whose remotes name two owners and names each remote by its URL as `git
-// remote -v` lists it (ghroute.Remote.what), and a remote's URL can carry a token, as a remote
-// added as https://x-access-token:<token>@github.com/... does: the refusal names that remote by
-// its URL as the URL rule writes it (redact.URL, read from the rule, never written out here), and
-// holds no token.
 func TestLegionGhPrintsNoCredentialARemotesURLCarries(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -49,10 +42,6 @@ func TestLegionGhPrintsNoCredentialARemotesURLCarries(t *testing.T) {
 	}
 }
 
-// What any command prints itself passes the URL rule on its way to stderr (newRoot), cobra's own
-// refusal of a flag's value among it: `legion state --port <url>` quotes the value it could not
-// read, and prints that URL as the URL rule writes it (redact.URLCredentials, read from the rule,
-// never written out here), with no credential.
 func TestACommandsFlagRefusalPrintsNoCredentialItsValueCarries(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer

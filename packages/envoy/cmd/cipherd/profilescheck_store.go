@@ -1,6 +1,3 @@
-// profilescheck_store.go is what `profiles check` reads of the secret store: the list
-// --secrets-json names, and the refusals the policy load makes that the file and that list decide.
-// profilescheck.go is the command and its report.
 package main
 
 import (
@@ -14,15 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
-// secretIDPrefix opens the id of each agent secret in the list --secrets-json reads: the list
-// `gcloud secrets list --filter='name~agent-secrets-'` prints, whose names end in
-// .../secrets/agent-secrets-<slug>, the secret's name as policy.SlugToName reads its slug.
 const secretIDPrefix = "agent-secrets-"
 
-// storeTags is the agent secrets --secrets-json lists, by name, each with its annotations and its
-// name in the store (its source, policy.Secret.Source): what the policy load reads of a secret's
-// tags, without its value. skipped counts the entries whose id is no agent secret's, which it does
-// not read.
 type storeTags struct {
 	path    string
 	secrets map[string]map[string]string
@@ -30,31 +20,19 @@ type storeTags struct {
 	skipped int
 }
 
-// proxy is the kind the proxy tag of the secret name names, "" for none or a secret the list does
-// not hold.
 func (s *storeTags) proxy(name string) string {
 	return s.secrets[name][policy.TagProxy]
 }
 
-// stored reports whether the list holds the secret name.
 func (s *storeTags) stored(name string) bool {
 	_, ok := s.secrets[name]
 	return ok
 }
 
-// names is every secret's name, sorted.
 func (s *storeTags) names() []string {
 	return slices.Sorted(maps.Keys(s.secrets))
 }
 
-// readStoreTags reads the --secrets-json file at path: a JSON list in which every entry is an
-// object with a name and annotations that are an object of strings or absent, as `gcloud secrets
-// list --format='json(name,annotations)'` prints them. An entry whose id (the name's last path
-// element) is agent-secrets- and a slug of an agent secret's name is that secret, named as the
-// broker names it (policy.SlugToName); any other entry is skipped and counted. It refuses a file
-// it cannot read, one that is not such a list, an entry with no name, a secret listed twice, and a
-// list of no agent secret, which shows nothing of the store's tags and so would read as a store in
-// which no secret is behind the proxy. Each refusal names the file.
 func readStoreTags(path string) (*storeTags, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -63,6 +41,7 @@ func readStoreTags(path string) (*storeTags, error) {
 	var entries []struct {
 		Name        *string           `json:"name"`
 		Annotations map[string]string `json:"annotations"`
+		ExpireTime  string            `json:"expireTime"`
 	}
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return nil, fmt.Errorf("%s: is not the list of secrets gcloud secrets list prints, each with a name and its annotations: %v", path, err)
@@ -74,9 +53,12 @@ func readStoreTags(path string) (*storeTags, error) {
 		}
 		id := (*entry.Name)[strings.LastIndexByte(*entry.Name, '/')+1:]
 		slug, agent := strings.CutPrefix(id, secretIDPrefix)
-		name := policy.SlugToName(slug)
-		if again, err := policy.NameToSlug(name); !agent || err != nil || again != slug {
+		name, named := policy.NameOfSlug(slug)
+		if !agent || !named {
 			tags.skipped++
+			continue
+		}
+		if entry.ExpireTime != "" {
 			continue
 		}
 		if tags.stored(name) {
@@ -94,26 +76,13 @@ func readStoreTags(path string) (*storeTags, error) {
 	return tags, nil
 }
 
-// proxyFaults is every refusal the policy load makes, for a fault of the file's kinds and profiles
-// or of the store's proxy tags, of a name the file and the store put behind Cipher's proxy: one
-// text per fault, `<subject>: <reason>: <detail>` in the load's words, the subject a stored secret
-// (`secret "<name>"`) or a profile (`profile "<name>"`). It holds each listed secret's tags to the
-// file's kinds as the load reads them (Profiles.SecretOfTags), each secret they tag proxy-narrowed
-// to the narrowed rule (Profiles.NarrowedFaults), and then each profile, in the file's order, to
-// the load's rules for it (Profiles.ProxyFaults) under its source as those tags read it, after any
-// fault the narrowed rule finds in it, which the load refuses it for first. A profile whose source
-// the list does not hold, or holds and the load refuses, is refused in the load's words for that
-// state (Profiles.SourceMissingFault): the source's refusal, a profile, which is never the source
-// of another, or absent. A source waiting for its value is a state the list cannot show, since it
-// names no version: such a source reads as a served one. A dpop profile is the boot's to hold
-// (config.MintedEntryRules): the load serves no secret through it.
-//
-// With no tags read (tags nil), it holds a profile with a proxy string to every fault the file
-// decides of it, and answers, as unknown, one text for each profile with none in a file that
-// declares a kind, whose kind only its source's tag gives, and which it therefore holds to nothing.
-// In a file that declares no kind no tag can name one: a tag naming none refuses its secret, a
-// fault of the store this reads only with the tags.
-func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []string) {
+// proxyFaults holds the profiles file now and the store's tags to the load's rules. configuration
+// is the candidate policy configuration the --config descriptor gives, nil where none is given;
+// the one-live-token account rules read its BROKER_SERVICE_ACCOUNT_SECRETS bindings
+// (policy.OneLiveTokenAccountFaults), and the minting-source rule its
+// BROKER_SERVICE_ACCOUNT_MINT_SOURCES (policy.OneLiveTokenMintSourceFaults), which a descriptor of
+// a version before that member gives as none.
+func proxyFaults(now policy.Profiles, tags *storeTags, configuration *policy.Configuration) (refused, unknown []string) {
 	fault := func(subject, name string, f policy.ProfileFault) {
 		text := fmt.Sprintf("%s %q: %s", subject, name, f.Reason)
 		if f.Detail != "" {
@@ -121,14 +90,11 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 		}
 		refused = append(refused, text)
 	}
-	// sources is each listed secret as the load reads its tags; refusedReason and refusedDetail
-	// the refusal the load gives each listed secret it refuses; and narrowed each profile the
-	// narrowed rule refuses.
 	sources, narrowed := map[string]policy.Secret{}, map[string]policy.ProfileFault{}
 	refusedReason, refusedDetail := map[string]string{}, map[string]string{}
 	if tags != nil {
 		for _, name := range slices.Sorted(maps.Keys(tags.secrets)) {
-			secret, reason, detail := now.SecretOfTags(tags.sources[name], tags.secrets[name])
+			secret, reason, detail := now.SecretOfTags(name, tags.sources[name], tags.secrets[name])
 			if reason != "" {
 				fault("secret", name, policy.ProfileFault{Reason: reason, Detail: detail})
 				refusedReason[name], refusedDetail[name] = reason, detail
@@ -144,8 +110,30 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 			}
 			maps.Copy(narrowed, ofProfiles)
 		}
+		if configuration != nil {
+			tagsOf := func(name string) map[string]string { return tags.secrets[name] }
+			faults := policy.OneLiveTokenAccountFaults(*configuration, tagsOf, sources)
+			for _, name := range slices.Sorted(maps.Keys(faults)) {
+				f := faults[name]
+				fault("secret", name, f)
+				refusedReason[name], refusedDetail[name] = f.Reason, f.Detail
+				delete(sources, name)
+			}
+			faults = policy.OneLiveTokenMintSourceFaults(*configuration, tagsOf)
+			for _, name := range slices.Sorted(maps.Keys(faults)) {
+				subject := "secret"
+				if now.Lookup(name) != nil {
+					subject = "profile"
+				}
+				fault(subject, name, faults[name])
+			}
+		}
 	}
 	for _, name := range now.Names() {
+		if f := policy.ProfileNameFault(name, sources); f.Reason != "" {
+			fault("profile", name, f)
+			continue
+		}
 		p := now.Lookup(name)
 		if p.Proxy != nil {
 			continue
@@ -155,7 +143,7 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 		case tags != nil && !read:
 			fault("profile", name, now.SourceMissingFault(p, refusedReason[p.Source], refusedDetail[p.Source]))
 			continue
-		case tags == nil && p.ProxyKind == "" && len(now.Kinds()) > 0:
+		case tags == nil && policy.ProfileKind(p, "") == "" && len(now.Kinds()) > 0:
 			unknown = append(unknown, fmt.Sprintf("profile %q: its kind is its source %s's %s tag, which was not read (no --secrets-json), so it was held to no kind", name, p.Source, policy.TagProxy))
 			continue
 		}
@@ -165,6 +153,10 @@ func proxyFaults(now policy.Profiles, tags *storeTags) (refused, unknown []strin
 		var held *policy.Secret
 		if read {
 			held = &source
+			if f := now.NamespaceFault(p, source); f.Reason != "" {
+				fault("profile", name, f)
+				continue
+			}
 		}
 		for _, f := range now.ProxyFaults(p, held) {
 			fault("profile", name, f)

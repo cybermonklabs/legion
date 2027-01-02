@@ -1,14 +1,15 @@
 import { expect, test } from "bun:test";
 import type {
+  AskRead,
   AskThreadPage,
   AskThreadRow,
+  CommentRead,
   CommentThreadPage,
   CommentThreadRow,
   MessageThreadPage,
-  MessageThreadRow,
 } from "@legion/contracts";
 
-import type { AskRead, CommentRead } from "../../../api/types";
+import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import askBody from "./fixtures/ask.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";
@@ -18,14 +19,13 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import { nodeLink, type ThreadRecord, threadRecords } from "./thread-records";
 
-// The pages the server answered at the stack base (fixtures/README.md).
 const COMMENT_ROWS = [
   ...((commentsInBody as unknown as CommentThreadPage).threads ?? []),
   ...((commentsInBeforeBody as unknown as CommentThreadPage).threads ?? []),
 ];
-const MESSAGE_ROWS = [
-  ...((messagesInBody as unknown as MessageThreadPage).threads ?? []),
-  ...((messagesNoneBody as unknown as MessageThreadPage).threads ?? []),
+const MOVED_ROWS = [
+  ...(movedThreadPage(messagesInBody as unknown as MessageThreadPage).threads ?? []),
+  ...(movedThreadPage(messagesNoneBody as unknown as MessageThreadPage).threads ?? []),
 ];
 const ASK_ROWS = (asksThreadBody as unknown as AskThreadPage).threads ?? [];
 
@@ -35,8 +35,8 @@ function commentRow(prefix: string): CommentThreadRow {
   return row;
 }
 
-function messageRow(prefix: string): MessageThreadRow {
-  const row = MESSAGE_ROWS.find((one) => one.message.id.startsWith(prefix));
+function movedRow(prefix: string): CommentThreadRow {
+  const row = MOVED_ROWS.find((one) => one.comment.id.startsWith(prefix));
   if (row === undefined) throw new Error(`No message page of the fixtures holds ${prefix}.`);
   return row;
 }
@@ -47,7 +47,6 @@ function askRow(prefix: string): AskThreadRow {
   return row;
 }
 
-/** Each record's id, with the ids of its replies, each cut to its first eight characters. */
 function shape(records: readonly ThreadRecord[]) {
   return records.map((record) => ({
     id: record.id.slice(0, 8),
@@ -75,8 +74,6 @@ test("the comment that answers a quoting reply is in the quoting reply's record 
 
 test("each record of a thread that holds two draws its own last activity, the newest record first", () => {
   const [quoting, post] = threadRecords(commentRow("18ddeb81"));
-  // The reviewer's answer to the quoting reply is the thread's last write, and the colleague's
-  // reply is the post's.
   expect(quoting?.lastActivity).toBe(commentRow("18ddeb81").last_activity_at);
   expect(post?.lastActivity).toBe(post?.replies[0]?.created_at ?? "");
 });
@@ -89,8 +86,6 @@ test("a reply with a quote to a record on text already joins that record", () =>
 });
 
 test("a reply with a quote to a record that a quoting reply began joins that record", () => {
-  // A copy of the post's thread whose reviewer's answer to the planner's quoting reply quotes a
-  // block of it, with the planner's own reply block.
   const row = commentRow("18ddeb81");
   const block = row.replies?.find((reply) => reply.id.startsWith("b6099daa"))?.reply_block;
   const quotes = {
@@ -105,19 +100,16 @@ test("a reply with a quote to a record that a quoting reply began joins that rec
   ]);
 });
 
-test("answers in a chain stand in one record of a message thread, at every depth", () => {
-  const records = threadRecords(messageRow("2dc5b959"));
+test("answers in a chain stand in one record of a thread written as messages, at every depth", () => {
+  const records = threadRecords(movedRow("2dc5b959"));
   expect(shape(records)).toEqual([
     { id: "2dc5b959", replies: ["077c7fbb", "5dde05a0", "5d027993", "ada59c63"] },
   ]);
 });
 
 test("answers in a chain that leads to a quoting reply stand in that reply's record", () => {
-  // A copy of the thread whose planner's first reply quotes a block of the reader's message,
-  // with the tester's reply block of the other thread: the reader's answer to it and the
-  // planner's two answers to the reader lead to it.
-  const row = messageRow("2dc5b959");
-  const block = messageRow("0d7bfef6").replies?.[0]?.reply_block ?? null;
+  const row = movedRow("2dc5b959");
+  const block = movedRow("0d7bfef6").replies?.[0]?.reply_block ?? null;
   const quoted = {
     ...row,
     replies: (row.replies ?? []).map((reply) =>
@@ -130,31 +122,31 @@ test("answers in a chain that leads to a quoting reply stand in that reply's rec
   ]);
 });
 
-test("a message thread is one record of its root and every message under it", () => {
-  const row = messageRow("2dc5b959");
+test("a thread written as messages is one record of its root and every post under it", () => {
+  const row = movedRow("2dc5b959");
   const [only] = threadRecords(row);
-  expect(only?.kind).toBe("message");
-  expect(only?.thread).toBe(row.message.id);
+  expect(only?.kind).toBe("comment");
+  expect(only?.thread).toBe(row.comment.id);
   expect(only?.lastActivity).toBe(row.last_activity_at);
   expect(only?.writes.map((write) => write.id)).toEqual([
-    row.message.id,
+    row.comment.id,
     ...(row.replies ?? []).map((reply) => reply.id),
   ]);
 });
 
-test("a message reply with a quote begins a record of its own in its root's thread", () => {
-  const row = messageRow("0d7bfef6");
+test("a reply with a quote in a thread written as messages begins a record of its own in its root's thread", () => {
+  const row = movedRow("0d7bfef6");
   const records = threadRecords(row);
   expect(shape(records)).toEqual([
     { id: "b788d337", replies: [] },
     { id: "0d7bfef6", replies: [] },
   ]);
   const [quoting, root] = records;
-  expect(quoting?.kind).toBe("message");
+  expect(quoting?.kind).toBe("comment");
   expect(quoting?.onText).toBe(true);
   expect(quoting?.quote).toBe("cut at a word");
-  expect(quoting?.thread).toBe(row.message.id);
-  expect(root?.lastActivity).toBe(row.message.created_at);
+  expect(quoting?.thread).toBe(row.comment.id);
+  expect(root?.lastActivity).toBe(row.comment.created_at);
 });
 
 test("a deleted entry stays in its record, and its time counts toward the record's last activity", () => {
@@ -164,8 +156,6 @@ test("a deleted entry stays in its record, and its time counts toward the record
   const [record] = threadRecords(row);
   expect(record?.replies.map((reply) => reply.id)).toContain(deleted?.id ?? "");
   expect(record?.lastActivity).toBe(deleted?.created_at ?? "");
-  // Read as one thread by its id, which carries no `last_activity_at`, the record finds the same
-  // time from its own writes.
   const { last_activity_at: _, ...read } = row;
   expect(threadRecords(read)[0]?.lastActivity).toBe(deleted?.created_at ?? "");
 });
@@ -204,20 +194,17 @@ test("the read of a post by its id gives the records its page row gives", () => 
 });
 
 test("the people who wrote in a thread are those the server keeps a read mark for, the same on each of its records", () => {
-  // The server's triggers keep a mark for a person alone: the agents who replied hold none.
   const [quoting, post] = threadRecords(commentRow("18ddeb81"));
   const writers = (record: ThreadRecord | undefined) =>
     record?.threadWriters.map((actor) => actor.id) ?? [];
   expect(writers(quoting)).toEqual(["alice", "bob"]);
   expect(writers(post)).toEqual(writers(quoting));
-  // The planner asked, and the reader replied and answered: an answer is a write in the thread.
   expect(writers(threadRecords(askRow("59ab65ed"))[0])).toEqual(["alice"]);
-  // The colleague began the thread the reader replied in.
-  expect(writers(threadRecords(messageRow("cc32fc53"))[0])).toEqual(["bob", "alice"]);
+  expect(writers(threadRecords(movedRow("cc32fc53"))[0])).toEqual(["bob", "alice"]);
 });
 
 test("no entry of any page is in two records, and every entry is in one", () => {
-  const sources = [...COMMENT_ROWS, ...MESSAGE_ROWS, ...ASK_ROWS];
+  const sources = [...COMMENT_ROWS, ...MOVED_ROWS, ...ASK_ROWS];
   for (const source of sources) {
     const records = threadRecords(source);
     const held = records.flatMap((record) => [
@@ -227,27 +214,19 @@ test("no entry of any page is in two records, and every entry is in one", () => 
     const entries =
       "comment" in source
         ? [source.comment.id, ...(source.replies ?? []).map((reply) => reply.id)]
-        : "message" in source
-          ? [source.message.id, ...(source.replies ?? []).map((reply) => reply.id)]
-          : (source.thread?.replies ?? []).map((reply) => reply.id);
+        : (source.thread?.replies ?? []).map((reply) => reply.id);
     expect([...held].sort()).toEqual([...entries].sort());
   }
 });
 
-// R8: a record on text draws a link to its node, where a view draws that node.
-
-/** The issue the fixtures were read from (`fixtures/README.md`). */
 const KEY = "PDFD720CB-1";
 
-/** The record of `records` whose id begins with `prefix`. */
 function recordOf(records: readonly ThreadRecord[], prefix: string): ThreadRecord {
   const record = records.find((one) => one.id.startsWith(prefix));
   if (record === undefined) throw new Error(`No record's id begins with ${prefix}.`);
   return record;
 }
 
-/** The block the planner's reply quotes of the post (`18ddeb81`), for a copy of another thread
- *  whose reply quotes a block. */
 const QUOTED_BLOCK =
   commentRow("18ddeb81").replies?.find((reply) => reply.id.startsWith("b6099daa"))?.reply_block ??
   null;
@@ -257,14 +236,13 @@ test("a record that a reply with a quote begins links to the post that reply ans
   const quoting = recordOf(threadRecords(post), "b6099daa");
   expect(quoting.node).toEqual({ id: post.comment.id, kind: "comment" });
   expect(nodeLink(quoting, KEY)).toBe(`/issues/${KEY}/comments/${post.comment.id}`);
-  const message = messageRow("0d7bfef6");
-  const quotingMessage = recordOf(threadRecords(message), "b788d337");
-  expect(quotingMessage.node).toEqual({ id: message.message.id, kind: "message" });
-  expect(nodeLink(quotingMessage, KEY)).toBe(`/issues/${KEY}/messages/${message.message.id}`);
-  // The post's own record and the message's are on no text, so neither links to a node.
+  const moved = movedRow("0d7bfef6");
+  const quotingMoved = recordOf(threadRecords(moved), "b788d337");
+  expect(quotingMoved.node).toEqual({ id: moved.comment.id, kind: "comment" });
+  expect(nodeLink(quotingMoved, KEY)).toBe(`/issues/${KEY}/comments/${moved.comment.id}`);
   for (const root of [
     recordOf(threadRecords(post), "18ddeb81"),
-    recordOf(threadRecords(message), "0d7bfef6"),
+    recordOf(threadRecords(moved), "0d7bfef6"),
   ]) {
     expect(root.node, `${root.id} is on a node`).toBeUndefined();
     expect(nodeLink(root, KEY), `${root.id} links to a node`).toBeUndefined();
@@ -298,9 +276,9 @@ test("a quoting reply's record in a thread no person wrote in links to no node, 
     replies: (comments.replies ?? []).map((reply) => ({ ...reply, author: planner })),
   };
   expect(recordOf(threadRecords(agentsComments), "b6099daa").node).toBeUndefined();
-  const messages = messageRow("0d7bfef6");
-  const agentsMessages = { ...messages, message: { ...messages.message, author: planner } };
-  expect(recordOf(threadRecords(agentsMessages), "b788d337").node).toBeUndefined();
+  const moved = movedRow("0d7bfef6");
+  const agentsMoved = { ...moved, comment: { ...moved.comment, author: planner } };
+  expect(recordOf(threadRecords(agentsMoved), "b788d337").node).toBeUndefined();
 });
 
 test("under a question a quoting reply's record links to the entry it answers, and under an approval request only to a comment of a thread a person wrote in", () => {
@@ -310,7 +288,6 @@ test("under a question a quoting reply's record links to the entry it answers, a
   if (thread === undefined || thread === null || reader === undefined || planner === undefined) {
     throw new Error("The open question holds no two replies.");
   }
-  // A copy of the question whose planner's reply quotes a block of the entry it answers.
   const quoting = (answers: string | null, kind = row.kind) =>
     threadRecords({
       ...row,
@@ -327,8 +304,6 @@ test("under a question a quoting reply's record links to the entry it answers, a
   const onAsk = recordOf(quoting(null), planner.id.slice(0, 8));
   expect(onAsk.node).toEqual({ id: row.id, kind: "ask" });
   expect(nodeLink(onAsk, KEY)).toBe(`/issues/${KEY}/asks/${row.id}`);
-  // The outline draws no approval request, and draws the comments under one where a person
-  // wrote among them: the reader did.
   expect(recordOf(quoting(null, "approval"), planner.id.slice(0, 8)).node).toBeUndefined();
   expect(recordOf(quoting(reader.id, "approval"), planner.id.slice(0, 8)).node).toEqual({
     id: reader.id,

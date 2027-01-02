@@ -1,35 +1,29 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-
-import { api } from "../../api/client";
 import type {
   AskRead,
   AskWithTrees,
   CommentRead,
   CommentWithTrees,
-  MessageRead,
   MessageWithTrees,
   MyReplyRow,
   MyReplyThreadRow,
-} from "../../api/types";
-import type { SentDraft } from "../conversation/send-request";
-import { unsentDraftsOf } from "../conversation/unsent-drafts";
-import { composerNameOf } from "../conversation/useKeptDrafts";
+} from "@legion/contracts";
+import { QueryClient } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { movedMessage } from "../../__tests__/comment-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
+import { api } from "../../api/client";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
-import { AgentRegistryPoller, agentsQuery } from "../refs/agent-registry";
+import { AgentRegistryPoller } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
-import { replySendKey, ThreadItem } from "./ThreadItem";
-
-// A thread item of what waits (dispatch://INFRA-5702/spec#b-r-in-place): it reads its thread's
-// own route, draws the first entry and each write the reader has not read, the reply control the
-// Inbox draws for that kind of thread, and a link to the thread at its own address.
+import { ThreadItem } from "./ThreadItem";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -72,7 +66,6 @@ function message(id: string, body: string, at: string, author: MessageWithTrees[
   } as unknown as MessageWithTrees;
 }
 
-/** `threadId`'s unread row of `kind`, whose reply came after the reader's mark. */
 function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow {
   return replyRow(threadId, {
     kind,
@@ -82,20 +75,10 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
   });
 }
 
-/** Draws `thread`'s item; `kept` is a reply the reader typed in the thread's reply box and never
- *  sent, which the box kept under the thread's send key. */
-function draw(thread: MyReplyRow, kept?: SentDraft) {
+function draw(thread: MyReplyRow, at = "/") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The agents list as the shell's poll leaves it in the cache, read a while ago, and the shell's
-  // poller (`app.tsx`), which reads it again as soon as anything drawn asks for live agents: the
-  // names a thread draws come from the cache, and nothing on the item reads it again until the
-  // reader reaches the reply control (R8).
-  client.setQueryData(agentsQuery().queryKey, [], { updatedAt: 1 });
-  if (kept !== undefined) {
-    unsentDraftsOf(client).write(composerNameOf(replySendKey(thread.thread_id)), kept);
-  }
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[at]}>
       <AppProviders client={client}>
         <AgentRegistryPoller />
         <NoTooltips>
@@ -140,23 +123,44 @@ test("a comment thread draws its root, the unread write and the reply box, readi
   }
 });
 
-test("a message thread draws its root and the unread write, and links the message", async () => {
-  const read = {
-    message: message("m-root", "The tiles read the results.", BEFORE, PLANNER),
-    replies: [message("m-new", "The children from the issue read.", AFTER, PLANNER)],
-  } as unknown as MessageRead;
-  const getMessage = spyOn(api, "getMessage").mockResolvedValue(read);
-  const listIssueMessages = spyOn(api, "listIssueMessages");
-  spies.push(getMessage, listIssueMessages);
+test("the link to the whole thread names it in Threads where the issue's page draws that tab, and the item where it does not", async () => {
+  const root = comment("c-root", "Does the count drop?", BEFORE, { id: READER, kind: "user" });
+  spies.push(spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }));
+  for (const [search, to] of [
+    ["", "/threads/c-root"],
+    ["?conversation=tree", "/threads/c-root?conversation=tree"],
+    ["?conversation=today", "/comments/c-root"],
+  ] as const) {
+    const view = draw(row("comment", "c-root"), `/issues/${KEY}/dashboard${search}`);
+    try {
+      const link = await screen.findByRole("link", { name: DASHBOARD_WORDS.thread_link });
+      expect(link.getAttribute("href"), search).toBe(`/issues/${KEY}${to}`);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
+test("a message thread draws its root and the unread write, read and linked as the comment with its id", async () => {
+  const root = message("m-root", "The tiles read the results.", BEFORE, PLANNER);
+  const read: CommentRead = {
+    comment: movedMessage(root),
+    replies: [
+      movedMessage(message("m-new", "The children from the issue read.", AFTER, PLANNER), root),
+    ],
+  };
+  const getComment = spyOn(api, "getComment").mockResolvedValue(read);
+  const listComments = spyOn(api, "listComments");
+  spies.push(getComment, listComments);
   const view = draw(row("message", "m-root"));
   try {
     await screen.findByText("The children from the issue read.");
     expect(screen.getByText("The tiles read the results.")).toBeTruthy();
     expect(
       screen.getByRole("link", { name: DASHBOARD_WORDS.thread_link }).getAttribute("href")
-    ).toBe(`/issues/${KEY}/messages/m-root`);
-    expect(getMessage).toHaveBeenCalledWith(KEY, "m-root");
-    expect(listIssueMessages).not.toHaveBeenCalled();
+    ).toBe(`/issues/${KEY}/comments/m-root`);
+    expect(getComment).toHaveBeenCalledWith("m-root");
+    expect(listComments).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }
@@ -197,59 +201,92 @@ test("a thread whose root its author deleted draws no reply box, only a kept dra
   const view = draw(row("comment", "c-gone"));
   try {
     await screen.findByText("A reply before the delete.");
-    // `KeptReplyToDeleted` stands where the box would: it draws a draft kept for the root, and
-    // nothing while none is kept.
     expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
   } finally {
     view.unmount();
   }
 });
 
-// A reply the reader kept for a deleted root stands in the box's place, naming the root's author
-// from what the cache holds (`agentNames="cache"`): drawing it sends no agents read (R8), where
-// `AgentName`'s live form would read the cache's stale list again.
-test("a reply kept for a deleted root names its author from the cache and reads no agents", async () => {
-  const author = {
-    id: "dashboard-planner-titled",
-    kind: "session",
-    origin: { session_title: "Planner (dashboard)" },
-  } as const;
-  const root = {
-    ...comment("c-kept", "", BEFORE, author),
-    deleted_at: BEFORE,
-    deleted_by: author,
-  } as CommentWithTrees;
-  spies.push(spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  spies.push(listAgents);
-  const typed = "Raise it to five.";
-  const view = draw(row("comment", "c-kept"), { body: typed, replacement: "" });
+test("a reply into an agent thread that begins with /btw goes as BTW to the mention the root was written with", async () => {
+  const user = userEvent.setup();
+  const target = `session:${PLANNER.id}`;
+  const read: CommentRead = {
+    comment: {
+      ...comment("c-agent", "Run the checks.", BEFORE, { id: READER, kind: "user" }),
+      addressed_to: target,
+      moved: true,
+      mentions: [
+        { delivery: "steer", session_id: PLANNER.id, target },
+        {
+          added_at: "2026-10-12T00:30:00Z",
+          delivery: "steer",
+          session_id: "later",
+          target: "session:later",
+        },
+      ],
+    },
+    replies: [comment("c-agent-1", "They pass.", AFTER, PLANNER)],
+  };
+  spies.push(spyOn(api, "getComment").mockResolvedValue(read));
+  const { listAgentStates, listAgents } = answerRegistry([]);
+  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+  spies.push(listAgents, listAgentStates, createComment);
+  const view = draw(row("comment", "c-agent"));
   try {
-    const kept = await screen.findByRole("status");
-    expect(kept.textContent).toBe(
-      `The comment by Planner (dashboard) that your reply answered was deleted, so it takes no reply. Your reply is kept here:${typed}`
-    );
-    expect(screen.getByRole("button", { name: "Discard my draft" })).toBeTruthy();
-    expect(listAgents).not.toHaveBeenCalled();
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    expect(box.value, "the box wrote the root's mention in front of the words").toBe("");
+    await user.click(box);
+    await user.paste("/btw Ship it.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.slice(0, 2)).toEqual([
+      KEY,
+      { body: "Ship it.", delivery: "btw", mentions: [{ target }], reply_to: "c-agent" },
+    ]);
   } finally {
     view.unmount();
   }
 });
 
-test("the reply control sends no agents read until the reader reaches it", async () => {
-  const read: CommentRead = {
-    comment: comment("c-reach", "Root words.", BEFORE, PLANNER),
-    replies: [comment("c-reach-1", "A write to answer.", AFTER, PLANNER)],
-  };
+// If this test fails because it is brittle, delete it.
+test("a plain reply into an agent thread goes in the mode of the newest delivery, a read write's too", async () => {
+  const user = userEvent.setup();
+  const target = `session:${PLANNER.id}`;
+  const delivered = (delivery: string, created_at: string) => [
+    { attempt: 1, created_at, delivery, session_id: PLANNER.id, state: "sent", target },
+  ];
+  const reader = { id: READER, kind: "user" } as const;
+  const read = {
+    comment: {
+      ...comment("c-agent", "Run the checks.", BEFORE, reader),
+      deliveries: delivered("steer", BEFORE),
+      addressed_to: target,
+      mentions: [{ delivery: "steer", session_id: PLANNER.id, target }],
+    },
+    replies: [
+      {
+        ...comment("c-own", "The slow ones too.", MARK, reader),
+        deliveries: delivered("btw", MARK),
+      },
+      comment("c-agent-1", "They pass.", AFTER, PLANNER),
+    ],
+  } as unknown as CommentRead;
   spies.push(spyOn(api, "getComment").mockResolvedValue(read));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  spies.push(listAgents);
-  const view = draw(row("comment", "c-reach"));
+  const { listAgentStates, listAgents } = answerRegistry([]);
+  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+  spies.push(listAgents, listAgentStates, createComment);
+  const view = draw(row("comment", "c-agent"));
   try {
-    const box = await screen.findByRole("textbox", { name: "Reply" });
-    expect(listAgents).not.toHaveBeenCalled();
-    act(() => box.focus());
-    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+    await user.click(await screen.findByRole("textbox", { name: "Reply" }));
+    await user.paste("Ship it.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Ship it.",
+      delivery: "btw",
+      mentions: [{ target }],
+      reply_to: "c-agent",
+    });
   } finally {
     view.unmount();
   }

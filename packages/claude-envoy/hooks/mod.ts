@@ -1,43 +1,7 @@
-/**
- * The Claude Code mod this plugin loads through the `modules` key of `./hooks.json`: Claude Code
- * runs it from source, in an environment of its own, and it sees every hook of the session.
- *
- * It carries the session to this plugin's MCP server over the Unix socket both sides name the
- * same way (`./mod-protocol`): events one way, the server's requests the other. The server makes
- * the Agents page's live view out of those events (`../src/agent-stream-runner.ts`) and routes a
- * person's message back through those requests (`../src/user-turn-router.ts`); nothing of either
- * is here.
- *
- * Nor is what a message becomes once a request carries it in: a row of the turn running or the
- * prompt of a new turn, the one prompt at the rows no request read, and the write that happens
- * once however many copies of an Envoy event arrive. Those rules are `./mod-writer.ts`, which
- * this file gives the host, the event queue, the clock and the session id; what is left here is
- * the transport and the hooks.
- *
- * Four rules hold everywhere below:
- *
- *   - A hook always calls `next(e)` and returns its result. Every call on the engine and every
- *     post is wrapped, so a throw of the link's can never end a turn or a hook.
- *   - A mod that finds no server is silent: it connects over a bounded backoff and then stops for
- *     good, having changed nothing about the session. That is the release window, where a person
- *     has this mod beside the previously built server. It also has nowhere to complain to: the
- *     only surfaces a mod can write are the person's screen and the model's context, and this
- *     change adds to neither. The server says on its stderr what it could not do.
- *   - `$` is never passed, returned or read: Claude Code scans this module's source before it
- *     loads it and refuses one that spells `$` as anything but `$.noun.method(...)` at a call
- *     site (`claude plugin validate`). So the link below is handed a `ModHost`, one closure per
- *     call, built in the `session.start` hook where `$` is in scope. The writer is handed the
- *     part of it that writes (`./mod-writer`, `WriterHost`), for the same reason.
- *   - A hook whose event carries `agentId` passes it through and does nothing else: that event
- *     is a subagent's loop, not this session's turn (`ofSubagent`).
- *
- * It imports nothing but `./mod-protocol` and `./mod-writer`, which import nothing else at all:
- * a mod can import neither a `node:` builtin nor an npm package, and `$.http.fetch` is its only
- * way out.
- */
 import type {
   CommandInfo,
   CommandRunArgs,
+  CommandRunInput,
   CommandRunResult,
   ConfigRow,
   ConfigSetArgs,
@@ -47,92 +11,159 @@ import type {
   ModelForkRequest,
   ModelForkResult,
   On,
+  PromptBox,
+  PromptFilled,
+  PromptSubmitInput,
+  PromptSubmitResult,
   SessionAppendDoor,
   SessionAppendHook,
+  SessionAppendInput,
+  SessionAppendResult,
   SessionVersion,
   TurnStepChunk,
   TurnStepInput,
   TurnStepResult,
 } from "claude-code"
 import {
+  type ComposerAdmissionResult,
+  type ComposerRecovery,
+  HOST_STOPPED,
+  isRecoveryMarker,
+  MOD_ANSWER_MS,
   MOD_APPEND_DOORS,
+  MOD_EVENT_QUEUE_MAX,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
+  MOD_NUMBER_HEADER,
+  MOD_PLUGIN_NAME,
+  MOD_POLL_ANSWER_MS,
+  MOD_POST_CHARS_MAX,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
+  MOD_ROUTE_ROW_ATTRIBUTION,
   MOD_STATUS_TAKEN,
+  MOD_STATUS_UNNAMED,
   MOD_URL_BASE,
   type ModAppendDoor,
   type ModAppendMessage,
   type ModAppendOrigin,
+  type ModContentBlock,
   type ModEffort,
   type ModEvent,
   type ModEventsBody,
   type ModRequest,
+  type ModRequestsBody,
   type ModResult,
   type ModResultsBody,
   type ModResultValue,
+  type ModRowAttribution,
+  type ModRowAttributionAnswer,
+  type ModSessionEndReason,
   type ModStepPart,
   type ModStopReason,
   type ModTurnReason,
+  modSocketPath,
   modVersionAtLeast,
-  resolveModSocketPath,
+  RECOVERY_MARKER_PREFIX,
 } from "./mod-protocol"
-import { createMessageWriter, type WriterHost } from "./mod-writer"
+import { createMessageWriter, type RowClaim, type RowStamp, type WriterHost } from "./mod-writer"
+import { cutText, tailStart } from "./text-cut"
 
-/** Whether a row's door is one of the conversation's that this mod watches: the eight it
- *  registers for, which is every door but the ones the host hides from a mod a person installed
- *  and `queue`, which is no row of the conversation. */
 function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
   const watched: readonly string[] = MOD_APPEND_DOORS
   return watched.includes(door)
 }
 
-/** How long to wait before each further attempt at `GET /healthz`, in milliseconds: eleven probes
- *  over about 31 seconds, growing. The server binds its socket while the MCP server starts, which
- *  is after Claude Code has run this mod's `session.start`, so the first probes normally miss. */
 const CONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5_000, 5_000]
 
-/** The shortest gap between two snapshots of one `turn.step` while it streams. */
+const AWAY_PROBE_MS = 5_000
+
 const STEP_SNAPSHOT_MS = 100
 
-/** The shortest a poll pass may take when it answered nothing, so a server that answers at once
- *  without holding (a wrong one, or one that is refusing) cannot spin this loop. */
+const UNSENT_STEP_MS = 250
+
 const POLL_FLOOR_MS = 250
+const FOREIGN_ROW =
+  "A message for the session before this one stood here. It comes again here, or in that session when it is resumed."
+const READ_ROW = "A message from Envoy stood here. You already have it."
+const STOPPED_ROW = "A person took back the message that stood here."
+const UNSAVED_ROW =
+  "A message from Dispatch stood here. The session writes it again unless a person has taken it back."
+const UNTAKEN_ROW = "A message from Dispatch stood here. The session could not take it."
 
-/** How long to watch for the new session id after `session.end`, in tries and their gap: it is
- *  there within about 100 ms of the hook, and the process lives on only after a `/clear`. */
-const SESSION_ID_TRIES = 10
 const SESSION_ID_WAIT_MS = 30
+const SESSION_ID_FOLLOW_MS = 5_000
+const SESSION_ID_LATE_WAIT_MS = 1_000
 
-/** The most events held while no server is connected. The live view's own frames are a later
- *  task's and are rebuilt from the session, so the oldest of an overflow is the one to drop. */
-const EVENT_QUEUE_MAX = 2048
+const LONG_TEXT_HEAD_CHARS = 65_536
 
-/**
- * Everything the link does to the session, one closure per call on `$`: the transport's own
- * calls, and the writer's (`./mod-writer`, `WriterHost`).
- *
- * It exists because `$` may not leave the hook it was given to: the host reads this module's
- * source and refuses a `$` that is passed, bound, spread, returned or read. Each closure spells
- * its call in full at its own call site, which is what the host asks for, and what it then lists
- * as the module's calls and the variables it reads.
- */
+const LONG_TEXT_TAIL_CHARS = 1_024
+
+const EVENTS_BODY_CHARS = JSON.stringify({ events: [] } satisfies ModEventsBody).length
+
+function withoutBytes(block: ModContentBlock): ModContentBlock {
+  const { content, source } = block
+  if (Array.isArray(content)) return { ...block, content: content.map(withoutBytes) }
+  if (typeof source !== "object" || source === null || !("data" in source)) return block
+  const { data } = source
+  if (typeof data !== "string") return block
+  const encoded = data.replace(/\s+/g, "")
+  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0
+  const bytes = Math.floor((encoded.length * 3) / 4) - padding
+  return { ...block, source: { ...source, data: undefined, bytes } }
+}
+
+const leftOut = (chars: number): string => `[${chars} characters left out]`
+
+function shortened(_key: string, value: unknown): unknown {
+  if (typeof value !== "string") return value
+  const cut = value.length - LONG_TEXT_HEAD_CHARS - LONG_TEXT_TAIL_CHARS
+  if (cut <= 0) return value
+  const head = cutText(value, LONG_TEXT_HEAD_CHARS)
+  const tailFrom = tailStart(value, value.length - LONG_TEXT_TAIL_CHARS)
+  const tail = value.slice(tailFrom)
+  return `${head}\n${leftOut(value.length - head.length - tail.length)}\n${tail}`
+}
+
+function smallerForms(event: ModEvent, chars: number): readonly ModEvent[] {
+  const note = { type: "text", text: leftOut(chars) } as const
+  if (event.kind === "step") return [event, { ...event, parts: [note] }]
+  if (event.kind !== "append") return [event]
+  const holding = (content: readonly ModContentBlock[]): ModEvent => ({
+    ...event,
+    message: { ...event.message, content },
+  })
+  const light = holding(event.message.content.map(withoutBytes))
+  return [light, holding([note])]
+}
+
+function postedEvent(event: ModEvent): string {
+  const fits = (text: string) => EVENTS_BODY_CHARS + text.length <= MOD_POST_CHARS_MAX
+  let text = JSON.stringify(event)
+  if (fits(text)) return text
+  for (const form of smallerForms(event, text.length)) {
+    text = JSON.stringify(form)
+    if (fits(text)) return text
+    text = JSON.stringify(form, shortened)
+    if (fits(text)) return text
+  }
+  return text
+}
+
 interface ModHost extends WriterHost {
   readonly fetch: (url: string, init: HttpInit) => Promise<HttpResponse>
-  readonly sleep: (ms: number) => Promise<void>
+  readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>
   readonly sessionId: () => Promise<string>
   readonly version: () => Promise<SessionVersion>
   readonly model: () => Promise<string>
-  /** `XDG_RUNTIME_DIR`, the first base the socket path is looked for in. */
   readonly runtimeDirectory: () => Promise<string | undefined>
-  /** `CLAUDE_CONFIG_DIR`, Claude Code's own configuration directory, the second base. */
   readonly configDirectory: () => Promise<string | undefined>
-  /** `HOME`, whose `.claude` is that configuration directory when the variable names none. */
   readonly homeDirectory: () => Promise<string | undefined>
+  readonly readPrompt: () => Promise<PromptBox>
+  readonly fillPrompt: (box: PromptBox) => Promise<PromptFilled>
   readonly runCommand: (args: CommandRunArgs) => Promise<CommandRunResult>
   readonly listCommands: () => Promise<CommandInfo[]>
   readonly fork: (request: ModelForkRequest) => Promise<ModelForkResult>
@@ -140,203 +171,773 @@ interface ModHost extends WriterHost {
   readonly listConfig: () => Promise<ConfigRow[]>
 }
 
-/** What the hooks below drive: the session's half of the link. The server's half is `ModLink` in
- *  `../src/mod-link.ts`; the two meet on the socket alone. */
 interface SessionLink {
-  /** Name the socket and start the poll loop, once, at the first `session.start`. */
   readonly begin: (host: ModHost, interactive: boolean) => Promise<void>
-  /** Queue one event and start it on its way; never throws. */
   readonly send: (event: ModEvent) => void
-  /** A turn started: reported, and taken as the turn a message handed over now is a row of. */
   readonly turnStarted: (turnId: string) => void
-  /** A turn ended: reported, and every row of this mod's that no request of that turn read is
-   *  pointed at by one prompt (`unreadRowPrompt`). */
-  readonly turnEnded: (turnId: string, reason: ModTurnReason) => void
-  /** A request of the turn is going out, counted at the top of the `turn.step` hook: a row
-   *  stored before this moment is in this request, and one stored after it is in none. */
-  readonly stepRequested: () => void
-  /** One row of the conversation as the `session.append` hook handed it: stamped where this mod
-   *  wrote it, and sent. */
-  readonly row: (row: {
-    readonly uuid: string
-    readonly door: ModAppendDoor
-    readonly origin: ModAppendOrigin
-    readonly message: ModAppendMessage
-  }) => void
-  /** Watch for the id a `/clear` moves the session to and send it when it arrives. */
+  readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<void>
+  readonly composerPrompt: (
+    input: PromptSubmitInput,
+    next: (input: PromptSubmitInput) => Promise<PromptSubmitResult>,
+  ) => Promise<PromptSubmitResult>
+  readonly composerCommand: (
+    input: CommandRunInput,
+    next: (input: CommandRunInput) => Promise<CommandRunResult>,
+  ) => Promise<CommandRunResult>
+  readonly promptEnters: () => Promise<void>
+  readonly stepBegins: () => {
+    readonly requested: () => void
+    readonly answered: () => void
+    readonly ended: () => void
+  }
+  readonly appended: (
+    row: SessionAppendInput,
+    door: ModAppendDoor,
+    next: (row: SessionAppendInput) => Promise<SessionAppendResult>,
+  ) => Promise<SessionAppendResult>
   readonly followSessionId: () => Promise<void>
-  /** The effort the server last asked for, for the next `turn.step` that names one of its own;
-   *  null for none. */
+  readonly sessionEnded: (reason: ModSessionEndReason, sessionId: string) => void
+  readonly endsForeignTurn: () => boolean
   readonly effortNow: () => ModEffort | null
 }
 
-/** `error`'s text, bounded: it crosses as one JSON string into a result the server rejects with. */
 function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error)
-  return message.slice(0, 500)
+  return cutText(message, 500)
 }
 
-/** The requests one `POST /requests` answered with. The only writer of this socket is the server
- *  that bound it, so an item that is shaped like a request at all is the request it says it is;
- *  anything else, and a body that is not an answer at all, is nothing to do. */
-function readRequests(text: string): readonly ModRequest[] {
+function readPoll(text: string): ModRequestsBody {
   let body: unknown
   try {
     body = JSON.parse(text)
   } catch {
-    return []
+    return { requests: [] }
   }
-  if (typeof body !== "object" || body === null || !("requests" in body)) return []
-  const requests = body.requests
-  if (!Array.isArray(requests)) return []
-  return requests.filter((request: unknown): request is ModRequest => {
+  if (typeof body !== "object" || body === null || !("requests" in body)) return { requests: [] }
+  const listed: readonly unknown[] = Array.isArray(body.requests) ? body.requests : []
+  const requests = listed.filter((request): request is ModRequest => {
     if (typeof request !== "object" || request === null) return false
     if (!("id" in request) || !("call" in request)) return false
     return typeof request.id === "string" && typeof request.call === "string"
   })
+  const { socketPath } = "socketPath" in body ? body : { socketPath: undefined }
+  return { requests, ...(typeof socketPath === "string" ? { socketPath } : {}) }
 }
 
-/** The link to the server, all of it closure state: one mod instance drives one session. */
+function readAttributionAnswer(text: string): ModRowAttributionAnswer {
+  let body: unknown
+  try {
+    body = JSON.parse(text)
+  } catch {
+    return { saved: false }
+  }
+  if (typeof body !== "object" || body === null) return { saved: false }
+  return {
+    saved: "saved" in body && body.saved === true,
+    ...("ended" in body && body.ended === true ? { ended: true } : {}),
+    ...("stopped" in body && body.stopped === true ? { stopped: true } : {}),
+  }
+}
+
+interface TypedPrompt {
+  text: string
+}
+
+type SendEnd = ComposerAdmissionResult | { readonly kind: "not-known" }
+
+interface ArmedComposer {
+  readonly token: string
+  readonly deadline: number
+  readonly recovery: ComposerRecovery
+  readonly box: PromptBox
+  readonly draft: PromptBox
+  readonly result: PromiseWithResolvers<SendEnd>
+  fill?: Promise<PromptFilled>
+  ready: boolean
+  claimed: boolean
+  matching: boolean
+  uuid?: string
+  isEntering?: boolean
+  isRefused?: boolean
+  finishing?: Promise<ComposerAdmissionResult>
+}
+
+interface AppendedRow {
+  readonly uuid: string
+  readonly door: ModAppendDoor
+  readonly origin: ModAppendOrigin
+  readonly message: ModAppendMessage
+}
+
+interface AppendClaim extends RowClaim {
+  readonly armed?: ArmedComposer
+  readonly token?: string | undefined
+}
+
+const NOT_REPORTED = {
+  kind: "refused",
+  reason: "Claude Code did not report the guarded composer submission",
+} as const
+
+const isOver = ({ deadline, isRefused }: ArmedComposer): boolean =>
+  isRefused === true || Date.now() >= deadline
+
+function refuseSend(armed: ArmedComposer, reason: string = NOT_REPORTED.reason): void {
+  if (armed.isEntering === true) return
+  armed.isRefused = true
+  armed.result.resolve({ kind: "refused", reason })
+}
+
+function leaveRow(armed: ArmedComposer): void {
+  delete armed.uuid
+  armed.isEntering = false
+  if (isOver(armed)) refuseSend(armed)
+}
+
+const sameBox = (a: PromptBox, b: PromptBox): boolean => a.text === b.text && a.cursor === b.cursor
+
+function holdsText({ content }: ModAppendMessage, text: string): boolean {
+  return content.some((block) => typeof block["text"] === "string" && block["text"].includes(text))
+}
+
+function isText({ content }: ModAppendMessage, text: string): boolean {
+  return content.some((block) => typeof block["text"] === "string" && block["text"].trim() === text)
+}
+
+function stoppedCommand(error: unknown): boolean {
+  const message = errorText(error)
+  const hostError = `${MOD_PLUGIN_NAME}: $.command.run: ${HOST_STOPPED}`
+  return message === hostError || message === `HooksError: ${hostError}`
+}
+
+function isOwn(origin: ModAppendOrigin): boolean {
+  return origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME
+}
+
+function isOwnPrompt(door: string, origin: ModAppendOrigin): boolean {
+  return (door === "prompt" || door === "delivery") && isOwn(origin)
+}
+
+interface ModServer {
+  path: string
+}
+
+interface ServerAnswer {
+  readonly text?: string
+  readonly isRefused?: true
+  readonly late?: Promise<ServerAnswer>
+}
+
 function createLink(): SessionLink {
-  /** This Claude Code process's mod, minted here: the link serves the first instance that names
-   *  itself and refuses every other, so two processes that booted on one session id (`claude
-   *  -c`, and `claude --resume <id>` in a second terminal) no longer share one server, one live
-   *  view and one person's Send (INFRA-1026 review). The time and the random part together are
-   *  as distinct as two processes of one session need: they rule out the one other instance this
-   *  socket can see. */
   const instance = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   let host: ModHost | undefined
+  let environment: Readonly<Record<string, string | undefined>> = {}
+  let ownSocket: string | undefined
+  const sockets = new Set<string>()
   let socketPath: string | undefined
-  /** True while the last probe or post succeeded. */
+  let server: ModServer | undefined
+  const running = new Set<Promise<unknown>>()
   let connected = false
-  /** True once the link gave up for good, or decided never to start. */
+  let isAway = false
+  const sessionOver = new AbortController()
   let finished = false
   let started = false
-  /** The id the socket is named for, which a `/clear` does not move. */
+  let isInteractive = false
+  let composer: ArmedComposer | undefined
+  let admittedCommand: ArmedComposer | undefined
+  let sending: ArmedComposer | undefined
+  const typed = new Set<TypedPrompt>()
+  let submitting: string | undefined
   let currentSessionId: string | undefined
-  /** The effort the server last asked for, put on every later `turn.step` that names an effort
-   *  of its own; null for none. */
+  let lastEnded:
+    | {
+        readonly sessionId: string
+        readonly waited: PromiseWithResolvers<void>
+        readonly followed: PromiseWithResolvers<void>
+      }
+    | undefined
+  const endedSessions = new Set<string>()
+  let claudeVersion: string | undefined
+  let startsForeignTurn = false
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
-  let flushing = false
+  let batches = 0
+  let answeredPolls = 0
+  let posting: Promise<unknown> = Promise.resolve()
+  let oldestSessionId = ""
+  let nextEvent = Promise.withResolvers<void>()
+  let connecting: Promise<boolean> | undefined
 
-  const sleep = async (ms: number): Promise<void> => {
-    try {
-      await host?.sleep(ms)
-    } catch {
-      // A refused wait is the host's business; the caller's loop carries on.
+  const enterSession = (sessionId: string): void => {
+    if (ownSocket !== undefined) sockets.add(ownSocket)
+    currentSessionId = sessionId
+    ownSocket = modSocketPath(sessionId, environment)
+    if (ownSocket === undefined) return
+    sockets.delete(ownSocket)
+    sockets.add(ownSocket)
+  }
+
+  const announce = (): void => {
+    nextEvent.resolve()
+    nextEvent = Promise.withResolvers<void>()
+  }
+
+  const leaveQueue = (count: number): void => {
+    for (const event of queued.splice(0, count)) {
+      if (event.kind === "session-id") oldestSessionId = event.sessionId
     }
   }
 
-  /** The response body of a request that succeeded, or undefined for any failure at all: a socket
-   *  that has gone, a refused request, a body that never arrived. A post the server refuses
-   *  because another mod holds the link ends this one for good: that server belongs to the
-   *  process that got there first, and there is no second socket to try. */
-  const fetch = async (route: string, body: string | undefined): Promise<string | undefined> => {
-    if (host === undefined || socketPath === undefined) return undefined
+  const sleep = async (ms: number, signal?: AbortSignal): Promise<boolean> => {
+    let left = ms
+    let at = Date.now()
+    while (host !== undefined) {
+      try {
+        await host.sleep(left, signal)
+      } catch {}
+      if (signal?.aborted === true) return false
+      const now = Date.now()
+      const passed = Math.max(0, now - at)
+      left -= passed
+      at = now
+      if (left <= 0) return true
+      if (passed === 0 && !(await probe())) return false
+    }
+    return false
+  }
+
+  const passes = async (engine: ModHost, ms: number, signal: AbortSignal): Promise<boolean> => {
+    const dueAt = Date.now() + ms
+    while (true) {
+      const at = Date.now()
+      try {
+        await engine.sleep(dueAt - at, signal)
+      } catch {}
+      if (signal.aborted) return false
+      const now = Date.now()
+      if (now >= dueAt) return true
+      if (now === at) return false
+    }
+  }
+
+  const ask = async (
+    engine: ModHost,
+    route: string,
+    body: string | undefined,
+    path: string,
+    number?: number,
+  ): Promise<ServerAnswer> => {
     try {
-      const response = await host.fetch(
+      const response = await engine.fetch(
         `${MOD_URL_BASE}${route}`,
         body === undefined
-          ? { socketPath }
+          ? { socketPath: path }
           : {
               method: "POST",
-              headers: { "content-type": "application/json", [MOD_INSTANCE_HEADER]: instance },
+              headers: {
+                "content-type": "application/json",
+                [MOD_INSTANCE_HEADER]: instance,
+                ...(number === undefined ? {} : { [MOD_NUMBER_HEADER]: String(number) }),
+              },
               body,
-              socketPath,
+              socketPath: path,
             },
       )
-      if (response.status === MOD_STATUS_TAKEN) {
-        finished = true
+      const isTaken = response.status === MOD_STATUS_TAKEN
+      if (isTaken || response.status === MOD_STATUS_UNNAMED) {
+        if (isTaken) {
+          sockets.delete(path)
+          if (path !== ownSocket) sockets.add(path)
+        }
         connected = false
-        // Nothing will read these again: `send` refuses every later event and `flush` posts only
-        // while connected.
-        queued.length = 0
-        return undefined
+        return { isRefused: true }
       }
-      return response.ok ? response.text : undefined
+      return response.ok ? { text: response.text } : {}
     } catch {
-      return undefined
+      return {}
     }
   }
 
-  /** Whether a server of ours answers the socket now. */
-  const probe = async (): Promise<boolean> => {
-    const text = await fetch(MOD_ROUTE_HEALTH, undefined)
-    if (text === undefined) return false
+  const exchange = async (
+    route: string,
+    body: string | undefined,
+    path: string | undefined,
+    number?: number,
+  ): Promise<ServerAnswer> => {
+    if (host === undefined || path === undefined) return {}
+    const answered = ask(host, route, body, path, number)
+    const over = new AbortController()
+    const ms = route === MOD_ROUTE_REQUESTS ? MOD_POLL_ANSWER_MS : MOD_ANSWER_MS
+    const limited = passes(host, ms, over.signal).then((isLate) =>
+      isLate ? { late: answered } : answered,
+    )
+    const reply = await Promise.race([answered, limited])
+    over.abort()
+    return reply
+  }
+
+  const post = (
+    route: string,
+    body: string | undefined,
+    path = socketPath,
+    number?: number,
+  ): Promise<ServerAnswer> => {
+    const sent = exchange(route, body, path, number)
+    running.add(sent)
+    return sent.finally(() => running.delete(sent))
+  }
+
+  const fetch = async (
+    route: string,
+    body: string | undefined,
+    path?: string,
+  ): Promise<string | undefined> => (await post(route, body, path)).text
+
+  const probe = async (path?: string): Promise<{ readonly sessionId: unknown } | undefined> => {
+    const text = await fetch(MOD_ROUTE_HEALTH, undefined, path)
+    if (text === undefined) return undefined
     let body: unknown
     try {
       body = JSON.parse(text)
     } catch {
-      return false
+      return undefined
     }
-    if (typeof body !== "object" || body === null || !("link" in body)) return false
-    return body.link === MOD_HEALTH_MARKER
+    if (typeof body !== "object" || body === null || !("link" in body)) return undefined
+    if (body.link !== MOD_HEALTH_MARKER) return undefined
+    return { sessionId: "sessionId" in body ? body.sessionId : undefined }
   }
 
-  /** Probe until a server answers or the backoff is spent; false means stop for good. */
-  const connect = async (): Promise<boolean> => {
-    for (const delay of CONNECT_DELAYS_MS) {
-      if (await probe()) {
-        connected = true
-        return true
+  const findServer = async (): Promise<string | undefined> => {
+    let found: string | undefined
+    for (const path of sockets) {
+      const server = await probe(path)
+      if (server === undefined) continue
+      if (server.sessionId === currentSessionId) return path
+      if (path === ownSocket) found = path
+    }
+    return found
+  }
+
+  const tellsSession = async (path: string): Promise<boolean> => {
+    const sessionId = oldestSessionId
+    const body = { events: [{ kind: "session-id", sessionId }] } satisfies ModEventsBody
+    if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body), path)) === undefined) return false
+    return sessionId === oldestSessionId || (await tellsSession(path))
+  }
+
+  const sendBatch = async (): Promise<number> => {
+    const texts: string[] = []
+    let chars = EVENTS_BODY_CHARS
+    for (const event of queued) {
+      const text = postedEvent(event)
+      chars += text.length + (texts.length === 0 ? 0 : 1)
+      if (texts.length > 0 && chars > MOD_POST_CHARS_MAX) break
+      texts.push(text)
+    }
+    const before = oldestSessionId
+    const batch = queued.slice(0, texts.length)
+    leaveQueue(texts.length)
+    const body = `{"events":[${texts.join(",")}]}`
+    batches += 1
+    let reply: ServerAnswer
+    do {
+      reply = await post(MOD_ROUTE_EVENTS, body, socketPath, batches)
+    } while (reply.late !== undefined && !finished)
+    if (reply.text === undefined) connected = false
+    if (reply.isRefused === true) {
+      queued.unshift(...batch)
+      oldestSessionId = before
+    }
+    return texts.length
+  }
+
+  const postBatch = (): Promise<number> => {
+    const sent = posting.then(sendBatch)
+    posting = sent.catch(() => undefined)
+    return sent
+  }
+
+  const connect = (): Promise<boolean> => {
+    if (connecting !== undefined) return connecting
+    const { signal } = sessionOver
+    const isSearching = (): boolean => !finished && !signal.aborted
+    const isLooking = (): boolean => isSearching() && sockets.size > 0
+    let seen: string | undefined
+    const look = async (): Promise<boolean> => {
+      const sessionId = currentSessionId
+      const path = await findServer()
+      const isReady = isSearching() && (!isAway || path === seen)
+      seen = path
+      if (path === undefined || !isReady || sessionId !== currentSessionId) return false
+      const isTold = await tellsSession(path)
+      if (!sockets.has(path)) seen = undefined
+      if (!isTold || sessionId !== currentSessionId) return false
+      socketPath = path
+      server = { path }
+      connected = true
+      let kept = queued.length
+      while (connected && kept > 0) kept -= await postBatch()
+      return connected
+    }
+    const attempt = async (): Promise<boolean> => {
+      for (const delay of CONNECT_DELAYS_MS) {
+        if (!isLooking()) break
+        connected = await look()
+        if (connected) return true
+        if (isLooking()) await sleep(delay, signal)
       }
-      await sleep(delay)
+      connected = isLooking() && (await look())
+      if (connected || !isSearching() || !isInteractive) return connected
+      isAway = true
+      let isCutOff = false
+      while (!connected && isSearching()) {
+        if (ownSocket !== undefined) sockets.add(ownSocket)
+        const hasWaited = await sleep(AWAY_PROBE_MS, signal)
+        if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
+        isCutOff = !hasWaited
+        connected = isSearching() && (await look())
+      }
+      isAway = false
+      return connected
     }
-    connected = await probe()
-    return connected
+    connecting = attempt().then((ready) => {
+      connecting = undefined
+      if (!ready) {
+        finished = true
+        queued.length = 0
+        announce()
+      }
+      return ready
+    })
+    return connecting
   }
 
-  /** Post everything queued, oldest first, one batch at a time so no event overtakes another. A
-   *  batch that fails is dropped and the link counts as lost: the poll loop reconnects. */
+  const isLinked = (): boolean => connected && connecting === undefined
+
   const flush = async (): Promise<void> => {
-    if (flushing) return
-    flushing = true
-    try {
-      while (connected && queued.length > 0) {
-        const events = queued.splice(0, queued.length)
-        const body = { events } satisfies ModEventsBody
-        if ((await fetch(MOD_ROUTE_EVENTS, JSON.stringify(body))) === undefined) {
-          connected = false
-          return
-        }
+    while (!finished) {
+      if (!isLinked() && !(await connect())) return
+      if (finished) return
+      if (queued.length === 0) {
+        await nextEvent.promise
+        continue
       }
-    } finally {
-      flushing = false
+      await postBatch()
     }
   }
 
-  /** Queue one event and start it on its way. Never throws: every hook calls this. */
+  const attribute = async (row: ModRowAttribution): Promise<ModRowAttributionAnswer> => {
+    while (!finished && (connected || !isAway)) {
+      const { text }: ServerAnswer = connected
+        ? await exchange(MOD_ROUTE_ROW_ATTRIBUTION, JSON.stringify(row), socketPath)
+        : {}
+      if (text !== undefined) return readAttributionAnswer(text)
+      await sleep(POLL_FLOOR_MS)
+    }
+    return { saved: false }
+  }
+
   const send = (event: ModEvent): void => {
     if (finished) return
+    const last = queued.at(-1)
+    const isNewerSnapshot =
+      !connected &&
+      event.kind === "step" &&
+      last?.kind === "step" &&
+      last.turnId === event.turnId &&
+      last.index === event.index
+    if (isNewerSnapshot) queued.pop()
     queued.push(event)
-    if (queued.length > EVENT_QUEUE_MAX) queued.splice(0, queued.length - EVENT_QUEUE_MAX)
-    void flush().catch(() => undefined)
+    if (queued.length > MOD_EVENT_QUEUE_MAX) leaveQueue(queued.length - MOD_EVENT_QUEUE_MAX)
+    announce()
   }
 
-  /** What a message becomes in this session, and what points the model at a row no request
-   *  read: the rules this link carries between the socket and the session, in a file of their
-   *  own (`./mod-writer`). A write is handed the request's own `engine` (`invoke`); the writer
-   *  reads `engine` below only for the prompt it submits at a turn's end, where no request is
-   *  in hand, and holds the turn's state itself. */
   const writer = createMessageWriter({
+    claudeVersion: () => claudeVersion,
     engine: () => host,
     send,
-    sleep,
+    sleep: async (ms) => {
+      await sleep(ms)
+    },
     sessionId: () => currentSessionId,
+    attribute,
+    isSessionOver: async (sessionId) => {
+      if (lastEnded === undefined || !endedSessions.has(sessionId)) return false
+      const { followed, sessionId: left, waited } = lastEnded
+      await (sessionId === left ? waited : followed).promise
+      return sessionId !== currentSessionId
+    },
   })
 
-  /** Make the call a request names and answer with its own value. */
+  const finishComposer = (
+    engine: ModHost,
+    armed: ArmedComposer,
+    sent: boolean,
+  ): Promise<ComposerAdmissionResult> => {
+    if (!sent) {
+      armed.ready = false
+      if (admittedCommand === armed) admittedCommand = undefined
+      refuseSend(armed)
+    }
+    const finish = async (): Promise<ComposerAdmissionResult> => {
+      if (sent) {
+        const late = sleep(Math.max(0, armed.deadline - Date.now())).then(() => refuseSend(armed))
+        await Promise.race([armed.result.promise, late])
+      }
+      const isLeft = !sent && armed.recovery.kind === "command"
+      const result = isLeft ? NOT_REPORTED : await armed.result.promise
+      try {
+        await armed.fill?.catch(() => undefined)
+        const current = await engine.readPrompt()
+        if (
+          sameBox(current, armed.box) ||
+          (armed.matching && sameBox(current, { text: "", cursor: 0 }))
+        ) {
+          const restored = await engine.fillPrompt(armed.draft)
+          if (
+            (!restored.isFilled || !sameBox(restored, armed.draft)) &&
+            (result.kind === "refused" || result.kind === "command")
+          ) {
+            return { kind: "refused", reason: "Claude Code did not restore the previous draft" }
+          }
+        } else if (result.kind === "command" && !sameBox(current, armed.draft)) {
+          return { kind: "refused", reason: "the composer changed before draft restoration" }
+        }
+      } catch (error) {
+        if (result.kind !== "prompt") throw error
+      } finally {
+        if (composer === armed) composer = undefined
+      }
+      if (result.kind === "not-known") {
+        throw new Error("a typed prompt can have the words of the guarded Dispatch Send")
+      }
+      if (result.kind === "command") {
+        const recovery = armed.recovery
+        if (
+          recovery.kind !== "command" ||
+          !armed.ready ||
+          !armed.matching ||
+          !writer.idle() ||
+          Date.now() >= armed.deadline
+        ) {
+          return { kind: "refused", reason: "Claude Code is not idle at its composer" }
+        }
+        admittedCommand = armed
+        return { kind: "command" }
+      }
+      return result
+    }
+    armed.finishing ??= finish()
+    return armed.finishing
+  }
+
+  const prepareComposer = async (
+    engine: ModHost,
+    args: Extract<ModRequest, { call: "composer.prepare" }>["args"],
+  ): Promise<{ readonly deny?: string }> => {
+    const { recovery, deadline, token } = args
+    const note = writer.notePending()
+    if (note !== undefined) await note
+    const pointer = writer.pointerPending()
+    if (pointer !== undefined) await pointer
+    if (
+      !isInteractive ||
+      !writer.idle() ||
+      composer !== undefined ||
+      admittedCommand !== undefined ||
+      Date.now() >= deadline
+    ) {
+      return { deny: "Claude Code is not idle at its composer" }
+    }
+    const text = recovery.kind === "prompt" ? recovery.marker : `${RECOVERY_MARKER_PREFIX}${token}`
+    if (!isRecoveryMarker(text)) {
+      return { deny: "the guarded Dispatch Send names no recovery marker" }
+    }
+    if (recovery.kind === "prompt" && recovery.text.startsWith("/")) {
+      return { deny: "the Dispatch input is not a literal prompt" }
+    }
+    const draft = await engine.readPrompt()
+    if (
+      !writer.idle() ||
+      composer !== undefined ||
+      admittedCommand !== undefined ||
+      Date.now() >= deadline
+    ) {
+      return { deny: "Claude Code is not idle at its composer" }
+    }
+    const armed: ArmedComposer = {
+      token,
+      deadline,
+      recovery,
+      draft,
+      box: { text, cursor: text.length },
+      result: Promise.withResolvers<SendEnd>(),
+      claimed: false,
+      matching: false,
+      ready: false,
+    }
+    composer = armed
+    void sleep(Math.max(0, deadline - Date.now()))
+      .then(() => finishComposer(engine, armed, false))
+      .catch(() => undefined)
+    try {
+      armed.fill = engine.fillPrompt(armed.box)
+      const filled = await armed.fill
+      if (filled.isFilled && sameBox(filled, armed.box) && Date.now() < deadline) return {}
+    } catch {}
+    await finishComposer(engine, armed, false)
+    return { deny: "Claude Code did not fill the exact composer input" }
+  }
+
+  const passTyped: SessionLink["composerPrompt"] = async (input, next) => {
+    if (input.command !== undefined) return await next(input)
+    const prompt: TypedPrompt = { text: input.text.trim() }
+    typed.add(prompt)
+    const result = await next(input)
+    if (result.drop === undefined) prompt.text = result.text.trim()
+    else typed.delete(prompt)
+    return result
+  }
+
+  const composerPrompt: SessionLink["composerPrompt"] = async (input, next) => {
+    if (input.origin.kind !== "composer") {
+      submitting = input.text
+      const result = await next(input)
+      if (result.drop !== undefined && submitting === input.text) submitting = undefined
+      return result
+    }
+    const armed = composer
+    const recovery = armed?.recovery
+    if (armed === undefined || recovery === undefined || armed.claimed) {
+      if (isRecoveryMarker(input.text)) {
+        return { drop: "no guarded Dispatch Send owns this marker" }
+      }
+      if (armed?.recovery.kind === "command") {
+        return { drop: "the prompt changed before the guarded Dispatch Send" }
+      }
+      return await passTyped(input, next)
+    }
+    armed.claimed = true
+    if (
+      !armed.ready ||
+      Date.now() >= armed.deadline ||
+      !writer.idle() ||
+      input.text !== armed.box.text ||
+      input.turnId !== undefined ||
+      input.command !== undefined ||
+      (input.attachments?.length ?? 0) !== 0
+    ) {
+      const reason = "the prompt changed before the guarded Dispatch Send"
+      armed.result.resolve({ kind: "refused", reason })
+      return { drop: reason }
+    }
+    armed.matching = true
+    if (recovery.kind === "command") {
+      armed.result.resolve({ kind: "command" })
+      return { drop: "Dispatch is submitting your command." }
+    }
+    sending = armed
+    const result = await next({ ...input, text: recovery.text })
+    if (result.drop !== undefined) refuseSend(armed, result.drop)
+    return result
+  }
+
+  const composerCommand: SessionLink["composerCommand"] = async (input, next) => {
+    const armed = composer
+    if (input.origin.kind !== "composer" || armed === undefined) {
+      return await next(input)
+    }
+    const reason = "the command changed before the guarded Dispatch Send"
+    if (!armed.claimed) {
+      armed.claimed = true
+      armed.result.resolve({ kind: "refused", reason })
+    }
+    return { text: reason }
+  }
+
   const invoke = async (engine: ModHost, request: ModRequest): Promise<ModResultValue> => {
     switch (request.call) {
-      case "session.message": {
-        const { eventId } = request.args
-        return eventId === undefined
-          ? await writer.writeMessage(engine, request.args)
-          : await writer.writeOnce(engine, eventId, request.args)
+      case "session.recorded": {
+        const uuid = await writer.recordedRow(engine, request.args.eventId)
+        return uuid === undefined ? {} : { uuid }
       }
-      case "command.run":
-        return await engine.runCommand(request.args)
+      case "session.message": {
+        const name = request.args.eventId ?? request.args.recordName
+        return await (name === undefined
+          ? writer.writeMessage(engine, request.args)
+          : writer.writeOnce(engine, name, request.args))
+      }
+      case "session.state": {
+        const turnId = writer.turn()
+        return {
+          interactive: isInteractive,
+          idle: writer.idle() && composer === undefined,
+          unread: writer.unread(),
+          ...(turnId === undefined ? {} : { turnId }),
+        }
+      }
+      case "session.withdraw":
+        await writer.personAppend()
+        return { armed: isInteractive && writer.withdraw(request.args) }
+      case "session.withdraw-cancel":
+        return await writer.cancelWithdrawal(request.args.token)
+      case "session.take-back":
+        return { end: writer.takeBack(request.args) }
+      case "composer.prepare":
+        return await prepareComposer(engine, request.args)
+      case "composer.ready": {
+        const armed = composer
+        if (armed?.token !== request.args.token) return { ready: false }
+        const current = await engine.readPrompt()
+        armed.ready =
+          composer === armed &&
+          !armed.claimed &&
+          writer.idle() &&
+          Date.now() < armed.deadline &&
+          sameBox(current, armed.box)
+        return { ready: armed.ready }
+      }
+      case "composer.finish": {
+        const { token, sent } = request.args
+        const armed = [composer, sending, admittedCommand].find((each) => each?.token === token)
+        if (armed === undefined) throw new Error("the guarded composer input expired")
+        return await finishComposer(engine, armed, sent)
+      }
+      case "composer.run": {
+        const armed = admittedCommand
+        if (armed?.token !== request.args.token) {
+          throw new Error("the guarded composer input expired")
+        }
+        admittedCommand = undefined
+        const recovery = armed.recovery
+        if (
+          recovery.kind !== "command" ||
+          !armed.ready ||
+          !writer.idle() ||
+          Date.now() >= armed.deadline
+        ) {
+          throw new Error("Claude Code is not idle at its composer")
+        }
+        const output = await engine.runCommand({
+          command: recovery.command,
+          args: recovery.args,
+        })
+        send({ kind: "command-complete", token: armed.token })
+        return output
+      }
+      case "command.run": {
+        const note = writer.notePending()
+        if (note !== undefined) await note
+        const { token, ...args } = request.args
+        try {
+          const output = await engine.runCommand(args)
+          if (token !== undefined) send({ kind: "command-complete", token })
+          return output
+        } catch (error) {
+          if (!stoppedCommand(error)) throw error
+          return { stopped: true }
+        }
+      }
       case "model.fork":
         return await engine.fork(request.args)
       case "config.set": {
@@ -355,8 +956,7 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Run one request and post its result. A call that throws answers the throw, not nothing. */
-  const answer = async (request: ModRequest): Promise<void> => {
+  const answer = async (request: ModRequest, from: ModServer | undefined): Promise<void> => {
     let result: ModResult
     try {
       if (host === undefined) throw new Error("the session is gone")
@@ -364,76 +964,102 @@ function createLink(): SessionLink {
     } catch (error) {
       result = { id: request.id, ok: false, error: errorText(error) }
     }
-    const body = { results: [result] } satisfies ModResultsBody
-    await fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
+    const body = JSON.stringify({ results: [result] } satisfies ModResultsBody)
+    const isAskedHere = from === undefined || from.path === socketPath
+    if (isAskedHere && !isLinked() && !(await connect())) return
+    if ((await fetch(MOD_ROUTE_RESULTS, body, from?.path)) !== undefined) return
+    if (!isLinked() && !(await connect())) return
+    await fetch(MOD_ROUTE_RESULTS, body)
   }
 
-  /** Connect, then poll for work until the server goes for good. */
+  const run = (
+    requests: readonly ModRequest[],
+    from: ModServer | undefined,
+    begun: Set<string>,
+  ): void => {
+    for (const request of requests) {
+      if (begun.has(request.id)) continue
+      begun.add(request.id)
+      void answer(request, from).catch(() => undefined)
+    }
+  }
+
   const pump = async (): Promise<void> => {
+    let begun = new Set<string>()
     while (!finished) {
-      if (!connected && !(await connect())) {
-        finished = true
-        // Dropped rather than kept: `send` refuses every later event now, and `flush` only posts
-        // while connected, so nothing will ever read these again. They are not free to hold - a
-        // queued `step` carries its whole accumulated text, so a step that streamed through the
-        // backoff leaves one full copy of itself per snapshot pinned for the session's life.
-        queued.length = 0
-        return
-      }
+      if (!isLinked() && !(await connect())) return
+      if (finished) return
       const pollStartedAt = Date.now()
-      await flush()
-      const text = await fetch(MOD_ROUTE_REQUESTS, "{}")
+      const from = server
+      const begunHere = begun
+      const { text, late } = await post(MOD_ROUTE_REQUESTS, "{}", socketPath, answeredPolls + 1)
+      if (late !== undefined) {
+        void late.then((reply) => {
+          if (reply.text !== undefined) run(readPoll(reply.text).requests, from, begunHere)
+        })
+        continue
+      }
       if (text === undefined) {
-        // The server stopped, or refused: back to the bounded backoff rather than spinning.
         connected = false
         continue
       }
-      const requests = readRequests(text)
-      // Each request runs on its own: `session.message` serialises what has to be serialised
-      // inside itself — the write for one Envoy event id, and the choice between a row and a
-      // prompt, which is made in one tick (`writeOnce`, `writeMessage`). A chain here would
-      // instead hold a call behind a `$.command.run` waiting on a dialog at the terminal.
-      for (const request of requests) void answer(request).catch(() => undefined)
+      answeredPolls += 1
+      begun = new Set()
+      const { requests, socketPath: moved } = readPoll(text)
+      if (from !== undefined && moved !== undefined) from.path = moved
+      run(requests, from, begunHere)
+      if (moved !== undefined && moved === ownSocket) {
+        socketPath = moved
+        await Promise.allSettled(running)
+        continue
+      }
       if (requests.length === 0 && Date.now() - pollStartedAt < POLL_FLOOR_MS) {
         await sleep(POLL_FLOOR_MS)
       }
     }
   }
 
-  /** Read the session's model and send it; a failure costs nothing. */
   const sendModel = async (engine: ModHost): Promise<void> => {
     try {
       send({ kind: "model", model: await engine.model() })
-    } catch {
-      // The model is one event, not a reason to fail a hook.
-    }
+    } catch {}
   }
 
-  /** Watch for the id a `/clear` moves the session to, which arrives shortly after the hook. */
   const followSessionId = async (): Promise<void> => {
-    for (let attempt = 0; attempt < SESSION_ID_TRIES; attempt += 1) {
-      await sleep(SESSION_ID_WAIT_MS)
-      let id: string
-      try {
-        if (host === undefined) return
-        id = await host.sessionId()
-      } catch {
-        return
-      }
-      if (id !== currentSessionId) {
-        currentSessionId = id
-        send({ kind: "session-id", sessionId: id })
-        return
-      }
+    const ended = lastEnded
+    if (ended === undefined) return
+    const lateAt = Date.now() + SESSION_ID_FOLLOW_MS
+    const search = new AbortController()
+    const isSearching = (): boolean => ended === lastEnded && !sessionOver.signal.aborted
+    if (isSearching()) {
+      void sleep(SESSION_ID_FOLLOW_MS, search.signal).then(() => ended.waited.resolve())
     }
+    let isCutOff = false
+    while (host !== undefined && isSearching()) {
+      const isLate = Date.now() >= lateAt
+      const hasWaited = await sleep(isLate ? SESSION_ID_LATE_WAIT_MS : SESSION_ID_WAIT_MS)
+      if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
+      isCutOff = !hasWaited
+      let id: string | undefined
+      try {
+        id = await host.sessionId()
+      } catch {}
+      if (id === undefined || !isSearching()) continue
+      if (id !== currentSessionId) {
+        enterSession(id)
+        send({ kind: "session-id", sessionId: id })
+      }
+      if (id !== ended.sessionId) break
+    }
+    search.abort()
+    ended.waited.resolve()
+    ended.followed.resolve()
   }
 
-  /** Name the socket, refuse a Claude Code too old for the hooks and calls this mod is written
-   *  against, and start the poll loop. Never throws, and never waits on the connect: a session
-   *  does not start more slowly because a server is not up yet. */
   const begin = async (engine: ModHost, interactive: boolean): Promise<void> => {
     if (started) return
     started = true
+    isInteractive = interactive
     host = engine
     try {
       const version = await engine.version()
@@ -441,53 +1067,196 @@ function createLink(): SessionLink {
         finished = true
         return
       }
-      // The boot id: `$.session.id()` at the first `session.start` is the id Claude Code gave the
-      // MCP server as CLAUDE_CODE_SESSION_ID, and a later `/clear` does not move the socket.
+      claudeVersion = version.version
       const sessionId = await engine.sessionId()
-      currentSessionId = sessionId
-      const resolved = resolveModSocketPath(sessionId, {
+      oldestSessionId = sessionId
+      environment = {
         XDG_RUNTIME_DIR: await engine.runtimeDirectory(),
         CLAUDE_CONFIG_DIR: await engine.configDirectory(),
         HOME: await engine.homeDirectory(),
-      })
-      if (resolved.path === undefined) {
+      }
+      enterSession(sessionId)
+      if (ownSocket === undefined) {
         finished = true
         return
       }
-      socketPath = resolved.path
+      socketPath = ownSocket
       send({ kind: "hello", sessionId, claudeVersion: version.version, interactive })
       void sendModel(engine).catch(() => undefined)
+      void flush().catch(() => undefined)
       void pump().catch(() => undefined)
     } catch {
       finished = true
     }
   }
 
-  /** A turn started: the writer takes it as the turn a message handed over now is a row of,
-   *  and the server is told. */
   const turnStarted = (turnId: string): void => {
     writer.turnStarted(turnId)
     send({ kind: "turn-start", turnId })
   }
 
-  /** The turn ended: the server is told, and the writer carries every row of this mod's that
-   *  no request of that turn read into one prompt of its own (`unreadRowPrompt`). The event
-   *  goes first, as it did when the two were one function: the prompt the writer submits is a
-   *  row of the conversation after this turn, never inside it. */
-  const turnEnded = (turnId: string, reason: ModTurnReason): void => {
-    send({ kind: "turn-complete", turnId, stopReason: reason })
-    writer.turnEnded(turnId)
+  const turnEnded = async (turnId: string, reason: ModTurnReason): Promise<void> => {
+    const stop = await writer.turnEnded(turnId, reason)
+    send({
+      kind: "turn-complete",
+      turnId,
+      stopReason: reason,
+      ...(stop === undefined ? {} : { stop }),
+    })
+    writer.pointAtTurnEnd(turnId)
   }
 
-  /** One row of the conversation, stamped where this mod wrote it. */
-  const row = (arrived: {
-    readonly uuid: string
-    readonly door: ModAppendDoor
-    readonly origin: ModAppendOrigin
-    readonly message: ModAppendMessage
-  }): void => {
-    const wrote = arrived.door === "prompt" ? writer.claimRow(arrived.message.content) : undefined
-    send({ kind: "append", ...arrived, ...(wrote === undefined ? {} : { wrote }) })
+  const longestTyped = (message: ModAppendMessage): TypedPrompt | undefined =>
+    [...typed]
+      .filter(({ text }) => holdsText(message, text))
+      .sort((one, other) => other.text.length - one.text.length)[0]
+
+  const leaveUnknown = (armed: ArmedComposer): void => {
+    if (armed.isRefused === true) return
+    armed.result.resolve({ kind: "not-known" })
+    sending = undefined
+  }
+
+  const claimAppended = (arrived: AppendedRow): AppendClaim | undefined => {
+    if (arrived.door !== "prompt" && arrived.door !== "delivery") return undefined
+    if (arrived.origin.kind !== "composer") {
+      return isOwn(arrived.origin) ? writer.claimRow(arrived.message.content) : undefined
+    }
+    const prompt = longestTyped(arrived.message)
+    const armed = sending
+    const recovery = armed?.recovery
+    if (
+      armed === undefined ||
+      recovery?.kind !== "prompt" ||
+      armed.uuid !== undefined ||
+      !holdsText(arrived.message, recovery.text)
+    ) {
+      if (prompt !== undefined) typed.delete(prompt)
+      return undefined
+    }
+    const words = recovery.text.trim()
+    const isTyped = prompt !== undefined && prompt.text.length >= words.length
+    if (isTyped) typed.delete(prompt)
+    if (isTyped && prompt.text.length > words.length) return undefined
+    if (isTyped || (typed.size > 0 && !isText(arrived.message, words))) {
+      leaveUnknown(armed)
+      return undefined
+    }
+    armed.uuid = arrived.uuid
+    return {
+      armed,
+      stamp: { wrote: "message", dispatchMessageId: recovery.messageId },
+      token: recovery.attributionToken,
+    }
+  }
+
+  const keptClaim = (
+    claim: AppendClaim | undefined,
+    stored: SessionAppendResult,
+  ): AppendClaim | undefined => {
+    const armed = claim?.armed
+    if (armed === undefined || armed.recovery.kind !== "prompt") return claim
+    if (stored.deny === undefined && holdsText(stored.message, armed.recovery.text)) return claim
+    leaveRow(armed)
+    return undefined
+  }
+
+  const wasSubmitted = (arrived: AppendedRow): boolean =>
+    submitting !== undefined &&
+    arrived.message.content.some((part) => part.type === "text" && part["text"] === submitting)
+
+  const row = (
+    arrived: AppendedRow,
+    claim: AppendClaim | undefined,
+    stamp: RowStamp | undefined = claim?.stamp,
+  ): void => {
+    if (claim?.armed !== undefined) {
+      send({ kind: "append", at: Date.now(), ...arrived, ...claim.stamp })
+      const { recovery, result } = claim.armed
+      if (recovery.kind === "prompt") writer.composerStored(recovery, arrived.uuid)
+      result.resolve({ kind: "prompt", uuid: arrived.uuid, waits: true })
+      return
+    }
+    if (claim !== undefined) writer.rowStored(claim, arrived.uuid)
+    const submitted =
+      (arrived.door === "prompt" || arrived.door === "command") && wasSubmitted(arrived)
+    if (arrived.door === "prompt" || arrived.door === "command") submitting = undefined
+    send({
+      kind: "append",
+      at: Date.now(),
+      ...arrived,
+      ...stamp,
+      ...(submitted ? { submitted: true as const } : {}),
+    })
+  }
+
+  const withText = async (
+    text: string,
+    [e, door, next]: Parameters<SessionLink["appended"]>,
+    stamp?: RowStamp,
+  ): Promise<SessionAppendResult> => {
+    const message = { ...e.message, content: [{ type: "text", text }] }
+    const stored = await next({ ...e, message })
+    if (stored.deny === undefined) {
+      const { uuid } = stored
+      row({ uuid, door, origin: e.origin, message: stored.message }, undefined, stamp)
+    }
+    return stored
+  }
+
+  const appended: SessionLink["appended"] = async (...given) => {
+    const [e, door, next] = given
+    const { content } = e.message
+    if (door === "note" && isOwn(e.origin) && writer.appends(content)) return await next(e)
+    if (door === "response") writer.responded(e.uuid)
+    if (isOwnPrompt(door, e.origin) && writer.claimForeignRow(content)) {
+      const stored = await withText(FOREIGN_ROW, given)
+      if (stored.deny === undefined) startsForeignTurn = writer.turn() === undefined
+      return stored
+    }
+    const arrived: AppendedRow = { uuid: e.uuid, door, origin: e.origin, message: e.message }
+    const claim = claimAppended(arrived)
+    if (claim !== undefined && !writer.isNeeded(claim)) {
+      writer.rowRefused(claim, "refused")
+      return await withText(READ_ROW, given, claim.stamp)
+    }
+    const armed = claim?.armed
+    if (armed !== undefined && isOver(armed)) {
+      refuseSend(armed)
+      return await withText(UNTAKEN_ROW, given)
+    }
+    const token = claim?.name?.token ?? claim?.token
+    if (token === undefined && door !== "prompt") {
+      row(arrived, claim)
+      return await next(e)
+    }
+    if (claim !== undefined && token !== undefined) {
+      const submitted = wasSubmitted(arrived)
+      const answer = await writer.attributeLine(claim, {
+        token,
+        uuid: e.uuid,
+        door,
+        submitted,
+        phase: "before-next",
+      })
+      if (!answer.saved || (armed !== undefined && isOver(armed))) {
+        writer.rowRefused(claim, "unsaved")
+        if (armed !== undefined) refuseSend(armed)
+        const text = armed === undefined ? UNSAVED_ROW : UNTAKEN_ROW
+        return await withText(answer.stopped === true ? STOPPED_ROW : text, given)
+      }
+    }
+    if (armed !== undefined) armed.isEntering = true
+    const stored = await next(e).catch((error: unknown) => {
+      if (claim !== undefined) writer.rowRefused(claim, "refused")
+      if (armed !== undefined) leaveRow(armed)
+      throw error
+    })
+    const kept = keptClaim(claim, stored)
+    if (stored.deny === undefined) {
+      row({ ...arrived, uuid: stored.uuid, message: stored.message }, kept)
+    } else if (claim !== undefined) writer.rowRefused(claim, "refused")
+    return stored
   }
 
   return {
@@ -495,21 +1264,54 @@ function createLink(): SessionLink {
     send,
     turnStarted,
     turnEnded,
-    stepRequested: writer.stepRequested,
-    row,
+    composerPrompt,
+    composerCommand,
+    promptEnters: writer.promptEnters,
+    stepBegins() {
+      const requested = writer.stepBegins()
+      let isOpen = true
+      void sleep(UNSENT_STEP_MS).then((isOver) => {
+        if (isOver && isOpen) requested()
+      })
+      return {
+        requested,
+        answered: writer.modelAnswered,
+        ended: () => {
+          isOpen = false
+        },
+      }
+    },
+    appended,
     followSessionId,
+    sessionEnded(reason, sessionId) {
+      const socket = modSocketPath(sessionId, environment)
+      if (socket !== undefined) sockets.add(socket)
+      send({ kind: "session-end", reason })
+      if (reason !== "clear" && reason !== "resume") sessionOver.abort()
+      writer.sessionEnded()
+      endedSessions.add(sessionId)
+      lastEnded?.followed.resolve()
+      lastEnded = {
+        sessionId,
+        waited: Promise.withResolvers<void>(),
+        followed: Promise.withResolvers<void>(),
+      }
+    },
+    endsForeignTurn() {
+      const ends = startsForeignTurn
+      startsForeignTurn = false
+      if (ends) writer.abortsTurn()
+      return ends
+    },
     effortNow: (): ModEffort | null => effort,
   }
 }
 
-/** The link's own accumulation of one `turn.step`: the parts as they stream, and which part each
- *  content block of the response is building. */
 interface StepParts {
   readonly parts: ModStepPart[]
   readonly blocks: Map<number, number>
 }
 
-/** Add one text or thinking piece to the part its block is building, opening one if it is new. */
 function appendText(
   step: StepParts,
   index: number,
@@ -528,8 +1330,6 @@ function appendText(
   }
 }
 
-/** Fold one streamed chunk into the step's parts. The engine's own items and the stop carry
- *  nothing the live view shows, so they only pass through. */
 function accumulate(step: StepParts, chunk: TurnStepChunk): void {
   if (chunk.kind === "text") appendText(step, chunk.index, "text", chunk.text)
   else if (chunk.kind === "thinking") appendText(step, chunk.index, "reasoning", chunk.text)
@@ -545,57 +1345,22 @@ function accumulate(step: StepParts, chunk: TurnStepChunk): void {
   }
 }
 
-/** This session's link, one per loaded module, so the hook the `session.append` registrations
- *  share can be declared here: the host resolves a named hook only against this file's own
- *  top-level functions. */
 const link = createLink()
 
-/**
- * Whether an event is a subagent's rather than this session's own main loop, which every hook
- * whose event can carry that key reads before it does anything else.
- *
- * A subagent runs a loop of its own: its own turn, its own requests, its own rows. None of it
- * is the session's turn - a foreground subagent's whole turn opens and closes *inside* the main
- * turn, between two of its steps, and a background subagent's turn can still be open after the
- * main turn completed - so counted as the main turn's it moves where the next message goes,
- * what counts as read, and what the live view draws, for a loop the person is not in.
- *
- * Claude Code says which loop an event is in by one key: measured on 2.1.310, a subagent's
- * `turn.start`, `turn.step`, `turn.complete`, `tool.call`, `tool.check`, `prompt.attachment`,
- * `session.receive` and `session.append` (on every door seen) carry `agentId` - `a` and 16 hex
- * digits - while the main loop's carry no such key at all, in the same run and the same log
- * (`/legion/scratch/tmp/infra-1026-turn`). So the rule is the key and not a turn this mod
- * watched start: when the plugin itself spawns a subagent, that loop's `turn.start` and
- * `turn.step` never reach the spawning plugin and only its `turn.complete` does, which a rule
- * keyed off "I saw this turn start" would take for the main turn's end.
- */
 function ofSubagent(e: { readonly agentId?: string }): boolean {
   return e.agentId !== undefined
 }
 
-/** One row of the conversation, by whichever door it came in. The door is read off the row
- *  rather than the registration, so the eight registrations share this one hook. A subagent's
- *  row is its loop's and reaches neither the live view nor this mod's watch of the turn. */
-const appended: SessionAppendHook = async (_, e, next) => {
-  if (!ofSubagent(e) && isWatchedDoor(e.door)) {
-    link.row({ uuid: e.uuid, door: e.door, origin: e.origin, message: e.message })
-  }
-  return await next(e)
-}
+const appended: SessionAppendHook = async (_, e, next) =>
+  ofSubagent(e) || !isWatchedDoor(e.door) ? await next(e) : await link.appended(e, e.door, next)
 
-/** The hooks this mod registers, and nothing else. In particular no `classic.*` hook: on a
- *  machine with managed settings Claude Code's built-in guard writes a notice into what the model
- *  reads for every hook it skips, and this change adds nothing to what the agent reads. For the
- *  same reason `session.append` is registered for the doors of the conversation alone. */
 export function register(on: On): void {
   on("session.start", async ($, e, next) => {
     const result = await next(e)
-    // The one place `$` is spelled: every call the link makes is a closure of its own, built
-    // here, so `$` itself never leaves this hook.
     await link.begin(
       {
         fetch: (url, init) => $.http.fetch(url, init),
-        sleep: (ms) => $.clock.sleep(ms),
+        sleep: (ms, signal) => $.clock.sleep(ms, signal && { signal }),
         sessionId: () => $.session.id(),
         version: () => $.session.version(),
         model: () => $.session.model(),
@@ -604,6 +1369,24 @@ export function register(on: On): void {
         homeDirectory: () => $.env.get("HOME"),
         append: (args) => $.session.append(args),
         submit: (args) => $.prompt.submit(args),
+        rowStands: async (uuid) => {
+          try {
+            return Array.isArray(await $.session.messages({ after: uuid }))
+          } catch {
+            return undefined
+          }
+        },
+        placeOf: async (uuid, answer) => {
+          try {
+            const below = await $.session.messages({ after: uuid })
+            if ("deny" in below) return "gone"
+            return below.some((row) => row.uuid === answer) ? "above" : "below"
+          } catch {
+            return undefined
+          }
+        },
+        readPrompt: () => $.prompt.read(),
+        fillPrompt: (box) => $.prompt.fill(box),
         runCommand: (args) => $.command.run(args),
         listCommands: () => $.command.list(),
         fork: (request) => $.model.fork(request),
@@ -620,49 +1403,47 @@ export function register(on: On): void {
   })
 
   on("session.end", async (_, e, next) => {
-    link.send({ kind: "session-end", reason: e.reason })
+    link.sessionEnded(e.reason, e.sessionId)
     const result = await next(e)
     void link.followSessionId().catch(() => undefined)
     return result
   })
 
-  on("turn.start", async (_, e, next) => {
+  on("turn.start", async ($, e, next) => {
     if (ofSubagent(e)) return await next(e)
     link.turnStarted(e.turnId)
+    if (link.endsForeignTurn()) void $.turn.abort({ turnId: e.turnId }).catch(() => undefined)
     return await next(e)
   })
 
   on("turn.complete", async (_, e, next) => {
     if (ofSubagent(e)) return await next(e)
-    link.turnEnded(e.turnId, e.reason)
+    await link.turnEnded(e.turnId, e.reason)
     return await next(e)
   })
 
+  on("prompt.submit", async (_, e, next) => {
+    if (e.turnId === undefined) await link.promptEnters()
+    return await link.composerPrompt(e, next)
+  }).catch((_, e, next) =>
+    !next.called && e.origin.kind === "composer" && isRecoveryMarker(e.text)
+      ? { drop: "Claude Code did not rewrite the guarded Dispatch Send" }
+      : next(e),
+  )
+  on("command.run", async (_, e, next) => await link.composerCommand(e, next))
+
   on("turn.step", async function* (_, e, next) {
-    // The effort the request really carries. Claude Code names the effort of the model the
-    // request is for, and names none for a model that takes none: measured on 2.1.310, a request
-    // of `claude-opus-5-5` before any pick carried `output_config.effort: medium`, while with a
-    // pick of `low` in force a request of `claude-haiku-4-5` carried `thinking=None` and dropped
-    // the effort set here (the stack's model-request log, 2026-11-05). So the server's pick rides
-    // on an effort Claude Code named and never fills in an absent one, and the step reports what
-    // went out rather than what was set: a step that echoed a pick its own request did not carry
-    // held the live view's header on a level nothing was thinking at (INFRA-1026).
     const set = link.effortNow()
     const request: TurnStepInput =
       set === null || e.effort === undefined ? e : { ...e, effort: set }
-    // The pick is the session's, so it is on this request whichever loop made it: a subagent's
-    // step carries the session's own effort (measured on 2.1.310), and a pick left off it ran
-    // every Task subagent at the level Claude Code had saved while the header read the pick
-    // (INFRA-1026 review, round five). What is skipped for a subagent is this session's
-    // bookkeeping, which its loop is none of: its request raises no count here - a row stored
-    // after the main turn's last request looked read by a subagent's step and was never quoted -
-    // and the live view publishes nothing of it, which is where the spec puts a subagent's work
-    // ("their work shows as the parent's tool call").
     if (ofSubagent(e)) return yield* next(request)
     const step: StepParts = { parts: [], blocks: new Map() }
+    let at: number | undefined
     const snapshot = (done: boolean, stopReason?: ModStopReason): void => {
+      at ??= Date.now()
       link.send({
         kind: "step",
+        at,
         turnId: request.turnId,
         index: request.index,
         model: request.model,
@@ -672,20 +1453,23 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
-    // Before the request: the rows stored by now are the ones it carries, and a row stored
-    // after this moment is in no request of this step. Counted here rather than reported,
-    // because the one reader of that count is this mod (`SessionLink.stepRequested`).
-    link.stepRequested()
+    const { requested, answered, ended } = link.stepBegins()
     const stream = next(request)
     let snapshotAt = 0
-    for await (const chunk of stream) {
-      accumulate(step, chunk)
-      const now = Date.now()
-      if (now - snapshotAt >= STEP_SNAPSHOT_MS) {
-        snapshotAt = now
-        snapshot(false)
+    try {
+      for await (const chunk of stream) {
+        requested()
+        accumulate(step, chunk)
+        if (step.parts.length > 0) answered()
+        const now = Date.now()
+        if (now - snapshotAt >= STEP_SNAPSHOT_MS) {
+          snapshotAt = now
+          snapshot(false)
+        }
+        yield chunk
       }
-      yield chunk
+    } finally {
+      ended()
     }
     let result: TurnStepResult | undefined
     try {
@@ -694,7 +1478,6 @@ export function register(on: On): void {
       result = undefined
     }
     if (result === undefined) {
-      // The step failed beneath: say it is over and leave the result to the chain.
       snapshot(true)
       return
     }
@@ -702,9 +1485,6 @@ export function register(on: On): void {
     return result
   })
 
-  // One registration per door, each door spelled where it is registered: the host reads the
-  // matchers off this source (`claude plugin validate` prints them), and a door it cannot read
-  // is a door it cannot attest this mod stays away from.
   on("session.append", { door: "prompt" }, appended)
   on("session.append", { door: "command" }, appended)
   on("session.append", { door: "response" }, appended)

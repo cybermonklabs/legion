@@ -11,23 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestDeliveredToIsAPointFactTheFenceDoesNotDrop is the outbox half of the check
-// c-revision-fence, its point-fact paragraph: a delivered_to tuple takes no revision fence. The
-// fence of R23 refuses a write older than the revision a document's row holds, which is right
-// for a document's parent, where the newer edit replaced the older one. A delivery replaces
-// nothing: a later event delivered does not undo an earlier one, so each delivery is a fact of
-// its own, and the one thing that refuses a delivery's tuple is its repeat key, under which the
-// same event's delivery is stated once. docs' TestAStaleWriteCannotAssertAParentANewerEditReplaced
-// cannot reach this tuple, which only the publisher's record writes (recordBatch).
-//
-// The run records two deliveries out of order, as the publisher does when it batches and backs
-// off: a comment on each of two issues, both routed to one role, so each comment's delivery is a
-// delivered_to tuple into that role. The earlier event's sends fail, so the first scan backs it
-// off and records the later event's delivery alone; the second scan sends the earlier event once
-// its back-off is over and records its delivery after the later one's. Both tuples have to be in
-// the store afterwards. The test then puts the earlier event back as it was before its send, so
-// the third scan sends the same batch and records it again, and the store has to hold no second
-// row of that delivery.
 func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 	t.Parallel()
 	const role = "point-fact-role"
@@ -46,18 +29,16 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 	const earlierComment, laterComment = "6a1f0c2e-1111-4c1a-9a51-0d2f3b4c5d01", "6a1f0c2e-2222-4c1a-9a51-0d2f3b4c5d02"
 	earlier := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-		Payload: map[string]any{"id": earlierComment, "body": "The earlier delivery."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: earlierComment, Body: "The earlier delivery."}},
 	})
 	later := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: "comment.created", Actor: alice,
-		Payload: map[string]any{"id": laterComment, "body": "The later delivery."},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: laterComment, Body: "The later delivery."}},
 	})
 	if earlier.ID >= later.ID {
 		t.Fatalf("the earlier event is %d and the later %d; the test needs them in that order", earlier.ID, later.ID)
 	}
 
-	// The claim store names the session recordingPublisher takes a role forward to, so a
-	// forward is acknowledged unless the publisher fails it.
 	claim := liveClaim(roleHolder)
 	publisher := &recordingPublisher{failSummary: payloadSummary(earlier, "")}
 	outbox := holding(t, Deps{Store: database, Publisher: publisher, Broker: broker,
@@ -70,11 +51,10 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 		t.Fatalf("after the first scan the role's deliveries read %+v, want the later event's alone: the earlier event's sends failed", deliveries)
 	}
 
-	// The back-off is over, and the publisher sends again.
 	publisher.mu.Lock()
 	publisher.failSummary = ""
 	publisher.mu.Unlock()
-	if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = $1`, earlier.ID); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = now() where id = $1`, earlier.ID); err != nil {
 		t.Fatalf("end event %d's back-off: %v", earlier.ID, err)
 	}
 	outbox.scan(ctx, unfenced{})
@@ -85,10 +65,8 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 			deliveries, both, earlier.ID, later.ID)
 	}
 
-	// The same batch again: the earlier event as it was before its send, so the publisher
-	// sends it and records what it reached once more.
 	if _, err := database.Pool.Exec(ctx, `
-		update events set published_at = null, published_destinations = '{}', next_attempt_at = now()
+		update event_delivery_state set published_at = null, published_destinations = '{}', next_attempt_at = now()
 		where id = $1
 	`, earlier.ID); err != nil {
 		t.Fatalf("put event %d back as it was before its send: %v", earlier.ID, err)
@@ -105,15 +83,11 @@ func TestDeliveredToIsAPointFactTheFenceDoesNotDrop(t *testing.T) {
 	}
 }
 
-// roleDelivery is one delivered_to tuple into a role: the comment delivered and the event that
-// delivered it.
 type roleDelivery struct {
 	comment string
 	event   int64
 }
 
-// roleDeliveries is every delivered_to tuple into one role, in the order the log holds them. It
-// fails on a tuple that does not assert, since a delivery is never retracted.
 func roleDeliveries(t *testing.T, database *store.Store, role string) []roleDelivery {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -145,12 +119,11 @@ func roleDeliveries(t *testing.T, database *store.Store, role string) []roleDeli
 	return deliveries
 }
 
-// requirePublished fails unless the event's published state is want.
 func requirePublished(t *testing.T, database *store.Store, event model.Event, want bool) {
 	t.Helper()
 	var published bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
+		`select published_at is not null from event_delivery where id = $1`, event.ID).Scan(&published); err != nil {
 		t.Fatalf("read event %d: %v", event.ID, err)
 	}
 	if published != want {

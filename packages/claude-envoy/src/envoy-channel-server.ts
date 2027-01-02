@@ -1,15 +1,27 @@
-import { type Stats, unwatchFile, watchFile } from "node:fs"
-import { rm } from "node:fs/promises"
-import { setImmediate as nextTurn } from "node:timers/promises"
+import { existsSync, type Stats, unwatchFile, watchFile } from "node:fs"
+import { type FileHandle, open, rm, stat } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
+import { setTimeout as delay, setImmediate as nextTurn } from "node:timers/promises"
 import {
+  AGENT_STREAM_LIMITS,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
+  type LegacyAgentSubject,
+  LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
+  MOVED_ACCEPTED_SEND_REPLY,
+  normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
+  roleClaimKey,
+  type TranscriptSources,
+  topicForms,
   zodSchemaApi,
 } from "@legion/contracts"
+import { ENVOY_PRESENCE_PROTOCOL } from "@legion/contracts/envoy-native"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
 import {
+  type CloseRefusal,
   type ConsumerDelivery,
   type ConsumerDeliverySnapshot,
   type ConsumerFrame,
@@ -19,55 +31,140 @@ import {
 } from "@legion/envoy-client/consumer-delivery"
 import {
   createDeliveryDedupe,
+  type DeliveryClaim,
+  type DeliveryReplyArgs,
   type DispatchDelivery,
-  inboundTimestamp,
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
+  renderWithWholeBody,
+  senderLabel,
 } from "@legion/envoy-client/delivery"
 import {
   closeReplayedRemoval,
   createDeliveryLedger,
   type DeliveryLedger,
   envoyNoticeText,
+  FOLLOW_NOT_SAVED,
   failureNoticeFields,
+  releasedOnResume,
 } from "@legion/envoy-client/delivery-ledger"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
-import { DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import {
+  DISPATCH_IN_PROCESS_DEADLINE_MS,
+  DispatchClient,
+  type DispatchClientOptions,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http"
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import {
-  heartbeatRetryDelayMs,
+  type PathServers,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
 } from "@legion/envoy-client/envoy-settings"
 import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors"
 import {
-  inboundRestoredNoticeText,
-  inboundUnavailable,
+  type FollowTool,
+  followRefusal,
+  NO_LONGER_LISTED,
+  RefusedFollows,
+  type SubscribeAnswer,
+  subscribeAnswer,
+  type UnsubscribeAnswer,
+  unsubscribeAnswer,
+} from "@legion/envoy-client/host/follow-answers"
+import { FollowedTopics, noLongerFollowed } from "@legion/envoy-client/host/followed-topics"
+import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
+import { heldMessagesOfSessions } from "@legion/envoy-client/host/held-messages"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import { type NativeBuild, nativeWayServers } from "@legion/envoy-client/host/native-build"
+import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
+import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
+import { wasNative } from "@legion/envoy-client/host/records-native"
+import {
+  type RecordsOutage,
+  recordsOutage,
+  type StatusLine,
+} from "@legion/envoy-client/host/records-outage"
+import {
+  createRemovals,
+  createRoleHandBacks,
+  createTopicTurns,
+  type RemovalHost,
+  type Removals,
+  removalRequest,
+  removeTopics,
+  savedRemovals,
+  type TakeFollows,
+  type UnfollowAnswer,
+  unfollowRefusal,
+} from "@legion/envoy-client/host/removals"
+import {
+  ASKED_FILE_VAR,
+  savedFollows,
+  takeFollowsOfEnvoyAgent,
+} from "@legion/envoy-client/host/saved-follows"
+import { createSessionInbox, type InboxEntry } from "@legion/envoy-client/host/session-inbox"
+import type { OpenRecord } from "@legion/envoy-client/host/session-mail-host"
+import {
+  answeredByListener,
+  unlistedWishes,
+  wishesOnRelay,
+} from "@legion/envoy-client/host/session-mail-news"
+import type { RoleClaimAnswer, SessionRegistry } from "@legion/envoy-client/host/session-registry"
+import { noPathYet, relayAlone } from "@legion/envoy-client/host/transport-path"
+import {
   inboundUnavailableNoticeText,
+  UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage"
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
-import { machineID } from "@legion/envoy-client/machine"
-import { refusedTopicsNoticeText, registerWithRelay } from "@legion/envoy-client/relay-registration"
+import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
+import { machineID, machineLabel } from "@legion/envoy-client/machine"
+import {
+  type RegistrationLane,
+  type RegistrationSend,
+  registrationLane,
+  settledWithin,
+} from "@legion/envoy-client/registration-lane"
+import {
+  RegistrationStoppingError,
+  refusedTopicsNoticeText,
+  registerWithRelay,
+} from "@legion/envoy-client/relay-registration"
+import { ServerClock } from "@legion/envoy-client/server-clock"
 import {
   type SessionConfigFile,
   sessionConfigFile,
   sessionDispatchSettings,
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
+import {
+  type CommandScope,
+  createCommandScope,
+  isCommandBody,
+  type ShellHostAdapter,
+} from "@legion/envoy-client/shell-host"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
-  refuseUncapturedTopics,
+  controllerNoticeRole,
+  namedShortRegistryRemovals,
+  reachesPrivateStreamSubject,
+  refusingEmptyTopics,
   registrationTopics,
+  registrySubscriptionTopics,
   rememberedTopics,
   replayFollowedSubjects,
+  shortKeysForRetry,
+  warningsForNamedTopics,
 } from "@legion/envoy-client/stream-topics"
 import {
   EnvoyToolOperation,
   envoyToolSpecs,
+  heldRoleText,
   keyTakenDetails,
   keyTakenText,
+  lostRoleText,
   publishConfirmationText,
   publishResultDetails,
   sendConfirmationText,
@@ -75,34 +172,73 @@ import {
   type ToolArgumentsByOperation,
   type ToolSpec,
   toMessageMetadata,
+  withSpelledExpectsReply,
 } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,
   EnvoyApiError,
   type EnvoyClient,
+  EnvoyUnreachedError,
   expandSubscriptionTopics,
   holderStateOf,
   isBusUnanswered,
+  LATE_ROLE_CLAIM_MS,
+  listenerRoleKey,
+  listenerRoleName,
   mayActOnRoleRecord,
   mergeInterestSources,
   newClientInstanceID,
+  roleClaimMayLand,
   roleHeldBy,
+  type SetRoleInput,
+  type SetRoleResult,
   type SubscribeResult,
+  UNNAMED_HOLDER,
+  withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
+import { isUserTurnCandidate, TakeUnansweredError } from "@legion/pi-shared/accept-user-turn"
+import {
+  handledAttemptKey,
+  isTargetedPost,
+  MOVED_BTW_REFUSAL,
+  MOVED_COMMAND_REFUSAL,
+} from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
+import {
+  replayPendingTaskReports,
+  taskReportWaitPublisher,
+} from "@legion/pi-shared/legion-phase-ops"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
+import {
+  CLAUDE_STOP_NOT_KNOWN,
+  returnsLog,
+  StopUnreadError,
+  type UntoldWithdrawalsHost,
+  untoldStops,
+  untoldWithdrawals,
+} from "@legion/pi-shared/stop-told"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import { connect } from "nats"
+import { connect } from "@nats-io/transport-node"
 import { z } from "zod"
-import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import {
+  MOD_PLUGIN_NAME,
+  type ModContentBlock,
+  type ModEvent,
+  type ModSessionEndReason,
+  WITHDRAWABLE_MESSAGE_LIMIT,
+} from "../hooks/mod-protocol"
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
+import { CARD_HEAD, pluginWords } from "./agent-stream-claude"
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
+import { rememberBoundedEntry } from "./bounded-set"
+import type { CameBy } from "./came-by-move"
 import {
   admittingMoves,
+  type ChannelInbound,
   channelReopener,
   closeUnstartedConnection,
   dialChannelInbound,
@@ -111,15 +247,63 @@ import {
   START_STOPPING,
   sessionAdmission,
 } from "./channel-connection"
+import { payloadShownAsTextLine } from "./channel-inbox"
 import {
   type ChannelConnection,
   type ChannelTopicSubscription,
   type ChannelTopics,
   createChannelTopics,
   deliveryIdentity,
+  relayDeliveryKey,
 } from "./channel-topics"
-import { claudeProjectDirectory, claudeSessionId, configuredValue } from "./claude-session"
+import { conversationHolds, rowReachesDisk } from "./claude-conversation"
+import { createClaudeHostRecords } from "./claude-host-records"
+import {
+  CLAUDE_SAVE_SOCKET,
+  type ClaudeKeeper,
+  createClaudeKeeper,
+  watchKeeperOwner,
+} from "./claude-keeper"
+import { claudeMailHarness } from "./claude-mail-harness"
+import {
+  type ActiveDelivery,
+  answerNotice,
+  type ClaudeRecordDelivery,
+  type ClaudeRecordRuntime,
+  type ClaudeRecordRuntimeOptions,
+  claudeRecordLifetime,
+  claudeRecordTurnState,
+  createClaudeRecordDelivery,
+  createClaudeRecordRuntime,
+  type DeliveryRecords,
+  DeliveryVisitEndedError,
+  moveOwedCards,
+  recordClaudeGap,
+  untilAborted,
+} from "./claude-record-delivery"
+import {
+  claudeRecordReplay,
+  claudeRecordStateWriter,
+  type RestoredFollows,
+  takeOverClaudeRecords,
+} from "./claude-record-takeover"
+import {
+  type ClaudeSessionEnvironment,
+  claudeHostRecordsFile,
+  claudeProjectDirectory,
+  claudeSessionId,
+  configuredValue,
+  findClaudeTranscript,
+  pluginDataDirectory,
+  transcriptSessionId,
+} from "./claude-session"
+import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
+import { claudeTimelineRow } from "./claude-transcript-events"
+import { claudeTranscriptSources } from "./claude-transcript-sources"
+import { processStartedAt } from "./codex/codex-process-reads"
+import { CommandAtWorkError, commandStarters } from "./command-starters"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
+import type { HostFileSteps } from "./host-file-records"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
 import {
@@ -131,7 +315,14 @@ import {
   startLegionClaim,
   stopPane,
 } from "./legion-claim"
-import { createInboxNotifier, INBOX_CAPABILITIES, INBOX_VARIABLE } from "./legion-inbox"
+import {
+  createInboxNotifier,
+  INBOX_CAPABILITIES,
+  INBOX_STOP_VARIABLE,
+  INBOX_VARIABLE,
+  type InboxCapabilities,
+  trackPaneCards,
+} from "./legion-inbox"
 import {
   createPhaseHookEndpoint,
   PHASE_HOOK_TOOL_NAME,
@@ -139,14 +330,25 @@ import {
   phaseHookToolDefinition,
   phaseStallFile,
 } from "./legion-phase-hook"
+import { ROLE_CLAIM_WAIT_MS, refuseLegionRoleMove } from "./legion-role-claim"
 import {
   answerLegionTool,
   LEGION_TOOL_NAME,
   type LegionToolRuntime,
   legionToolDefinition,
 } from "./legion-tool"
-import { type ModLink, startModLink } from "./mod-link"
-import { type ModSession, modSession } from "./mod-session"
+import { type ModLink, ModRequestNotSentError, startModLink } from "./mod-link"
+import { type MessageEnd, type ModSession, type ModStopSession, modSession } from "./mod-session"
+import {
+  createNativeChannel,
+  type NativeChannel,
+  type NativeChannelHost,
+  type NativeSessionOptions,
+  noPathRegistry,
+} from "./native-channel"
+import { nativeDial } from "./native-dial"
+import { NO_CONNECTION } from "./native-stream"
+import { acceptRefused, replyWarning } from "./recorded-user-turns"
 import {
   type ReplayStateFile,
   type ReplayStateWriter,
@@ -156,48 +358,77 @@ import {
 } from "./replay-state"
 import { logRoleClaimWarnings } from "./role-claim-warnings"
 import {
+  type AskedRole,
+  askedRoleFile,
+  type LeftRole,
+  leftRolesFile,
+  leftSessionFile,
   pruneStaleSessionHandoffs,
   pruneStaleSessionRoles,
+  type RoleRecord,
+  readAskedRole,
+  readForkedFrom,
+  readLeftRoles,
+  readLeftSession,
+  readLeftSessions,
   readPersistedRole,
   readSessionHandoff,
   roleStateFile,
   SessionIdentity,
   sessionHandoffFile,
   UnparseableRoleRecordError,
+  writeLeftRoles,
   writePersistedRole,
 } from "./session-identity"
 import {
+  pruneStaleSessionNotices,
   pruneStaleSessionTitles,
   readChosenTitleSync,
+  sessionNoticeFile,
   sessionTitleFile,
   touchStateFile,
+  writeSessionNotice,
 } from "./session-state"
-import { type SessionTitle, sessionTitle } from "./session-title"
+import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
+import { createClaudeShellHostAdapter } from "./shell-adapter"
+import { shorterInterval } from "./shorter-interval"
+import { StartupDeferral } from "./startup-deferral"
 import { gatedStderr } from "./stop-gates"
+import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  type ClaudeUserTurnRouter,
+  type ClaudeUserTurnRouterOptions,
+  COMMAND_WAITING_MS,
+  COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
+  type PreparedUserTurn,
+  pendingWrites,
+  type TellSession,
+  type UnrecordedTurnRouter,
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "./user-turn-router"
 import {
+  markCommandStarted,
   pruneStaleSessionTurns,
   readUserTurnState,
   type UserTurnState,
   userTurnState,
   userTurnStateFile,
 } from "./user-turn-state"
+import { inboundUnavailableWithTopics } from "./withheld-topics-outage"
 
 const CHANNEL_INSTRUCTIONS =
-  "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through the `dispatch` command in Bash (`dispatch --help` lists its commands; the `dispatch` skill teaches them). Dispatch asks stay on Dispatch."
-const CHANNEL_INBOX_LIMIT = 50
+  "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
+  "For Dispatch work, including asks, run `dispatch` in Bash. Run `dispatch --help` to find a command. " +
+  "Load the `using-dispatch` skill for the workflow."
 const encoder = new TextEncoder()
-/** How often the handoff file is checked for a `/clear`. */
 const HANDOFF_POLL_MS = 250
-/** How long a handoff waits for NATS to confirm the new direct subject before retrying. */
+const STOP_ANSWERS_WAIT_MS = 3_000
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
+const CLEARED_CARDS_MS = 5_000
+const BRIDGE_OFFER_MS = 2_000
 
-/** `promise`, or a rejection naming `what` once `ms` pass. Its text is this server's own, so a
- *  NATS failure line prints it whole (`LoggableError`). */
 async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const expired = new Promise<never>((_, reject) => {
@@ -210,279 +441,867 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Pr
   }
 }
 
-/**
- * A rejection handler for a listener read whose subject legitimately may not
- * exist yet: `undefined` on the listener's 404 — no such role, no such entry —
- * and a rethrow for everything else, so a transport failure is never read as an
- * absence. These are reads: only the publish route keeps a message it cannot
- * deliver and answers 202 (INFRA-839), and `GET /v1/roles/<role>` still refuses
- * an unheld role, so a 404 here is the absence it always was.
- */
 function undefinedOnNotFound(error: unknown): undefined {
   if (error instanceof EnvoyApiError && error.details.status === 404) return undefined
   throw error
 }
 
-/** The MCP `serverInfo`; the version is the package's, so it is spelled once. */
+function undefinedOnUnparseable(error: unknown): undefined {
+  if (error instanceof UnparseableRoleRecordError) return undefined
+  throw error
+}
+
+const sameRole = (role: string, other: string | undefined): boolean =>
+  other !== undefined && listenerRoleKey(role) === listenerRoleKey(other)
+
 export const MCP_SERVER_INFO = { name: "envoy", version: packageVersion } as const
 
-/** What a Dispatch request of this server names it as: the program and the package's release.
- *  The hooks and the `dispatch` command name themselves apart. */
 export const CLAUDE_ENVOY_USER_AGENT = `claude-envoy/${packageVersion}`
 
-/**
- * What a session takes, which Dispatch checks every targeted delivery against.
- *
- * A terminal session reaches the model only through its mod (`./mod-session`): until one
- * connects no message reaches the model at all, so it advertises nothing and Dispatch refuses a
- * message to it rather than reporting it delivered; with one it takes an Aside, a Send and the
- * side turn a BTW is. A Legion pane's messages go through the bridge's inbox, which needs no mod
- * (`INBOX_CAPABILITIES`), and it gains the BTW when the mod connects.
- */
+function legionPaneCapabilities(session: { readonly mod: boolean }): readonly DeliveryCapability[] {
+  return session.mod ? [...INBOX_CAPABILITIES, "btw"] : INBOX_CAPABILITIES
+}
+
 export function sessionCapabilities(session: {
   readonly pane: boolean
   readonly mod: boolean
 }): readonly DeliveryCapability[] {
   if (!session.pane) return session.mod ? DELIVERY_CAPABILITIES : []
-  return session.mod ? [...INBOX_CAPABILITIES, "btw"] : INBOX_CAPABILITIES
+  return legionPaneCapabilities(session)
 }
 
-/**
- * One line this server writes into the session: a rendered Envoy delivery, a replayed one, or a
- * notice of Envoy's own. Claude Code took these as `<channel>` messages until INFRA-1026 removed
- * that channel; what writes them now is the session's own conversation, through the mod
- * (`./mod-session`) or, in a Legion pane, the bridge's inbox (`./legion-inbox`).
- */
-export interface ChannelNotification {
+export function createChannelRouter(
+  scope: CommandScope,
+  adapter: ShellHostAdapter,
+  options: Omit<ClaudeUserTurnRouterOptions, "shellCommand">,
+): ClaudeUserTurnRouter {
+  return createUserTurnRouter({
+    ...options,
+    shellCommand: (command, line, messageId, sessionId) =>
+      scope.executeCommand(adapter, sessionId, command, line, { messageId }),
+  })
+}
+
+interface ChannelNotificationOf<Block> {
   readonly content: string
-  /** The envelope this line is, where it is one: the id the Legion bridge answers it by. */
   readonly eventId?: string
-  /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
-   *  pictures); the text alone is still `content`, for a reader that does not know the field. */
-  readonly blocks?: readonly ModContentBlock[]
+  readonly messageId?: string
+  readonly dispatchMessageId?: string
+  readonly identity?: HandledIdentity
+  readonly blocks?: readonly Block[]
+  readonly status?: true
+  readonly githubWithheld?: true
+  readonly session?: string
+  readonly line?: StatusLine
+  readonly shell?: true
+  readonly carried?: string
+  readonly inputUuid?: string
+  readonly repeats?: string
+  readonly cameBy?: CameBy
+  readonly cameFor?: string
+  readonly mayWrite?: () => Promise<void>
 }
 
-export interface ChannelNotifier {
-  notification(notification: ChannelNotification): Promise<void>
+export type ChannelNotification = ChannelNotificationOf<ModContentBlock>
+
+export type DeliveryReceiptAnswer =
+  | { readonly as: "row"; readonly uuid?: string }
+  | { readonly as: "prompt" }
+
+export type DeliveryReceipt = (
+  answer: DeliveryReceiptAnswer,
+  content: string,
+  skipHint?: DurableScanPosition,
+) => Promise<void>
+
+export interface DurableScanPosition {
+  readonly dev: number
+  readonly ino: number
+  readonly scannedBytes: number
 }
 
-/** Why the heartbeat regained this session's role (`ChannelSession.onRoleRegained`). */
+export interface DurableScanResult {
+  readonly answer?: DeliveryReceiptAnswer
+  readonly definitive: boolean
+  readonly position?: DurableScanPosition
+}
+
+export type FindDurableEvent = (eventId: string) => Promise<DurableScanResult>
+
+export function terminalNotifier(
+  claude: Pick<ModSession, "show" | "showStatus">,
+  receipt?: DeliveryReceipt,
+  findDurable?: FindDurableEvent,
+): ChannelNotifier {
+  return {
+    notification: async (
+      { content, blocks, eventId, dispatchMessageId, mayWrite, status, cameFor },
+      _relayDeliveryKey,
+      checkRecipient,
+    ) => {
+      if (status === true) {
+        await claude.showStatus(content, eventId)
+        return "taken"
+      }
+      let verified = false
+      let skipHint: DurableScanPosition | undefined
+      if (eventId !== undefined && findDurable !== undefined) {
+        const scan = await findDurable(eventId)
+        checkRecipient?.()
+        if (scan.answer !== undefined) return "taken"
+        if (!scan.definitive) {
+          throw new Error("durable scan inconclusive (I/O error); retry later")
+        }
+        verified = true
+        skipHint = scan.position
+      }
+      const answer = await claude.show({
+        content: blocks ?? [{ type: "text", text: content }],
+        text: content,
+        ...(eventId === undefined ? {} : { eventId }),
+        ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
+        ...(mayWrite === undefined ? {} : { mayWrite }),
+        ...(verified ? { serverVerifiedAbsent: true as const } : {}),
+        ...(cameFor === undefined ? {} : { sessionId: cameFor }),
+      })
+      const { end } = answer
+      if (receipt === undefined) return end === undefined ? "taken" : { settlement: end }
+      if (end === undefined) return { taken: "taken", receipt: receipt(answer, content, skipHint) }
+      let isLetGo = false
+      return {
+        settlement: end.then((as) => {
+          isLetGo = as === "let go"
+          return as
+        }),
+        receipt: async () => {
+          if (!isLetGo) await receipt({ as: "row" }, content, skipHint)
+        },
+      }
+    },
+  }
+}
+
+const RECEIPT_POLL_MS = 50
+const RECEIPT_TIMEOUT_MS = 5 * 60 * 1000
+
+function fieldContainsText(field: unknown, text: string): boolean {
+  if (typeof field === "string") return field.includes(text)
+  if (!Array.isArray(field)) return false
+  for (const block of field) {
+    if (typeof block === "string" && block.includes(text)) return true
+    if (typeof block !== "object" || block === null) continue
+    if ("text" in block && typeof block.text === "string" && block.text.includes(text)) return true
+    if ("content" in block && typeof block.content === "string" && block.content.includes(text))
+      return true
+  }
+  return false
+}
+
+function fieldHoldsCard(field: unknown, text: string, head: string): boolean {
+  const blocks: unknown[] = Array.isArray(field) ? field : [field]
+  return blocks.some((block) => {
+    const words =
+      typeof block === "object" && block !== null && "text" in block ? block.text : block
+    return typeof words === "string" && pluginWords(words).startsWith(head) && words.includes(text)
+  })
+}
+
+function receiptEntryMatch(
+  data: Record<string, unknown>,
+  sessionId: string,
+  answer: DeliveryReceiptAnswer,
+  content: string,
+): boolean {
+  const timeline = deliveredRow(data, sessionId)
+  if (timeline === undefined) return false
+  if (answer.as === "row") {
+    return (
+      (answer.uuid === undefined || timeline.uuid === answer.uuid) &&
+      pluginDeliveryContainsText(data, content)
+    )
+  }
+  return timeline.type === "user" && pluginDeliveryContainsText(data, content)
+}
+
+function pluginRowWords(data: Record<string, unknown>): string | undefined {
+  const { origin, message } = data
+  if (typeof origin !== "object" || origin === null) return undefined
+  const { kind, name, asUser } = origin as Record<string, unknown>
+  if (kind !== "plugin" || name !== MOD_PLUGIN_NAME || asUser === true) return undefined
+  if (typeof message !== "object" || message === null || !("content" in message)) return undefined
+  const { content } = message
+  const text = Array.isArray(content) ? content[0]?.text : content
+  return typeof text === "string" ? pluginWords(text) : undefined
+}
+
+function deliveredRow(
+  data: Record<string, unknown>,
+  sessionId: string,
+): ReturnType<typeof claudeTimelineRow> {
+  const { type } = data
+  if (type !== "attachment" && type !== "user") return undefined
+  if (data["isCompactSummary"] === true) return undefined
+  if (data["isMeta"] === true && pluginRowWords(data) === undefined) return undefined
+  const timeline = claudeTimelineRow(data, sessionId)
+  return timeline?.compaction === undefined ? timeline : undefined
+}
+
+function pluginDeliveryContainsText(
+  data: Record<string, unknown>,
+  text: string,
+  head = text,
+): boolean {
+  const words = pluginRowWords(data)
+  if (words?.startsWith(head) && words.includes(text)) return true
+  const attachment = data["attachment"]
+  if (typeof attachment === "object" && attachment !== null) {
+    const { content, heldContent } = attachment as Record<string, unknown>
+    return fieldHoldsCard(content, text, head) || fieldHoldsCard(heldContent, text, head)
+  }
+  const pp = data["pluginPrompt"]
+  if (typeof pp === "object" && pp !== null && "text" in pp) {
+    const t = pp.text
+    if (typeof t === "string" && t.includes(text)) return true
+  }
+  const rendered = data["rendered"]
+  if (Array.isArray(rendered)) {
+    for (const item of rendered) {
+      if (typeof item === "object" && item !== null && "content" in item) {
+        if (fieldContainsText(item.content, text)) return true
+      }
+    }
+  }
+  return false
+}
+
+function parseLine(line: string): Record<string, unknown> | undefined {
+  try {
+    const v: unknown = JSON.parse(line)
+    return typeof v === "object" && v !== null && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function readChunk(handle: FileHandle, offset: number, size: number): Promise<Buffer> {
+  const buffer = Buffer.allocUnsafe(size)
+  let used = 0
+  while (used < size) {
+    const { bytesRead } = await handle.read(buffer, used, size - used, offset + used)
+    if (bytesRead === 0) break
+    used += bytesRead
+  }
+  return buffer.subarray(0, used)
+}
+
+type ScanResult = "found" | "replaced" | "truncated"
+
+async function scanTranscript(
+  path: string,
+  sessionId: string,
+  answer: DeliveryReceiptAnswer,
+  content: string,
+  signal: AbortSignal,
+  skipPosition?: DurableScanPosition,
+): Promise<ScanResult> {
+  const handle = await open(path, "r")
+  try {
+    const baseline = await handle.stat()
+    let offset = 0
+    if (
+      skipPosition !== undefined &&
+      baseline.dev === skipPosition.dev &&
+      baseline.ino === skipPosition.ino &&
+      skipPosition.scannedBytes <= baseline.size
+    ) {
+      offset = skipPosition.scannedBytes
+    }
+    const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true })
+    let partial = ""
+
+    const scanChunk = (raw: Buffer, final: boolean): boolean => {
+      const decoded = decoder.decode(raw, { stream: !final })
+      const text = partial + decoded
+      partial = ""
+      let from = 0
+      for (;;) {
+        const nl = text.indexOf("\n", from)
+        if (nl === -1) {
+          partial = text.slice(from)
+          return false
+        }
+        if (nl > from) {
+          const data = parseLine(text.slice(from, nl))
+          if (data !== undefined && receiptEntryMatch(data, sessionId, answer, content)) return true
+        }
+        from = nl + 1
+      }
+    }
+
+    while (offset < baseline.size) {
+      signal.throwIfAborted()
+      const chunk = await readChunk(handle, offset, Math.min(256 * 1024, baseline.size - offset))
+      if (chunk.length === 0) break
+      if (scanChunk(chunk, offset + chunk.length >= baseline.size)) {
+        signal.throwIfAborted()
+        return "found"
+      }
+      offset += chunk.length
+    }
+
+    for (;;) {
+      signal.throwIfAborted()
+      const current = await handle.stat().catch(() => undefined)
+      if (current === undefined) return "replaced"
+      if (current.dev !== baseline.dev || current.ino !== baseline.ino) return "replaced"
+      const pathStat = await stat(path).catch(() => undefined)
+      if (
+        pathStat === undefined ||
+        pathStat.dev !== baseline.dev ||
+        pathStat.ino !== baseline.ino
+      ) {
+        return "replaced"
+      }
+      if (current.size < offset) {
+        return "truncated"
+      }
+      if (current.size > offset) {
+        const chunk = await readChunk(handle, offset, Math.min(256 * 1024, current.size - offset))
+        if (chunk.length > 0) {
+          if (scanChunk(chunk, false)) {
+            signal.throwIfAborted()
+            return "found"
+          }
+          offset += chunk.length
+          continue
+        }
+      }
+      await delay(RECEIPT_POLL_MS, undefined, { signal })
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+export class ReceiptTimeoutError extends Error {
+  constructor() {
+    super("delivery receipt timed out waiting for transcript row")
+    this.name = "ReceiptTimeoutError"
+  }
+}
+
+export function claudeDeliveryReceipt(
+  configDir: string,
+  sessionId: string,
+  signal: AbortSignal,
+  timeoutMs = RECEIPT_TIMEOUT_MS,
+): DeliveryReceipt {
+  let cachedPath: string | undefined
+  return async (answer, content, skipHint) => {
+    const timeoutCtrl = new AbortController()
+    const timer = setTimeout(() => timeoutCtrl.abort(), timeoutMs)
+    const onParentAbort = (): void => timeoutCtrl.abort()
+    signal.addEventListener("abort", onParentAbort, { once: true })
+    const receiptSignal = timeoutCtrl.signal
+
+    try {
+      let firstPosition = skipHint
+      for (;;) {
+        signal.throwIfAborted()
+        if (receiptSignal.aborted) throw new ReceiptTimeoutError()
+
+        const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
+        if (path !== undefined) {
+          cachedPath = path
+          const result = await scanTranscript(
+            path,
+            sessionId,
+            answer,
+            content,
+            receiptSignal,
+            firstPosition,
+          )
+          firstPosition = undefined
+          if (result === "found") return
+        }
+        cachedPath = undefined
+        await delay(RECEIPT_POLL_MS, undefined, { signal: receiptSignal })
+      }
+    } catch (err) {
+      if (
+        !signal.aborted &&
+        receiptSignal.aborted &&
+        err instanceof Error &&
+        err.name === "AbortError"
+      ) {
+        throw new ReceiptTimeoutError()
+      }
+      throw err
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", onParentAbort)
+    }
+  }
+}
+
+async function findDurableEventInTranscript(
+  path: string,
+  sessionId: string,
+  eventId: string,
+): Promise<DurableScanResult> {
+  const needle = `\n  id: ${eventId}\n`
+  let handle: FileHandle
+  try {
+    handle = await open(path, "r")
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as NodeJS.ErrnoException).code
+        : undefined
+    return { definitive: code === "ENOENT" || code === "ENOTDIR" }
+  }
+  try {
+    const st = await handle.stat()
+    const { size, dev, ino } = st
+    if (size === 0) {
+      return { definitive: true, position: { dev, ino, scannedBytes: 0 } }
+    }
+    let offset = 0
+    let partial = ""
+    let lastLineEnd = 0
+    const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true })
+    while (offset < size) {
+      const chunk = await readChunk(handle, offset, Math.min(256 * 1024, size - offset))
+      if (chunk.length === 0) break
+      const lastNl = chunk.lastIndexOf(0x0a)
+      if (lastNl !== -1) lastLineEnd = offset + lastNl + 1
+      const decoded = decoder.decode(chunk, { stream: offset + chunk.length < size })
+      const text = partial + decoded
+      partial = ""
+      let from = 0
+      for (;;) {
+        const nl = text.indexOf("\n", from)
+        if (nl === -1) {
+          partial = text.slice(from)
+          break
+        }
+        if (nl > from) {
+          const line = text.slice(from, nl)
+          if (line.includes(eventId)) {
+            const data = parseLine(line)
+            if (data !== undefined) {
+              const timeline = deliveredRow(data, sessionId)
+              if (
+                timeline !== undefined &&
+                pluginDeliveryContainsText(data, needle, CARD_HEAD) &&
+                (await conversationHolds(path, sessionId, new Set([timeline.uuid])))
+              ) {
+                const answer: DeliveryReceiptAnswer =
+                  timeline.type === "user" ? { as: "prompt" } : { as: "row", uuid: timeline.uuid }
+                return {
+                  answer,
+                  definitive: true,
+                  position: { dev, ino, scannedBytes: lastLineEnd },
+                }
+              }
+            }
+          }
+        }
+        from = nl + 1
+      }
+      offset += chunk.length
+    }
+    return {
+      definitive: true,
+      position: { dev, ino, scannedBytes: lastLineEnd > 0 ? lastLineEnd : size },
+    }
+  } finally {
+    await handle.close()
+  }
+}
+
+export function claudeFindDurableEvent(configDir: string, sessionId: string): FindDurableEvent {
+  let cachedPath: string | undefined
+  return async (eventId) => {
+    const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
+    if (path === undefined) return { definitive: true }
+    cachedPath = path
+    const result = await findDurableEventInTranscript(path, sessionId, eventId)
+    if (result.answer !== undefined) return result
+    if (!result.definitive) return result
+    cachedPath = undefined
+    const fresh = await findClaudeTranscript(configDir, sessionId)
+    if (fresh === undefined || fresh === path) return result
+    cachedPath = fresh
+    return findDurableEventInTranscript(fresh, sessionId, eventId)
+  }
+}
+
+export async function claudeConversationHolds(
+  configDir: string,
+  sessionId: string,
+  rows: readonly string[],
+): Promise<boolean> {
+  if (rows.length === 0) return false
+  const path = await findClaudeTranscript(configDir, sessionId, true)
+  return path !== undefined && (await conversationHolds(path, sessionId, new Set(rows)))
+}
+
+const SENT_ROW_MS = 30_000
+
+export async function claudeRowOnDisk(
+  configDir: string,
+  sessionId: string,
+  rows: readonly string[],
+  timeoutMs = SENT_ROW_MS,
+): Promise<void> {
+  try {
+    const find = () => findClaudeTranscript(configDir, sessionId)
+    if (rows.length === 0 || (await rowReachesDisk(find, rows, timeoutMs))) return
+    process.stderr.write(
+      `envoy-channel: the transcript of ${sessionId} does not hold a person's message ${timeoutMs / 1000} s after a request carried it; Envoy is answered done\n`,
+    )
+  } catch (error) {
+    process.stderr.write(
+      `envoy-channel: could not read whether the transcript of ${sessionId} holds a message — ${messageFor(error)}\n`,
+    )
+  }
+}
+
+function notifierPerSession(
+  sessionId: () => string,
+  notifierOf: (sessionId: string) => ChannelNotifier,
+): ChannelNotifier {
+  let served = { sessionId: sessionId(), notifier: notifierOf(sessionId()) }
+  return {
+    ...served.notifier,
+    notification(message, relayDeliveryKey, checkRecipient) {
+      const current = sessionId()
+      if (served.sessionId !== current) {
+        served = { sessionId: current, notifier: notifierOf(current) }
+      }
+      return served.notifier.notification(message, relayDeliveryKey, checkRecipient)
+    },
+  }
+}
+
+export function claudeNotifier(
+  claude: Pick<ModSession, "show" | "showStatus">,
+  receipt?: DeliveryReceipt,
+  findDurable?: FindDurableEvent,
+  pane?: ChannelNotifier,
+): ChannelNotifier {
+  return (
+    pane ?? {
+      ...terminalNotifier(claude, receipt, findDurable),
+      note: (content) => claude.showStatus(content),
+    }
+  )
+}
+
+export function claudeSessionNotifier(options: {
+  readonly claude: Pick<ModSession, "show" | "showStatus">
+  readonly configDir: string
+  readonly environment: ClaudeSessionEnvironment
+  readonly pane?: ChannelNotifier | undefined
+  readonly sessionId: () => string
+  readonly signal: AbortSignal
+}): ChannelNotifier {
+  const { claude, configDir, environment, pane, sessionId, signal } = options
+  return notifierPerSession(sessionId, (served) => {
+    const transcript = transcriptSessionId(served, environment)
+    return claudeNotifier(
+      claude,
+      claudeDeliveryReceipt(configDir, transcript, signal),
+      claudeFindDurableEvent(configDir, transcript),
+      pane,
+    )
+  })
+}
+
+export interface ChannelWithdrawal {
+  readonly outcome: "withdrawn"
+  readonly reason: string
+}
+
+export interface TakenWithReceipt {
+  readonly taken: "taken"
+  readonly receipt: Promise<void>
+}
+
+export interface WaitingMessage {
+  readonly settlement: Promise<MessageEnd>
+  readonly receipt?: () => Promise<void>
+}
+
+export type ChannelNotificationOutcome =
+  | "taken"
+  | TakenWithReceipt
+  | WaitingMessage
+  | ChannelWithdrawal
+  | { readonly outcome: "not-known"; readonly reason: string }
+  | { readonly outcome: "repeat-pending"; readonly reason: string; readonly inputUuid: string }
+
+interface ChannelNotifierOf<Notification> {
+  retentionGap?(
+    sessionId: string,
+    eventId: string,
+    content: string,
+    shown: () => void,
+  ): Promise<void>
+  notification(
+    notification: Notification,
+    relayDeliveryKey?: string,
+    checkRecipient?: () => void,
+  ): Promise<ChannelNotificationOutcome> | Promise<void>
+  card?(
+    notification: Notification,
+    relayDeliveryKey?: string,
+  ): Promise<ChannelNotificationOutcome | undefined>
+  note?(content: string): Promise<void> | undefined
+}
+
+export type ChannelNotifier = ChannelNotifierOf<ChannelNotification>
+
 export type RoleRegainReason = "reclaimed" | "reregistered"
 export type RoleRegainHook = (role: string, reason: RoleRegainReason) => Promise<void>
 
-export interface ChannelInboxEntry {
-  readonly event_id: string
-  readonly at: string
-  readonly from: string
-  readonly summary: string
+type RelaySettlement = "done" | "nak"
+type ReplyOnClose = () => Promise<RelaySettlement>
+type ChannelDeliveryResult =
+  | ChannelDeliveryOutcome
+  | {
+      readonly settlement: Promise<RelaySettlement | ChannelDeliveryOutcome>
+      readonly waits?: true
+      readonly receipt?: () => Promise<void>
+    }
+  | { readonly receipt: Promise<void> }
+type PreparedChannelHandoffOf<Handoff> =
+  | { readonly handoff: Handoff }
+  | { readonly settle: ReplyOnClose }
+type PreparedChannelHandoff = PreparedChannelHandoffOf<PreparedUserTurn["handoff"]>
+
+interface UserTurnRouting {
+  readonly router: UnrecordedTurnRouter
+  readonly state: UserTurnState
 }
+
+interface RecordedTurnRouting {
+  readonly router: UserTurnRouter
+  readonly state: UserTurnState
+}
+
+interface ChannelDeliveryLifetime {
+  readonly isOpen: () => boolean
+  readonly isWanted?: () => Promise<boolean>
+  readonly started: () => void
+  readonly notWritten?: () => void
+  readonly replyOnClose: (reply: ReplyOnClose) => void
+}
+
+type ChannelReply = (
+  target: DispatchDelivery,
+  result: DeliveryReplyArgs,
+  recipient: string,
+  client?: DispatchClientOptions,
+) => Promise<void>
 
 export interface ChannelDelivery {
-  /**
-   * Queue one rendered envelope onto the notifier, behind every frame queued before it. Resolves
-   * whether it went to Claude Code, once the notifier resolved its write: `false` for a frame
-   * skipped, dropped, suppressed, or answered on Dispatch with an error instead (once that reply
-   * is posted), and `true` without a write for an event whose card the session already has.
-   * `late` is a relay frame delivered before or stored before the current epoch
-   * (`ConsumerFrame.late`): a late BTW is suppressed.
-   */
-  enqueue(input: {
-    readonly subject: string
-    readonly raw: string
-    readonly late?: boolean
-  }): Promise<boolean>
-  /** Latest inbound metadata, most recent first; no envelope body is retained. */
-  inbox(): readonly ChannelInboxEntry[]
+  enqueue(
+    input: ChannelDeliveryFrame,
+    lifetime: ChannelDeliveryLifetime,
+  ): Promise<ChannelDeliveryResult>
+  inbox(): readonly InboxEntry[]
 }
 
-/**
- * The delivery path of a running session, which also shows Envoy's own notices on the same
- * notifier as a live frame: the mod's write into the conversation, or the Legion bridge's inbox.
- */
+interface ChannelDeliveryFrame {
+  readonly subject: string
+  readonly raw: string
+  readonly late?: boolean
+  readonly frame?: ConsumerFrame
+  readonly deliveryKey?: string | undefined
+}
+
+type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
+
+interface ChannelWaitingMark {
+  ids?(): Promise<readonly string[]>
+  noteRefused?(): void
+  finish(
+    stopped: readonly string[] | undefined,
+    withdrawnInputs?: readonly string[] | undefined,
+  ): readonly string[]
+}
+
 export interface ChannelDeliveryPath extends ChannelDelivery {
-  /**
-   * Shows a notice of Envoy's own; a rejection says it was not shown. `addressed` names the
-   * session the notice is for: the notice waits its turn behind every frame queued before it,
-   * and a `/clear` can move this process to another id while it waits, so the id is compared
-   * when the notice's turn comes, and a notice for an id this process no longer serves is
-   * refused rather than shown to the conversation it moved to.
-   */
-  notice(content: string, addressed?: string): Promise<void>
+  markWaitingPersonMessages(): ChannelWaitingMark
+  notice(
+    content: string,
+    addressed?: string,
+    identity?: HandledIdentity,
+    session?: string,
+  ): Promise<void>
+  status(content: string, context?: string | StatusLine, gap?: boolean): Promise<void>
 }
 
-export interface ChannelSession {
+interface ChannelTurnStop {
+  readonly capability:
+    | { readonly stoppable: true; readonly path: "bridge" | "tmux" }
+    | { readonly stoppable: false; readonly reason: string }
+  stopTurn(
+    turn: string,
+  ): Promise<
+    | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
+    | { readonly outcome: "nothing" }
+    | { readonly outcome: "cannot_stop"; readonly reason: string }
+  >
+  readonly watchTurns?: (
+    report: (
+      turn:
+        | { readonly running: false }
+        | { readonly running: true; readonly turn: string }
+        | undefined,
+    ) => void,
+  ) => () => void
+}
+
+interface ChannelTurnStopParts<Host extends object, Mod> {
+  readonly terminalMod: (context: {
+    readonly options: { readonly claudeStop?: Host }
+  }) => Mod | undefined
+  readonly stopInput: (context: {
+    readonly options: { readonly claudeStop?: Host }
+    readonly terminalMod: Mod | undefined
+  }) => Pick<
+    ChannelDeliveryInputOf<unknown, unknown, unknown>,
+    "bridgeQueue" | "unreadPersonMessages"
+  >
+  readonly start: (context: {
+    readonly options: { readonly claudeStop?: Host }
+    readonly identity: Pick<SessionIdentity, "id">
+    readonly delivery: { markWaitingPersonMessages(): ChannelWaitingMark }
+    readonly sessionStderr: (line: string) => void
+  }) => {
+    readonly turnStopLifetime: AbortController | undefined
+    readonly turnStop: ChannelTurnStop | undefined
+  }
+}
+
+interface ChannelSessionOf<Event> {
   readonly delivery: ChannelDelivery
-  /** Every subject this session follows, direct route included. */
+  readonly turnStop?: ChannelTurnStop
+  ensureRegistered(): Promise<void>
   topics(): readonly string[]
-  /** Follow Envoy topics and refresh the registry interest; returns the topics that were new. */
-  follow(topics: readonly string[]): Promise<readonly string[]>
-  /** Stop following user-selected topics while retaining the direct session route. */
-  unfollow(topics: readonly string[]): Promise<readonly string[]>
-  /** Persist the role held by an explicit envoy_role_set call, or by the Legion claim. */
-  rememberRole(role: string): Promise<void>
-  /**
-   * Whether this session's stop has begun: from the server's stop on (`startSignal`), or from
-   * `shutdown()`. A role claim made from then on would land after the session's DELETE, with no
-   * heartbeat to renew it, so the role tool refuses it.
-   */
+  follow(topics: readonly string[]): Promise<SubscribeAnswer>
+  unfollow(topics: readonly string[] | undefined): Promise<UnsubscribeAnswer>
+  rememberRole(role: string, isWanted?: () => boolean, holderEpoch?: number): Promise<void>
+  whileClaiming<Answer>(
+    role: string,
+    claim: (released?: string) => Promise<Answer>,
+    sessionID?: string,
+  ): Promise<Answer>
+  role(): "held" | "none" | "not known"
   stopping(): boolean
-  /**
-   * Sets the one hook the heartbeat runs after it re-establishes this session as its held role's
-   * live holder: `"reclaimed"` when the listener had stopped naming this session and a soft claim
-   * took the role back, `"reregistered"` on the first healthy tick after a failed registration,
-   * when the listener may have answered "no holder" meanwhile. The Legion claim sends its daemon
-   * ready again from it. The hook runs detached from the heartbeat; a rejection is logged.
-   */
+  registry?(): SessionRegistry
   onRoleRegained(hook: RoleRegainHook): void
-  /**
-   * The session's advertised delivery modes have changed (`ChannelSessionOptions.capabilities` is
-   * read again): register, so Dispatch learns what the session takes now. A terminal session
-   * advertises nothing until its mod connects, which is the change this exists for.
-   */
   capabilitiesChanged(): void
-  /**
-   * Takes one of the mod's events, in the order the link yielded them, for the router of a
-   * person's messages (`./user-turn-router`). The live view owns the link's one event stream and
-   * hands each event over.
-   */
-  observe(event: ModEvent): void
-  /** The Dispatch message a delivered row of the conversation is, or undefined for a row of the
-   *  session's own: what tags that row on the live view's frames. */
+  observe(event: Event): void
   messageOf(row: string): string | undefined
-  /** Drain NATS, deregister this listener route, and release timer resources. */
-  shutdown(): Promise<void>
+  shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
 }
 
-export interface ChannelSessionOptions {
+export type ChannelSession = ChannelSessionOf<ModEvent>
+
+export type OpenHostRecords = (input: {
+  readonly binding: Binding
+  readonly listenerTopics: () => Promise<readonly string[] | undefined>
+  readonly steps: HostFileSteps
+}) => Promise<HostRead<{ readonly records: DeliveryRecords; readonly view: RecordView }>>
+
+interface ClaudeRecordsConfig {
+  readonly configDir: string
+  readonly claudeStartedAt?: number
+  readonly requiresKeeper: boolean
+  readonly keeper?: ClaudeKeeper
+  readonly ready?: () => Promise<void>
+}
+
+interface ChannelSessionOptionsOf<Notification, Title> {
   readonly identity: SessionIdentity
   readonly connection: ChannelConnection
-  readonly notifier: ChannelNotifier
-  /**
-   * The delivery modes the session advertises to the listener, which Dispatch checks every
-   * targeted delivery against. Read at each registration rather than once, because what the
-   * session can take changes while it runs: a terminal session takes nothing until its mod
-   * connects, and a Legion pane gains `btw` when it does. The owner says so with
-   * `ChannelSession.capabilitiesChanged`.
-   */
+  readonly notifier: ChannelNotifierOf<Notification>
   readonly capabilities: () => readonly DeliveryCapability[]
-  /**
-   * The router a person's messages go through (`./user-turn-router`), built for the record of
-   * the session id now bound: at startup, and again whenever a `/clear` moves the session to
-   * another id, since that record is kept per session id (`./user-turn-state`). It is handed the
-   * session's answer to a delivery on Dispatch (`reply`), which posts under `userAgent`.
-   * Omitted, every frame arrives as the card it renders as.
-   */
-  readonly router?: (state: UserTurnState, reply: UserTurnRouterOptions["reply"]) => UserTurnRouter
+  readonly deliveryWritten?: (deliveryKey: string | undefined) => void
   readonly client: Pick<
     EnvoyClient,
     "subscribe" | "unsubscribe" | "unregisterSession" | "setRole" | "getRole" | "getInterest"
   >
   readonly heartbeatMs: number
-  /**
-   * The session's envoy.json (`sessionConfigFile`): a rejected Dispatch frame is answered with the
-   * Dispatch URL and token read from it at that moment.
-   */
   readonly configFile: SessionConfigFile
-  /** How long a handoff waits for NATS to confirm the new direct subject before it retries. */
+  readonly dispatch?: (ms: number) => Promise<DispatchClient | undefined>
   readonly handoffFlushTimeoutMs?: number
-  /**
-   * Moves the NATS connection to the broker token of the id now bound and returns once the
-   * connection is back, admitted with it (`followNatsCredential`), where the connection presents
-   * the session's broker token; absent otherwise. A handoff runs it before the new id's relay
-   * subject is subscribed: the auth service grants a session's token that session's subjects
-   * alone. A failed move leaves the relay closed and the next registration retries it.
-   */
   readonly followSession?: () => Promise<void>
-  /** Has a refused trade of the connection's own told the session's outage report: the relay
-   *  socket's (`ListenerRelay.reportOutagesTo`); absent for NATS. */
   readonly reportOutagesTo?: (outage: RelayOutage) => void
-  /**
-   * Told each `/clear` this session adopts from the handoff file, as it moves from `previous` to
-   * `next` (`adoptHandoff`), before the new id registers: what else the server keeps under the
-   * session's id moves with it. The live view does (`AgentStreamRunner.sessionAdopted`), since the
-   * mod's own report of a `/clear` can come before the view listens for one.
-   */
   readonly adopted?: (previous: string, next: string) => void
-  /**
-   * Opens a new NATS connection once the one the session holds closed for good while it runs:
-   * nats.js gives up on a repeated authorization refusal under an nkey seed or no credential, and
-   * a `close()` ends one too. The server dials as its start did (`dialChannelNats`) until a dial
-   * opens one or the server stops; `failed` is handed each dial's error meanwhile, which the
-   * session's refused registration names. Rejects once the server stops, and with a dial that
-   * failed for good, which the session dials again at its next heartbeat. Omitted, a connection
-   * closed for good stays closed, and the session is told it receives nothing.
-   */
+  readonly replaced?: () => void
   readonly reopen?: ReopenConnection
-  /** Aborted as the process's stop begins: it ends a start still waiting for its connection to
-   *  come back (`flushThroughRedials`), and from then on the session reads as stopping, so the
-   *  rest of a start the stop overtook registers, claims, writes and tells nothing (R24 of
-   *  dispatch://INFRA-3589). */
+  readonly native?: NativeSessionOptions
   readonly startSignal?: AbortSignal
-  /**
-   * The program that answers a Dispatch delivery on Dispatch, as its `User-Agent`
-   * (`postDispatchReply`): a rejected frame's answer, and every reply the router posts (`router`).
-   * The Codex server's session names its own (`CODEX_ENVOY_USER_AGENT`); omitted, the session is
-   * this server's and names `claude-envoy/<version>`.
-   */
   readonly userAgent?: string
-  /** How long a deregistration waits for a registration already on the wire (default
-   *  `REGISTRATION_SETTLE_MS`), past which the DELETE goes out anyway. The shutdown path spends
-   *  at most `SHUTDOWN_SETTLE_MS` of it, over both of its waits. */
+  readonly namesPath?: true
   readonly registrationSettleMs?: number
-  /**
-   * Schedules the one extra registration a failed heartbeat makes, at the delay it is handed
-   * (the shared draw, `heartbeatRetryDelayMs`), and answers how to drop it; `setTimeout` on this
-   * process's clock unless a test passes its own, so a test reads the delay the session drew and
-   * runs the call without waiting it out.
-   */
+  readonly savesAtStopMs?: number
   readonly scheduleRetry?: (run: () => void, delayMs: number) => () => void
-  /**
-   * `${CLAUDE_PLUGIN_DATA}`: role state per session id, the per-process handoff files, and the
-   * delivery state per session id.
-   */
+  readonly writePersistedRole?: typeof writePersistedRole
   readonly stateDirectory: string
-  /**
-   * The channel-server process this session runs in, as a random 128-bit hex id minted once per
-   * process (`runEnvoyChannelServer`). Every registration and every deregistration carries it,
-   * so the listener can tell this process's registry entry from one another process made under
-   * the same session id: a soft role claim against a live predecessor is granted only to the
-   * instance that registered it, and a deregistration removes an entry only while it is this
-   * instance's.
-   */
   readonly clientInstanceID: string
-  /**
-   * The `claude` process this server belongs to. When set, the server polls that
-   * process's handoff file and rebinds to the id it names; unset under the QA override.
-   */
   readonly handoffPid?: number
-  /**
-   * The title each registration sends for the current id (`sessionTitle`); omitted, the title is
-   * empty and Dispatch names the session by its id.
-   */
-  readonly title?: SessionTitle
-  /**
-   * Writes the title where the `dispatch` command reads it to stamp the session's Dispatch writes
-   * (`writeSessionTitle` into the session's Dispatch state directory), as pi-envoy does for an Oh
-   * My Pi session; omitted, nothing is written.
-   */
+  readonly notesEveryMove?: boolean
+  readonly title?: Title
   readonly stampTitle?: (sessionId: string, title: string) => void
-  /**
-   * The build every registration names (`installedPluginVersion` of the bundle Claude Code runs,
-   * or `source` for a bundle outside its plugin cache).
-   */
   readonly pluginVersion: string
-  /**
-   * The package every registration names: `@sjawhar/claude-envoy` under Claude Code, and
-   * `@sjawhar/codex-envoy` under Codex, the package each host's sessions update.
-   */
   readonly pluginName: string
+  readonly githubWithheldViaNotifier?: boolean
+  readonly transcriptSources: (session: string) => TranscriptSources
 }
 
-// The shared tool contract builds schemas from each host's Zod API. Claude's server builds one
-// schema per spec with its own Zod, and both the JSON Schema it serves (channelToolDefinitions)
-// and the validation of a call (parseArguments) come from that one schema, so every value the
-// schema lists is a value the call takes. The specs are frozen module constants, so each schema
-// is built once per spec.
+type BuildRouter<Router, Records extends readonly unknown[]> = (
+  state: UserTurnState,
+  reply: UserTurnRouterOptions["reply"],
+  taken: UserTurnRouterOptions["taken"],
+  tell: TellSession,
+  ...records: Records
+) => Router
+
+type HostRecordsOptions =
+  | {
+      readonly hostRecords?: undefined
+      readonly router?: BuildRouter<UnrecordedTurnRouter, []>
+    }
+  | {
+      readonly hostRecords:
+        | ClaudeRecordsConfig
+        | {
+            readonly open: OpenHostRecords
+            readonly file: (sessionId: string) => string
+            readonly isLost?: NonNullable<ClaudeRecordRuntimeOptions["isLost"]>
+            readonly knowsTakes?: true
+            readonly removalLoses?: string
+            readonly leaves?: (
+              previous: string,
+              next: string,
+              role: string | undefined,
+            ) => Promise<void>
+          }
+      readonly router?: BuildRouter<UserTurnRouter, [records: ClaudeRecordRuntime]>
+    }
+
+type DispatchSessionOptions = ChannelSessionOptionsOf<ChannelNotification, SessionTitle> &
+  HostRecordsOptions &
+  Pick<ClaudeRecordRuntimeOptions, "clockOffset"> & { readonly askedFile?: string | undefined }
+
 const argumentSchemas = new WeakMap<ToolSpec, z.ZodObject<z.ZodRawShape>>()
 function argumentsSchema(spec: ToolSpec): z.ZodObject<z.ZodRawShape> {
   let schema = argumentSchemas.get(spec)
@@ -497,17 +1316,17 @@ function parseArguments<Operation extends EnvoyToolOperation>(
   spec: ToolSpec & { readonly operation: Operation },
   input: unknown,
 ): ToolArgumentsByOperation[Operation] {
-  return argumentsSchema(spec).parse(input) as ToolArgumentsByOperation[Operation]
+  return argumentsSchema(spec).parse(
+    withSpelledExpectsReply(input),
+  ) as ToolArgumentsByOperation[Operation]
 }
 
-/** A tool's answer as MCP content: the value as one JSON text block. */
 export function mcpResult(value: unknown): {
   readonly content: readonly { readonly type: "text"; readonly text: string }[]
 } {
   return { content: [{ type: "text", text: JSON.stringify(value) }] }
 }
 
-/** Writes one line to the server's warning log, its stderr. */
 function warnOnStderr(line: string): void {
   process.stderr.write(`envoy-channel: ${line}\n`)
 }
@@ -535,43 +1354,43 @@ class UnsupportedEnvoyToolError extends Error {
   }
 }
 
-/**
- * Answer a targeted Dispatch delivery, on the sender's behalf: the reply this session has for it,
- * or the error that stopped it, so the sender sees the attempt fail instead of waiting on a reply
- * that never comes. `followUp` asks Dispatch to post an answer to an attempt its first reply
- * already settled, which every answer after the first needs (`postDeliveryReply`). `userAgent`
- * names the program that answers.
- */
 export async function postDispatchReply(
-  identity: SessionIdentity,
+  identity: Pick<SessionIdentity, "id" | "directory">,
   configFile: SessionConfigFile,
   delivery: DispatchDelivery,
-  result: { readonly body?: string; readonly error?: string; readonly followUp?: boolean },
+  result: DeliveryReplyArgs,
   userAgent: string,
+  acceptingSessionId?: string,
+  client?: DispatchClientOptions,
+  namesPath = false,
 ): Promise<void> {
+  const replySessionId = acceptingSessionId ?? identity.id
   const config = (
     await sessionDispatchSettings(configFile, process.env, {
       cwd: identity.directory,
-      session: () => identity.id,
+      session: () => replySessionId,
+      namesPath,
     })
   ).dispatch
   if (!config.enabled) throw new Error(config.error ?? config.notice)
-  await postDeliveryReply(config, identity.id, delivery, result, userAgent)
+  if (result.command_outcome !== undefined && replySessionId !== acceptingSessionId) {
+    const { command_outcome: _, ...ordinaryReply } = result
+    await postDeliveryReply(config, replySessionId, delivery, ordinaryReply, userAgent, client)
+    return
+  }
+  await postDeliveryReply(config, replySessionId, delivery, result, userAgent, client)
 }
 
-/** How the delivery queue's stderr line for a frame whose delivery failed begins; the failure's
- *  message follows it (`createChannelDelivery`). */
 export const DELIVERY_FAILED_LINE = "envoy-channel: a delivery failed — "
 
-/**
- * The Dispatch client a person's message, command, pick or BTW is accepted and read through
- * (`UserTurnRouterOptions.dispatch`), bounded to `ms` and naming this server in its `User-Agent`
- * (`CLAUDE_ENVOY_USER_AGENT`), or undefined while nothing configures Dispatch. It trades under
- * this session's id, as `postDispatchReply` does: no pod sets `AGENT_SECRETS_SESSION`, so a trade
- * that named no session would write under none.
- */
+class ClosedRelayError extends Error {
+  constructor() {
+    super("the delivery's relay is closed")
+  }
+}
+
 export async function userTurnDispatchClient(
-  identity: SessionIdentity,
+  identity: Pick<SessionIdentity, "id" | "directory">,
   configFile: SessionConfigFile,
   ms: number,
 ): Promise<DispatchClient | undefined> {
@@ -579,7 +1398,8 @@ export async function userTurnDispatchClient(
     (
       await sessionDispatchSettings(configFile, process.env, {
         cwd: identity.directory,
-        session: () => identity.id,
+        session: identity.id,
+        namesPath: true,
       })
     ).dispatch,
   )
@@ -591,92 +1411,221 @@ export async function userTurnDispatchClient(
       })
 }
 
-/**
- * Render inbound Envoy envelopes through the shared renderer and hand each one to the session,
- * one at a time, in the order they were queued.
- *
- * A frame a person's own message, command, pick or BTW (`router`, `./user-turn-router`) is taken
- * by the router and nothing is written as a card; everything else is written to the notifier as
- * the rendered card it is, which names its sender. A frame's promise resolves once the session
- * has it: in a Legion pane, once the bridge answered that Claude Code took the message into a
- * step; in a terminal session, once the mod stored the row.
- *
- * Routing runs in the same queue as the writes, so a person's message and the cards around it
- * reach the session in the order they arrived. A frame whose write the session never confirmed
- * is left unanswered, so Envoy sends it again and the mod writes it once (`./mod-session`).
- */
-export function createChannelDelivery(input: {
-  readonly identity: SessionIdentity
-  readonly notifier: ChannelNotifier
-  /** The session's answer to a delivery on Dispatch (`postDispatchReply`), which a rejected
-   *  Dispatch frame is answered with. */
-  readonly reply: UserTurnRouterOptions["reply"]
-  /** What a person's own message, command, pick or BTW becomes; omitted, every frame is a card. */
-  readonly router?: () => UserTurnRouter | undefined
-  /** Writes one stderr line of the queue's own: the session's tell gate (`gatedStderr`), so
-   *  a notice queued before the stop that fails after it says nothing. */
-  readonly stderr: (line: string) => void
-  /** Whether the session's stop has begun, read when a notice's turn in the queue comes: a
-   *  notice queued before the stop is shown to nobody once the stop has begun. Omitted, the
-   *  session never reads as stopping. */
-  readonly stopping?: () => boolean
-}): ChannelDeliveryPath {
-  const inbox: ChannelInboxEntry[] = []
-  let tail = Promise.resolve()
+interface WaitingPersonDelivery {
+  readonly recipient: string
+  readonly messageId: string
+  readonly attempt: number
+  readonly lifetime: ChannelDeliveryLifetime
+  readonly result: PromiseWithResolvers<ChannelDeliveryResult>
+  readonly overflow: PromiseWithResolvers<void>
+  admission?: Promise<"refused" | undefined>
+  admitted: boolean
+  marks?: Set<Promise<void>>
+  withdrawn: boolean
+  full: boolean
+}
 
-  /** Runs `work` behind everything queued before it, keeping the frames in order. */
+function deliveredDispatchMessage(rendered: RenderInboundResult): string | undefined {
+  if (rendered.envelope?.source !== "dispatch" || !isTargetedPost(rendered.delivery)) {
+    return undefined
+  }
+  return rendered.payloadShownAsText === undefined ? rendered.delivery.id : undefined
+}
+
+interface ChannelDeliveryInputOf<Notification, Routing, Take> {
+  readonly identity: SessionIdentity
+  readonly notifier: ChannelNotifierOf<Notification>
+  readonly reply: ChannelReply
+  readonly tell?: TellSession
+  readonly routing?: () => Routing | undefined
+  readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
+  readonly taken?: (take: Take) => void
+  readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
+  readonly bridgeQueue?: boolean
+  readonly unreadPersonMessages?: (timeoutMs: number) => Promise<readonly string[]>
+  readonly stderr: (line: string) => void
+  readonly stopping?: () => boolean
+  readonly onDeferredGapDisplayed?: () => void
+}
+
+type ChannelDeliveryInput = ChannelDeliveryInputOf<
+  ChannelNotification,
+  UserTurnRouting,
+  TakenMessage
+>
+
+interface ChannelDeliveryState {
+  tail: Promise<void>
+}
+
+function newChannelDeliveryState(): ChannelDeliveryState {
+  return {
+    tail: Promise.resolve(),
+  }
+}
+
+function dispatchCardFields(
+  rendered: RenderInboundResult,
+): Pick<ChannelNotification, "dispatchMessageId"> {
+  const delivered = deliveredDispatchMessage(rendered)
+  return delivered === undefined ? {} : { dispatchMessageId: delivered }
+}
+
+function installDeliveryQueue(input: ChannelDeliveryInput) {
+  const inbox = createSessionInbox()
+  const vars = newChannelDeliveryState()
+
   const queued = <T>(work: () => Promise<T>): Promise<T> => {
-    const run = tail.then(work)
-    tail = run.then(
+    const run = vars.tail.then(work)
+    vars.tail = run.then(
       () => undefined,
       (error: unknown) => {
+        if (error instanceof ClosedRelayError) return
         input.stderr(`${DELIVERY_FAILED_LINE}${messageFor(error)}\n`)
       },
     )
     return run
   }
 
-  /** Lists a rendered frame in the inbox, naming one Envoy event once: the server is
-   *  at-least-once, so the copy Envoy sends after an unanswered frame is written to the session
-   *  again — where the mod's record keeps it from reaching the engine twice (`./mod-session`) —
-   *  and a person reading the inbox is owed the message, not the attempts.
-   *
-   *  A frame with no `event_id` names no event, so it is always listed: two such frames are two
-   *  messages. A record that keyed them all by the word the entry shows instead — `unknown` —
-   *  listed the first and dropped every later one, while the session was written all of them
-   *  (INFRA-1026 review). The inbox is its own record now: a frame is skipped only where its
-   *  real id is already in it, which takes the insertions and the bound that record took. */
   const list = (rendered: RenderInboundResult): void => {
     const envelope = rendered.envelope
     if (envelope === undefined) return
     const eventId = envelope.event_id
-    if (eventId !== undefined && inbox.some((entry) => entry.event_id === eventId)) return
-    // A payload the card could not lay out is shown as the text its sender sent: said here, for
-    // the message the inbox lists the first time, so a copy Envoy sends again says nothing new.
+    const isListed = inbox.deliveries().some(({ event_id }) => event_id === eventId)
+    if (eventId !== undefined && isListed) return
     if (rendered.payloadShownAsText !== undefined) {
-      input.stderr(
-        `envoy-channel: message ${eventId ?? "unknown"}'s payload is shown as its text; the card could not lay it out (${rendered.payloadShownAsText})\n`,
-      )
+      input.stderr(payloadShownAsTextLine(eventId ?? "unknown", rendered.payloadShownAsText))
     }
-    inbox.unshift({
-      event_id: eventId ?? "unknown",
-      at: inboundTimestamp(envelope.issued_at),
-      from: envelope.source_session ?? envelope.source,
-      summary: envelope.payload_summary ?? "unknown",
-    })
-    if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()
+    inbox.note(envelope, senderLabel(envelope))
   }
 
-  /** The notification a rendered frame is, as `content`: the line, and the envelope's id where
-   *  it has one, which is what the Legion bridge answers the line by. */
-  const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => ({
-    content,
-    ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
-  })
+  const notification = (rendered: RenderInboundResult, content: string): ChannelNotification => {
+    return {
+      content,
+      ...(rendered.envelope?.event_id === undefined ? {} : { eventId: rendered.envelope.event_id }),
+      ...dispatchCardFields(rendered),
+    }
+  }
 
-  // A late BTW is never answered: the question was asked while this session was not taking
-  // messages, and Dispatch has long since recorded the attempt. Only a live one runs
-  // (`./user-turn-router`).
+  return {
+    vars,
+    inbox,
+    queued,
+    list,
+    notification,
+  }
+}
+
+const UNREAD_READ_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000] as const
+
+const STOP_WITHDRAWN_IDS_MAX = 1_000
+
+function rememberAttempt(
+  remembered: Map<string, number>,
+  id: string,
+  attempt: number,
+  max: number,
+): void {
+  const highest = Math.max(attempt, remembered.get(id) ?? attempt)
+  remembered.delete(id)
+  rememberBoundedEntry(remembered, id, highest, max)
+}
+
+function attemptAtMost(remembered: Map<string, number>, id: string, attempt: number): boolean {
+  return attempt <= (remembered.get(id) ?? 0)
+}
+
+const UNREAD_UNANSWERED_REFUSAL =
+  "Claude Code did not run this message: the session did not report its waiting messages for over a minute. Send it again to run it."
+
+function installPersonQueue() {
+  const waiting = new Set<WaitingPersonDelivery>()
+  const reservations = new Set<WaitingPersonDelivery>()
+  const stopHolds = new Set<Promise<void>>()
+  const stopsInFlight = new Set<Promise<void>>()
+  const namedByStops = new Map<string, number>()
+  const withdrawnByStops = new Map<string, number>()
+  const attempts = new Map<string, number>()
+  const releaseSlot = (entry: WaitingPersonDelivery): void => {
+    reservations.delete(entry)
+  }
+
+  const whileQueued = async <T>(
+    entry: WaitingPersonDelivery,
+    work: () => Promise<T>,
+  ): Promise<T | "withdrawn"> => {
+    while (!entry.withdrawn && ((entry.marks?.size ?? 0) > 0 || stopHolds.size > 0)) {
+      await Promise.race([...(entry.marks ?? []), ...stopHolds])
+    }
+    return entry.withdrawn ? "withdrawn" : work()
+  }
+
+  const turns = { preparing: Promise.resolve() }
+
+  return {
+    waiting,
+    reservations,
+    stopHolds,
+    stopsInFlight,
+    namedByStops,
+    withdrawnByStops,
+    attempts,
+    releaseSlot,
+    whileQueued,
+    turns,
+  }
+}
+
+type PersonQueuePart = ReturnType<typeof installPersonQueue>
+
+function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePart) {
+  const { waiting, reservations, stopHolds, stopsInFlight, namedByStops, releaseSlot } = scope
+  let readingUnread:
+    | { readonly recipient: string; readonly promise: Promise<readonly string[]> }
+    | undefined
+  const readUnread = (
+    recipient: string,
+    timeoutMs: number,
+    unread: (timeoutMs: number) => Promise<readonly string[]>,
+  ): Promise<readonly string[]> => {
+    if (readingUnread?.recipient === recipient) return readingUnread.promise
+    const promise = unread(timeoutMs).finally(() => {
+      if (readingUnread?.promise === promise) readingUnread = undefined
+    })
+    readingUnread = { recipient, promise }
+    return promise
+  }
+  const unreadFor = async (
+    entry: WaitingPersonDelivery,
+    unread: (timeoutMs: number) => Promise<readonly string[]>,
+  ): Promise<readonly string[] | "gone" | "unanswered"> => {
+    const withdrawn = Promise.race([entry.result.promise, entry.overflow.promise]).then(
+      () => "gone" as const,
+      () => "gone" as const,
+    )
+    const gone = (): boolean => entry.withdrawn || entry.full || !entry.lifetime.isOpen()
+    for (const timeoutMs of UNREAD_READ_MS) {
+      const began = Date.now()
+      const read = await Promise.race([
+        readUnread(entry.recipient, timeoutMs, unread).then(
+          (ids) => ({ ids }),
+          () => undefined,
+        ),
+        withdrawn,
+      ])
+      if (read === "gone" || gone()) return "gone"
+      if (read !== undefined) return read.ids
+      const wait = Promise.withResolvers<undefined>()
+      setTimeout(wait.resolve, Math.max(0, began + timeoutMs - Date.now())).unref()
+      if ((await Promise.race([wait.promise, withdrawn])) === "gone" || gone()) return "gone"
+    }
+    return "unanswered"
+  }
+  const afterStops = async (entry: WaitingPersonDelivery): Promise<void> => {
+    while (!entry.withdrawn && (entry.marks?.size ?? 0) > 0) {
+      await Promise.race(entry.marks ?? [])
+    }
+  }
   const passOverLateBtw = (rendered: RenderInboundResult): boolean => {
     if (rendered.delivery?.mode !== "btw") return false
     input.stderr(
@@ -685,60 +1634,733 @@ export function createChannelDelivery(input: {
     return true
   }
 
-  return {
-    enqueue({ subject, raw, late }) {
-      const rendered = renderInbound(raw, input.identity.id, subject)
-      if (rendered.skip) return tail.then(() => false)
-      // A targeted Dispatch delivery the shared renderer could not validate is
-      // never shown to the model: it is answered on Dispatch when it names a
-      // message, and dropped with a log line when it does not. A report Dispatch
-      // made and gave no copy of its answer for (`DispatchWriteLandedError`)
-      // answered the attempt, and its line says it landed.
-      if (rendered.rejectedDelivery !== undefined) {
-        const rejected = rendered.rejectedDelivery
-        input.stderr(
-          `envoy-channel: rejecting malformed Dispatch targeted delivery ${rejected.id}\n`,
+  const refuse = async (
+    delivery: DispatchDelivery,
+    recipient: string,
+    refusal: string,
+    reason: string,
+  ): Promise<"refused"> => {
+    try {
+      await input.reply(delivery, { error: reason }, recipient)
+    } catch (error) {
+      if (!(error instanceof DispatchWriteLandedError)) {
+        throw new Error(
+          `Could not report the ${refusal} for ${delivery.id}: ${messageFor(error)}`,
+          { cause: error },
         )
-        return input.reply(rejected, { error: "Invalid Dispatch targeted delivery frame" }).then(
-          () => false,
-          (error: unknown) => {
-            input.stderr(
-              error instanceof DispatchWriteLandedError
-                ? `envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — ${error.message}\n`
-                : `envoy-channel: could not report the rejected delivery to Dispatch — ${messageFor(error)}\n`,
-            )
-            return false
+      }
+      input.stderr(
+        `envoy-channel: the ${refusal} landed on Dispatch, which gave no copy of its answer — ${error.message}\n`,
+      )
+    }
+    return "refused"
+  }
+
+  const refuseFull = (delivery: DispatchDelivery, recipient: string): Promise<"refused"> =>
+    refuse(
+      delivery,
+      recipient,
+      "queue-full refusal",
+      `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+    )
+
+  const bridgeWithdrew = async (
+    delivery: DispatchDelivery,
+    recipient: string,
+    reason: string,
+  ): Promise<"withdrawn" | "refused"> => {
+    if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
+    if (attemptAtMost(namedByStops, delivery.id, delivery.attempt)) return "withdrawn"
+    const by = input.unreadPersonMessages === undefined ? "the Legion bridge" : "a Stop"
+    return await refuse(
+      delivery,
+      recipient,
+      "message's withdrawal",
+      `Claude Code did not run this message: ${by} withdrew it (${reason}). Send it again to run it.`,
+    )
+  }
+
+  const admitTerminal = async (
+    entry: WaitingPersonDelivery,
+    delivery: DispatchDelivery,
+    unread: (timeoutMs: number) => Promise<readonly string[]>,
+  ): Promise<"refused" | undefined> => {
+    if (stopHolds.size > 0) await Promise.all(stopHolds)
+    if (!entry.lifetime.isOpen()) return undefined
+    const held = new Set<string>()
+    for (const other of reservations) {
+      if (
+        other.recipient === entry.recipient &&
+        other.lifetime.isOpen() &&
+        other.admitted &&
+        !waiting.has(other)
+      ) {
+        held.add(other.messageId)
+      }
+    }
+    const unreadIds = await unreadFor(entry, unread)
+    if (unreadIds === "gone" && !entry.full) return undefined
+    await afterStops(entry)
+    if (entry.withdrawn || !entry.lifetime.isOpen()) return undefined
+    if (entry.full) {
+      waiting.delete(entry)
+      releaseSlot(entry)
+      entry.lifetime.started()
+      input.stderr(
+        `envoy-channel: refusing message ${entry.messageId}: a Stop withdrew ${WITHDRAWABLE_MESSAGE_LIMIT} messages and can name no more\n`,
+      )
+      return await refuseFull(delivery, entry.recipient)
+    }
+    if (unreadIds === "gone") return undefined
+    if (unreadIds === "unanswered") {
+      waiting.delete(entry)
+      releaseSlot(entry)
+      entry.lifetime.started()
+      input.stderr(
+        `envoy-channel: refusing message ${entry.messageId}: the session did not report its waiting messages in ${UNREAD_READ_MS.length} reads\n`,
+      )
+      return await refuse(
+        delivery,
+        entry.recipient,
+        "state-read refusal",
+        UNREAD_UNANSWERED_REFUSAL,
+      )
+    }
+    for (const id of unreadIds) held.add(id)
+    for (const other of reservations) {
+      if (other.recipient === entry.recipient && other.lifetime.isOpen() && other.admitted) {
+        held.add(other.messageId)
+      }
+    }
+    if (held.size >= WITHDRAWABLE_MESSAGE_LIMIT && !held.has(entry.messageId)) {
+      waiting.delete(entry)
+      releaseSlot(entry)
+      entry.lifetime.started()
+      return await refuseFull(delivery, entry.recipient)
+    }
+    entry.admitted = true
+    return undefined
+  }
+
+  const movedReply = async (
+    target: DispatchDelivery,
+    result: DeliveryReplyArgs,
+    recipient: string,
+  ): Promise<boolean> => {
+    try {
+      await input.reply(target, result, recipient)
+      return true
+    } catch (error) {
+      input.stderr(`envoy-channel: ${replyWarning(target.id, error)}\n`)
+      if (!(error instanceof DispatchWriteLandedError)) return false
+      const notice = lostAnswerNotice(target, result, error)
+      if (notice !== undefined) input.tell?.(notice, recipient)
+      return true
+    }
+  }
+
+  const settleReturnedCommand = async (
+    state: UserTurnState,
+    key: string,
+    target: DispatchDelivery,
+    recipient: string,
+  ): Promise<RelaySettlement> => {
+    try {
+      const posted = await state.settleCommand(key, () =>
+        movedReply(
+          target,
+          {
+            body: MOVED_COMMAND_REFUSAL,
+            command_outcome: "not_sent",
           },
-        )
-      }
-      if (rendered.malformedDelivery === true) {
-        input.stderr(
-          "envoy-channel: dropping malformed Dispatch targeted delivery without a reply address\n",
-        )
-        return tail.then(() => false)
-      }
-      if (late === true && passOverLateBtw(rendered)) return tail.then(() => false)
-      return queued(async () => {
-        // A message Dispatch accepted as this session's own turn is never also a card. A failure
-        // after that acceptance throws, so the frame is not answered and the listener sends it
-        // again, rather than a person's message vanishing into a delivery nobody kept.
-        const routed = await input.router?.()?.route(rendered)
-        if (routed === true) {
-          list(rendered)
-          return true
+          recipient,
+        ),
+      )
+      return posted ? "done" : "nak"
+    } catch (error) {
+      input.stderr(
+        `envoy-channel: could not record the refusal of slash command ${target.id} — ${messageFor(error)}\n`,
+      )
+      return "nak"
+    }
+  }
+
+  return {
+    passOverLateBtw,
+    refuseFull,
+    bridgeWithdrew,
+    admitTerminal,
+    movedReply,
+    settleReturnedCommand,
+  }
+}
+
+type PersonRepliesPart = ReturnType<typeof installPersonReplies>
+
+interface MalformedDeliveryContext {
+  readonly input: Pick<ChannelDeliveryInput, "reply" | "stderr">
+  readonly vars: Readonly<ChannelDeliveryState>
+  readonly rendered: RenderInboundResult
+  readonly lifetime: ChannelDeliveryLifetime
+  readonly recipient: string
+}
+
+function refuseMalformedDelivery(context: MalformedDeliveryContext): Promise<boolean> | undefined {
+  const { input, vars, rendered, lifetime, recipient } = context
+  if (rendered.rejectedDelivery !== undefined) {
+    const rejected = rendered.rejectedDelivery
+    input.stderr(`envoy-channel: rejecting malformed Dispatch targeted delivery ${rejected.id}\n`)
+    lifetime.started()
+    return input
+      .reply(rejected, { error: "Invalid Dispatch targeted delivery frame" }, recipient)
+      .then(
+        () => false,
+        (error: unknown) => {
+          input.stderr(
+            error instanceof DispatchWriteLandedError
+              ? `envoy-channel: the report of the rejected delivery landed on Dispatch, which gave no copy of its answer — ${error.message}\n`
+              : `envoy-channel: could not report the rejected delivery to Dispatch — ${messageFor(error)}\n`,
+          )
+          return false
+        },
+      )
+  }
+  if (rendered.malformedDelivery === true) {
+    input.stderr(
+      "envoy-channel: dropping malformed Dispatch targeted delivery without a reply address\n",
+    )
+    return vars.tail.then(() => false)
+  }
+  return undefined
+}
+
+type PersonDeliveryContext = Pick<
+  PersonQueuePart,
+  | "waiting"
+  | "reservations"
+  | "withdrawnByStops"
+  | "attempts"
+  | "releaseSlot"
+  | "whileQueued"
+  | "turns"
+> &
+  Pick<
+    PersonRepliesPart,
+    "refuseFull" | "admitTerminal" | "movedReply" | "settleReturnedCommand"
+  > & {
+    readonly input: Pick<
+      ChannelDeliveryInput,
+      "routing" | "bridgeQueue" | "unreadPersonMessages" | "stderr"
+    >
+    readonly rendered: RenderInboundResult
+    readonly lifetime: ChannelDeliveryLifetime
+    readonly recipient: string
+    readonly frame: ConsumerFrame | undefined
+    readonly checkRecipient: () => void
+  }
+
+type StartedPersonDelivery =
+  | { readonly early: Promise<"refused" | "withdrawn"> }
+  | {
+      readonly entry: WaitingPersonDelivery | undefined
+      readonly prepared: Promise<PreparedChannelHandoff | undefined> | undefined
+      readonly startHandoff: () => void
+      readonly guardWrite: <T>(write: () => Promise<T>) => Promise<T | "withdrawn">
+    }
+
+function startPersonDelivery(context: PersonDeliveryContext): StartedPersonDelivery {
+  const {
+    input,
+    turns,
+    waiting,
+    reservations,
+    withdrawnByStops,
+    attempts,
+    releaseSlot,
+    whileQueued,
+    refuseFull,
+    admitTerminal,
+    movedReply,
+    settleReturnedCommand,
+    rendered,
+    lifetime,
+    recipient,
+    frame,
+    checkRecipient,
+  } = context
+  const routing = rendered.delivery === undefined ? undefined : input.routing?.()
+  const candidate =
+    input.bridgeQueue === true || input.unreadPersonMessages !== undefined
+      ? routing?.router.withdrawalCandidate?.(rendered)
+      : undefined
+  let entry: WaitingPersonDelivery | undefined
+  if (candidate !== undefined) {
+    rememberAttempt(attempts, candidate.id, candidate.attempt, STOP_WITHDRAWN_IDS_MAX)
+    if (attemptAtMost(withdrawnByStops, candidate.id, candidate.attempt)) {
+      lifetime.started()
+      input.stderr(
+        `envoy-channel: passing over attempt ${candidate.attempt} of message ${candidate.id}: a Stop withdrew it\n`,
+      )
+      return { early: Promise.resolve("withdrawn") }
+    }
+    let reserved = 0
+    for (const other of reservations) {
+      if (other.recipient === recipient && other.lifetime.isOpen()) reserved += 1
+    }
+    if (reserved >= WITHDRAWABLE_MESSAGE_LIMIT) {
+      lifetime.started()
+      return { early: refuseFull(candidate, recipient) }
+    }
+    entry = {
+      recipient,
+      messageId: candidate.id,
+      attempt: candidate.attempt,
+      lifetime,
+      result: Promise.withResolvers<ChannelDeliveryResult>(),
+      overflow: Promise.withResolvers<void>(),
+      admitted: input.unreadPersonMessages === undefined,
+      withdrawn: false,
+      full: false,
+    }
+    waiting.add(entry)
+    reservations.add(entry)
+    if (input.unreadPersonMessages !== undefined) {
+      entry.admission = admitTerminal(entry, candidate, input.unreadPersonMessages)
+      void entry.admission.catch(() => undefined)
+    }
+  }
+  const startHandoff = (): void => {
+    checkRecipient()
+    if (entry !== undefined) waiting.delete(entry)
+    lifetime.started()
+  }
+  const guardWrite = <T>(write: () => Promise<T>): Promise<T | "withdrawn"> =>
+    entry === undefined ? write() : whileQueued(entry, write)
+  const btw =
+    routing !== undefined && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined
+  if (btw !== undefined) {
+    lifetime.replyOnClose(async () =>
+      (await movedReply(btw, { error: MOVED_BTW_REFUSAL }, recipient)) ? "done" : "nak",
+    )
+  }
+  const prepared: Promise<PreparedChannelHandoff | undefined> | undefined =
+    routing === undefined
+      ? undefined
+      : turns.preparing.then<PreparedChannelHandoff | undefined>(async () => {
+          checkRecipient()
+          if (entry?.admission !== undefined) {
+            const outcome = await entry.admission
+            if (outcome !== undefined || entry.withdrawn) return undefined
+            checkRecipient()
+          }
+          if (entry?.withdrawn) return undefined
+          if (!isUserTurnCandidate(rendered)) {
+            return routing.router.prepare(rendered, checkRecipient, startHandoff, frame)
+          }
+          const target = rendered.delivery
+          const { state } = routing
+          const key = handledAttemptKey(target.id, target.attempt)
+          if (state.command(key) !== undefined) {
+            if (entry !== undefined) {
+              waiting.delete(entry)
+              releaseSlot(entry)
+            }
+            let settlement: Promise<RelaySettlement> | undefined
+            const settle = (): Promise<RelaySettlement> =>
+              (settlement ??= settleReturnedCommand(state, key, target, recipient))
+            lifetime.replyOnClose(settle)
+            return { settle }
+          }
+          const turn = routing.router.prepare(
+            rendered,
+            checkRecipient,
+            startHandoff,
+            frame,
+            guardWrite,
+          )
+          const recorded = turn.then(async (write) => {
+            if (write === undefined && entry !== undefined) {
+              waiting.delete(entry)
+              releaseSlot(entry)
+            }
+            if (write?.acceptedKind !== "command") return write
+            await state.queueCommand(key)
+            return {
+              handoff: async () => {
+                await state.startCommand(
+                  key,
+                  checkRecipient,
+                  () => {
+                    startHandoff()
+                    write.handoff()
+                  },
+                  async (start) => {
+                    await guardWrite(async () => start())
+                  },
+                )
+                return entry?.withdrawn ? ("withdrawn" as const) : undefined
+              },
+            }
+          })
+          lifetime.replyOnClose(async () => {
+            if (entry?.withdrawn) return "done"
+            const write = await turn
+            if (entry?.withdrawn) return "done"
+            if (write?.acceptedKind === "command") {
+              return settleReturnedCommand(state, key, target, recipient)
+            }
+            if (write?.acceptedKind === "plain") {
+              await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
+            }
+            return "nak"
+          })
+          return recorded
+        })
+  if (prepared !== undefined) {
+    turns.preparing = prepared.then(
+      () => undefined,
+      () => undefined,
+    )
+  }
+  return { entry, prepared, startHandoff, guardWrite }
+}
+
+interface PersonTurnStepContext {
+  readonly entry: WaitingPersonDelivery | undefined
+  readonly write: PreparedChannelHandoff | undefined
+  readonly refusal: "refused" | undefined
+}
+
+type PersonTurnStep =
+  | { readonly early: ChannelDeliveryResult }
+  | {
+      readonly write: Exclude<PreparedChannelHandoff, { readonly settle: ReplyOnClose }> | undefined
+    }
+
+function personTurnStep(context: PersonTurnStepContext): PersonTurnStep {
+  const { entry, write, refusal } = context
+  if (refusal !== undefined) return { early: refusal }
+  if (entry?.withdrawn) return { early: "withdrawn" }
+  if (write !== undefined && "settle" in write) return { early: { settlement: write.settle() } }
+  return { write }
+}
+
+interface WholeBodyContext {
+  readonly input: Pick<ChannelDeliveryInput, "dispatch">
+  readonly rendered: RenderInboundResult
+  readonly raw: string
+  readonly subject: string
+  readonly recipient: string
+}
+
+async function readWholeBody(context: WholeBodyContext): Promise<RenderInboundResult> {
+  const { input, rendered, raw, subject, recipient } = context
+  return input.dispatch === undefined
+    ? rendered
+    : renderWithWholeBody(rendered, recipient, input.dispatch, (whole) =>
+        renderInbound(raw, recipient, subject, whole),
+      )
+}
+
+interface LegionWithdrawalContext {
+  readonly rendered: RenderInboundResult
+  readonly write: PreparedChannelHandoffOf<unknown> | undefined
+  readonly outcome: ChannelWithdrawal
+}
+
+function withdrawnPersonMessage(context: LegionWithdrawalContext): DispatchDelivery {
+  const { rendered, write, outcome } = context
+  if (write === undefined || rendered.delivery === undefined) {
+    throw new Error(
+      `the Legion inbox withdrew ${rendered.envelope?.event_id ?? "a line"}, which carries no person's message: ${outcome.reason}`,
+    )
+  }
+  return rendered.delivery
+}
+
+interface ShownTakeContext {
+  readonly input: Pick<ChannelDeliveryInput, "taken">
+  readonly rendered: RenderInboundResult
+  readonly recipient: string
+  readonly write: PreparedChannelHandoff | undefined
+  readonly outcome: Exclude<
+    Awaited<ReturnType<PreparedUserTurn["handoff"]>>,
+    ChannelWithdrawal | "withdrawn" | "refused" | { readonly settlement: Promise<MessageEnd> }
+  >
+}
+
+function recordShownTake(context: ShownTakeContext): void {
+  const { input, rendered, recipient, write, outcome } = context
+  if (write === undefined && outcome === "taken" && rendered.delivery !== undefined) {
+    input.taken?.({ sessionId: recipient, messageId: rendered.delivery.id })
+  }
+}
+
+type ReservedDeliveryContext = Pick<PersonQueuePart, "waiting" | "releaseSlot"> & {
+  readonly entry: WaitingPersonDelivery | undefined
+  readonly run: Promise<ChannelDeliveryResult>
+}
+
+function reservedDeliveryResult(context: ReservedDeliveryContext): Promise<ChannelDeliveryResult> {
+  const { waiting, releaseSlot, entry, run } = context
+  if (entry === undefined) return run
+  const reservedEntry = entry
+  void run.then(
+    (outcome) => {
+      waiting.delete(reservedEntry)
+      releaseSlot(reservedEntry)
+      reservedEntry.result.resolve(outcome)
+    },
+    (error: unknown) => {
+      waiting.delete(reservedEntry)
+      releaseSlot(reservedEntry)
+      reservedEntry.result.reject(error)
+    },
+  )
+  return reservedEntry.result.promise
+}
+
+type WaitingMarkContext = Pick<
+  PersonQueuePart,
+  | "waiting"
+  | "stopHolds"
+  | "stopsInFlight"
+  | "namedByStops"
+  | "withdrawnByStops"
+  | "attempts"
+  | "releaseSlot"
+> & {
+  readonly input: Pick<ChannelDeliveryInput, "identity" | "unreadPersonMessages">
+}
+
+function markWaitingMessages(context: WaitingMarkContext): ChannelWaitingMark {
+  const {
+    input,
+    waiting,
+    stopHolds,
+    stopsInFlight,
+    namedByStops,
+    withdrawnByStops,
+    attempts,
+    releaseSlot,
+  } = context
+  const captured: WaitingPersonDelivery[] = []
+  const attemptsAtPress = new Map(attempts)
+  const hold = Promise.withResolvers<void>()
+  for (const entry of waiting) {
+    if (entry.recipient !== input.identity.id || !entry.lifetime.isOpen()) continue
+    entry.marks ??= new Set()
+    entry.marks.add(hold.promise)
+    captured.push(entry)
+  }
+  if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
+  stopsInFlight.add(hold.promise)
+  return {
+    ids() {
+      return Promise.resolve(
+        captured
+          .filter(
+            (entry) =>
+              entry.admitted && waiting.has(entry) && !entry.withdrawn && entry.lifetime.isOpen(),
+          )
+          .map((entry) => entry.messageId),
+      )
+    },
+    finish(stopped) {
+      const open: WaitingPersonDelivery[] = []
+      for (const entry of captured) {
+        if (
+          !entry.marks?.delete(hold.promise) ||
+          stopped === undefined ||
+          entry.withdrawn ||
+          entry.full ||
+          !waiting.has(entry) ||
+          !entry.lifetime.isOpen()
+        ) {
+          continue
         }
-        // Written here rather than through another `queued` call: this already runs inside the
-        // queue, and a nested `queued` would wait on a tail this call is itself the end of. A write that failed
-        // throws, so the frame goes unanswered and Envoy sends the event again; the mod writes
-        // the message of one event id once, however many copies of it arrive
-        // (`../hooks/mod-writer.ts`, `writeOnce`), so the resend costs the model nothing and the
-        // listener's copy is the only one that can still reach it.
-        await input.notifier.notification(notification(rendered, rendered.content))
+        open.push(entry)
+      }
+      const named = new Set(stopped)
+      const taken: WaitingPersonDelivery[] = []
+      for (const entry of [
+        ...open.filter(({ admitted }) => admitted),
+        ...open.filter(({ admitted }) => !admitted),
+      ]) {
+        if (
+          !entry.admitted &&
+          !named.has(entry.messageId) &&
+          named.size >= WITHDRAWABLE_MESSAGE_LIMIT
+        ) {
+          entry.full = true
+          entry.overflow.resolve()
+          continue
+        }
+        named.add(entry.messageId)
+        entry.withdrawn = true
+        waiting.delete(entry)
+        releaseSlot(entry)
+        entry.lifetime.started()
+        entry.result.resolve("withdrawn")
+        taken.push(entry)
+      }
+      const stoppedAttempts: [string, number][] = (stopped ?? []).flatMap((id) => {
+        const attempt = attemptsAtPress.get(id)
+        return attempt === undefined ? [] : [[id, attempt]]
+      })
+      for (const [id, attempt] of stoppedAttempts) {
+        rememberAttempt(namedByStops, id, attempt, WITHDRAWABLE_MESSAGE_LIMIT)
+      }
+      for (const [id, attempt] of [
+        ...stoppedAttempts,
+        ...taken.map(({ messageId, attempt }): [string, number] => [messageId, attempt]),
+      ]) {
+        rememberAttempt(withdrawnByStops, id, attempt, STOP_WITHDRAWN_IDS_MAX)
+      }
+      stopHolds.delete(hold.promise)
+      stopsInFlight.delete(hold.promise)
+      hold.resolve()
+      return taken.map(({ messageId }) => messageId)
+    },
+  }
+}
+
+export function createChannelDelivery(
+  input: ChannelDeliveryInput,
+): ChannelDeliveryPath & { clearDeferredGap(): void } {
+  const deliveryQueuePart = installDeliveryQueue(input)
+  const { vars } = deliveryQueuePart
+  const personQueuePart = installPersonQueue()
+  const personRepliesPart = installPersonReplies(input, personQueuePart)
+  const { inbox, queued, list, notification, passOverLateBtw, bridgeWithdrew } = {
+    ...deliveryQueuePart,
+    ...personRepliesPart,
+  }
+  let deferredGapStatus: { readonly content: string; readonly eventId?: string } | undefined
+  let deferredGapGeneration = 0
+  return {
+    enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
+      const recipient = input.identity.id
+      const rendered = renderInbound(raw, recipient, subject)
+      if (rendered.skip) return vars.tail.then(() => false)
+      const malformed = refuseMalformedDelivery({ input, vars, rendered, lifetime, recipient })
+      if (malformed !== undefined) return malformed
+      if (late === true && passOverLateBtw(rendered))
+        return vars.tail.then(() => "passed over" as const)
+      const checkSession = (): void => {
+        if (recipient !== input.identity.id) {
+          throw new Error(
+            `the delivery names session ${recipient}, and this process serves ${input.identity.id}`,
+          )
+        }
+      }
+      const checkRecipient = (): void => {
+        if (!lifetime.isOpen()) throw new ClosedRelayError()
+        checkSession()
+      }
+      const person = startPersonDelivery({
+        ...personQueuePart,
+        ...personRepliesPart,
+        input,
+        rendered,
+        lifetime,
+        recipient,
+        frame,
+        checkRecipient,
+      })
+      if ("early" in person) return person.early
+      const { entry, prepared, startHandoff, guardWrite } = person
+      const run = queued<ChannelDeliveryResult>(async () => {
+        const turn = prepared === undefined ? undefined : await prepared
+        const refusal = entry?.admission === undefined ? undefined : await entry.admission
+        const step = personTurnStep({ entry, write: turn, refusal })
+        if ("early" in step) return step.early
+        const { write } = step
+        checkRecipient()
+        if (deferredGapStatus !== undefined) {
+          const deferred = deferredGapStatus
+          const generation = deferredGapGeneration
+          deferredGapStatus = undefined
+          try {
+            if (input.notifier.card !== undefined) {
+              await input.notifier.card({
+                content: deferred.content,
+                status: true,
+                ...(deferred.eventId !== undefined ? { eventId: deferred.eventId } : undefined),
+              })
+            } else {
+              await input.notifier.notification({
+                content: deferred.content,
+                status: true,
+                ...(deferred.eventId !== undefined ? { eventId: deferred.eventId } : undefined),
+              })
+            }
+            if (deferredGapGeneration === generation) input.onDeferredGapDisplayed?.()
+          } catch {
+            if (deferredGapGeneration === generation) {
+              deferredGapStatus = deferred
+            }
+          }
+        }
+        const shown =
+          write === undefined
+            ? await readWholeBody({ input, rendered, raw, subject, recipient })
+            : rendered
+        const outcome =
+          write === undefined
+            ? await guardWrite(async () => {
+                startHandoff()
+                input.deliveryWritten?.(deliveryKey)
+                const card = notification(shown, shown.content)
+                return shown.envelope !== undefined && input.notifier.card !== undefined
+                  ? input.notifier.card(card, deliveryKey)
+                  : input.notifier.notification(card, deliveryKey, () => {
+                      try {
+                        checkRecipient()
+                      } catch (error) {
+                        lifetime.notWritten?.()
+                        throw error
+                      }
+                    })
+              })
+            : await write.handoff()
+        if (typeof outcome === "object" && "settlement" in outcome) {
+          return {
+            waits: true,
+            ...("receipt" in outcome && outcome.receipt !== undefined
+              ? { receipt: outcome.receipt }
+              : {}),
+            settlement: outcome.settlement.then((end) => {
+              if (end === "withdrawn") return end
+              recordShownTake({ input, rendered, recipient, write, outcome: "taken" })
+              list(rendered)
+              return true
+            }),
+          }
+        }
+        if (typeof outcome === "object" && "outcome" in outcome) {
+          if (outcome.outcome !== "withdrawn") {
+            throw new Error(`Claude input remains unconfirmed: ${outcome.reason}`)
+          }
+          const withdrawn = withdrawnPersonMessage({ rendered, write, outcome })
+          return await bridgeWithdrew(withdrawn, recipient, outcome.reason)
+        }
+        if (outcome === "withdrawn" || outcome === "refused") return outcome
+        const pending =
+          typeof outcome === "object" && "receipt" in outcome ? outcome.receipt : undefined
+        const takenOutcome = outcome === "taken" || pending !== undefined ? "taken" : outcome
+        checkSession()
+        recordShownTake({ input, rendered, recipient, write, outcome: takenOutcome })
         list(rendered)
+        if (pending !== undefined) return { receipt: pending }
         return true
       })
+      return reservedDeliveryResult({ ...personQueuePart, entry, run })
     },
-    notice(content, addressed) {
+    markWaitingPersonMessages() {
+      return markWaitingMessages({ ...personQueuePart, input })
+    },
+    notice(content, addressed, identity, session = input.identity.id) {
       return queued(async () => {
         if (input.stopping?.() === true) return
         if (addressed !== undefined && addressed !== input.identity.id) {
@@ -746,63 +2368,96 @@ export function createChannelDelivery(input: {
             `the notice names session ${addressed}, and this process serves ${input.identity.id}`,
           )
         }
-        await input.notifier.notification({ content })
+        const card = { content, ...(identity === undefined ? { session } : { identity }) }
+        if (input.notifier.card !== undefined) await input.notifier.card(card)
+        else await input.notifier.notification(card)
+      })
+    },
+    status(content, context, gap) {
+      const generation = deferredGapGeneration
+      const session = input.identity.id
+      return queued(async () => {
+        if (input.stopping?.() === true) return
+        if (gap === true) {
+          deferredGapStatus = undefined
+        }
+        const eventId = typeof context === "string" ? context : undefined
+        const line = typeof context === "object" ? context : undefined
+        const about = { session, ...(line === undefined ? {} : { line }) }
+        const shown = {
+          content,
+          status: true,
+          ...about,
+          ...(eventId !== undefined ? { eventId } : {}),
+        } as const
+        try {
+          if (input.notifier.card !== undefined) await input.notifier.card(shown)
+          else await input.notifier.notification(shown)
+        } catch (error) {
+          if (gap === true && deferredGapGeneration === generation) {
+            deferredGapStatus = { content, ...(eventId !== undefined ? { eventId } : undefined) }
+          }
+          throw error
+        }
       })
     },
     inbox() {
-      return [...inbox]
+      return inbox.deliveries()
+    },
+    clearDeferredGap() {
+      deferredGapStatus = undefined
+      deferredGapGeneration++
     },
   }
 }
 
-/** How long the startup flush waits before asking again after a redial rejected it, and how often
- *  it looks whether the connection was closed for good meanwhile. */
 const REDIAL_FLUSH_RETRY_MS = 250
+const UNREAD_TRANSCRIPT_RETRY_MS = 1_000
 
-/** Why a start that `flushThroughRedials` ended did not come up: its connection closed for good,
- *  where nothing could replace it. */
+const isDeferred = (error: unknown): boolean => error instanceof StartupDeferral
+const isNotSent = (error: unknown): boolean =>
+  isDeferred(error) || error instanceof ModRequestNotSentError
+
+async function untilShown(
+  show: () => Promise<unknown>,
+  stopping: () => boolean,
+  comesAgain = isNotSent,
+): Promise<void> {
+  while (!stopping()) {
+    try {
+      await show()
+      return
+    } catch (error) {
+      if (!comesAgain(error)) throw error
+    }
+    await new Promise((resolve) => setTimeout(resolve, UNREAD_TRANSCRIPT_RETRY_MS))
+  }
+}
+
 const START_CLOSED = "the NATS connection closed before its subscriptions reached the server"
 
-/** Why a session holds no live NATS connection: the error it closed with, and the last dial of a
- *  new one that failed. */
 interface LostConnection {
   readonly closeError: unknown
   dialError: unknown
 }
 
-/**
- * Why a session holds no live NATS connection, as a log and a notice may print it
- * (`natsFailureReason`): the error its connection closed with, else the last dial of a new one
- * that failed, else this plugin's own words for a close that named no error (a `close()`).
- */
 function lostConnectionReason(lost: LostConnection): string {
   const why = lost.closeError ?? lost.dialError
   return why === undefined ? "it closed and named no error" : natsFailureReason(why)
 }
 
-/** A start's flush that the connection's close for good ended, with the flush error that showed
- *  the close where one did (`flushThroughRedials`). */
 interface ClosedBeforeFlush {
   readonly error: unknown
 }
 
-/** Why a start without a way to replace its connection ended: it closed for good before the
- *  session's subscriptions reached the server. Named as a log may print it (`natsFailureReason`),
- *  with no cause, which an error printed whole would print with it. */
 function closedStart(closed: ClosedBeforeFlush): Error {
   return closed.error === undefined
     ? new Error(START_CLOSED)
     : new Error(`${START_CLOSED}: ${natsFailureReason(closed.error)}`)
 }
 
-/** How long the start waits for nats.js to settle a closed connection's `closed()`. */
 const CLOSE_ERROR_WAIT_MS = 1_000
 
-/**
- * The error a connection closed for good closed with (nats.js's `closed()`), if any: nats.js marks
- * the connection closed a moment before it settles `closed()`, so the read is bounded, and a
- * connection that settles nothing in that time is taken to have closed naming no error.
- */
 async function closeErrorOf(connection: ChannelConnection): Promise<unknown> {
   const waited = Promise.withResolvers<undefined>()
   const timer = setTimeout(() => waited.resolve(undefined), CLOSE_ERROR_WAIT_MS)
@@ -819,16 +2474,6 @@ async function closeErrorOf(connection: ChannelConnection): Promise<unknown> {
   }
 }
 
-/**
- * Flushes `connection`, asking again while the connection redials: nats.js rejects every pending
- * flush with DISCONNECT each time it redials (`protocol.js`'s `prepare`), and a hub that is
- * restarting, or whose auth service is away, as a channel server starts is a hub it reconnects to,
- * not one that fails the session's start. Resolves undefined once a flush reached the server. The
- * start ends the moment `signal` aborts (the process is stopping), with `START_STOPPING`. A
- * connection that closes for good meanwhile is answered with `ClosedBeforeFlush`, for the start to
- * replace — before an attempt, while a flush is pending, and during the wait to ask again — since
- * nats.js's close leaves a pending flush unsettled, so only watching the connection sees it.
- */
 async function flushThroughRedials(
   connection: ChannelConnection,
   signal: AbortSignal | undefined,
@@ -870,187 +2515,626 @@ async function flushThroughRedials(
   }
 }
 
-/**
- * Begin the session's relay subscription before advertising the route to Envoy. The channel
- * server holds the listener's relay subject for the session's own durable consumer, which is
- * every message it receives, so no Monitor or helper process is needed between NATS and Claude
- * Code.
- */
-export async function startChannelSession(options: ChannelSessionOptions): Promise<ChannelSession> {
+const canConfirm = ({ inputUuid, correlatedAnswers }: InboxCapabilities): boolean =>
+  inputUuid && correlatedAnswers
+
+export function sessionHostRecords(session: {
+  readonly served: string
+  readonly transcript: string
+  readonly configDir: string
+  readonly requiresKeeper: boolean
+  readonly bridge?: Pick<ReturnType<typeof createInboxNotifier>, "capabilities"> | undefined
+  readonly offered?: InboxCapabilities | undefined
+}): ClaudeRecordsConfig | undefined {
+  const { bridge, configDir, offered, requiresKeeper } = session
+  if (session.served !== session.transcript) return undefined
+  if (!requiresKeeper && offered !== undefined && !canConfirm(offered)) return undefined
+  return {
+    configDir,
+    requiresKeeper,
+    ...(bridge === undefined
+      ? {}
+      : {
+          ready: async () => {
+            if (!canConfirm(await bridge.capabilities())) {
+              throw new Error(
+                "the Legion bridge has no stable input UUID and correlated-answer capability",
+              )
+            }
+          },
+        }),
+  }
+}
+
+class RecordsRefusedError extends Error {}
+
+class RecordsClosedError extends Error {
+  constructor(reason: string) {
+    super(`durable delivery is disconnected: ${reason}`)
+  }
+}
+
+function openClaudeRecords(
+  config: ClaudeRecordsConfig,
+  stateDirectory: string,
+  replaced: (reason: string) => void,
+): OpenHostRecords {
+  return async ({ binding, listenerTopics, steps }) => {
+    await config.ready?.()
+    const launcher =
+      config.keeper ??
+      (config.requiresKeeper ? createClaudeKeeper({ sessionId: binding.sessionId }) : undefined)
+    const pod = launcher === undefined ? {} : { keeper: watchKeeperOwner(launcher, replaced) }
+    const { claudeStartedAt, configDir } = config
+    const records = createClaudeHostRecords({ binding, claudeStartedAt, configDir, steps, ...pod })
+    const restored = await takeOverClaudeRecords({
+      binding,
+      records,
+      stateDirectory,
+      ...pod,
+      listenerTopics,
+    })
+    return restored.kind === "found"
+      ? { kind: "found", value: { records, view: restored.value } }
+      : restored
+  }
+}
+
+interface RestoredDelivery {
+  readonly sessionID: string
+  readonly state: ReplayStateWriter
+  readonly snapshot: ConsumerDeliverySnapshot
+}
+
+const consumerSnapshot = ({ consumer }: ReplayStateFile): ConsumerDeliverySnapshot => ({
+  ...consumer,
+  follows: { ...consumer?.follows },
+})
+
+function savePosition(
+  { state, snapshot }: Pick<RestoredDelivery, "state" | "snapshot">,
+  sessionStderr: (line: string) => void,
+): void {
+  state.consumer(snapshot).catch((error: unknown) => {
+    sessionStderr(
+      `envoy-channel: could not persist the consumer delivery state — ${messageFor(error)}\n`,
+    )
+  })
+}
+
+interface AwaitedRole {
+  readonly role: string
+  readonly from: string
+  readonly since: number
+  readonly isTold: boolean
+}
+
+interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery> {
+  directSubject: LegacyAgentSubject
+  connection: ChannelConnection
+  followSession: (() => Promise<void>) | undefined
+  connectionLost: LostConnection | undefined
+  routing: Routing | undefined
+  recordRouting: RecordRouting | undefined
+  heldRole: string | undefined
+  shuttingDown: boolean
+  replaced: boolean
+  recorded: Records | undefined
+  recordDelivery: RecordDelivery | undefined
+  tellUntold: (() => Promise<void>) | undefined
+  sessionEnd: ModSessionEndReason | undefined
+  cleared: { readonly records: Records; readonly moved: () => void } | undefined
+  registryWrites: Promise<unknown>
+  ledgerBound: string | undefined
+  stateWriter: ReplayStateWriter | undefined
+  readonly replayWriters: Map<string, ReplayStateWriter>
+  removals: (Removals & { readonly end: () => void }) | undefined
+  handoffDeliveryPending: boolean
+  unopened: RestoredDelivery | undefined
+  isForkUnsaved: boolean
+  saveRefused: PromiseWithResolvers<string>
+  sessionLeft: PromiseWithResolvers<void>
+  relay: Relay | undefined
+  shortRegistryKeys: Map<string, string> | undefined
+  areTopicsUnread: boolean
+  startOpening: Promise<void> | undefined
+  roleTransferFrom: string | undefined
+  roleAwaited: AwaitedRole | undefined
+  cameFrom: string | undefined
+  resumed: string | undefined
+  regained: RoleRegainHook | undefined
+  roleTransferFailureReported: boolean
+  registrationFailed: boolean
+  takenWishes: { readonly sessionID: string; readonly topics: readonly string[] } | undefined
+  native: NativeChannel | undefined
+}
+
+type ChannelSessionState = ChannelSessionStateOf<
+  UserTurnRouting,
+  RecordedTurnRouting,
+  ClaudeRecordRuntime,
+  ClaudeRecordDelivery
+>
+
+function newChannelSessionState(
+  initial: Pick<
+    ChannelSessionState,
+    "directSubject" | "connection" | "followSession" | "shuttingDown"
+  >,
+): ChannelSessionState {
+  return {
+    directSubject: initial.directSubject,
+    connection: initial.connection,
+    followSession: initial.followSession,
+    connectionLost: undefined,
+    routing: undefined,
+    recordRouting: undefined,
+    heldRole: undefined,
+    shuttingDown: initial.shuttingDown,
+    replaced: false,
+    recorded: undefined,
+    recordDelivery: undefined,
+    tellUntold: undefined,
+    sessionEnd: undefined,
+    cleared: undefined,
+    registryWrites: Promise.resolve(),
+    ledgerBound: undefined,
+    stateWriter: undefined,
+    replayWriters: new Map(),
+    removals: undefined,
+    handoffDeliveryPending: false,
+    unopened: undefined,
+    isForkUnsaved: false,
+    saveRefused: Promise.withResolvers<string>(),
+    sessionLeft: Promise.withResolvers<void>(),
+    relay: undefined,
+    shortRegistryKeys: undefined,
+    areTopicsUnread: false,
+    startOpening: undefined,
+    roleTransferFrom: undefined,
+    roleAwaited: undefined,
+    cameFrom: undefined,
+    resumed: undefined,
+    regained: undefined,
+    roleTransferFailureReported: false,
+    registrationFailed: false,
+    takenWishes: undefined,
+    native: undefined,
+  }
+}
+
+interface ChannelSessionLaterOf<Turns> {
+  closingRelays: Map<string, { readonly closed: Promise<void>; readonly turns: Turns | undefined }>
+  openDelivery: () => Promise<void>
+  registrations: RegistrationLane<SubscribeResult | undefined>
+  heartbeat: (fromRetry?: boolean) => Promise<void>
+  replaced: (reason: string) => void
+  removalFollows: Pick<
+    RemovalHost,
+    "turns" | "isFollowed" | "isFollowedAfter" | "cleared" | "inTurn" | "unfollow"
+  > & {
+    readonly drop: (topics: readonly string[]) => void
+  }
+}
+
+type ChannelSessionLater = ChannelSessionLaterOf<UserTurnState>
+
+interface DispatchRepliesContext {
+  readonly identity: Pick<SessionIdentity, "id" | "directory">
+  readonly options: Pick<DispatchSessionOptions, "userAgent" | "configFile" | "namesPath">
+}
+
+function dispatchReplies(context: DispatchRepliesContext) {
+  const { identity, options } = context
+  const userAgent = options.userAgent ?? CLAUDE_ENVOY_USER_AGENT
+  const reply: UserTurnRouterOptions["reply"] = (target, result, acceptingSessionId, client) =>
+    postDispatchReply(
+      identity,
+      options.configFile,
+      target,
+      result,
+      userAgent,
+      acceptingSessionId,
+      client,
+      options.namesPath,
+    )
+  const deliveryReply: ChannelReply = (target, result, recipient, client) =>
+    postDispatchReply(
+      { id: recipient, directory: identity.directory },
+      options.configFile,
+      target,
+      result,
+      userAgent,
+      recipient,
+      client,
+      options.namesPath,
+    )
+  return { reply, deliveryReply }
+}
+
+interface ClaudeStopOption {
+  readonly claudeStop?: ClaudeStopHost
+}
+
+export type ChannelSessionOptions = DispatchSessionOptions & ClaudeStopOption
+
+interface TerminalModContext {
+  readonly options: ClaudeStopOption
+}
+
+function terminalModOf(context: TerminalModContext): ModStopSession | undefined {
+  const { options } = context
+  const terminalMod =
+    options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
+  return terminalMod
+}
+
+interface PersonTurnSetupContext {
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
+  readonly sessionStderr: (line: string) => void
+}
+
+function personTurnSetup(context: PersonTurnSetupContext) {
+  const { options, sessionStderr } = context
+  const landing = pendingWrites()
+  const routers = new Set<
+    Pick<UserTurnRouter, "idle"> & Partial<Pick<UnrecordedTurnRouter, "answersPosted">>
+  >()
+  const taken = (take: TakenMessage): Promise<void> =>
+    landing.track(
+      recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
+        sessionStderr(`envoy-channel: could not record message take — ${messageFor(error)}\n`)
+      }),
+    )
+  return { landing, routers, taken }
+}
+
+type PersonTurnSetup = ReturnType<typeof personTurnSetup>
+
+interface PersonStopInputContext {
+  readonly options: ClaudeStopOption
+  readonly terminalMod: ModStopSession | undefined
+}
+
+function personStopInput(
+  context: PersonStopInputContext,
+): Pick<ChannelDeliveryInput, "bridgeQueue" | "unreadPersonMessages"> {
+  const { options, terminalMod } = context
+  return {
+    bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
+    ...(terminalMod === undefined
+      ? {}
+      : {
+          unreadPersonMessages: async (timeoutMs) =>
+            (await terminalMod.stopState(timeoutMs)).unread,
+        }),
+  }
+}
+
+interface TurnStopContext {
+  readonly options: ClaudeStopOption
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly delivery: Pick<ChannelDeliveryPath, "markWaitingPersonMessages">
+  readonly sessionStderr: (line: string) => void
+}
+
+function startTurnStop(context: TurnStopContext) {
+  const { options, identity, delivery, sessionStderr } = context
+  const turnStopLifetime = options.claudeStop === undefined ? undefined : new AbortController()
+  const turnStop =
+    options.claudeStop === undefined
+      ? undefined
+      : createClaudeStop({
+          ...options.claudeStop,
+          sessionId: () => identity.id,
+          markWaiting: delivery.markWaitingPersonMessages,
+          log: sessionStderr,
+          signal: turnStopLifetime?.signal,
+        })
+  return { turnStopLifetime, turnStop }
+}
+
+export const claudeTurnStopParts: ChannelTurnStopParts<ClaudeStopHost, ModStopSession> = {
+  terminalMod: terminalModOf,
+  stopInput: personStopInput,
+  start: startTurnStop,
+}
+
+interface RecordedDeliveryContext {
+  readonly vars: Pick<ChannelSessionState, "recordDelivery" | "native">
+  readonly legacyDelivery: ChannelDeliveryPath & { clearDeferredGap(): void }
+}
+
+function recordedDeliveryPath(
+  context: RecordedDeliveryContext,
+): ChannelDeliveryPath & { clearDeferredGap(): void } {
+  const { vars, legacyDelivery } = context
+  return {
+    enqueue: (frame, lifetime) => (vars.recordDelivery ?? legacyDelivery).enqueue(frame, lifetime),
+    inbox: () => (vars.recordDelivery ?? legacyDelivery).inbox(),
+    notice: (content, addressed, identity, session) =>
+      (vars.recordDelivery ?? legacyDelivery).notice(content, addressed, identity, session),
+    status: (content, context, gap) =>
+      (vars.recordDelivery ?? legacyDelivery).status(content, context, gap),
+    markWaitingPersonMessages: () => {
+      const relayed = () => (vars.recordDelivery ?? legacyDelivery).markWaitingPersonMessages()
+      return vars.native?.markStop(relayed) ?? relayed()
+    },
+    clearDeferredGap: () => legacyDelivery.clearDeferredGap(),
+  }
+}
+
+interface RecordedTurnStopContext {
+  readonly options: Pick<DispatchSessionOptions, "hostRecords">
+  readonly vars: Pick<ChannelSessionState, "recordDelivery" | "native">
+  readonly stopHost: ChannelTurnStop | undefined
+}
+
+function recordedTurnStop(context: RecordedTurnStopContext): ChannelTurnStop | undefined {
+  const { options, vars, stopHost } = context
+  return stopHost === undefined
+    ? undefined
+    : {
+        get capability() {
+          return stopHost.capability
+        },
+        ...(stopHost.watchTurns === undefined ? {} : { watchTurns: stopHost.watchTurns }),
+        async stopTurn(turn) {
+          const records = vars.recordDelivery
+          const outcome = await stopHost.stopTurn(turn)
+          const onNative = vars.native?.stopped(
+            outcome,
+            async (attempts) => (await records?.newestOf(attempts)) ?? [],
+          )
+          if (outcome.outcome !== "stopped" || options.hostRecords === undefined) {
+            await onNative
+            return outcome
+          }
+          const named = await Promise.all([onNative, records?.savedWithdrawals(outcome.withdrawn)])
+          const withdrawn = [...new Set(named.flatMap((ids) => ids ?? []))]
+          return {
+            outcome: "stopped",
+            withdrawn: withdrawn.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages),
+          }
+        },
+      }
+}
+
+interface HandoffFileContext {
+  readonly options: Pick<DispatchSessionOptions, "handoffPid" | "stateDirectory">
+}
+
+function handoffFileOf(context: HandoffFileContext): string | undefined {
+  const { options } = context
+  return options.handoffPid === undefined
+    ? undefined
+    : sessionHandoffFile(options.stateDirectory, options.handoffPid)
+}
+
+function installChannelSetup<Host extends object, Mod>(
+  options: DispatchSessionOptions & { readonly claudeStop?: Host },
+  later: ChannelSessionLater,
+  turnStopParts: ChannelTurnStopParts<Host, Mod> | undefined,
+) {
   const { identity } = options
-  let directSubject = legacyAgentSubject(identity.id)
-  /** The NATS connection the session holds now, and the credential move that goes with it: the
-   *  start's, until it closes for good and `options.reopen` opens another (`connectionClosed`). */
-  let connection = options.connection
-  let followSession = options.followSession
-  /**
-   * Why the session holds no live connection, while it holds none: the error its connection
-   * closed with, and the last dial of a new one that failed. Its registrations go out with no
-   * relay meanwhile, naming why (`relayMissing`).
-   */
-  let connectionLost: LostConnection | undefined
-  /** Whether a new connection is being dialed or set up now (`reopenConnection`): one at a time. */
-  let reopening = false
-  /** The connections whose close for good the session has taken up (`connectionClosed`), and
-   *  those it watches (`watchConnection`): each once, whether the start found the connection
-   *  closed, its watch did, or a reopen opened it while the session was still starting. */
+  const directSubject = legacyAgentSubject(identity.id)
+  const connection = options.connection
+  const followSession = options.followSession
   const lostConnections = new WeakSet<ChannelConnection>()
   const watchedConnections = new WeakSet<ChannelConnection>()
-  /**
-   * What this session does with a person's direct messages, for the id now bound: the record is
-   * kept per session id (`./user-turn-state`), so a `/clear` builds another one. Undefined until
-   * the record is loaded, and for a session the owner gave no router.
-   */
-  let router: UserTurnRouter | undefined
-  /** The record the router above reads and writes, kept so a shutdown can wait for its writes
-   *  and so the live view can read which Dispatch message a row is (`messageOf`). */
-  let turns: UserTurnState | undefined
-  /** The program this session answers Dispatch as (`ChannelSessionOptions.userAgent`), and its
-   *  answer to a delivery: a rejected frame's (`createChannelDelivery`), and every reply the
-   *  router posts (`ChannelSessionOptions.router`). */
-  const userAgent = options.userAgent ?? CLAUDE_ENVOY_USER_AGENT
-  const reply: UserTurnRouterOptions["reply"] = (target, result) =>
-    postDispatchReply(identity, options.configFile, target, result, userAgent)
-  const userTopics = new Set<string>()
-  let heldRole: string | undefined
-  // Whether this session's stop has begun (R24 of dispatch://INFRA-3589): from the server's
-  // `stop()` on, whose abort of `startSignal` comes first and can land while the start still
-  // runs, and from `shutdown()` on. Every gate and every control-flow read below takes it.
-  let shuttingDown = options.startSignal?.aborted === true
+  const { reply, deliveryReply } = dispatchReplies({ identity, options })
+  const userTopics = new FollowedTopics()
+  const topicTurns = createTopicTurns()
+  const vars = newChannelSessionState({
+    directSubject,
+    connection,
+    followSession,
+    shuttingDown: options.startSignal?.aborted === true,
+  })
   options.startSignal?.addEventListener(
     "abort",
     () => {
-      shuttingDown = true
+      void ledger.leave()
+      vars.shuttingDown = true
     },
     { once: true },
   )
-  // Whether `shutdown()` has run, which it does once, also where the abort above came first.
-  let shutdownStarted = false
-  // The stop gates (`./stop-gates`): once the stop has begun, the tell gate drops every notice
-  // card (`notice`) and stderr line (`sessionStderr`) of this session's own, and the write gate
-  // refuses every role record and ledger entry. Each reads `shuttingDown`. The stop's own lines
-  // are written to stderr with no gate (`shutdown`). A relay frame already past
-  // `deliverRelayed`'s read is a delivered message, not a notice: it passes no gate.
-  const sessionStderr = gatedStderr(() => shuttingDown)
-  const delivery = createChannelDelivery({
+  const sessionStderr = gatedStderr(() => vars.shuttingDown)
+  const terminalMod = turnStopParts?.terminalMod({ options })
+  const { landing, routers, taken } = personTurnSetup({ options, sessionStderr })
+  const { recordRuntimes, recordSteps, retireRecords, recordsEnd, closeRecords, endRecords } =
+    claudeRecordLifetime()
+  if (vars.shuttingDown) void closeRecords()
+  else options.startSignal?.addEventListener("abort", closeRecords, { once: true })
+  const legacyInput: ChannelDeliveryInput = {
     identity,
     notifier: options.notifier,
-    reply,
-    router: () => router,
+    taken,
+    reply: deliveryReply,
+    tell: (notice, addressed) => tell(notice, addressed),
+    routing: () => vars.routing,
+    deliveryWritten: options.deliveryWritten,
+    dispatch: options.dispatch,
+    ...(turnStopParts === undefined
+      ? { bridgeQueue: false }
+      : turnStopParts.stopInput({ options, terminalMod })),
     stderr: sessionStderr,
-    stopping: () => shuttingDown,
-  })
-  /** A notice card of Envoy's own (`ChannelDeliveryPath.notice`), through the tell gate: one the
-   *  gate drops resolves at once, shown to nobody. A notice queued before the stop waits its turn
-   *  behind the frames queued before it, and the queue reads the stop again when that turn comes
-   *  (`createChannelDelivery`'s `stopping`). */
-  const showNotice = (content: string, addressed?: string): Promise<void> =>
-    shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
-  const handoffFile =
-    options.handoffPid === undefined
-      ? undefined
-      : sessionHandoffFile(options.stateDirectory, options.handoffPid)
-
-  /**
-   * Every registry write runs through this chain, one at a time. The listener
-   * merges each registration's topics into the entry and never removes one, so a
-   * registration sent after a topic's removal or after an id's deregistration
-   * writes it back for good. Queued writes run in order, and a registration reads
-   * the id and topics when it runs rather than when it was requested.
-   */
-  let registryWrites: Promise<unknown> = Promise.resolve()
-  const serialized = <T>(write: () => Promise<T>): Promise<T> => {
-    const result = registryWrites.then(() => write())
-    registryWrites = result.catch(() => undefined)
-    return result
+    stopping: () => vars.shuttingDown,
+    onDeferredGapDisplayed: () => {
+      if (deferredGapIdentity !== undefined) {
+        const { epoch, relay } = deferredGapIdentity
+        deferredGapIdentity = undefined
+        if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
+          gapAckPending = { epoch, relay }
+        }
+      }
+    },
   }
-
-  /**
-   * The registration this process has on the wire, if any, settled either way. A
-   * `DELETE /v1/sessions/<id>` that overtakes one is undone when it lands: the listener writes the
-   * record again, and a session nothing heartbeats stays registered — live for the live window,
-   * then unresponsive for the gone horizon — so peers keep sending to a server that has stopped
-   * (dispatch://INFRA-392). Every deregistration waits it out first.
-   */
-  let registrationInFlight: Promise<void> | undefined
-
-  /** How long a deregistration waits for that registration, and for the writes the chain still
-   *  holds. A listener call can take a timeout and a retry to fail, so the default is the whole
-   *  of one attempt; past it the DELETE goes out anyway, since one never sent always leaves the
-   *  record behind where one that races a slow registration only may. */
-  const settleMs = options.registrationSettleMs ?? REGISTRATION_SETTLE_MS
-
-  /** The shutdown path's whole settling budget, over both its waits (`SHUTDOWN_SETTLE_MS`). A
-   *  test that shortens `settleMs` shortens this with it. */
-  const shutdownSettleMs = Math.min(settleMs, SHUTDOWN_SETTLE_MS)
-
-  /** Resolves when `settling` settles, or when `ms` have passed. */
-  const settledOrGivenUp = async (settling: Promise<unknown>, ms = settleMs): Promise<void> => {
-    const { promise, resolve } = Promise.withResolvers<void>()
-    const timer = setTimeout(resolve, ms)
-    try {
-      await Promise.race([settling.catch(() => undefined), promise])
-    } finally {
-      clearTimeout(timer)
-    }
+  const { bridgeQueue, unreadPersonMessages } = legacyInput
+  const legacyDelivery = createChannelDelivery(legacyInput)
+  const delivery = recordedDeliveryPath({ vars, legacyDelivery })
+  const { turnStopLifetime, turnStop: stopHost } = turnStopParts?.start({
+    options,
+    identity,
+    delivery,
+    sessionStderr,
+  }) ?? { turnStopLifetime: undefined, turnStop: undefined }
+  const turnStop = recordedTurnStop({ options, vars, stopHost })
+  const showNotice = async (
+    notice: string,
+    addressed?: string,
+    session = identity.id,
+    comesAgain = isNotSent,
+  ): Promise<void> => {
+    await untilShown(
+      () => delivery.notice(notice, addressed, undefined, session),
+      () => vars.shuttingDown,
+      comesAgain,
+    )
   }
-
-  /** Deregisters a session this server has stopped heartbeating: its own at shutdown, and the
-   *  pre-`/clear` id a handoff leaves behind, once that session's registration has settled or
-   *  `settleFor` has passed. The DELETE carries this process's client instance id, so the
-   *  listener removes only a record this instance's registration wrote. */
-  const deregister = async (sessionID: string, settleFor = settleMs): Promise<void> => {
-    if (registrationInFlight !== undefined) await settledOrGivenUp(registrationInFlight, settleFor)
-    await options.client.unregisterSession({
-      sessionID,
-      clientInstanceID: options.clientInstanceID,
-    })
-  }
-
-  // The relay path's claims: a frame being delivered is not handed on a second time, and a claim
-  // outlives the frame, so a redelivery that arrives before the ledger records it is a repeat.
-  const dedupe = createDeliveryDedupe()
-  /**
-   * The session id whose delivery record the ledger holds. The ledger does nothing until it is
-   * the current id, so the work of one id never lands in another's file across a `/clear`.
-   */
-  let ledgerBound: string | undefined
-
-  /**
-   * Tells the session a gap notice of consumer delivery: a notice card, because it is about the
-   * messages the session was shown, which the session itself must know of.
-   */
-  const tellGapNotice = (notice: ConsumerGapNotice): void => {
-    showNotice(gapNoticeText(notice)).catch((error: unknown) => {
+  const tell: TellSession = (notice, addressed) => {
+    if (vars.shuttingDown || addressed !== identity.id) return
+    const content = answerNotice(notice)
+    const telling = options.notifier.note?.(content) ?? showNotice(content, addressed)
+    telling.catch((error: unknown) => {
       sessionStderr(
-        `envoy-channel: ${notice.message} (the session could not be told — ${messageFor(error)})\n`,
+        `envoy-channel: the session was not told of an answer that Dispatch did not store — ${messageFor(error)}\n`,
       )
     })
   }
+  const tellAnswer = async (
+    notice: string,
+    addressed: string,
+    named: HandledIdentity,
+  ): Promise<void> => {
+    const requireSession = (): void => {
+      if (vars.shuttingDown || addressed !== identity.id) throw new DeliveryVisitEndedError()
+    }
+    let isLogged = false
+    for (;;) {
+      requireSession()
+      let isTold = true
+      try {
+        await (options.notifier.note?.(notice) ?? delivery.notice(notice, addressed, named))
+      } catch (error) {
+        isTold = false
+        if (!(error instanceof StartupDeferral || isLogged)) {
+          isLogged = true
+          sessionStderr(
+            `envoy-channel: the session was not told yet of an answer that Dispatch did not store — ${messageFor(error)}\n`,
+          )
+        }
+      }
+      requireSession()
+      if (isTold) return
+      await delay(UNREAD_TRANSCRIPT_RETRY_MS)
+    }
+  }
+  const showStatus = (
+    content: string,
+    context?: string | StatusLine,
+    gap?: boolean,
+  ): Promise<void> =>
+    vars.shuttingDown ? Promise.resolve() : delivery.status(content, context, gap)
+  const handoffFile = handoffFileOf({ options })
+  const sessionBefore = async (sessionId: string): Promise<string | undefined> => {
+    try {
+      return await readLeftSession(options.stateDirectory, sessionId)
+    } catch (error) {
+      sessionStderr(
+        `envoy-channel: could not read which session ${sessionId} replaces (${messageFor(error)}); its next start reads it again\n`,
+      )
+      return undefined
+    }
+  }
 
-  /** The writer of the bound id's state file (`replayStateWriter`), set by `restoreDelivery`. */
-  let stateWriter: ReplayStateWriter | undefined
+  const serialized = <T>(write: () => Promise<T>): Promise<T> => {
+    const result = vars.registryWrites.then(() => write())
+    vars.registryWrites = result.catch(() => undefined)
+    return result
+  }
 
-  /** A handoff's relay still needs its new credential and delivery state before registration. */
-  let handoffDeliveryPending = false
+  const settleMs = options.registrationSettleMs ?? REGISTRATION_SETTLE_MS
 
-  /**
-   * What this session was already shown, and the notice naming a frame it could not be shown
-   * (`@legion/envoy-client/delivery-ledger`), with its state in the session id's file.
-   */
+  const shutdownSettleMs = Math.min(settleMs, SHUTDOWN_SETTLE_MS)
+
+  const deregister = async (
+    sessionID: string,
+    settleFor = settleMs,
+    timeoutMs?: number,
+  ): Promise<void> => {
+    await later.registrations.deregister(
+      sessionID,
+      async () => {
+        if (vars.replaced || vars.native?.wasNative(sessionID) === true) return
+        await options.client.unregisterSession({
+          sessionID,
+          clientInstanceID: options.clientInstanceID,
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        })
+      },
+      settleFor,
+    )
+  }
+
+  const dedupe = createDeliveryDedupe()
+
+  let gapEpoch = 0
+  let gapAckPending: { readonly epoch: number; readonly relay: typeof vars.relay } | undefined
+  let deferredGapIdentity: { readonly epoch: number; readonly relay: typeof vars.relay } | undefined
+
+  const displayPendingGap = (): void => {
+    if (
+      gapAckPending !== undefined &&
+      gapAckPending.epoch === gapEpoch &&
+      gapAckPending.relay === vars.relay &&
+      gapAckPending.relay !== undefined
+    ) {
+      gapAckPending.relay.delivery.gapDisplayed()
+    }
+    gapAckPending = undefined
+  }
+
+  const tellGapNotice = (notice: ConsumerGapNotice): Promise<void> => {
+    if (notice.kind === "retention_gap") {
+      const epoch = ++gapEpoch
+      const relay = vars.relay
+      const eventId = notice.id ?? `retention-gap:${notice.stream ?? ""}`
+      if (options.notifier.retentionGap !== undefined) {
+        return options.notifier.retentionGap(identity.id, eventId, gapNoticeText(notice), () => {
+          if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
+            relay.delivery.gapDisplayed()
+          }
+        })
+      }
+      return showStatus(gapNoticeText(notice), eventId, true).then(
+        () => {
+          if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
+            gapAckPending = { epoch, relay }
+          }
+        },
+        (error: unknown) => {
+          deferredGapIdentity = { epoch, relay }
+          throw error
+        },
+      )
+    }
+    return showNotice(gapNoticeText(notice)).catch((error: unknown) => {
+      sessionStderr(
+        `envoy-channel: ${notice.message} (the session could not be told — ${messageFor(error)})\n`,
+      )
+      throw error
+    })
+  }
+
   const ledger: DeliveryLedger = createDeliveryLedger({
     host: {
-      sessionID: () => (shuttingDown || ledgerBound !== identity.id ? undefined : identity.id),
-      // What the ledger persists, so a restart follows it again (`replayFollowedSubjects`).
-      followedSubjects: () => replayFollowedSubjects(directSubject, userTopics),
-      // The notice goes to the session the ledger addresses it to. This process serves one
-      // session at a time, so `delivery.notice` compares the addressed id with the one it
-      // serves when the notice's queued turn comes, which is after any `/clear` that landed
-      // while it waited: a notice naming another session is refused, which the ledger reports
-      // as a notice that could not be shown, and nothing is carded to a conversation the
-      // message was never sent to.
+      sessionID: () =>
+        vars.shuttingDown || vars.ledgerBound !== identity.id ? undefined : identity.id,
+      followedSubjects: () => replayFollowedSubjects(vars.directSubject, userTopics),
+      ...(options.hostRecords === undefined ? {} : { askedSubjects: () => userTopics.asked() }),
       showFailureNotice: (addressed, notice) =>
-        showNotice(envoyNoticeText(failureNoticeFields(notice)), addressed),
+        showNotice(envoyNoticeText(failureNoticeFields(notice)), addressed, undefined, isDeferred),
       failureNoticeFailed: (notice, error) => {
         sessionStderr(
           `envoy-channel: message ${notice.eventId} from ${notice.sender} was not shown, nor was the notice naming it — ${messageFor(error)}\n`,
@@ -1061,44 +3145,107 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: ${message}${error === undefined ? "" : ` — ${messageFor(error)}`}\n`,
         )
       },
-      write: (change) => stateWriter?.ledger(change.snapshot()),
+      write: async (change) => {
+        if (vars.native?.stands() === true) return undefined
+        const snapshot = change.snapshot()
+        const waiting = vars.native?.waiting()
+        return await Promise.race([
+          vars.stateWriter?.ledger(snapshot).then((saved) => {
+            waiting?.savedIn(snapshot.state?.topics ?? [])
+            return saved
+          }),
+          vars.sessionLeft.promise.then(() => undefined),
+        ])
+      },
     },
   })
+  const refusalOf = (save: Promise<unknown>): Promise<string | undefined> =>
+    Promise.race([save.then(() => undefined), vars.saveRefused.promise])
 
-  /**
-   * Loads the current id's state file: the ledger's record, and the consumer delivery snapshot
-   * into a new relay for the id, whose subject it subscribes (`openRelay`). Returns the topics it
-   * followed that a restore follows again (`rememberedTopics`). A file that cannot be read starts
-   * the session's record over; its next write replaces the file.
-   */
-  const restoreDelivery = async (): Promise<readonly string[]> => {
-    const sessionId = identity.id
-    const file = replayStateFile(options.stateDirectory, sessionId)
-    const snapshot = await readReplayState(file).catch((error: unknown): ReplayStateFile => {
-      sessionStderr(
-        `envoy-channel: could not read the delivery state (${messageFor(error)}); this session's record starts over\n`,
-      )
-      return { ledger: [] }
-    })
-    ledger.restore(snapshot)
-    stateWriter = replayStateWriter(file, snapshot)
-    openRelay(sessionId, stateWriter, snapshot.consumer)
-    ledgerBound = sessionId
-    return rememberedTopics(snapshot.state?.topics)
+  return {
+    vars,
+    identity,
+    lostConnections,
+    watchedConnections,
+    reply,
+    deliveryReply,
+    userTopics,
+    topicTurns,
+    sessionStderr,
+    landing,
+    routers,
+    taken,
+    bridgeQueue,
+    unreadPersonMessages,
+    recordRuntimes,
+    recordSteps,
+    retireRecords,
+    recordsEnd,
+    closeRecords,
+    endRecords,
+    delivery,
+    turnStopLifetime,
+    turnStop,
+    showNotice,
+    tell,
+    tellAnswer,
+    showStatus,
+    handoffFile,
+    sessionBefore,
+    serialized,
+    shutdownSettleMs,
+    deregister,
+    dedupe,
+    tellGapNotice,
+    displayPendingGap,
+    refusalOf,
+    ledger,
   }
+}
 
-  /**
-   * Builds the router of a person's messages for the id now bound, on the record that id's file
-   * holds: at startup, and again after a `/clear`, since no attempt of the id left behind may be
-   * spent under the new one. A record that cannot be read leaves the session with none, and
-   * every frame then arrives as the card it renders as: taking a person's message as their own
-   * turn needs the record of which attempts this session has already spent, and without it an
-   * attempt could be accepted twice.
-   */
+type ChannelSetupPart = ReturnType<typeof installChannelSetup>
+
+type TurnRestoreScope = Pick<PersonTurnSetup, "routers" | "taken"> & {
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly reply: UserTurnRouterOptions["reply"]
+  readonly deliveryReply: ChannelReply
+  readonly tell: TellSession
+  readonly sessionStderr: (line: string) => void
+}
+
+function installTurnRestore(
+  options: DispatchSessionOptions,
+  scope: TurnRestoreScope,
+  vars: ChannelSessionState,
+  later: ChannelSessionLater,
+) {
+  const { identity, reply, tell, sessionStderr, routers, taken } = scope
   const restoreTurns = async (): Promise<void> => {
-    router = undefined
-    turns = undefined
-    if (options.router === undefined) return
+    vars.routing = undefined
+    vars.recordRouting = undefined
+    if (options.hostRecords !== undefined) {
+      const active = vars.recorded
+      if (active === undefined || options.router === undefined) return
+      const state = claudeRecordTurnState(active)
+      const replyForSession: UserTurnRouterOptions["reply"] = (target, result, _, client) =>
+        scope.deliveryReply(target, result, active.binding.sessionId, client)
+      const router = options.router(state, replyForSession, taken, tell, active)
+      routers.add(router)
+      vars.recordRouting = { router, state }
+      return
+    }
+    const build = options.router
+    if (build === undefined) return
+    const route = (state: UserTurnState): UserTurnRouting => {
+      const router = build(state, reply, taken, tell)
+      routers.add(router)
+      return { router, state }
+    }
+    const closing = later.closingRelays.get(identity.id)?.turns
+    if (closing !== undefined) {
+      vars.routing = route(closing)
+      return
+    }
     const file = userTurnStateFile(options.stateDirectory, identity.id)
     const restored = await readUserTurnState(file).catch((error: unknown) => {
       sessionStderr(
@@ -1107,177 +3254,502 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return undefined
     })
     if (restored === undefined) return
-    turns = userTurnState(file, restored)
-    router = options.router(turns, reply)
+    for (const row of restored.rows) {
+      taken({ sessionId: identity.id, messageId: row.message_id })
+    }
+    vars.routing = route(userTurnState(file, restored))
   }
 
-  /**
-   * Consumer delivery (`@legion/envoy-client/consumer-delivery`), the one path a message reaches
-   * this session by. The current id's relay subject is subscribed before any registration under
-   * that id, and every registration asks the listener for consumer delivery (the relay's epoch
-   * and resume point). The listener relays the session's durable consumer on that subject: its
-   * agent subject and every followed topic the stream stores, each frame handed to the channel's
-   * write queue in stream order and answered `done` once written (`deliverRelayed`). A
-   * registration the listener can give no consumer is refused, and the session receives nothing
-   * until a later heartbeat's registration is accepted.
-   */
-  interface Relay {
-    readonly sessionID: string
-    readonly delivery: ConsumerDelivery
-    /** The id's state file, which also holds the relay's snapshot. */
-    readonly state: ReplayStateWriter
-    /** Undefined while the session holds no live connection (`connectionLost`), and once the
-     *  subscription ended with an error of its own (`stopped`). */
-    subscription: ChannelTopicSubscription | undefined
-    /**
-     * The error the relay subscription ended with on a live connection: the server refused it, say.
-     * Until the heartbeat takes the subject again (`resubscribeRelay`), the session holds no relay
-     * subject, and its registration is refused naming why (`relayMissing`).
-     */
-    stopped: { readonly error: unknown } | undefined
-  }
-  let relay: Relay | undefined
+  return { restoreTurns }
+}
 
-  /**
-   * A `subscription.removed` the relay delivered: the topics it names leave this session, the
-   * way `envoy_unsubscribe` leaves it, and the listener's registry too, but only those the
-   * session followed before the stream stored the frame (`closeReplayedRemoval`), so a removal
-   * the stream kept while the session was away never closes a topic followed again since.
-   */
+type TurnRestorePart = ReturnType<typeof installTurnRestore>
+
+interface RelayHandoff {
+  readonly frame: ConsumerFrame
+  readonly claim: DeliveryClaim
+  handed: boolean
+  waits: boolean
+  replyOnClose: ReplyOnClose | undefined
+  closing?: Promise<void>
+}
+
+interface Relay {
+  readonly sessionID: string
+  readonly delivery: ConsumerDelivery
+  readonly handoffs: Set<RelayHandoff>
+  readonly state: ReplayStateWriter
+  subscription: ChannelTopicSubscription | undefined
+  stopped: { readonly error: unknown } | undefined
+}
+
+function unsubscribedReason(relay: Relay | undefined): string | undefined {
+  if (relay === undefined || relay.subscription !== undefined) return undefined
+  return relay.stopped === undefined
+    ? "nothing is subscribed to it on the current connection"
+    : natsFailureReason(relay.stopped.error)
+}
+
+interface TurnRoutingContext {
+  readonly vars: Pick<ChannelSessionState, "routing" | "recordRouting">
+}
+
+function routedTurnState(context: TurnRoutingContext): UserTurnState | undefined {
+  const { vars } = context
+  return (vars.recordRouting ?? vars.routing)?.state
+}
+
+interface HeldRolesContext {
+  readonly vars: Pick<ChannelSessionState, "heldRole">
+}
+
+function heldRoles(context: HeldRolesContext): readonly string[] {
+  const { vars } = context
+  return vars.heldRole === undefined ? [] : [vars.heldRole]
+}
+
+interface RoleTopicsContext {
+  readonly followedTopics: Pick<ChannelTopics, "topics">
+  readonly role: string
+}
+
+function topicsOfRole(context: RoleTopicsContext): string[] {
+  const { followedTopics, role } = context
+  return followedTopics.topics().filter((topic) => controllerNoticeRole(topic) === role)
+}
+
+interface RoleHoldContext extends RoleTopicsContext {
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly vars: Pick<ChannelSessionState, "heldRole" | "relay">
+}
+
+function holdRole(context: RoleHoldContext): void {
+  const { identity, vars, role } = context
+  vars.heldRole = role
+  if (vars.relay?.sessionID === identity.id) {
+    vars.relay.delivery.resumeFollows(topicsOfRole(context))
+  }
+}
+
+interface RoleEndContext extends RoleTopicsContext {
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly vars: Pick<ChannelSessionState, "relay">
+}
+
+function endRole(context: RoleEndContext): void {
+  const { identity, vars } = context
+  if (vars.relay?.sessionID !== identity.id) return
+  vars.relay.delivery.endFollowsAt(topicsOfRole(context), Date.now())
+}
+
+interface WithheldTopicsContext extends HeldRolesContext {
+  readonly followedTopics: Pick<ChannelTopics, "topics">
+}
+
+function withheldRoleTopics(context: WithheldTopicsContext): readonly string[] {
+  const { vars, followedTopics } = context
+  return followedTopics.topics().filter((topic) => {
+    const role = controllerNoticeRole(topic)
+    return role !== undefined && role !== vars.heldRole
+  })
+}
+
+interface TitleStampContext {
+  readonly options: Pick<DispatchSessionOptions, "stampTitle">
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly sessionStderr: (line: string) => void
+}
+
+function sessionTitleStamp(context: TitleStampContext): (title: string) => void {
+  const { options, identity, sessionStderr } = context
+  let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined
+  let stampFailureReported = false
+  return (title) => {
+    if (
+      options.stampTitle !== undefined &&
+      title !== "" &&
+      (stampedTitle?.sessionID !== identity.id || stampedTitle.title !== title)
+    ) {
+      try {
+        options.stampTitle(identity.id, title)
+        stampedTitle = { sessionID: identity.id, title }
+        stampFailureReported = false
+      } catch (error) {
+        if (!stampFailureReported) {
+          stampFailureReported = true
+          sessionStderr(
+            `envoy-channel: could not write the session title for the dispatch command (${messageFor(error)}); retrying every heartbeat, and the command names this session by its id\n`,
+          )
+        }
+      }
+    }
+  }
+}
+
+interface TitleReadContext {
+  readonly options: Pick<DispatchSessionOptions, "title">
+  readonly identity: Pick<SessionIdentity, "id">
+}
+
+function sessionTitleOf(context: TitleReadContext): string {
+  const { options, identity } = context
+  return options.title?.(identity.id) ?? ""
+}
+
+function installRelay(
+  options: DispatchSessionOptions,
+  scope: ChannelSetupPart,
+  vars: ChannelSessionState,
+  later: ChannelSessionLater,
+) {
+  const {
+    identity,
+    userTopics,
+    topicTurns,
+    sessionStderr,
+    delivery,
+    showNotice,
+    serialized,
+    dedupe,
+    tellGapNotice,
+    refusalOf,
+    ledger,
+  } = scope
+  const heartbeat: ChannelSessionLater["heartbeat"] = (...args) => later.heartbeat(...args)
+  const openDelivery: ChannelSessionLater["openDelivery"] = () => later.openDelivery()
+
+  const closingRelays = new Map<
+    string,
+    { readonly closed: Promise<void>; readonly turns: UserTurnState | undefined }
+  >()
+  later.closingRelays = closingRelays
+  const refusedFollows = new RefusedFollows()
+  const relayOpen = (owner: Relay): boolean =>
+    !vars.shuttingDown && vars.relay === owner && owner.sessionID === identity.id
+  const closedRelayRefusal = (): CloseRefusal => (vars.shuttingDown ? "shutdown" : "switch")
+  let answeredStreamID: string | undefined
+
   const closeRemovedSubscriptions = async (frame: ConsumerFrame): Promise<void> => {
+    if (vars.removals !== undefined) {
+      const request = removalRequest(frame, identity.id, (line) =>
+        sessionStderr(`envoy-channel: ${line}\n`),
+      )
+      if (request !== undefined) await vars.removals.carryOut(request)
+      return
+    }
     await closeReplayedRemoval(frame, {
       sessionID: identity.id,
-      relay: relay?.sessionID === identity.id ? relay.delivery : undefined,
+      relay: vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined,
+      endedBy: (named) => userTopics.endedBy(named),
       close: (topic) => userTopics.delete(topic),
       unregister: unfollowRemovedTopics,
-      followedChanged: () => ledger.followedChanged(),
+      followedChanged: (closed) => ledger.followedChanged(closed),
     })
   }
 
-  /**
-   * Hands one relay frame to the channel's write queue, and answers it once Claude Code has it:
-   * `done` once the notifier resolved the write (`createChannelDelivery`) and the ledger recorded
-   * the frame, at once for a frame skipped, suppressed (a late BTW), rejected (once the reply is
-   * posted) or already shown. A write that fails throws, which the relay answers `nak`, so the
-   * listener sends the frame again (from its third delivery on, `done` with a failure notice). The
-   * frame stops blocking the next one once it is queued: the write queue keeps the stream's order,
-   * and no frame waits on another's write longer than the queue makes it.
-   */
+  const finishClosedHandoff = (
+    handoff: RelayHandoff,
+    refusal: CloseRefusal,
+  ): Promise<void> | undefined => {
+    const giveBack = (): void => {
+      handoff.claim.release()
+      handoff.frame.nak(refusal)
+    }
+    if (handoff.replyOnClose === undefined || vars.replaced) {
+      giveBack()
+      return undefined
+    }
+    if (!handoff.handed || handoff.waits) handoff.claim.release()
+    handoff.closing ??= handoff
+      .replyOnClose()
+      .then((answer) => (answer === "nak" ? giveBack() : handoff.frame.done()))
+    return handoff.closing
+  }
+
+  const wentBack = returnsLog((line) => sessionStderr(`envoy-channel: ${line}\n`))
   const deliverRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
-    // The session moved to another id (a `/clear`) or is shutting down: whoever takes it next
-    // gets the frame again.
-    if (shuttingDown || relay !== owner || owner.sessionID !== identity.id) {
-      frame.nak()
+    if (!relayOpen(owner)) {
+      frame.nak(closedRelayRefusal())
       return
     }
     await closeRemovedSubscriptions(frame)
+    if (!relayOpen(owner)) {
+      frame.nak(closedRelayRefusal())
+      return
+    }
+    if (vars.recorded !== undefined) {
+      const handoff: RelayHandoff = {
+        frame,
+        claim: { release() {}, settle() {} },
+        handed: false,
+        waits: false,
+        replyOnClose: undefined,
+      }
+      owner.handoffs.add(handoff)
+      try {
+        const pending = delivery.enqueue(
+          {
+            subject: frame.subject,
+            raw: frame.data,
+            late: frame.late,
+            frame,
+            deliveryKey: relayDeliveryKey(deliveryIdentity(frame.data), frame.subject),
+          },
+          {
+            isOpen: () => relayOpen(owner),
+            isWanted: async () => {
+              while (
+                relayOpen(owner) &&
+                !frame.isFollowed() &&
+                (await takeSavedFollows()) !== undefined
+              ) {
+                await vars.recorded?.read()
+              }
+              return frame.isFollowed()
+            },
+            started: () => {
+              handoff.handed = true
+              handoff.replyOnClose = undefined
+            },
+            replyOnClose: (reply) => {
+              handoff.replyOnClose = reply
+            },
+          },
+        )
+        frame.release()
+        await pending
+        frame.done()
+        owner.delivery.persist()
+      } catch (error) {
+        if (!relayOpen(owner)) {
+          await finishClosedHandoff(handoff, closedRelayRefusal())
+          return
+        }
+        if (
+          error instanceof CommandAtWorkError ||
+          error instanceof TakeUnansweredError ||
+          (error instanceof StopUnreadError && !error.refused)
+        ) {
+          wentBack(owner.sessionID, error)
+          frame.nak("other")
+          return
+        }
+        if (error instanceof StartupDeferral) {
+          frame.nak("startup_deferral")
+          return
+        }
+        throw error
+      } finally {
+        owner.handoffs.delete(handoff)
+      }
+      return
+    }
     const identityOf = deliveryIdentity(frame.data)
     const claim = dedupe.claim(identityOf)
-    // A copy of a frame shown or being shown (another subject, a core frame of an unstored topic).
     if (claim === undefined) {
       frame.done()
       return
     }
-    let shown: boolean
-    try {
-      const queued = delivery.enqueue({ subject: frame.subject, raw: frame.data, late: frame.late })
-      frame.release()
-      shown = await queued
-    } catch (error) {
-      claim.release()
-      throw error
+    const handoff: RelayHandoff = {
+      frame,
+      claim,
+      handed: false,
+      waits: false,
+      replyOnClose: undefined,
     }
-    if (!shown) {
+    owner.handoffs.add(handoff)
+    let outcome: ChannelDeliveryOutcome | RelaySettlement
+    let receiptPromise: Promise<void> | undefined
+    try {
+      const queued = delivery.enqueue(
+        {
+          subject: frame.subject,
+          raw: frame.data,
+          late: frame.late,
+          frame,
+          deliveryKey: relayDeliveryKey(identityOf, frame.subject),
+        },
+        {
+          isOpen: () => relayOpen(owner),
+          started: () => {
+            handoff.handed = true
+            handoff.replyOnClose = undefined
+          },
+          notWritten: () => {
+            handoff.handed = false
+          },
+          replyOnClose: (reply) => {
+            handoff.replyOnClose = reply
+          },
+        },
+      )
+      frame.release()
+      const result = await queued
+      if (typeof result !== "object") outcome = result
+      else if ("settlement" in result) {
+        handoff.waits = result.waits === true
+        if (handoff.waits && !relayOpen(owner)) {
+          await finishClosedHandoff(handoff, closedRelayRefusal())
+          return
+        }
+        outcome = await result.settlement
+        receiptPromise = outcome === true ? result.receipt?.() : undefined
+      } else {
+        receiptPromise = result.receipt
+        outcome = true
+      }
+    } catch (error) {
+      if (error instanceof ClosedRelayError) {
+        await finishClosedHandoff(handoff, closedRelayRefusal())
+        return
+      }
       claim.release()
+      if (error instanceof StartupDeferral) {
+        frame.nak("startup_deferral")
+        return
+      }
+      throw error
+    } finally {
+      owner.handoffs.delete(handoff)
+    }
+    if (outcome === "withdrawn" || outcome === "refused" || outcome === "passed over") {
+      claim.settle()
       frame.done()
+      owner.delivery.persist()
       return
     }
-    // Recorded before the claim settles and before `done`, so no redelivery shows it again.
-    if (identityOf !== undefined) await ledger.recordDelivered(identityOf)
+    if (outcome !== true) {
+      claim.release()
+      if (outcome === "nak") frame.nak("other")
+      else if (outcome === false && !handoff.handed && !relayOpen(owner))
+        frame.nak(closedRelayRefusal())
+      else frame.done()
+      return
+    }
+    if (receiptPromise !== undefined) {
+      try {
+        await receiptPromise
+      } catch {
+        claim.release()
+        frame.nak("other")
+        return
+      }
+    }
+    if (identityOf !== undefined) await ledger.recordDeliveredFor(owner.sessionID, identityOf)
     claim.settle()
     frame.done()
     owner.delivery.persist()
   }
 
-  /**
-   * A new relay for session `sessionID`, its snapshot `restored` (before any `setFollowed`), its
-   * subject subscribed at once; another id's relay is closed first. Its epoch begins as it is
-   * made, on the session's NATS connection; a reconnect begins another (`renewRelayEpoch`), and so
-   * does a new connection in place of one closed for good (`connectionClosed`). Every later
-   * change of its snapshot goes into the id's state file: after a frame is written, after the
-   * followed topics change, and after a registration answer moves the stream.
-   */
   const openRelay = (
-    sessionID: string,
-    state: ReplayStateWriter,
-    restored: ConsumerDeliverySnapshot | undefined,
+    { sessionID, state, snapshot }: RestoredDelivery,
+    topics: readonly string[],
+    link: { readonly connection: ChannelConnection } = vars,
   ): void => {
     closeRelay()
+    let gapRegistrationPending = false
+    const records = vars.recorded
     const consumer: ConsumerDelivery = createConsumerDelivery({
       sessionID,
-      ledger,
+      ledger:
+        options.hostRecords === undefined
+          ? ledger
+          : {
+              delivered: () => false,
+              liveFailed: async (sessionId, envelope, error) => {
+                if (records === undefined || sessionId !== records.binding.sessionId) return false
+                if (!(await ledger.liveFailed(sessionId, envelope, error))) return false
+                await records.complete(
+                  frameIdentity(sessionId, renderInbound(JSON.stringify(envelope), sessionId)),
+                  { kind: "failed", shown: false, reason: messageFor(error) },
+                )
+                return true
+              },
+            },
       host: {
         deliver: (frame) => deliverRelayed(owner, frame),
-        gap: tellGapNotice,
+        judgesUnfollowed: records !== undefined,
+        gap: (notice) => {
+          const told = tellGapNotice(notice)
+          vars.removals?.ask()
+          return told
+        },
+        ...(records === undefined
+          ? {}
+          : {
+              durableGap: async (
+                notice: ConsumerGapNotice & {
+                  readonly key: { readonly stream_id: string; readonly sequence: number }
+                },
+              ) => {
+                await recordClaudeGap(
+                  records,
+                  options.notifier,
+                  notice,
+                  JSON.stringify([notice.key.stream_id, notice.key.sequence]),
+                  () => {
+                    if (vars.recorded !== records) throw new DeliveryVisitEndedError()
+                  },
+                )
+                gapRegistrationPending = true
+                vars.removals?.ask()
+              },
+            }),
         log: (message, error) => {
           sessionStderr(
             `envoy-channel: ${message}${error === undefined ? "" : ` — ${messageFor(error)}`}\n`,
           )
         },
       },
-      // The connection held as the answer goes out: one that replaced a connection closed for
-      // good answers what the closed one could not.
-      publish: (reply, body) => connection.publish(reply, encoder.encode(body)),
+      publish: (reply, body) => link.connection.publish(reply, encoder.encode(body)),
       persist: (snapshot) => {
-        if (relay !== owner) return false
-        state.consumer(snapshot).catch((error: unknown) => {
-          sessionStderr(
-            `envoy-channel: could not persist the consumer delivery state — ${messageFor(error)}\n`,
-          )
-        })
-        return true
+        if (vars.relay !== owner) return false
+        const saved = state.consumer(snapshot)
+        if (gapRegistrationPending) {
+          gapRegistrationPending = false
+          void registrations.register().catch((error: unknown) => {
+            sessionStderr(`envoy-channel: could not confirm the saved gap — ${messageFor(error)}\n`)
+          })
+        }
+        return saved
       },
     })
-    if (restored !== undefined) consumer.restore(restored)
+    consumer.restore(snapshot)
     const owner: Relay = {
       sessionID,
       delivery: consumer,
+      handoffs: new Set(),
       state,
       subscription: undefined,
       stopped: undefined,
     }
-    relay = owner
+    vars.relay = owner
+    consumer.adoptFollows(topics)
+    vars.removals?.start()
     subscribeRelay(owner)
   }
 
-  /**
-   * Subscribes `owner`'s subject on the connection held now, each message to the relay. On a
-   * connection closed for good, which nats.js refuses a subscribe on, it subscribes nothing: the
-   * subject is taken on the connection that replaces it (`reopenFor`), as it is for a connection
-   * lost after the subscribe. Throws where the connection cannot take a subscription otherwise (it
-   * is draining).
-   */
   const subscribeRelay = (owner: Relay): void => {
-    if (connection.isClosed()) {
+    if (vars.connection.isClosed()) {
       owner.subscription = undefined
       return
     }
-    const subscription = connection.subscribe(owner.delivery.subject)
+    const subscription = vars.connection.subscribe(owner.delivery.subject)
     owner.subscription = subscription
     owner.stopped = undefined
     void pumpRelay(owner, subscription)
   }
 
-  /**
-   * Each relay message goes to the relay, which answers `received` at once and queues it. A
-   * subscription nats.js ends with an error of its own (a refusal from the server) leaves the
-   * session with no relay subject while its connection stays up: nothing else takes it again, and a
-   * registration that asked for it would be answered with a consumer relayed to nobody. So the
-   * error is kept (`Relay.stopped`), the session registers at once with no relay, which tells it
-   * once that it receives nothing and names why, and the next heartbeat takes the subject again
-   * (`resubscribeRelay`). A subscription that ends with no error is one this process unsubscribed
-   * or whose connection closed, which `closeRelay` and `connectionClosed` see to.
-   */
+  const subscribeAgain = (owner: Relay): boolean => {
+    try {
+      subscribeRelay(owner)
+      return true
+    } catch (error) {
+      owner.stopped = { error }
+      return false
+    }
+  }
+
   const pumpRelay = async (owner: Relay, subscription: ChannelTopicSubscription): Promise<void> => {
     try {
       for await (const message of subscription) {
@@ -1290,49 +3762,31 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       if (owner.subscription !== subscription) return
       owner.subscription = undefined
       owner.stopped = { error }
-      if (shuttingDown || relay !== owner) return
-      serialized(register).catch(() => {
-        registrationFailed = true
+      if (vars.shuttingDown || vars.relay !== owner) return
+      registrations.register().catch(() => {
+        vars.registrationFailed = true
       })
     }
   }
 
-  /**
-   * Takes the relay subject again after its subscription ended with an error of its own, while the
-   * connection is up: before each heartbeat's registration. The subscription counts as taken only
-   * once the server has answered a flush behind it, since nats-server refuses a subscription as it
-   * reads it, before that answer: a refusal ends the subscription before the flush returns, and
-   * then the registration still goes out with no relay. A flush that is rejected (the connection
-   * redials, and sends the subscription again after it) or that times out says nothing of whether
-   * the server will take it, so the subscription is given up, the error it ended with is kept, and
-   * the next heartbeat tries again: until a flush confirms it, no registration asks the listener to
-   * relay to it and the session is not told it receives again. Once it is confirmed a new epoch
-   * begins, so the listener restarts the relay at its ack floor.
-   */
   const resubscribeRelay = async (): Promise<void> => {
-    const owner = relay
-    const previous = owner?.stopped
-    if (owner === undefined || previous === undefined || owner.sessionID !== identity.id) return
-    if (connectionLost !== undefined || connection.isClosed()) return
-    try {
-      subscribeRelay(owner)
-    } catch (error) {
-      owner.stopped = { error }
-      return
-    }
+    const owner = vars.relay
+    if (owner === undefined || unsubscribedReason(owner) === undefined) return
+    if (owner.sessionID !== identity.id) return
+    if (vars.connectionLost !== undefined || vars.connection.isClosed()) return
+    const previous = owner.stopped
+    if (!subscribeAgain(owner)) return
     const taken = owner.subscription
     const confirmed = await withTimeout(
-      connection.flush(),
+      vars.connection.flush(),
       options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
       "flushing NATS",
     ).then(
       () => true,
       () => false,
     )
-    // nats.js ends a refused subscription as it reads the server's refusal, before the flush's
-    // answer; the pump sees the end a turn of the event loop later.
     await nextTurn()
-    if (relay !== owner || owner.subscription !== taken) return
+    if (vars.relay !== owner || owner.subscription !== taken) return
     if (!confirmed) {
       taken?.unsubscribe()
       owner.subscription = undefined
@@ -1342,181 +3796,360 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     owner.delivery.beginEpoch()
   }
 
-  /**
-   * The relay's session left (a `/clear`) or shuts down: its unsettled frames are answered `nak`,
-   * its subject is unsubscribed, and nothing is relayed until the next registration is answered.
-   */
-  function closeRelay(): void {
-    const owner = relay
+  function closeRelay(isPathMove = false): void {
+    delivery.clearDeferredGap()
+    answeredStreamID = undefined
+    const owner = vars.relay
     if (owner === undefined) return
-    relay = undefined
-    owner.delivery.close()
+    const refusal = closedRelayRefusal()
+    vars.relay = undefined
     owner.subscription?.unsubscribe()
     owner.subscription = undefined
+    const settling: Promise<void>[] = []
+    for (const handoff of owner.handoffs) {
+      if (isPathMove) handoff.replyOnClose = undefined
+      const pending = finishClosedHandoff(handoff, refusal)
+      if (pending !== undefined) settling.push(pending)
+    }
+    if (settling.length === 0) {
+      owner.delivery.close(refusal)
+      return
+    }
+    const previous = closingRelays.get(owner.sessionID)
+    const closed = Promise.allSettled(settling).then(() => {
+      owner.delivery.close(refusal)
+      return previous?.closed
+    })
+    closingRelays.set(owner.sessionID, { closed, turns: routedTurnState({ vars }) })
+    void closed.then(() => {
+      if (closingRelays.get(owner.sessionID)?.closed !== closed) return
+      closingRelays.delete(owner.sessionID)
+      if (identity.id !== owner.sessionID) forgetBrokerSession(owner.sessionID)
+    })
   }
 
-  /**
-   * nats.js reconnected: its subscriptions are the same objects, but the listener must restart the
-   * relay at its ack floor, so a new epoch is registered at once.
-   */
   const renewRelayEpoch = (): void => {
-    if (shuttingDown || relay === undefined) return
-    relay.delivery.beginEpoch()
-    serialized(register).catch((error: unknown) => {
-      // A registration that fails once the stop has begun is retried by no heartbeat.
-      if (shuttingDown) return
+    if (vars.shuttingDown || vars.relay === undefined) return
+    vars.relay.delivery.beginEpoch()
+    vars.removals?.connected()
+    registrations.register().catch((error: unknown) => {
+      if (vars.shuttingDown) return
       sessionStderr(
-        `envoy-channel: could not register again after a reconnect (${messageFor(error)}); the next heartbeat retries\n`,
+        `envoy-channel: could not register again after a reconnect (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
       )
     })
   }
 
-  /**
-   * What a registration's answer says of consumer delivery, for the id it registered and the
-   * relay it asked for. An answer for an id this process has left, or for a relay since closed,
-   * changes nothing.
-   */
   const takeDeliveryAnswer = (sessionID: string, asked: Relay, result: SubscribeResult): void => {
-    if (sessionID !== identity.id || relay !== asked) return
+    if (sessionID !== identity.id || vars.relay !== asked) return
+    if (answeredStreamID !== undefined && result.delivery.stream_id !== answeredStreamID) {
+      delivery.clearDeferredGap()
+    }
+    answeredStreamID = result.delivery.stream_id
     asked.delivery.answered(result.delivery)
   }
 
-  // Nothing is subscribed per topic: this holds the followed set a registration carries, and
-  // the one NATS subscription this process makes is the relay's (`openRelay`).
-  const followedTopics: ChannelTopics = createChannelTopics(() => connection)
+  const followedTopics: ChannelTopics = createChannelTopics(() => vars.connection)
 
-  /**
-   * Drops removed topics from the followed set and the registry entry, its failure reported
-   * here: what a removal frame takes out of the registry (`closeReplayedRemoval`).
-   */
+  const setRelayFollowed = (delivery: ConsumerDelivery, topics: Iterable<string>): void => {
+    const withheld = withheldRoleTopics({ vars, followedTopics })
+    delivery.setFollowed([...topics, ...withheld])
+  }
+
+  const removalStays = (error: unknown): void =>
+    sessionStderr(
+      isBusUnanswered(error)
+        ? `envoy-channel: the listener's message bus did not answer a request to drop a removed subscription from the registry — ${messageFor(error)}; the registry may already be without it, and the next heartbeat reconciles the registry and sets the consumer's filter to the topics it holds\n`
+        : `envoy-channel: could not drop a removed subscription from the registry — ${messageFor(error)}; the next heartbeat reconciles it\n`,
+    )
+
+  const tellTakenWishes = async (
+    sessionID: string,
+    warnings?: readonly string[],
+  ): Promise<void> => {
+    const { recorded, takenWishes: taken } = vars
+    if (recorded === undefined || taken?.sessionID !== sessionID) return
+    vars.takenWishes = undefined
+    const roles = heldRoles({ vars })
+    const { keptBack, lines } = wishesOnRelay(
+      taken.topics,
+      (topic) =>
+        controllerNoticeRole(topic) === undefined &&
+        reachesPrivateStreamSubject(vars.directSubject, topic, roles),
+      warnings,
+    )
+    if (lines.length === 0) return
+    if (keptBack.length > 0) {
+      for (const topic of keptBack) userTopics.delete(topic)
+      followedTopics.unfollow(keptBack)
+      const answered = answeredByListener(await recorded.read(), keptBack)
+      if (answered !== undefined)
+        await recorded.append([recorded.record("native-session", answered)])
+    }
+    const title = envoyNoticeText({ notice: "Envoy topic warnings" })
+    await showNotice([title, ...lines].join("\n"), sessionID)
+  }
+
   function unfollowRemovedTopics(topics: readonly string[]): void {
-    // Dispatch has already removed them from the entry, but a registration in
-    // flight at that moment adds them back; removing them again behind it undoes
-    // that. A failure here is not retried by name: the heartbeat's own interest
-    // reconciliation (below) brings the entry back in line with what this session
-    // actually follows, whatever caused the drift, and its registration sets the
-    // consumer's filter to the topics the entry holds. The listener's message bus
-    // can fail to answer after the entry was written, when only the update of the
-    // consumer's filter met a NATS reconnect, so that outage is not reported as a
-    // removal that did not happen.
-    dropFromTopicsAndRegistry(topics).catch((error: unknown) => {
-      sessionStderr(
-        isBusUnanswered(error)
-          ? `envoy-channel: the listener's message bus did not answer a request to drop a removed subscription from the registry — ${messageFor(error)}; the registry may already be without it, and the next heartbeat reconciles the registry and sets the consumer's filter to the topics it holds\n`
-          : `envoy-channel: could not drop a removed subscription from the registry — ${messageFor(error)}; the next heartbeat reconciles it\n`,
+    dropFromTopicsAndRegistry(topics).catch(removalStays)
+  }
+
+  later.removalFollows = {
+    turns: topicTurns,
+    isFollowed: (topic) => userTopics.has(topic),
+    isFollowedAfter: (topic, askedAt) =>
+      topicForms(topic).some((form) => userTopics.has(form)) &&
+      topicTurns.isFollowedAfter(topic, askedAt),
+    inTurn: (_topics, ask) => serialized(ask),
+    cleared: (topics) => refusalOf(ledger.released(topics)),
+    async unfollow(topics) {
+      try {
+        return await unsubscribeExactly(topics)
+      } catch (error) {
+        removalStays(error)
+        return unfollowRefusal(error)
+      }
+    },
+    drop(topics) {
+      for (const topic of topics) userTopics.delete(topic)
+      dropFromTopics(topics)
+    },
+  }
+
+  function dropFromTopics(topics: readonly string[]): void {
+    if (topics.length === 0) return
+    followedTopics.unfollow(topics)
+    const { relay, unopened } = vars
+    const left = registrationTopics(
+      vars.directSubject,
+      followedTopics.topics(),
+      heldRoles({ vars }),
+    )
+    if (relay?.sessionID === identity.id) setRelayFollowed(relay.delivery, left)
+    else if (unopened?.sessionID === identity.id) {
+      for (const topic of topics) {
+        if (!left.includes(topic)) delete unopened.snapshot.follows[topic]
+      }
+      savePosition(unopened, sessionStderr)
+    }
+  }
+
+  const takeOverFollows = (topics: readonly string[], times: ReadonlyMap<string, number>): void => {
+    for (const topic of topics) {
+      userTopics.add(topic)
+      followedTopics.follow(topic)
+      const at = times.get(topic)
+      if (at !== undefined) topicTurns.takeOver(topic, at)
+    }
+  }
+
+  const endFollows = (topics: readonly string[]): void => {
+    for (const topic of topics) userTopics.delete(topic)
+    dropFromTopics(topics)
+    topicTurns.remove(noLongerFollowed(topics, (topic) => userTopics.has(topic)))
+  }
+
+  const takeSavedFollows = async (): Promise<string | undefined> => {
+    const { stateWriter } = vars
+    const takeChanges = stateWriter?.takeChanges
+    if (vars.native?.stands() === true || takeChanges === undefined) return undefined
+    if (vars.recorded?.hold.waiting()) return "this session's records do not answer yet"
+    const began = topicTurns.newest()
+    const askedAt = Date.now()
+    const take: TakeFollows = ({ added, left: gone, leftAt, since, dated }) => {
+      if (vars.stateWriter !== stateWriter || vars.ledgerBound !== identity.id)
+        return { topics: [] }
+      const relay = vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined
+      const leaveOf = (topic: string) => leftAt.get(topic) ?? Number.NEGATIVE_INFINITY
+      const askOf = (topic: string) => topicTurns.ownAskAt(topic, leaveOf(topic))
+      const again = gone.filter(
+        (topic) =>
+          userTopics.has(topic) &&
+          (topicTurns.isFollowedAgain(topic, began) ||
+            (askOf(topic) ?? Number.NEGATIVE_INFINITY) >= leaveOf(topic)),
       )
+      const askTimes = new Map(
+        again.map((topic) => [
+          topic,
+          topicTurns.ownAskAt(topic, leftAt.get(topic) ?? Number.POSITIVE_INFINITY),
+        ]),
+      )
+      const left = again.filter((topic) => leftAt.get(topic) !== undefined)
+      relay?.unfollow(left)
+      for (const topic of left) relay?.adoptFollows([topic], askTimes.get(topic) ?? askedAt)
+      endFollows(gone.filter((topic) => !again.includes(topic)))
+      takeOverFollows(added.topics ?? [], since)
+      const unopened = vars.unopened?.sessionID === identity.id ? vars.unopened : undefined
+      for (const topic of [...(added.topics ?? []), ...dated].filter((each) =>
+        userTopics.has(each),
+      )) {
+        const at = since.get(topic) ?? 0
+        topicTurns.takeOver(topic, at)
+        if (unopened !== undefined) {
+          unopened.snapshot.follows[topic] = Math.min(unopened.snapshot.follows[topic] ?? at, at)
+        }
+        relay?.adoptFollows([topic], at)
+        relay?.dateFollow(topic, at)
+      }
+      userTopics.ask(added.asked ?? [])
+      void ledger.followedChanged()
+      return {
+        topics: again,
+        asked: userTopics.asked().filter((topic) => again.includes(topic)),
+        askedAt: askTimes,
+      }
+    }
+    return await Promise.race([
+      takeChanges(take).then(() => undefined, messageFor),
+      vars.saveRefused.promise,
+      vars.sessionLeft.promise.then(() => "this session was left"),
+    ])
+  }
+
+  function dropFromTopicsAndRegistry(
+    topics: readonly string[],
+    unregistered: readonly string[] = topics,
+    exactShortKeys: readonly string[] = [],
+  ): Promise<void> {
+    dropFromTopics(topics)
+    topicTurns.remove(topics)
+    if (unregistered.length === 0 && exactShortKeys.length === 0) return Promise.resolve()
+    const sessionID = identity.id
+    return serialized(() => {
+      if (exactShortKeys.length > 0 && identity.id !== sessionID) {
+        throw new LoggableError("the session changed before unsubscribing")
+      }
+      const followed = new Set(followedTopics.topics())
+      const released = noLongerFollowed(expandSubscriptionTopics(unregistered), (topic) =>
+        followed.has(topic),
+      )
+      return releaseAtListener(released, exactShortKeys)
     })
   }
 
-  /**
-   * Drops `topics` from the followed set and the registry entry — the two steps every removal
-   * here takes once a caller has already taken them out of `userTopics`. The followed set is cut
-   * first, synchronously, so no registration queued behind the registry write advertises a
-   * dropped topic again, and the relay stops taking them at once. Both callers here —
-   * `unfollowRemovedTopics`, a removal's best-effort drop, and the public `unfollow` below —
-   * take these same two steps in this order; only whether they wait for them differs.
-   */
-  function dropFromTopicsAndRegistry(topics: readonly string[]): Promise<void> {
-    followedTopics.unfollow(topics)
-    // The relay takes the topics the session follows now, before a registration carries them:
-    // the same set the registration will carry (`registrationTopics`).
-    if (relay?.sessionID === identity.id) {
-      relay.delivery.setFollowed(
-        registrationTopics(
-          directSubject,
-          followedTopics.topics(),
-          heldRole === undefined ? [] : [heldRole],
-        ),
-      )
-    }
-    // The release names this process, so the listener frees the role claim of this process
-    // alone where one of these topics is a role's: a second process that resumed this session
-    // id keeps the role it holds.
-    return serialized(() =>
-      options.client.unsubscribe({
-        sessionID: identity.id,
-        topics,
-        clientInstanceID: options.clientInstanceID,
-      }),
-    )
+  async function unsubscribeExactly(
+    topics: readonly string[],
+    exactShortKeys: readonly string[] = [],
+  ): Promise<UnfollowAnswer> {
+    if (vars.replaced) return "unanswered"
+    const client = registry()
+    if (client === undefined) return "unanswered"
+    const observed = vars.shortRegistryKeys
+    await client.unsubscribe({
+      sessionID: identity.id,
+      topics,
+      exactTopics: true,
+      ...(observed === undefined ? {} : { shortRegistryKeys: observed }),
+      ...(exactShortKeys.length === 0 ? {} : { exactShortKeys }),
+      clientInstanceID: options.clientInstanceID,
+    })
+    for (const topic of topics) observed?.delete(topic)
+    for (const key of exactShortKeys) observed?.delete(normalizeSubscriptionTopic(key))
+    return "committed"
   }
 
-  /**
-   * Said once per outage: the listener refused this session's registration or may not have
-   * recorded it, or the session holds no relay subject. The session still runs, and the heartbeat
-   * registers again every tick until one is accepted. The outage's kind (`InboundOutageKind`,
-   * which says what each kind means for what reaches the session) picks the stderr line
-   * (`INBOUND_UNAVAILABLE_LINES`), and `inboundUnavailableNoticeText` words the notice card for
-   * every host. An accepted registration after a told outage tells the session once, by the same
-   * path, worded for the kind of the last outage it was told (`INBOUND_RESTORED_LINES`). A session
-   * whose shutdown has begun is told neither (`stopping`): the shutdown closed the relay on
-   * purpose, and the record is deleted next.
-   */
-  const inboundOutage = inboundUnavailable(
-    (outage) => {
-      const { line, told } = INBOUND_UNAVAILABLE_LINES[outage.kind]
-      sessionStderr(line(outage.why))
-      showNotice(inboundUnavailableNoticeText(outage)).catch((noticeError: unknown) => {
-        sessionStderr(
-          `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
-        )
-      })
-    },
-    {
-      restored: ({ kind }) => {
-        const { line, told } = INBOUND_RESTORED_LINES[kind]
-        sessionStderr(line)
-        showNotice(inboundRestoredNoticeText(kind)).catch((noticeError: unknown) => {
+  async function releaseAtListener(
+    topics: readonly string[],
+    exactShortKeys: readonly string[] = [],
+    settledShortKeys = exactShortKeys,
+  ): Promise<void> {
+    const { answer } = await removeTopics(topicTurns, {
+      topics,
+      shortKeys: exactShortKeys,
+      isFollowed: (topic) => userTopics.has(topic),
+      send: (left) => unsubscribeExactly(left, exactShortKeys),
+      cleared: (left) => refusalOf(ledger.released(left)),
+    })
+    if (answer === "committed" && settledShortKeys.length > 0) {
+      await refusalOf(ledger.released([], settledShortKeys))
+    }
+  }
+
+  const registry = (): SessionRegistry | undefined =>
+    vars.native === undefined || vars.native.relay()?.sessionId === identity.id
+      ? options.client
+      : vars.native.registry()
+  const withoutPath = (): LoggableError => vars.native?.noPathYet() ?? noPathYet(undefined)
+  const registryOrNone = (): SessionRegistry =>
+    registry() ?? noPathRegistry(options.client, withoutPath)
+  const inboundOutage = inboundUnavailableWithTopics(
+    (outage, telling) => {
+      const { line } = INBOUND_UNAVAILABLE_LINES[outage.kind]
+      const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT)
+      sessionStderr(line(outage.why, retrying))
+      if (outage.kind === "github_withheld") {
+        const text = inboundUnavailableNoticeText(outage, retrying)
+        const display =
+          options.githubWithheldViaNotifier === true
+            ? options.notifier.notification({
+                content: text,
+                session: identity.id,
+                status: true,
+                githubWithheld: true,
+              })
+            : writeSessionNotice(sessionNoticeFile(options.stateDirectory, identity.id), text)
+        display.catch((noticeError: unknown) => {
+          telling.rearm()
           sessionStderr(
-            `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
+            `envoy-channel: the session could not be told that GitHub topics were withheld — ${messageFor(noticeError)}\n`,
           )
         })
+      }
+    },
+    {
+      restored: (ended) => {
+        const { line } = INBOUND_RESTORED_LINES[ended.kind]
+        sessionStderr(line)
       },
-      stopping: () => shuttingDown,
+      stopping: () => vars.shuttingDown,
     },
   )
-  // A relay socket's refused trade is this session's outage too, told once with its
-  // registrations', which only a registration the listener accepted ends.
   options.reportOutagesTo?.(inboundOutage)
 
-  /** The title last stamped, so a heartbeat stamps nothing new. */
-  let stampedTitle: { readonly sessionID: string; readonly title: string } | undefined
-  /** Whether a failure to stamp the title has been reported since the last success. */
-  let stampFailureReported = false
+  const registrations = registrationLane<SubscribeResult | undefined>({
+    session: () => identity.id,
+    register: (sent) => register(sent),
+    serialize: serialized,
+    schedule:
+      options.scheduleRetry ??
+      ((run, delayMs) => {
+        const timer = setTimeout(run, delayMs)
+        return () => {
+          clearTimeout(timer)
+        }
+      }),
+    extraTick: () => {
+      void heartbeat(true)
+    },
+  })
+  later.registrations = registrations
 
-  /**
-   * Advertise the current id and topics; runs only inside `serialized`. The title is also stamped
-   * for the `dispatch` command (`options.stampTitle`) whenever it or the id changes. The rest is
-   * the sequence every host shares, `registerWithRelay`: the topics the listener will store for
-   * this session (`registrationTopics`), taken by the relay as followed first, the relay's
-   * delivery request, the outage told once, and the answer's consumer taken
-   * (`takeDeliveryAnswer`).
-   *
-   * A stopping session registers nothing (R24 of dispatch://INFRA-3589). Its shutdown closes the
-   * relay on purpose and deletes the record next, so a registration the chain still holds when the
-   * stop begins has nothing to ask for. It returns at once: made, it would find no relay subject
-   * and be refused, which would only report an outage that the stop made on purpose. A
-   * registration already on the wire when the stop begins is not sent again (`stopping`): a
-   * project refusal answered after that drops no topic, and the session is not told of it.
-   */
-  const register = async (): Promise<void> => {
-    // Nothing registers once shutdown has begun: a registration queued before it would find the
-    // relay closed, be refused and tell the leaving session an outage, and one the chain still
-    // holds past the shutdown's bounded wait would land after the DELETE and write the record back.
-    if (shuttingDown) return
-    // With no live connection the handoff's relay waits for the connection that replaces it: its
-    // credential cannot move, and its subject cannot be subscribed (`connectionClosed`).
-    if (handoffDeliveryPending && connectionLost === undefined) {
-      await followSession?.()
-      if (shuttingDown) return
-      // A refused subscription is closed by nats.js, not restored by its next reconnect, so no
-      // new relay opens until the connection has been admitted as this session.
-      await restoreDelivery()
-      handoffDeliveryPending = false
-      // Confirm the new relay before asking the listener to deliver to it. A stalled flush is
-      // bounded; the listener retries a frame that reached no subscriber.
+  const stampSessionTitle = sessionTitleStamp({ options, identity, sessionStderr })
+
+  const register = async (sent: RegistrationSend): Promise<SubscribeResult | undefined> => {
+    if (vars.shuttingDown) return
+    const { native } = vars
+    const opening = vars.startOpening
+    vars.startOpening = undefined
+    const opens =
+      native === undefined
+        ? vars.relay?.sessionID !== identity.id && vars.connectionLost === undefined
+        : !native.isOpen(identity.id)
+    if (opens) {
+      if (vars.handoffDeliveryPending) {
+        await vars.followSession?.()
+        if (vars.shuttingDown) return
+      }
+      try {
+        await (opening ?? openDelivery())
+      } catch (error) {
+        if (!(error instanceof RecordsClosedError) && sent.counts()) inboundOutage.refused(error)
+        throw error
+      }
+      if (vars.shuttingDown) return
+      vars.handoffDeliveryPending = false
       await withTimeout(
-        connection.flush(),
+        vars.connection.flush(),
         options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
         "flushing NATS",
       ).catch((error: unknown) => {
@@ -1524,54 +4157,47 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: could not confirm the relay subscription of ${identity.id} — ${natsFailureReason(error)}\n`,
         )
       })
-      // A stop that began during the handoff's waits registers nothing either.
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
     }
-    const title = options.title?.(identity.id) ?? ""
-    if (
-      options.stampTitle !== undefined &&
-      title !== "" &&
-      (stampedTitle?.sessionID !== identity.id || stampedTitle.title !== title)
-    ) {
-      try {
-        options.stampTitle(identity.id, title)
-        stampedTitle = { sessionID: identity.id, title }
-        stampFailureReported = false
-      } catch (error) {
-        // Said once per failure run: every heartbeat retries it.
-        if (!stampFailureReported) {
-          stampFailureReported = true
-          sessionStderr(
-            `envoy-channel: could not write the session title for the dispatch command (${messageFor(error)}); retrying every heartbeat, and the command names this session by its id\n`,
-          )
-        }
-      }
-    }
+    await takeSavedFollows()
+    if (vars.shuttingDown) return
+    const title = sessionTitleOf({ options, identity })
+    stampSessionTitle(title)
     const sessionID = identity.id
-    // While no connection is live, or the relay's subscription ended with an error of its own, the
-    // session holds no relay subject, and the refusal names why.
-    const lost = connectionLost
-    const stopped = relay?.stopped
-    // The subscription's own error, in the words Oh My Pi names it in (`Relay.missing`).
+    if (native !== undefined && vars.relay?.sessionID !== sessionID) {
+      await native.register(() =>
+        registrationTopics(vars.directSubject, followedTopics.topics(), heldRoles({ vars })),
+      )
+      if (native.stands() && sent.counts()) inboundOutage.accepted()
+      return
+    }
+    let sentTopics: readonly string[] = []
+    const lost = vars.connectionLost
     const relayMissing =
-      lost !== undefined
-        ? lostConnectionReason(lost)
-        : stopped === undefined
+      lost !== undefined ? lostConnectionReason(lost) : unsubscribedReason(vars.relay)
+    const asking =
+      relayMissing === undefined && vars.relay?.sessionID === sessionID ? vars.relay : undefined
+    return registerWithRelay({
+      relay:
+        asking === undefined
           ? undefined
-          : natsFailureReason(stopped.error)
-    const asking = relayMissing === undefined && relay?.sessionID === sessionID ? relay : undefined
-    await registerWithRelay({
-      relay: asking?.delivery,
+          : {
+              ...asking.delivery,
+              setFollowed: (topics) => setRelayFollowed(asking.delivery, topics),
+            },
       ...(relayMissing === undefined ? {} : { relayMissing }),
-      ownAgentSubject: directSubject,
+      ownAgentSubject: vars.directSubject,
       followed: () => followedTopics.topics(),
-      roles: heldRole === undefined ? [] : [heldRole],
+      roles: heldRoles({ vars }),
       outage: inboundOutage,
+      counts: sent.counts,
       send: (topics, deliveryRequest) => {
-        const registering = options.client.subscribe({
+        sentTopics = topics
+        return options.client.subscribe({
           sessionID,
           directory: identity.directory,
           topics,
+          exactTopics: true,
           port: 0,
           title,
           capabilities: options.capabilities(),
@@ -1579,36 +4205,24 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           selfSubscribed: true,
           clientInstanceID: options.clientInstanceID,
           plugin: { name: options.pluginName, version: options.pluginVersion },
+          transcriptSources: options.transcriptSources(sessionID),
           delivery: deliveryRequest,
+          fenced: sent.fenced,
         })
-        // Held as a promise that settles either way, so a deregistration waits for the call to
-        // leave the wire without taking on its rejection.
-        const settled = registering.then(
-          () => undefined,
-          () => undefined,
-        )
-        registrationInFlight = settled
-        void settled.then(() => {
-          if (registrationInFlight === settled) registrationInFlight = undefined
-        })
-        return registering
       },
-      // A registration the listener refused, for any of the reasons `ErrorWireSchema.reason`
-      // lists, leaves the session with no consumer at all: the session is told once, at once, and
-      // the heartbeat asks again. A registration the bus-outage 503 answered (`isBusUnanswered`)
-      // is not recorded for certain, but its consumer may still deliver. That failure is held
-      // for the bound first (`INBOUND_FIRST_OPEN_BOUND_MS`): the session is told once only when
-      // such a failure comes at or after the bound's end, and an accepted registration inside
-      // the bound ends the hold with nothing said.
       answered: (result) => {
-        if (asking !== undefined) takeDeliveryAnswer(sessionID, asking, result)
+        if (asking === undefined) return
+        takeDeliveryAnswer(sessionID, asking, result)
+        native?.answeredByListener(sentTopics)
+        tellTakenWishes(sessionID, result.warnings).catch((error: unknown) => {
+          sessionStderr(
+            `envoy-channel: the session could not be told what became of a topic it followed — ${messageFor(error)}\n`,
+          )
+        })
       },
-      // An edge listener refused these topics for the projects of the session's token: they stop
-      // being followed, here and in the ledger, so no later registration carries them and a
-      // restart does not follow them again, and the session is told which, once, where it is told
-      // an outage, whichever path registered. A session this process has since left keeps its own.
       drop: (topics, reason) => {
         if (identity.id !== sessionID) return
+        refusedFollows.refuse(topics, reason)
         for (const topic of topics) userTopics.delete(topic)
         followedTopics.unfollow(topics)
         ledger.followedChanged().catch((error: unknown) => {
@@ -1623,123 +4237,1058 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         })
       },
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
-      stopping: () => shuttingDown,
+      stopping: () => vars.shuttingDown || sent.fenced(),
     })
   }
 
-  /**
-   * Writes `file` as this session's role record, naming this process as its writer, so a second
-   * `claude` reading the same state directory — one that resumed this session id — tells its own
-   * record from this one's. The destination is the caller's, because `restoreRole` resolves it
-   * before it removes the predecessor's file while the record's `session_id` is read after.
-   *
-   * Every role record write goes through the write gate (R24 of dispatch://INFRA-3589): this, the
-   * removal of a record (`removeRoleRecord`) and the touch of one (`refreshRoleRecord`) read it
-   * as they start, so once the stop has begun no record is written, removed or touched, also
-   * where the stop began during a removal just before.
-   */
-  const writeRoleRecord = async (file: string, role: string): Promise<void> => {
-    if (shuttingDown) return
-    await writePersistedRole(file, {
-      session_id: identity.id,
-      role,
-      client_instance_id: options.clientInstanceID,
+  return {
+    closingRelays,
+    openRelay,
+    subscribeAgain,
+    resubscribeRelay,
+    closeRelay,
+    renewRelayEpoch,
+    followedTopics,
+    refusedFollows,
+    takeSavedFollows,
+    takeOverFollows,
+    endFollows,
+    dropFromTopicsAndRegistry,
+    releaseAtListener,
+    registry,
+    registryOrNone,
+    withoutPath,
+    inboundOutage,
+    registrations,
+  }
+}
+
+type RelayPart = ReturnType<typeof installRelay>
+
+function installRecordRestore(
+  options: DispatchSessionOptions,
+  scope: ChannelSetupPart & TurnRestorePart,
+  vars: ChannelSessionState,
+  later: ChannelSessionLater,
+) {
+  const {
+    identity,
+    sessionStderr,
+    showNotice,
+    showStatus,
+    ledger,
+    userTopics,
+    deliveryReply,
+    tellAnswer,
+    bridgeQueue,
+    unreadPersonMessages,
+    recordRuntimes,
+    recordSteps,
+    recordsEnd,
+    restoreTurns,
+  } = scope
+  let recordsFailure: string | undefined
+  const runningTurns = new Set<ActiveDelivery>()
+  const outages = new Map<string, RecordsOutage>()
+  let openedFor: string | undefined
+  const outageOf = (sessionId: string, removalLoses: string | undefined): RecordsOutage => {
+    let outage = outages.get(sessionId)
+    if (outage === undefined) {
+      outage = recordsOutage({
+        ...(removalLoses === undefined ? {} : { removalLoses }),
+        show: (text, isOver, began) => {
+          const line = { of: "records", session: sessionId, outage: began, isOver } as const
+          showStatus(text, line).catch((error: unknown) => {
+            sessionStderr(
+              `envoy-channel: the session could not be told whether its records answer — ${messageFor(error)}\n`,
+            )
+          })
+        },
+        stopping: () => vars.shuttingDown || identity.id !== sessionId,
+      })
+      outages.set(sessionId, outage)
+    }
+    return outage
+  }
+  const openSavedFork = (): void => {
+    later.registrations.register().catch((error: unknown) => {
+      if (vars.shuttingDown) return
+      sessionStderr(
+        `envoy-channel: could not open the relay of a fork whose follows are saved now (${messageFor(error)}); ${later.registrations.retryingText("the next heartbeat retries")}\n`,
+      )
     })
   }
+  const recordsOf = (
+    config: NonNullable<DispatchSessionOptions["hostRecords"]>,
+    sessionId: string,
+  ): { readonly file: string; readonly openRecords: OpenHostRecords } =>
+    "open" in config
+      ? { file: config.file(sessionId), openRecords: config.open }
+      : {
+          file: claudeHostRecordsFile(config.configDir, sessionId),
+          openRecords: openClaudeRecords(config, options.stateDirectory, (reason) =>
+            later.replaced(reason),
+          ),
+        }
+  const openRuntimeOf = (sessionId: string): ClaudeRecordRuntime | undefined =>
+    [...recordRuntimes].find(
+      (runtime) => runtime.binding.sessionId === sessionId && !runtime.isClosed(),
+    )
+  const closedRecordOf = async (sessionId: string) => {
+    if (options.hostRecords === undefined) return undefined
+    const { file, openRecords } = recordsOf(options.hostRecords, sessionId)
+    if (!existsSync(file)) return undefined
+    const binding = { sessionId, journalId: sessionId }
+    const found = await openRecords({
+      binding,
+      listenerTopics: async () => undefined,
+      steps: recordSteps,
+    })
+    return found.kind === "found" ? { binding, records: found.value.records } : undefined
+  }
+  const recordOf = async (sessionId: string): Promise<OpenRecord | undefined> =>
+    openRuntimeOf(sessionId) ?? (await closedRecordOf(sessionId))
+  const takeCardsOfLeft = async (to: ClaudeRecordRuntime): Promise<void> => {
+    if (options.notesEveryMove === true || vars.cameFrom === undefined) return
+    const left = await readLeftSessions(options.stateDirectory, to.binding.sessionId)
+    for (const sessionId of [...left].reverse()) {
+      const open = openRuntimeOf(sessionId)
+      if (open !== undefined) {
+        await moveOwedCards(open, to)
+        continue
+      }
+      const record = await closedRecordOf(sessionId)
+      if (record === undefined) continue
+      const from = createClaudeRecordRuntime(record)
+      try {
+        await moveOwedCards(from, to)
+      } finally {
+        await from.close()
+      }
+    }
+  }
+  const followRecords = (
+    active: ClaudeRecordRuntime,
+    view: RecordView,
+    replay: ReplayStateFile,
+    earlier?: Promise<void>,
+  ): ReplayStateWriter => {
+    const { sessionId } = active.binding
+    const writer = claudeRecordStateWriter(active, replay, earlier)
+    vars.replayWriters.set(sessionId, writer)
+    vars.stateWriter = writer
+    vars.removals?.end()
+    const removalsEnd = new AbortController()
+    const removals = createRemovals(
+      {
+        sessionID: sessionId,
+        signal: AbortSignal.any([recordsEnd.signal, removalsEnd.signal]),
+        dispatch: async (ms) => await options.dispatch?.(ms),
+        followed: userTopics,
+        ...later.removalFollows,
+        async claim(request, isKept) {
+          await ledger.followedChanged()
+          return await writer.claimRemoval(request, isKept)
+        },
+        async takeOut(topics) {
+          later.removalFollows.drop(topics)
+          await ledger.followedChanged(topics)
+        },
+        save: async (removal) => {
+          await active.append([active.record("removal", removal)])
+        },
+        tell: (text) => showNotice(text, undefined, sessionId),
+        log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
+      },
+      savedRemovals(view),
+    )
+    vars.removals = { ...removals, end: () => removalsEnd.abort() }
+    return writer
+  }
+  const heldMessagesOf = heldMessagesOfSessions()
+  const restoreRecords = async (
+    config: NonNullable<DispatchSessionOptions["hostRecords"]>,
+    sessionId: string,
+  ): Promise<RestoredFollows | undefined> => {
+    const binding = { sessionId, journalId: sessionId }
+    const left = vars.replayWriters.get(sessionId)
+    if (openedFor !== sessionId) outages.get(sessionId)?.sessionChanged()
+    openedFor = sessionId
+    const outage = outageOf(sessionId, "open" in config ? config.removalLoses : undefined)
+    const { file, openRecords } = recordsOf(config, sessionId)
+    const store = createStoreHold({
+      awaitRetry: (reason) => Promise.reject(new RecordsRefusedError(reason)),
+      refused: (answer, askedAt) => outage.openRefused(answer, file, askedAt),
+    })
+    const open = async () => {
+      const found = await store.ask(
+        () =>
+          openRecords({
+            binding,
+            listenerTopics: async () =>
+              (await options.client.getInterest(sessionId).catch(undefinedOnNotFound))?.topics,
+            steps: recordSteps,
+          }),
+        (work) => untilAborted(work, recordsEnd.signal),
+      )
+      if (found.kind === "found") return found.value
+      throw new Error("the records did not initialize")
+    }
+    let opened: Awaited<ReturnType<typeof open>>
+    try {
+      opened = await open()
+    } catch (error) {
+      const reason = messageFor(error)
+      if (recordsFailure !== reason) {
+        sessionStderr(`envoy-channel: durable delivery is disconnected — ${reason}\n`)
+      }
+      recordsFailure = reason
+      if (!(error instanceof RecordsRefusedError)) {
+        outage.openRefused({ kind: "unavailable", reason }, file)
+      }
+      throw new RecordsClosedError(reason)
+    }
+    recordsFailure = undefined
+    outage.answered()
+    if (vars.shuttingDown) return undefined
+    const knowsTakes = "open" in config && config.knowsTakes === true
+    const active: ClaudeRecordRuntime = createClaudeRecordRuntime({
+      binding,
+      records: opened.records,
+      opened: opened.view,
+      knowsTakes,
+      starters: commandStarters,
+      held: heldMessagesOf({
+        sessionID: sessionId,
+        dispatch: async (ms) => await options.dispatch?.(ms),
+        log: (message, { error }) => sessionStderr(`${message} — ${String(error)}\n`),
+      }),
+      log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
+      refused: (answer, askedAt) => {
+        const isOpen = vars.recorded?.binding.sessionId === sessionId
+        if (isOpen && vars.isForkUnsaved) outage.openRefused(answer, file, askedAt)
+        else outage.refused(answer, file, askedAt)
+        if (!isOpen) return
+        vars.saveRefused.resolve(answer.reason)
+        vars.saveRefused = Promise.withResolvers<string>()
+      },
+      answered: () => {
+        outage.answered()
+        if (vars.recorded === active && vars.isForkUnsaved) openSavedFork()
+      },
+      tell: (notice, named) => tellAnswer(notice, sessionId, named),
+      ...(options.clockOffset === undefined ? {} : { clockOffset: options.clockOffset }),
+      ...("isLost" in config && config.isLost !== undefined ? { isLost: config.isLost } : {}),
+    })
+    let view = opened.view
+    try {
+      const asked = left === undefined ? options.askedFile : undefined
+      vars.areTopicsUnread = asked !== undefined
+      const isListNew = await takeFollowsOfEnvoyAgent(view, {
+        file: asked,
+        session: sessionId,
+        row: async () =>
+          (await options.client.getInterest(sessionId).catch(undefinedOnNotFound))?.topics,
+        save: async (follows) => {
+          await active.append([active.record("follow-change", follows)])
+        },
+        log: (message, error) =>
+          sessionStderr(`envoy-channel: ${message} (${messageFor(error)})\n`),
+      })
+      if (isListNew) view = await active.read()
+      vars.areTopicsUnread = false
+    } catch (error) {
+      throw new RecordsClosedError(messageFor(error))
+    }
+    if (vars.shuttingDown) return undefined
+    vars.recorded = active
+    recordRuntimes.add(active)
+    const untoldHost: UntoldWithdrawalsHost = {
+      sessionId,
+      dispatch: async (ms) => await options.dispatch?.(ms),
+      isCommand: isCommandBody,
+      tell: (target, notice) => deliveryReply(target, { error: notice }, sessionId),
+      save: active.complete,
+      failed: (messageId, error) =>
+        sessionStderr(
+          `envoy-channel: could not settle what the person of message ${messageId} heard of a Stop — ${messageFor(error)}\n`,
+        ),
+    }
+    vars.tellUntold =
+      vars.native === undefined
+        ? untoldWithdrawals(opened.view, active.now(), untoldHost)
+        : untoldStops({
+            ...untoldHost,
+            view: active.read,
+            now: active.now,
+            wasUnnamed: (person) => vars.native?.wasUnnamed(person) ?? false,
+            notKnown: CLAUDE_STOP_NOT_KNOWN,
+          })
+    vars.recordDelivery = createClaudeRecordDelivery({
+      identity,
+      runtime: () => active,
+      notifier: options.notifier,
+      router: () => vars.recordRouting?.router,
+      reply: deliveryReply,
+      ...(options.dispatch === undefined ? {} : { dispatch: options.dispatch }),
+      ...(options.deliveryWritten === undefined
+        ? {}
+        : { deliveryWritten: options.deliveryWritten }),
+      bridgeQueue,
+      ...(unreadPersonMessages === undefined ? {} : { unreadPersonMessages }),
+      stderr: sessionStderr,
+      stopping: () => vars.shuttingDown || vars.recorded !== active,
+      waits: outage.waits,
+      runningTurns,
+      endsOnNative: (identity) => vars.native?.untilEnded(identity),
+      markStarted: (attemptKey) =>
+        markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
+    })
+    await restoreTurns()
+    const { cleared } = vars
+    vars.cleared = undefined
+    if (cleared !== undefined || (left === undefined && vars.cameFrom !== undefined)) {
+      const { recordDelivery } = vars
+      const moving = (
+        cleared === undefined ? takeCardsOfLeft(active) : moveOwedCards(cleared.records, active)
+      )
+        .catch((error: unknown) =>
+          sessionStderr(
+            `envoy-channel: could not take the open cards of the cleared session along; they show when it is resumed - ${messageFor(error)}\n`,
+          ),
+        )
+        .finally(cleared?.moved)
+      const isLate = await Promise.race([
+        moving.then(() => false),
+        delay(CLEARED_CARDS_MS, true, { ref: false }),
+      ])
+      if (isLate) void moving.then(() => recordDelivery?.showOwed()).catch(() => undefined)
+    }
+    const replay = { ...claudeRecordReplay(view), ...left?.state() }
+    followRecords(active, view, replay, left?.idle())
+    return replay
+  }
 
-  /** Removes the role record `file`, through the write gate (`writeRoleRecord`). */
+  return { followRecords, recordOf, restoreRecords }
+}
+
+type RecordRestorePart = ReturnType<typeof installRecordRestore>
+
+function installDeliveryOpening(
+  options: DispatchSessionOptions,
+  scope: ChannelSetupPart & RelayPart & RecordRestorePart,
+  vars: ChannelSessionState,
+  later: ChannelSessionLater,
+) {
+  const {
+    identity,
+    userTopics,
+    topicTurns,
+    sessionStderr,
+    refusalOf,
+    ledger,
+    openRelay,
+    followedTopics,
+    takeSavedFollows,
+    releaseAtListener,
+    restoreRecords,
+  } = scope
+  const restoreReplay = async (sessionId: string): Promise<RestoredFollows> => {
+    const unsaved = vars.replayWriters.get(sessionId)
+    if (unsaved !== undefined) {
+      vars.stateWriter = unsaved
+      return unsaved.state()
+    }
+    const file = replayStateFile(options.stateDirectory, sessionId)
+    const replay = await readReplayState(file).catch((error: unknown): ReplayStateFile => {
+      sessionStderr(
+        `envoy-channel: could not read the delivery state (${messageFor(error)}); this session's record starts over\n`,
+      )
+      return { ledger: [] }
+    })
+    const writer = replayStateWriter(file, replay)
+    vars.replayWriters.set(sessionId, writer)
+    vars.stateWriter = writer
+    return replay
+  }
+
+  const restoreDelivery = async (): Promise<RestoredDelivery | undefined> => {
+    const sessionID = identity.id
+    if (vars.unopened?.sessionID === sessionID) return vars.unopened
+    const replay =
+      options.hostRecords === undefined
+        ? await restoreReplay(sessionID)
+        : await restoreRecords(options.hostRecords, sessionID)
+    if (replay === undefined || vars.stateWriter === undefined) return undefined
+    ledger.restore(replay)
+    vars.ledgerBound = sessionID
+    for (const saved of rememberedTopics(replay.state?.topics)) {
+      const topic = normalizeSubscriptionTopic(saved)
+      if (userTopics.has(topic)) continue
+      userTopics.add(topic)
+      followedTopics.follow(topic)
+      const since = replay.consumer?.follows[saved] ?? 0
+      topicTurns.follow([topic], since)
+      const lastAskAt = replay.lastAskAt?.get(topic)
+      if (lastAskAt !== undefined)
+        topicTurns.follow([topic], Math.max(since, Math.min(lastAskAt, Date.now())))
+    }
+    userTopics.ask(replay.state?.asked ?? [])
+    vars.unopened = {
+      sessionID,
+      state: vars.stateWriter,
+      snapshot: consumerSnapshot(replay),
+    }
+    return vars.unopened
+  }
+
+  const registeredInterests = async () => {
+    if (vars.shuttingDown) return undefined
+    const registry = await options.client.getInterest(identity.id).catch(undefinedOnNotFound)
+    const isListRead = (await takeSavedFollows()) === undefined
+    if (vars.shuttingDown) return undefined
+    const { topics, shortKeys } = registrySubscriptionTopics(registry?.topics)
+    vars.shortRegistryKeys = shortKeys
+    const state = ledger.state()
+    const followed = new Set(followedTopics.topics())
+    return {
+      topics,
+      isListRead,
+      drifted: noLongerFollowed(topics, (topic) => followed.has(topic)).filter(
+        (topic) => topic !== vars.directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX),
+      ),
+      state,
+      exactShortKeys: shortKeysForRetry(state.unreleasedShortKeys, shortKeys),
+      shortReleases: shortKeys === undefined ? [] : expandSubscriptionTopics([...shortKeys.keys()]),
+    }
+  }
+
+  const takeUnlistedWishes = async (): Promise<ReturnType<typeof unlistedWishes>> => {
+    if (vars.recorded === undefined) return { follow: [], unfollow: [] }
+    const view = await vars.recorded.read()
+    const wishes = unlistedWishes(view)
+    const { asked, lastAskAt } = savedFollows(view)
+    for (const topic of wishes.follow) {
+      if (!userTopics.has(topic))
+        topicTurns.follow([topic], Math.min(lastAskAt.get(topic) ?? 0, Date.now()))
+      userTopics.add(topic)
+      followedTopics.follow(topic)
+    }
+    userTopics.ask(asked)
+    return wishes
+  }
+
+  const adoptRegisteredInterests = async (): Promise<void> => {
+    const { follow, unfollow } = await takeUnlistedWishes()
+    const registered = await registeredInterests()
+    if (registered === undefined) return
+    if (follow.length > 0) vars.takenWishes = { sessionID: identity.id, topics: follow }
+    const { topics, drifted, exactShortKeys, shortReleases, isListRead } = registered
+    const state = {
+      ...registered.state,
+      unfollowed: [...(registered.state.unfollowed ?? []), ...unfollow],
+    }
+    const released =
+      state.rowTaken && isListRead
+        ? [...drifted, ...releasedOnResume(shortReleases, state, userTopics)]
+        : releasedOnResume([...topics, ...shortReleases], state, userTopics)
+    for (const topic of state.rowTaken ? [] : drifted) {
+      if (released.includes(topic)) continue
+      userTopics.add(topic)
+      followedTopics.follow(topic)
+      topicTurns.follow([topic], 0)
+    }
+    if (unfollow.length > 0) void ledger.followedChanged(unfollow)
+    void ledger.rowTaken()
+    topicTurns.remove(
+      released.filter((topic) => !topicForms(topic).some((form) => userTopics.has(form))),
+    )
+    try {
+      await releaseAtListener(released, exactShortKeys, state.unreleasedShortKeys)
+    } catch (error) {
+      process.stderr.write(
+        `envoy-channel: could not release the topics this session unfollowed (${messageFor(error)}); the next heartbeat releases them\n`,
+      )
+    }
+  }
+
+  const openDelivery = async (): Promise<void> => {
+    await vars.native?.settled(identity.id)
+    const delivery = await restoreDelivery()
+    if (delivery === undefined) return
+    if (vars.isForkUnsaved) {
+      const refusal = await refusalOf(ledger.followedChanged())
+      if (refusal !== undefined) throw new RecordsClosedError(refusal)
+      vars.isForkUnsaved = false
+    }
+    if (vars.native !== undefined && vars.recorded !== undefined) {
+      await takeUnlistedWishes()
+      await vars.recordDelivery?.showOwed()
+      if (vars.shuttingDown) return
+      vars.unopened = undefined
+      vars.native.open(vars.recorded)
+      void vars.recorded.displaysConfirmed().catch(() => undefined)
+      return
+    }
+    if (options.hostRecords !== undefined) await adoptRegisteredInterests()
+    if (vars.shuttingDown) return
+    await vars.recordDelivery?.showOwed()
+    if (vars.shuttingDown) return
+    vars.unopened = undefined
+    void vars.recorded?.displaysConfirmed().catch(() => undefined)
+    void vars.tellUntold?.()
+    openRelay(
+      delivery,
+      followedTopics.topics().filter((topic) => topic !== vars.directSubject),
+    )
+  }
+  later.openDelivery = openDelivery
+
+  return { registeredInterests, adoptRegisteredInterests, openDelivery }
+}
+
+interface RoleRequest {
+  readonly role: string
+  readonly sessionID: string
+  readonly refuseMove: () => void
+}
+
+interface RoleMove extends RoleRequest {
+  readonly file: string
+  readonly leaves: LeftRole | undefined
+  isGranted: boolean
+  isLeftStanding: boolean
+}
+
+type RoleOutcome = "settled" | "pending" | "awaited"
+
+function installRoleRecord(
+  options: DispatchSessionOptions,
+  scope: ChannelSetupPart & RelayPart,
+  vars: ChannelSessionState,
+) {
+  const { identity, serialized, sessionStderr, showNotice, followedTopics, deregister } = scope
+  const { registry, registryOrNone: roles } = scope
+  const writeRoleRecord = async (file: string, record: AskedRole): Promise<void> => {
+    if (vars.shuttingDown) return
+    await (options.writePersistedRole ?? writePersistedRole)(file, record)
+  }
+
   const removeRoleRecord = async (file: string): Promise<void> => {
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     await rm(file, { force: true })
   }
 
-  /**
-   * The id whose role record is still to be taken back, read by `transferRole` on every
-   * heartbeat: a handoff has moved away from it, a restore of it failed, or a restore of it was
-   * refused by a standing claim under this session's own id. Written by each caller of
-   * `restoreRole` from what that call answered, and by `adoptHandoff` for the id it left.
-   */
-  let roleTransferFrom: string | undefined
+  const dropRoleRecord = async (file: string): Promise<void> => {
+    await removeRoleRecord(file).catch((error: unknown) => {
+      sessionStderr(
+        `envoy-channel: could not remove the role record ${file} (${messageFor(error)})\n`,
+      )
+    })
+  }
 
-  /**
-   * Take back the role persisted for `previousSessionID` (this id on `--resume`,
-   * the pre-`/clear` id on a handoff) with a soft claim naming that predecessor. The listener
-   * grants such a claim only when that predecessor has no live registry entry, when its entry
-   * carries this process's own client instance id, or when either side carries none; a
-   * predecessor still live under another client instance keeps the role.
-   *
-   * Answers `"pending"` when the role is still to be taken back from that id and only time
-   * decides it, `"settled"` when nothing more is to be asked of that record. The caller keeps
-   * the retry: a restore writes none of its own. Once the shutdown has begun, it sends no claim
-   * and changes no record, and answers `"pending"`, so the transfer stays as it was (R24 of
-   * dispatch://INFRA-3589).
-   *
-   * A record another process wrote is pressed only while this process holds no role
-   * (`mayActOnRoleRecord`, the one rule both clients read). One state directory is read by two
-   * processes whenever a second `claude` resumes a live session's id, and a record is keyed by
-   * session id alone, so the record found here can be the other process's claim rather than a
-   * predecessor of this one's (dispatch://INFRA-783). With no role of its own this process has
-   * nothing to lose by asking, and the listener decides between the two; holding one, it leaves
-   * that record where its writer can still use it. A record written before the writer was named
-   * is nobody's in particular and is pressed as it always was.
-   *
-   * A refusal naming this session's own id is the standing claim of the process this one
-   * replaced — the `claude` that `--resume` continues, or the channel server this one restarted
-   * — which renewed that claim at its last heartbeat and so still stands inside the listener's
-   * live window. The listener grants it the moment nobody has answered for it inside that
-   * window, so that refusal is the `"pending"` answer and every heartbeat asks again until it
-   * is granted: one claim at boot and no more would cost this process its role for the life of
-   * the process, on every `--resume` and every restart inside the window. The record stays
-   * where it is, because the pending claim is read back out of it.
-   *
-   * Which is why a refusal naming the predecessor itself keeps the record too: it belongs to
-   * that live holder, another process sharing this state directory, and deleting it would cost
-   * that process its only way back to the role. A refusal naming any other session says the
-   * predecessor demonstrably no longer holds it, so its record goes — the one path that removes
-   * a role record by hand.
-   */
-  const restoreRole = async (previousSessionID: string): Promise<"settled" | "pending"> => {
+  let leftRole: string | undefined
+  const awaitsRole = (role: string): boolean => {
+    if (vars.cameFrom === undefined) return false
+    const from = vars.roleTransferFrom ?? identity.id
+    return sameRole(role, leftRole) || (from !== identity.id && sameRole(role, vars.heldRole))
+  }
+  const isToldByTransport = (role: string): boolean =>
+    vars.native?.stands() === true && !awaitsRole(role)
+
+  const endRoleWait = async (): Promise<void> => {
+    const role = leftRole
+    leftRole = undefined
+    const kept = [vars.heldRole, requestedRole]
+    if (role !== undefined && !kept.some((each) => sameRole(role, each))) {
+      registry()?.giveUpClaim?.(role)
+    }
+    vars.roleAwaited = undefined
+    if (vars.cameFrom === undefined) return
+    vars.cameFrom = undefined
+    const note = leftSessionFile(options.stateDirectory, identity.id)
+    if (vars.native === undefined) await dropRoleRecord(note)
+    else void vars.native.namesLeft(identity.id).then(() => dropRoleRecord(note))
+  }
+
+  const ownRecord = (role: string): RoleRecord => ({
+    session_id: identity.id,
+    role,
+    client_instance_id: options.clientInstanceID,
+  })
+
+  const olderRecord = async (): Promise<
+    { readonly file: string; readonly record: RoleRecord } | undefined
+  > => {
+    const file = roleStateFile(options.stateDirectory, vars.roleTransferFrom ?? identity.id)
+    const record = await readPersistedRole(file).catch(undefinedOnUnparseable)
+    if (record === undefined) return undefined
+    const mayAct = mayActOnRoleRecord(
+      record.client_instance_id,
+      options.clientInstanceID,
+      vars.heldRole !== undefined,
+    )
+    return mayAct ? { file, record } : undefined
+  }
+
+  const own = options.clientInstanceID
+  const handBacks = createRoleHandBacks((release) => roles().unsubscribe(release))
+  const claimEpochs = new Map<string, number | undefined>()
+  const claimKey = (role: string, sessionID: string): string =>
+    `${listenerRoleKey(role)}@${sessionID}`
+
+  const beforeClaim = async (role: string, sessionID: string): Promise<void> => {
+    await handBacks.settle(role, sessionID)
+    claimEpochs.delete(claimKey(role, sessionID))
+  }
+
+  const askForRole = async (
+    input: Omit<SetRoleInput, "clientInstanceID">,
+  ): Promise<RoleClaimAnswer> => {
+    const { role, sessionID } = input
+    await beforeClaim(role, sessionID)
+    const answer = await roles().setRole({ ...input, clientInstanceID: own })
+    if (answer.claimed) claimEpochs.set(claimKey(role, sessionID), answer.holderEpoch)
+    return answer
+  }
+
+  const leftFile = (): string => leftRolesFile(options.stateDirectory, identity.id)
+
+  const readLeft = async (): Promise<readonly LeftRole[]> =>
+    (await readLeftRoles(leftFile()).catch(undefinedOnUnparseable)) ?? []
+
+  const writeLeft = async (left: readonly LeftRole[]): Promise<void> => {
+    if (vars.shuttingDown) return
+    await writeLeftRoles(leftFile(), left)
+  }
+
+  const roleToLeave = (
+    role: string,
+    askedBy: string | undefined,
+    recorded: RoleRecord | undefined,
+  ): LeftRole | undefined => {
+    if (vars.heldRole !== undefined) {
+      if (sameRole(vars.heldRole, role)) return undefined
+      return {
+        role: vars.heldRole,
+        session_id: vars.roleTransferFrom ?? identity.id,
+        left_by: options.clientInstanceID,
+      }
+    }
+    if (recorded === undefined || sameRole(recorded.role, role)) return undefined
+    return {
+      role: recorded.role,
+      session_id: recorded.session_id,
+      left_by: recorded.client_instance_id === askedBy ? askedBy : undefined,
+    }
+  }
+
+  const moveToRole = async (
+    role: string,
+    askedBy: string | undefined,
+    isClaimed: boolean,
+  ): Promise<string | undefined> => {
+    const older = await olderRecord()
+    const left = await readLeft()
+    if (vars.shuttingDown) return undefined
+    const leaves = roleToLeave(role, askedBy, older?.record)
+    const others = left.filter((each) => !sameRole(each.role, role))
+    if (leaves !== undefined) {
+      await writeLeft([...others.filter((each) => !sameRole(each.role, leaves.role)), leaves])
+    } else if (others.length < left.length) await writeLeft(others)
+    const file = roleStateFile(options.stateDirectory, identity.id)
+    await writeRoleRecord(
+      file,
+      isClaimed ? ownRecord(role) : { ...ownRecord(role), client_instance_id: askedBy },
+    )
+    if (leaves !== undefined) endRole({ identity, vars, followedTopics, role: leaves.role })
+    if (isClaimed) holdRole({ identity, vars, followedTopics, role })
+    else vars.heldRole = undefined
+    if (older !== undefined && older.file !== file) await dropRoleRecord(older.file)
+    return leaves?.role
+  }
+
+  let requestedRole: string | undefined
+  let leftFailureReported = false
+  const leftNotGiven = (error: unknown): false => {
+    if (!leftFailureReported) {
+      leftFailureReported = true
+      sessionStderr(
+        `envoy-channel: could not give back a role that this session left (${messageFor(error)}); retrying every heartbeat\n`,
+      )
+    }
+    return false
+  }
+
+  const giveBack = async (left: LeftRole, isWanted: boolean): Promise<boolean> => {
+    const { role, session_id: leftUnder, left_by: leftBy } = left
+    if (leftBy === undefined) {
+      if (leftUnder !== identity.id) return true
+      if (await handBacks.settle(role, leftUnder)) return true
+      const holding = await roles().getRole(role).catch(undefinedOnNotFound)
+      if (holding?.holder !== leftUnder) return true
+      if (vars.shuttingDown) return false
+      const claim = await askForRole({ sessionID: leftUnder, role, soft: true })
+      if (!claim.claimed) return claim.holder !== leftUnder
+      logRoleClaimWarnings(warnOnStderr, role, leftUnder, claim.warnings)
+    }
+    for (const sessionID of isWanted ? [leftUnder] : new Set([leftUnder, identity.id])) {
+      if (vars.shuttingDown) return false
+      await handBacks.send({
+        role,
+        sessionID,
+        leftBy: leftBy ?? own,
+        epoch: (leftBy ?? own) === own ? claimEpochs.get(claimKey(role, sessionID)) : undefined,
+      })
+    }
+    if (leftUnder === identity.id || leftBy !== own) return true
+    if (vars.shuttingDown) return false
+    await deregister(leftUnder)
+    return true
+  }
+
+  const giveBackLeft = async (): Promise<void> => {
+    if (vars.shuttingDown || registry() === undefined) return
+    try {
+      const left = await readLeftRoles(leftFile())
+      if (left.length === 0) return
+      const file = roleStateFile(options.stateDirectory, identity.id)
+      const recorded = await readPersistedRole(file).catch(undefinedOnUnparseable)
+      const wanted = [vars.heldRole, recorded?.role, requestedRole]
+      const owed: LeftRole[] = []
+      for (const each of left) {
+        const isWanted = wanted.some((role) => sameRole(each.role, role))
+        const stays = vars.shuttingDown || (isWanted && each.session_id === identity.id)
+        const mayLand = each.until !== undefined && Date.now() < each.until
+        const isGiven = !stays && (await giveBack(each, isWanted).catch(leftNotGiven))
+        if (!isGiven || mayLand) owed.push(each)
+      }
+      if (owed.length < left.length) await writeLeft(owed)
+      if (owed.length === 0) leftFailureReported = false
+    } catch (error) {
+      leftNotGiven(error)
+    }
+  }
+
+  let restoredRole: string | undefined
+  const holdsOwnRole = (): boolean => vars.heldRole !== undefined && vars.heldRole !== restoredRole
+
+  const noteAskedRole = async (file: string, role: string): Promise<LeftRole | undefined> => {
+    const earlier = await readAskedRole(file).catch(undefinedOnUnparseable)
+    if (
+      earlier !== undefined &&
+      !sameRole(earlier.role, role) &&
+      !sameRole(earlier.role, vars.heldRole) &&
+      mayActOnRoleRecord(earlier.client_instance_id, own, holdsOwnRole())
+    ) {
+      const others = (await readLeft()).filter((each) => !sameRole(each.role, earlier.role))
+      const owed: LeftRole = {
+        role: earlier.role,
+        session_id: earlier.session_id,
+        left_by: earlier.client_instance_id === own ? own : undefined,
+      }
+      await writeLeft([...others, owed])
+    }
+    const leaves = roleToLeave(role, own, (await olderRecord())?.record)
+    await writeRoleRecord(file, { ...ownRecord(role), leaves })
+    requestedRole = role
+    return leaves
+  }
+
+  const takeRole = async (role: string): Promise<void> => {
+    if (vars.shuttingDown) return
+    const isNew = !sameRole(role, vars.heldRole)
+    await moveToRole(role, options.clientInstanceID, true)
+    if (isNew) vars.registrationFailed = false
+    vars.roleTransferFrom = undefined
+    await endRoleWait()
+    await giveBackLeft()
+  }
+
+  const checkMove = ({ role, sessionID, refuseMove }: RoleRequest): void => {
+    if (vars.shuttingDown) throw new RoleClaimStoppingError(role)
+    if (identity.id !== sessionID) {
+      throw new Error(`the session changed before it got the role ${role}, so its own role stays`)
+    }
+    refuseMove()
+  }
+
+  let roleMoves: Promise<unknown> = Promise.resolve()
+  let running: RoleMove | undefined
+
+  const endOlderRegistration = async (older: string): Promise<void> => {
+    await deregister(older).catch((error: unknown) => {
+      sessionStderr(
+        `envoy-channel: could not end the registration of the older session ${older} (${messageFor(error)}); it stays until it lapses\n`,
+      )
+    })
+  }
+
+  const leaveClaimStanding = async (role: string, older: string): Promise<void> => {
+    if (running?.sessionID === older && sameRole(running.role, role)) running.isLeftStanding = true
+    const left = await readLeft()
+    const others = left.filter((each) => !sameRole(each.role, role) || each.session_id !== older)
+    if (others.length < left.length) await writeLeft(others)
+  }
+
+  const claimHeldRole = async (role: string, record?: RoleRecord): Promise<RoleClaimAnswer> => {
+    const { clientInstanceID } = options
+    const client = roles()
+    const sessionID = identity.id
+    const ask = (previousSessionID?: string): Promise<RoleClaimAnswer> =>
+      askForRole({
+        sessionID,
+        role,
+        soft: true,
+        ...(previousSessionID === undefined ? {} : { previousSessionID }),
+      })
+    const answer = await ask(record?.session_id)
+    if (answer.claimed || vars.shuttingDown || answer.holder === UNNAMED_HOLDER) return answer
+    if (answer.holder === sessionID || answer.holder === record?.session_id) return answer
+    const { holder, client_instance_id: heldBy } = await client.getRole(role)
+    const standing: SetRoleResult = { claimed: false, holder }
+    if (vars.shuttingDown || holder === sessionID || !heldBy) return standing
+    if (heldBy !== clientInstanceID && heldBy !== record?.client_instance_id) return standing
+    const moved = await ask(holder)
+    if (vars.shuttingDown) return moved
+    if (moved.claimed) await endOlderRegistration(holder)
+    else if (moved.holder === holder) await leaveClaimStanding(role, holder)
+    return moved
+  }
+
+  const rememberRole = async (
+    role: string,
+    isWanted?: () => boolean,
+    holderEpoch?: number,
+  ): Promise<void> => {
+    claimEpochs.set(claimKey(role, running?.sessionID ?? identity.id), holderEpoch)
+    if (running === undefined) return await takeRole(role)
+    running.isGranted = true
+    checkMove(running)
+    if (isWanted?.() === false) throw new Error(`nothing waits for the role ${role} any more`)
+    await takeRole(role)
+    if (vars.shuttingDown) throw new RoleClaimStoppingError(role)
+  }
+
+  const endFailedMove = async (move: RoleMove, error: unknown): Promise<void> => {
+    const { file, role, sessionID, leaves, isGranted, isLeftStanding } = move
+    requestedRole = undefined
+    if (vars.shuttingDown) return
+    const isOwed = !isLeftStanding && (isGranted || roleClaimMayLand(error))
+    const isSessionLeft = identity.id !== sessionID
+    if (isOwed && (isSessionLeft || !sameRole(role, vars.heldRole))) {
+      const owed: LeftRole = {
+        role,
+        session_id: sessionID,
+        left_by: options.clientInstanceID,
+        until: isGranted ? undefined : Date.now() + LATE_ROLE_CLAIM_MS,
+      }
+      try {
+        const others = (await readLeft()).filter(
+          (each) => !sameRole(each.role, role) && !sameRole(each.role, leaves?.role),
+        )
+        await writeLeft([...others, owed])
+      } catch (failure) {
+        sessionStderr(
+          `envoy-channel: could not save that the role ${role} is to be given back (${messageFor(failure)}); its request stays noted\n`,
+        )
+        return
+      }
+    }
+    await dropRoleRecord(file)
+    if (isGranted || isSessionLeft) await giveBackLeft()
+  }
+
+  const moveRole = <Answer>(
+    request: RoleRequest,
+    claim: (released?: string) => Promise<Answer>,
+  ): Promise<Answer> => {
+    const answer = roleMoves.then(async (): Promise<Answer> => {
+      const file = askedRoleFile(options.stateDirectory, request.sessionID)
+      const leaves = await serialized(async () => {
+        checkMove(request)
+        return await noteAskedRole(file, request.role)
+      })
+      const move: RoleMove = { ...request, file, leaves, isGranted: false, isLeftStanding: false }
+      running = move
+      try {
+        await beforeClaim(request.role, request.sessionID)
+        const claimed = await claim(leaves?.role)
+        requestedRole = undefined
+        await dropRoleRecord(file)
+        return claimed
+      } catch (error) {
+        await serialized(() => endFailedMove(move, error))
+        throw error
+      } finally {
+        running = undefined
+      }
+    })
+    roleMoves = answer.catch(() => undefined)
+    return answer
+  }
+
+  const tellOfRole = (role: string, text: string, sessionID: string): void => {
+    showNotice(text, undefined, sessionID).catch((error: unknown) => {
+      sessionStderr(
+        `envoy-channel: the session could not be told about the role ${role} — ${messageFor(error)}\n`,
+      )
+    })
+  }
+
+  const dropLostRole = async (role: string, file: string): Promise<void> => {
+    if (sameRole(role, vars.heldRole)) vars.heldRole = undefined
+    endRole({ identity, vars, followedTopics, role })
+    await dropRoleRecord(file)
+  }
+
+  const loseRole = async (role: string, holder: string, file: string): Promise<void> => {
+    const sessionID = identity.id
+    const isTold = isToldByTransport(role)
+    await dropLostRole(role, file)
+    if (isTold) return
+    tellOfRole(role, lostRoleText(role, holder), sessionID)
+  }
+
+  const returnToLeftRole = async ({ role, leaves }: AskedRole): Promise<void> => {
+    const older = await olderRecord()
+    if (older === undefined || !sameRole(older.record.role, role)) return
+    if (leaves === undefined) return await dropLostRole(role, older.file)
+    await writeRoleRecord(older.file, {
+      session_id: leaves.session_id,
+      role: leaves.role,
+      client_instance_id: leaves.left_by,
+    })
+  }
+
+  let toldRole: string | undefined
+  const claimAskedRole = async (askedBy: string): Promise<"settled" | "pending" | undefined> => {
+    const file = askedRoleFile(options.stateDirectory, askedBy)
+    const asked = await readAskedRole(file)
+    if (vars.shuttingDown) return "pending"
+    if (
+      asked === undefined ||
+      asked.client_instance_id === options.clientInstanceID ||
+      !mayActOnRoleRecord(asked.client_instance_id, options.clientInstanceID, holdsOwnRole())
+    ) {
+      return undefined
+    }
+    if (registry() === undefined) return "pending"
+    const { role } = asked
+    const sessionID = identity.id
+    const claim = await askForRole({
+      sessionID,
+      role,
+      soft: true,
+      previousSessionID: asked.session_id,
+    })
+    if (vars.shuttingDown) return "pending"
+    if (!claim.claimed && claim.holder !== sessionID) {
+      if (!isToldByTransport(role)) {
+        tellOfRole(
+          role,
+          `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claim.holder} holds it.`,
+          sessionID,
+        )
+      }
+      await returnToLeftRole(asked)
+      await removeRoleRecord(file)
+      return undefined
+    }
+    if (claim.claimed) logRoleClaimWarnings(warnOnStderr, role, sessionID, claim.warnings)
+    const left = await moveToRole(role, asked.client_instance_id, claim.claimed)
+    const released = left ?? asked.leaves?.role
+    if (released !== undefined && toldRole !== role) {
+      toldRole = role
+      const text = heldRoleText(role, released)
+      const { tellGrant } = roles()
+      if (tellGrant === undefined) tellOfRole(role, text, sessionID)
+      else tellGrant(role, text)
+    }
+    if (!claim.claimed) return "pending"
+    await removeRoleRecord(file)
+    return "settled"
+  }
+
+  const restoreRole = async (previousSessionID: string): Promise<RoleOutcome> => {
+    const holdsRole = holdsOwnRole()
+    const restoreHeld = async (): Promise<RoleOutcome> => {
+      try {
+        return await restoreHeldRole(previousSessionID)
+      } finally {
+        restoredRole = holdsRole ? undefined : vars.heldRole
+      }
+    }
+    let settled: RoleOutcome | undefined
+    try {
+      settled = await claimAskedRole(previousSessionID)
+    } catch (error) {
+      await restoreHeld()
+      throw error
+    }
+    settled ??= await restoreHeld()
+    if (settled === "settled") restoredRole = undefined
+    return settled
+  }
+
+  const waitForRole = (role: string, from: string, holder: string): "awaited" => {
+    const { since, isTold } = vars.roleAwaited ?? { since: Date.now(), isTold: false }
+    const isToBeTold = !isTold && Date.now() - since > ROLE_CLAIM_WAIT_MS
+    if (isToBeTold) tellOfRole(role, lostRoleText(role, holder), identity.id)
+    vars.roleAwaited = { role, from, since, isTold: isTold || isToBeTold }
+    return "awaited"
+  }
+
+  const restoreHeldRole = async (
+    previousSessionID: string,
+    awaitedRole?: string,
+  ): Promise<RoleOutcome> => {
     const previousFile = roleStateFile(options.stateDirectory, previousSessionID)
     const persisted = await readPersistedRole(previousFile)
-    if (shuttingDown) return "pending"
+    if (vars.shuttingDown) return "pending"
     if (persisted === undefined) return "settled"
+    if (awaitedRole !== undefined && !sameRole(persisted.role, awaitedRole)) return "settled"
+    if (registry() === undefined) return "pending"
     if (
       !mayActOnRoleRecord(
         persisted.client_instance_id,
         options.clientInstanceID,
-        heldRole !== undefined,
+        vars.heldRole !== undefined,
       )
     ) {
       return "settled"
     }
     const sessionID = identity.id
-    const claim = await options.client.setRole({
-      sessionID,
-      role: persisted.role,
-      soft: true,
-      previousSessionID: persisted.session_id,
-      clientInstanceID: options.clientInstanceID,
-    })
-    // A claim answered after the shutdown began changes nothing here, granted or not.
-    if (shuttingDown) return "pending"
+    const isNative = vars.native?.stands() === true
+    const isLeft = vars.cameFrom !== undefined && persisted.session_id !== sessionID
+    if (isLeft) leftRole = persisted.role
+    const claim = await claimHeldRole(persisted.role, persisted)
+    if (vars.shuttingDown) return "pending"
     if (!claim.claimed) {
-      if (claim.holder === identity.id) return "pending"
-      if (claim.holder !== persisted.session_id) await removeRoleRecord(previousFile)
+      const { holder } = claim
+      if (holder === sessionID) return "pending"
+      const isUnnamed = isNative && holder === UNNAMED_HOLDER
+      if (isLeft && (isUnnamed || holder === persisted.session_id)) {
+        if (sameRole(persisted.role, vars.heldRole)) {
+          vars.heldRole = undefined
+          endRole({ identity, vars, followedTopics, role: persisted.role })
+        }
+        const named = isUnnamed ? holder : previousSessionID
+        return waitForRole(persisted.role, previousSessionID, named)
+      }
+      if (holder !== persisted.session_id) await loseRole(persisted.role, holder, previousFile)
       return "settled"
     }
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
-    heldRole = persisted.role
+    holdRole({ identity, vars, followedTopics, role: persisted.role })
     const currentFile = roleStateFile(options.stateDirectory, identity.id)
+    await writeRoleRecord(currentFile, ownRecord(persisted.role))
     if (previousFile !== currentFile) await removeRoleRecord(previousFile)
-    await writeRoleRecord(currentFile, persisted.role)
     return "settled"
   }
 
-  let regained: RoleRegainHook | undefined
-  /** Runs `regained` off the heartbeat's chain: it is a daemon round trip this side cannot bound,
-   * and every registry write queued behind the tick would wait on it. */
   const fireRegained = (role: string, reason: RoleRegainReason): void => {
-    const hook = regained
+    const hook = vars.regained
     if (hook === undefined) return
     void Promise.resolve()
       .then(() => hook(role, reason))
@@ -1750,28 +5299,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       })
   }
 
-  /** Whether a failure to refresh the role record has been reported since the last success. */
   let roleRefreshFailureReported = false
-  /**
-   * Marks the role record of a holder the heartbeat has just confirmed, so its mtime is the last
-   * time this session was seen holding the role, which is what `pruneStaleSessionRoles`'s age
-   * rule takes it for: nothing else touches the record of a session that keeps its role, and
-   * without this the sweep expires a live holder's only way back to it.
-   *
-   * A timestamp touch and not a rewrite: the record's content has not changed, and an atomic
-   * rewrite would leave a temporary file beside it in `roles/` every two minutes. Best-effort,
-   * because a state directory that cannot be written must not cost the session its heartbeat;
-   * the record it could not touch is still there to restore from until the sweep's age.
-   */
   const refreshRoleRecord = async (): Promise<void> => {
-    // Through the write gate (`writeRoleRecord`): a stopping session touches no record.
-    if (shuttingDown) return
+    if (vars.shuttingDown) return
     const roleFile = roleStateFile(options.stateDirectory, identity.id)
     try {
       await touchStateFile(roleFile)
       roleRefreshFailureReported = false
     } catch (error) {
-      // Said once per failure run: every heartbeat retries it.
       if (!roleRefreshFailureReported) {
         roleRefreshFailureReported = true
         sessionStderr(
@@ -1781,340 +5316,682 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
   }
 
-  /**
-   * Re-establishes this session as the live holder of the role it holds, on every heartbeat.
-   * `afterOutage`: the last tick's registration failed, so a holder the listener still names may
-   * have been answered "no holder" meanwhile.
-   *
-   * The lookup confirms the role only when it names this session *and* this process
-   * (`roleHeldBy`, the one rule both clients read): a claim standing under this very session id
-   * that another process made is not this one's to renew, and reading it as confirmation is how
-   * a lane kept heartbeating while a continuation's claim held the role and then lapsed
-   * (dispatch://INFRA-783). Anything else is claimed again, soft.
-   *
-   * A refusal naming a different session ends the role here: that session holds it, and this
-   * one's record is the only thing that would claim otherwise, so it goes. A refusal naming this
-   * session is the standing claim of another process under this id, which the listener grants
-   * the moment that process stops renewing it; the role and its record stay, and the next
-   * heartbeat asks again. The record's mtime is refreshed as it is on a confirmed holder, so the
-   * age sweep never expires a record this process is still pressing a claim for.
-   *
-   * A shutdown that begins during the read or the claim ends the re-assertion there (R24 of
-   * dispatch://INFRA-3589): no claim goes out after it, no record changes, and no regain hook
-   * runs, since the DELETE follows and no heartbeat renews what this would do.
-   */
   const reassertRole = async (afterOutage: boolean): Promise<void> => {
-    if (heldRole === undefined) return
-    const role = heldRole
-    const holding = await options.client.getRole(role).catch(undefinedOnNotFound)
-    if (shuttingDown) return
+    if (vars.heldRole === undefined) return
+    const client = registry()
+    if (client === undefined) return
+    if (vars.native !== undefined && vars.roleTransferFrom !== undefined) return
+    const role = vars.heldRole
+    const holding = await client.getRole(role).catch(undefinedOnNotFound)
+    if (vars.shuttingDown) return
     if (roleHeldBy(holding, identity.id, options.clientInstanceID)) {
       await refreshRoleRecord()
-      if (afterOutage && !shuttingDown) fireRegained(role, "reregistered")
+      if (afterOutage && !vars.shuttingDown) fireRegained(role, "reregistered")
       return
     }
     const sessionID = identity.id
-    const result = await options.client.setRole({
-      sessionID,
-      role,
-      soft: true,
-      clientInstanceID: options.clientInstanceID,
-    })
-    if (shuttingDown) return
+    const result = await claimHeldRole(role)
+    if (vars.shuttingDown) return
     if (!result.claimed) {
-      if (result.holder !== identity.id) {
-        heldRole = undefined
-        await removeRoleRecord(roleStateFile(options.stateDirectory, identity.id))
-        return
-      }
-      await refreshRoleRecord()
+      const { holder } = result
+      if (holder === sessionID) await refreshRoleRecord()
+      else await loseRole(role, holder, roleStateFile(options.stateDirectory, sessionID))
       return
     }
     logRoleClaimWarnings(warnOnStderr, role, sessionID, result.warnings)
     fireRegained(role, "reclaimed")
   }
 
-  /** Whether a failure to take back the queued role has been reported since the last success. */
-  let roleTransferFailureReported = false
-  /**
-   * Best-effort, unlike `syncRegisteredInterests` behind it on the heartbeat. A failed transfer
-   * keeps its own retry, `roleTransferFrom`, which this clears only once `restoreRole` answers
-   * that the record is settled; a throw would add nothing to that and would end the tick
-   * before the interests reconciliation, on every tick for as long as the failure lasts — a
-   * resumed session would never adopt its subscriptions and a registry-side unsubscribe that
-   * failed would never be cleared. The session works without its role meanwhile; it does not
-   * work without its interests, whose read has no queue of its own and needs the failed tick,
-   * its report and its retry.
-   */
+  const hasRoleRecord = async (sessionId: string): Promise<boolean> => {
+    const { stateDirectory } = options
+    const recorded = await readPersistedRole(roleStateFile(stateDirectory, sessionId))
+    if (recorded !== undefined) return true
+    return (await readAskedRole(askedRoleFile(stateDirectory, sessionId))) !== undefined
+  }
+
+  const threadsLeft = async (left: string): Promise<readonly string[]> => {
+    const threads: string[] = []
+    let thread: string | undefined = left
+    while (thread !== undefined && !threads.includes(thread)) {
+      threads.push(thread)
+      if (vars.cameFrom === undefined || (await hasRoleRecord(thread))) break
+      thread = await readLeftSession(options.stateDirectory, thread)
+    }
+    return threads
+  }
+
+  const leftSession = async (): Promise<string | undefined> => {
+    const { cameFrom: left } = vars
+    if (left === undefined) return undefined
+    if (vars.heldRole !== undefined) {
+      await endRoleWait()
+      return undefined
+    }
+    const { hostRecords } = options
+    if (hostRecords !== undefined && "leaves" in hostRecords) {
+      for (const thread of await threadsLeft(left)) {
+        const recorded = await readPersistedRole(roleStateFile(options.stateDirectory, thread))
+        await hostRecords.leaves?.(thread, identity.id, recorded?.role)
+      }
+    }
+    return left
+  }
+
+  const askAwaitedRole = async ({ role, from, isTold }: AwaitedRole): Promise<RoleOutcome> => {
+    const outcome = await restoreHeldRole(from, role)
+    if (isTold && sameRole(role, vars.heldRole)) {
+      tellOfRole(role, heldRoleText(role, undefined), identity.id)
+    }
+    return outcome
+  }
+
+  const restoreFrom = async (from: string): Promise<RoleOutcome> => {
+    const source = (await threadsLeft(from)).at(-1) ?? from
+    const outcome = await restoreRole(source)
+    const left = outcome === "settled" && from === identity.id ? await leftSession() : undefined
+    vars.roleTransferFrom = outcome === "pending" ? source : left
+    return left === undefined ? outcome : await restoreFrom(left)
+  }
+
   const transferRole = async (): Promise<void> => {
-    const from = roleTransferFrom
-    if (from === undefined) return
+    const { roleTransferFrom: from, roleAwaited: awaited } = vars
+    if (from === undefined && awaited === undefined) return
     try {
-      roleTransferFrom = (await restoreRole(from)) === "pending" ? from : undefined
-      roleTransferFailureReported = false
+      let outcome: RoleOutcome | undefined
+      if (from !== undefined) outcome = await restoreFrom(from)
+      else if (awaited !== undefined) outcome = await askAwaitedRole(awaited)
+      if (outcome === "settled") await endRoleWait()
+      vars.roleTransferFailureReported = false
     } catch (error) {
-      // A failure once the shutdown has begun is said nowhere (the tell gate): no heartbeat
-      // retries it. `roleTransferFrom` is untouched, so the next heartbeat asks again.
-      // Said once per failure run.
-      if (!roleTransferFailureReported) {
-        roleTransferFailureReported = true
+      if (!vars.roleTransferFailureReported) {
+        vars.roleTransferFailureReported = true
         sessionStderr(
-          `envoy-channel: could not take back the role held by ${from} (${messageFor(error)}); retrying every heartbeat\n`,
+          `envoy-channel: could not take back the role held by ${from ?? awaited?.from} (${messageFor(error)}); retrying every heartbeat\n`,
         )
       }
     }
   }
 
-  /**
-   * Claude Code mints a new session id on `/clear` while this process keeps the
-   * one it was spawned with; the SessionStart hook writes the current id for our
-   * shared parent process, and we move every binding to it. The new direct
-   * subject is consumed before anything is advertised under the new id, and the
-   * old one leaves the topic list before the first registration under it. Runs
-   * only inside `serialized`.
-   *
-   * A `/clear` waits while the connection is closed for good and not yet replaced and set up
-   * (`connectionLost`, which the replacement's own step in the chain clears, `reopenFor`): until
-   * then the new id's relay can be neither moved to its credential nor subscribed, so the new id's
-   * registration would be refused after the identity had already moved, and the handoff would end
-   * there, half done and never reported. A heartbeat queued in the chain can run after the
-   * replacement has connected and before that set-up. The check follows the read of the handoff
-   * file: the connection can close for good, and its replacement connect, while that read is
-   * awaited, and only a check after it sees the loss. The next heartbeat after the set-up adopts
-   * the `/clear`.
-   *
-   * The deregistration of the old id carries this process's client instance id, so the listener
-   * removes that entry only while it is still this instance's: a later process that resumed the
-   * old session id and registered it keeps its registration, and this handoff takes nothing
-   * from it.
-   */
-  const adoptHandoff = async (): Promise<void> => {
-    if (handoffFile === undefined) return
+  return {
+    rememberRole,
+    moveRole,
+    giveBackLeft,
+    restoreRole,
+    leftSession,
+    reassertRole,
+    transferRole,
+    awaitsRole,
+  }
+}
+
+type RoleRecordPart = ReturnType<typeof installRoleRecord>
+
+interface RoleTransferContext {
+  readonly vars: Pick<ChannelSessionState, "roleTransferFrom" | "roleAwaited">
+  readonly previous: string
+}
+
+function noteRoleTransfer(context: RoleTransferContext): void {
+  const { vars, previous } = context
+  vars.roleTransferFrom ??= previous
+  vars.roleAwaited = undefined
+}
+
+function installSessionAdoption(
+  options: DispatchSessionOptions,
+  scope: ChannelSetupPart & TurnRestorePart & RelayPart,
+  vars: ChannelSessionState,
+) {
+  const {
+    identity,
+    userTopics,
+    retireRecords,
+    handoffFile,
+    sessionBefore,
+    deregister,
+    restoreTurns,
+    closingRelays,
+    closeRelay,
+    followedTopics,
+    inboundOutage,
+    ledger,
+    topicTurns,
+  } = scope
+  const adoptHandoff = async (): Promise<string | undefined> => {
+    if (handoffFile === undefined) return undefined
     const next = await readSessionHandoff(handoffFile)
-    if (next === undefined || next === identity.id) return
-    if (connectionLost !== undefined) return
+    if (next === undefined || next === identity.id) return undefined
+    const { native } = vars
+    if (native === undefined && vars.connectionLost !== undefined) return undefined
     const previous = identity.id
-    const previousSubject = directSubject
+    const { hostRecords } = options
+    if (hostRecords !== undefined && "leaves" in hostRecords) {
+      await hostRecords.leaves?.(previous, next, vars.heldRole)
+    }
+    const isEnded =
+      native !== undefined && (await options.native?.startsNew?.(previous, next)) === true
+    const isResumed = vars.sessionEnd !== undefined && vars.sessionEnd !== "clear"
+    const cameFrom = isResumed ? undefined : await sessionBefore(next)
+    const isFork = (await readForkedFrom(handoffFile, next)).includes(previous)
     const nextSubject = legacyAgentSubject(next)
     followedTopics.follow(nextSubject)
     try {
-      // Bounded: this runs inside the registry chain, and a flush on a stalled NATS
-      // connection never settles, which would hold every later write and shutdown.
-      await withTimeout(
-        connection.flush(),
-        options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
-        "flushing NATS",
-      )
-      // A stop that began during the flush ends the handoff here (R24 of dispatch://INFRA-3589):
-      // the identity stays the old id, which the stop's own DELETE removes, and nothing is
-      // deleted, registered or said for the new one.
-      if (shuttingDown) {
-        followedTopics.unfollow([nextSubject])
-        return
+      if (native === undefined) {
+        await withTimeout(
+          vars.connection.flush(),
+          options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
+          "flushing NATS",
+        )
       }
-      // The old id's own registration first: one still on the wire writes the record back after
-      // this DELETE, and the id Claude Code has left stays registered with nothing heartbeating
-      // it.
+      if (vars.shuttingDown) {
+        followedTopics.unfollow([nextSubject])
+        return undefined
+      }
       await deregister(previous)
     } catch (error) {
-      // The session stays on the old id until a later tick retries, so the new
-      // subject leaves the topic list; otherwise the next registration would
-      // advertise it under the old id.
       followedTopics.unfollow([nextSubject])
       throw error
     }
-    // A stop that began while the old id's DELETE waited is read here too. That DELETE removed
-    // the record of the id the identity still names, which is what the stop's own DELETE does,
-    // and the handoff moves nothing more.
-    if (shuttingDown) {
+    if (vars.shuttingDown) {
       followedTopics.unfollow([nextSubject])
-      return
+      return undefined
     }
+    const leaving = vars.recorded
+    const leavingState = vars.stateWriter
+    void ledger.leave()
+    if (!isFork) {
+      userTopics.clear()
+      topicTurns.forgetFollowTimes()
+    }
+    vars.isForkUnsaved = isFork
+    followedTopics.unfollow([])
+    for (const topic of [nextSubject, ...userTopics]) followedTopics.follow(topic)
+    vars.unopened = undefined
+    vars.ledgerBound = undefined
+    vars.sessionLeft.resolve()
+    vars.sessionLeft = Promise.withResolvers<void>()
+    vars.stateWriter = undefined
+    if (options.hostRecords !== undefined) {
+      vars.recorded = undefined
+      vars.recordDelivery = undefined
+      vars.tellUntold = undefined
+      vars.removals?.end()
+      vars.removals = undefined
+    }
+    const moved = Promise.withResolvers<void>()
+    const isCleared =
+      vars.sessionEnd === "clear" || (options.notesEveryMove !== true && cameFrom === previous)
+    vars.resumed = isResumed ? next : undefined
+    if (!isCleared) {
+      vars.cleared?.moved()
+      vars.cleared = undefined
+    }
+    if (isCleared && leaving !== undefined) {
+      vars.cleared = { records: leaving, moved: moved.resolve }
+    } else moved.resolve()
+    vars.sessionEnd = undefined
     identity.set(next)
+    vars.cameFrom = cameFrom
+    inboundOutage.sessionChanged()
+    noteRoleTransfer({ vars, previous })
+    vars.shortRegistryKeys = undefined
+    if (native !== undefined) options.native?.useStream(NO_CONNECTION)
     options.adopted?.(previous, next)
-    // The last call for the old id has been made (its deregistration above; the role moves to
-    // the new id under the new id's own credential, `restoreRole`), so the key pair and
-    // renewing token it traded under go with it rather than renewing for the life of this
-    // process, which `/clear` would otherwise add one of per session.
-    forgetBrokerSession(previous)
-    directSubject = nextSubject
-    // The old relay closes before moving credentials. Registration retries a failed move,
-    // even though the identity already names the new session, and only then opens its relay.
+    vars.directSubject = nextSubject
     closeRelay()
-    handoffDeliveryPending = true
-    // `unfollow` only takes the subject out of the topic list a registration carries: nothing is
-    // subscribed per topic, so there is nothing to drain and nothing to wait for.
-    followedTopics.unfollow([previousSubject])
-    // The new id takes a record of its own: an attempt the old id handled is the old id's, and
-    // the rows of a conversation a `/clear` ended name nothing in the new one.
+    if (native !== undefined) {
+      vars.connection = NO_CONNECTION
+      vars.connectionLost = undefined
+    } else vars.handoffDeliveryPending = true
+    const retire = (): void => {
+      if (leaving === undefined) return
+      void Promise.resolve(closingRelays.get(previous)?.closed)
+        .then(() => leavingState?.idle())
+        .then(() => moved.promise)
+        .then(() => retireRecords(leaving))
+        .catch(() => retireRecords(leaving))
+    }
+    if (native === undefined) retire()
+    else native.leave(isCleared || isEnded ? { role: vars.heldRole } : undefined, retire)
+    const left = vars.replayWriters.get(previous)
+    void left?.idle().then(() => {
+      if (vars.stateWriter === left || vars.replayWriters.get(previous) !== left) return
+      vars.replayWriters.delete(previous)
+    })
+    if (!closingRelays.has(previous)) forgetBrokerSession(previous)
     await restoreTurns()
-    roleTransferFrom ??= previous
-    await register()
-    await transferRole()
-    sessionStderr(`envoy: session id changed ${previous} -> ${next}; re-registered\n`)
+    return previous
   }
 
-  /** Set by the first read `syncRegisteredInterests` completes, never cleared. */
-  let interestsRead = false
+  return { adoptHandoff }
+}
 
-  /**
-   * Brings the registry entry and the topic set this session registers into line
-   * with each other. The first successful read adopts every topic the entry lists;
-   * every later read subtracts every topic the entry lists that
-   * `followedTopics.topics()` no longer names.
-   *
-   * Subtracting is safe only while `followedTopics.topics()` is authoritative for
-   * this session, so both windows where it is not are checked after the read,
-   * together, because both open while the read is in flight. `interestsRead` is
-   * false until a read has succeeded, when the set holds only the direct subject
-   * while the entry legitimately holds more. `shuttingDown` is set as teardown
-   * begins, and `close()` empties the topic list in that same synchronous step,
-   * so a shutdown landing mid-read would leave an emptied list looking like total
-   * drift. Neither is read before the await: the early return at the top only
-   * saves a round trip, and guards nothing.
-   *
-   * The drift filter names the direct subject even though `followed` covers it in
-   * every state this can subtract in — it is followed before the first
-   * registration, and `adoptHandoff` follows the new subject before assigning it.
-   * That redundancy is deliberate, because it is not what the reasoning costs if
-   * it is ever wrong again: an empty topic set makes the listener delete the whole
-   * entry (`removeInterestTopics` calls `deleteInterest`), where a followed topic
-   * slipping through loses one topic.
-   *
-   * A 404 completes the read: it is the genuinely-new-session case, and the
-   * topic set is already complete. Any other failure leaves `interestsRead` false
-   * and the next heartbeat adopts again, so a permanent outage means the entry is
-   * never reconciled. That is the correct direction, because nothing undoes a
-   * wrong subtraction: `unregisterSession` deletes only the sessions row, so a
-   * stripped entry stands until `Registry.Reap` and is what a `--resume` inside
-   * that window reads back. The listener refuses the same inference from the other
-   * side of the wire — `mergeForUpsert` (packages/envoy/internal/store/kv.go)
-   * merges and never removes because a transient read once truncated a live
-   * subscription out of durable state.
-   *
-   * Reading live state each heartbeat, rather than replaying a topic list a
-   * failure was recorded against, is what keeps a topic re-followed since a failed
-   * removal from being stripped again, and keeps one topic's registry outage from
-   * blocking any other: there is no per-topic queue, only this session's own entry.
-   *
-   * Runs inside `serialized` from the heartbeat, so it never races a concurrent
-   * registration; the startup call runs before the first one is queued.
-   * Quiet only at startup, where the caller swallows a failed read; from the
-   * heartbeat an outage is what the heartbeat's own report exists to surface.
-   */
-  const syncRegisteredInterests = async (): Promise<void> => {
-    if (shuttingDown) return
-    const registry = await options.client.getInterest(identity.id).catch(undefinedOnNotFound)
-    if (shuttingDown) return
-    if (!interestsRead) {
-      for (const topic of registry?.topics ?? []) {
-        if (topic === directSubject || topic.startsWith(ROLE_TOPIC_PREFIX)) continue
-        userTopics.add(topic)
-        followedTopics.follow(topic)
+interface StartRoleContext {
+  readonly identity: Pick<SessionIdentity, "id">
+  readonly vars: Pick<ChannelSessionState, "roleTransferFrom" | "roleTransferFailureReported">
+  readonly restoreRole: RoleRecordPart["restoreRole"]
+  readonly leftSession: RoleRecordPart["leftSession"]
+  readonly sessionStderr: (line: string) => void
+}
+
+async function restoreStartRole(context: StartRoleContext): Promise<void> {
+  const { identity, vars, restoreRole, leftSession, sessionStderr } = context
+  try {
+    const outcome = await restoreRole(identity.id)
+    if (outcome === "pending") vars.roleTransferFrom = identity.id
+    else if (outcome === "settled") vars.roleTransferFrom = await leftSession()
+  } catch (error) {
+    if (error instanceof UnparseableRoleRecordError) {
+      sessionStderr(`envoy-channel: ${messageFor(error)}; the session starts without a role\n`)
+    } else {
+      vars.roleTransferFrom = identity.id
+      vars.roleTransferFailureReported = true
+      sessionStderr(
+        `envoy-channel: could not restore the role (${messageFor(error)}); the next heartbeat retries\n`,
+      )
+    }
+  }
+}
+
+interface HandoffPruneContext {
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
+}
+
+function staleHandoffPrune(context: HandoffPruneContext): () => Promise<void> {
+  const { options } = context
+  return () => pruneStaleSessionHandoffs(options.stateDirectory)
+}
+
+interface DispatchPruneContext {
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
+}
+
+function staleDispatchPrunes(context: DispatchPruneContext): readonly (() => Promise<void>)[] {
+  const { options } = context
+  return [
+    () => pruneStaleSessionNotices(options.stateDirectory),
+    () => pruneStaleSessionTitles(options.stateDirectory),
+    () => pruneStaleSessionTurns(options.stateDirectory),
+  ]
+}
+
+interface RolePruneContext {
+  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
+  readonly identity: Pick<SessionIdentity, "id">
+}
+
+function staleRolePrune(context: RolePruneContext): () => Promise<void> {
+  const { options, identity } = context
+  return () => pruneStaleSessionRoles(options.stateDirectory, identity.id)
+}
+
+interface HandoffWatchContext {
+  readonly handoffFile: string | undefined
+  readonly requestHeartbeat: () => void
+}
+
+function watchHandoffFile(context: HandoffWatchContext): () => void {
+  const { handoffFile, requestHeartbeat } = context
+  const handoffFileChanged = (current: Stats): void => {
+    if (current.ino !== 0) requestHeartbeat()
+  }
+  if (handoffFile !== undefined) {
+    watchFile(handoffFile, { interval: HANDOFF_POLL_MS }, handoffFileChanged)
+    requestHeartbeat()
+  }
+  return () => {
+    if (handoffFile !== undefined) unwatchFile(handoffFile, handoffFileChanged)
+  }
+}
+
+interface RoleRegainContext {
+  readonly vars: Pick<ChannelSessionState, "regained">
+  readonly hook: RoleRegainHook
+}
+
+function rememberRegainHook(context: RoleRegainContext): void {
+  const { vars, hook } = context
+  vars.regained = hook
+}
+
+interface TurnEventContext extends TurnRoutingContext {
+  readonly vars: Pick<ChannelSessionState, "recordRouting" | "routing" | "sessionEnd">
+  readonly event: ModEvent
+}
+
+function observeTurnEvent(context: TurnEventContext): void {
+  const { vars, event } = context
+  if (event.kind === "session-end") vars.sessionEnd = event.reason
+  const routing = vars.recordRouting ?? vars.routing
+  routing?.router.observe(event)
+}
+
+interface TurnRowContext extends TurnRoutingContext {
+  readonly row: string
+}
+
+function turnMessageOf(context: TurnRowContext): string | undefined {
+  return routedTurnState(context)?.messageOf(context.row)
+}
+
+interface NativeHostScope extends ChannelSetupPart, RelayPart, RecordRestorePart {
+  readonly removalFollows: () => ChannelSessionLater["removalFollows"]
+  readonly adoptRegisteredInterests: () => Promise<void>
+  readonly requestHeartbeat: () => void
+  readonly watchConnection: (connection: ChannelConnection) => void
+  readonly awaitsRole: RoleRecordPart["awaitsRole"]
+}
+
+function nativeChannelHost(
+  options: DispatchSessionOptions,
+  native: NativeSessionOptions,
+  scope: NativeHostScope,
+): NativeChannelHost {
+  const { vars, identity, sessionStderr, deliveryReply, userTopics, followedTopics } = scope
+  const { closingRelays, ledger, refusedFollows, watchConnection } = scope
+  const log = (line: string): void => sessionStderr(`envoy-channel: ${line}\n`)
+  return {
+    native,
+    session: () => identity.id,
+    clientInstanceID: options.clientInstanceID,
+    directory: () => identity.directory,
+    listener: options.client,
+    clockOffset: () => options.clockOffset?.(),
+    presence(sessionID, takes) {
+      const label = machineLabel()
+      return {
+        protocol: ENVOY_PRESENCE_PROTOCOL,
+        session_id: sessionID,
+        client_instance_id: options.clientInstanceID,
+        instance_missing: false,
+        plugin: options.pluginName,
+        plugin_version: options.pluginVersion,
+        machine_id: machineID(),
+        host: machineID(),
+        ...(label === undefined ? {} : { machine_label: label }),
+        dir: identity.directory,
+        title: options.title?.(sessionID) ?? "",
+        capabilities: takes,
       }
-      interestsRead = true
+    },
+    harness: (runtime, stopEnds) =>
+      native.harness({
+        runtime,
+        notifier: options.notifier,
+        turns: () => (vars.recorded === runtime ? vars.recordRouting?.router : undefined),
+        stopEnds,
+        reply: deliveryReply,
+        dispatch: async (ms) => await options.dispatch?.(ms),
+        listed(rendered, handled) {
+          if (vars.recorded === runtime) {
+            vars.recordDelivery?.listed(rendered, handled, runtime.now())
+          }
+        },
+        warn: (refusal) => log(acceptRefused(refusal)),
+      }),
+    removals: () => ({
+      ...scope.removalFollows(),
+      dispatch: async (ms) => await options.dispatch?.(ms),
+      followed: userTopics,
+      async takeOut(topics) {
+        scope.removalFollows().drop(topics)
+      },
+      log,
+    }),
+    recordOf: native.recordOf ?? scope.recordOf,
+    left: async (sessionID) =>
+      vars.resumed === sessionID ? [] : await readLeftSessions(options.stateDirectory, sessionID),
+    async openRelay(runtime, link) {
+      await vars.replayWriters.get(link.sessionId)?.idle()
+      const view = await runtime.read()
+      const replay = claudeRecordReplay(view)
+      const check = (): void => {
+        link.given.signal.throwIfAborted()
+        if (vars.shuttingDown || vars.recorded !== runtime) {
+          throw new Error("the session changed before its relay opened")
+        }
+      }
+      check()
+      const state = scope.followRecords(runtime, view, replay)
+      vars.connection = link.connection
+      vars.connectionLost = undefined
+      ledger.restore(replay)
+      vars.ledgerBound = link.sessionId
+      await scope.adoptRegisteredInterests()
+      check()
+      scope.openRelay(
+        { sessionID: link.sessionId, state, snapshot: consumerSnapshot(replay) },
+        followedTopics.topics().filter((topic) => topic !== vars.directSubject),
+        link,
+      )
+      watchConnection(link.connection)
+      link.given.connection(true)
+      native.useStream(link.connection)
+    },
+    async closeRelay(link) {
+      if (vars.connection === link.connection) {
+        scope.closeRelay(true)
+        vars.removals?.end()
+        vars.removals = undefined
+        vars.connection = NO_CONNECTION
+        vars.connectionLost = undefined
+      }
+      const closing = closingRelays.get(link.sessionId)?.closed
+      if (closing !== undefined) await settledWithin(closing, STOP_ANSWERS_WAIT_MS)
+      link.stop()
+      await closeUnstartedConnection(link.connection)
+    },
+    began: scope.takeOverFollows,
+    ended(topics) {
+      refusedFollows.refuse(topics, NO_LONGER_LISTED)
+      scope.endFollows(topics)
+    },
+    knownTopics: () => vars.stateWriter?.knownTopics?.() ?? [],
+    asked: () => userTopics.asked(),
+    asks: (names) => void userTopics.ask(names),
+    pathMoved: scope.requestHeartbeat,
+    awaitsRole: ({ project, role }) => scope.awaitsRole(roleClaimKey(project, role)),
+    async tell(runtime, delivery, error) {
+      const told = await runtime.answer(delivery, { error }, (client) =>
+        deliveryReply(delivery, { error }, runtime.binding.sessionId, client),
+      )
+      if ("refused" in told) throw new Error(told.refused)
+    },
+    tellUntold: () => void vars.tellUntold?.(),
+    log,
+  }
+}
+
+interface DispatchIdleContext {
+  readonly routers: PersonTurnSetup["routers"]
+  readonly landing: PersonTurnSetup["landing"]
+}
+
+function* dispatchIdles(context: DispatchIdleContext): Generator<Promise<void>> {
+  const { routers, landing } = context
+  for (const router of routers) yield router.idle()
+  yield landing.idle()
+}
+
+export async function startChannelSession(options: DispatchSessionOptions): Promise<ChannelSession>
+export async function startChannelSession<Host extends object, Mod>(
+  options: DispatchSessionOptions & { readonly claudeStop?: Host },
+  turnStopParts: ChannelTurnStopParts<Host, Mod>,
+): Promise<ChannelSession>
+export async function startChannelSession<Host extends object = never, Mod = never>(
+  options: DispatchSessionOptions & { readonly claudeStop?: Host },
+  turnStopParts?: ChannelTurnStopParts<Host, Mod>,
+): Promise<ChannelSession> {
+  const later = {} as ChannelSessionLater
+  const channelSetupPart = installChannelSetup(options, later, turnStopParts)
+  const { vars } = channelSetupPart
+  const turnRestorePart = installTurnRestore(options, channelSetupPart, vars, later)
+  const relayPart = installRelay(options, channelSetupPart, vars, later)
+  const recordRestorePart = installRecordRestore(
+    options,
+    { ...channelSetupPart, ...turnRestorePart },
+    vars,
+    later,
+  )
+  const deliveryOpeningPart = installDeliveryOpening(
+    options,
+    { ...channelSetupPart, ...relayPart, ...recordRestorePart },
+    vars,
+    later,
+  )
+  const roleRecordPart = installRoleRecord(options, { ...channelSetupPart, ...relayPart }, vars)
+  const sessionAdoptionPart = installSessionAdoption(
+    options,
+    { ...channelSetupPart, ...turnRestorePart, ...relayPart },
+    vars,
+  )
+  const {
+    identity,
+    lostConnections,
+    watchedConnections,
+    userTopics,
+    topicTurns,
+    sessionStderr,
+    landing,
+    routers,
+    closeRecords,
+    endRecords,
+    delivery,
+    turnStopLifetime,
+    turnStop,
+    handoffFile,
+    sessionBefore,
+    serialized,
+    shutdownSettleMs,
+    deregister,
+    displayPendingGap,
+    ledger,
+    registeredInterests,
+    adoptRegisteredInterests,
+    openDelivery,
+    restoreTurns,
+    closingRelays,
+    subscribeAgain,
+    resubscribeRelay,
+    closeRelay,
+    renewRelayEpoch,
+    followedTopics,
+    refusedFollows,
+    takeSavedFollows,
+    dropFromTopicsAndRegistry,
+    releaseAtListener,
+    registry,
+    registryOrNone,
+    withoutPath,
+    inboundOutage,
+    registrations,
+    rememberRole,
+    moveRole,
+    giveBackLeft,
+    restoreRole,
+    leftSession,
+    reassertRole,
+    transferRole,
+    awaitsRole,
+    adoptHandoff,
+  } = {
+    ...channelSetupPart,
+    ...turnRestorePart,
+    ...relayPart,
+    ...deliveryOpeningPart,
+    ...roleRecordPart,
+    ...sessionAdoptionPart,
+  }
+  let reopening = false
+  let shutdownStarted = false
+  let endHeartbeats = (): void => undefined
+  const endTraffic = (): void => {
+    vars.shuttingDown = true
+    vars.removals?.end()
+    endHeartbeats()
+    registrations.stop()
+    closeRelay()
+  }
+  later.replaced = (reason) => {
+    if (vars.replaced) return
+    vars.replaced = true
+    sessionStderr(
+      `envoy-channel: this session receives nothing more here: another process has it now (${reason})\n`,
+    )
+    endTraffic()
+    void closeRecords()
+    options.replaced?.()
+  }
+
+  let areInterestsAdopted = options.hostRecords !== undefined
+  const syncRegisteredInterests = async (): Promise<void> => {
+    if (!areInterestsAdopted) {
+      await adoptRegisteredInterests()
+      areInterestsAdopted = true
       return
     }
-    if (registry === undefined) return
-    const followed = new Set(followedTopics.topics())
-    const drifted = registry.topics.filter(
-      (topic) =>
-        topic !== directSubject && !topic.startsWith(ROLE_TOPIC_PREFIX) && !followed.has(topic),
+    const registered = await registeredInterests()
+    if (registered === undefined) return
+    const { drifted, isListRead, state, exactShortKeys, shortReleases } = registered
+    const released = releasedOnResume(shortReleases, state, userTopics)
+    const gone = [...(isListRead ? drifted : []), ...released]
+    topicTurns.remove(
+      gone.filter((topic) => !topicForms(topic).some((form) => userTopics.has(form))),
     )
-    if (drifted.length === 0) return
-    await options.client.unsubscribe({
-      sessionID: identity.id,
-      topics: drifted,
-      clientInstanceID: options.clientInstanceID,
-    })
+    await releaseAtListener(gone, exactShortKeys, state.unreleasedShortKeys)
   }
 
-  // One tick at a time, and at most one pending behind it. `serialized` already
-  // orders the registry writes across ticks; what these two flags buy is
-  // coalescing — a tick requested while one runs (a handoff file written
-  // mid-tick) runs once, straight after.
   let heartbeatInFlight = false
   let heartbeatRequested = false
   let outageReported = false
-  // Set only by a failed registration, never by a failed role check after it: the listener answers
-  // "no holder" for a session whose registry entry lapsed, and only that warrants a
-  // `"reregistered"` regain. Cleared once a whole tick has succeeded.
-  let registrationFailed = false
-  // Whether the one extra call a failed tick buys is already owed, and how to drop it: armed by
-  // a failed interval tick, spent by the call it schedules, and cleared by a tick that succeeds
-  // or by shutdown.
-  let retryArmed = false
-  let dropRetry: (() => void) | undefined
-  const scheduleRetry: NonNullable<ChannelSessionOptions["scheduleRetry"]> =
-    options.scheduleRetry ??
-    ((run, delayMs) => {
-      const timer = setTimeout(run, delayMs)
-      return () => {
-        clearTimeout(timer)
-      }
-    })
-  const clearRetry = (): void => {
-    retryArmed = false
-    dropRetry?.()
-    dropRetry = undefined
-  }
+  const lacksRelay = (): boolean =>
+    vars.native !== undefined && vars.relay?.sessionID !== identity.id
   const heartbeat = async (fromRetry = false): Promise<void> => {
-    if (shuttingDown) return
-    // A session left with no connection, its last dial failed for good, dials again each tick.
+    if (vars.shuttingDown) return
     reopenConnection()
+    void vars.tellUntold?.()
     if (heartbeatInFlight) return
     heartbeatInFlight = true
+    const settleHeartbeat = registrations.heartbeatBegan()
+    let registrationReachedNothing = false
     try {
-      await serialized(async () => {
-        // A tick the chain held until the stop began does nothing: the DELETE follows it, so it
-        // has no registration to refresh and no role to assert or take back for a session that is
-        // going.
-        if (shuttingDown) return
-        await adoptHandoff()
-        // A relay subscription that ended with an error of its own is taken again first, so this
-        // registration asks for it.
+      const handedOffFrom = await serialized(async () => {
+        if (vars.shuttingDown) return undefined
+        const previous = await adoptHandoff()
         await resubscribeRelay()
-        try {
-          await register()
-        } catch (error) {
-          registrationFailed = true
-          throw error
-        }
-        // A body the chain held while shutdown began writes no role: `register` returned without
-        // registering, and a role write the chain still holds past the shutdown's bounded wait
-        // would land after the DELETE. A shutdown that begins later, while a role step waits on
-        // the listener, is read after each wait (`reassertRole`, `restoreRole`) and between the
-        // steps, so no role write follows it.
-        if (shuttingDown) return
-        await reassertRole(registrationFailed)
-        if (shuttingDown) return
-        await transferRole()
-        await syncRegisteredInterests()
+        return previous
       })
-      registrationFailed = false
+      try {
+        await registrations.register()
+      } catch (error) {
+        vars.registrationFailed = true
+        registrationReachedNothing = error instanceof EnvoyUnreachedError
+        throw error
+      }
+      await serialized(async () => {
+        if (vars.shuttingDown) return
+        await transferRole()
+        if (handedOffFrom !== undefined) {
+          sessionStderr(
+            `envoy: session id changed ${handedOffFrom} -> ${identity.id}; re-registered\n`,
+          )
+        }
+        if (vars.shuttingDown) return
+        await reassertRole(vars.registrationFailed)
+        if (vars.shuttingDown) return
+        await giveBackLeft()
+        if (!lacksRelay()) await syncRegisteredInterests()
+      })
+      vars.registrationFailed = false
       outageReported = false
-      // Back to the plain interval, and a pending extra call goes with it: the registration it
-      // would refresh is fresh now, and a listener that is still slow is owed nothing.
-      clearRetry()
+      settleHeartbeat()
     } catch (error) {
-      // A tick that fails once the stop has begun is no outage: no heartbeat follows it, and the
-      // DELETE does, so the line would promise a retry that never comes.
-      if (shuttingDown) return
-      // The extra call this failure buys, armed only from an interval tick: a retry that fails
-      // is followed by the next tick, not by a second retry, so a listener that keeps refusing
-      // sees one extra call per interval and no more. A handoff that unregistered the old id and
-      // then failed to register the new one leaves the session unreachable under both until that
-      // call, which is why it does not wait the whole interval out; the delay is drawn per
-      // session, so a listener that failed many of them is not met by all of them at once.
-      const retryIn = fromRetry ? undefined : armRetry()
+      if (vars.shuttingDown) return
+      if (!fromRetry) registrations.heartbeatFailed(registrationReachedNothing)
       if (outageReported) return
       outageReported = true
-      const retrying =
-        retryIn === undefined
-          ? "retrying at the next heartbeat"
-          : `retrying once in ${Math.round(retryIn / 1000)} s, then every heartbeat`
       sessionStderr(
-        `envoy-channel: registry heartbeat failed (${messageFor(error)}); ${retrying}\n`,
+        `envoy-channel: registry heartbeat failed (${messageFor(error)}); ${registrations.retryingText("retrying at the next heartbeat")}\n`,
       )
     } finally {
       heartbeatInFlight = false
@@ -2124,205 +6001,108 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       }
     }
   }
-  /** Schedules the extra call a failed heartbeat buys and answers how far out it is, or nothing
-   *  when one is already owed. The delay is the shared draw (`heartbeatRetryDelayMs`), the one
-   *  pi-envoy's pane plugin retries on too, so the sessions a slow listener failed together come
-   *  back spread rather than in one burst. */
-  const armRetry = (): number | undefined => {
-    if (retryArmed || shuttingDown) return undefined
-    retryArmed = true
-    const delayMs = heartbeatRetryDelayMs()
-    dropRetry = scheduleRetry(() => {
-      // A tick settled while the delay ran: the registration is fresh and the call is dropped.
-      if (!retryArmed) return
-      retryArmed = false
-      dropRetry = undefined
-      void heartbeat(true)
-    }, delayMs)
-    return delayMs
-  }
+  later.heartbeat = heartbeat
   const requestHeartbeat = (): void => {
     if (heartbeatInFlight) heartbeatRequested = true
     else void heartbeat()
   }
-
-  // The session's delivery record comes first, so a redelivery of a frame it was shown before is
-  // dropped against it. The topics it followed come back with it: a session the listener reaped
-  // (ten minutes after it stopped) still follows them, and its consumer still holds them. Its
-  // relay comes with it too, restored and subscribed before the first registration asks for it;
-  // on a connection already closed for good it is subscribed on the one that replaces it
-  // (`subscribeRelay`), as the flush below finds.
-  const remembered = await restoreDelivery()
-  // What this session has already done with the messages Dispatch sent it, before any frame can
-  // arrive: an attempt a process before this one spent must not be spent again.
-  await restoreTurns()
-  // The NATS subscription precedes registration so the listener never routes
-  // a direct delivery to an advertised but deaf channel process.
-  followedTopics.follow(directSubject)
-  for (const topic of remembered) {
-    userTopics.add(topic)
-    followedTopics.follow(topic)
-  }
-  // Best-effort: a listener outage must not fail startup. It leaves
-  // `interestsRead` false, so the heartbeat retries the adopt and never
-  // subtracts against a set this read could not populate.
-  await syncRegisteredInterests().catch((error: unknown) => {
-    sessionStderr(
-      `envoy-channel: could not read the registered interests (${messageFor(error)}); the next heartbeat retries\n`,
+  if (options.native !== undefined) {
+    vars.native = createNativeChannel(
+      nativeChannelHost(options, options.native, {
+        ...channelSetupPart,
+        ...relayPart,
+        ...recordRestorePart,
+        removalFollows: () => later.removalFollows,
+        adoptRegisteredInterests,
+        requestHeartbeat,
+        watchConnection,
+        awaitsRole,
+      }),
     )
-  })
-  // The subscriptions reach the server before the first registration routes anything to them,
-  // through any redial the connection is making as the session starts.
-  const closedBeforeFlush = await flushThroughRedials(connection, options.startSignal)
-  if (closedBeforeFlush !== undefined) {
-    // A session with no way to replace its connection cannot start without it.
-    if (options.reopen === undefined) throw closedStart(closedBeforeFlush)
-    // Neither Claude Code nor Codex starts a channel server again, so failing the start here would
-    // leave the session without Envoy for its life: the start goes on, and the connection is
-    // replaced as one lost while the session runs is (`connectionClosed`). The first registration
-    // below is refused naming why, which tells the session once that it receives nothing, and the
-    // new connection's tells it that it receives again. A stop asked for meanwhile still ends the
-    // start as a stop: a close the server makes itself dials nothing.
-    const closeError = await closeErrorOf(connection)
-    if (options.startSignal?.aborted === true) throw new Error(START_STOPPING)
-    connectionClosed(connection, closeError ?? closedBeforeFlush.error)
   }
-  await serialized(async () => {
-    // Best-effort, as the interests read above is: a listener that refuses this registration
-    // because it can give the session no consumer (`inboundOutage` tells the session
-    // once, naming the listener's reason), or one that is down, must not take the whole channel
-    // with it — the tools, the role and the `dispatch` command work without it. Every heartbeat
-    // asks again, and `registrationFailed` makes the first accepted one a regain of the role.
-    await register().catch((error: unknown) => {
-      registrationFailed = true
+
+  followedTopics.follow(vars.directSubject)
+  await restoreTurns()
+  vars.cameFrom = handoffFile === undefined ? undefined : await sessionBefore(identity.id)
+  vars.startOpening = openDelivery()
+  await vars.startOpening.catch(() => undefined)
+  if (!areInterestsAdopted) {
+    await syncRegisteredInterests().catch((error: unknown) => {
       sessionStderr(
-        `envoy-channel: the first registration failed (${messageFor(error)}); the next heartbeat retries\n`,
+        `envoy-channel: could not read the registered interests (${messageFor(error)}); the next heartbeat retries\n`,
       )
     })
-    // Best-effort, as the interests read above is, and for a sharper reason: registration has
-    // already happened, so a throw here takes down a channel the registry is advertising and
-    // leaves the Agents page a row that never beats again.
-    //
-    // A failure is queued as a transfer from this session's own id, so the heartbeat's
-    // `transferRole` runs `restoreRole` again on every tick until it resolves. That covers every
-    // failure but one: a listener answer that is not JSON or misses the schema, an unreadable
-    // role file, any transient error. The one is a role file whose bytes cannot be parsed, which
-    // only `readPersistedRole` can tell apart: no later read of the same bytes succeeds, so it is
-    // not queued, and it costs this session its role and nothing more. A claim the listener
-    // refused naming this very session is queued the same way, on the `"pending"` the restore
-    // answers: the process this one resumed renewed that claim at its last heartbeat, and the
-    // role comes back from the standing claim itself rather than from the reaper, which never
-    // frees it while this process keeps that session alive. The listener grants it to a process
-    // that keeps asking once that renewal is older than the live window
-    // (`roleOwnSessionVerdict`), so the role is back one live window after that renewal, plus
-    // up to the one heartbeat tick it takes this process to ask again.
-    try {
-      roleTransferFrom = (await restoreRole(identity.id)) === "pending" ? identity.id : undefined
-    } catch (error) {
-      if (error instanceof UnparseableRoleRecordError) {
-        sessionStderr(`envoy-channel: ${messageFor(error)}; the session starts without a role\n`)
-      } else {
-        roleTransferFrom = identity.id
-        // This is the first failure of the run `transferRole` reports, so it says nothing more
-        // until the retry has succeeded once.
-        roleTransferFailureReported = true
-        sessionStderr(
-          `envoy-channel: could not restore the role (${messageFor(error)}); the next heartbeat retries\n`,
-        )
-      }
-    }
+  }
+  const closedBeforeFlush =
+    vars.native === undefined
+      ? await flushThroughRedials(vars.connection, options.startSignal)
+      : undefined
+  if (closedBeforeFlush !== undefined) {
+    if (options.reopen === undefined) throw closedStart(closedBeforeFlush)
+    const closeError = await closeErrorOf(vars.connection)
+    if (options.startSignal?.aborted === true) throw new Error(START_STOPPING)
+    connectionClosed(vars.connection, closeError ?? closedBeforeFlush.error)
+  }
+  await registrations.register().catch((error: unknown) => {
+    vars.registrationFailed = true
+    sessionStderr(
+      `envoy-channel: the first registration failed (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
+    )
   })
-  // Housekeeping of the plugin's own state directories, each best-effort for the reason the
-  // interests read above is: the heartbeat timer below is not armed yet, so a sweep that threw
-  // here would take the session's whole channel down over a dead pid's handoff, a cosmetic title
-  // or a role the session can restore anyway. Everything else this state adds degrades the same
-  // way — the reader swallows a failed read, the hook always exits 0 — and a directory this run
-  // could not sweep is swept by the next session that starts. A start the stop overtook sweeps
-  // nothing: the role sweep removes role records, which the write gate refuses once the stop
-  // has begun, and the next session sweeps the rest.
+  await serialized(async () => {
+    await restoreStartRole({ identity, vars, restoreRole, leftSession, sessionStderr })
+    await giveBackLeft()
+  })
   for (const prune of [
-    () => pruneStaleSessionHandoffs(options.stateDirectory),
-    () => pruneStaleSessionTitles(options.stateDirectory),
-    () => pruneStaleSessionTurns(options.stateDirectory),
-    // The role sweep is told whose session this is: see `pruneStaleSessionRoles`.
-    () => pruneStaleSessionRoles(options.stateDirectory, identity.id),
+    staleHandoffPrune({ options }),
+    ...staleDispatchPrunes({ options }),
+    staleRolePrune({ options, identity }),
   ]) {
-    if (shuttingDown) break
+    if (vars.shuttingDown) break
     await prune().catch((error: unknown) => {
       sessionStderr(`envoy-channel: could not prune stale session state (${messageFor(error)})\n`)
     })
   }
-  const heartbeatTimer = setInterval(() => {
-    void heartbeat()
-  }, options.heartbeatMs)
-  // A `/clear` is adopted when the SessionStart hook writes the handoff file, not
-  // at the next heartbeat minutes later. The hook replaces the file by rename,
-  // which a directory watch reports only as its temporary file, so the file is
-  // polled by path; the first tick picks up a file written before polling began.
-  //
-  // `watchFile` also calls the listener, with every stat field zeroed, when the file
-  // is missing as polling begins and when it is removed. A missing file names no id
-  // to adopt, and the request below already covers startup: a tick there would be a
-  // second one for the same moment, and in an outage one more attempt than the one
-  // extra call a failed tick buys.
-  const handoffFileChanged = (current: Stats): void => {
-    if (current.ino !== 0) requestHeartbeat()
+  if (!vars.shuttingDown) {
+    const heartbeatTimer = setInterval(() => {
+      void heartbeat()
+    }, options.heartbeatMs)
+    const unwatchHandoffFile = watchHandoffFile({ handoffFile, requestHeartbeat })
+    endHeartbeats = () => {
+      clearInterval(heartbeatTimer)
+      unwatchHandoffFile()
+    }
   }
-  if (handoffFile !== undefined) {
-    watchFile(handoffFile, { interval: HANDOFF_POLL_MS }, handoffFileChanged)
-    requestHeartbeat()
-  }
-  /**
-   * The session's connection closed for good, and not by its shutdown: nats.js gave up on it (a
-   * repeated authorization refusal under an nkey seed or no credential), or something closed it,
-   * while the session ran or before its start's subscriptions reached the server. Until a new
-   * connection is live the session holds no relay subject, so its registration is refused naming
-   * why (`relayMissing`), and the session is told once that it receives nothing; a new connection
-   * is dialed at once (`reopenConnection`). A function declaration: the start calls it before the
-   * session's watch of its connection begins.
-   */
   function connectionClosed(closed: ChannelConnection, closeError: unknown): void {
-    if (shuttingDown || closed !== connection || lostConnections.has(closed)) return
+    if (vars.shuttingDown || closed !== vars.connection || lostConnections.has(closed)) return
     lostConnections.add(closed)
-    connectionLost = { closeError, dialError: undefined }
-    // Ended with its connection: nothing is relayed until a new one takes the subject again.
-    if (relay !== undefined) relay.subscription = undefined
+    vars.native?.relayIsUp(closed, false)
+    vars.connectionLost = { closeError, dialError: undefined }
+    if (vars.relay !== undefined) vars.relay.subscription = undefined
     sessionStderr(
-      `envoy-channel: the NATS connection closed for good (${lostConnectionReason(connectionLost)}); ${options.reopen === undefined ? "nothing dials a new one" : "dialing a new one"}\n`,
+      `envoy-channel: the NATS connection closed for good (${lostConnectionReason(vars.connectionLost)}); ${currentReopen() === undefined ? "nothing dials a new one" : "dialing a new one"}\n`,
     )
-    // Refused now rather than at the next heartbeat, since the session receives nothing from this
-    // moment: the refusal is told by the outage (`inboundOutage`), once.
-    serialized(register).catch(() => {
-      registrationFailed = true
+    registrations.register().catch(() => {
+      vars.registrationFailed = true
     })
     reopenConnection()
   }
 
-  /**
-   * Dials a new connection in place of the one lost, unless one is being dialed or set up: at the
-   * loss, and at every heartbeat while the session holds none, so a dial that failed for good (an
-   * authorization refusal under an nkey seed or no credential, which no redial cures) is dialed
-   * again a heartbeat later. A connection lost again while its replacement was set up is dialed
-   * for at once. A function declaration: the first heartbeat can run before the start returns.
-   */
+  function currentReopen(): ReopenConnection | undefined {
+    return options.reopen ?? vars.native?.relay()?.reopen
+  }
+
   function reopenConnection(): void {
-    const lost = connectionLost
-    const reopen = options.reopen
-    if (lost === undefined || reopen === undefined || reopening || shuttingDown) return
+    const lost = vars.connectionLost
+    const reopen = currentReopen()
+    if (lost === undefined || reopen === undefined || reopening || vars.shuttingDown) return
     reopening = true
     void reopenFor(lost, reopen).finally(() => {
       reopening = false
-      if (connectionLost !== undefined && connectionLost !== lost) reopenConnection()
+      if (vars.connectionLost !== undefined && vars.connectionLost !== lost) reopenConnection()
     })
   }
 
-  /**
-   * `options.reopen` dials until a connection opens or the server stops, each failed dial's error
-   * kept as why the session holds no relay subject. On the connection it opens the relay's subject
-   * is subscribed again and a new epoch begins, so the listener restarts the relay at its ack
-   * floor, and the registration it accepts tells the session it receives again. A dial that
-   * failed for good is said once per failure, and the next heartbeat dials again.
-   */
   async function reopenFor(lost: LostConnection, reopen: ReopenConnection): Promise<void> {
     let reopened: ReopenedConnection
     try {
@@ -2330,7 +6110,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         lost.dialError = dialError
       })
     } catch (error) {
-      if (shuttingDown) return
+      if (vars.shuttingDown) return
       lost.dialError = error
       sessionStderr(
         `envoy-channel: gave up opening a new NATS connection (${natsFailureReason(error)}); dialing again at the next heartbeat\n`,
@@ -2338,20 +6118,17 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return
     }
     const live = reopened.connection
-    if (shuttingDown) {
-      // The server stopped as the dial opened it: nothing will use this connection.
+    if (vars.shuttingDown || vars.connectionLost !== lost) {
       void live.close().catch(() => undefined)
       return
     }
-    connection = live
-    followSession = reopened.followSession
+    vars.connection = live
+    vars.native?.relayReopened(live)
+    vars.followSession = reopened.followSession
     reopened.reportOutagesTo?.(inboundOutage)
-    // A handoff that waits for its relay opens it on this connection as it registers.
-    if (relay !== undefined && !handoffDeliveryPending) subscribeRelay(relay)
+    if (vars.relay !== undefined) subscribeAgain(vars.relay)
     watchConnection(live)
-    await serialized(async () => {
-      // The subscription reaches the server before the registration routes anything to it. A
-      // stalled flush is bounded; the listener retries a frame that reached no subscriber.
+    const reconnected = await serialized(async () => {
       await withTimeout(
         live.flush(),
         options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
@@ -2361,34 +6138,30 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           `envoy-channel: could not confirm the relay subscription on the new NATS connection — ${natsFailureReason(error)}\n`,
         )
       })
-      // Closed for good again meanwhile: that close is the one the session is told of now.
-      if (shuttingDown || live !== connection || live.isClosed()) return
-      connectionLost = undefined
-      relay?.delivery.beginEpoch()
-      await register()
-    }).catch((error: unknown) => {
-      registrationFailed = true
+      if (vars.shuttingDown || live !== vars.connection || live.isClosed()) return false
+      vars.connectionLost = undefined
+      vars.relay?.delivery.beginEpoch()
+      vars.removals?.connected()
+      return true
+    })
+    if (!reconnected) return
+    await registrations.register().catch((error: unknown) => {
+      vars.registrationFailed = true
       sessionStderr(
-        `envoy-channel: could not register on the new NATS connection (${messageFor(error)}); the next heartbeat retries\n`,
+        `envoy-channel: could not register on the new NATS connection (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
       )
     })
   }
 
-  /**
-   * Follows `watched`, the connection the session holds. nats.js resubscribes by itself after a
-   * reconnect; what was published while it was away is in the stream, and the relay restarts at
-   * its ack floor on the new epoch's registration. nats.js 2.29.3 never ends a connection's status
-   * readers, even after it closes, so this reader stays parked on a closed connection; the close
-   * is read from `closed()`, and a close for good is `connectionClosed`'s.
-   */
   function watchConnection(watched: ChannelConnection): void {
-    // A reopen during the start watches its connection before the start's own watch begins.
     if (watchedConnections.has(watched)) return
     watchedConnections.add(watched)
     void (async () => {
       try {
         for await (const status of watched.status()) {
+          if (status.type === "disconnect") vars.native?.relayIsUp(watched, false)
           if (status.type !== "reconnect") continue
+          vars.native?.relayIsUp(watched, true)
           renewRelayEpoch()
         }
       } catch (error) {
@@ -2402,134 +6175,230 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       (closeError: unknown) => connectionClosed(watched, closeError),
     )
   }
-  watchConnection(connection)
+  if (vars.native === undefined) watchConnection(vars.connection)
 
-  return {
+  options.startSignal?.removeEventListener("abort", closeRecords)
+
+  const refuseWhileStopping = (tool: FollowTool): void => {
+    const refusal = followRefusal(tool, {
+      stopping: vars.shuttingDown,
+      topicsUnread: vars.areTopicsUnread,
+    })
+    if (refusal !== undefined) throw new Error(refusal)
+  }
+
+  const channel: ChannelSession = {
     delivery,
+    ...(turnStop === undefined ? {} : { turnStop }),
     topics: () => followedTopics.topics(),
-    async follow(topics) {
-      // A topic no stream subject captures is followed but never registered, since the listener
-      // stores none: it drops such a topic from the row and names it in a warning
-      // (`registrationTopics`). This call is a caller naming the topic by hand — the tool, and
-      // nothing else: a stored row and a restored state reach `followedTopics.follow` instead —
-      // so it is refused by name, in the listener's own words, rather than leaving the session
-      // following a subject nothing is ever delivered on. A private stream subject is left out
-      // of the registration without a word, as it always was (`refuseUncapturedTopics`).
-      refuseUncapturedTopics(identity.id, directSubject, topics)
-      if (shuttingDown) return []
-      const fresh: string[] = []
-      for (const topic of expandSubscriptionTopics(topics)) {
-        if (topic === directSubject || userTopics.has(topic)) continue
-        userTopics.add(topic)
-        followedTopics.follow(topic)
-        fresh.push(topic)
-      }
-      // With no live connection there is nothing to flush, and the registration below is refused
-      // naming why (`connectionClosed`).
-      if (!connection.isClosed()) await connection.flush()
-      await serialized(register)
-      if (fresh.length > 0) {
-        // Recorded at once, so a restart follows the topic again; the relay takes frames stored
-        // from this follow on, never the stream's older ones (`setFollowed`).
-        await ledger.followedChanged()
-      }
-      return fresh
+    role() {
+      if (vars.roleTransferFrom !== undefined) return "not known"
+      return vars.heldRole === undefined ? "none" : "held"
     },
+    follow: (topics) =>
+      refusedFollows.during(async (refused) => {
+        refuseWhileStopping("envoy_subscribe")
+        const sessionID = identity.id
+        const reading = takeSavedFollows()
+        const { requested, followedBefore, fresh } = userTopics.follow(topics, vars.directSubject)
+        const askedAt = Date.now()
+        const asked = topicTurns.wait(requested, askedAt)
+        topicTurns.follow(requested, askedAt, asked.turn)
+        asked.end()
+        for (const topic of fresh) followedTopics.follow(topic)
+        const isChanged = userTopics.ask(topics) || fresh.length > 0
+        if (vars.relay?.sessionID === sessionID) vars.relay.delivery.resumeFollows(fresh)
+        else if (vars.unopened?.sessionID === sessionID) {
+          for (const topic of fresh) vars.unopened.snapshot.follows[topic] ??= askedAt
+          savePosition(vars.unopened, sessionStderr)
+        }
+        vars.native?.changed(requested, "follow")
+        const waiting = vars.native?.waiting()
+        const isSavedAgain = fresh.length === requested.length || (await reading) === undefined
+        if (fresh.length < requested.length && isSavedAgain) {
+          waiting?.savedIn(vars.stateWriter?.knownTopics?.() ?? [])
+        }
+        let isSaved = !isChanged || (await ledger.followedChanged())
+        if (vars.relay?.sessionID === sessionID) {
+          const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
+          vars.relay.delivery.adoptFollows(kept, askedAt)
+        }
+        const sameSession = (): void => {
+          if (identity.id !== sessionID) {
+            throw new Error("the session changed before the listener registered the follow")
+          }
+        }
+        let warnings: readonly string[] = []
+        let error: string | undefined
+        try {
+          if (!vars.connection.isClosed()) await vars.connection.flush()
+          sameSession()
+          const answer = await registrations.register()
+          sameSession()
+          if (answer !== undefined) warnings = warningsForNamedTopics(answer, topics)
+          else if (vars.shuttingDown) throw new RegistrationStoppingError()
+          else if (registry() === undefined) throw withoutPath()
+          else if (vars.native?.stands() !== true) throw new RegistrationStoppingError()
+        } catch (failure) {
+          error = messageFor(failure)
+        }
+        const stays = identity.id === sessionID
+        if (isChanged && stays) isSaved = (await ledger.followedChanged()) || isSaved
+        return subscribeAnswer({
+          requested: stays ? requested : [],
+          followedBefore,
+          refused,
+          warnings: isSaved && isSavedAgain ? warnings : [...warnings, FOLLOW_NOT_SAVED],
+          error,
+        })
+      }),
     async unfollow(topics) {
-      // A stopping session drops no topic, as it follows none (R24 of dispatch://INFRA-3589): the
-      // stop deletes the session's record next, so nothing is taken out of it, here or in the
-      // ledger.
-      if (shuttingDown) return []
-      const requested = topics.length === 0 ? [...userTopics] : expandSubscriptionTopics(topics)
+      refuseWhileStopping("envoy_unsubscribe")
+      const requested = topics === undefined ? [...userTopics] : userTopics.endedBy(topics)
+      const answered = {
+        named: topics === undefined ? undefined : requested,
+        inbox: vars.directSubject,
+        role: vars.heldRole,
+      }
       const removed = requested.filter((topic) => userTopics.delete(topic))
-      if (removed.length === 0) return []
-      const unsubscribing = dropFromTopicsAndRegistry(removed)
-      // Recorded at once, so a restart does not follow the topics again from the delivery state.
-      await ledger.followedChanged()
-      await unsubscribing
-      return removed
+      const registryOnly = namedShortRegistryRemovals(
+        topics === undefined ? undefined : requested,
+        removed,
+        vars.shortRegistryKeys,
+      )
+      if (removed.length === 0 && registryOnly === undefined) {
+        return unsubscribeAnswer({ ...answered, removed })
+      }
+      const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
+      const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()]
+      vars.native?.changed(unregistered, "unfollow")
+      const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, exactShortKeys).then(
+        () => undefined,
+        messageFor,
+      )
+      const isSaved = await ledger.followedChanged(unregistered, exactShortKeys)
+      const error = await unsubscribing
+      return unsubscribeAnswer({
+        ...answered,
+        removed:
+          registryOnly === undefined || error !== undefined
+            ? removed
+            : [...removed, ...registryOnly.keys()],
+        warnings: isSaved ? [] : [FOLLOW_NOT_SAVED],
+        error,
+      })
     },
     onRoleRegained(hook) {
-      regained = hook
+      rememberRegainHook({ vars, hook })
     },
     capabilitiesChanged() {
-      if (shuttingDown) return
-      // The same path a reconnect takes: one more registration, behind whatever is queued.
-      serialized(register).catch((error: unknown) => {
-        // A registration that fails once the stop has begun is retried by no heartbeat.
-        if (shuttingDown) return
+      if (vars.shuttingDown) return
+      vars.native?.deliveryModesChanged()
+      registrations.register().catch((error: unknown) => {
+        if (vars.shuttingDown) return
         sessionStderr(
-          `envoy-channel: could not advertise this session's delivery modes (${messageFor(error)}); the next heartbeat retries\n`,
+          `envoy-channel: could not advertise this session's delivery modes (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
         )
       })
     },
     observe(event) {
-      router?.observe(event)
+      observeTurnEvent({ vars, event })
+      if (event.kind === "turn-start") displayPendingGap()
     },
     messageOf(row) {
-      return turns?.messageOf(row)
+      return turnMessageOf({ vars, row })
     },
-    async rememberRole(role) {
-      await serialized(async () => {
-        // A stopping session keeps no role (the write gate): a claim the listener granted after
-        // the stop began is not held here and leaves no record, as `envoy_role_set` keeps none.
-        if (shuttingDown) return
-        heldRole = role
-        await writeRoleRecord(roleStateFile(options.stateDirectory, identity.id), role)
-      })
+    async rememberRole(role, isWanted, holderEpoch) {
+      await serialized(() => rememberRole(role, isWanted, holderEpoch))
+    },
+    async whileClaiming(role, claim, sessionID = identity.id) {
+      const refuseMove = (): void => refuseLegionRoleMove(channel, role)
+      return await moveRole({ role, sessionID, refuseMove }, claim)
+    },
+    async ensureRegistered() {
+      if (!registrations.acceptedAfter(0)) await registrations.register()
     },
     stopping() {
-      return shuttingDown
+      return vars.shuttingDown
     },
-    async shutdown() {
+    registry: registryOrNone,
+    async shutdown(retainRegistration) {
       if (shutdownStarted) return
       shutdownStarted = true
-      shuttingDown = true
-      clearInterval(heartbeatTimer)
-      // The extra call a failed tick scheduled goes too: nothing may register behind the DELETE,
-      // and a timer still pending would hold this process open for the whole of its delay.
-      clearRetry()
-      if (handoffFile !== undefined) unwatchFile(handoffFile, handoffFileChanged)
-      // The relay's unanswered frames `nak`, so the listener sends them to whoever resumes.
-      closeRelay()
-      await followedTopics.close()
-      // The heartbeat is stopped, `follow` refuses while shutting down, `register` does nothing
-      // once it is, and a registration on the wire sends nothing again (`registerWithRelay`'s
-      // `stopping`), so no registration starts from here: one the chain still holds does
-      // nothing when its turn comes. A removal of topics the chain still holds is refused by the
-      // client's stop gate, so it sends nothing either. The chain is still waited out, so a
-      // registration already on the wire, which would write the record back if it landed after
-      // the DELETE, lands before it. Both waits are bounded,
-      // and on this path bounded together by `shutdownSettleMs`: a write this listener has
-      // stalled on must not keep the deregistration off the wire entirely, since a record left
-      // behind outlives this process by the whole gone horizon, and the process is not given the
-      // two full waits before it is killed.
+      turnStopLifetime?.abort()
+      void ledger.leave()
+      const writers = Array.from(vars.replayWriters)
+      endTraffic()
+      const answersBy = Date.now() + STOP_ANSWERS_WAIT_MS
       const settleBy = Date.now() + shutdownSettleMs
-      await settledOrGivenUp(registryWrites, shutdownSettleMs)
-      // The stop's own line: written with no tell gate, which drops every other line from here.
-      await deregister(identity.id, Math.max(0, settleBy - Date.now())).catch((error: unknown) => {
-        process.stderr.write(
-          `envoy-channel: session deregistration failed — ${messageFor(error)}\n`,
+      const savedBy = Date.now() + (options.savesAtStopMs ?? shutdownSettleMs)
+      const closing = Array.from(closingRelays.values(), ({ closed }) => closed)
+      const { native } = vars
+      const waysClosed =
+        native === undefined ? undefined : settledWithin(native.close(), shutdownSettleMs)
+      const saveFollows = () =>
+        vars.recorded === undefined ? undefined : native?.saveFollows(vars.recorded)
+      const endAll = () =>
+        endRecords(
+          { closing, saves: [...writers.map(([, writer]) => writer.idle()), saveFollows()] },
+          { settleBy, savedBy, answersBy },
         )
-      })
-      // What was written meanwhile (a resume point, a ledger record, a message taken) lands
-      // before the process goes.
-      await stateWriter?.idle()
-      await turns?.idle()
-      // The handoff directory stays: Claude Code restarts this server inside the
-      // same `claude` process (plugin reload, changed config), and the hook does
-      // not rewrite the file until the next SessionStart. Startup pruning removes
-      // the directory once its Claude process is gone.
+      const recordsEnded =
+        options.hostRecords === undefined
+          ? undefined
+          : waysClosed === undefined
+            ? endAll()
+            : waysClosed.then(endAll)
+      const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
+        .then(async () => {
+          const retain = await retainRegistration?.().catch((error: unknown) => {
+            process.stderr.write(
+              `envoy-channel: could not check the session handoff — ${messageFor(error)}\n`,
+            )
+            return false
+          })
+          if (!retain) {
+            await deregister(
+              identity.id,
+              Math.max(0, settleBy - Date.now()),
+              LISTENER_CALL_TIMEOUT_MS,
+            )
+          }
+        })
+        .then(
+          () => undefined,
+          (error: unknown) => ({ error }),
+        )
+      await settledWithin(Promise.all(closing), Math.max(0, settleBy - Date.now()))
+      await followedTopics.close()
+      const failure = await deregistered
+      if (failure !== undefined) {
+        process.stderr.write(
+          `envoy-channel: session deregistration failed — ${messageFor(failure.error)}\n`,
+        )
+      }
+      await recordsEnded
+      await settledWithin(
+        Promise.all(Array.from(routers, (router) => router.answersPosted?.())),
+        Math.max(0, answersBy - Date.now()),
+      )
+      await Promise.all(writers.map(([, writer]) => writer.idle()))
+      for (const [sessionID, writer] of writers) {
+        if (writer.areFollowsSaved()) continue
+        process.stderr.write(
+          `envoy-channel: the last change of the topics that session ${sessionID} follows was not saved before the stop, so its next start follows the topics saved before that change\n`,
+        )
+      }
+      for (const idle of dispatchIdles({ routers, landing })) await idle
     },
   }
+  return channel
 }
 
 export interface ChannelToolRuntime {
   readonly identity: SessionIdentity
   readonly client: EnvoyClient
   readonly session: ChannelSession
-  /** The process the tools act as: the id every registration and every claim of this channel
-   *  server carries (`ChannelSessionOptions.clientInstanceID`). */
   readonly clientInstanceID: string
 }
 export async function executeEnvoyTool(
@@ -2538,6 +6407,7 @@ export async function executeEnvoyTool(
   input: unknown,
 ): Promise<unknown> {
   const { identity } = runtime
+  const registry = (): SessionRegistry => runtime.session.registry?.() ?? runtime.client
   const spec = envoyToolSpecs.find((candidate) => candidate.name === name)
   if (spec === undefined) throw new UnsupportedEnvoyToolError(name)
   switch (spec.operation) {
@@ -2573,11 +6443,6 @@ export async function executeEnvoyTool(
         message: args.message,
         ...toMessageMetadata(args),
       })
-      // The answer the model reads, its line first: the counts of a stored topic's answer, a role
-      // holder, or a kept answer, which is a success of its own, all in the words the Oh My Pi
-      // plugin uses (`publishConfirmationText`). This server always names its own session as the
-      // source, so the listener sends that session a message for a kept copy no session took,
-      // unless it drops the copy more than an hour late, and the line says so.
       if (result.keyTaken !== undefined) {
         return { message: keyTakenText(result, "envoy_publish"), ...keyTakenDetails(result) }
       }
@@ -2590,19 +6455,20 @@ export async function executeEnvoyTool(
     }
     case EnvoyToolOperation.subscribe: {
       const args = parseArguments(spec, input)
-      await runtime.session.follow(args.topics)
-      return runtime.client.getInterest(identity.id)
+      const { named, refusals } = refusingEmptyTopics(args.topics)
+      const answer = await runtime.session.follow(named)
+      return { ...answer, warnings: [...refusals, ...answer.warnings] }
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
-      return { removed: await runtime.session.unfollow(args.topics ?? []) }
+      return runtime.session.unfollow(args.topics)
     }
     case EnvoyToolOperation.listInterests: {
       parseArguments(spec, input)
-      const registry = await runtime.client.getInterest(identity.id)
-      const interests = mergeInterestSources(registry.topics, runtime.session.topics())
+      const interest = await registry().getInterest(identity.id)
+      const interests = mergeInterestSources(interest.topics, runtime.session.topics())
       return {
-        ...registry,
+        ...interest,
         topics: [...interests.keys()],
         interests: [...interests].map(([topic, source]) => ({ topic, source })),
       }
@@ -2612,8 +6478,6 @@ export async function executeEnvoyTool(
       return { session_id: identity.id, machine_id: machineID(), dir: identity.directory }
     case EnvoyToolOperation.listSessions: {
       const args = parseArguments(spec, input)
-      // The stalled sessions are asked for by name: a peer that missed its heartbeats is still
-      // running, and a list that leaves it out is read as the peer having died.
       const sessions = await runtime.client.listSessions({
         ...(args.dir === undefined ? {} : { directory: args.dir }),
         ...(args.title === undefined ? {} : { title: args.title }),
@@ -2622,35 +6486,33 @@ export async function executeEnvoyTool(
       return sessionsOnMachine(sessions, args.machine)
     }
     case EnvoyToolOperation.setRole: {
-      const args = parseArguments(spec, input)
-      // A stopping session claims no role (R24 of dispatch://INFRA-3589), and keeps nothing of a
-      // claim that was in flight when its shutdown began: no record, so no later process takes
-      // it back from one.
-      refuseClaimWhileStopping(runtime.session, args.role)
-      // The claim names this process, as every claim this server makes does: the listener
-      // records it as the role's holder, so a second process on this session id cannot be
-      // mistaken for the one holding the role.
+      const role = listenerRoleName(parseArguments(spec, input).role)
+      refuseClaimWhileStopping(runtime.session, role)
+      refuseLegionRoleMove(runtime.session, role)
       const sessionID = identity.id
-      const result = await runtime.client.setRole({
-        sessionID,
-        role: args.role,
-        clientInstanceID: runtime.clientInstanceID,
+      return await runtime.session.whileClaiming(role, async (released) => {
+        const result = await registry().setRole({
+          sessionID,
+          role,
+          clientInstanceID: runtime.clientInstanceID,
+        })
+        refuseClaimWhileStopping(runtime.session, role)
+        if (!result.claimed) throw new Error(`role ${role} is held by ${result.holder}`)
+        logRoleClaimWarnings(warnOnStderr, role, sessionID, result.warnings)
+        await runtime.session.rememberRole(role, undefined, result.holderEpoch)
+        return {
+          ...(result.interest ?? (await registry().getInterest(sessionID))),
+          ...(released === undefined ? {} : { released }),
+          ...(result.warnings.length === 0 ? {} : { warnings: result.warnings }),
+        }
       })
-      refuseClaimWhileStopping(runtime.session, args.role)
-      if (!result.claimed) throw new Error(`role ${args.role} is held by ${result.holder}`)
-      // The listener's warnings about the claim go to the log and, beside the interest row, to the
-      // agent, which must know of a handover of the replaced session the claim did not make.
-      logRoleClaimWarnings(warnOnStderr, args.role, sessionID, result.warnings)
-      await runtime.session.rememberRole(args.role)
-      return result.warnings.length === 0
-        ? result.interest
-        : { ...result.interest, warnings: result.warnings }
     }
     case EnvoyToolOperation.getRole: {
       const args = parseArguments(spec, input)
-      const role = await runtime.client.getRole(args.role)
-      // A listener that names only one of the two states still shows the model one answer: what
-      // state the holder is in, and when it was last seen.
+      const roles = registry()
+      const note = roles.claimUnderWay?.(args.role)
+      if (note !== undefined) return { role: args.role, note }
+      const role = await roles.getRole(args.role)
       return { ...role, holder_state: holderStateOf(role) }
     }
     case EnvoyToolOperation.inbox:
@@ -2668,14 +6530,12 @@ export async function executeEnvoyTool(
   }
 }
 
-/** Refuses a role claim once `session`'s shutdown has begun, with the error the Oh My Pi plugin's
- *  `envoy_role_set` throws for the same refusal. */
 function refuseClaimWhileStopping(session: ChannelSession, role: string): void {
   if (session.stopping()) throw new RoleClaimStoppingError(role)
 }
 
 function pluginStateDirectory(): string {
-  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  const pluginData = pluginDataDirectory(process.env, "claude")
   if (pluginData === undefined) {
     throw new Error(
       "CLAUDE_PLUGIN_DATA is required to preserve an Envoy role across channel server restarts",
@@ -2684,53 +6544,41 @@ function pluginStateDirectory(): string {
   return pluginData
 }
 
-/** Start the stdio MCP server Claude Code invokes for this plugin, on the session's envoy.json. With
- * Envoy off it serves no tool (`serveEnvoyOff`, `./envoy-off`). With Envoy on and inbound messages
- * off (`inbound.off`: no NATS server, or its seed refused), it serves the tools, which call the
- * listener, on an inbound-off session (`inboundOffChannelSession`, `./envoy-off`); the start notice
- * has said why on stderr.
- *
- * In a Legion pane (a boot token on its environment, `legionPane`) it also serves the `legion` tool
- * and boots the pane's claim (`./legion-claim`); a Legion pane whose Envoy is off, or takes no
- * inbound messages, is stopped, since its task could never reach it. When `legion claude-bridge`
- * names its inbox (`LEGION_CLAUDE_INBOX`), deliveries go there as user turns instead of channel
- * notifications (`./legion-inbox`). */
-export async function runEnvoyChannelServer(): Promise<void> {
+export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<void> {
+  const parentPid = process.ppid
   const directory = projectDirectory()
   const pane = await legionPane(process.env)
-  // Whether this server's stop has begun (`stop`, R24 of dispatch://INFRA-3589). The client's stop
-  // gate reads it at every call, and the server's own stderr lines and Legion log lines go
-  // through a tell gate over it (`serverStderr`, `logLegionLine`). The session reads its own from
-  // the same moment (`startSignal`).
   let stopping = false
   const serverStderr = gatedStderr(() => stopping)
-  /** One line of the pane's Legion log (`logLegion`), through the server's tell gate. */
   const logLegionLine = (line: string): void => {
     if (!stopping) logLegion(line)
   }
-  /** What ends the pane (`stopPane`) reads: the server's stop, and its gated Legion log. */
   const paneServer = { stopping: () => stopping, log: logLegionLine }
-  // The session's envoy.json, by Claude Code's rule (`$CLAUDE_CONFIG_DIR/envoy.json` when that is
-  // set), worked out once as the server starts; Dispatch's URL and token are re-read from it on each
-  // use, so a file that moved its server takes effect without a restart.
   const configFile = sessionConfigFile("claude", process.env)
-  // The session this server drives, read at every broker trade: Claude Code mints a new id on
-  // /clear and `identity` is set to it, so a token this session presents names this session.
   const currentSessionId = (): string => identity.id
   const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
     cwd: directory,
     session: currentSessionId,
+    relayAlone: relayAlone({
+      tell(text) {
+        starting = text
+        const content = envoyNoticeText({ notice: text })
+        const show = () => notifier.notification({ content, session: identity.id })
+        untilShown(show, () => stopping).catch((error: unknown) => {
+          serverStderr(`envoy-channel: the session was not told — ${messageFor(error)}\n`)
+        })
+      },
+      async wasNative() {
+        const binding = { sessionId: identity.id, journalId: identity.id }
+        const read = await createClaudeHostRecords({ binding, configDir }).read(binding)
+        return read.kind === "found" && wasNative(read.value)
+      },
+      waits: true,
+    }),
   })
-  // Claude Code logs the server's stderr: why a section is off, once.
   if (notice !== null) serverStderr(`envoy-channel: ${notice}\n`)
   const overrideSessionId = process.env["ENVOY_SESSION_ID"]
-  // The title every registration sends, and the one the `dispatch` command stamps on this
-  // session's Dispatch writes. Registration stamps it; with Envoy or its inbound messages off,
-  // nothing registers, so those paths stamp it once themselves.
-  // `CLAUDE_PLUGIN_DATA` is read here, rather than through `pluginStateDirectory` below, because
-  // that throws when it is unset and runs only after the Envoy-off return: a session with Envoy
-  // off and no plugin data must still serve.
-  const pluginData = configuredValue(process.env["CLAUDE_PLUGIN_DATA"])
+  const pluginData = pluginDataDirectory(process.env, "claude")
   const title = await sessionTitle(
     {
       ENVOY_SESSION_TITLE: process.env["ENVOY_SESSION_TITLE"],
@@ -2749,12 +6597,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     writeSessionTitle(dispatchSessionDirectory(process.env, sessionId), value)
   }
 
-  // Only the `dispatch` command reads the stamp, so nothing is written while the session starts with
-  // Dispatch off. Nothing is written under the QA override ENVOY_SESSION_ID either, although that
-  // command acts as the override's id when it is set (`runDispatchCli` in envoy-client): a QA
-  // session's Dispatch writes carry no session title unless its shell sets DISPATCH_SESSION_TITLE.
   const stamping = dispatch.enabled && configuredValue(overrideSessionId) === undefined
-  /** Stamp the title for the session id `resolveId` names, once, where nothing will register it. */
   const stampOnce = (resolveId: () => string): void => {
     if (!stamping) return
     try {
@@ -2768,7 +6611,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
     }
   }
   if (!envoy.enabled) {
-    // The `dispatch` command still runs with Envoy off, so it still gets the session's title.
     stampOnce(() =>
       claudeSessionId({
         ENVOY_SESSION_ID: overrideSessionId,
@@ -2790,67 +6632,58 @@ export async function runEnvoyChannelServer(): Promise<void> {
     directory,
   )
   const stateDirectory = pluginStateDirectory()
-  // In a Legion pane a person's message goes to the bridge's inbox, which makes it a user turn;
-  // in a terminal session everything this server writes goes through the mod.
   const inboxSocket = configuredValue(process.env[INBOX_VARIABLE])
-  // The plugin's own bundle, which Claude Code runs from its plugin cache when installed.
+  const stopSocket = process.env[INBOX_STOP_VARIABLE]
   const bundlePath = process.argv[1] ?? ""
-  // One connection to the bridge carries every line this server writes into the session: each
-  // Envoy delivery, and the reminders and notices the phase endpoint writes.
   const inbox = inboxSocket === undefined ? undefined : createInboxNotifier(inboxSocket)
+  const claudeRuntimeId = claudeSessionId({
+    CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
+  })
+  const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox, claudeRuntimeId)
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
     instructions: CHANNEL_INSTRUCTIONS,
   })
+  const serverClock = new ServerClock(() => Date.now())
   const client = createEnvoyClient({
     baseUrl: envoy.url,
-    fetch: globalThis.fetch,
+    fetch: serverClock.observing(globalThis.fetch),
     credential: envoy.credential,
-    // The stop gate: once `stop` has begun, no call of the session's registration or role
-    // state is sent, the DELETE of the stop apart.
+    noCredential: envoy.noCredential,
+    withoutCredential: withoutCredentialOncePerSession(warnOnStderr, () => identity.id),
     stopping: () => stopping,
   })
-  // INFRA-404: this process, as the listener knows it. Minted once here and sent on every
-  // registration and every deregistration, so the listener can tell the entry this process made
-  // from one another process made under the same session id: a soft role claim against a live
-  // predecessor goes only to the instance that registered it, and a deregistration removes only
-  // this instance's entry. One per process, not per session id: this server drives one session
-  // at a time, and a restart is a new instance with a new id.
   const clientInstanceID = newClientInstanceID()
   let runtime: ChannelToolRuntime | undefined
-  // What the start waits on, for a tool call it answers before the session is up: a start under
-  // NATS_AUTH=broker waits for the session's token for as long as the server lives.
   let starting = "it reads its settings"
   let claim: LegionClaim | undefined
   const daemon = pane === undefined ? undefined : paneDaemonClient(pane.daemonUrl)
-  // INFRA-220: the phase reminder's Claude Code host (`./legion-phase-hook`), which Claude Code's
-  // own hooks drive through the `legion_phase_hook` tool. It is started here, beside the claim it
-  // gates on, and restores this session's record as it starts, before any hook can be answered.
   const phaseLog = paneReminderLog(logLegionLine)
-  // The claim's boot, for the endpoint's resume reminder and its recreated-workspace notice: both
-  // need the claim, and the claim starts further down, once the channel session exists.
   const claimBooted = Promise.withResolvers<void>()
-  // The other way round: the hook endpoint is built here, before the claim, and the boot's
-  // first-turn signal fills this slot. The endpoint calls it at every `UserPromptSubmit`, this
-  // process's only sight of a turn starting; the call reports that turn and claims nothing, and
-  // the boot's own claim step, which runs after `claims/ready`, is what takes the Envoy name —
-  // inside a running turn rather than ahead of the daemon's task (INFRA-1573).
-  //
-  // A slot, rather than a promise that remembers every prompt this process ever saw, because on
-  // this host the first prompt is always the bridge's seeding `/rename`
-  // (`packages/daemon/internal/claudebridge`), which runs before the claim exists — it is what
-  // writes the transcript the boot waits for, so no registration can precede it. A signal kept
-  // from before the boot filled this slot would take the name the moment `claims/ready` answers,
-  // ahead of the daemon's task, which is the ordering this defers.
-  //
-  // The boot fills the slot as soon as `claims/register` has answered, before the ready that
-  // follows, so a prompt that arrives while that ready is still being retried — the daemon took
-  // the first one and its answer was lost, and its task reaches Claude Code meanwhile — is this
-  // session's first turn and the name is taken as soon as ready answers, rather than at the
-  // bound. A pane given no task at all is the bound's to cover, and a later prompt costs
-  // nothing — the step itself claims once however often it runs.
   let reportFirstTurn: (() => void) | undefined
+  const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
+  const activeClaim = () => {
+    const active = claim?.capability()
+    return active?.sessionID === identity.id ? active : undefined
+  }
+  const publishWait =
+    daemon === undefined
+      ? undefined
+      : taskReportWaitPublisher(
+          activeClaim,
+          process.env["LEGION_PROJECT"],
+          async () => client.publish,
+          (input, signal) => daemon.owed(input, { signal }),
+        )
+  const claimDispatch = async (sessionID: string): Promise<DispatchClient | undefined> => {
+    if (sessionID !== identity.id || stopping) return undefined
+    return userTurnDispatchClient(
+      { id: sessionID, directory: identity.directory },
+      configFile,
+      DISPATCH_IN_PROCESS_DEADLINE_MS,
+    )
+  }
   const phaseHook =
     pane === undefined || daemon === undefined
       ? undefined
@@ -2859,13 +6692,32 @@ export async function runEnvoyChannelServer(): Promise<void> {
           claim: () => claim?.capability(),
           booted: claimBooted.promise,
           firstTurnStarted: () => reportFirstTurn?.(),
+          sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
+          readTask: (input, signal) => daemon.task(input, { signal }),
+          reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
-          inbox: inbox === undefined ? undefined : (text) => inbox.notification({ content: text }),
+          inbox:
+            inbox === undefined
+              ? undefined
+              : async (text, carried) => {
+                  await inbox.notification({
+                    content: text,
+                    ...(carried === undefined ? {} : { carried }),
+                  })
+                },
           publish: client.publish,
           env: process.env,
           log: phaseLog,
         })
+  const agentTold =
+    inbox === undefined
+      ? {}
+      : {
+          tellAgent: async (content: string) => {
+            await inbox.notification({ content })
+          },
+        }
   const toolDefinitions = [
     ...channelToolDefinitions(),
     ...(daemon === undefined ? [] : [legionToolDefinition(), phaseHookToolDefinition()]),
@@ -2878,27 +6730,23 @@ export async function runEnvoyChannelServer(): Promise<void> {
     if (daemon !== undefined && request.params.name === LEGION_TOOL_NAME) {
       const legionRuntime: LegionToolRuntime = {
         daemon,
-        claim: () => claim?.capability(),
-        // The pane's own environment and PATH's jj, and the Dispatch this session's envoy.json
-        // names, which the pane's `dispatch handoff-write` wrote the record to.
-        handoffReport: paneHandoffReport(
-          configFile,
-          process.env,
-          directory,
-          identity.id,
-          CLAUDE_ENVOY_USER_AGENT,
-        ),
-        branchHead: () => findPushedBranchHead({ env: process.env }),
+        claim: activeClaim,
+        env: process.env,
+        handoffReport: paneHandoffReport(process.env),
+        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
+        dispatch: claimDispatch,
+        publishWait,
+        ...agentTold,
       }
-      // The request's signal aborts on the client's notifications/cancelled, which ends a wait
-      // for a restarting daemon.
-      // A `ready_for_update` that answered blocks no `Stop` of its turn (`answerLegionTool`), as
-      // the Oh My Pi host's `onUpdateAnswered` does (`createLegionTool` in
-      // `packages/pi-legion/src/tools.ts`).
       const answer = await answerLegionTool(
         legionRuntime,
         request.params.arguments ?? {},
-        { updateAnswered: () => phaseHook?.updateAnswered() },
+        {
+          updateAnswered: () => phaseHook?.updateAnswered(),
+          waitDeclared: (id) => phaseHook?.waitDeclared(id),
+          sessionStateDirectory,
+          warn: logLegionLine,
+        },
         extra.signal,
       )
       return mcpResult(answer)
@@ -2910,30 +6758,27 @@ export async function runEnvoyChannelServer(): Promise<void> {
         await executeEnvoyTool(runtime, request.params.name, request.params.arguments),
       )
     } catch (error) {
-      // A tool that ran and failed answers a tool result with `isError`, which the model reads as
-      // the tool's answer: the listener's own sentence, a refusal for this session's sending rate
-      // among them. A tool this server does not have stays the JSON-RPC error it always was, since
-      // MCP lists an unknown tool among the protocol's errors, not a tool's.
       if (error instanceof UnsupportedEnvoyToolError) throw error
       return { content: [{ type: "text", text: messageFor(error) }], isError: true }
     }
   })
-  // INFRA-1026: the link to this session's Claude Code mod, bound below once the MCP transport is
-  // up. It is this process's own socket, closed with the server. `linked` resolves with it for
-  // the live view, which also needs the NATS connection this function opens further down.
   let modLink: ModLink | undefined
   const linked = Promise.withResolvers<ModLink>()
-  // The Agents page's live view of this session, once both the link and the connection are up.
   let agentStream: AgentStreamRunner | undefined
-  // The session itself, as this server drives it (`./mod-session`). The link binds after this
-  // server starts and can fail to bind at all, so every call goes through the holder above: a
-  // session with no mod answers none of them, which is what "no mod" means here.
+  const paneInput =
+    inboxSocket === undefined
+      ? tmuxPaneInput({ TMUX: process.env["TMUX"], TMUX_PANE: process.env["TMUX_PANE"] })
+      : undefined
   const claude: ModSession = modSession({
+    sessionId: () => identity.id,
+    ...(paneInput === undefined ? {} : { pane: paneInput }),
     link: {
       request: (call, args, requestOptions) => {
         const link = modLink
         if (link === undefined) {
-          return Promise.reject(new Error("this session has no link to Claude Code"))
+          return Promise.reject(
+            new ModRequestNotSentError("this session has no link to Claude Code"),
+          )
         }
         return link.request(call, args, requestOptions)
       },
@@ -2941,41 +6786,71 @@ export async function runEnvoyChannelServer(): Promise<void> {
     },
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
   })
-  // Every line this server writes into the session: the bridge's inbox in a Legion pane, and the
-  // mod's own write in a terminal session, which is a row of the turn running and the prompt of
-  // a new turn while the session is idle (`ModSession.show`), since an appended row an idle
-  // session never reads would wait for the person to type.
-  const notifier: ChannelNotifier = inbox ?? {
-    notification: async ({ content, blocks, eventId }) => {
-      await claude.show({
-        content: blocks ?? [{ type: "text", text: content }],
-        text: content,
-        // The Envoy event this line is, where it is one: what the mod's write is idempotent by,
-        // so the copy Envoy sends after an unanswered frame is written once (`./mod-session`).
-        ...(eventId === undefined ? {} : { eventId }),
-      })
-    },
+  const booting = new AbortController()
+  const configDir = configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude")
+  const environment = {
+    ENVOY_SESSION_ID: overrideSessionId,
+    CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
   }
+  const offered =
+    inbox === undefined
+      ? undefined
+      : await withTimeout(inbox.capabilities(), BRIDGE_OFFER_MS, "the Legion bridge's offer").catch(
+          () => undefined,
+        )
+  if (offered !== undefined && !canConfirm(offered)) {
+    serverStderr(
+      "envoy-channel: the Legion bridge is older than this plugin and confirms no message\n",
+    )
+  }
+  const claudeStartedAt = processStartedAt(process.ppid, Date.now())
+  const hostRecords = sessionHostRecords({
+    served: identity.id,
+    transcript: claudeRuntimeId,
+    configDir,
+    requiresKeeper:
+      pane?.launcherSaves === true ||
+      configuredValue(process.env[CLAUDE_SAVE_SOCKET]) !== undefined,
+    bridge: inbox,
+    offered,
+  })
+  const notifier =
+    hostRecords === undefined
+      ? claudeSessionNotifier({
+          claude,
+          configDir,
+          environment,
+          pane: paneCards,
+          sessionId: () => identity.id,
+          signal: booting.signal,
+        })
+      : claudeNotifier(claude, undefined, undefined, paneCards)
+  const servedSources = claudeTranscriptSources(configDir)
+  const transcriptSources = (session: string, runtimeSession?: string): TranscriptSources =>
+    servedSources(
+      runtimeSession ??
+        (configuredValue(overrideSessionId) === undefined
+          ? session
+          : (modLink?.sessionId() ?? claudeRuntimeId)),
+      session,
+    )
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
-  const booting = new AbortController()
 
   const stopped = Promise.withResolvers<void>()
   let session: ChannelSession | undefined
-  // Stops the keeper of the connection's broker token, where it presents one. Declared before
-  // `stop`, which may run on a signal before the connection is dialled.
   let stopNatsKeeper = (): void => {}
   const stop = (): void => {
     if (stopping) return
     stopping = true
     booting.abort()
-    // The token keeper stops before the session drains its connection: a renewal it ran on a
-    // draining connection would be refused and warned about as a failure, at an ordinary stop.
     stopNatsKeeper()
-    // A reminder waiting on a 15-minute WAITING wait holds no shutting-down server open.
+    void commandScope.stopAll().finally(() => {
+      void modLink?.close().catch(() => undefined)
+    })
     phaseHook?.stop()
-    void modLink?.close().catch(() => undefined)
-    agentStream?.stop()
+    if (agentStream === undefined) paneCards?.move(undefined)
+    else agentStream.stop()
     if (session === undefined) {
       stopped.resolve()
       return
@@ -2985,60 +6860,102 @@ export async function runEnvoyChannelServer(): Promise<void> {
   process.stdin.once("end", stop)
   process.once("SIGTERM", stop)
   process.once("SIGINT", stop)
-  // The server shares `claude`'s process group, so a closing terminal or
-  // `tmux kill-session` hangs us up directly; deregister instead of dying.
   process.once("SIGHUP", stop)
   await server.connect(new StdioServerTransport())
-  // The mod (`../hooks/mod.ts`) probes this socket from its own `session.start` and gives up
-  // after about half a minute, so it is bound as early as the transport allows. Started, not
-  // awaited: the transport is already reading stdin, and an await here would let the client's
-  // first tool call arrive before the session below exists. A session whose link cannot bind
-  // runs exactly as it does today, the mod finding nothing and staying silent.
-  // Kept, so a start that fails still waits for the bind and closes what it bound (the `finally`
-  // below): a link bound after the failure would otherwise hold its socket for a dead session.
   const linking = startModLink({
-    // The id Claude Code gave this process, which is what the mod reads as `$.session.id()`;
-    // the ENVOY_SESSION_ID override names an Envoy identity, never a Claude Code session.
-    sessionId: claudeSessionId({ CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"] }),
+    sessionId: claudeRuntimeId,
     env: process.env,
+    handoffFile: sessionHandoffFile(stateDirectory, process.ppid),
     warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-  }).then(
-    (link) => {
-      modLink = link
-      // The server was already stopping when the bind finished: nothing will read this link.
-      if (stopping) void link.close().catch(() => undefined)
-      else linked.resolve(link)
-    },
-    (error: unknown) => {
-      serverStderr(
-        `envoy-channel: no link to this session's Claude Code mod — ${messageFor(error)}; the session runs on without one\n`,
-      )
-    },
+    attribute: (row) => claude.attributeRow(row),
+  }).then((link) => {
+    modLink = link
+    link.onGivenUp(() => claude.modGivenUp())
+    if (stopping) void link.close().catch(() => undefined)
+    else void link.bound.then(() => linked.resolve(link))
+  })
+
+  const commandWaitingMs = shorterInterval(
+    process.env,
+    COMMAND_WAITING_VARIABLE,
+    COMMAND_WAITING_MS,
+    (text) => serverStderr(`envoy-channel: ${text}\n`),
   )
 
-  /**
-   * The router of a person's messages, built again for each session id the session binds
-   * (`ChannelSessionOptions.router`). Everything it needs that does not move with the id - the
-   * Claude Code session, Dispatch, where a pane's message goes - is this process's; the answer
-   * it posts to a delivery is the session's (`reply`), under the session's User-Agent.
-   */
-  const router = (state: UserTurnState, reply: UserTurnRouterOptions["reply"]): UserTurnRouter => {
-    const options: UserTurnRouterOptions = {
+  const commandScope = createCommandScope()
+
+  const shellAdapter = (): ShellHostAdapter =>
+    createClaudeShellHostAdapter(
+      currentSessionId,
+      () => stopping,
+      directory,
+      parentPid,
+      (text) => claude.showStatus(text),
+    )
+
+  const router = (
+    state: UserTurnState,
+    reply: UserTurnRouterOptions["reply"],
+    taken: UserTurnRouterOptions["taken"],
+    tell: TellSession,
+    records?: ClaudeRecordRuntime,
+  ): ClaudeUserTurnRouter => {
+    const adapter = shellAdapter()
+    return createChannelRouter(commandScope, adapter, {
+      commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
+      holdsRow: (sessionId, rows) =>
+        claudeConversationHolds(configDir, transcriptSessionId(sessionId, environment), rows),
+      rowOnDisk: (sessionId, rows) =>
+        claudeRowOnDisk(configDir, transcriptSessionId(sessionId, environment), rows),
       refreshSettings: () => agentStream?.refresh(),
       reply,
       session: claude,
       sessionId: () => identity.id,
       state,
+      taken,
+      tell,
+      ...(records === undefined ? {} : { records }),
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-      // A pane's person message is a line of the bridge's inbox, which makes it a user turn.
-      ...(inboxSocket === undefined ? {} : { inbox: (input) => notifier.notification(input) }),
-    }
-    return createUserTurnRouter(options)
+      ...(inbox === undefined
+        ? {}
+        : {
+            inbox: (input) => {
+              void phaseHook?.news()
+              return inbox.notification(input)
+            },
+          }),
+    })
   }
 
   let connection: ChannelConnection | undefined
+  const useStream = (next: ChannelConnection): void => {
+    connection = next
+    agentStream?.useConnection(next)
+  }
+  const nativeOptions = (
+    path: NativeBuild,
+    servers: PathServers,
+    name: string,
+  ): NativeSessionOptions => ({
+    ...path,
+    servers,
+    ...nativeDial({
+      name,
+      listenerUrl: envoy.url,
+      signal: booting.signal,
+      stopping: () => stopping,
+      warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
+      useStream,
+    }),
+    harness: claudeMailHarness(claude),
+    deliveryModes: () =>
+      modLink?.connected() === true
+        ? { kind: "known", takes: capabilities() }
+        : { kind: "pending" },
+  })
+  const replaced = new AbortController()
   try {
     const { inbound } = envoy
     if ("off" in inbound) {
@@ -3048,7 +6965,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
           paneServer,
         )
       }
-      // No registration happens here, so the title is stamped directly.
       stampOnce(() => identity.id)
       session = inboundOffChannelSession({
         identity,
@@ -3068,34 +6984,38 @@ export async function runEnvoyChannelServer(): Promise<void> {
         bundlePath,
         packageName,
       )
-      const dialled = await dialChannelInbound(
-        inbound,
-        envoy.url,
-        currentSessionId,
-        natsName,
-        (text, dialError) => {
-          // A redial's warning names what the start waits on; the token keeper warns through the
-          // same channel once the connection is up, and names nothing the start waits on.
-          if (dialError !== undefined) starting = text
-          serverStderr(`envoy-channel: ${text}\n`)
-        },
-        connect,
-        booting.signal,
-        // The relay socket opens no socket again once the server's stop has begun, the start's
-        // wait included: the session reads the same stop from `startSignal`.
-        () => stopping,
-      ).catch((error: unknown) => {
-        // A stop asked for while the token or the dial was awaited, as in the start below.
-        if (stopping) return undefined
-        throw error
-      })
+      const servers = nativeWayServers(inbound)
+      const native =
+        nativePath !== undefined &&
+        hostRecords !== undefined &&
+        pane === undefined &&
+        inboxSocket === undefined &&
+        servers !== undefined
+          ? nativeOptions(nativePath, servers, natsName)
+          : undefined
+      const dialled: ChannelInbound | undefined =
+        native !== undefined
+          ? { connection: NO_CONNECTION, stop: () => undefined, liveView: true }
+          : await dialChannelInbound(
+              inbound,
+              envoy.url,
+              currentSessionId,
+              natsName,
+              (text, dialError) => {
+                if (dialError !== undefined) starting = text
+                serverStderr(`envoy-channel: ${text}\n`)
+              },
+              connect,
+              booting.signal,
+              () => stopping,
+            ).catch((error: unknown) => {
+              if (stopping) return undefined
+              throw error
+            })
       if (dialled === undefined) return
       connection = dialled.connection
       stopNatsKeeper = dialled.stop
       starting = "it registers this session with Envoy"
-      // Which id the connection is admitted as, where its broker token admits one session at a
-      // time: the dial's, then each `/clear`'s once its move lands. The live view takes a new id's
-      // control subject only then (`AgentStreamOptions.admitted`).
       const admission =
         dialled.followSession === undefined ? undefined : sessionAdmission(identity.id)
       const admitting = admittingMoves(admission, identity)
@@ -3113,98 +7033,105 @@ export async function runEnvoyChannelServer(): Promise<void> {
           stopNatsKeeper = stop
         },
         admitting,
-        useConnection: (next) => {
-          connection = next
-          agentStream?.useConnection(next)
-        },
+        useConnection: useStream,
       })
-      const started = await startChannelSession({
-        identity,
-        connection,
-        notifier,
-        capabilities,
-        router,
-        client,
-        heartbeatMs: envoy.heartbeatMs,
-        configFile,
-        stateDirectory,
-        clientInstanceID,
-        title,
-        pluginVersion: installedPluginVersion(bundlePath) ?? "source",
-        pluginName: packageName,
-        ...(stamping ? { stampTitle } : {}),
-        // The QA override names a fixed identity; only a Claude-minted id follows `/clear`.
-        ...(configuredValue(overrideSessionId) === undefined ? { handoffPid: process.ppid } : {}),
-        ...(followSession === undefined ? {} : { followSession }),
-        ...(dialled.reportOutagesTo === undefined
-          ? {}
-          : { reportOutagesTo: dialled.reportOutagesTo }),
-        // The live view follows a `/clear` the mod reported before it began listening.
-        adopted: (previous, next) => agentStream?.sessionAdopted(previous, next),
-        reopen,
-        startSignal: booting.signal,
-      }).catch((error: unknown) => {
-        // A stop asked for while the session was still starting (its connection waiting on the
-        // hub) ends the start, and is no failure: the process ends as an asked-for stop does.
+      const started = await startChannelSession(
+        {
+          identity,
+          connection,
+          notifier,
+          ...(hostRecords === undefined
+            ? {}
+            : { hostRecords: { ...hostRecords, claudeStartedAt } }),
+          askedFile: configuredValue(process.env[ASKED_FILE_VAR]),
+          clockOffset: () => serverClock.offset(),
+          claudeStop: {
+            inboxSocket,
+            stopSocket,
+            ...(inbox === undefined ? {} : { inbox }),
+            ...(paneInput === undefined ? {} : { tmux: { pane: paneInput, mod: claude } }),
+            ...(phaseHook === undefined ? {} : { bridgeSettled: phaseHook.bridgeStopSettled }),
+          },
+          capabilities,
+          router,
+          ...(phaseHook === undefined
+            ? {}
+            : {
+                deliveryWritten: (key: string | undefined) => void phaseHook.news(key),
+              }),
+          client,
+          heartbeatMs: envoy.heartbeatMs,
+          configFile,
+          namesPath: true,
+          dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
+          stateDirectory,
+          clientInstanceID,
+          title,
+          pluginVersion: installedPluginVersion(bundlePath) ?? "source",
+          pluginName: packageName,
+          transcriptSources,
+          ...(stamping ? { stampTitle } : {}),
+          ...(configuredValue(overrideSessionId) === undefined ? { handoffPid: process.ppid } : {}),
+          ...(followSession === undefined ? {} : { followSession }),
+          ...(dialled.reportOutagesTo === undefined
+            ? {}
+            : { reportOutagesTo: dialled.reportOutagesTo }),
+          adopted: (previous, next) => {
+            if (agentStream === undefined) paneCards?.move(next)
+            else agentStream.sessionAdopted(previous, next)
+          },
+          replaced: () => replaced.abort(),
+          ...(native === undefined ? { reopen } : { native }),
+          startSignal: booting.signal,
+        },
+        claudeTurnStopParts,
+      ).catch((error: unknown) => {
         if (stopping) return undefined
         throw error
       })
       if (started === undefined) return
       session = started
-      // INFRA-1026: the Agents page's live view, once this session's mod has a link to bind to.
-      // It needs the bus as well as the link, so it starts here rather than beside the bind; a
-      // session whose link never binds never starts one, and runs as it did before. The bus is
-      // the connection held as the link binds: a reopen may have replaced the start's.
       const live = session
       void linked.promise.then((link) => {
         if (stopping || connection === undefined) return
+        const followsSessionId = configuredValue(overrideSessionId) === undefined
         agentStream = startAgentStream({
           connection,
           liveView: dialled.liveView,
-          // Through the server's tell gate: a read the link's close at the stop ends says nothing.
           warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-          // Only a Claude-minted id follows `/clear`; the override names a fixed identity.
-          followsSessionId: configuredValue(overrideSessionId) === undefined,
+          followsSessionId,
           ...(admission === undefined ? {} : { admitted: (id: string) => admission.admitted(id) }),
-          // A pane is the session whose person messages go to the bridge's inbox, which is the
-          // same signal the router reads (`inPane`): a pane holds a daemon claim only where a
-          // daemon started it, and the row the bridge seeds is there either way.
           isPane: inbox !== undefined,
+          ...(paneCards === undefined ? {} : { paneCards }),
           link,
           sessionId: identity.id,
-          // The link's events have one consumer, and two things behind it need them: the
-          // session's own turn tracking, which must not ride on a router this id may have none
-          // of (`restoreTurns`), and the router itself, in that order.
-          observe: (event) => {
-            claude.observe(event)
-            live.observe(event)
+          startedAt: claudeStartedAt,
+          ...(live.turnStop === undefined ? {} : { turnStop: live.turnStop }),
+          transcript: {
+            configDir,
+            sessionId: claudeRuntimeId,
           },
-          // The rows this session claims as its own, each asked by the row's own id and each
-          // drawn by what it is (`./agent-stream-claude`). The `observe` above runs
-          // first, so the session has already claimed a row when this stream records it.
-          //
-          //   - the echo row a command this session ran for a person claimed: the view draws
-          //     nothing of it, since Claude Code echoes the command it ran rather than the one
-          //     they sent (`claude.runsCommandRow`);
-          //   - the row of a prompt at the messages a turn never read, which quotes rows the
-          //     view has already drawn (`claude.runsUnreadPrompt`);
-          //   - a row this session appended, which is the one `isMeta` row the view draws: a
-          //     card handed to a running turn is such a row and nothing else
-          //     (`claude.appendedRow`).
+          observe: (event, paneCard) => {
+            claude.observe(event)
+            if (!paneCard || (event.kind === "append" && event.dispatchMessageId !== undefined)) {
+              live.observe(event)
+            }
+          },
           appendedRow: (row) => claude.appendedRow(row),
           runsCommandRow: (row) => claude.runsCommandRow(row),
           runsUnreadPrompt: (row) => claude.runsUnreadPrompt(row),
           tagFor: (row) => live.messageOf(row),
+          transcriptSources,
         })
-        // The session takes messages once the mod is there, and says so: a terminal session
-        // advertises nothing until then, and a pane gains the side turn a BTW is. A hello is
-        // not enough to hear it by: the mod sends one per Claude Code process, so a server
-        // Claude Code starts again inside that process gets none, and a hello that landed
-        // before this listener existed is gone. So the link's own word that a mod is talking to
-        // it says so too - now, if one already is (INFRA-1026 review).
         link.onSessionId(() => live.capabilitiesChanged())
-        link.onConnected(() => live.capabilitiesChanged())
-        if (link.connected()) live.capabilitiesChanged()
+        link.onConnected(() => {
+          live.capabilitiesChanged()
+          if (paneInput !== undefined) claude.refreshStopState()
+        })
+        if (link.connected()) {
+          live.capabilitiesChanged()
+          if (paneInput !== undefined) claude.refreshStopState()
+        }
       })
     }
     runtime = { identity, client, session, clientInstanceID }
@@ -3216,28 +7143,31 @@ export async function runEnvoyChannelServer(): Promise<void> {
         client,
         clientInstanceID,
         session,
-        signal: booting.signal,
+        signal: AbortSignal.any([booting.signal, replaced.signal]),
         log: logLegionLine,
         stop: endPane,
-        // The signal goes in the slot the phase hook's `UserPromptSubmit` calls. The boot fills
-        // it when `claims/register` has answered, which is after the bridge's seed: that prompt
-        // found the slot empty and reported nothing.
         onFirstTurn: (started) => {
           reportFirstTurn = started
         },
+        replayTaskReports: (sessionID, signal) => {
+          if (sessionID === identity.id) {
+            void replayPendingTaskReports({
+              session: sessionID,
+              dispatch: () => claimDispatch(sessionID),
+              signal,
+              publishWait,
+              ...agentTold,
+              warn: logLegionLine,
+            })
+          }
+        },
       })
-      // What `claimSession.bootstrap` returning is to the Oh My Pi host: the point the phase
-      // endpoint may read the claim, arm its resume reminder and tell the worker its workspace
-      // was recreated.
       void claim.booted.then(claimBooted.resolve)
     }
     if (stopping) await session.shutdown()
     await stopped.promise
   } finally {
-    // A start that failed ends here as an asked-for stop does: every part it started stops, a
-    // session it registered deregisters, and a mod link still binding is closed once bound
-    // (`stopping` makes the bind close it), so no socket outlives the session. A stop already
-    // under way makes `stop` a no-op.
+    await commandScope.stopAll()
     stop()
     await stopped.promise
     await linking
@@ -3245,8 +7175,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
     if (session === undefined && connection !== undefined) {
       await closeUnstartedConnection(connection)
     }
-    // Release stdin so the process can exit once the session is deregistered,
-    // even when the parent has not closed its end yet.
     await server.close().catch(() => undefined)
   }
 }

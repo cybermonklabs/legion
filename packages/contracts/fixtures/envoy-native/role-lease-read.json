@@ -1,0 +1,809 @@
+{
+  "requests": [
+    {
+      "name": "a read of a project's role lease",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\"}",
+      "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-controller",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "project": "INFRA"
+      }
+    },
+    {
+      "name": "a read of a project-less role's lease",
+      "request": "{\"protocol\":1,\"role\":\"lead\",\"project\":\"_\"}",
+      "mailbox_subject": "notifications.envoy.mailbox.role._.lead",
+      "decoded": {
+        "role": "lead",
+        "project": "_"
+      }
+    },
+    {
+      "name": "a role holding a quote, a backslash and a non-ASCII letter, written as JSON.stringify writes them",
+      "request": "{\"protocol\":1,\"role\":\"ré\\\"vu\\\\x\",\"project\":\"LEGION\"}",
+      "mailbox_subject": "notifications.envoy.mailbox.role.LEGION.ré\"vu\\x",
+      "decoded": {
+        "role": "ré\"vu\\x",
+        "project": "LEGION"
+      }
+    },
+    {
+      "name": "another protocol",
+      "request": "{\"protocol\":2,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "request": "{\"role\":\"legion-infra-controller\",\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "a protocol written 1.0",
+      "request": "{\"protocol\":1.0,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "a protocol written as text",
+      "request": "{\"protocol\":\"1\",\"role\":\"legion-infra-controller\",\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "no role",
+      "request": "{\"protocol\":1,\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "no project",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\"}",
+      "refused": true
+    },
+    {
+      "name": "a role written as null",
+      "request": "{\"protocol\":1,\"role\":null,\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "a project written as a number",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":7}",
+      "refused": true
+    },
+    {
+      "name": "a project that is no project key",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"infra\"}",
+      "refused": true
+    },
+    {
+      "name": "an empty project",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"\"}",
+      "refused": true
+    },
+    {
+      "name": "a role holding a dot",
+      "request": "{\"protocol\":1,\"role\":\"legion.infra\",\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "a role that is a wildcard",
+      "request": "{\"protocol\":1,\"role\":\">\",\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "an empty role",
+      "request": "{\"protocol\":1,\"role\":\"\",\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "a role holding an escaped lone surrogate",
+      "request": "{\"protocol\":1,\"role\":\"\\ud800\",\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "a role holding a byte that is not UTF-8",
+      "request": "{\"protocol\":1,\"role\":\"SPLICE\",\"project\":\"INFRA\"}",
+      "splice": { "at": "SPLICE", "bytes": [255] },
+      "refused": true
+    },
+    {
+      "name": "a role written with an escape the encoder does not write",
+      "request": "{\"protocol\":1,\"role\":\"\\u006cead\",\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "a caller in the body, which only the subject names",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"caller\":\"ses_a\"}",
+      "refused": true
+    },
+    {
+      "name": "project twice",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "the fields in another order",
+      "request": "{\"protocol\":1,\"project\":\"INFRA\",\"role\":\"legion-infra-controller\"}",
+      "refused": true
+    },
+    {
+      "name": "white space between the fields",
+      "request": "{\"protocol\":1, \"role\":\"legion-infra-controller\", \"project\":\"INFRA\"}",
+      "refused": true
+    },
+    {
+      "name": "white space after the object",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\"}\n",
+      "refused": true
+    },
+    {
+      "name": "not an object",
+      "request": "[\"legion-infra-controller\",\"INFRA\"]",
+      "refused": true
+    },
+    {
+      "name": "not JSON",
+      "request": "read legion-infra-controller",
+      "refused": true
+    }
+  ],
+  "reads": [
+    {
+      "name": "a lease a live holder's client instance holds",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "lease",
+        "holder": {
+          "session": "ses_a",
+          "client_instance_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "holder_state": "live",
+          "last_seen": 1798387260000,
+          "handed_back": false
+        },
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "a lease an unresponsive holder holds whose connections sent no instance id",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_b\",\"client_instance_id\":\"\",\"holder_state\":\"unresponsive\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "lease",
+        "holder": {
+          "session": "ses_b",
+          "client_instance_id": "",
+          "holder_state": "unresponsive",
+          "last_seen": 1798387260000,
+          "handed_back": false
+        },
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "a lease a gone holder with no presence still holds",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"gone\",\"last_seen\":null,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "lease",
+        "holder": {
+          "session": "ses_a",
+          "client_instance_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "holder_state": "gone",
+          "last_seen": null,
+          "handed_back": false
+        },
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "a lease its live holder has handed back",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":true},\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "lease",
+        "holder": {
+          "session": "ses_a",
+          "client_instance_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "holder_state": "live",
+          "last_seen": 1798387260000,
+          "handed_back": true
+        },
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "a released lease has no holder and the epoch of its last holder",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "lease",
+        "holder": null,
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "a role that nobody has claimed, ever or since its leases were lost, or whose holder's session the caller may not see in a project it sees",
+      "read": "{\"protocol\":1,\"result\":\"no_lease\"}",
+      "decoded": {
+        "result": "no_lease"
+      }
+    },
+    {
+      "name": "a role in a project the caller's token does not see",
+      "read": "{\"protocol\":1,\"result\":\"not_allowed\"}",
+      "decoded": {
+        "result": "not_allowed"
+      }
+    },
+    {
+      "name": "an unavailable read, to ask again after a second",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "name": "the least retry_after_ms",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 1
+      }
+    },
+    {
+      "name": "the largest retry_after_ms JSON carries",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":9007199254740991}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 9007199254740991
+      }
+    },
+    {
+      "name": "an unavailable read of a held role whose holder's state alone is unknown, with the lease's epoch",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":2000,\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 2000,
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "an unavailable read with the least epoch",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":1}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 1000,
+        "holder_epoch": 1
+      }
+    },
+    {
+      "name": "an unavailable read with the largest epoch JSON carries",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":9007199254740991}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 1000,
+        "holder_epoch": 9007199254740991
+      }
+    },
+    {
+      "name": "the least epoch",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1}",
+      "decoded": {
+        "result": "lease",
+        "holder": {
+          "session": "ses_a",
+          "client_instance_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "holder_state": "live",
+          "last_seen": 1798387260000,
+          "handed_back": false
+        },
+        "holder_epoch": 1
+      }
+    },
+    {
+      "name": "the largest epoch JSON carries",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":9007199254740991}",
+      "decoded": {
+        "result": "lease",
+        "holder": {
+          "session": "ses_a",
+          "client_instance_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "holder_state": "live",
+          "last_seen": 1798387260000,
+          "handed_back": false
+        },
+        "holder_epoch": 9007199254740991
+      }
+    },
+    {
+      "name": "a last_seen of 0, which is not null",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":0,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "lease",
+        "holder": {
+          "session": "ses_a",
+          "client_instance_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "holder_state": "live",
+          "last_seen": 0,
+          "handed_back": false
+        },
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "the largest last_seen JSON carries",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":9007199254740991,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "lease",
+        "holder": {
+          "session": "ses_a",
+          "client_instance_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+          "holder_state": "live",
+          "last_seen": 9007199254740991,
+          "handed_back": false
+        },
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "a client instance id holding a quote, a backslash and a non-ASCII letter, written as JSON.stringify writes them",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"inst\\\"\\\\é\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "lease",
+        "holder": {
+          "session": "ses_a",
+          "client_instance_id": "inst\"\\é",
+          "holder_state": "live",
+          "last_seen": 1798387260000,
+          "handed_back": false
+        },
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "the longest client instance id",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "lease",
+        "holder": {
+          "session": "ses_a",
+          "client_instance_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "holder_state": "live",
+          "last_seen": 1798387260000,
+          "handed_back": false
+        },
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "another protocol",
+      "read": "{\"protocol\":2,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "read": "{\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "the protocol after the result",
+      "read": "{\"result\":\"no_lease\",\"protocol\":1}",
+      "refused": true
+    },
+    {
+      "name": "a role echo, which the answer does not carry",
+      "read": "{\"protocol\":1,\"role\":\"lead\",\"result\":\"no_lease\"}",
+      "refused": true
+    },
+    {
+      "name": "no result",
+      "read": "{\"protocol\":1}",
+      "refused": true
+    },
+    {
+      "name": "no result on a lease's fields",
+      "read": "{\"protocol\":1,\"holder\":null,\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "an unknown result",
+      "read": "{\"protocol\":1,\"result\":\"expired\"}",
+      "refused": true
+    },
+    {
+      "name": "listener, which is no result",
+      "read": "{\"protocol\":1,\"result\":\"listener\"}",
+      "refused": true
+    },
+    {
+      "name": "a lease kind for a result",
+      "read": "{\"protocol\":1,\"result\":\"vacant\",\"holder\":null,\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a result written as null",
+      "read": "{\"protocol\":1,\"result\":null}",
+      "refused": true
+    },
+    {
+      "name": "a lease with no holder field",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder written as a session id",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":\"ses_a\",\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder written as a list",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":[\"ses_a\",\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"live\",1798387260000,false],\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "an empty holder",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder with no session",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder whose session is no session id",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses.a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder whose session holds an escaped lone surrogate",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"\\udc00\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder with no holder_state",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "an unknown holder state",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"dead\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder with no client_instance_id",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder with no last_seen",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder with no handed_back",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder with an unknown field",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false,\"note\":\"x\"},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder carrying its epoch",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false,\"holder_epoch\":1798387200123456},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder with handed_back twice",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a holder's fields in another order",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"handed_back\":false,\"last_seen\":1798387260000},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a client instance id written as null",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_b\",\"client_instance_id\":null,\"holder_state\":\"unresponsive\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a client instance id written as a number",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_b\",\"client_instance_id\":7,\"holder_state\":\"unresponsive\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a client instance id past 64 bytes",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a client instance id holding a control character",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"a\\u0001b\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a client instance id holding a byte that is not UTF-8",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"SPLICE\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "splice": { "at": "SPLICE", "bytes": [255] },
+      "refused": true
+    },
+    {
+      "name": "a last_seen written as text",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":\"1798387260000\",\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a last_seen written as a time",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":\"2026-12-27T16:01:00Z\",\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a negative last_seen",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":-1,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a fractional last_seen",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000.5,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a last_seen written with a fraction of 0",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000.0,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a last_seen past the largest JSON sequence",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":9007199254740992,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a handed_back written as null",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":null},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a handed_back written as a number",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":0},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a handed_back written as text",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":\"false\"},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "white space inside the holder",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\": \"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a session written with an escape the encoder does not write",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"\\u0073es_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a lease with no holder_epoch",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false}}",
+      "refused": true
+    },
+    {
+      "name": "a released lease with no holder_epoch",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null}",
+      "refused": true
+    },
+    {
+      "name": "a released lease carrying a holder state beside its null holder",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder_state\":\"gone\",\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a held lease at epoch 0",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":0}",
+      "refused": true
+    },
+    {
+      "name": "a released lease at epoch 0",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder_epoch\":0}",
+      "refused": true
+    },
+    {
+      "name": "a holder_epoch past the largest JSON sequence",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":9007199254740992}",
+      "refused": true
+    },
+    {
+      "name": "a negative holder_epoch",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder_epoch\":-1}",
+      "refused": true
+    },
+    {
+      "name": "a holder_epoch written -0",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":-0}",
+      "refused": true
+    },
+    {
+      "name": "a fractional holder_epoch",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":7.5}",
+      "refused": true
+    },
+    {
+      "name": "a holder_epoch written 7.0",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":7.0}",
+      "refused": true
+    },
+    {
+      "name": "a holder_epoch written 8e0",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder_epoch\":8e0}",
+      "refused": true
+    },
+    {
+      "name": "a holder_epoch written as null",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":null}",
+      "refused": true
+    },
+    {
+      "name": "a holder_epoch written as text",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":\"1798387200123456\"}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer with no retry_after_ms",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\"}",
+      "refused": true
+    },
+    {
+      "name": "a retry_after_ms of 0",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":0}",
+      "refused": true
+    },
+    {
+      "name": "a negative retry_after_ms",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":-1}",
+      "refused": true
+    },
+    {
+      "name": "a retry_after_ms past the largest JSON sequence",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":9007199254740992}",
+      "refused": true
+    },
+    {
+      "name": "a retry_after_ms written 1e3",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1e3}",
+      "refused": true
+    },
+    {
+      "name": "a retry_after_ms written as null",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":null}",
+      "refused": true
+    },
+    {
+      "name": "a retry_after_ms written as text",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":\"1000\"}",
+      "refused": true
+    },
+    {
+      "name": "a no_lease answer carrying a holder",
+      "read": "{\"protocol\":1,\"result\":\"no_lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false}}",
+      "refused": true
+    },
+    {
+      "name": "a no_lease answer carrying a null holder",
+      "read": "{\"protocol\":1,\"result\":\"no_lease\",\"holder\":null}",
+      "refused": true
+    },
+    {
+      "name": "a no_lease answer carrying an epoch",
+      "read": "{\"protocol\":1,\"result\":\"no_lease\",\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a not_allowed answer carrying a holder",
+      "read": "{\"protocol\":1,\"result\":\"not_allowed\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false}}",
+      "refused": true
+    },
+    {
+      "name": "a not_allowed answer carrying a null holder",
+      "read": "{\"protocol\":1,\"result\":\"not_allowed\",\"holder\":null}",
+      "refused": true
+    },
+    {
+      "name": "a not_allowed answer carrying an epoch",
+      "read": "{\"protocol\":1,\"result\":\"not_allowed\",\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer carrying a holder",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false}}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer carrying a null holder",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder\":null}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer carrying an epoch of 0",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":0}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer carrying an epoch past the largest JSON sequence",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":9007199254740992}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer carrying an epoch written as null",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":null}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer carrying an epoch written as text",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1000,\"holder_epoch\":\"1798387200123456\"}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer with its epoch before its retry_after_ms",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"holder_epoch\":1798387200123456,\"retry_after_ms\":1000}",
+      "refused": true
+    },
+    {
+      "name": "an unavailable answer carrying an epoch and no retry_after_ms",
+      "read": "{\"protocol\":1,\"result\":\"unavailable\",\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "a lease carrying a retry_after_ms",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456,\"retry_after_ms\":1000}",
+      "refused": true
+    },
+    {
+      "name": "a no_lease answer carrying a retry_after_ms",
+      "read": "{\"protocol\":1,\"result\":\"no_lease\",\"retry_after_ms\":1000}",
+      "refused": true
+    },
+    {
+      "name": "a not_allowed answer carrying a retry_after_ms",
+      "read": "{\"protocol\":1,\"result\":\"not_allowed\",\"retry_after_ms\":1000}",
+      "refused": true
+    },
+    {
+      "name": "an unknown field",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder_epoch\":1798387200123456,\"note\":\"x\"}",
+      "refused": true
+    },
+    {
+      "name": "holder_epoch twice",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456,\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "holder twice",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":null,\"holder\":null,\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "the fields in another order",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder_epoch\":1798387200123456,\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false}}",
+      "refused": true
+    },
+    {
+      "name": "white space between the fields",
+      "read": "{\"protocol\":1, \"result\":\"no_lease\"}",
+      "refused": true
+    },
+    {
+      "name": "white space after the object",
+      "read": "{\"protocol\":1,\"result\":\"lease\",\"holder\":{\"session\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false},\"holder_epoch\":1798387200123456}\n",
+      "refused": true
+    },
+    {
+      "name": "not an object",
+      "read": "[\"lease\",\"ses_a\"]",
+      "refused": true
+    },
+    {
+      "name": "not JSON",
+      "read": "held by ses_a",
+      "refused": true
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+/** @stack real comments made from the live document editor */
 import { createIssue, createProject, createProjectDocument, listArtifactComments } from "./api";
 import {
   composer,
@@ -8,22 +9,18 @@ import {
   selectEditorText,
 } from "./editor";
 import { nextFrames } from "./frames";
+import { modKey } from "./keyboard-palette";
 import { commentWithBody } from "./margin-helpers";
 import { devices, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const initialMarkdown = "The quick brown fox";
 
-/** The provisional or recorded comment marks in `page`'s editor. */
 function commentMarks(page: Page): Locator {
   return documentEditor(page).locator('span[data-proof="comment"][data-id]');
 }
 
-// Ctrl+Alt+M (Cmd+Option+M on a Mac) is Google Docs' chord for the bar's Comment button. The
-// editor's own keymap must leave it alone - it reaches the page only once ProseMirror passes on
-// it - and it belongs to the editor: from the composer it opens, it types and opens nothing.
-// @pr: The document keyboard surface's own row: Ctrl+Alt+M comments on the selection, and only from the editor.
-test("Ctrl+Alt+M comments on the selected text as the bar's Comment does, and only from the editor @pr", async ({
+test("Ctrl+Alt+M comments on the selected text as the bar's Comment does, and only from the editor", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -36,24 +33,22 @@ test("Ctrl+Alt+M comments on the selected text as the bar's Comment does, and on
     await expect(connectedDot(page)).toHaveText("connected");
     const form = composer(page);
 
-    // A caret selects nothing, so the bar would show no Comment, and the chord opens nothing.
     await placeCaret(page, "after", "quick");
-    await page.keyboard.press("Control+Alt+KeyM");
+    await page.keyboard.press(`${await modKey(page)}+Alt+KeyM`);
     await nextFrames(page);
     await expect(form).toHaveCount(0);
     await expect(commentMarks(page)).toHaveCount(0);
     await expect(documentEditor(page)).toHaveText(initialMarkdown);
 
     await selectEditorText(page, "brown");
-    await page.keyboard.press("Control+Alt+KeyM");
+    await page.keyboard.press(`${await modKey(page)}+Alt+KeyM`);
     await expect(form).toContainText("brown");
     await expect(form.getByLabel("Comment")).toBeFocused();
     await expect(commentMarks(page)).toHaveCount(1);
     const markId = await commentMarks(page).getAttribute("data-id");
 
-    // The caret is in the composer: the chord types nothing there and opens no other comment.
     await page.keyboard.type("Why brown?");
-    await page.keyboard.press("Control+Alt+KeyM");
+    await page.keyboard.press(`${await modKey(page)}+Alt+KeyM`);
     await nextFrames(page);
     await expect(form.getByLabel("Comment")).toHaveValue("Why brown?");
     await expect(form).toHaveCount(1);
@@ -69,8 +64,6 @@ test("Ctrl+Alt+M comments on the selected text as the bar's Comment does, and on
   }
 });
 
-// A project's document is a document page of its own, outside every issue; the chord is the
-// document's, so it works there too.
 test("Ctrl+Alt+M comments on a project document", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const created = await createProjectDocument("CORE", {
@@ -86,7 +79,7 @@ test("Ctrl+Alt+M comments on a project document", async ({ browser }) => {
     const form = composer(page);
 
     await selectEditorText(page, "quick");
-    await page.keyboard.press("Control+Alt+KeyM");
+    await page.keyboard.press(`${await modKey(page)}+Alt+KeyM`);
     await form.getByLabel("Comment").fill("Which quick?");
     await form.getByRole("button", { exact: true, name: "Send" }).click();
     await expect
@@ -102,15 +95,9 @@ test("Ctrl+Alt+M comments on a project document", async ({ browser }) => {
   }
 });
 
-// Playwright's Linux keyboard cannot produce Mac Option's µ character. The Mac keymap is the user
-// agent's, not the viewport's (`web/src/features/shell/keymap.ts` reads `navigator.userAgent`), so
-// this row runs in chromium under the iPhone user agent, where this raw event is the real browser
-// path for Cmd+Option+M's key shape.
 test.describe("under a Mac user agent", () => {
   test.use({ userAgent: devices["iPhone 13"].userAgent });
 
-  // The one row of this file that reads Playwright's own page, so alice's sign-in is the `test`
-  // this file imports (e2e/test.ts) rather than a call of its own.
   test("Cmd+Option+M comments on a project document on a Mac user agent", async ({ page }) => {
     await createProject({ key: "CORE", name: "Core" });
     await createProjectDocument("CORE", {

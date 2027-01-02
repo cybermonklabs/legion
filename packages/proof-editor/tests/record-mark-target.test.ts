@@ -5,28 +5,26 @@ import { comment, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/m
 import { createAskMark } from "../src/dispatch-marks";
 import { markIdAt } from "../src/record-mark-target";
 import { withMarksEditor } from "./marks-editor";
+import { cellHolding, endOfText, selectCells } from "./paste";
 
 const SENTENCE = "The quick brown fox";
-// Inside the paragraph "The quick brown fox" (the paragraph opens at 0, its text at 1).
-const WIDE = { from: 5, to: 16 }; // "quick brown"
-const NARROW = { from: 11, to: 16 }; // "brown"
+const WIDE = { from: 5, to: 16 };
+const NARROW = { from: 11, to: 16 };
 const IN_BROWN = 13;
 
 type Kind = "comment" | "suggestion" | "ask";
 
-/** Marks `range` with a record mark of `kind`, the way the selection bar does, and answers its id. */
 function mark(view: EditorView, kind: Kind, range: MarkRange): string {
   const quote = view.state.doc.textBetween(range.from, range.to);
   if (kind === "comment") return comment(view, quote, "alice", "", range).id;
   const created =
     kind === "suggestion"
       ? suggestReplace(view, quote, "alice", "", range)
-      : createAskMark(view, range, "alice");
+      : createAskMark(view, [range], "alice");
   if (created === null) throw new Error(`the ${kind} over "${quote}" was not written`);
   return created.id;
 }
 
-/** The element a click on the character at `pos` lands on: the innermost span around its text. */
 function clickTarget(view: EditorView, pos: number): HTMLElement {
   const { node } = view.domAtPos(pos);
   expect(node.nodeType).toBe(3);
@@ -48,12 +46,9 @@ for (const kind of ["comment", "suggestion", "ask"] as const) {
         );
 
         expect(markIdAt(view, target)).toBe(narrow);
-        // Text only the wider mark covers names it.
         expect(markIdAt(view, clickTarget(view, 7))).toBe(wide);
       });
     }
-    // The order the marks are made in decides which span nests inside the other, so one of the two
-    // puts the wider span innermost: the case a click on the innermost span got wrong.
     expect([...innermost].sort()).toEqual(["narrower", "wider"]);
   });
 }
@@ -67,4 +62,28 @@ test("of two marks over the same text, a click names the innermost span's", asyn
 
     expect(markIdAt(view, target)).toBe(inner ?? "");
   });
+});
+
+test("a comment over a column is as wide as its cells' text, not as all that stands between them", async () => {
+  const long = "a cell of many more words";
+  await withMarksEditor(
+    `| a1 | b1 |\n| --- | --- |\n| a2 | ${long} |\n| a3 | b3 |`,
+    ({ handle, view }) => {
+      const { doc } = view.state;
+      const row = mark(view, "comment", {
+        from: endOfText(doc, "a2") - 2,
+        to: endOfText(doc, long),
+      });
+      selectCells(view, cellHolding(doc, "a1"), cellHolding(doc, "a3"));
+      expect(handle.commentOnSelection()).toBe(true);
+      const column = clickTarget(view, endOfText(doc, "a1") - 1)
+        .closest("[data-id]")
+        ?.getAttribute("data-id");
+      expect(column).toBeString();
+      expect(column).not.toBe(row);
+
+      expect(markIdAt(view, clickTarget(view, endOfText(doc, "a2") - 1))).toBe(column ?? null);
+      expect(markIdAt(view, clickTarget(view, endOfText(doc, long) - 1))).toBe(row);
+    }
+  );
 });

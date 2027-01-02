@@ -2,29 +2,29 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// A boot publishes the design-gate steps it is configured with onto the project's Dispatch row,
-// through the outbox: the boot queues one row addressed to the project key and the lane writes
-// it. The daemon keeps no record of what it last published, so a boot that finds its own row
-// still unpublished queues no second; and because that row can have been queued by a boot on a
-// list the operator has changed since, the boot writes its own list into it. A boot after the
-// row ran publishes again — which is what lets a deployment that changed its list have the new
-// one written without anyone asking.
 func TestGatedStepsPublishAtBoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -45,7 +45,7 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 
 	client := &outboxDispatch{}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client,
-		now: func() time.Time { return time.Now().UTC() }, log: quietLogger()}
+		now: func() time.Time { return time.Now().UTC() }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().UTC() }}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the publish: %v", err)
 	}
@@ -59,9 +59,6 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 		t.Fatalf("outbox rows = %d after the publish ran, want none", rows)
 	}
 
-	// An operator changes the list while the row of the boot before is still waiting for the
-	// lane. The row waits for as long as Dispatch is down or has yet to take the route, so this
-	// boot writes its own list into it rather than leaving the stale one to be published.
 	boot.gatedSteps = []record.DesignStep{record.DesignStepSpec}
 	if err := boot.queueGatedStepsPublish(ctx); err != nil {
 		t.Fatalf("the boot whose publish waits: %v", err)
@@ -80,7 +77,6 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 		t.Fatalf("Dispatch was sent %v, want %v: the boot on a changed list publishes its own", client.gatedSteps, want)
 	}
 
-	// The next boot gates nothing, and publishes that rather than leaving the stale list standing.
 	boot.gatedSteps = []record.DesignStep{}
 	if err := boot.queueGatedStepsPublish(ctx); err != nil {
 		t.Fatalf("the boot that gates nothing: %v", err)
@@ -93,25 +89,136 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 }
 
-// The publish executor refuses a runner with no Dispatch client rather than dropping the row, as
-// every other Dispatch write of the outbox does: the row is retried once a client is there.
 func TestGatedStepsPublishWithoutADispatchClientIsRefused(t *testing.T) {
 	t.Parallel()
 	row := mustOutboxRow(t, "LEGION", record.GatedStepsPublish{Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}}, time.Now())
-	err := (&outbox{}).execute(context.Background(), row)
+	err := (&outbox{owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row)
 	if err == nil || err.Error() != "gated steps executor has no Dispatch client" {
 		t.Fatalf("execute without a Dispatch client = %v, want the refusal naming the missing client", err)
 	}
 }
 
-// The router's 404 of a Dispatch that has no route for a write (dispatch.NoRoute) is a wait only
-// for a kind whose route a Dispatch may not serve yet: the record lane's step records and plans,
-// and the role holders' publication (waitsForTheRoute). The outbox's execute, which each row's run
-// passes, decides it by the row's kind, so a step record and a plan wait here though their
-// executors say nothing of that answer, and the wait wraps nothing of Dispatch's refusal, so no
-// permanentRefusal ends the row on it. The gated steps' publication, whose route stands on every
-// Dispatch it is sent to, meets the same answer as a failure, and retries it. A handler's 404
-// NOT_FOUND "not found", which a Dispatch that serves the route answers, is no wait for any kind.
+// rosterOfOne is a Dispatch whose project lists one open issue handed to the daemon, and no
+// outside grant.
+type rosterOfOne struct {
+	*dispatch.HTTPClient
+	listed dispatch.IssueSummary
+}
+
+func (c rosterOfOne) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
+	return []dispatch.IssueSummary{c.listed}, nil
+}
+
+func (rosterOfOne) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, &dispatch.Error{Status: http.StatusNotFound}
+}
+
+// Dispatch refuses the close of an issue whose selected tasks are finished with 409
+// CLOSE_CHECK_PENDING while the project's gated steps make a check after the merge count. The
+// daemon's publish of its configured gated steps can end that hold, and Dispatch's write of them
+// changes no issue's revision and publishes no event of the issue (project.updated alone). So once
+// Dispatch takes the publish, the daemon asks for a read of the task roster, and the pass that read
+// gives the issue sends the refused close again, at the same revision, which Dispatch now closes.
+func TestAGatedStepsPublishSendsTheCloseItsOldStepsHeldAgain(t *testing.T) {
+	t.Parallel()
+	const project, issue = "LEGION", "LEGION-208"
+	const path = "/api/v2/issues/" + issue
+	var mu sync.Mutex
+	snapshot := settledTaskSnapshot(project, issue)
+	snapshot.Revision = 15
+	var closeRequests []dispatch.CloseRequest
+	var published [][]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+			_ = json.NewEncoder(w).Encode(snapshot)
+		case req.Method == http.MethodPatch && req.URL.Path == "/api/v2/projects/"+project:
+			var patch struct {
+				GatedSteps []string `json:"gated_steps"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&patch); err != nil {
+				t.Errorf("read the gated steps' publish: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			published = append(published, patch.GatedSteps)
+			_ = json.NewEncoder(w).Encode(map[string]string{"key": project})
+		case req.Method == http.MethodPost && req.URL.Path == path+"/close":
+			var request dispatch.CloseRequest
+			if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+				t.Errorf("read the close request: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			closeRequests = append(closeRequests, request)
+			if len(published) == 0 {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": "CLOSE_CHECK_PENDING", "error": "d1 has no standing pass"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(dispatch.CloseRecord{Issue: issue, RequestID: request.RequestID,
+				ExpectedRevision: request.ExpectedRevision, Outcome: "closed", Revision: request.ExpectedRevision + 1})
+		default:
+			t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.String())
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	roster := rosterOfOne{HTTPClient: client, listed: dispatch.IssueSummary{Key: issue, Status: "in_progress", HandedOver: true, LastSeq: 15}}
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: roster, dispatchProject: project,
+		log: quietLogger(), requestClose: client.RequestClose}
+	queue, err := newTaskIssueQueue(work, roster, func(ctx context.Context, current dispatch.WorkflowSnapshot) error {
+		return work.applyTaskSnapshot(ctx, current, client, nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := func() []dispatch.CloseRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]dispatch.CloseRequest(nil), closeRequests...)
+	}
+
+	if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: issue, Revision: 15, Reload: true}); err != nil {
+		t.Fatalf("the pass whose close Dispatch refused: %v", err)
+	}
+	if got := requests(); len(got) != 1 || got[0].ExpectedRevision != 15 {
+		t.Fatalf("the premise: close requests %+v, want one at revision 15", got)
+	}
+
+	runner := &outbox{dispatch: roster, requestRoster: queue.requestRoster,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	row := mustOutboxRow(t, project, record.GatedStepsPublish{Project: project, Steps: []record.DesignStep{record.DesignStepCriteria}}, time.Now())
+	if err := runner.execute(t.Context(), row); err != nil {
+		t.Fatalf("the gated steps' publish: %v", err)
+	}
+	mu.Lock()
+	sent := slices.Clone(published)
+	mu.Unlock()
+	if want := [][]string{{"criteria"}}; !reflect.DeepEqual(sent, want) {
+		t.Fatalf("the premise: Dispatch was sent the gated steps %v, want %v", sent, want)
+	}
+	select {
+	case <-queue.roster:
+	default:
+		t.Fatal("Dispatch took the gated steps' publish and the daemon asked no read of the task roster: no pass sends the close " +
+			"Dispatch refused for a check the old steps counted, and the issue stays open until its next event")
+	}
+
+	if err := queue.readRoster(t.Context()); err != nil {
+		t.Fatalf("the roster read the publish asked: %v", err)
+	}
+	testwait.Eventually(t, "the roster pass's close request", func() bool { return len(requests()) == 2 })
+	if got := requests(); got[1].ExpectedRevision != 15 || got[1].RequestID != got[0].RequestID {
+		t.Fatalf("close requests %+v, want the refused request sent again at revision 15 under its own request id", got)
+	}
+}
+
 func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -120,21 +227,22 @@ func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T)
 		name  string
 		row   record.OutboxRow
 		route string
+		code  string
 		waits bool
 	}{
-		{name: "a step record", waits: true, route: "PUT /api/v1/issues/LEGION-208/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b",
+		{name: "a step record", waits: true, code: "NO_ROUTE", route: "PUT /api/v2/issues/LEGION-208/steps/1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b",
 			row: mustOutboxRow(t, "LEGION-208", record.StepRecord{ID: "1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b", Task: "default", Step: 2,
 				Kind: "step", Role: "implementer", Type: "implementation", Agent: "legion-legion-legion-208-implementer", Generation: 1,
 				StartedAt: &started}, now)},
-		{name: "a plan record", waits: true, route: "PUT /api/v1/issues/LEGION-208/plans/5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e",
+		{name: "a plan record", waits: true, code: "NO_ROUTE", route: "PUT /api/v2/issues/LEGION-208/plans/5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e",
 			row: mustOutboxRow(t, "LEGION-208", record.PlanRecord{ID: "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e", Generation: 1, Source: "default",
 				Tasks: []record.PlanRecordTask{{ID: "default", Steps: []string{"implementer"}}}}, now)},
-		{name: "the gated steps' publication", route: "PUT /api/v1/projects/LEGION/gated-steps",
+		{name: "the gated steps' publication", code: "NO_ROUTE", route: "PATCH /api/v2/projects/LEGION",
 			row: mustOutboxRow(t, "LEGION", record.GatedStepsPublish{Project: "LEGION", Steps: []record.DesignStep{record.DesignStepSpec}}, now)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for " + tc.route}
-			err := (&outbox{dispatch: &outboxDispatch{gatedStepsErr: noRoute, recordErr: noRoute}}).execute(context.Background(), tc.row)
+			noRoute := &dispatch.Error{Status: http.StatusNotFound, Code: tc.code, Message: "no route for " + tc.route}
+			err := (&outbox{dispatch: &outboxDispatch{gatedStepsErr: noRoute, recordErr: noRoute}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), tc.row)
 			var refusal *dispatch.Error
 			switch {
 			case tc.waits && (!errors.Is(err, wait.ErrWaiting) || errors.As(err, &refusal) || !strings.Contains(err.Error(), noRoute.Message)):
@@ -143,7 +251,7 @@ func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T)
 				t.Fatalf("execute against a Dispatch with no route = %v, want the failure Dispatch answered, which the row retries", err)
 			}
 			notFound := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
-			err = (&outbox{dispatch: &outboxDispatch{gatedStepsErr: notFound, recordErr: notFound}}).execute(context.Background(), tc.row)
+			err = (&outbox{dispatch: &outboxDispatch{gatedStepsErr: notFound, recordErr: notFound}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), tc.row)
 			if errors.Is(err, wait.ErrWaiting) || !errors.As(err, &refusal) {
 				t.Fatalf("execute against a handler's 404 = %v, want the failure Dispatch answered", err)
 			}
@@ -151,10 +259,6 @@ func TestTheRoutersNotFoundIsAWaitOnlyForAKindThatWaitsForItsRoute(t *testing.T)
 	}
 }
 
-// designGatesPublications is every design-gates publication the outbox holds, by the issue it is
-// addressed to, with the row's id: the kind's unique partial index allows one row per issue, so a
-// second pass that queued beside a pending row would be read here as a changed id, and a second
-// row of one issue could not be written at all.
 func designGatesPublications(t *testing.T, pool *store.Pool) map[string]int64 {
 	t.Helper()
 	queued := map[string]int64{}
@@ -177,29 +281,13 @@ func designGatesPublications(t *testing.T, pool *store.Pool) map[string]int64 {
 	return queued
 }
 
-// Every gate of a deployment that upgrades into the design-gates route was written before the
-// kind existed, so nothing has published any of them: without the boot pass Dispatch would learn
-// an issue's documents only once something moved that set again, which for a tree already waiting
-// on its approval is never. The boot queues one publication for each recorded issue that holds a
-// gate (daemon.queueRecordedGatesPublish), carrying the documents its own gate rows record.
-//
-// A done issue is left out: a gate is live for Dispatch's advice only while the issue holding it
-// is not done there, and a closed tree's close deletes no gate row, so publishing its set would
-// have Dispatch print a clause for a gate that holds nothing back. The status read is what
-// Dispatch last showed, not what the daemon means by the issue. An issue with no gate is left out
-// for the plainer reason that it has no set.
-//
-// It queues at every boot, because the daemon keeps no record of what it last published, so a
-// restart loop must cost neither a second row nor a Dispatch write: the enqueue writes nothing
-// for a row whose payload is already what it would write (record.Postgres.EnqueueDesignGates).
 func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	boot := &workflowRuntime{pool: pool, records: records, dispatchProject: gatePublishProject, gatedSteps: gatePublishSteps}
-	const gated, done, ungated = "LEGION-301", "LEGION-302", "LEGION-303"
-	// The boot's deployment gates both steps, so each row it publishes holds its tree.
+	const gated, done, ungated, missing, child = "LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"
 	criteria := record.DesignGateDocument{Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria", Holds: new(true)}
 	spec := record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: "artifact-spec", Holds: new(true)}
 	approved := 1
@@ -212,11 +300,12 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 			{key: gated, shown: "in_progress", pairs: []record.DesignGateDocument{criteria, spec}},
 			{key: done, shown: record.DoneStatus, pairs: []record.DesignGateDocument{spec}},
 			{key: ungated, shown: "in_progress"},
+			{key: missing, shown: "in_progress", pairs: []record.DesignGateDocument{spec}},
 		} {
-			if err := records.PutIssue(ctx, tx, record.Issue{Key: seed.key, Repo: "acme/widgets", DefaultBranch: "main",
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: seed.key, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: seed.key, Tree: seed.key,
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: seed.shown,
-				Rank: seed.key, HandedOver: true, LastDispatchSeq: 1}); err != nil {
+				Rank: seed.key, HandedOver: true, LastDispatchSeq: 1}, phase.Implementing); err != nil {
 				return err
 			}
 			for _, pair := range seed.pairs {
@@ -226,7 +315,10 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 				}
 			}
 		}
-		return nil
+		return records.PutStanding(ctx, tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: child, Tree: done,
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: child},
+			record.PhaseCopy{Phase: phase.Implementing})
 	}); err != nil {
 		t.Fatalf("seed the recorded gates: %v", err)
 	}
@@ -235,34 +327,55 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 		t.Fatalf("the first boot's pass: %v", err)
 	}
 	queued := designGatesPublications(t, pool)
-	if len(queued) != 1 {
-		t.Fatalf("the boot queued publications for %v, want the one gated issue %s Dispatch does not show done", queued, gated)
+	if len(queued) != 4 || queued[ungated] == 0 || queued[missing] == 0 || queued[child] == 0 {
+		t.Fatalf("the boot queued publications for %v, want the four unfinished issues", queued)
 	}
-	row, ok := queued[gated]
+	_, ok := queued[gated]
 	if !ok {
 		t.Fatalf("the boot queued publications for %v, want one for %s", queued, gated)
 	}
 
-	// A restart loop: the same record read again queues no second row, and writes nothing into
-	// the one still pending, which is the row the lane goes on to run.
 	if err := boot.queueRecordedGatesPublish(ctx); err != nil {
 		t.Fatalf("a second boot's pass: %v", err)
 	}
-	if second := designGatesPublications(t, pool); !reflect.DeepEqual(second, map[string]int64{gated: row}) {
-		t.Fatalf("a second boot left publications %v, want the one row %d of %s the first boot queued", second, row, gated)
+	if second := designGatesPublications(t, pool); !reflect.DeepEqual(second, queued) {
+		t.Fatalf("a second boot left publications %v, want %v", second, queued)
 	}
 
 	client := &gatePublishDispatch{}
 	runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: gatePublishProject,
-		now: func() time.Time { return time.Now().UTC() }, log: quietLogger()}
+		now: func() time.Time { return time.Now().UTC() }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().UTC() }}
 	if drained, _ := runner.drain(ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
 		t.Fatal("the design-gates lane did not drain")
 	}
-	want := []gatePublished{{Issue: gated, Gates: wire(criteria, spec)}}
+	want := []gatePublished{
+		{Issue: gated, Gates: wire(criteria, spec), Open: new(true)},
+		{Issue: ungated, Gates: wire(), Open: new(false)},
+		{Issue: missing, Gates: wire(spec), Open: new(false)},
+		{Issue: child, Gates: wire(), Open: new(false)},
+	}
 	if got := client.taken(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the boot's publications reached Dispatch as %+v, want %+v: each issue's own documents, and nothing for a done or an ungated issue", got, want)
+		t.Fatalf("the boot's publications reached Dispatch as %+v, want %+v", got, want)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Fatalf("the outbox holds %d rows after the lane ran, want none", rows)
+	}
+
+	boot.gatedSteps = nil
+	if err := boot.queueRecordedGatesPublish(ctx); err != nil {
+		t.Fatalf("boot without configured steps: %v", err)
+	}
+	if drained, _ := runner.drain(ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
+		t.Fatal("the design-gates lane did not drain")
+	}
+	criteria.Holds, spec.Holds = new(false), new(false)
+	want = []gatePublished{
+		{Issue: gated, Gates: wire(criteria, spec), Open: new(true)},
+		{Issue: ungated, Gates: wire(), Open: new(false)},
+		{Issue: missing, Gates: wire(spec), Open: new(true)},
+		{Issue: child, Gates: wire(), Open: new(true)},
+	}
+	if got := client.taken(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("boot without configured steps published %+v, want %+v", got, want)
 	}
 }

@@ -8,27 +8,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// activeIdentity returns the embedder identity the embedding queue of every server process works
-// for, the one row of embedder_active (migration 20261101030538), deciding it first when it must.
-// Two processes, of one build or of two builds a release runs side by side, may be configured
-// with different embedders; each one's coverage pass drops every vector another identity made, so
-// without one identity they would drop each other's vectors in turn for as long as both serve.
-//
-// The rule, read over the live server_processes rows (processes.Live, embedder_identity):
-//   - the active identity stays active while any live process carries it, so a process that
-//     restarts, or a release that rolls one process after another, keeps it;
-//   - when none does, the identity of the earliest-started live process that carries one becomes
-//     active, and when no live process carries one (no process registered yet, or every live
-//     process of a build before the column), the identity of the process that looks, own;
-//   - with no row yet, the first process to look records own.
-//
-// The insert and the change are each a compare-and-set, so two processes that look at once agree:
-// one writes and the other reads what it wrote on its next turn of the loop.
-func activeIdentity(ctx context.Context, pool *store.Pool, own string) (string, error) {
+type identityDB interface {
+	duty.Holds
+	store.Queryer
+}
+
+func activeIdentity(ctx context.Context, pool identityDB, own string) (string, error) {
 	for range 3 {
 		var active string
 		err := pool.QueryRow(ctx, `select identity from embedder_active`).Scan(&active)
@@ -73,10 +63,6 @@ func activeIdentity(ctx context.Context, pool *store.Pool, own string) (string, 
 	return "", errors.New("decide the active embedder identity: it changed under every read")
 }
 
-// embedderActive reports whether this process's embedder has the active identity
-// (activeIdentity), and which identity is active. Only then does it drop and re-admit other
-// identities' rows (Cover), embed queue rows (ProcessBatch) and reserve tokens: a process whose
-// identity is not active leaves every row to the process whose identity is.
 func (d Deps) embedderActive(ctx context.Context) (bool, string, error) {
 	own := d.Embedder.Identity()
 	active, err := activeIdentity(ctx, d.Store.Pool, own)

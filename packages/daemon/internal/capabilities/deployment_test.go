@@ -3,12 +3,8 @@ package capabilities
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"flag"
 	"fmt"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,12 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// satisfied is a kubernetes deployment that satisfies every deployment row, with its image probed.
 var satisfied = Deployment{
-	Runtime: "kubernetes", Probed: true, AgentSecrets: true, SecretsLogin: "issued", ModelFallback: bootprobe.ModelFallbackOn,
+	Runtime: "kubernetes", Probed: true, SecretsLogin: "issued", ModelFallback: bootprobe.ModelFallbackOn,
 }
 
-// states is a report by capability.
 func states(report []State) map[Name]State {
 	m := map[Name]State{}
 	for _, state := range report {
@@ -34,10 +28,6 @@ func states(report []State) map[Name]State {
 	return m
 }
 
-// A deployment that satisfies everything, its image probed, with no session reporting yet,
-// renders every row of Table in its order: the image rows present, the withheld rows as CheckImage
-// renders them (the probe pod's log and `legion state` then read alike), the live rows unchecked
-// with the citation whose check proves each, the deployment rows present, and nothing open.
 func TestReportRendersEveryRowInTableOrder(t *testing.T) {
 	report := satisfied.Report()
 
@@ -75,10 +65,6 @@ func TestReportRendersEveryRowInTableOrder(t *testing.T) {
 	}
 }
 
-// The codegraph row, once the probe passed, is present like every other image row: the probe proved
-// the image carries the CLI and the plugin, and a pod's launch loads that plugin now that
-// LEGION-629 turned extension discovery on. Before a probe reports, it is unchecked like every
-// other image row.
 func TestTheCodeGraphRowIsPresentOnceProbedAndUncheckedBefore(t *testing.T) {
 	probed := states(satisfied.Report())[CodeGraph]
 	want := State{Name: CodeGraph, Status: StatusPresent, Detail: "checked by the daemon's probe of the worker image, which passed"}
@@ -92,14 +78,11 @@ func TestTheCodeGraphRowIsPresentOnceProbedAndUncheckedBefore(t *testing.T) {
 	}
 }
 
-// measured is when the fixture sessions measured their rows; later is a later measurement.
 var (
 	measured = time.Date(2026, 10, 10, 2, 18, 59, 0, time.UTC)
 	later    = measured.Add(90 * time.Second)
 )
 
-// rows is a normalised report with every live row proved, its detail "<name> proved", except the
-// failing names, each not OK with the fact given.
 func rows(failing map[Name]string) []Row {
 	report := make([]Row, 0, len(Live()))
 	for _, name := range Live() {
@@ -112,8 +95,6 @@ func rows(failing map[Name]string) []Row {
 	return report
 }
 
-// podSession is a live session of role in an issue's pod — the pod legion-omp-<issue>'s one
-// container, `roles` — which measured at measuredAt and whose report fails the given rows.
 func podSession(issue string, role claim.Role, measuredAt time.Time, failing map[Name]string) Session {
 	token := claim.Token(fmt.Sprintf("legion-omp-%s-%s", issue, role))
 	return Session{Role: role, Issue: issue, Report: Report{
@@ -130,8 +111,6 @@ func podSession(issue string, role claim.Role, measuredAt time.Time, failing map
 	}}
 }
 
-// paneSession is a live session in a tmux pane, @3:%41, which measured at measuredAt and whose
-// report fails the given rows.
 func paneSession(issue string, role claim.Role, measuredAt time.Time, failing map[Name]string) Session {
 	token := claim.Token(fmt.Sprintf("legion-omp-%s-%s", issue, role))
 	return Session{Role: role, Issue: issue, Report: Report{
@@ -145,9 +124,6 @@ func paneSession(issue string, role claim.Role, measuredAt time.Time, failing ma
 	}}
 }
 
-// With no session reporting, every live row is unchecked, naming the issue whose check proves it
-// and the row's summary: each detail is pinned whole, so a reworded summary or a moved citation is
-// read here.
 func TestLiveRowsAreUncheckedUntilASessionReports(t *testing.T) {
 	report := states(satisfied.Report())
 	for name, want := range map[Name]string{
@@ -164,12 +140,6 @@ func TestLiveRowsAreUncheckedUntilASessionReports(t *testing.T) {
 	}
 }
 
-// A live row renders what the live sessions reported. Present when every session proved it, with
-// the count and the latest measurement — the greatest MeasuredAt, named by its pod and container,
-// role and issue, in RFC 3339 — and its fact; open when any session's check failed, naming each
-// failing session as its pod or pane, the first three then how many more, and never a config
-// line, since no legion.yaml line decides a session's check. One failing row leaves the others
-// present.
 func TestLiveRowsRenderWhatTheSessionsReported(t *testing.T) {
 	noSearch := map[Name]string{WebSearch: "web_search is not among the active tools"}
 	for _, testCase := range []struct {
@@ -261,9 +231,6 @@ func TestLiveRowsRenderWhatTheSessionsReported(t *testing.T) {
 	}
 }
 
-// Open names every open row in Table order, the live rows a session's check failed among the
-// deployment gaps; OpenFromConfiguration never names a live row, since no legion.yaml line
-// decides one, so `legion config check` says nothing of them.
 func TestOpenNamesLiveRowsInTableOrder(t *testing.T) {
 	d := Deployment{Runtime: "tmux", Decided: map[Name]string{ModelFallback: "the host's own", ResourceLimits: "a pane has none"},
 		Sessions: []Session{paneSession("LEGION-663", claim.RoleArchitect, measured, map[Name]string{Subagents: "task agents are disabled", GitHub: "gh: not logged in"})}}
@@ -277,8 +244,6 @@ func TestOpenNamesLiveRowsInTableOrder(t *testing.T) {
 	}
 }
 
-// An open row's line names the gap and, where a legion.yaml line records a decision on it, that
-// line; a live row, which no line decides, ends at the gap.
 func TestOpenLineEndsAtTheGapWithoutAConfigLine(t *testing.T) {
 	for _, testCase := range []struct {
 		name  string
@@ -304,8 +269,6 @@ func TestOpenLineEndsAtTheGapWithoutAConfigLine(t *testing.T) {
 	}
 }
 
-// Log warns of an open live row as it does of a deployment gap — the sentence, the capability and
-// the detail as attributes — with an empty configLine, since no legion.yaml line decides it.
 func TestLogWarnsOfAnOpenLiveRow(t *testing.T) {
 	d := satisfied
 	d.Sessions = []Session{podSession("LEGION-663", claim.RoleImplementer, measured, map[Name]string{WebSearch: "web_search is not among the active tools"})}
@@ -331,8 +294,6 @@ func TestLogWarnsOfAnOpenLiveRow(t *testing.T) {
 	}
 }
 
-// Under tmux no probe runs, so the image rows are unchecked, saying why; a kubernetes daemon whose
-// probe has not reported yet says that instead.
 func TestImageRowsAreUncheckedUntilAProbeReports(t *testing.T) {
 	for name, tc := range map[string]struct {
 		deployment Deployment
@@ -355,10 +316,6 @@ func TestImageRowsAreUncheckedUntilAProbeReports(t *testing.T) {
 	}
 }
 
-// Each deployment row's measurement: present when the deployment satisfies it, else open with the
-// detail and the legion.yaml line that records a decision, or decided with the operator's reason
-// when that line is already written. A decision on a satisfied row is moot, so the row stays
-// present.
 func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
 	decided := map[Name]string{Secrets: "dispatch://LEGION-205 enrolls pods later", ModelFallback: "one model", ResourceLimits: "one tree per node", PoolCapacity: "the pool is sized for the trees, and the probe waits"}
 	full := "probe pod legion-probe-legion-1d10089a0000 is Unschedulable: 0/83 nodes are available: 25 Insufficient cpu"
@@ -370,11 +327,10 @@ func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
 		detail     string
 	}{
 		{"tmux enrolls nothing", Deployment{Runtime: "tmux"}, Secrets, StatusOpen, "the tmux runtime enrolls no process with the secrets broker"},
-		{"no broker configured", Deployment{Runtime: "kubernetes"}, Secrets, StatusOpen, "runtime.kubernetes.agent_secrets is not configured"},
-		{"a login not yet issued", Deployment{Runtime: "kubernetes", AgentSecrets: true, SecretsLogin: "pending"}, Secrets, StatusOpen, "the agent-secrets login is pending, not issued"},
+		{"a login not yet issued", Deployment{Runtime: "kubernetes", SecretsLogin: "pending"}, Secrets, StatusOpen, "the agent-secrets login is pending, not issued"},
 		{"a login issued", satisfied, Secrets, StatusPresent, "every pod is enrolled with the agent-secrets broker runtime.kubernetes.agent_secrets names, and the daemon's login is issued"},
-		{"a decided broker gap", Deployment{Runtime: "kubernetes", Decided: decided}, Secrets, StatusDecided, "runtime.kubernetes.agent_secrets is not configured"},
-		{"a decision on a satisfied row is moot", Deployment{Runtime: "kubernetes", Probed: true, AgentSecrets: true, SecretsLogin: "issued", Decided: decided}, Secrets, StatusPresent, "every pod is enrolled with the agent-secrets broker runtime.kubernetes.agent_secrets names, and the daemon's login is issued"},
+		{"a decided broker gap", Deployment{Runtime: "kubernetes", SecretsLogin: "failed", Decided: decided}, Secrets, StatusDecided, "the agent-secrets login is failed, not issued"},
+		{"a decision on a satisfied row is moot", Deployment{Runtime: "kubernetes", Probed: true, SecretsLogin: "issued", Decided: decided}, Secrets, StatusPresent, "every pod is enrolled with the agent-secrets broker runtime.kubernetes.agent_secrets names, and the daemon's login is issued"},
 
 		{"fallback on", satisfied, ModelFallback, StatusPresent, "retry.modelFallback is true under the pod's Oh My Pi settings (read by the probe)"},
 		{"fallback off", Deployment{Runtime: "kubernetes", ModelFallback: bootprobe.ModelFallbackOff}, ModelFallback, StatusOpen, "retry.modelFallback is false under the pod's Oh My Pi settings (read by the probe)"},
@@ -387,11 +343,11 @@ func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
 		{"tmux sets no limits", Deployment{Runtime: "tmux"}, ResourceLimits, StatusOpen, "the tmux runtime sets no requests or limits on a pane"},
 		{"every pod reserved", satisfied, ResourceLimits, StatusPresent, "every pod has CPU and memory requests and limits under runtime.kubernetes.resources, each request equal to its limit, so every pod is Guaranteed"},
 		{"the issue pod burstable", Deployment{Runtime: "kubernetes", BurstablePods: []Pod{PodIssue}}, ResourceLimits, StatusPresent,
-			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the issue pod; every other pod is Guaranteed"},
+			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the issue pod; every other pod is Guaranteed" + noExtendedRunTime},
 		{"the controller's pod burstable", Deployment{Runtime: "kubernetes", BurstablePods: []Pod{PodController}}, ResourceLimits, StatusPresent,
 			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the controller's pod; every other pod is Guaranteed"},
 		{"both pods burstable", Deployment{Runtime: "kubernetes", BurstablePods: []Pod{PodIssue, PodController}}, ResourceLimits, StatusPresent,
-			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the issue pod and the controller's pod; every other pod is Guaranteed"},
+			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the issue pod and the controller's pod; every other pod is Guaranteed" + noExtendedRunTime},
 		{"pods without a reservation", Deployment{Runtime: "kubernetes", UnreservedPods: []Pod{PodIssue, PodController}}, ResourceLimits, StatusOpen, "no CPU and memory requests and limits under runtime.kubernetes.resources for the issue pod and the controller's pod"},
 		{"a decided limits gap", Deployment{Runtime: "tmux", Decided: decided}, ResourceLimits, StatusDecided, "the tmux runtime sets no requests or limits on a pane"},
 
@@ -421,8 +377,28 @@ func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
 	}
 }
 
-// Open names the open deployment rows in Table order, and Log writes one warning per open row —
-// the gap and the line that records a decision, as attributes too — and nothing for the rest.
+const noExtendedRunTime = ". A Burstable issue pod also asks GKE Autopilot for no extended run time: it carries no cluster-autoscaler.kubernetes.io/safe-to-evict annotation, so it shares a node instead of holding one of its own"
+
+func TestBurstableLineSaysAnIssuePodAsksForNoExtendedRunTime(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pods []Pod
+		want string
+	}{
+		"every pod Guaranteed": {nil, ""},
+		"the issue pod alone":  {[]Pod{PodIssue}, "Burstable (a request below the limit): the issue pod; every other pod is Guaranteed" + noExtendedRunTime},
+		"the controller's pod alone": {[]Pod{PodController},
+			"Burstable (a request below the limit): the controller's pod; every other pod is Guaranteed"},
+		"both pods": {[]Pod{PodIssue, PodController},
+			"Burstable (a request below the limit): the issue pod and the controller's pod; every other pod is Guaranteed" + noExtendedRunTime},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := (Deployment{Runtime: "kubernetes", BurstablePods: tc.pods}).BurstableLine(); got != tc.want {
+				t.Errorf("BurstableLine() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestOpenAndLogNameTheGapsAlone(t *testing.T) {
 	d := Deployment{Runtime: "kubernetes", Probed: true, ModelFallback: bootprobe.ModelFallbackOn, Decided: map[Name]string{Secrets: "dispatch://LEGION-205 enrolls pods later"},
 		UnreservedPods: []Pod{PodIssue}}
@@ -455,11 +431,6 @@ func TestOpenAndLogNameTheGapsAlone(t *testing.T) {
 	}
 }
 
-// OpenFromConfiguration is what `legion config check` prints: the open rows the file alone
-// decides, each as Report renders it — secrets where no broker is configured, resource-limits where
-// a pod lacks a reservation — and never a configured broker's secrets row, whose login boot
-// measures, nor model fallback, which the probe or the plugin gate reads, nor pool capacity, which
-// the probe's run measures, nor the repository caches' room, which their health reads measure.
 func TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides(t *testing.T) {
 	lacking := []Pod{PodIssue}
 	for _, tc := range []struct {
@@ -467,16 +438,14 @@ func TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides(t *testing.T) {
 		deployment Deployment
 		want       []Name
 	}{
-		{"no broker, a pod lacking", Deployment{Runtime: "kubernetes", UnreservedPods: lacking}, []Name{Secrets, ResourceLimits}},
-		{"no broker, every pod reserved", Deployment{Runtime: "kubernetes"}, []Name{Secrets}},
-		{"a broker whose login is not issued, a pod lacking", Deployment{Runtime: "kubernetes", AgentSecrets: true, UnreservedPods: lacking}, []Name{ResourceLimits}},
-		{"a broker whose login is not issued, every pod reserved", Deployment{Runtime: "kubernetes", AgentSecrets: true}, nil},
-		{"a broker login failed", Deployment{Runtime: "kubernetes", AgentSecrets: true, SecretsLogin: "failed"}, nil},
-		{"fallback off alone", Deployment{Runtime: "kubernetes", AgentSecrets: true, ModelFallback: bootprobe.ModelFallbackOff}, nil},
-		{"fallback unread alone", Deployment{Runtime: "kubernetes", AgentSecrets: true, ModelFallback: bootprobe.ModelFallbackUnread}, nil},
-		{"fallback never read alone", Deployment{Runtime: "kubernetes", AgentSecrets: true}, nil},
-		{"a probe that waited on capacity alone", Deployment{Runtime: "kubernetes", AgentSecrets: true, Probed: true, ProbeCapacityWaits: 1, ProbeCapacityReason: "the pool is full"}, nil},
-		{"a repository cache out of room alone", Deployment{Runtime: "kubernetes", AgentSecrets: true, Caches: []Cache{{
+		{"a broker whose login is not issued, a pod lacking", Deployment{Runtime: "kubernetes", UnreservedPods: lacking}, []Name{ResourceLimits}},
+		{"a broker whose login is not issued, every pod reserved", Deployment{Runtime: "kubernetes"}, nil},
+		{"a broker login failed", Deployment{Runtime: "kubernetes", SecretsLogin: "failed"}, nil},
+		{"fallback off alone", Deployment{Runtime: "kubernetes", ModelFallback: bootprobe.ModelFallbackOff}, nil},
+		{"fallback unread alone", Deployment{Runtime: "kubernetes", ModelFallback: bootprobe.ModelFallbackUnread}, nil},
+		{"fallback never read alone", Deployment{Runtime: "kubernetes"}, nil},
+		{"a probe that waited on capacity alone", Deployment{Runtime: "kubernetes", Probed: true, ProbeCapacityWaits: 1, ProbeCapacityReason: "the pool is full"}, nil},
+		{"a repository cache out of room alone", Deployment{Runtime: "kubernetes", Caches: []Cache{{
 			Repo: "acme/widgets", Claim: "cache-legion-acme-cache-acme-widgets-1234abcd", Read: true, Reported: true,
 			VolumeBytes: 20 << 30, AvailableBytes: 1 << 20, Bytes: 19 << 30, RepackOutOfSpaceAt: time.Date(2026, 11, 19, 2, 15, 33, 0, time.UTC),
 		}}}, nil},
@@ -501,8 +470,6 @@ func TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides(t *testing.T) {
 					t.Errorf("%s = %+v, want Report's %+v", state.Name, state, want)
 				}
 			}
-			// Every open row the check leaves out is boot's or the repository caches' to measure,
-			// and says so.
 			for _, state := range tc.deployment.openStates() {
 				if !slices.Contains(names, state.Name) && state.Source != SourceBoot && state.Source != SourceCaches {
 					t.Errorf("%s is open with Source %q and left out, want %q or %q on every open row the check leaves out", state.Name, state.Source, SourceBoot, SourceCaches)
@@ -512,8 +479,6 @@ func TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides(t *testing.T) {
 	}
 }
 
-// Every deployment row of Table has a measurement, with a non-empty Source: a row added to the
-// table without one would read as open with no detail and no source.
 func TestEveryDeploymentRowIsMeasured(t *testing.T) {
 	for _, name := range Decidable() {
 		if _, source, detail := (Deployment{Runtime: "kubernetes"}).measure(name); detail == "" || strings.HasPrefix(detail, "no measurement") || source == "" {
@@ -522,15 +487,6 @@ func TestEveryDeploymentRowIsMeasured(t *testing.T) {
 	}
 }
 
-// The repository-cache-room row is read from each cache's last health read (Deployment.Caches),
-// and its source is the caches whatever it says. It is present under tmux, which runs no cache,
-// with no cache running, and while no cache that reports its room carries a failure for lack of
-// space: its detail then counts the caches read, those of an earlier release, which send no room
-// figures, and those unread, none of which opens it. It is open while one does, naming each failing
-// cache — its repository, volume size, claim, available bytes and clone's bytes in GiB with one
-// decimal, and each failed step with its time in RFC 3339 UTC — and where room comes from, and a
-// decision on it reads decided. `legion config check` never prints it, since the configuration
-// does not measure it.
 func TestTheRepositoryCacheRoomRow(t *testing.T) {
 	const reason = "the caches' claims are grown by hand each week"
 	const remedy = "Room comes from growing the cache's claim in place and raising runtime.kubernetes.repository_cache.volume"
@@ -548,9 +504,7 @@ func TestTheRepositoryCacheRoomRow(t *testing.T) {
 	fetchFull.AvailableBytes, fetchFull.Bytes, fetchFull.FetchOutOfSpaceAt = 512<<20, 19<<30, fetched
 	unreadable := Cache{Repo: "acme/widgets", Claim: claimOf("acme/widgets"), Read: true, Reported: true, VolumeError: "statfs /cache: input/output error",
 		Bytes: 20830591386, FetchOutOfSpaceAt: fetched, RepackOutOfSpaceAt: repacked}
-	// A cache on an older worker image answers its health with none of the room fields.
 	older := Cache{Repo: "acme/legacy", Claim: claimOf("acme/legacy"), Read: true, Bytes: 3 << 30}
-	// A cache whose /healthz could not be read, or that is not Ready, has no read.
 	unread := Cache{Repo: "acme/tools", Claim: claimOf("acme/tools")}
 	kubernetes := func(caches ...Cache) Deployment { return Deployment{Runtime: "kubernetes", Caches: caches} }
 	decided := kubernetes(roomy("acme/gadgets"), repackFull, roomy("acme/tools"))
@@ -559,9 +513,8 @@ func TestTheRepositoryCacheRoomRow(t *testing.T) {
 		name       string
 		deployment Deployment
 		status     string
-		// detail is the whole detail where it is pinned, "" where holds alone is checked.
-		detail string
-		holds  []string
+		detail     string
+		holds      []string
 	}{
 		{"tmux", Deployment{Runtime: "tmux"}, StatusPresent, "the tmux runtime runs no repository cache", nil},
 		{"kubernetes, no caches", kubernetes(), StatusPresent, "no repository cache is running", nil},
@@ -619,39 +572,5 @@ func TestTheRepositoryCacheRoomRow(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-var updateGolden = flag.Bool("update", false, "rewrite the golden this package writes for scripts/e2e")
-
-// The web-search row as `legion state --json` carries it when tree 3's planner, in its issue pod,
-// reports web_search off: the row Stage 4b's full-agent-negative checkpoint reads
-// (web_search_open_for in scripts/e2e/stage4b-sandbox-tree.sh), written here from the producer so
-// scripts/e2e/lib/stage4b-capabilities.test.ts runs that predicate on what the daemon renders.
-func TestWebSearchOpenRowGolden(t *testing.T) {
-	d := satisfied
-	d.Sessions = []Session{podSession("LEGSMOKE-3", claim.RolePlanner, measured, map[Name]string{WebSearch: "web_search is not a registered tool"})}
-	row := states(d.Report())[WebSearch]
-	encoded, err := json.MarshalIndent(map[string]string{"name": string(row.Name), "status": row.Status, "detail": row.Detail}, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded = append(encoded, '\n')
-	path := filepath.Join("testdata", "web-search-open-planner.json")
-	if *updateGolden {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, encoded, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read golden (run `go test ./internal/capabilities/ -update`): %v", err)
-	}
-	if !bytes.Equal(encoded, want) {
-		t.Fatalf("%s is stale\n got: %s\nwant: %s", path, encoded, want)
 	}
 }

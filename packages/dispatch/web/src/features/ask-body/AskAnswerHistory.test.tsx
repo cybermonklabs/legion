@@ -1,10 +1,9 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import type { AskAnswerWithTrees } from "@legion/contracts";
 import { cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import type { AskAnswerWithTrees } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskAnswerHistory } from "./AskCompletionCard";
 import { markdownText } from "./ask-text";
@@ -15,10 +14,6 @@ beforeAll(async () => {
 
 afterEach(cleanup);
 
-// Each label an earlier answer chose is drawn from the tree the answer carries beside it, at the
-// label's own index, and never parsed in the page: the trees here read `soon` and `Went` where
-// the labels' markdown says `now` and `Gone`. The second label names an option the ask no
-// longer holds, which is drawn the same way.
 test("an earlier answer's chosen options are drawn from the trees of their labels", async () => {
   const answers = [
     {
@@ -32,7 +27,11 @@ test("an earlier answer's chosen options are drawn from the trees of their label
   ] as unknown as AskAnswerWithTrees[];
   const view = render(
     <MemoryRouter>
-      <AskAnswerHistory answers={answers} askId="ask-1" issue="CORE-1" renderText={markdownText} />
+      <AskAnswerHistory
+        answers={answers}
+        ask={{ id: "ask-1", issue_key: "CORE-1", question_document: null }}
+        renderText={markdownText}
+      />
     </MemoryRouter>
   );
   try {

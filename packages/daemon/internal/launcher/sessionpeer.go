@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -8,115 +9,90 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// ptraceScopeFile is Yama's ptrace_scope, which says which processes may attach to another with
-// ptrace. A test points it at a file of its own.
-var ptraceScopeFile = "/proc/sys/kernel/yama/ptrace_scope"
+const ptraceScopeFile = "/proc/sys/kernel/yama/ptrace_scope"
 
-// peerProc is the /proc that a generation's session peer check reads the process table from
-// (sessionPeer). A test points it at a fake /proc.
-var peerProc = "/proc"
+func (c Config) traceScopeFile() string { return cmp.Or(c.ptraceScopeFile, ptraceScopeFile) }
 
-// launcherExecutable is the launcher's own executable, which a role's shim runs (roleShim), as
-// /proc/self/exe names it. A test that runs its role's shim from a copy of its binary, outside
-// the /tmp that role-init covers, answers that copy instead.
-var launcherExecutable = func() (string, error) { return os.Readlink("/proc/self/exe") }
+const peerProc = "/proc"
 
-// requireTraceScope refuses a generation that would use the session writer token unless Yama's
-// ptrace_scope (ptraceScopeFile) reads an integer of 1 or more. The session peer check admits the
-// agent's own process and no descendant of it. That holds only while no descendant can act as the
-// agent: take its admitted connection (pidfd_getfd), read or write its memory (/proc/<pid>/mem,
-// process_vm_writev) or trace it. Each of these needs ptrace attach access, and a scope of 1 or
-// more refuses that access to a descendant. A scope of 0, a file that cannot be read and text that
-// is not an integer each leave that open, so each refuses the start. The error names the file and
-// what it read.
-func requireTraceScope() error {
-	raw, err := os.ReadFile(ptraceScopeFile)
+func (c Config) ownExecutable() (string, error) {
+	if c.launcherExecutable != nil {
+		return c.launcherExecutable()
+	}
+	return os.Readlink("/proc/self/exe")
+}
+
+func requireTraceScope(path string) error {
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it cannot be read: %v", ptraceScopeFile, err)
+		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it cannot be read: %v", path, err)
 	}
 	text := strings.TrimSpace(string(raw))
 	if scope, err := strconv.Atoi(text); err != nil || scope < 1 {
 		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it reads %q:"+
-			" a process of the role could then trace the agent and use its connection to the session database", ptraceScopeFile, text)
+			" a process of the role could then trace the agent and use its connection to the session database", path, text)
 	}
 	return nil
 }
 
-// sessionPeer is the Admit of one generation's session proxy when the session database names a
-// writer audience (sessionproxy.Config.Admit): it decides which process may use the socket.
-// It admits the launcher's own process, because the resume lookups (resumable, and sessionByID for
-// a start that names its session by its id alone) and a Claude Code keeper (claudeKeeper) connect
-// from it. A Claude Code generation has no agent that connects, so for it the check admits nothing
-// else. For an Oh My Pi generation it admits the agent alone.
-//
-// The check finds the agent in the process table, never from the process that connects: the
-// generation's role-init (the manager's active child), its shim (roleShim), and the oldest direct
-// child of the shim that runs the agent's executable. A command the agent runs is a descendant of
-// the agent and never a direct child of the shim, because a shim under role-init never makes
-// itself a subreaper, so an orphan goes to role-init: only the controller pod's single-role shim
-// is told to (reapingShim), and that form runs no session peer check. An orphan that runs `legion
-// worker-shim` is younger than the real shim, and roleShim takes the oldest. The shim's other
-// children (the secrets renewer, the working copy's adoption, the CodeGraph warm-up) run other
-// executables, and Oh My Pi's own helpers are the agent's children. While a start wrapper
-// (`/bin/sh -c … legion-start`) runs, the shim's child runs another executable, so nothing is the
-// agent until the wrapper's exec.
-//
-// The first connection whose check finds the agent pins it, by its pid and its start time, under
-// the check's own lock. Every later connection must come from that pid, and the pid must still
-// have that start time, so a process that takes the pid after the agent ends is refused. A table
-// that cannot be read, a missing role-init, shim or agent, and a peer that is not the pin each
-// refuse the connection, with an error that says why: the proxy logs it as the refusal's reason.
-// The check never admits on an error.
+const PiLegionRoot = "/opt/legion/pi-legion"
+
+const AgentPreloadModule = imageFiles + "bin/not-dumpable.ts"
+
+func CheckAgentPreload(module string) error {
+	file, err := os.Open(module)
+	if err != nil {
+		return fmt.Errorf("the module that a microVM pod preloads into its agent cannot be read: %w", err)
+	}
+	return file.Close()
+}
+
+func agentPreloadEnv(env []string, preloads bool) []string {
+	env = shimwire.WithoutEnv(env, shimwire.AgentPreloadVariable, shimwire.NotDumpableParentVariable)
+	if !preloads {
+		return env
+	}
+	return append(env, shimwire.AgentPreloadVariable+"="+AgentPreloadModule)
+}
+
 type sessionPeer struct {
-	m          *manager
-	generation uint64
-	// launcher is this process's pid.
-	launcher int
-	// claude is whether the generation is a Claude Code one.
-	claude bool
-	// proc is the /proc the table is read from (peerProc). shim is the launcher's own executable,
-	// which a role's shim runs, and agent the agent's executable with its links resolved, as a
-	// process's exe link reads it.
+	m                 *manager
+	generation        uint64
+	launcher          int
+	launcherOnly      bool
+	overACP           bool // the launcher speaks to the agent itself, so no shim is between it and role-init
 	proc, shim, agent string
 
-	// mu holds the pin: found is whether a check found the agent, and pid and start are its pid
-	// and start time.
 	mu    sync.Mutex
 	found bool
 	pid   int
 	start uint64
 }
 
-// newSessionPeer is the session peer check of command's generation, whose environment is env. A
-// Claude Code start is one whose environment names claudelaunch.SessionVariable, as newClaudeKeeper
-// reads it: it needs no agent executable. Any other start must name the agent's executable as an
-// absolute path (shimwire.LauncherStart.AgentExecutable), which is resolved once, here, and the
-// launcher's own executable must be readable: without either no process could be the agent, so the
-// start is refused rather than every connection of the generation.
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
-	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: peerProc}
-	if envValue(env, claudelaunch.SessionVariable) != "" {
-		p.claude = true
+	p := &sessionPeer{m: m, generation: command.Generation, launcher: cmp.Or(m.cfg.selfPID, os.Getpid()), proc: cmp.Or(m.cfg.peerProc, peerProc)}
+	agent, err := resolveAgentExecutable(command, env)
+	if err != nil {
+		return nil, err
+	}
+	if agent == "" {
+		p.launcherOnly = true
 		return p, nil
 	}
-	switch {
-	case command.AgentExecutable == "":
-		return nil, errors.New("an Oh My Pi start with the session writer token must name the agent's executable (agentExecutable), and this start names none")
-	case !filepath.IsAbs(command.AgentExecutable):
-		return nil, fmt.Errorf("the agent's executable %q is not an absolute path", command.AgentExecutable)
+	if command.Agent != nil {
+		p.overACP, p.agent = true, agent
+		return p, nil
 	}
-	agent, err := filepath.EvalSymlinks(command.AgentExecutable)
-	if err != nil {
-		return nil, fmt.Errorf("resolve the agent's executable: %v", err)
-	}
-	shim, err := launcherExecutable()
+	shim, err := m.cfg.ownExecutable()
 	if err != nil {
 		return nil, fmt.Errorf("read the launcher's own executable, which a role's shim runs: %v", err)
 	}
@@ -124,13 +100,35 @@ func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*
 	return p, nil
 }
 
-// admit is the check itself (sessionproxy.Config.Admit).
+// resolveAgentExecutable gives the file that the process of Oh My Pi runs, or "" for another program, whose
+// session only the launcher writes.
+func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (string, error) {
+	executable, named := command.AgentExecutable, "start with the session writer token must name the agent's executable (agentExecutable), and this start names none"
+	switch order := command.Agent; {
+	case order != nil && order.Program == shimwire.AgentProgramOhMyPi:
+		executable, named = order.Executable, "order must name Oh My Pi's own file (agent.executable), and this one names none"
+	case order != nil, shimwire.EnvValue(env, claudelaunch.SessionVariable) != "":
+		return "", nil
+	}
+	switch {
+	case executable == "":
+		return "", errors.New("an Oh My Pi " + named)
+	case !filepath.IsAbs(executable):
+		return "", fmt.Errorf("the agent's executable %q is not an absolute path", executable)
+	}
+	agent, err := lookpath.ResolveSessionAgent(executable)
+	if err != nil {
+		return "", fmt.Errorf("resolve the agent's executable: %v", err)
+	}
+	return agent, nil
+}
+
 func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 	if peer.PID == p.launcher {
 		return nil
 	}
-	if p.claude {
-		return fmt.Errorf("generation %d is a Claude Code one, whose session only the launcher writes", p.generation)
+	if p.launcherOnly {
+		return fmt.Errorf("generation %d does not run Oh My Pi, so only the launcher writes its session", p.generation)
 	}
 	p.m.mu.Lock()
 	active := p.m.child
@@ -161,11 +159,42 @@ func (p *sessionPeer) admit(peer sessionproxy.Peer) error {
 		return fmt.Errorf("pid %d is another process now: it started at %d, and the agent of generation %d started at %d",
 			p.pid, start, p.generation, p.start)
 	}
+	if p.m.cfg.MicroVM {
+		return p.requireNotDumpable()
+	}
 	return nil
 }
 
-// findAgent is the generation's agent in the process table: the oldest direct child of the shim
-// of roleInit that runs the agent's executable.
+func (p *sessionPeer) requireNotDumpable() error {
+	dir := filepath.Join(p.proc, strconv.Itoa(p.pid))
+	status := filepath.Join(dir, "status")
+	dirOwner, err := ownerOf(dir)
+	if err != nil {
+		return fmt.Errorf("read the owner of the agent of generation %d, pid %d: %v", p.generation, p.pid, err)
+	}
+	statusOwner, err := ownerOf(status)
+	if err != nil {
+		return fmt.Errorf("read the owner of the agent of generation %d, pid %d: %v", p.generation, p.pid, err)
+	}
+	if statusOwner == dirOwner {
+		return fmt.Errorf("the agent of generation %d, pid %d, is still dumpable: %s is owned by uid %d and %s by uid %d,"+
+			" where a process that is not dumpable has its status owned by root: a process of the role could then act as the agent"+
+			" and use its connection to the session database", p.generation, p.pid, status, statusOwner, dir, dirOwner)
+	}
+	return nil
+}
+
+func ownerOf(path string) (uint32, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, err
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return stat.Uid, nil
+	}
+	return 0, fmt.Errorf("stat %s answered %T, not the *syscall.Stat_t of a Unix build", path, info.Sys())
+}
+
 func (p *sessionPeer) findAgent(roleInit int) (*memoryguard.Process, error) {
 	t, err := memoryguard.Scan(p.proc)
 	if err != nil {
@@ -175,14 +204,18 @@ func (p *sessionPeer) findAgent(roleInit int) (*memoryguard.Process, error) {
 	if !ok {
 		return nil, fmt.Errorf("the role-init of generation %d, pid %d, is not in the process table", p.generation, roleInit)
 	}
+	if p.overACP {
+		if agent := roleAgent(t, init, p.agent); agent != nil {
+			return agent, nil
+		}
+		return nil, fmt.Errorf("the role-init of generation %d, pid %d, has no direct child that runs %s", p.generation, roleInit, p.agent)
+	}
 	shim := roleShim(t, init, p.shim)
 	if shim == nil {
 		return nil, fmt.Errorf("the role-init of generation %d, pid %d, has no shim", p.generation, roleInit)
 	}
-	for _, child := range t.Children(shim.PID) {
-		if child.Exe == p.agent {
-			return child, nil
-		}
+	if agent := roleAgent(t, shim, p.agent); agent != nil {
+		return agent, nil
 	}
 	return nil, fmt.Errorf("the shim of generation %d, pid %d, has no direct child that runs %s", p.generation, shim.PID, p.agent)
 }

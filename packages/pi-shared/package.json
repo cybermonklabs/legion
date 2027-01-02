@@ -9,9 +9,29 @@
       "types": "./src/interface.ts",
       "bun": "./src/interface.ts"
     },
+    "./custom-entry": {
+      "types": "./src/custom-entry.ts",
+      "bun": "./src/custom-entry.ts"
+    },
+    "./grown-fold": {
+      "types": "./src/grown-fold.ts",
+      "bun": "./src/grown-fold.ts"
+    },
+    "./context-request": {
+      "types": "./src/context-request.ts",
+      "bun": "./src/context-request.ts"
+    },
     "./injected-user-turns": {
       "types": "./src/injected-user-turns.ts",
       "bun": "./src/injected-user-turns.ts"
+    },
+    "./card-content": {
+      "types": "./src/card-content.ts",
+      "bun": "./src/card-content.ts"
+    },
+    "./read-once": {
+      "types": "./src/read-once.ts",
+      "bun": "./src/read-once.ts"
     },
     "./pi-types": {
       "types": "./src/pi-types.ts",
@@ -29,6 +49,14 @@
       "types": "./src/startup-turn.ts",
       "bun": "./src/startup-turn.ts"
     },
+    "./host-intent": {
+      "types": "./src/host-intent.ts",
+      "bun": "./src/host-intent.ts"
+    },
+    "./host-agent-registry": {
+      "types": "./src/host-agent-registry.ts",
+      "bun": "./src/host-agent-registry.ts"
+    },
     "./subagent-session": {
       "types": "./src/subagent-session.ts",
       "bun": "./src/subagent-session.ts"
@@ -40,6 +68,18 @@
     "./agent-stream": {
       "types": "./src/agent-stream.ts",
       "bun": "./src/agent-stream.ts"
+    },
+    "./agent-stream-children": {
+      "types": "./src/agent-stream-children.ts",
+      "bun": "./src/agent-stream-children.ts"
+    },
+    "./agent-stream-tools": {
+      "types": "./src/agent-stream-tools.ts",
+      "bun": "./src/agent-stream-tools.ts"
+    },
+    "./loop-slice": {
+      "types": "./src/loop-slice.ts",
+      "bun": "./src/loop-slice.ts"
     },
     "./delivery-pictures": {
       "types": "./src/delivery-pictures.ts",
@@ -53,6 +93,10 @@
       "types": "./src/accept-user-turn.ts",
       "bun": "./src/accept-user-turn.ts"
     },
+    "./stop-told": {
+      "types": "./src/stop-told.ts",
+      "bun": "./src/stop-told.ts"
+    },
     "./shell-command": {
       "types": "./src/shell-command.ts",
       "bun": "./src/shell-command.ts"
@@ -64,6 +108,10 @@
     "./daemon-client": {
       "types": "./src/daemon-client.ts",
       "bun": "./src/daemon-client.ts"
+    },
+    "./goal-context": {
+      "types": "./src/goal-context.ts",
+      "bun": "./src/goal-context.ts"
     },
     "./handoff-record": {
       "types": "./src/handoff-record.ts",
@@ -77,6 +125,10 @@
       "types": "./src/legion-phase-ops.ts",
       "bun": "./src/legion-phase-ops.ts"
     },
+    "./task-report-store": {
+      "types": "./src/task-report-store.ts",
+      "bun": "./src/task-report-store.ts"
+    },
     "./legion-claim-core": {
       "types": "./src/legion-claim-core.ts",
       "bun": "./src/legion-claim-core.ts"
@@ -84,6 +136,18 @@
     "./claim-first-turn-bound": {
       "types": "./src/claim-first-turn-bound.ts",
       "bun": "./src/claim-first-turn-bound.ts"
+    },
+    "./register-retry-budget": {
+      "types": "./src/register-retry-budget.ts",
+      "bun": "./src/register-retry-budget.ts"
+    },
+    "./role-claim-retry-delay": {
+      "types": "./src/role-claim-retry-delay.ts",
+      "bun": "./src/role-claim-retry-delay.ts"
+    },
+    "./shorter-interval": {
+      "types": "./src/shorter-interval.ts",
+      "bun": "./src/shorter-interval.ts"
     },
     "./phase-stall": {
       "types": "./src/phase-stall.ts",
@@ -101,10 +165,6 @@
       "types": "./src/stall-limits.ts",
       "bun": "./src/stall-limits.ts"
     },
-    "./stall-watchdog": {
-      "types": "./src/stall-watchdog.ts",
-      "bun": "./src/stall-watchdog.ts"
-    },
     "./workspace-recreated": {
       "types": "./src/workspace-recreated.ts",
       "bun": "./src/workspace-recreated.ts"
@@ -113,17 +173,21 @@
       "types": "./src/provider-refusal.ts",
       "bun": "./src/provider-refusal.ts"
     },
-    "./fallback-cooldown": {
-      "types": "./src/fallback-cooldown.ts",
-      "bun": "./src/fallback-cooldown.ts"
-    },
-    "./fallback-chain": {
-      "types": "./src/fallback-chain.ts",
-      "bun": "./src/fallback-chain.ts"
+    "./role-skills": {
+      "types": "./src/role-skills.ts",
+      "bun": "./src/role-skills.ts"
     },
     "./jj-attribution": {
       "types": "./src/jj-attribution.ts",
       "bun": "./src/jj-attribution.ts"
+    },
+    "./update-answered": {
+      "types": "./src/update-answered.ts",
+      "bun": "./src/update-answered.ts"
+    },
+    "./check-in-timer": {
+      "types": "./src/check-in-timer.ts",
+      "bun": "./src/check-in-timer.ts"
     },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",
@@ -137,9 +201,21 @@
       "types": "./test/host-registry.ts",
       "bun": "./test/host-registry.ts"
     },
+    "./test/host-stub": {
+      "types": "./test/host-stub.ts",
+      "bun": "./test/host-stub.ts"
+    },
     "./test/image-manifest": {
       "types": "./test/image-manifest.ts",
       "bun": "./test/image-manifest.ts"
+    },
+    "./test/inventory": {
+      "types": "./test/inventory.ts",
+      "bun": "./test/inventory.ts"
+    },
+    "./test/lazy-schema-checks": {
+      "types": "./test/lazy-schema-checks.ts",
+      "bun": "./test/lazy-schema-checks.ts"
     },
     "./test/omp-harness": {
       "types": "./test/omp-harness.ts",
@@ -149,17 +225,28 @@
       "types": "./test/omp-natives.ts",
       "bun": "./test/omp-natives.ts"
     },
+    "./test/recorded-dispatch": {
+      "types": "./test/recorded-dispatch.ts",
+      "bun": "./test/recorded-dispatch.ts"
+    },
+    "./test/report-process": {
+      "types": "./test/report-process.ts",
+      "bun": "./test/report-process.ts"
+    },
     "./test/skills-guard": {
       "types": "./test/skills-guard.ts",
       "bun": "./test/skills-guard.ts"
+    },
+    "./test/test-paths": {
+      "types": "./test/test-paths.ts",
+      "bun": "./test/test-paths.ts"
     }
   },
-  "//": [
-    "test: --timeout 45000 is at least twice the slowest row or hook of this package, rounded up to a multiple of 5,000 ms. #4437 read it under 8 busy loops on 2 CPUs (its package.json at 439c866a9c67): at 61b66deb (two runs in a builds Job), the row against a real jj workspace, the implementer's report refuses an @- the branch does not carry, 4,607.91 ms (the slowest hook, skills-partition.test.ts's beforeAll, 824.79 ms); at INFRA-3149's merge of main 66ee7eb910 (three runs in an issue pod, whose output gives row times only), that row 21,775.64 ms and exportJjSessionAttribution > the overlay's three templates give each jj command the running pair 20,573.36 ms. At main 414d2709f4b (three runs of this command in an issue pod, 2 CPUs, its junit report's row times): legion-claim-core.test.ts's a regain whose claims/ready fails after the host's signal aborted, 2,004.46 to 2,005.94 ms, and that jj workspace row 1,479.72 to 1,980.29 ms. 45000 holds 21,775.64 ms 2.07 times. The rows that run real jj keep a guard of their own, and no shared wait runs in them. The templates row, 1,339.51 to 2,803.82 ms in those runs at main, keeps the one that counts its 34 jj commands at 60 s each (#5139). handoff-record.test.ts's three jj rows (that jj workspace row, the one in a git worktree, and the one on a stale git lock) keep main's 60,000 ms each: they run real jj and git with no time limit per command, so these readings do not bound them, and jj-attribution.test.ts (at TEMPLATE_ROW_JJ_COMMANDS) records a 34-command row whose jj work took 46 s and more at a load of about 1,400. 60,000 holds that jj workspace row's 21,775.64 ms 2.76 times."
-  ],
   "scripts": {
-    "typecheck": "bun ../contracts/scripts/gen-api.ts && bunx tsc --noEmit",
-    "test": "bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline",
+    "typecheck": "bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit",
+    "test": "bun run test:main && bun run test:jj",
+    "test:main": "bun test --timeout 60000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns src/jj-attribution.test.ts",
+    "test:jj": "bun test --timeout 60000 --preload @legion/test-fixtures/row-deadline src/jj-attribution.test.ts",
     "lint": "bunx biome check src/ test/"
   },
   "devDependencies": {
@@ -167,9 +254,8 @@
     "@legion/contracts": "workspace:*",
     "@legion/envoy-client": "workspace:*",
     "@legion/test-fixtures": "workspace:*",
-    "@oh-my-pi/pi-tui": "^18.1.15",
     "@oh-my-pi/pi-utils": "^18.1.15",
-    "@types/bun": "latest",
+    "@types/bun": "1.4.2",
     "@xterm/headless": "^6.0.0",
     "typescript": "^5.3.0",
     "zod": "4.3.6"

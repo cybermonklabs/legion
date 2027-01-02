@@ -1,9 +1,21 @@
 package gcp
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
+	"regexp"
+	"strings"
+	"time"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -11,72 +23,34 @@ import (
 	networkingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/networking/v1"
 	schedulingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/scheduling/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/accountgate"
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/natschart"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The nats chart the hub installs: the chart, its version and the repository serving it. The
-// values (clusteredHubChartValues) are written against this version's values.yaml and templates.
 const (
-	clusteredHubChart           = "nats"
-	clusteredHubChartVersion    = "2.15.1"
-	clusteredHubChartRepository = "https://nats-io.github.io/k8s/helm/charts/"
-)
-
-const (
-	// clusteredHubClusterPort is the chart's route port (config.cluster.port), on which the hub's
-	// servers reach one another.
-	clusteredHubClusterPort = 6222
-	// clusteredHubExporterPort and clusteredHubExporterPortName are the chart's Prometheus exporter
-	// port (promExporter.port) and the name its container gives it
-	// (files/stateful-set/prom-exporter-container.yaml).
-	clusteredHubExporterPort     = 7777
-	clusteredHubExporterPortName = "prom-metrics"
-	// clusteredHubNoAuthUserAnnotation, on the hub's pod template, holds the session user's public
-	// key. nats-server refuses a reload that changes no_auth_user, so a session-user change must
-	// restart each server: the annotation changes the template, and the StatefulSet rolls its pods
-	// one at a time. Without authCallout any other users change rewrites only auth.conf, which the
-	// reloader applies; with it, a user added or removed also changes auth_users, which rolls the
-	// pods (clusteredHubAuthCalloutAnnotation).
-	clusteredHubNoAuthUserAnnotation = "envoy-infra.sjawhar.dev/no-auth-user"
-	// clusteredHubMaxFileStoreAnnotation, on the hub's pod template, holds JetStream's
-	// max_file_store (maxFileStoreGb). nats-server v2.15.1 refuses a reload that lowers it
-	// (server/reload.go:1845-1885), and a reload is all or nothing against the options the server
-	// runs with, so after one lower limit in nats.conf every later reload is refused too, a users
-	// change in auth.conf among them. A store change therefore rolls the pods, each starting on the
-	// new nats.conf (the StatefulSet is applied after the ConfigMap), as a session-user change does;
-	// a raise rolls them as well, which costs a restart and keeps one rule.
+	clusteredHubClusterPort            = 6222
+	clusteredHubWebsocketPort          = 8080
+	clusteredHubExporterPort           = 7777
+	clusteredHubExporterPortName       = "prom-metrics"
+	clusteredHubKeptConsumerMark       = "__tmp_kept_consumer"
 	clusteredHubMaxFileStoreAnnotation = "envoy-infra.sjawhar.dev/max-file-store"
-	// clusteredHubAuthCalloutAnnotation, on the hub's pod template, holds the SHA-256 of auth.conf's
-	// callout lines, the auth_callout block, the ping lines and, beside privateProjects, the server
-	// tag (core.Authorization.CalloutLines), and is absent without authCallout. A change of any of
-	// them, a user added to or removed from auth_users or privateProjects set or removed among
-	// them, rolls the pods as a session-user change does; a change of a grant
-	// alone leaves the lines as they were. CalloutLines' doc comment says why a change rolls the
-	// pods rather than reloads, and why the routes' ping pin (clusteredHubCluster) arrives with that
-	// roll; clusteredhub_callout_live_test.go measures the refused reload.
-	clusteredHubAuthCalloutAnnotation = "envoy-infra.sjawhar.dev/auth-callout"
-	// clusteredHubAuthConf is the file of the chart's ConfigMap holding the users' authorization,
-	// which nats.conf includes and the reloader watches.
-	clusteredHubAuthConf = "auth.conf"
-	// statefulSetType is the type of the chart's StatefulSet, the one child the hub protects.
-	statefulSetType = "kubernetes:apps/v1:StatefulSet"
-	// clusteredHubDependsOnAnnotation orders one object of a helm v4 Chart after others of the
-	// same chart: pulumi-kubernetes reads it as a comma-separated list of references,
-	// <group>/namespaces/<namespace>/<kind>/<name>, the core group's empty.
-	clusteredHubDependsOnAnnotation = "config.kubernetes.io/depends-on"
+	clusteredHubSyncIntervalAnnotation = "envoy-infra.sjawhar.dev/sync-interval"
+	clusteredHubWebsocketAnnotation    = "envoy-infra.sjawhar.dev/websocket"
+	clusteredHubAuthConf               = "auth.conf"
+	statefulSetType                    = "kubernetes:apps/v1:StatefulSet"
+	configMapType                      = "kubernetes:core/v1:ConfigMap"
+	clusteredHubDependsOnAnnotation    = "config.kubernetes.io/depends-on"
 )
 
-// clusteredHubConfigMapRef is the depends-on reference of the chart's ConfigMap, which holds
-// nats.conf and auth.conf: the chart names it <fullname>-config (values.yaml configMap.name), and
-// the hub's fullname is its release name.
 func clusteredHubConfigMapRef(namespace, release string) string {
-	return "/namespaces/" + namespace + "/ConfigMap/" + release + "-config"
+	return "/namespaces/" + namespace + "/ConfigMap/" + hubfile.SharedConfigMapName(release)
 }
 
-// clusteredHubTailnetSelector is the selector labels of the hub's tailnet hosts, the pods that
-// forward the tailnet's NATS port to the hub's client Service: what their workload selects and
-// what the hub's NetworkPolicy admits to NATS's client port. They share no value of
-// app.kubernetes.io/name or app.kubernetes.io/component with clusteredHubSelector, so neither
-// selector matches the other's pods.
 func clusteredHubTailnetSelector(release string) map[string]string {
 	return map[string]string{
 		"app.kubernetes.io/name":      "nats-tailnet",
@@ -85,44 +59,130 @@ func clusteredHubTailnetSelector(release string) map[string]string {
 	}
 }
 
-// clusteredHubTailnetName is the name of the hub's tailnet hosts' Deployment, ConfigMap,
-// ServiceAccount and PodDisruptionBudget, and the stem of their auth key Secret's.
 func clusteredHubTailnetName(release string) string {
 	return release + "-tailnet"
 }
 
-// refuseClusteredHubSecret is value, gcp:ClusteredNatsHub's secret Input input (kubeconfig or
-// tailnetAuthKey), as the hub named name reads it once it resolves: blank and seed refused by the
-// rule gcp:Dispatch's credentials run, refuseDispatchSeedInSecret.
 func refuseClusteredHubSecret(value pulumi.StringInput, name, input string) pulumi.StringOutput {
 	return refuseDispatchSeedInSecret(value, clusteredHubType+" "+name, input)
 }
 
-// newClusteredHubKubernetes registers the hub's Kubernetes children, each the component's child
-// on the Kubernetes provider it builds from kubeconfig: the priority class read, the hub pods'
-// NetworkPolicy, the nats chart and the pods' PodMonitoring, with tailnet the tailnet hosts
-// (newClusteredHubTailnetHosts), and with a session listener that listener
-// (newClusteredHubListener).
+func clusteredHubKubeconfig(name string, args *ClusteredNatsHubArgs) pulumi.StringOutput {
+	if g := args.GkeCluster; g != nil {
+		return clusteredHubGkeKubeconfig(clusteredHubType+" "+name, g)
+	}
+	return refuseClusteredHubSecret(args.Kubeconfig, name, "kubeconfig")
+}
+
+func clusteredHubGkeKubeconfig(hub string, g *ClusteredHubGkeClusterArgs) pulumi.StringOutput {
+	kubeconfig := pulumi.All(g.Endpoint, g.ClusterCaCertificate, g.Name).ApplyT(func(values []any) (string, error) {
+		parts, err := outputStrings(hub, values, "gkeCluster.endpoint", "gkeCluster.clusterCaCertificate", "gkeCluster.name")
+		if err != nil {
+			return "", err
+		}
+		if err := refuseGkeCluster(parts[0], parts[1], parts[2]); err != nil {
+			return "", fmt.Errorf("%s: %w", hub, err)
+		}
+		return renderKubeconfig(parts[0], parts[1], parts[2]), nil
+	})
+	return pulumi.Unsecret(kubeconfig).(pulumi.StringOutput)
+}
+
+func refuseGkeCluster(endpoint, ca, name string) error {
+	for _, in := range []struct{ input, value string }{
+		{"gkeCluster.endpoint", endpoint}, {"gkeCluster.clusterCaCertificate", ca}, {"gkeCluster.name", name},
+	} {
+		if bus.HoldsSeed(in.value) {
+			return core.InputErrorf(in.input, "%w", core.SeedRefusal(in.input))
+		}
+	}
+	if !gkeEndpoint(endpoint) {
+		return core.InputErrorf("gkeCluster.endpoint",
+			"gkeCluster.endpoint must be the cluster's endpoint as GKE gives it, a host name or an IPv4 address, or an IPv6 address in brackets, with no scheme, user, port, path, query or fragment (not echoed)")
+	}
+	if why := gkeCACertificateRefusal(ca); why != "" {
+		return core.InputErrorf("gkeCluster.clusterCaCertificate",
+			"gkeCluster.clusterCaCertificate must be base64 of PEM CERTIFICATE blocks and nothing else, as GKE gives masterAuth.clusterCaCertificate, but %s (not echoed)", why)
+	}
+	if !gkeClusterName(name) {
+		return core.InputErrorf("gkeCluster.name", "gkeCluster.name %s (not echoed)", gkeClusterNameRule)
+	}
+	return nil
+}
+
+func gkeEndpoint(endpoint string) bool {
+	if inner, ok := strings.CutPrefix(endpoint, "["); ok {
+		inner, ok = strings.CutSuffix(inner, "]")
+		addr, err := netip.ParseAddr(inner)
+		return ok && err == nil && addr.Is6() && addr.Zone() == ""
+	}
+	if addr, err := netip.ParseAddr(endpoint); err == nil {
+		return addr.Is4()
+	}
+	topLabel := endpoint[strings.LastIndex(endpoint, ".")+1:]
+	return dispatchDomainShaped(endpoint) && strings.Trim(topLabel, "0123456789") != ""
+}
+
+var gkeCACertificateRule = regexp.MustCompile(`^[A-Za-z0-9+/]+={0,2}$`)
+
+func gkeCACertificateRefusal(ca string) string {
+	data, err := base64.StdEncoding.Strict().DecodeString(ca)
+	if !gkeCACertificateRule.MatchString(ca) || err != nil {
+		return "it is not base64"
+	}
+	begin := []byte("-----BEGIN ")
+	for n := 1; ; n++ {
+		trimmed := bytes.TrimLeft(data, " \t\r\n")
+		switch {
+		case len(trimmed) == 0 && n == 1:
+			return "it holds no PEM block"
+		case len(trimmed) == 0:
+			return ""
+		case !bytes.HasPrefix(trimmed, begin):
+			return fmt.Sprintf("it holds bytes outside a PEM block before block %d", n)
+		case len(trimmed) < len(data) && data[len(data)-len(trimmed)-1] != '\n':
+			return fmt.Sprintf("block %d does not start a line, so a PEM reader skips it", n)
+		}
+		data = trimmed
+		block, rest := pem.Decode(data)
+		switch {
+		case block == nil || bytes.Count(data[:len(data)-len(rest)], begin) != 1:
+			return fmt.Sprintf("block %d is not a whole PEM block", n)
+		case block.Type != "CERTIFICATE":
+			return fmt.Sprintf("block %d is not a CERTIFICATE", n)
+		case len(block.Headers) > 0:
+			return fmt.Sprintf("block %d carries PEM headers", n)
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return fmt.Sprintf("block %d is not an X.509 certificate", n)
+		}
+		data = rest
+	}
+}
+
 func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name string, args *ClusteredNatsHubArgs, s clusteredHubSettings) error {
-	// The provider is the component's own, so it can promise mutable ConfigMaps: pulumi-kubernetes
-	// replaces a ConfigMap whose data changes otherwise, deleting it first, and a hub pod
-	// scheduled in that window fails to mount its configuration.
+	kubeconfig := clusteredHubKubeconfig(name, args)
 	provider, err := kubernetes.NewProvider(ctx, s.name+"-kubernetes", &kubernetes.ProviderArgs{
-		Kubeconfig:             refuseClusteredHubSecret(args.Kubeconfig, name, "kubeconfig"),
+		Kubeconfig:             kubeconfig,
 		EnableServerSideApply:  pulumi.Bool(true),
 		EnableConfigMapMutable: pulumi.Bool(true),
+		EnableSecretMutable:    pulumi.Bool(true),
 	}, pulumi.Parent(comp))
+	if err != nil {
+		return err
+	}
+	urn, err := urnOf(ctx, comp)
+	if err != nil {
+		return err
+	}
+	keepForm, err := keepFormOfFirstStart(ctx, urn, s)
 	if err != nil {
 		return err
 	}
 	child := []pulumi.ResourceOption{pulumi.Parent(comp), pulumi.Provider(provider)}
 	chartOpts := []pulumi.ResourceOption{
-		pulumi.Parent(comp), pulumi.Providers(provider),
-		pulumi.Transforms([]pulumi.ResourceTransform{protectClusteredHubStatefulSet}),
+		pulumi.Parent(comp), pulumi.Providers(provider), pulumi.Transforms([]pulumi.ResourceTransform{keepForm}),
 	}
-	// Kubernetes refuses every pod naming a class that does not exist, so the class is read first
-	// and the chart, the tailnet hosts and the session listener wait on the read: a missing class
-	// fails the preview rather than the rollout.
 	var classRead []pulumi.Resource
 	if s.priorityClassName != "" {
 		class, err := schedulingv1.GetPriorityClass(ctx, s.name+"-priority-class", pulumi.ID(s.priorityClassName), nil, child...)
@@ -132,15 +192,9 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		classRead = []pulumi.Resource{class}
 		chartOpts = append(chartOpts, pulumi.DependsOn(classRead))
 	}
-	// With privateProjects the chart also waits on the hub pods' NetworkPolicy: it is registered,
-	// and so renders and applies its ConfigMap and StatefulSet, only once the policy's own update
-	// has completed, and not at all when that update fails. Setting privateProjects closes the
-	// monitoring port, 8222, to every namespace (monitorBesidePrivateProjects refuses
-	// monitorNamespaces beside it) and adds the server tag to auth.conf, which a pod takes from the
-	// ConfigMap by its reloader or at its restart. So no server takes the tag before the policy
-	// that closes 8222 is applied. Without privateProjects nothing orders the two, as before (R9):
-	// the hub's docs (The auth service) turn privateProjects off only after every project is
-	// public, and give monitorNamespaces back only in a later apply.
+	if err := newClusteredHubRecoverySwitch(ctx, s, child...); err != nil {
+		return err
+	}
 	hubPods := clusteredHubSelector(s.name)
 	policy, err := networkPolicy(ctx, s.name, s.namespace, hubPods, clusteredHubIngress(s), child...)
 	if err != nil {
@@ -149,26 +203,22 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.privateProjects {
 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
 	}
-	if _, err := helmv4.NewChart(ctx, s.name, &helmv4.ChartArgs{
-		Chart:          pulumi.String(clusteredHubChart),
-		Version:        pulumi.String(clusteredHubChartVersion),
-		RepositoryOpts: &helmv4.RepositoryOptsArgs{Repo: pulumi.String(clusteredHubChartRepository)},
-		Name:           pulumi.String(s.name),
-		Namespace:      pulumi.String(s.namespace),
-		Values:         clusteredHubChartValues(s),
-	}, chartOpts...); err != nil {
+	if s.fileConfigMap != "" {
+		withdraw, err := withdrawProofsFirst(ctx, urn, s.namespace, kubeconfig)
+		if err != nil {
+			return err
+		}
+		file, err := newClusteredHubFile(ctx, comp, kubeconfig, s)
+		if err != nil {
+			return err
+		}
+		chartOpts = append(chartOpts, pulumi.Transforms([]pulumi.ResourceTransform{withdraw}), pulumi.DependsOn([]pulumi.Resource{file}))
+	}
+	chart, err := newClusteredHubChart(ctx, s, clusteredHubChartValues(s), chartOpts...)
+	if err != nil {
 		return err
 	}
 
-	// The scrape drops every consumer series. The exporter runs the chart's -jsz=all, which serves a
-	// series of each JetStream consumer labelled with its consumer_name and consumer_desc
-	// (prometheus-nats-exporter 0.20.2, collector/jsz.go:111-115, :430-431), and Managed Prometheus
-	// would keep each one for every holder of monitoring.timeSeries.list in its project.
-	// -jsz=streams would serve none of them, but it reads /jsz?streams=true, which carries no stream
-	// configuration (:432-433; nats-server v2.15.1 server/monitor.go:3187), so the exporter would
-	// serve no nats_stream_limit_bytes or nats_stream_limit_messages either (:540-543), the divisor
-	// of a stream's byte-limit alert. clusteredhub_exporter_live_test.go applies the rule to what the
-	// exporter serves.
 	_, err = apiextensions.NewCustomResource(ctx, s.name, &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("monitoring.googleapis.com/v1"), Kind: pulumi.String("PodMonitoring"),
 		Metadata: objectMeta(s.name, s.namespace),
@@ -176,11 +226,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 			"selector": pulumi.Map{"matchLabels": pulumi.ToStringMap(hubPods)},
 			"endpoints": pulumi.Array{pulumi.Map{
 				"port": pulumi.String(clusteredHubExporterPortName), "interval": pulumi.String("30s"),
-				"metricRelabeling": pulumi.Array{pulumi.Map{
-					"action":       pulumi.String("drop"),
-					"sourceLabels": pulumi.StringArray{pulumi.String("__name__")},
-					"regex":        pulumi.String("nats_consumer_.+"),
-				}},
+				"metricRelabeling": clusteredHubMetricRelabeling(),
 			}},
 		}},
 	}, child...)
@@ -195,19 +241,92 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.listener == nil {
 		return nil
 	}
-	return newClusteredHubListener(ctx, s, classRead, child...)
+	if s.bucketProvisioning == nil {
+		_, err := newClusteredHubListener(ctx, comp, s, classRead, child...)
+		return err
+	}
+	jobWaits := append([]pulumi.Resource{chart, policy}, classRead...)
+	job, err := newClusteredHubBucketJob(ctx, s, append(child, pulumi.DependsOn(jobWaits))...)
+	if err != nil {
+		return err
+	}
+	listener, err := newClusteredHubListener(ctx, comp, s, append(classRead, job), child...)
+	if err != nil {
+		return err
+	}
+	comp.ServiceUrl = listener.URN().ApplyT(func(pulumi.URN) string { return s.serviceURL }).(pulumi.StringOutput)
+	return nil
 }
 
-// clusteredHubIngress is what the hub pods' NetworkPolicy admits, by TCP port: NATS's client port
-// from every pod of each client namespace, with tailnet from the component's tailnet hosts, which
-// forward the tailnet's NATS port to it, and with a session listener from that listener, which is
-// a pod of neither kind: it carried the tailnet hosts' labels while it was a container of their
-// pods, and without a rule of its own it would reach NATS only while clientNamespaces happened to
-// name the hub's namespace; the route port from the hub pods alone, which is
-// all that keeps anything else from joining the cluster, since routes carry no credential unless
-// routeAuthorization has reached authorization; the
-// monitoring port from each monitor namespace, and from none without one, as an empty from would
-// admit every pod; and the exporter's port from each metrics namespace.
+func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pulumi.Map, opts ...pulumi.ResourceOption) (*helmv4.Chart, error) {
+	plain, err := plainChartValues(values)
+	if err == nil {
+		err = core.ChartJetStreamDomainRefusal(plain, clusteredHubNatsConfTemplate, s.recoveryConfTemplate)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: the chart's values: %w", clusteredHubType, s.name, err)
+	}
+	archivePath, err := natschart.Path()
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, pulumi.Transforms([]pulumi.ResourceTransform{clusteredHubChartTransform(s)}))
+	return helmv4.NewChart(ctx, s.name, &helmv4.ChartArgs{
+		Chart:     pulumi.String(archivePath),
+		Name:      pulumi.String(s.name),
+		Namespace: pulumi.String(s.namespace),
+		Values:    values,
+	}, opts...)
+}
+
+func plainChartValues(values pulumi.Map) (map[string]any, error) {
+	plain, err := plainChartValue(values, "")
+	if err != nil {
+		return nil, err
+	}
+	return plain.(map[string]any), nil
+}
+
+func plainChartValue(value pulumi.Input, path string) (any, error) {
+	at := func(key string) string {
+		if path == "" {
+			return key
+		}
+		return path + "." + key
+	}
+	switch v := value.(type) {
+	case pulumi.String:
+		return string(v), nil
+	case pulumi.Bool:
+		return bool(v), nil
+	case pulumi.Int:
+		return int(v), nil
+	case pulumi.Float64:
+		return float64(v), nil
+	case pulumi.Map:
+		plain := make(map[string]any, len(v))
+		for key, entry := range v {
+			p, err := plainChartValue(entry, at(key))
+			if err != nil {
+				return nil, err
+			}
+			plain[key] = p
+		}
+		return plain, nil
+	case pulumi.Array:
+		plain := make([]any, 0, len(v))
+		for i, entry := range v {
+			p, err := plainChartValue(entry, fmt.Sprintf("%s[%d]", path, i))
+			if err != nil {
+				return nil, err
+			}
+			plain = append(plain, p)
+		}
+		return plain, nil
+	}
+	return nil, fmt.Errorf("%s is %T, which is opaque until the chart renders it, so the JetStream domain rule cannot read it", path, value)
+}
+
 func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngressRuleArray {
 	ingress := networkingv1.NetworkPolicyIngressRuleArray{ingressFrom(natsPort, namespacePeers(s.clientNamespaces))}
 	if s.tailnet != nil {
@@ -216,33 +335,96 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 	if s.listener != nil {
 		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubListenerSelector(s.name))}))
 	}
-	ingress = append(ingress, ingressFrom(clusteredHubClusterPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubSelector(s.name))}))
+	if s.bucketProvisioning != nil {
+		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubBucketSelector(s.name))}))
+	}
+	if s.websocket != nil {
+		ingress = append(ingress, ingressFrom(clusteredHubWebsocketPort, nil))
+	}
+	ingress = append(ingress,
+		ingressFrom(clusteredHubClusterPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubSelector(s.name))}),
+		ingressFrom(clusteredHubRecoveryPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubRecoverySelector(s.name))}))
 	if len(s.monitorNamespaces) > 0 {
 		ingress = append(ingress, ingressFrom(monitorPort, namespacePeers(s.monitorNamespaces)))
 	}
 	return append(ingress, ingressFrom(clusteredHubExporterPort, namespacePeers(s.metricsNamespaces)))
 }
 
-// protectClusteredHubStatefulSet is the chart's transform: it protects the chart's StatefulSet and
-// leaves every other child as the chart renders it. A change to the StatefulSet's volume claim
-// templates, selector, service name or pod management policy replaces it, which stops all three
-// servers at once; protected, such a change fails the preview instead.
+func clusteredHubMetricRelabeling() pulumi.Array {
+	return pulumi.Array{
+		pulumi.Map{
+			"action":       pulumi.String("replace"),
+			"sourceLabels": pulumi.StringArray{pulumi.String("__name__"), pulumi.String("consumer_name")},
+			"regex":        pulumi.String("nats_consumer_[^;]+;" + regexp.QuoteMeta(natsgrant.OSSVFindDurable)),
+			"targetLabel":  pulumi.String(clusteredHubKeptConsumerMark),
+			"replacement":  pulumi.String("kept"),
+		},
+		pulumi.Map{
+			"action":       pulumi.String("drop"),
+			"sourceLabels": pulumi.StringArray{pulumi.String("__name__"), pulumi.String(clusteredHubKeptConsumerMark)},
+			"regex":        pulumi.String("nats_consumer_.+;"),
+		},
+		pulumi.Map{
+			"action": pulumi.String("labeldrop"),
+			"regex":  pulumi.String(clusteredHubKeptConsumerMark + "|consumer_desc"),
+		},
+	}
+}
+
 func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
 	if args.Type != statefulSetType {
 		return nil
 	}
 	opts := args.Opts
 	opts.Protect = true
+	wait := core.NATSDeploymentWait.String()
+	opts.CustomTimeouts = &pulumi.CustomTimeouts{Create: wait, Update: wait}
 	return &pulumi.ResourceTransformResult{Props: args.Props, Opts: opts}
 }
 
-// clusteredHubChartValues is the nats chart's values for the hub (chart 2.15.1's values.yaml and
-// templates). The reloader and the exporter take no resources value in this chart version, so
-// their fixed sizes are merged into their containers (reloader.merge, promExporter.merge).
-// nats-server's GOMEMLIMIT is a container.env entry, which the chart renders as a plain env var
-// of the nats container (files/stateful-set/nats-container.yaml, templates/_helpers.tpl nats.env);
-// with routeAuthorization, so are the route password, from its Secret, and the route URLs
-// (clusteredHubRoute.env), which roll the pods when they first appear.
+func clusteredHubChartTransform(s clusteredHubSettings) pulumi.ResourceTransform {
+	return func(ctx context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
+		if !isSharedConfigMap(args, s) {
+			return protectClusteredHubStatefulSet(ctx, args)
+		}
+		props := maps.Clone(args.Props)
+		props["data"] = pulumi.ToOutput(args.Props["data"]).ApplyT(func(data any) (any, error) {
+			config, ok := stringMapValue(data, clusteredHubNatsConf)
+			if !ok {
+				return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no nats.conf text")}
+			}
+			auth, held := s.authConf, map[string]string{clusteredHubNatsConf: config}
+			if s.fileConfigMap == "" {
+				if auth, ok = stringMapValue(data, clusteredHubAuthConf); !ok {
+					return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no " + clusteredHubAuthConf + " text")}
+				}
+				held[clusteredHubAuthConf] = auth
+				if held[clusteredHubRecoveryConf], ok = stringMapValue(data, clusteredHubRecoveryConf); !ok {
+					return nil, &core.RenderedHubConfigError{Unreadable: errors.New("the chart's ConfigMap data holds no " + clusteredHubRecoveryConf + " text")}
+				}
+			}
+			if err := core.RenderedHubConfigRefusal(config, map[string]string{clusteredHubAuthConf: auth}); err != nil {
+				return nil, err
+			}
+			return data, refuseConfigMapSize(hubfile.SharedConfigMapName(s.name), held)
+		})
+		return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
+	}
+}
+
+func stringMapValue(raw any, key string) (string, bool) {
+	switch m := raw.(type) {
+	case map[string]any:
+		v, ok := m[key].(string)
+		return v, ok
+	case map[string]string:
+		v, ok := m[key]
+		return v, ok
+	default:
+		return "", false
+	}
+}
+
 func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	jetstreamPVC := pulumi.Map{"size": gibibytes(s.size.diskSizeGb)}
 	if s.storageClassName != "" {
@@ -250,52 +432,83 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	}
 	podTemplate := pulumi.Map{
 		"configChecksumAnnotation": pulumi.Bool(false),
-		// One server per zone, held hard: minDomains keeps two servers from sharing a zone when
-		// only two zones have nodes.
 		"topologySpreadConstraints": pulumi.Map{"topology.kubernetes.io/zone": pulumi.Map{
 			"maxSkew": pulumi.Int(1), "whenUnsatisfiable": pulumi.String("DoNotSchedule"), "minDomains": pulumi.Int(clusteredHubServers),
 		}},
 	}
-	podMerge := pulumi.Map{}
+	podMerge, podSpec := pulumi.Map{}, pulumi.Map{"initContainers": pulumi.Array{clusteredHubStartContainer(s)}}
 	if s.priorityClassName != "" {
-		podMerge["spec"] = pulumi.Map{"priorityClassName": pulumi.String(s.priorityClassName)}
+		podSpec["priorityClassName"] = pulumi.String(s.priorityClassName)
 	}
+	if s.natsComputeClassName != "" {
+		podSpec["nodeSelector"] = pulumi.Map{"cloud.google.com/compute-class": pulumi.String(s.natsComputeClassName)}
+	}
+	podMerge["spec"] = podSpec
 	annotations := pulumi.Map{clusteredHubMaxFileStoreAnnotation: gibibytes(s.size.maxFileStoreGb)}
-	if s.sessionNKey != "" {
-		annotations[clusteredHubNoAuthUserAnnotation] = pulumi.String(s.sessionNKey)
+	for key, value := range s.podAnnotations {
+		annotations[key] = pulumi.String(value)
 	}
-	if s.calloutDigest != "" {
-		annotations[clusteredHubAuthCalloutAnnotation] = pulumi.String(s.calloutDigest)
+	websocket := clusteredHubWebsocketValues(s)
+	if websocket != nil {
+		annotations[clusteredHubWebsocketAnnotation] = pulumi.String(chartValuesDigest(websocket))
+	}
+	configMap, container := pulumi.Map{}, pulumi.Map{}
+	podPatch, recoveryConf := pulumi.Array{}, pulumi.Map{"$tplYaml": pulumi.String(s.recoveryConfTemplate)}
+	if s.fileConfigMap == "" {
+		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf), clusteredHubRecoveryConf: recoveryConf}}
+	} else {
+		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}
+		annotations[clusteredHubRecoveryConfAnnotation] = recoveryConf
+		podPatch, container["patch"] = clusteredHubFileVolume(s), clusteredHubFileMount()
+	}
+	podTemplate["patch"] = append(podPatch, clusteredHubRecoveryVolume(s))
+	jetstream := pulumi.Map{
+		"enabled":     pulumi.Bool(true),
+		"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
+		"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
+	}
+	if s.syncAlways {
+		jetstream["merge"] = pulumi.Map{"sync_interval": pulumi.String("always")}
+		annotations[clusteredHubSyncIntervalAnnotation] = pulumi.String("always")
 	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
 	servicePorts := pulumi.Map{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
-		servicePorts[port] = pulumi.Map{"enabled": pulumi.Bool(port == "nats")}
+		servicePorts[port] = pulumi.Map{"enabled": pulumi.Bool(port == "nats" || port == "websocket" && s.websocket != nil)}
 	}
 	env := pulumi.Map{"GOMEMLIMIT": pulumi.String(s.size.goMemLimit)}
 	if s.route != nil {
 		maps.Copy(env, s.route.env(s.name, s.namespace))
 	}
+	config := pulumi.Map{
+		"cluster":   clusteredHubCluster(s),
+		"jetstream": jetstream,
+		"monitor":   pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+		"merge":     pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
+	}
+	if websocket != nil {
+		config["websocket"] = websocket
+	}
+	maps.Copy(container, pulumi.Map{
+		"startupProbe": pulumi.Map{
+			"periodSeconds": pulumi.Int(10), "failureThreshold": pulumi.Int(int(core.NATSStoreStartup / (10 * time.Second))),
+		},
+		"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
+		"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
+		"env":       env,
+		"merge":     pulumi.Map{"args": pulumi.Array{pulumi.String("--config"), pulumi.String(clusteredHubStartConf)}},
+	})
+	setAnnotations := pulumi.Map{clusteredHubDependsOnAnnotation: pulumi.String(clusteredHubConfigMapRef(s.namespace, s.name))}
+	if s.chartValuesHash != "" {
+		setAnnotations[accountgate.ChartValuesAnnotation] = pulumi.String(s.chartValuesHash)
+	}
 	return pulumi.Map{
 		"fullnameOverride": pulumi.String(s.name),
 		"natsBox":          pulumi.Map{"enabled": pulumi.Bool(false)},
-		"config": pulumi.Map{
-			"cluster": clusteredHubCluster(s),
-			"jetstream": pulumi.Map{
-				"enabled":     pulumi.Bool(true),
-				"fileStore":   pulumi.Map{"pvc": jetstreamPVC, "maxSize": gibibytes(s.size.maxFileStoreGb)},
-				"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
-			},
-			"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
-			"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
-		},
-		"configMap": pulumi.Map{"merge": pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}},
-		"container": pulumi.Map{
-			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
-			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
-			"env":       env,
-		},
+		"config":           config,
+		"configMap":        configMap,
+		"container":        container,
 		"reloader": pulumi.Map{
 			"image": pulumi.Map{"fullImageName": pulumi.String(s.images.reloader)},
 			"merge": pulumi.Map{"resources": chartResources(clusteredHubReloaderCPU, clusteredHubReloaderMemory)},
@@ -309,43 +522,46 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"service":             pulumi.Map{"enabled": pulumi.Bool(true), "name": pulumi.String(s.serviceName), "ports": servicePorts},
 		"podTemplate":         podTemplate,
 		"podDisruptionBudget": pulumi.Map{"enabled": pulumi.Bool(true)},
-		// The StatefulSet is applied only once the chart's ConfigMap, holding nats.conf and
-		// auth.conf, is. The three pod annotations roll the pods for a value nats-server cannot
-		// reload: no-auth-user for a new no_auth_user in auth.conf, max-file-store for a lower
-		// max_file_store in nats.conf, and auth-callout for a changed auth_callout block in
-		// auth.conf. Each pod they roll must start on the new ConfigMap: a pod restarted on the old
-		// files keeps the old value, the reload that later brings the new one is refused, and so is
-		// every reload after it. Applied in parallel, a pod could restart on the old files, and a
-		// failed ConfigMap update could leave the pods rolled on the old values with nothing left to
-		// roll them again. So the order holds always, with or without a session user or a callout.
-		// pulumi-kubernetes orders a helm v4 Chart's objects by this annotation (references within
-		// the chart only).
-		"statefulSet": pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": pulumi.Map{
-			clusteredHubDependsOnAnnotation: pulumi.String(clusteredHubConfigMapRef(s.namespace, s.name)),
-		}}}},
+		"statefulSet":         pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": setAnnotations}}},
 	}
 }
 
-// clusteredHubCluster is the chart's cluster values: three servers that advertise no pod address
-// and, beside a callout, whose routes keep their own ping, and with routeAuthorization, the route
-// credential its stage has reached (clusteredHubRoute.merge). The settings carry a callout exactly
-// when calloutDigest is set.
-//
-// The merge pins the routes' own ping_interval and ping_max at what routes used before the
-// callout. A route reads cluster.ping_interval first and the top-level ping_interval otherwise
-// (server/client.go:5957-5964, :6042-6049, :7124), so the callout's top-level 20 s would govern
-// routes too. A route is pinged on every tick whether or not it carries traffic (:5968-5970), and a
-// PING queues behind pending data, so a route whose queue takes longer than 2 to 3 intervals to
-// drain is closed as stale and loses what was in transit. Without a callout, the 2-minute default
-// (server/const.go:120) is capped for routes at routeMaxPingInterval, 30 s (server/route.go:144,
-// :152; client.go:6005-6010), and a route takes the top-level ping_max, 2 (const.go:123;
-// client.go:5983-5986). Pinned, only client connections get the 20 s ping. Without a callout or a
-// routeAuthorization past env, the cluster block is as it was (R9).
+func clusteredHubWebsocketValues(s clusteredHubSettings) pulumi.Map {
+	if s.websocket == nil {
+		return nil
+	}
+	merge := pulumi.Map{
+		"advertise":         pulumi.String(s.websocket.Hostname + ":443"),
+		"handshake_timeout": pulumi.String("2s"),
+	}
+	if key := s.podAnnotations[core.NoAuthUserAnnotation]; key != "" {
+		merge["no_auth_user"] = pulumi.String(key)
+	}
+	return pulumi.Map{
+		"enabled": pulumi.Bool(true), "port": pulumi.Int(clusteredHubWebsocketPort),
+		"tls":   pulumi.Map{"enabled": pulumi.Bool(true), "secretName": pulumi.String(s.websocket.TLSSecretName)},
+		"merge": merge,
+	}
+}
+
+func chartValuesDigest(values pulumi.Map) string {
+	plain, err := plainChartValues(values)
+	if err != nil {
+		panic(fmt.Sprintf("chart values have no plain form: %v", err))
+	}
+	encoded, err := json.Marshal(plain)
+	if err != nil {
+		panic(fmt.Sprintf("chart values do not encode: %v", err))
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
 func clusteredHubCluster(s clusteredHubSettings) pulumi.Map {
 	cluster := pulumi.Map{"enabled": pulumi.Bool(true), "replicas": pulumi.Int(clusteredHubServers), "noAdvertise": pulumi.Bool(true)}
 	merge := pulumi.Map{}
-	if s.calloutDigest != "" {
-		merge["ping_interval"], merge["ping_max"] = pulumi.String("30s"), pulumi.Int(2)
+	if s.podAnnotations[core.AuthCalloutAnnotation] != "" {
+		merge["ping_interval"], merge["ping_max"] = pulumi.String(core.RoutePingInterval), pulumi.Int(core.RoutePingMax)
 	}
 	if s.route != nil {
 		s.route.merge(merge)
@@ -356,13 +572,11 @@ func clusteredHubCluster(s clusteredHubSettings) pulumi.Map {
 	return cluster
 }
 
-// chartResources is a container's resources as chart values: the request and the limit equal.
 func chartResources(cpu, memory string) pulumi.Map {
 	size := pulumi.Map{"cpu": pulumi.String(cpu), "memory": pulumi.String(memory)}
 	return pulumi.Map{"requests": size, "limits": size}
 }
 
-// gibibytes is n GiB as a Kubernetes quantity, which nats-server also reads as a size.
 func gibibytes(n int) pulumi.String {
 	return pulumi.String(fmt.Sprintf("%dGi", n))
 }

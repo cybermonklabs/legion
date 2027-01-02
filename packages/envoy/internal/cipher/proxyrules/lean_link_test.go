@@ -2,13 +2,6 @@
 
 package proxyrules
 
-// The leanlink build links the Lean copy of this package into the test binary (package lean of
-// lean/link.go, built by `lake build` in lean/), and every comparison of airlock_fuzz_test.go and
-// airlock_profiles_fuzz_test.go runs against it in this process rather than against a program
-// over a pipe. The default build compiles neither this file nor any cgo. The link needs cgo, so
-// a leanlink build with cgo off (a vet for another platform, where Go turns cgo off) compiles
-// neither, and its comparisons talk to AIRLOCK_MODEL's program or skip, as the default build's do.
-
 import (
 	"bytes"
 	"runtime"
@@ -16,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/modelbytes"
 	airlocklean "github.com/sjawhar/envoy/internal/cipher/proxyrules/lean"
-	"github.com/sjawhar/envoy/leanwire"
 )
 
 func init() { airlockCopy.Link(airlocklean.Serve) }
@@ -30,7 +23,7 @@ func init() { airlockCopy.Link(airlocklean.Serve) }
 func TestTheLinkedCopyServesEveryThreadAndKeepsGoSignals(t *testing.T) {
 	c := genCase([]byte("thread"))
 	compare(t, c)
-	line, err := leanwire.Line(caseProbes(c))
+	line, err := modelbytes.Line(caseProbes(c))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +32,7 @@ func TestTheLinkedCopyServesEveryThreadAndKeepsGoSignals(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 32 {
 		wg.Go(func() {
-			runtime.LockOSThread() // never unlocked: the thread ends with the goroutine
+			runtime.LockOSThread()
 			for range 20 {
 				if !bytes.Equal(airlocklean.Serve(line), want) {
 					differed.Add(1)

@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/brokerbase_test.go
-//
-// The broker's address as an operator writes it. AGENT_SECRETS_URL is typed by hand into a unit
-// file, a pod's environment or a shell, so a URL ending in more than one slash is a typo rather
-// than a shape to refuse — and the two halves of this one token client must read it the same way.
-// The TypeScript half drops every slash a URL ends in (`withoutTrailingSlashes` in
-// `packages/contracts/src/trailing-slash.ts`, which its broker and Dispatch clients share); this
-// half reads AGENT_SECRETS_URL through `brokerBaseURL`, which every form of the command uses.
-
 package main
 
 import "testing"
@@ -15,8 +6,9 @@ import "testing"
 // building `//v1/...` where the other half builds `/v1/...`. A proof's target URI is the URL the
 // caller built, so a path the broker's own mux then cleans no longer matches the proof, and the
 // call is refused naming the credential rather than the URL an operator could fix.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at brokerbase_test.go:27).
 func TestBrokerBaseURLDropsEverySlashItEndsIn(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at brokerbase_test.go:27).
 	const want = "https://secrets.internal.example"
 	for _, given := range []string{
 		want,

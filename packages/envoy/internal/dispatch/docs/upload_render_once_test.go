@@ -1,33 +1,35 @@
+//go:build testhooks
+
 package docs
 
 import (
+	"cmp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// countRenders records every rendering of a document tree the package makes from here to the end
-// of the test (documentRenders, countDocumentRender) and answers the markdown each of them
-// produced, in the order they finished. It is the markdown and not a count alone because the
-// acceptance counts the renders of one document and not the renders of anything: a write that
-// renders the text it was given twice costs the same count as one that renders the document it
-// replaces and then that text. One test records at a time, as one test at a time sets a hook on
-// Service, and the record is taken away in a cleanup (testcleanup.Add).
 func countRenders(t *testing.T) func() []string {
+	t.Helper()
+	return recordRenders(t).rendered
+}
+
+func recordRenders(t *testing.T) *renderRecord {
 	t.Helper()
 	record := &renderRecord{}
 	if !documentRenders.CompareAndSwap(nil, record) {
 		t.Fatal("another test is recording the document's renders already")
 	}
 	testcleanup.Add(t, func() { documentRenders.Store(nil) })
-	return record.rendered
+	return record
 }
 
-// rendersOf is how many of the recorded renderings produced markdown.
 func rendersOf(rendered []string, markdown string) int {
 	count := 0
 	for _, one := range rendered {
@@ -38,7 +40,6 @@ func rendersOf(rendered []string, markdown string) int {
 	return count
 }
 
-// renderedList names every recorded rendering by what it produced, for a failure to read.
 func renderedList(rendered []string) string {
 	quoted := make([]string, len(rendered))
 	for index, one := range rendered {
@@ -47,71 +48,127 @@ func renderedList(rendered []string) string {
 	return strings.Join(quoted, "\n")
 }
 
-// uploadRenders is how many documents an upload that changes the document renders in all: two,
-// both renders the write's own. ReplaceText renders the document as it stands, to tell whether
-// the upload changes it, and renders the replacement it parsed (renderTreeWithOffsets), which it
-// answers its caller with; applyLive takes that second rendering for the tree the write left,
-// which is the very tree it rendered, rather than rendering the same text over again
-// (writtenRendering). Nothing else renders: the warm room's replica holds the rendering of the
-// state the fork was read from, so applyLive takes that one rather than rendering the fork, and
-// the room's update observer classifies the published update by the rendering the write made of
-// it. The base rendered three times: applyLive rendered the tree the write left
-// (documentMarkdownValidWithOffsets), the same text a third time.
-const uploadRenders = 2
-
-// uploadRendersOfTheUpload is how many of those renders are of the document the upload wrote,
-// which is the number the acceptance counts: one here, two at the base, where applyLive rendered
-// that same text again for the tree the write left. The other render of the two is of the
-// document as it stands before the upload, which the upload needs and keeps, and which this test
-// counts by itself: a change that dropped that render and put a second render of the uploaded
-// text back in its place would leave the total at two.
-const uploadRendersOfTheUpload = 1
-
-// An upload that changes an existing document, written through the entry point every upload takes
-// (ReplaceText in a joined transaction), renders uploadRenders documents, of which
-// uploadRendersOfTheUpload are of the document it wrote.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
 func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
-	// Not parallel: it records every document render the process makes in the package variable
-	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
-	// the tests beside it.
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "The quick brown fox.\n")
-	// The seed's settlement stamps the block ids and writes the first version, and the upload
-	// before the measured one leaves the room's replica holding the state it wrote, as any room
-	// a browser or an earlier upload has written stands. The measured upload therefore meets a
-	// settled document in a warm room, as a real upload does: its read of the fork is the
-	// replica's (warmFork), so the rendering of the document before it is known without rendering
-	// it, and the room's update observer classifies its update by the rendering it published.
-	settleCurrentGeneration(t, service, artifactID)
-	const beforeUpload = "The quick brown fox jumps.\n"
-	if _, err := joinedReplaceText(service, artifactID, beforeUpload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("warm the room with a first upload: %v", err)
-	}
+	const before = "The quick brown fox jumps.\n"
+	withoutState := strings.NewReplacer(` state="open"`, "")
+	for _, test := range []struct {
+		name    string
+		closed  bool
+		anchors []uploadAnchor
+		upload  string
+		want    []string
+	}{
+		{name: "an open document"},
+		{name: "a closed document", closed: true, want: []string{before}},
+		{name: "a document with an open comment", anchors: []uploadAnchor{{MarkComment, "quick"}}},
+		{name: "a document with an open question", anchors: []uploadAnchor{{MarkAsk, "quick"}}},
+		{name: "a document with an open suggestion", anchors: []uploadAnchor{{MarkSuggestion, "quick"}}},
+		{name: "an upload that writes a question's state", upload: checkedAsk, want: []string{withoutState.Replace(checkedAsk)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "The quick brown fox.\n")
+			settleCurrentGeneration(t, service, artifactID)
+			if _, err := joinedReplaceText(service, artifactID, before, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("warm the room with a first upload: %v", err)
+			}
+			placed := placeUploadAnchors(t, service, artifactID, test.anchors)
+			if test.closed {
+				closeDocumentRoom(t, service, artifactID)
+			}
 
-	renders := countRenders(t)
-	const uploadedText = "The quick brown dog.\n"
-	uploaded, err := joinedReplaceText(service, artifactID, uploadedText, model.Actor{Kind: "user", ID: "alice"})
-	rendered := renders()
+			upload := cmp.Or(test.upload, "The quick brown dog.\n")
+			renders := countRenders(t)
+			uploaded, err := joinedReplaceText(service, artifactID, upload, model.Actor{Kind: "user", ID: "alice"})
+			rendered := renders()
+
+			if want := withoutState.Replace(upload); err != nil || uploaded != want {
+				t.Fatalf("the upload wrote %q, %v, want %q", uploaded, err, want)
+			}
+			if !slices.Equal(rendered, test.want) {
+				t.Fatalf("the upload rendered\n%s\nwant\n%s", renderedList(rendered), renderedList(test.want))
+			}
+			for _, anchor := range placed {
+				if _, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(anchor.kind), anchor.id); !found {
+					t.Errorf("the upload took the %s mark off the document", anchor.kind)
+				}
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it records every document render the process makes in the package variable documentRenders (countRenders), which refuses a second recorder and would count the renders of the tests beside it.
+func TestTheProofOfAFirstTextAndOfARebuildIsTheirOnlyRendering(t *testing.T) {
+	const markdown = "The quick brown dog.\n"
+	for name, write := range map[string]func(t *testing.T, service *Service, artifactID, markdown string){
+		"the first text of a document": seedServiceText,
+		"a rebuild from Markdown": func(t *testing.T, service *Service, artifactID, markdown string) {
+			seedServiceText(t, service, artifactID, "The first text.\n")
+			rebuildFrom(t, service, artifactID, markdown)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			renders := countRenders(t)
+			write(t, service, artifactID, markdown)
+			rendered := renders()
+
+			if count := rendersOf(rendered, markdown); count != 0 {
+				t.Errorf("the write rendered its text %d more times, want none:\n%s", count, renderedList(rendered))
+			}
+			if got, err := service.Text(t.Context(), artifactID); err != nil || got != markdown {
+				t.Errorf("the document reads %q (%v), want %q", got, err, markdown)
+			}
+		})
+	}
+}
+
+func TestARenderingServesATreeThatMarkdownShowsTheSame(t *testing.T) {
+	t.Parallel()
+	tree, err := parseInput("The quick brown fox.\n\nThe lazy dog.\n")
 	if err != nil {
-		t.Fatalf("upload the replacement: %v", err)
+		t.Fatal(err)
 	}
-	t.Logf("an upload that changes the document rendered %d documents:\n%s", len(rendered), renderedList(rendered))
-	if uploaded != uploadedText {
-		t.Fatalf("the upload wrote %q, want the uploaded markdown", uploaded)
+	written := renderedTree{tree: tree, token: "the token of this tree", runs: []pmdoc.BlockRun{{Edit: pmdoc.BlockKept, Blocks: 2}}}
+	if written.markdown, written.offsets, written.layout, err = renderTreeWithLayout(tree); err != nil {
+		t.Fatal(err)
 	}
-	if ofUpload := rendersOf(rendered, uploadedText); ofUpload != uploadRendersOfTheUpload {
-		t.Fatalf("the upload rendered the document it wrote %d times, want %d:\n%s",
-			ofUpload, uploadRendersOfTheUpload, renderedList(rendered))
-	}
-	// The other render is of the document as it stood before the upload, which ReplaceText reads
-	// to tell whether the upload changes it: naming it here is what holds the total to renders
-	// this test has accounted for, rather than to a number two other renders could make up.
-	if before := rendersOf(rendered, beforeUpload); before != uploadRenders-uploadRendersOfTheUpload {
-		t.Fatalf("the upload rendered the document as it stood before it %d times, want %d:\n%s",
-			before, uploadRenders-uploadRendersOfTheUpload, renderedList(rendered))
-	}
-	if len(rendered) != uploadRenders {
-		t.Fatalf("the upload rendered %d documents, want %d:\n%s", len(rendered), uploadRenders, renderedList(rendered))
+	for _, test := range []struct {
+		name         string
+		change       func(tree *pmdoc.Node)
+		serves, same bool
+	}{
+		{name: "the same tree", change: func(*pmdoc.Node) {}, serves: true, same: true},
+		{name: "one with a comment", change: func(tree *pmdoc.Node) {
+			tree.Children[0].Children[0].Marks = []pmdoc.Mark{{Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c1")}}}}
+		}, serves: true},
+		{name: "one with another block id", change: func(tree *pmdoc.Node) { tree.Children[0].SetID("another") }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			stored := tree.Clone()
+			test.change(stored)
+			valid, err := pmdoc.ValidateDocument(stored, "Render")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := writtenRendering(&written, valid)
+
+			if err != nil || got.tree != stored || got.markdown != written.markdown {
+				t.Fatalf("writtenRendering answered %q (%v), want %q of the stored tree", got.markdown, err, written.markdown)
+			}
+			if serves := got.layout == written.layout; serves != test.serves {
+				t.Errorf("the rendering of the written tree serves the stored one: %t, want %t", serves, test.serves)
+			}
+			if same := got.token == written.token && got.runs != nil; same != test.same {
+				t.Errorf("the stored tree takes the token %q and the runs %v of the written one, want them taken: %t", got.token, got.runs, test.same)
+			}
+		})
 	}
 }

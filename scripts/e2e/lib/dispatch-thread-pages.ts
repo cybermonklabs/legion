@@ -1,56 +1,24 @@
-// The production check of an issue's thread pages (scripts/e2e/README.md,
-// "lib/dispatch-thread-pages.ts"): under order=activity, GET /api/v1/issues/{key}/comments,
-// /messages and /asks answer the threads the issue's lists select, newest last activity first;
-// All's first pages hold the lists' rows; the seven first pages of Threads answer within 200 ms at
-// the 90th percentile; and a reply to a block keeps the words it quotes.
-//
-//   bun scripts/e2e/lib/dispatch-thread-pages.ts --url <dispatch> --bearer-file <file>
-//     --issue <scratch KEY> --walk <KEY>... --weigh <KEY>... --time-comments <KEY>
-//     --time-messages <KEY> --time-asks <KEY> [--session <id>]
-//
-// It names no issue of its own: every key comes from a flag, since this repository is public. It
-// prints one JSON line per read it judges, then {"ok":true} and exits 0; a step that fails prints
-// {"ok":false,"step":"<step>","read":"<method and path>","why":"<why>"} and exits 1, and a usage
-// error exits 2. --issue names a scratch issue: the check leaves a comment and a message there,
-// each with a reply, written as the bearer's session (--session, thread-pages-check-<uuid> by
-// default).
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
-import type {
-  CommentWithTrees,
-  CreateCommentInput,
-  CreateMessageInput,
-  IssueAskRow,
-  MessageRead,
-  MessageWithTrees,
-} from "@legion/contracts";
+import type { CommentWithTrees, CreateCommentInput, IssueAskRow } from "@legion/contracts";
 import { issueProject } from "../../../packages/contracts/src/subject-project";
 
 const USAGE =
-  "usage: bun scripts/e2e/lib/dispatch-thread-pages.ts --url <dispatch> --bearer-file <file> --issue <scratch KEY> --walk <KEY> [--walk <KEY>...] --weigh <KEY> [--weigh <KEY>...] --time-comments <KEY> --time-messages <KEY> --time-asks <KEY> [--session <id>]";
+  "usage: bun scripts/e2e/lib/dispatch-thread-pages.ts --url <dispatch> --bearer-file <file> --issue <scratch KEY> --walk <KEY> [--walk <KEY>...] --weigh <KEY> [--weigh <KEY>...] --time-comments <KEY> --time-asks <KEY> [--session <id>]";
 
-/** A busy issue gets writes while the probe reads it, so a read judged against its lists is made
- *  again until two reads of the lists around it agree, this many times at most. */
 const TRIES = 3;
 const WARM_UP_READS = 5;
 const TIMED_READS = 30;
-/** R7: each first page of Threads answers within this, at the 90th percentile. */
 const BOUND_MS = 200;
-/** R7: All's three first pages of one issue together; a measurement here, which fails nothing. */
 const ALL_FIRST_PAGES_BYTES = 630_000;
-/** R7 reads with the display trees the web client asks for. */
 const TREES_HEADER = "Dispatch-Trees";
-/** The only block of a body of one paragraph: an item's blocks are named b1, b2, … in order. */
 const FIRST_BLOCK = "b1";
-/** The word the quote step's block holds twice; no uuid and no time spells it. */
 const QUOTED_WORD = "quokka";
-/** The flags: --walk and --weigh may each be given more than once, every other flag once. */
 const OPTIONS = {
   "bearer-file": { type: "string" },
   issue: { type: "string" },
   session: { type: "string" },
   "time-asks": { type: "string" },
   "time-comments": { type: "string" },
-  "time-messages": { type: "string" },
   url: { type: "string" },
   walk: { multiple: true, type: "string" },
   weigh: { multiple: true, type: "string" },
@@ -60,11 +28,10 @@ const SINGLE_FLAGS = Object.entries(OPTIONS)
   .map(([flag]) => flag);
 
 type Step = "walk" | "weigh" | "time" | "quote";
-type ListKind = "comments" | "messages" | "asks";
+type ListKind = "comments" | "asks";
 
 class UsageError extends Error {}
 
-/** A failed step: the read it made, and why that read fails it. */
 class StepFailed extends Error {
   constructor(
     readonly read: string,
@@ -80,37 +47,30 @@ interface Options {
   readonly session: string;
   readonly timeAsks: string;
   readonly timeComments: string;
-  readonly timeMessages: string;
   readonly url: URL;
   readonly walk: readonly string[];
   readonly weigh: readonly string[];
 }
 
-/** The run: the step it is in and its last read, so a failure no step names still names both. */
 interface Probe {
   readonly options: Options;
   step: Step;
   lastRead: string;
 }
 
-/** What a read sends beside its path: a body to POST, and whether it asks for display trees. */
 interface SendInit {
   readonly body?: object;
   readonly trees?: boolean;
 }
 
-/** One answer read whole: the method and path it answered, its bytes and its JSON. */
 interface Answer {
   readonly read: string;
   readonly bytes: number;
   readonly body: unknown;
 }
 
-/** An issue's lists, read with no `order`: the comment list, the message list and the ask list
- *  with `thread=1`. */
 interface ListRows {
   comments: CommentWithTrees[];
-  messages: MessageRead[];
   asks: IssueAskRow[];
 }
 type Lists = Partial<ListRows>;
@@ -118,27 +78,22 @@ type Lists = Partial<ListRows>;
 const LIST_QUERY: Record<ListKind, string> = {
   asks: "asks?thread=1",
   comments: "comments",
-  messages: "messages",
 };
 
-/** A thread as a page of R1 orders it. `either` marks a comment thread R4 cannot be read for from
- *  the list (commentOnPersonPage), which the page may hold or not. */
+type PersonTie = "person" | "none" | "either";
+
 interface Selected {
   readonly at: string;
-  readonly either: boolean;
   readonly id: string;
+  readonly optional: boolean;
+  readonly tie?: PersonTie;
 }
 
-/** One page read of R1, and what R2, R4 and R5 make of the issue's list for it. */
 interface PageRead {
-  /** The page's path and query under the issue. */
   readonly page: string;
   readonly list: ListKind;
-  /** The id of the thread a page row holds. */
   readonly idOf: (row: Record<string, unknown>) => unknown;
-  /** Each thread's row as R2 builds it from the list, by the thread's id. */
   readonly rows: (lists: Lists) => Map<string, unknown>;
-  /** The threads the page holds, newest last activity first, the larger id first at a tie. */
   readonly select: (lists: Lists, issue: string) => Selected[];
 }
 
@@ -167,7 +122,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** A value as a failure quotes it, cut short. */
 function excerpt(value: unknown): string {
   const text = JSON.stringify(value) ?? "nothing";
   return text.length > 160 ? `${text.slice(0, 160)}…` : text;
@@ -220,7 +174,6 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
   const walk = issueKeys(values.walk, "walk");
   const weigh = issueKeys(values.weigh, "weigh");
   const timeComments = issueKey(values["time-comments"], "time-comments");
-  const timeMessages = issueKey(values["time-messages"], "time-messages");
   const timeAsks = issueKey(values["time-asks"], "time-asks");
   let url: URL;
   try {
@@ -244,7 +197,6 @@ async function optionsFrom(argv: readonly string[]): Promise<Options> {
     session: values.session ?? `thread-pages-check-${crypto.randomUUID()}`,
     timeAsks,
     timeComments,
-    timeMessages,
     url,
     walk,
     weigh,
@@ -266,7 +218,6 @@ function headersOf(probe: Probe, init: SendInit): Record<string, string> {
   };
 }
 
-/** Sends a GET, or a POST of `body`, and reads its whole answer, which must be a JSON 200 or 201. */
 async function send(probe: Probe, path: string, init: SendInit = {}): Promise<Answer> {
   const method = init.body === undefined ? "GET" : "POST";
   const read = `${method} ${path}`;
@@ -315,7 +266,6 @@ async function readLists(
       );
     }
     if (kind === "comments") lists.comments = rows;
-    else if (kind === "messages") lists.messages = rows;
     else {
       if (rows.some((row) => !isObject(row) || row.thread === undefined)) {
         throw new StepFailed(answer.read, "answered an ask with no thread under thread=1");
@@ -332,8 +282,6 @@ function listOf<Kind extends ListKind>(lists: Lists, kind: Kind): ListRows[Kind]
   return rows;
 }
 
-/** A time of an answer as R2 sorts it: in UTC, cut (never rounded) to whole microseconds, and
- *  written as `last_activity_at` is, `2026-11-23T22:34:52.010780Z`. */
 function microsecondsOf(time: string): string {
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(time);
   if (match === null) throw new Error(`${time} is no RFC 3339 time`);
@@ -347,7 +295,6 @@ function microsecondsOf(time: string): string {
   return `${utc}.${fraction.slice(0, 6).padEnd(6, "0")}Z`;
 }
 
-/** R2's last activity: the newest of the entries' times. */
 function newest(times: readonly string[]): string {
   return times.map(microsecondsOf).reduce((latest, time) => (time > latest ? time : latest));
 }
@@ -363,9 +310,6 @@ interface CommentRow {
   readonly replies: CommentWithTrees[];
 }
 
-/** R2's comment threads of the issue's comment list: each comment with no reply_to and no ask_id,
- *  with the comments whose reply_to names it, in the list's order, oldest first. A comment with an
- *  ask_id is its ask's entry. */
 function commentThreads(comments: readonly CommentWithTrees[]): Map<string, CommentRow> {
   const threads = new Map<string, CommentRow>();
   for (const comment of comments) {
@@ -381,47 +325,32 @@ function commentThreads(comments: readonly CommentWithTrees[]): Map<string, Comm
   return threads;
 }
 
-/** R4 read from the list: a thread with a person's entry, an anchored root, or a reply that shows
- *  its stored quote is on `person=in`. A reply whose answered post is deleted shows no quote, since
- *  every answer leaves it out then (R8), though the page still reads it from the store: such a
- *  thread, with nothing else that puts it on, is `either`. */
-function commentOnPersonPage(row: CommentRow): "on" | "off" | "either" {
+function personTie(row: CommentRow): PersonTie {
   const entries = [row.comment, ...row.replies];
   if (
     entries.some((entry) => entry.author.kind === "user") ||
     row.comment.anchor !== null ||
-    entries.some((entry) => typeof entry.reply_block?.quote === "string")
+    entries.some((entry) => typeof entry.reply_block?.quote === "string") ||
+    row.comment.note === true ||
+    (row.comment.moved === true &&
+      row.comment.author.kind === "session" &&
+      (row.comment.mentions ?? []).every((mention) => mention.added_at !== undefined))
   ) {
-    return "on";
+    return "person";
   }
-  return entries.some((entry) => typeof entry.reply_block?.deleted_at === "string")
+  return entries.some(
+    (entry) =>
+      typeof entry.reply_block?.deleted_at === "string" ||
+      (typeof entry.body === "string" && entry.body.includes("dispatch://person/"))
+  )
     ? "either"
-    : "off";
-}
-
-function messageEntries(row: MessageRead): MessageWithTrees[] {
-  return [row.message, ...(row.replies ?? [])];
-}
-
-/** R5: a thread whose root the issue's daemon wrote is on neither page; any other thread is on
- *  `person=in` where a person wrote an entry or its root has no target, and on `person=none`
- *  otherwise. */
-function messagePerson(row: MessageRead, daemon: string): "in" | "none" | "neither" {
-  const root = row.message;
-  if (root.author.kind === "session" && root.author.id === daemon) return "neither";
-  return root.target === null || messageEntries(row).some((entry) => entry.author.kind === "user")
-    ? "in"
     : "none";
 }
 
-/** R2's comments of an ask's thread: those whose ask_id names the ask. A reply an older build hung
- *  under one of them by reply_to alone is in the thread's replies, but no entry of the ask. */
 function askComments(row: IssueAskRow): CommentWithTrees[] {
   return (row.thread?.replies ?? []).filter((reply) => reply.ask_id === row.id);
 }
 
-/** R2's last activity of an ask: the ask, its comments, and the answer and the resolution it holds
- *  now. */
 function askActivity(row: IssueAskRow): string {
   const times = [row.created_at, ...askComments(row).map((reply) => reply.created_at)];
   const answered = row.answer?.at;
@@ -431,46 +360,32 @@ function askActivity(row: IssueAskRow): string {
   return newest(times);
 }
 
-const COMMENTS_PERSON_IN: PageRead = {
-  idOf: (row) => (isObject(row.comment) ? row.comment.id : undefined),
-  list: "comments",
-  page: "comments?order=activity&person=in",
-  rows: (lists) => commentThreads(listOf(lists, "comments")),
-  select: (lists) =>
-    [...commentThreads(listOf(lists, "comments"))]
-      .flatMap(([id, row]): Selected[] => {
-        const on = commentOnPersonPage(row);
-        if (on === "off") return [];
-        const at = newest([row.comment, ...row.replies].map((entry) => entry.created_at));
-        return [{ at, either: on === "either", id }];
-      })
-      .sort(byActivity),
-};
-
-function messagePage(person: "in" | "none"): PageRead {
+function commentPage(person: "in" | "none"): PageRead {
   return {
-    idOf: (row) => (isObject(row.message) ? row.message.id : undefined),
-    list: "messages",
-    page: `messages?order=activity&person=${person}`,
-    rows: (lists) => new Map(listOf(lists, "messages").map((row) => [row.message.id, row])),
+    idOf: (row) => (isObject(row.comment) ? row.comment.id : undefined),
+    list: "comments",
+    page: `comments?order=activity&person=${person}`,
+    rows: (lists) => commentThreads(listOf(lists, "comments")),
     select: (lists, issue) => {
-      // R5's Legion daemon: `legion-daemon:` and the issue's project key, which optionsFrom
-      // checked every key has.
       const daemon = `legion-daemon:${issueProject(issue)}`;
-      return listOf(lists, "messages")
-        .filter((row) => messagePerson(row, daemon) === person)
-        .map((row) => ({
-          at: newest(messageEntries(row).map((entry) => entry.created_at)),
-          either: false,
-          id: row.message.id,
-        }))
+      return [...commentThreads(listOf(lists, "comments"))]
+        .flatMap(([id, row]): Selected[] => {
+          const root = row.comment;
+          if (root.anchor === null && root.author.kind === "session" && root.author.id === daemon) {
+            return [];
+          }
+          const tie = personTie(row);
+          if (person === "none" && tie === "person") return [];
+          const at = newest([row.comment, ...row.replies].map((entry) => entry.created_at));
+          return [{ at, id, optional: person === "none" || tie !== "person", tie }];
+        })
         .sort(byActivity);
     },
   };
 }
 
-const MESSAGES_PERSON_IN = messagePage("in");
-const MESSAGES_PERSON_NONE = messagePage("none");
+const COMMENTS_PERSON_IN = commentPage("in");
+const COMMENTS_PERSON_NONE = commentPage("none");
 
 const ASKS_THREADS: PageRead = {
   idOf: (row) => row.id,
@@ -479,15 +394,13 @@ const ASKS_THREADS: PageRead = {
   rows: (lists) => new Map(listOf(lists, "asks").map((row) => [row.id, row])),
   select: (lists) =>
     listOf(lists, "asks")
-      .map((row) => ({ at: askActivity(row), either: false, id: row.id }))
+      .map((row) => ({ at: askActivity(row), id: row.id, optional: false }))
       .sort(byActivity),
 };
 
-const WALKED_PAGES = [COMMENTS_PERSON_IN, MESSAGES_PERSON_IN, MESSAGES_PERSON_NONE, ASKS_THREADS];
-/** All's three pages, the ones R7 weighs. */
-const ALL_PAGES = [COMMENTS_PERSON_IN, MESSAGES_PERSON_IN, ASKS_THREADS];
+const WALKED_PAGES = [[COMMENTS_PERSON_IN, COMMENTS_PERSON_NONE], [ASKS_THREADS]];
+const ALL_PAGES = [COMMENTS_PERSON_IN, ASKS_THREADS];
 
-/** An answer to a page read of R1: `{threads, before, remaining}`, each row naming its thread. */
 function pageOf(answer: Answer, page: PageRead): Page {
   const { body, read } = answer;
   if (Array.isArray(body)) {
@@ -520,21 +433,13 @@ function pageOf(answer: Answer, page: PageRead): Page {
   return { before, members: Object.keys(body).sort(), remaining, threads };
 }
 
-/** One read of an issue judged against the issue's list of its route. */
 interface Bracket<Result, View, Line> {
   readonly page: PageRead;
   readonly read: () => Promise<Result>;
-  /** What of the lists the read is judged on: two reads of the lists agree where this is equal. */
   readonly view: (lists: Lists, result: Result) => View;
-  /** The step's line for the read, judged on the view of the lists read after it; throws
-   *  StepFailed where the read differs from that view. */
   readonly judge: (view: View, result: Result) => Line;
 }
 
-/** Reads the lists the reads are judged on, then each read, then the lists again, up to TRIES
- *  times; the lists read after one try's reads are the lists read before the next try's. A read is
- *  judged in the first try whose two reads of its list agree, so a write between them is never
- *  read as the page's fault; the step fails where no try agrees. */
 async function bracketed<Result, View, Line>(
   probe: Probe,
   issue: string,
@@ -582,7 +487,6 @@ interface WalkedPage {
   readonly threads: { readonly at: string; readonly id: string }[];
 }
 
-/** Every page of one read, from the first through each `before`. */
 async function walkPages(probe: Probe, issue: string, page: PageRead): Promise<WalkedPage[]> {
   const pages: WalkedPage[] = [];
   const positions = new Set<string>();
@@ -609,17 +513,13 @@ async function walkPages(probe: Probe, issue: string, page: PageRead): Promise<W
   return pages;
 }
 
-/** The walk holds exactly the threads the lists select, in their order, each with its last
- *  activity; a comment thread R4 cannot be read for is in its place where the walk holds it. Each
- *  page's `remaining` is the number of threads the walk reads after it, 0 exactly where its
- *  `before` is null (R1). */
 function judgeWalk(selected: readonly Selected[], pages: readonly WalkedPage[]) {
   const threads = pages.flatMap((page, index) =>
     page.threads.map((thread) => ({ ...thread, page: index }))
   );
   const onWalk = new Set(threads.map((thread) => thread.id));
   const selectedIds = new Set(selected.map((thread) => thread.id));
-  const expected = selected.filter((thread) => !thread.either || onWalk.has(thread.id));
+  const expected = selected.filter((thread) => !thread.optional || onWalk.has(thread.id));
   for (let place = 0; place < Math.max(expected.length, threads.length); place += 1) {
     const want = expected[place];
     const got = threads[place];
@@ -660,31 +560,66 @@ function judgeWalk(selected: readonly Selected[], pages: readonly WalkedPage[]) 
   return { pages: pages.length, threads: threads.length };
 }
 
+function judgeCommentWalks(selected: readonly Selected[][], walks: readonly WalkedPage[][]) {
+  const [personIn = [], personNone = []] = selected;
+  const [walkedIn = [], walkedNone = []] = walks;
+  const [lineIn, lineNone] = [judgeWalk(personIn, walkedIn), judgeWalk(personNone, walkedNone)];
+  const onPage = walks.map(
+    (walked) => new Set(walked.flatMap((page) => page.threads.map((thread) => thread.id)))
+  );
+  for (const thread of personIn) {
+    const held = onPage.filter((ids) => ids.has(thread.id)).length;
+    if (held !== 1) {
+      const page =
+        walkedNone.find((each) => each.threads.some(({ id }) => id === thread.id)) ??
+        walkedNone.at(-1);
+      throw new StepFailed(
+        page?.read ?? "",
+        `thread ${thread.id} is on ${held === 0 ? "neither" : "both"} of the pages of person=in and person=none, where each thread the lists select is on exactly one`
+      );
+    }
+  }
+  const eitherWay = personIn.filter((thread) => thread.tie === "either").length;
+  const unseenPerson = personIn.filter(
+    (thread) => thread.tie === "none" && onPage[0]?.has(thread.id)
+  ).length;
+  return [
+    { ...lineIn, either_way: eitherWay, unseen_person: unseenPerson },
+    { ...lineNone, either_way: eitherWay },
+  ];
+}
+
 async function walk(probe: Probe, issue: string): Promise<void> {
-  const lines = await bracketed(
+  const judged = await bracketed(
     probe,
     issue,
     false,
     WALKED_PAGES.map(
-      (page): Bracket<WalkedPage[], Selected[], Record<string, number>> => ({
-        judge: (selected, pages) => ({
-          ...judgeWalk(selected, pages),
-          ...(page.list === "comments"
-            ? { either_way: selected.filter((thread) => thread.either).length }
-            : {}),
+      (pages): Bracket<WalkedPage[][], Selected[][], { lines: Record<string, number>[] }> => ({
+        judge: (selected, walks) => ({
+          lines:
+            pages[0].list === "comments"
+              ? judgeCommentWalks(selected, walks)
+              : [judgeWalk(selected[0], walks[0])],
         }),
-        page,
-        read: () => walkPages(probe, issue, page),
-        view: (lists) => page.select(lists, issue),
+        page: pages[0],
+        read: async () => {
+          const walks: WalkedPage[][] = [];
+          for (const page of pages) walks.push(await walkPages(probe, issue, page));
+          return walks;
+        },
+        view: (lists) => pages.map((page) => page.select(lists, issue)),
       })
     )
   );
-  for (const [index, page] of WALKED_PAGES.entries()) {
-    write({ step: "walk", issue, page: page.page, ...lines[index] });
+  for (const [index, pages] of WALKED_PAGES.entries()) {
+    const { lines, tries } = judged[index];
+    for (const [place, page] of pages.entries()) {
+      write({ step: "walk", issue, page: page.page, ...lines[place], tries });
+    }
   }
 }
 
-/** Where `page` first differs from `lists`, as a path and both values; undefined where equal. */
 function firstDifference(page: unknown, lists: unknown, path: string): string | undefined {
   if (Bun.deepEquals(page, lists)) return undefined;
   if (Array.isArray(page) && Array.isArray(lists) && page.length === lists.length) {
@@ -707,9 +642,6 @@ interface Weighed {
   readonly page: Page;
 }
 
-/** The page holds `threads`, `before` and `remaining` and no other member, and each row is the
- *  row R2 builds for its thread from the lists, `built` (null for a thread in no list), but for
- *  `last_activity_at`. */
 function judgeWeigh(built: readonly unknown[], { answer, page: read }: Weighed) {
   if (read.members.join(",") !== "before,remaining,threads") {
     throw new StepFailed(
@@ -777,19 +709,12 @@ async function weigh(probe: Probe, issue: string): Promise<void> {
   });
 }
 
-/** The logins of the people who wrote on the issue's list of `kind`, an entry each; an ask's
- *  entries are R2's. */
 function peopleOf(lists: Lists, kind: ListKind): string[] {
   const logins: string[] = [];
   const person = (actor: { id: string; kind: string } | undefined) => {
     if (actor?.kind === "user") logins.push(actor.id);
   };
   if (kind === "comments") for (const comment of listOf(lists, kind)) person(comment.author);
-  if (kind === "messages") {
-    for (const row of listOf(lists, kind)) {
-      for (const entry of messageEntries(row)) person(entry.author);
-    }
-  }
   if (kind === "asks") {
     for (const row of listOf(lists, kind)) {
       person(row.author);
@@ -801,14 +726,8 @@ function peopleOf(lists: Lists, kind: ListKind): string[] {
   return logins;
 }
 
-/** Mine's `author`: the person with the most entries on the issue's list of `kind`, or, where no
- *  person wrote on that one, on the first of its other lists, in the order comments, messages,
- *  asks, that a person wrote on; the smaller login at a tie. */
 async function personOf(probe: Probe, issue: string, kind: ListKind): Promise<string> {
-  const kinds = [
-    kind,
-    ...(["comments", "messages", "asks"] as const).filter((each) => each !== kind),
-  ];
+  const kinds = [kind, ...(["comments", "asks"] as const).filter((each) => each !== kind)];
   for (const each of kinds) {
     const counts = new Map<string, number>();
     for (const login of peopleOf(await readLists(probe, issue, [each], false), each)) {
@@ -828,11 +747,10 @@ async function personOf(probe: Probe, issue: string, kind: ListKind): Promise<st
   }
   throw new StepFailed(
     `GET ${issuePath(issue, LIST_QUERY[kind])}`,
-    `no person (an author of the kind user) wrote on ${issue}'s comments, messages or asks, so Mine has no login to read with`
+    `no person (an author of the kind user) wrote on ${issue}'s comments or asks, so Mine has no login to read with`
   );
 }
 
-/** The time to the first byte of one read, which must answer 200. */
 async function timeToFirstByte(probe: Probe, path: string): Promise<number> {
   const read = `GET ${path}`;
   probe.lastRead = read;
@@ -853,17 +771,15 @@ async function timeToFirstByte(probe: Probe, path: string): Promise<number> {
   return elapsed;
 }
 
-/** The nearest-rank percentile: the smallest sample at least `percent` of the samples reach. */
 function nearestRank(samples: readonly number[], percent: number): number {
   const sorted = [...samples].sort((a, b) => a - b);
   return sorted[Math.ceil((percent / 100) * sorted.length) - 1] ?? Number.NaN;
 }
 
 async function time(probe: Probe): Promise<void> {
-  const { timeAsks, timeComments, timeMessages } = probe.options;
+  const { timeAsks, timeComments } = probe.options;
   const views = [
     { issue: timeComments, page: COMMENTS_PERSON_IN },
-    { issue: timeMessages, page: MESSAGES_PERSON_IN },
     { issue: timeAsks, page: ASKS_THREADS },
   ];
   const reads = views.map(({ issue, page }) => ({ issue, page, query: page.page, view: "All" }));
@@ -872,15 +788,14 @@ async function time(probe: Probe): Promise<void> {
     reads.push({ issue, page, query: `${page.page}&author=${author}`, view: "Mine" });
   }
   reads.push({
-    issue: timeMessages,
-    page: MESSAGES_PERSON_NONE,
-    query: MESSAGES_PERSON_NONE.page,
+    issue: timeComments,
+    page: COMMENTS_PERSON_NONE,
+    query: COMMENTS_PERSON_NONE.page,
     view: "Agents",
   });
   let slow: { read: string; p90: number } | undefined;
   for (const { issue, page, query, view } of reads) {
     const path = issuePath(issue, query);
-    // The first warm-up read is read whole, so a build without the pages fails here, not later.
     pageOf(await send(probe, path, { trees: true }), page);
     for (let read = 1; read < WARM_UP_READS; read += 1) await timeToFirstByte(probe, path);
     const samples: number[] = [];
@@ -905,9 +820,8 @@ function idOf(answer: Answer): string {
   throw new StepFailed(answer.read, `answered ${excerpt(answer.body)}, which names no id`);
 }
 
-/** The read-back of a reply holds the quote it wrote, `reply_block.quote` and `.occurrence`. */
-function quoteOf(answer: Answer, member: "comment" | "message") {
-  const item = isObject(answer.body) ? answer.body[member] : undefined;
+function quoteOf(answer: Answer) {
+  const item = isObject(answer.body) ? answer.body.comment : undefined;
   const block = isObject(item) ? item.reply_block : undefined;
   if (!isObject(block)) {
     throw new StepFailed(
@@ -952,29 +866,8 @@ async function quote(probe: Probe): Promise<void> {
       } satisfies CreateCommentInput,
     })
   );
-  const messages = issuePath(issue, "messages");
-  const message = idOf(
-    await send(probe, messages, { body: { actor, body } satisfies CreateMessageInput })
-  );
-  const messageReply = idOf(
-    await send(probe, messages, {
-      body: {
-        actor,
-        body: reply,
-        in_reply_to: message,
-        in_reply_to_block: FIRST_BLOCK,
-        occurrence: 1,
-        quote: QUOTED_WORD,
-      } satisfies CreateMessageInput,
-    })
-  );
   const commentRead = await send(probe, `/api/v1/comments/${encodeURIComponent(commentReply)}`);
-  write({ step: "quote", read: commentRead.read, ...quoteOf(commentRead, "comment") });
-  const messageRead = await send(
-    probe,
-    issuePath(issue, `messages/${encodeURIComponent(messageReply)}`)
-  );
-  write({ step: "quote", read: messageRead.read, ...quoteOf(messageRead, "message") });
+  write({ step: "quote", read: commentRead.read, ...quoteOf(commentRead) });
 }
 
 async function main(argv: readonly string[]): Promise<number> {

@@ -5,27 +5,14 @@ import (
 	"fmt"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// CleanupTree deletes every issue Sandbox of tree, and with each the role Secrets it owns and the
-// kept volume it owns where its pod keeps one (deleteSandbox says how its foreground delete takes
-// them). It keeps nothing for a child the tree carried into a tree of its own: an issue pod's
-// ephemeral disk is the pod's own, which went with that pod, and a kept volume goes with its
-// Sandbox here, so there is no disk to hand over and the child's next launch creates a Sandbox of
-// its own (ensureSandbox). The tree's cleanup reservation calls it (store.CleanupReservedTree)
-// once every stored claim of the tree has retired, or runs nothing and belongs to an issue that
-// moved, so no launch creates a Sandbox of the tree meanwhile. The API's own listing by the
-// tree's label is the census: each Sandbox it names is deleted, in any order, and awaited, and the
-// listing is read again until none is left. Each delete is fenced to the listed object's UID and
-// resourceVersion, and one the object changed since — the precondition the API refuses with 409,
-// as a controller writing status through a foreground delete does — lists again after a recheck
-// interval rather than spinning the census; a Sandbox the new tree's launch relabelled meanwhile
-// fails the same fence and the next listing no longer names it, so it is left to that tree. A
-// Sandbox already gone is gone, so a retry after a failure finishes the rest.
 func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 	for {
 		sandboxes, err := r.treeSandboxes(ctx, tree)
@@ -35,9 +22,16 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 		if len(sandboxes) == 0 {
 			return nil
 		}
+		retained := 0
 		for _, object := range sandboxes {
-			err := r.deleteSandbox(ctx, object)
-			if apierrors.IsConflict(err) {
+			kept, err := r.cleanupTreeSandbox(ctx, tree, object)
+			if err == nil {
+				if kept {
+					retained++
+				}
+				continue
+			}
+			if fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
@@ -45,14 +39,87 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 				}
 				break
 			}
-			if err != nil {
-				return err
-			}
+			return err
+		}
+		if retained == len(sandboxes) {
+			return nil
 		}
 	}
 }
 
-// treeSandboxes lists tree's issue Sandboxes from the API, the image probe's left out.
+func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *unstructured.Unstructured) (bool, error) {
+	release, err := r.lockPod(ctx, object.GetName())
+	if err != nil {
+		return false, err
+	}
+	defer release()
+
+	s, err := decodeSandbox(object)
+	if err != nil {
+		return false, err
+	}
+	issue, provisioned := provisionedIssue(s.Spec.PodTemplate.Spec)
+	if !provisioned {
+		issue = s.Labels[labelIssue]
+	}
+	home, held, waits, err := r.sandboxHome(ctx, issue, s.Labels[labelTree])
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case home == "" || labelValue(home) == s.Labels[labelTree] && !waits:
+		return false, r.deleteSandbox(ctx, object)
+	case labelValue(home) == s.Labels[labelTree]:
+		// The tree's root was moved back to todo after its cleanup was reserved: it waits for its slot to open
+		// the tree again, and the tree's Sandboxes stay for it, as the orphan sweep keeps them once the cleanup
+		// is confirmed.
+		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while the tree's root waits for its slot",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree)
+		return true, nil
+	case held != "":
+		r.log.Info("sandbox runtime: kept a sandbox at its tree's cleanup while a role of its issue still runs outside the tree the issue is in",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home, "running", held)
+		return true, nil
+	}
+	return true, r.relabelForHome(ctx, s, home)
+}
+
+// sandboxHome reads the tree whose Sandboxes the Sandbox of issue, labelled with tree label, belongs to (home,
+// "" for none), a role of the issue that still runs outside that tree (held), and whether that tree's root waits
+// for its slot to open the tree again (waits), in one snapshot of the store (ReadIssueHome).
+func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, waits bool, err error) {
+	read, err := r.store.ReadIssueHome(ctx, r.project, issue)
+	if err != nil || read.Tree == "" || labelValue(read.Tree) == label {
+		return read.Tree, "", read.TreeWaits, err
+	}
+	// A root that waits for its slot opens its tree again when it is admitted; until then its tree is not live,
+	// and the Sandboxes of its issues stay for it.
+	if read.Tree != issue && !read.TreeLive && !read.TreeWaits {
+		return "", "", false, nil
+	}
+	if label == labelValue(issue) && !read.OwnTreeLive {
+		return read.Tree, "", read.TreeWaits, nil
+	}
+	return read.Tree, read.RunsElsewhere, read.TreeWaits, nil
+}
+
+func (r *Runtime) relabelForHome(ctx context.Context, s *sandbox, home string) error {
+	tree := s.Labels[labelTree]
+	_, err := r.patch(ctx, s, jsonPatchOp{Op: "test", Path: labelPatchPath(labelTree), Value: tree},
+		jsonPatchOp{Op: "add", Path: labelPatchPath(labelTree), Value: labelValue(home)})
+	switch {
+	case err == nil:
+		r.log.Info("sandbox runtime: relabelled a sandbox for the tree its issue is in, keeping its pod",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home)
+	case fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient():
+		r.log.Info("sandbox runtime: did not relabel a sandbox for the tree its issue is in; the orphan sweep decides it again",
+			"sandbox", s.Name, "uid", s.UID, "tree", tree, "for", home, "error", err)
+	default:
+		return fmt.Errorf("relabel Sandbox %s for tree %s: %w", s.Name, home, err)
+	}
+	return nil
+}
+
 func (r *Runtime) treeSandboxes(ctx context.Context, tree string) ([]*unstructured.Unstructured, error) {
 	list, err := r.sandboxClient().List(ctx, metav1.ListOptions{
 		LabelSelector: labelProject + "=" + r.project + "," + labelTree + "=" + labelValue(tree),
@@ -69,16 +136,6 @@ func (r *Runtime) treeSandboxes(ctx context.Context, tree string) ([]*unstructur
 	return sandboxes, nil
 }
 
-// deleteSandbox deletes object with foreground propagation, fenced to its UID and resourceVersion,
-// forgets its launchers' credentials once the API has accepted the delete, keeps that this
-// runtime's delete took it (noteTaken), and waits until the API no longer has it. Every delete is
-// foreground: the Sandbox owns its role Secrets by owner reference — and an issue Sandbox that owns
-// an `issue` claim template also the PVC that the template made: a kept volume (keptVolume), or the
-// disk of the release before the pod-owned disk — and foreground propagation has garbage collection
-// remove them before the Sandbox is gone, so the Sandbox's absence is the API's confirmation that
-// what it owned is gone — the restricted daemon identity has no PVC verb to confirm it with. An
-// issue's ephemeral disk is not among them: it is its pod's own, and goes when the delete takes the
-// pod. A conflict is returned as it is.
 func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstructured) error {
 	s, err := decodeSandbox(object)
 	if err != nil {
@@ -87,6 +144,7 @@ func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstru
 	if err := r.guardSessionVolumeReap(ctx, s); err != nil {
 		return err
 	}
+	r.meanToEndPodOf(ctx, s, daemonDeletedAct)
 	name, uid, version := object.GetName(), object.GetUID(), object.GetResourceVersion()
 	policy := metav1.DeletePropagationForeground
 	options := metav1.DeleteOptions{
@@ -94,41 +152,30 @@ func (r *Runtime) deleteSandbox(ctx context.Context, object *unstructured.Unstru
 		Preconditions:     &metav1.Preconditions{UID: &uid, ResourceVersion: &version},
 	}
 	err = r.sandboxClient().Delete(ctx, name, options)
-	if err != nil && !apierrors.IsNotFound(err) {
-		if apierrors.IsConflict(err) {
+	failure := fault.Kubernetes(fault.KubeSandboxDelete, err)
+	if err != nil && failure.Class != fault.Gone {
+		if failure.RecognizedTransient() {
 			return err
 		}
 		return fmt.Errorf("delete Sandbox %s: %w", name, err)
 	}
-	r.forgetLauncherCredentials(name)
+	r.forgetLauncherCredentials(s)
 	r.noteTaken(name, sandboxTaken{uid: uid})
-	return r.awaitSandboxDeleted(ctx, name)
+	return r.awaitSandboxDeleted(ctx, name, uid)
 }
 
-// sandboxTaken is what one of this runtime's own writes took from the Sandbox of uid before the
-// informer's store shows it (Runtime.taken): its delete, or, where released is true, a release's
-// record on a Sandbox it kept that its Secrets are deleted (secretsReleasedAnnotation).
 type sandboxTaken struct {
-	uid      types.UID
-	released bool
+	uid types.UID
 }
 
-// noteTaken keeps what one of this runtime's writes took from the Sandbox name (taken), once the
-// API has answered that write: a delete accepted or answered already gone, or a release's record
-// patched on. It keeps nothing the store has caught up with (caughtUp): the event that told the
-// store has already run, or is about to run, the notify that would drop it, so an entry kept then
-// would outlive it. Both reads are under mu, which notify holds for its own.
 func (r *Runtime) noteTaken(name string, took sandboxTaken) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.caughtUp(name, took, nil) {
+	if !r.caughtUp(name, took) {
 		r.taken[name] = took
 	}
 }
 
-// storedTaken is the Sandbox name as the store holds it, nil for none, and what is kept of this
-// runtime's write to it (taken), both read under one hold of mu, so notify cannot drop the entry
-// between the two reads (IssueSandbox).
 func (r *Runtime) storedTaken(name string) (*unstructured.Unstructured, sandboxTaken, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -137,43 +184,23 @@ func (r *Runtime) storedTaken(name string) (*unstructured.Unstructured, sandboxT
 	return u, took, held, err
 }
 
-// dropCaughtUp drops what is kept of this runtime's write to the Sandbox name (taken) once the
-// store, or event, the Sandbox object of the informer event notify is handling, shows it
-// (caughtUp). Its caller holds mu.
-func (r *Runtime) dropCaughtUp(name string, event *unstructured.Unstructured) {
-	if took, held := r.taken[name]; held && r.caughtUp(name, took, event) {
+func (r *Runtime) dropCaughtUp(name string) {
+	if took, held := r.taken[name]; held && r.caughtUp(name, took) {
 		delete(r.taken, name)
 	}
 }
 
-// forgetTaken drops what is kept of this runtime's write to the Sandbox name (taken): a launch
-// that takes a release's record off a kept Sandbox makes it the issue's Sandbox again, whatever
-// version of it the store holds.
 func (r *Runtime) forgetTaken(name string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.taken, name)
 }
 
-// caughtUp is whether the store shows what took did to the Sandbox name: it holds no object of
-// took's uid, or, for a release's record, the object of that uid carries it, as the store or event
-// (an informer event's object, nil for none) shows it. event is read too because the store may
-// already have moved past the version that showed the record, as a launch that took it off again
-// moves it. A store that cannot be read has not caught up, for every caller alike. Its caller
-// holds mu.
-func (r *Runtime) caughtUp(name string, took sandboxTaken, event *unstructured.Unstructured) bool {
+func (r *Runtime) caughtUp(name string, took sandboxTaken) bool {
 	u, err := r.storedObject(name)
-	switch {
-	case err != nil:
-		return false
-	case u == nil || u.GetUID() != took.uid:
-		return true
-	}
-	return took.released && (recordsRelease(u, took.uid) || recordsRelease(event, took.uid))
+	return err == nil && (u == nil || u.GetUID() != took.uid)
 }
 
-// recordsRelease is whether u is the object of uid and carries a release's record, with its own
-// uid, that its Secrets are deleted (secretsReleasedAnnotation), read in place.
 func recordsRelease(u *unstructured.Unstructured, uid types.UID) bool {
 	if u == nil || u.GetUID() != uid {
 		return false
@@ -182,45 +209,49 @@ func recordsRelease(u *unstructured.Unstructured, uid types.UID) bool {
 	return record != "" && record == string(uid)
 }
 
-// deleteStoredSandbox deletes the Sandbox name as the API holds it now, in the foreground, and
-// returns once the API no longer has it; one already gone is gone. Each delete is fenced to the
-// object as read (deleteSandbox), so one the Sandbox controller wrote in between — a status write —
-// is refused as a conflict, read again and deleted again after a recheck interval. Both callers
-// hold the pod's launch turn, so nothing of this daemon recreates the Sandbox under the loop: the
-// end of an issue's pod (endIssuePod: a close's SuspendIssue, and a release's ReleaseIssue of a
-// Sandbox that keeps no volume), and a launch replacing an issue Sandbox of another disk shape
-// (replaceSupersededSandbox). Each logs the delete it wanted at its own call site.
-func (r *Runtime) deleteStoredSandbox(ctx context.Context, name string) error {
+func (r *Runtime) deleteStoredSandbox(ctx context.Context, s *sandbox, authorize func(context.Context) (bool, error)) (bool, error) {
+	name := s.Name
 	for {
 		object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			return nil
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
+			return true, nil
 		}
 		if err != nil {
-			return fmt.Errorf("read sandbox %s: %w", name, err)
+			return false, fmt.Errorf("read sandbox %s: %w", name, err)
 		}
-		if err := r.deleteSandbox(ctx, object); !apierrors.IsConflict(err) {
-			return err
+		if object.GetUID() != s.UID || object.GetGeneration() != s.Generation {
+			return false, runtime.ErrSandboxChanged
+		}
+		if authorize != nil {
+			act, err := authorize(ctx)
+			if err != nil || !act {
+				return false, err
+			}
+		}
+		if err := r.deleteSandbox(ctx, object); !fault.Kubernetes(fault.KubeSandboxDelete, err).RecognizedTransient() {
+			return err == nil, err
 		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-time.After(recheckInterval):
 		}
 	}
 }
 
-// awaitSandboxDeleted waits, up to the boot timeout, until the API no longer has the Sandbox name.
-func (r *Runtime) awaitSandboxDeleted(ctx context.Context, name string) error {
+func (r *Runtime) awaitSandboxDeleted(ctx context.Context, name string, uid types.UID) error {
 	deadline := time.NewTimer(r.bootTimeout)
 	defer deadline.Stop()
 	for {
-		_, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("confirm Sandbox %s deletion: %w", name, err)
+		}
+		if object.GetUID() != uid {
+			return nil
 		}
 		select {
 		case <-ctx.Done():

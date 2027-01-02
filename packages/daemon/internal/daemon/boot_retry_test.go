@@ -9,15 +9,12 @@ import (
 	"time"
 )
 
-// The boot fact runs beside the serving API. One that fails while the daemon still serves — a
-// timeout included — is logged at ERROR and applied again, never skipped in silence; only the
-// daemon's stop ends it unapplied, and that stop logs no error.
 func TestABootFactThatFailsWhileServingIsRetriedAndOnlyTheStopEndsIt(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logged, nil))
 	calls := 0
-	retryUntilApplied(context.Background(), log, time.Millisecond, time.Millisecond, func(context.Context) error {
+	retryUntilApplied(context.Background(), log, time.Millisecond, time.Millisecond, "apply its boot", func(context.Context) error {
 		calls++
 		if calls == 1 {
 			return context.DeadlineExceeded
@@ -31,7 +28,7 @@ func TestABootFactThatFailsWhileServingIsRetriedAndOnlyTheStopEndsIt(t *testing.
 	logged.Reset()
 	ctx, stop := context.WithCancel(context.Background())
 	calls = 0
-	retryUntilApplied(ctx, log, time.Millisecond, time.Millisecond, func(context.Context) error {
+	retryUntilApplied(ctx, log, time.Millisecond, time.Millisecond, "apply its boot", func(context.Context) error {
 		calls++
 		stop()
 		return context.Canceled

@@ -5,6 +5,8 @@
 -- registration that still differs while it equals the daemon's own contract is charged as a launch
 -- failure rather than relaunched again uncharged. controllers.plugin_contract is the same, for the
 -- controller a session registers with.
+--
+-- It carries no way back.
 alter table claims add column plugin_contract integer not null default 0;
 alter table claims add column plugin_relaunch_for integer not null default 0;
 alter table controllers add column plugin_contract integer not null default 0;

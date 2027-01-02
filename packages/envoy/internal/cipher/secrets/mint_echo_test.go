@@ -11,17 +11,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secrets/secretstest"
 )
 
-// googleCanary is the refresh token a Google login fixture stores, which no error may quote.
 const googleCanary = "refresh-token-canary-5b1e"
 
 func googleLoginValue() string {
 	return `{"type":"authorized_user","client_id":"client-id","cli` + `ent_secret":"client-secret","ref` + `resh_token":"` + googleCanary + `"}`
 }
 
-// echoStatusLine is an upstream that answers every request with a status line whose status code is
-// echo(request), which Go's HTTP client refuses as malformed, quoting the field it read.
 func echoStatusLine(t *testing.T, echo func(*http.Request) string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -48,12 +46,10 @@ func echoStatusLine(t *testing.T, echo func(*http.Request) string) string {
 	return "http://" + listener.Addr().String()
 }
 
-// appJWT is the App JWT a GitHub request carries.
 func appJWT(r *http.Request) string {
 	return strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 }
 
-// refreshToken is the refresh token a Google token request carries.
 func refreshToken(r *http.Request) string {
 	if err := r.ParseForm(); err != nil {
 		return ""
@@ -61,11 +57,13 @@ func refreshToken(r *http.Request) string {
 	return r.PostForm.Get("refresh_token")
 }
 
-// TestAMintErrorNeverQuotesWhatTheUpstreamEchoes: an upstream that echoes the credential a mint
-// sent, in a status line Go's HTTP client refuses, in the body of a refusal or an outage, or as
-// Google's error_subtype, never gets it into the minter's error, which the broker logs and answers
-// the session with. Each answer still names its class. Every row mints under a Retry on a clock
-// the test sets, so a failure it retries is asked again and the error is its last attempt's.
+func projectedJWT(r *http.Request) string {
+	if err := r.ParseForm(); err != nil {
+		return ""
+	}
+	return r.PostForm.Get("jwt")
+}
+
 func TestAMintErrorNeverQuotesWhatTheUpstreamEchoes(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -74,6 +72,8 @@ func TestAMintErrorNeverQuotesWhatTheUpstreamEchoes(t *testing.T) {
 	app := githubAppValue(t, "123456", key)
 	var jwt string
 	recordJWT := func(r *http.Request) string { jwt = appJWT(r); return jwt }
+	projected := secretstest.UnsignedJWT([]byte(`{"jti":"projected-token-canary"}`))
+	projectedFile := projectedTokenFile(t, projected)
 	retry, _, _ := testRetry(atTheTop)
 	answer := func(status int, body func(*http.Request) string) string {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -141,6 +141,54 @@ func TestAMintErrorNeverQuotesWhatTheUpstreamEchoes(t *testing.T) {
 			},
 			canary: func() string { return googleCanary }, class: "refused",
 		},
+		"tailscale status line": {
+			mint: func(ctx context.Context) error {
+				minter := tailscaleMinter(projectedFile, echoStatusLine(t, projectedJWT))
+				minter.Retry = retry
+				_, err := minter.Mint(ctx, tailscaleMint(tailscaleValue()))
+				return err
+			},
+			canary: func() string { return projected }, class: "upstream",
+		},
+		"tailscale refusal body": {
+			mint: func(ctx context.Context) error {
+				minter := tailscaleMinter(projectedFile, answer(http.StatusUnauthorized, projectedJWT))
+				minter.Retry = retry
+				_, err := minter.Mint(ctx, tailscaleMint(tailscaleValue()))
+				return err
+			},
+			canary: func() string { return projected }, class: "refused",
+		},
+		"tailscale outage body": {
+			mint: func(ctx context.Context) error {
+				minter := tailscaleMinter(projectedFile, answer(http.StatusBadGateway, projectedJWT))
+				minter.Retry = retry
+				_, err := minter.Mint(ctx, tailscaleMint(tailscaleValue()))
+				return err
+			},
+			canary: func() string { return projected }, class: "upstream",
+		},
+		"tailscale answer whose access token is the projected token": {
+			mint: func(ctx context.Context) error {
+				minter := tailscaleMinter(projectedFile, answer(http.StatusOK, func(r *http.Request) string {
+					reply, _ := json.Marshal(map[string]any{"access_token": projectedJWT(r), "expires_in": 3600})
+					return string(reply)
+				}))
+				minter.Retry = retry
+				_, err := minter.Mint(ctx, tailscaleMint(tailscaleValue()))
+				return err
+			},
+			canary: func() string { return projected }, class: "upstream",
+		},
+		"tailscale answer that is no JSON": {
+			mint: func(ctx context.Context) error {
+				minter := tailscaleMinter(projectedFile, answer(http.StatusOK, projectedJWT))
+				minter.Retry = retry
+				_, err := minter.Mint(ctx, tailscaleMint(tailscaleValue()))
+				return err
+			},
+			canary: func() string { return projected }, class: "upstream",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := tc.mint(t.Context())
@@ -158,9 +206,6 @@ func TestAMintErrorNeverQuotesWhatTheUpstreamEchoes(t *testing.T) {
 	}
 }
 
-// TestAGoogleRefusalNamesOnlyTheSubtypesGoogleDocuments: invalid_rapt and rapt_required, the two
-// subtypes of a login that must sign in again, are named as Google answers them; any other value is
-// named "unknown".
 func TestAGoogleRefusalNamesOnlyTheSubtypesGoogleDocuments(t *testing.T) {
 	for subtype, want := range map[string]string{"invalid_rapt": "(invalid_rapt)", "rapt_required": "(rapt_required)", "something_new": "(unknown)"} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

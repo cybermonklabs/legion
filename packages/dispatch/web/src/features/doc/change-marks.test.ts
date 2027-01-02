@@ -1,13 +1,17 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { Node as ProseMirrorNode } from "prosemirror-model";
-import * as Y from "yjs";
-
-import type { DisplayTree } from "../../api/types";
-import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { DisplayTree } from "@legion/contracts";
+import { type ProseMirrorNode, Y } from "@legion/proof-editor/testing";
+import {
+  loadedEngine,
+  type MarkdownEngine,
+  type RawHtml,
+  warmMarkdownRenderer,
+} from "../refs/markdown-engine";
 import {
   ADDED_WORDS_CLASS,
   CHANGED_BLOCK_CLASS,
   type ChangeBaseline,
+  changeCount,
   changeMarksAgainst,
   REMOVED_BLOCK_CLASS,
   REMOVED_WORDS_CLASS,
@@ -15,31 +19,27 @@ import {
 import { createEditor } from "./editor";
 import { compiledBlockSchema } from "./schema";
 
-/** The document the editor would render for `markdown`: `changeMarksAgainst` reads the editor's
- *  own document, and the headless engine builds the same one. */
-function render(markdown: string): ProseMirrorNode {
-  const doc = loadedEngine()?.parse(markdown);
+function render(markdown: string, rawHtml: RawHtml = "refuse"): ProseMirrorNode {
+  const doc = loadedEngine()?.parse(markdown, undefined, rawHtml);
   if (doc === undefined) throw new Error(`the engine rendered nothing for "${markdown}"`);
   return doc;
 }
 
-/** The baseline the approval column carries: the stored text of the version the one on screen is
- *  marked against, with the reading the server sent of it. The page's own engine reads a text
- *  into the same document Go's version-mode read does (what the pmdoc differential holds equal),
- *  and a text the parser refuses carries no reading, as it does from the server. */
 function baselineOf(markdown: string): ChangeBaseline {
   const doc = loadedEngine()?.parse(markdown);
   return { markdown, tree: doc === undefined ? undefined : (doc.toJSON() as DisplayTree) };
 }
 
-/** The same baseline as a pod of the build before this one answers it: the stored text, and no
- *  reading at all. */
 function baselineWithoutTree(markdown: string): ChangeBaseline {
   return { markdown, tree: undefined };
 }
 
-// The marks are computed from the shared engine in the task that asks for them, as the page's
-// shell has warmed it by the time a document version is on the screen.
+function warmEngine(): MarkdownEngine {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the markdown engine is not warm");
+  return engine;
+}
+
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -58,7 +58,6 @@ test("a word changed inside a paragraph marks that paragraph, the added words an
         range: { from: text.indexOf("canary"), to: text.indexOf("canary") + "canary".length },
       },
     ],
-    // The word the paragraph lost is drawn at the offset its replacement now stands at.
     widgets: [
       {
         blockIndex: 1,
@@ -71,8 +70,6 @@ test("a word changed inside a paragraph marks that paragraph, the added words an
 });
 
 test("a changed pair too far apart to diff is drawn as the whole block, struck through and added", () => {
-  // The word diff gives up past its bound (`change-set.ts`), and the column draws what it is
-  // handed: the baseline's block beside the one that replaced it, rather than nothing.
   const before = Array.from({ length: 600 }, (_, index) => `before${index}`).join(" ");
   const after = Array.from({ length: 600 }, (_, index) => `after${index}`).join(" ");
   const doc = render(`# Plan\n\n${after}\n`);
@@ -104,10 +101,6 @@ test("a paragraph that only lost words draws them where they stood", () => {
   });
 });
 
-// INFRA-575: a paragraph the version replaced by a rule pairs as a changed block, and the block
-// that replaced it holds no text for the lost words to stand inside. The approver is shown the
-// changed-block bar, so the words must reach the page too; this row runs them through the real
-// editor, which is what draws the decoration set the marks name.
 test("a paragraph replaced by a rule draws the words it lost in the editor", async () => {
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
   const lost = "The plan ships behind a flag today.";
@@ -115,9 +108,7 @@ test("a paragraph replaced by a rule draws the words it lost in the editor", asy
   const handle = await createEditor(root, {
     awareness: null,
     blockSchema: compiledBlockSchema,
-    // This row reads the editor's decorations, never its decision blocks.
     onAskBlockHosts: () => {},
-    // No picture in this row's document, so nothing ever asks for a latest version.
     watchPicture: () => () => {},
     user: { color: "#f59e0b", name: "alice" },
     ydoc: new Y.Doc(),
@@ -133,7 +124,6 @@ test("a paragraph replaced by a rule draws the words it lost in the editor", asy
 
     handle.setChangeDecorations(marks);
 
-    // The rule holds no text, so the editor draws the words before it rather than dropping them.
     expect(
       Array.from(
         handle.view.dom.querySelectorAll(`.${REMOVED_WORDS_CLASS}`),
@@ -166,6 +156,61 @@ test("a block removed from the end of the baseline becomes a widget at the end o
   });
 });
 
+test("a block added since the baseline is marked as changed, with every word of it added", () => {
+  const baseline = "# Plan\n\nThe end.\n";
+  const added = "A new middle block.";
+  const doc = render(`# Plan\n\n${added}\n\nThe end.\n`);
+
+  expect(changeMarksAgainst(baselineOf(baseline), doc)).toEqual({
+    text: [
+      { blockIndex: 1, className: CHANGED_BLOCK_CLASS },
+      { blockIndex: 1, className: ADDED_WORDS_CLASS, range: { from: 0, to: added.length } },
+    ],
+    widgets: [],
+  });
+});
+
+test("the change count names each edited, added and removed block once", () => {
+  const engine = warmEngine();
+  const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n\nThe end.\n";
+  const version = "# Plan\n\nThe plan ships behind a canary today.\n\nThe end.\n\nA new close.\n";
+
+  expect(changeCount(engine, baselineOf(baseline), baselineOf(version))).toBe(3);
+  expect(changeCount(engine, baselineWithoutTree(baseline), baselineWithoutTree(version))).toBe(3);
+});
+
+test("the change count of a version that only adds or only removes a block is one", () => {
+  const engine = warmEngine();
+  const short = "# Plan\n\nThe end.\n";
+  const long = "# Plan\n\nA new middle block.\n\nThe end.\n";
+
+  expect(changeCount(engine, baselineOf(short), baselineOf(long))).toBe(1);
+  expect(changeCount(engine, baselineOf(long), baselineOf(short))).toBe(1);
+});
+
+test("the change count of an equal version is zero", () => {
+  const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
+
+  expect(changeCount(warmEngine(), baselineOf(markdown), baselineOf(markdown))).toBe(0);
+});
+
+test("the change count against a baseline that held no text is every block of the version", () => {
+  const engine = warmEngine();
+
+  expect(
+    changeCount(engine, baselineWithoutTree(""), baselineOf("# Plan\n\nA first block.\n"))
+  ).toBe(2);
+  expect(changeCount(engine, baselineWithoutTree(""), baselineWithoutTree(""))).toBe(0);
+});
+
+test("the change count against a baseline the engine refuses is unknown", () => {
+  const refused = 'see <span data-dispatch="bogus">this</span> now';
+
+  expect(
+    changeCount(warmEngine(), baselineOf(refused), baselineOf("# Plan\n\nThe only block.\n"))
+  ).toBeUndefined();
+});
+
 test("a baseline equal to the rendered document marks nothing", () => {
   const markdown = "# Plan\n\nThe plan ships behind a canary today.\n";
 
@@ -182,20 +227,31 @@ test("an absent baseline marks nothing", () => {
   });
 });
 
-test("a baseline whose version held no text marks nothing", () => {
-  // The server builds no tree for an empty text (`text_trees.go`), so such a baseline arrives as
-  // its own empty markdown. Every block of the version is new, and a first approval marks none.
-  expect(
-    changeMarksAgainst(baselineWithoutTree(""), render("# Plan\n\nA first approval request.\n"))
-  ).toEqual({
+test("a baseline that held no text marks every block of the version as added", () => {
+  const markdown = "# Plan\n\nA first approval request.\n";
+  const first = "Plan";
+  const second = "A first approval request.";
+
+  expect(changeMarksAgainst(baselineWithoutTree(""), render(markdown))).toEqual({
+    text: [
+      { blockIndex: 0, className: CHANGED_BLOCK_CLASS },
+      { blockIndex: 0, className: ADDED_WORDS_CLASS, range: { from: 0, to: first.length } },
+      { blockIndex: 1, className: CHANGED_BLOCK_CLASS },
+      { blockIndex: 1, className: ADDED_WORDS_CLASS, range: { from: 0, to: second.length } },
+    ],
+    widgets: [],
+  });
+  expect(changeCount(warmEngine(), baselineWithoutTree(""), baselineOf(markdown))).toBe(2);
+});
+
+test("a baseline and a version that both held no text mark nothing and count none", () => {
+  expect(changeMarksAgainst(baselineWithoutTree(""), render(""))).toEqual({
     text: [],
     widgets: [],
   });
+  expect(changeCount(warmEngine(), baselineWithoutTree(""), baselineWithoutTree(""))).toBe(0);
 });
 
-// A pod of the build before this one answers the baseline version with its markdown and no
-// reading, for as long as a rollout takes. The approver must still be shown what changed: the
-// text is parsed by the engine the tree would have been drawn with, and marks the same blocks.
 test("a baseline whose answer carried no reading is parsed into the same marks", () => {
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n\nThe old note.\n";
   const doc = render("# Plan\n\nThe plan ships behind a canary today.\n");
@@ -220,20 +276,37 @@ test("a baseline whose answer carried no reading is parsed into the same marks",
       { blockIndex: 2, className: REMOVED_BLOCK_CLASS, text: "The old note." },
     ],
   });
-  // The two answers are one document: a baseline read on either side of a rollout marks alike.
   expect(changeMarksAgainst(baselineWithoutTree(baseline), doc)).toEqual(
     changeMarksAgainst(baselineOf(baseline), doc)
   );
 });
 
 test("a baseline the engine refuses marks nothing", () => {
-  // A mark span of a kind this schema does not carry: the parser throws and the engine answers
-  // nothing for it (`markdown-engine.ts`), so neither the server's reading of it nor this page's
-  // own parse of its text draws anything.
   const refused = 'see <span data-dispatch="bogus">this</span> now';
 
   expect(changeMarksAgainst(baselineOf(refused), render("# Plan\n\nThe only block.\n"))).toEqual({
     text: [],
     widgets: [],
+  });
+});
+
+test("an unchanged version holding an inline HTML comment keeps it in the baseline and marks nothing", () => {
+  const markdown =
+    "# Plan\n\nHeld <!-- legion: keep me --> here.\n\n<!-- legion: and me -->\n\nAfter.\n";
+  const baseline = render(markdown);
+  const comments: string[] = [];
+  baseline.descendants((node) => {
+    if (node.type.name === "html") comments.push(String(node.attrs.value ?? ""));
+    return true;
+  });
+
+  expect(comments).toEqual(["<!-- legion: keep me -->", "<!-- legion: and me -->"]);
+  expect(changeMarksAgainst(baselineOf(markdown), baseline)).toEqual({ text: [], widgets: [] });
+
+  const asABodyDrawsIt = render(markdown, "text");
+  expect(asABodyDrawsIt.childCount).toBe(baseline.childCount - 1);
+  expect(changeMarksAgainst(baselineOf(markdown), asABodyDrawsIt)).toEqual({
+    text: [],
+    widgets: [{ blockIndex: 2, className: REMOVED_BLOCK_CLASS, text: "" }],
   });
 });

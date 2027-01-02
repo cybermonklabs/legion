@@ -1,21 +1,75 @@
 package claim
 
-import "strings"
+import (
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
 
-// issueBranchPrefix begins the GitHub branch of every issue Legion works.
 const issueBranchPrefix = "legion/"
 
-// IssueBranch is the GitHub branch issue is worked on, legion/<KEY>: the jj bookmark of its
-// workspace, the branch the daemon creates for it, and the head branch of its pull request.
+const JoinBranchSuffix = ".join"
+
 func IssueBranch(issue string) string { return issueBranchPrefix + issue }
 
-// BranchIssue is the issue whose branch (IssueBranch) branch is, and whether it is one: a branch
-// that is not legion/ followed by an issue key is no issue's, and no pull request Legion records is
-// on it, so a GitHub event about it changes nothing the daemon keeps.
 func BranchIssue(branch string) (string, bool) {
-	issue, ok := strings.CutPrefix(branch, issueBranchPrefix)
-	if !ok || !IsIssueKey(issue) {
-		return "", false
+	issue, _, ok := BranchTask(branch)
+	return issue, ok
+}
+
+var taskSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+
+var notSlugs = []string{
+	"lock",
+	"removing",
+	strings.TrimPrefix(JoinBranchSuffix, "."),
+}
+
+var laterGive = regexp.MustCompile(`^([^.]+)\.([2-9]|[1-9][0-9]+)$`)
+
+func IsTaskSlug(slug string) bool {
+	return taskSlug.MatchString(slug) && !slices.Contains(notSlugs, slug)
+}
+
+func TaskBranch(issue, slug string) string {
+	if slug == "" {
+		return IssueBranch(issue)
 	}
-	return issue, true
+	return IssueBranch(issue) + "." + slug
+}
+
+func TaskBranchOfGive(issue, slug string, give int) string {
+	if give <= 1 {
+		return TaskBranch(issue, slug)
+	}
+	return TaskBranch(issue, slug) + "." + strconv.Itoa(give)
+}
+
+func BranchTask(branch string) (issue, part string, ok bool) {
+	name, ok := strings.CutPrefix(branch, issueBranchPrefix)
+	if !ok {
+		return "", "", false
+	}
+	key, part, dotted := strings.Cut(name, ".")
+	if !IsIssueKey(key) || dotted && !isTaskPart(part) {
+		return "", "", false
+	}
+	return key, part, true
+}
+
+func BranchName(branch string) (issue, name string, ok bool) {
+	issue, _, ok = BranchTask(branch)
+	if !ok {
+		return "", "", false
+	}
+	return issue, strings.TrimPrefix(branch, issueBranchPrefix), true
+}
+
+func isTaskPart(part string) bool {
+	if IsTaskSlug(part) {
+		return true
+	}
+	given := laterGive.FindStringSubmatch(part)
+	return given != nil && IsTaskSlug(given[1])
 }

@@ -9,6 +9,15 @@
       "types": "./src/bun-child-environment.ts",
       "bun": "./src/bun-child-environment.ts"
     },
+    "./bun-module-root": {
+      "types": "./src/bun-module-root.ts",
+      "bun": "./src/bun-module-root.ts"
+    },
+    "./cipher-exchange": {
+      "types": "./src/cipher-exchange.ts",
+      "bun": "./src/cipher-exchange.ts",
+      "default": "./src/cipher-exchange.ts"
+    },
     "./deadline": {
       "types": "./src/deadline.ts",
       "bun": "./src/deadline.ts"
@@ -25,6 +34,10 @@
       "types": "./src/fixture-secret.ts",
       "bun": "./src/fixture-secret.ts"
     },
+    "./go-command": {
+      "types": "./src/go-command.ts",
+      "default": "./src/go-command.ts"
+    },
     "./hang-guard": {
       "types": "./src/hang-guard.ts",
       "bun": "./src/hang-guard.ts"
@@ -37,13 +50,34 @@
       "types": "./src/held-process.ts",
       "bun": "./src/held-process.ts"
     },
+    "./host-gate": {
+      "types": "./src/host-gate.ts",
+      "bun": "./src/host-gate.ts"
+    },
     "./host-tools": {
       "types": "./src/host-tools.ts",
       "bun": "./src/host-tools.ts"
     },
+    "./host-tools-bin": {
+      "types": "./src/host-tools-bin.ts",
+      "bun": "./src/host-tools-bin.ts"
+    },
+    "./row-clock": {
+      "types": "./src/row-clock.ts",
+      "bun": "./src/row-clock.ts"
+    },
     "./loopback-host": {
       "types": "./src/loopback-host.ts",
       "bun": "./src/loopback-host.ts"
+    },
+    "./memory-root": {
+      "types": "./src/memory-root.ts",
+      "bun": "./src/memory-root.ts",
+      "default": "./src/memory-root.ts"
+    },
+    "./mise-environment": {
+      "types": "./src/mise-environment.ts",
+      "bun": "./src/mise-environment.ts"
     },
     "./names-whole": {
       "types": "./src/names-whole.ts",
@@ -73,6 +107,11 @@
       "types": "./src/row-deadline.ts",
       "bun": "./src/row-deadline.ts"
     },
+    "./socket-root": {
+      "types": "./src/socket-root.ts",
+      "bun": "./src/socket-root.ts",
+      "default": "./src/socket-root.ts"
+    },
     "./standin-body": {
       "types": "./src/standin-body.ts",
       "bun": "./src/standin-body.ts"
@@ -101,17 +140,17 @@
       "types": "./src/version-control-environment.ts",
       "bun": "./src/version-control-environment.ts"
     },
+    "./version-control-tools": {
+      "types": "./src/version-control-tools.ts",
+      "bun": "./src/version-control-tools.ts"
+    },
     "./wait": {
       "types": "./src/wait.ts",
       "bun": "./src/wait.ts"
     }
   },
-  "//": [
-    "test: --timeout 30000 is at least twice the slowest row of this package, read in a build-cluster pod (7 CPUs, gVisor) on 2026-11-23: row-deadline.test.ts's rows whose child spends a 4500 ms span and then waits out its 7000 ms deadline (a file's afterEach that follows a row, a describe's beforeAll that follows a row, a later file's beforeAll) took 11,511.81 to 11,512.89 ms in three runs of this command; 30000 holds that 2.61 times. Most of each such row is its child's own wait to that deadline, a span and a deadline the row sets; with each child stalled 1500 ms before each span, the whole file still passed, in 84 s."
-  ],
   "scripts": {
-    "typecheck": "bunx tsc --noEmit",
-    "test": "bun test --timeout 30000 --preload @legion/test-fixtures/row-deadline",
+    "typecheck": "bun x --no-install tsgo --noEmit",
     "lint": "bunx biome check src/"
   },
   "devDependencies": {

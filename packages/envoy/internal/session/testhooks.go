@@ -1,26 +1,87 @@
+//go:build testhooks
+
 package session
 
-import "sync/atomic"
+import (
+	"cmp"
+	"context"
+	"sync/atomic"
+	"time"
 
-// storedByWriterSeam is a test's per-session override of the leader read StoredByWriter makes
-// (bus.KeyValue.NewestFromLeader). Its zero value, the production value, overrides nothing: every
-// StoredByWriter call reads the session bucket's stream leader. The overrides pointer is nil until
-// a test installs one through SessionRegistry.SetStoredByWriterSeamForTest; nothing else writes it.
-// StoredByWriter is called only from a request goroutine, never from the registry's own watcher or
-// reaper, but the pointer is atomic so an install and a concurrent read never race under -race.
-type storedByWriterSeam struct {
-	overrides atomic.Pointer[map[string]storedByWriterResult]
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+)
+
+type knownHooks struct {
+	openings func(nats.JetStreamContext) nats.JetStreamContext
+	repairs  func(error)
 }
 
-// storedByWriterResult is one session id's seamed answer: the (entry, written, error) triple
-// StoredByWriter returns for that id without reading the bucket.
+func (h knownHooks) opening(js nats.JetStreamContext) nats.JetStreamContext {
+	if h.openings == nil {
+		return js
+	}
+	return h.openings(js)
+}
+
+func (h knownHooks) repairEnded(err error) {
+	if h.repairs != nil {
+		h.repairs(err)
+	}
+}
+
+func WithKnownSessionRepairs(report func(error)) KnownSessionsOption {
+	return func(o *knownSessionsOpts) { o.repairs = report }
+}
+
+type registrationWriteFault struct {
+	installed atomic.Pointer[func(ctx context.Context, sessionID string, value []byte) error]
+}
+
+func (f *registrationWriteFault) aroundWrite(admission *Admission, sessionID string, write recordWrite) recordWrite {
+	return func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+		if fault := f.installed.Load(); admission != nil && fault != nil {
+			if err := (*fault)(ctx, sessionID, value); err != nil {
+				return 0, err
+			}
+		}
+		return write(ctx, kv, value)
+	}
+}
+
+func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string, value []byte) error) {
+	if fault == nil {
+		s.writeFault.installed.Store(nil)
+		return
+	}
+	s.writeFault.installed.Store(&fault)
+}
+
 type storedByWriterResult struct {
 	entry   SessionEntry
 	written bool
 	err     error
 }
 
-// lookup returns sessionID's installed override and whether one is installed.
+type storedByWriterSeam struct {
+	overrides atomic.Pointer[map[string]storedByWriterResult]
+}
+
+func (s *storedByWriterSeam) afterLeaderRead(sessionID string, stored SessionEntry, found bool, err error) (SessionEntry, bool, error) {
+	if res, ok := s.lookup(sessionID); ok {
+		return res.entry, res.written, res.err
+	}
+	return stored, found, err
+}
+
+func (s *storedByWriterSeam) aroundStoredByWriter(sessionID string, read storedByWriterRead) storedByWriterRead {
+	if res, ok := s.lookup(sessionID); ok {
+		return func(context.Context, string) (SessionEntry, bool, error) { return res.entry, res.written, res.err }
+	}
+	return read
+}
+
 func (s *storedByWriterSeam) lookup(sessionID string) (storedByWriterResult, bool) {
 	installed := s.overrides.Load()
 	if installed == nil {
@@ -30,8 +91,6 @@ func (s *storedByWriterSeam) lookup(sessionID string) (storedByWriterResult, boo
 	return res, ok
 }
 
-// set installs res for sessionID, or removes sessionID's override when res is nil, leaving every
-// other session's override as it is. It swaps a fresh map in, so a lookup reads a map no set mutates.
 func (s *storedByWriterSeam) set(sessionID string, res *storedByWriterResult) {
 	for {
 		current := s.overrides.Load()
@@ -52,23 +111,13 @@ func (s *storedByWriterSeam) set(sessionID string, res *storedByWriterResult) {
 	}
 }
 
-// SetStoredByWriterSeamForTest makes StoredByWriter answer (entry, written, err) for sessionID
-// instead of reading that key's newest message from the session bucket's stream leader
-// (bus.KeyValue.NewestFromLeader). It gives a cmd/listener handler test the two leader-read cases it
-// cannot force from outside the package:
-//
-//   - a leader read that does not answer: pass a non-nil err. StoredByWriter returns it, so the edge
-//     route answers the bus-unavailable 503 it answers for any read that did not answer, and the
-//     control that drops that error (sessionInProject, edgeScope.showsConfirmed) is a silent 200 the
-//     test then catches.
-//   - a leader record that differs from the cached entry: pass an entry whose projects differ.
-//     edgeScope.showsConfirmed and sessionInProject re-judge on this record, never the cached one, so
-//     the edge follows the record the leader holds.
-//
-// Every other session id still reads the real leader, so the session a request acts as is confirmed
-// as it is in production. It exists in tests alone; no deployment installs a seam. The returned func
-// removes this session's override and leaves every other as it is.
 func (r *SessionRegistry) SetStoredByWriterSeamForTest(sessionID string, entry SessionEntry, written bool, err error) (restore func()) {
 	r.leaderSeam.set(sessionID, &storedByWriterResult{entry: entry, written: written, err: err})
 	return func() { r.leaderSeam.set(sessionID, nil) }
+}
+
+type seenRecordBound struct{ set time.Duration }
+
+func (b seenRecordBound) aroundBudget(budget time.Duration) time.Duration {
+	return cmp.Or(b.set, budget)
 }

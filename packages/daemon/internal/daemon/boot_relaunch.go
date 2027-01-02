@@ -3,29 +3,20 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// The boot's relaunch of the launches the previous daemon did not finish: the claims its restore
-// put back to launch_uncertain with no process (supervisor.restore), each released to queued once
-// the boot's orphan reconciliation proves no predecessor runs, and launched again in the order its
-// work was owed — and, ahead of them in the pacing's first queue, of the deaths that daemon
-// recorded, whose relaunches it held in the same pacing (supervise.RecordedDeath).
-
-// bootRelaunch is one claim launchUnfinished relaunches: its machine, the place taken for it in
-// the wake pacing (nil for none yet), and how its release ended.
-//
-// death is whether the relaunch is of the death the claim's record charges rather than of an
-// unfinished launch: such a claim records its process, so it has no uncertain launch to release
-// and reads released from the start, and generation is the claim's generation its replay names.
 type bootRelaunch struct {
 	token      claim.Token
 	m          *supervise.Machine
@@ -35,22 +26,14 @@ type bootRelaunch struct {
 	generation uint64
 }
 
-// releaseOutcome is how the release of one unfinished launch ended (releaseUnfinishedClaim).
 type releaseOutcome int
 
 const (
-	// releaseSettled is a claim that left launch_uncertain by another way, its old process's
-	// hello or a stop, and is not relaunched; and a release the daemon's stop cut short
-	// (supervisor.decisionFailed answering false), whose claim is still launch_uncertain for the
-	// next boot to take up.
 	releaseSettled releaseOutcome = iota
-	// releaseQueued is a claim released to queued with no process, relaunched now.
 	releaseQueued
-	// releaseRefused is a release the store did not take, retried at a later sweep.
 	releaseRefused
 )
 
-// waitingLaunches is tokens as launchUnfinished takes them: each with no place taken yet.
 func waitingLaunches(tokens []claim.Token) map[claim.Token]*wakepace.Place {
 	waiting := make(map[claim.Token]*wakepace.Place, len(tokens))
 	for _, token := range tokens {
@@ -59,32 +42,6 @@ func waitingLaunches(tokens []claim.Token) map[claim.Token]*wakepace.Place {
 	return waiting
 }
 
-// launchUnfinished starts only claims that remain queued with no locator, each on a goroutine of
-// its own, and returns once every one has: one relaunch never waits out another's launch, which
-// under a Sandbox can take minutes. A still-live old pane can reconnect while reconciliation was
-// uncertain; its hello changes the state before a later retry, and it must never be joined by a
-// second pane. waiting is the claims to relaunch, each with the place a sweep before took for it,
-// nil for none. It returns the claims whose release the store did not take, outside the daemon's
-// stop, each with its place: each is still launch_uncertain, in memory as in the store, and
-// nothing else in this boot releases it, so the caller retries it with what it returned
-// (relaunchUnfinished). ctx is the relaunches' context; each relaunch derives a context of its own
-// from it.
-//
-// It runs in three steps. Every claim's uncertain launch is released first, each on a goroutine of
-// its own. Then the waiting claims are placed in the wake pacing's queues, each queue in the order
-// their work was owed (placeRelaunches), and only then is every released launch posted at once,
-// each carrying its place (supervise.RequestSpawn.Place). Most of these claims were waiting in the
-// previous daemon's pacing when it stopped, and a wake is memory only, so this is the queue that
-// daemon was draining, rebuilt: placed instead as each goroutine reached the gate, its order was
-// chance, and a claim that had waited most of an hour went back to a random place behind hundreds
-// at each restart (dispatch://INFRA-5482).
-//
-// deaths is the claims whose record says their process died (recordedDeaths), whose relaunches
-// were the rest of that queue: each still standing over its dead process (recordedDeath) is placed
-// in the pacing's first queue, ahead of the restart's backlog (supervise.WakeQueue,
-// dispatch://INFRA-5682 R2), and its relaunch is posted with its place as the death's replay
-// (supervise.RecordedDeath.Place). The boot passes them to its first pass alone; none is ever
-// refused, so none is retried.
 func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.Token]*wakepace.Place, deaths ...claim.Token) map[claim.Token]*wakepace.Place {
 	launches := make([]*bootRelaunch, 0, len(waiting)+len(deaths))
 	for token, place := range waiting {
@@ -97,9 +54,8 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 		releasing.Add(1)
 		go func() {
 			defer releasing.Done()
-			// Each relaunch runs on a goroutine of its own beside the others, so each takes a
-			// hold mark of its own rather than ctx's.
-			l.release = s.releaseUnfinishedClaim(store.ForConcurrentWorker(ctx), l.token, l.m)
+			l.release = s.releaseUnfinishedClaim(pg.Worker(ctx, pg.ClassSupervise), l.token, l.m)
+			l.generation = l.m.Published().Generation
 		}()
 	}
 	releasing.Wait()
@@ -107,8 +63,6 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 		if l.release != releaseSettled {
 			return false
 		}
-		// A claim that settled by another way launches nothing here, so the place a sweep before
-		// took for it is given up, and the turn it would have taken goes to the wake behind it.
 		if l.place != nil {
 			l.place.Leave()
 		}
@@ -121,34 +75,50 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 	}
 	s.placeRelaunches(launches)
 	var launching sync.WaitGroup
-	refused := map[claim.Token]*wakepace.Place{}
 	for _, l := range launches {
 		if l.release == releaseRefused {
-			refused[l.token] = l.place
 			continue
 		}
 		launching.Add(1)
 		go func() {
 			defer launching.Done()
-			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place}
+			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true, UnfinishedGeneration: new(l.generation)}
 			if l.death {
 				ev = supervise.RecordedDeath{Claim: l.token, Generation: l.generation, Place: l.place}
 			} else {
 				s.log.Warn("supervise: launching again a launch the previous daemon did not finish", "claim", l.token)
 			}
-			if err := l.m.Handle(store.ForConcurrentWorker(ctx), ev); err != nil {
-				s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
+			if err := l.m.Handle(pg.Worker(ctx, pg.ClassSupervise), ev); err != nil {
+				retry := s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
+				if retry && !l.death && l.m.Published().BootRelaunchOwed {
+					l.release, l.place = releaseRefused, nil
+				}
 			}
 		}()
 	}
 	launching.Wait()
+	refused := map[claim.Token]*wakepace.Place{}
+	for _, l := range launches {
+		if l.release == releaseRefused {
+			refused[l.token] = l.place
+		}
+	}
 	return refused
 }
 
-// releaseUnfinishedClaim releases one unfinished launch on ctx, and reports how the release ended
-// (launchUnfinished).
 func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.Token, m *supervise.Machine) releaseOutcome {
-	released, err := m.ReleaseUncertainLaunch(ctx)
+	if !m.Published().BootRelaunchOwed && m.ResumeArchitectExit() {
+		return releaseSettled
+	}
+	if exact, err := s.recoverUnfinishedTaskProcess(ctx, m, true); exact || err != nil {
+		if err != nil {
+			s.log.Warn("recover the task process", "claim", token, "error", err)
+			return releaseRefused
+		}
+		m.ResumeArchitectExit()
+		return releaseSettled
+	}
+	released, err := m.ReleaseUnfinishedLaunch(ctx)
 	if err != nil {
 		if s.supervisor.decisionFailed(token, "release of an uncertain launch", err,
 			"supervise: release an uncertain launch; retrying at the next orphan sweep") {
@@ -161,17 +131,353 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 		s.log.Info("supervise: unrecorded launch settled without relaunch", "claim", token, "state", c.State)
 		return releaseSettled
 	}
+	if m.ResumeArchitectExit() {
+		return releaseSettled
+	}
 	return releaseQueued
 }
 
-// recordedDeaths is the claims of claims, as the boot restored them, whose record says the process
-// they record died: a live claim with its death charged (supervise.Claim.DeathCharged) and a
-// locator. The daemon before this one judged each process gone and charged its death, and the
-// relaunch it raised for it lived in its memory alone, a wake the pacing parked, which the restart
-// lost (dispatch://INFRA-5472). The boot relaunches each beside its unfinished launches
-// (relaunchUnfinished), rather than when the runtime next reports the death: in a pod that lives
-// on — its roles container restarted — that report waits for the pod's launcher to reconnect, a
-// probe interval after boot, which put every such relaunch behind the whole of the boot's wave.
+// unprovedEnd is the error of a look at a start of which the runtime did not prove that nothing is left.
+type unprovedEnd struct {
+	error
+	launch store.SavedTaskLaunch
+}
+
+func (e unprovedEnd) Unwrap() error { return e.error }
+
+// recoverUnfinishedTaskProcess settles a start of a task that the claim did not finish. With ask it also
+// asks the launcher for the end of the start, which can take as long as a stop.
+func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *supervise.Machine, ask bool) (bool, error) {
+	st := s.supervisor.store
+	if st == nil {
+		return false, nil
+	}
+	c := m.View().Claim
+	exact, err := st.HasTaskClaim(ctx, c.Token)
+	if err != nil || !exact {
+		return exact, err
+	}
+	launches, err := st.TaskClaimLaunches(ctx, c.Token)
+	if err != nil {
+		return true, err
+	}
+	recovering := !c.UnfinishedLaunch() && (!supervise.IsGone(c.State) || c.Locator != nil)
+	if recovering && !taskProcessSearchOwed(c, launches) {
+		return true, nil
+	}
+	sameStart := func(held supervise.Claim) bool {
+		return held.Generation == c.Generation && held.Locator == nil
+	}
+	reload := func(waitErr error) (bool, error) {
+		if waitErr != nil {
+			return false, waitErr
+		}
+		held := m.Claim()
+		if !sameStart(held) {
+			return false, nil
+		}
+		c = held
+		var err error
+		launches, err = st.TaskClaimLaunches(ctx, c.Token)
+		return err == nil, err
+	}
+	for _, launch := range launches {
+		if launch.ProcessGeneration == 0 && preparedTaskPod(c, launch) != nil {
+			if err := st.RestorePreparedTaskBinding(ctx, launch); err != nil {
+				if errors.Is(err, store.ErrTaskCustodyChanged) && !sameStart(m.Claim()) {
+					return true, nil
+				}
+				return true, err
+			}
+		}
+	}
+	if ready, err := reload(m.WriteOwedTaskStartRefusal(ctx, c.Generation)); !ready {
+		return true, err
+	}
+	if c.State == supervise.StateLaunching && c.NativeTaskStartBinding != "" {
+		if index := slices.IndexFunc(launches, func(launch store.SavedTaskLaunch) bool {
+			return nativeTaskStartIsUnbound(c, launch)
+		}); index >= 0 {
+			launch := launches[index]
+			released, err := m.ReleaseUnboundTaskStart(ctx, c.Generation, c.NativeTaskStartBinding, func(ctx context.Context) (bool, error) {
+				current, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+				if errors.Is(err, store.ErrTaskCustodyChanged) {
+					return false, nil
+				}
+				return nativeTaskStartIsUnbound(c, current), err
+			})
+			if released {
+				return true, err
+			}
+			if ready, err := reload(err); !ready {
+				return true, err
+			}
+		}
+	}
+	recovering = !c.UnfinishedLaunch() && !supervise.IsGone(c.State)
+	finder, ok := s.runtime.(runtime.TaskProcessFinder)
+	if !ok {
+		return true, fmt.Errorf("the runtime cannot locate an unfinished task process of %s", c.Token)
+	}
+	loc, found, readErr := finder.FindTaskProcess(ctx, c.Token, c.Generation)
+	if !sameStart(m.Claim()) {
+		return true, nil
+	}
+	adopt := func(ctx context.Context, loc runtime.Locator) error {
+		err := m.AdoptTaskProcess(ctx, c.Generation, loc)
+		if errors.Is(err, supervise.ErrTaskProcessAdoptionStale) && !sameStart(m.Claim()) {
+			return nil
+		}
+		return err
+	}
+	verifier, verifiesAbsence := finder.(runtime.TaskProcessAbsenceVerifier)
+	_, readsPreparedPod := finder.(runtime.PreparedTaskPodReader)
+	cleanMiss := readErr == nil && !found
+	unlocatedAbsent := cleanMiss && verifiesAbsence && verifier.TaskProcessMissProvesAbsence()
+	for _, launch := range launches {
+		if launch.ProcessGeneration != c.Generation || !isOutsideTaskLaunch(launch) || launch.ProcessLocator == nil {
+			continue
+		}
+		expected := *launch.ProcessLocator
+		if readErr == nil && found && loc.Claim == expected.Claim && loc.Incarnation == expected.Incarnation {
+			return true, adopt(ctx, expected)
+		}
+		if reader, ok := s.runtime.(runtime.TaskScopeEndReader); ok {
+			ended, err := reader.TaskScopeEnd(ctx, expected, c.Generation)
+			// The launcher keeps no exit of a start that it refused, so only its answer to a stop says
+			// that nothing of it is left. The claim's view can show a launch that still goes on. A launch
+			// holds the claim until it is over, so this waits for that and stops no good start.
+			if !ended && !sameStart(m.Claim()) {
+				return true, nil
+			}
+			if err != nil {
+				return true, unprovedEnd{errors.Join(readErr, err), launch}
+			}
+			if stopper, ok := s.runtime.(runtime.TaskScopeStopper); ok && ask && !ended && readErr == nil && !found {
+				if err := stopper.StopTaskScope(ctx, expected, c.Generation); err != nil {
+					return true, unprovedEnd{err, launch}
+				}
+				ended = true
+			}
+			if ended {
+				if err := st.RecordTaskScopeEnd(ctx, launch, runtime.Observation{
+					Locator: expected, Kind: runtime.Gone, At: s.supervisor.deps.Clock.Now(),
+				}); err != nil {
+					return true, err
+				}
+				_, err = m.ReleaseUnfinishedLaunchAt(ctx, c.Generation)
+				return true, err
+			}
+		}
+		return true, unprovedEnd{errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation)), launch}
+	}
+	if recovering && !taskProcessSearchOwed(c, launches) {
+		return true, nil
+	}
+	prepared, podErr := s.readPreparedTaskStarts(ctx, c, launches, readsPreparedPod && cleanMiss)
+	if !sameStart(m.Claim()) {
+		return true, nil
+	}
+	if prepared.process != nil && podErr == nil {
+		loc, found, readErr = *prepared.process, true, nil
+	}
+	if readErr == nil && found && slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
+		pod := preparedTaskPod(c, l)
+		return pod != nil && (loc.Claim != pod.Claim || loc.Incarnation != pod.Incarnation || loc.Sandbox == nil || *loc.Sandbox != *pod.Sandbox)
+	}) {
+		found = false
+		readErr = fmt.Errorf("the process %s of %s is in a different pod than its prepared start", loc.Incarnation, c.Token)
+	}
+	var exited *runtime.Observation
+	if readErr == nil && found && recovering {
+		i := slices.IndexFunc(launches, func(l store.SavedTaskLaunch) bool { return preparedTaskPod(c, l) != nil })
+		if i >= 0 && c.State == supervise.StateQueued && c.Locator == nil {
+			observed, err := s.preparedTaskExit(ctx, loc, c.Generation)
+			if !sameStart(m.Claim()) {
+				return true, nil
+			}
+			if err != nil {
+				return true, unprovedEnd{err, launches[i]}
+			}
+			exited, found = &observed, false
+		} else {
+			var observed runtime.Observation
+			observed, readErr = s.runtime.Probe(ctx, loc)
+			if !sameStart(m.Claim()) {
+				return true, nil
+			}
+			found = observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess
+		}
+	}
+	if readErr == nil && found && recovering {
+		// The claim runs nothing and its reservation is bound, yet a process answers for that
+		// generation. Adoption is not this path's to make, so the launch stays bound and held.
+		err := fmt.Errorf("the runtime holds the process %s at generation %d of the queued task claim %s, so its launch stays bound",
+			loc.Incarnation, c.Generation, c.Token)
+		if i := slices.IndexFunc(launches, func(l store.SavedTaskLaunch) bool { return l.ProcessGeneration == c.Generation }); i >= 0 {
+			return true, unprovedEnd{err, launches[i]}
+		}
+		return true, err
+	}
+	if found && readErr == nil {
+		if readsPreparedPod {
+			bindings := make(map[string]*runtime.Locator)
+			for _, launch := range launches {
+				if launch.ProcessGeneration == c.Generation && launch.ProcessLocator == nil && launch.EndedAt == nil {
+					bindings[launch.BindingID] = launch.PreparedPod
+				}
+			}
+			if len(bindings) != 0 {
+				ctx = supervise.WithTaskProcessAdoption(ctx, bindings)
+			}
+		}
+		return true, adopt(ctx, loc)
+	}
+	readErr = errors.Join(readErr, podErr)
+	if readErr != nil && len(prepared.absent) == 0 {
+		if i := slices.IndexFunc(launches, func(l store.SavedTaskLaunch) bool { return l.ProcessGeneration == c.Generation }); i >= 0 {
+			readErr = unprovedEnd{readErr, launches[i]}
+		}
+	}
+	settle := func(ctx context.Context) error {
+		if exited != nil {
+			wrote := false
+			for _, launch := range launches {
+				if preparedTaskPod(c, launch) != nil {
+					if err := st.RecordPreparedTaskExit(ctx, launch, *exited); err != nil {
+						return err
+					}
+					wrote = true
+				}
+			}
+			if wrote {
+				return nil
+			}
+		}
+		cleared, err := st.SettleUnlocatedTaskLaunches(ctx, c.Token, c.Generation, unlocatedAbsent, prepared.absent)
+		if err != nil {
+			return errors.Join(err, readErr)
+		}
+		if !cleared {
+			return readErr
+		}
+		return nil
+	}
+	if c.UnfinishedLaunch() {
+		_, err = m.ReleaseUnfinishedTaskLaunchAt(ctx, c.Generation, settle)
+	} else {
+		err = settle(ctx)
+	}
+	if errors.Is(err, store.ErrTaskCustodyChanged) {
+		current, found, readErr := st.ReadClaim(ctx, c.Token)
+		if readErr != nil {
+			return true, errors.Join(err, readErr)
+		}
+		if found && !sameStart(current) {
+			return true, nil
+		}
+	}
+	return true, err
+}
+
+func (s *supervision) preparedTaskExit(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.Observation, error) {
+	reader, ok := s.runtime.(runtime.NativeTaskScopeEndReader)
+	if !ok {
+		return runtime.Observation{}, fmt.Errorf("the runtime cannot read the scope of launch %s", loc.Incarnation)
+	}
+	ended, err := reader.NativeTaskScopeEnd(ctx, loc, generation, nil)
+	if errors.Is(err, runtime.ErrPodGone) {
+		return runtime.Observation{Kind: runtime.Gone, Locator: loc, At: s.supervisor.deps.Clock.Now()}, nil
+	}
+	if err != nil {
+		return runtime.Observation{}, err
+	}
+	if !ended {
+		return runtime.Observation{}, fmt.Errorf("pod %s has not proved the end of launch %s", loc.Sandbox.PodUID, loc.Incarnation)
+	}
+	observed, err := s.runtime.Probe(ctx, loc)
+	if err == nil && observed.Kind == runtime.Gone && !observed.Displaced {
+		return observed, nil
+	}
+	return runtime.Observation{Kind: runtime.Gone, Locator: loc, At: s.supervisor.deps.Clock.Now()}, nil
+}
+
+func preparedTaskPod(c supervise.Claim, l store.SavedTaskLaunch) *runtime.Locator {
+	pod := l.PreparedPod
+	if l.Claim != c.Token || l.Issue != c.Issue ||
+		l.ProcessGeneration != c.Generation && (l.ProcessGeneration != 0 || c.State != supervise.StateQueued) ||
+		l.ProcessLocator != nil || l.EndedAt != nil || pod == nil || pod.OutsideTask ||
+		pod.Claim != c.Token || pod.Sandbox == nil || pod.Sandbox.Generation != c.Generation {
+		return nil
+	}
+	return pod
+}
+
+type preparedTaskStarts struct {
+	process *runtime.Locator
+	absent  map[string]*runtime.Locator
+}
+
+func (s *supervision) readPreparedTaskStarts(ctx context.Context, c supervise.Claim, launches []store.SavedTaskLaunch, legacyMiss bool) (preparedTaskStarts, error) {
+	reader, ok := s.runtime.(runtime.PreparedTaskPodReader)
+	if !ok {
+		return preparedTaskStarts{}, nil
+	}
+	check := preparedTaskStarts{absent: make(map[string]*runtime.Locator)}
+	var readErr error
+	var readLegacy, legacyAbsent bool
+	for _, launch := range launches {
+		pod := preparedTaskPod(c, launch)
+		if pod == nil {
+			prior := launch.PreparedPod
+			older := prior != nil && !prior.OutsideTask && prior.Claim == c.Token && prior.Sandbox != nil &&
+				prior.Sandbox.Generation > 0 && prior.Sandbox.Generation < c.Generation
+			if legacyMiss && (prior == nil || older) && launch.Issue == c.Issue &&
+				launch.ProcessGeneration == c.Generation && launch.ProcessLocator == nil && launch.EndedAt == nil {
+				if !readLegacy {
+					var err error
+					legacyAbsent, err = reader.ReadLegacyTaskStart(ctx, c.Token)
+					readErr = errors.Join(readErr, err)
+					readLegacy = true
+				}
+				if legacyAbsent {
+					check.absent[launch.BindingID] = prior
+				}
+			}
+			continue
+		}
+		found, absent, err := reader.ReadPreparedTaskStart(ctx, *pod)
+		if err != nil {
+			readErr = errors.Join(readErr, err)
+		} else if found {
+			loc := *pod
+			loc.PreparedOn = nil
+			check.process = &loc
+		} else if absent {
+			check.absent[launch.BindingID] = pod
+		}
+	}
+	return check, readErr
+}
+
+func nativeTaskStartIsUnbound(c supervise.Claim, launch store.SavedTaskLaunch) bool {
+	return launch.BindingID == c.NativeTaskStartBinding && launch.Claim == c.Token && launch.Issue == c.Issue &&
+		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
+}
+
+// A binding without a locator can belong to a process whose start was never recorded.
+// Recovery searches for that exact generation without treating a miss as an execution end.
+func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch) bool {
+	if c.Locator != nil || c.Generation == 0 || !slices.Contains(supervise.RunsNothingStates(), c.State) {
+		return false
+	}
+	return slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
+		return !isOutsideTaskLaunch(l) && l.ProcessLocator == nil && l.EndedAt == nil &&
+			(l.ProcessGeneration == c.Generation || preparedTaskPod(c, l) != nil) &&
+			(c.State == supervise.StateQueued || c.Pending != nil && c.Pending.ID != "" && l.RecoveryNotice == c.Pending.ID)
+	})
+}
+
 func recordedDeaths(claims []supervise.Claim) []claim.Token {
 	live := supervise.LiveStates()
 	var deaths []claim.Token
@@ -183,18 +489,6 @@ func recordedDeaths(claims []supervise.Claim) []claim.Token {
 	return deaths
 }
 
-// recordedDeath is token's relaunch for the death its record charges, as the boot's pass takes it
-// (launchUnfinished), and false for a claim that no longer stands over that death as the machine
-// holds it now: a report of the death that came first and raised its relaunch already (a wake
-// waiting), a launch since, a report that found the process running, or a suspension held for the
-// claim, whose end the death's own report decides. The replay decides each of those nothing
-// (supervise's relaunchRecordedDeath), so the pass takes such a claim no place, which the replay
-// would only give up again. A report of the death decided before this read keeps the place it
-// joined itself, in the first queue the pass would have placed it in. One decided after this read
-// and before the pass takes its places joins a place ahead of the pass's, so the replay moves
-// nothing and gives up the place the pass took for it. One decided after the pass parks its
-// relaunch behind every place the pass took in the first queue, and the replay moves that wake to
-// the place the pass took for it (supervise's takeEarlierPlace), giving the report's own place up.
 func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {
@@ -202,50 +496,26 @@ func (s *supervision) recordedDeath(token claim.Token) (*bootRelaunch, bool) {
 	}
 	v := m.View()
 	c := v.Claim
-	if !c.DeathCharged || c.Locator == nil || !slices.Contains(supervise.LiveStates(), c.State) || c.SuspensionHeld || v.WakeWaiting != nil {
+	if !c.DeathCharged || c.Locator == nil || !slices.Contains(supervise.LiveStates(), c.State) || v.WakeWaiting != nil {
 		return nil, false
 	}
 	return &bootRelaunch{token: token, m: m, release: releaseQueued, death: true, generation: c.Generation}, true
 }
 
-// placeRelaunches places each of launches whose launch the gate would hold (supervise.PacedLaunch)
-// in the wake pacing's queue its claim's class names (supervise.WakeQueue): the first queue for a
-// recorded death (dispatch://INFRA-5682 R2) and for a claim whose message mark stands (R1), the
-// second for every other. Each queue is handed out in the order its claims' work was owed
-// (owedSince, compareOwed): the claim owed longest takes the earliest place. The first queue is
-// placed before the second, and every place is joined (wakepace.Pacer.Join) in the order it is
-// handed out, here, before any launch is posted, so no place depends on which goroutine reaches
-// its gate first. The pass hands out no moment: a place's turn is the pacer's to give. A launch
-// the gate would not hold — the pacing off, a project pause holding it (the pause's gate takes no
-// place), the project controller's — is handed none and launches as its gate decides, and a place
-// a sweep before took for it is given up.
-//
-// A claim whose release the store refused keeps the place it was handed for the sweep that retries
-// it, so a refusal that clears costs the claim no place: its place goes back into its queue's pool,
-// and each claim of the retry takes its place in owed order. The pool is what keeps that order when
-// places are let out: a kept place the pacer let out while its claim was refused — a turn spent,
-// since nothing was bound to it — is replaced by a place joined afresh at its queue's back, but the
-// pool sorts the places still waiting ahead of the fresh ones and hands the earliest to the claim
-// owed longest, so the claims owed longest do not launch last, and a place let out long ago is never
-// run at once, which would let every claim a store outage held launch together outside the pace. A
-// refused claim whose place the pacer let out is handed none and joins none while it stays refused,
-// so a refusal that never clears does not take a turn of the pacing at every sweep; its release,
-// when it comes, joins it one.
 func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 	deps := &s.supervisor.deps
 	type owed struct {
 		launch *bootRelaunch
 		since  time.Time
 	}
-	// Each queue's claims to place, and the places they kept that still wait in it, indexed by
-	// wakepace.Queue.
 	var queues [2]struct {
 		owed []owed
 		kept []*wakepace.Place
 	}
 	for _, l := range launches {
 		c := l.m.View().Claim
-		if !supervise.PacedLaunch(deps, &c) {
+		charging := l.death && c.PendingCause != supervise.CauseDied
+		if !supervise.PacedLaunch(deps, &c) || supervise.LaunchHeldForFailures(deps, &c, charging) {
 			if l.place != nil {
 				l.place.Leave()
 			}
@@ -259,8 +529,6 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 					continue
 				}
 			} else {
-				// A claim marked since its place was taken waits in the first queue, as the gate
-				// would move its place there (supervise's placeFor).
 				if queue == wakepace.First {
 					l.place.Mark()
 				}
@@ -285,20 +553,27 @@ func (s *supervision) placeRelaunches(launches []*bootRelaunch) {
 		slices.SortStableFunc(waiting, func(a, b owed) int {
 			return cmp.Or(compareOwed(a.since, b.since), cmp.Compare(a.launch.token, b.launch.token))
 		})
-		for i, w := range waiting {
-			if i < len(pool) {
-				w.launch.place = pool[i]
-				continue
+		next := 0
+		for _, w := range waiting {
+			var place *wakepace.Place
+			if place, next = handPlace(pool, next); place == nil {
+				place = deps.WakePace.Pacer.Join(queue)
 			}
-			w.launch.place = deps.WakePace.Pacer.Join(queue)
+			w.launch.place = place
 		}
 	}
 }
 
-// owedSince is when the work an unfinished launch is for was first owed: the moment the task that
-// hands the claim work was queued to it (supervise.HoldsWork), and the zero time for a claim that
-// holds none — no delivery, the daemon's own notice of its relaunch, or a task of news alone,
-// none of which is work a person waits on.
+func handPlace(pool []*wakepace.Place, next int) (*wakepace.Place, int) {
+	for ; next < len(pool); next++ {
+		place := pool[next]
+		if _, out := place.Let(); !out {
+			return place, next + 1
+		}
+	}
+	return nil, next
+}
+
 func owedSince(c supervise.Claim) time.Time {
 	if !supervise.HoldsWork(c.Pending) {
 		return time.Time{}
@@ -306,8 +581,6 @@ func owedSince(c supervise.Claim) time.Time {
 	return c.Pending.QueuedAt
 }
 
-// compareOwed orders two owedSince moments, the earlier first, and a claim owed nothing after every
-// claim owed work: its launch holds up no task.
 func compareOwed(a, b time.Time) int {
 	switch {
 	case a.IsZero() && b.IsZero():
@@ -320,40 +593,11 @@ func compareOwed(a, b time.Time) int {
 	return a.Compare(b)
 }
 
-// relaunchUnfinished launches tokens' unfinished launches on a goroutine of its own, never on the
-// boot: at once when the boot reconciliation succeeded (reconciled), then on the normal orphan-sweep
-// cadence, until none is left or the daemon stops. A relaunched worker reaches the daemon only once
-// the daemon is up — a Sandbox pod's launcher dials it through its Service, which routes only to a
-// pod whose probes pass, so only once the API answers /healthz, and a shim's hello is resolved only
-// once restoration has closed — so a relaunch the boot waited on could not register: it spent its
-// whole launch budget, launch_failure_limit × worker_boot_timeout_seconds, with the API unanswered.
-//
-// The pre-restart process of such a launch, when one still runs, may now say hello before its
-// relaunch writes the next generation, and be admitted: its claim, launch_uncertain or queued until
-// then, ignores the hello and refuses its registration, and at the next generation the fence drops
-// it. Its connection holds the claim's stream slot only while that process lives, and the relaunch
-// ends it before it starts the next generation: a tmux boot's reconciliation kills every pane no
-// claim records, and a Sandbox relaunch stops its launcher's earlier generation first. Once the next
-// generation is written, the old process's boot token resolves stale.
-//
-// Until the boot reconciliation has succeeded, each sweep retries it first — each reconciliation
-// has the bounded retry above, and only a success releases these claims to launch; once it has, a
-// sweep retries only the releases the store did not take, with the places they were handed
-// (launchUnfinished), since the reconciliation's proof that no predecessor runs still holds.
-//
-// deaths is the claims whose record says their process died (recordedDeaths). They join the first
-// pass, in the pacing's first queue, ahead of the unfinished launches (placeRelaunches). A recorded
-// death needs no reconciliation, since its claim records the process it replaces, so where the
-// boot's reconciliation failed their pass runs at once all the same, alone, in their own owed
-// order, and the unfinished launches join the second queue at the sweep that reconciles: either
-// way no relaunch that needs no reconciliation waits behind one that may never come.
 func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconciled bool) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		// The relaunches run on a goroutine of their own beside the machines and the orphan sweep,
-		// so this goroutine takes a hold mark of its own.
-		relaunching := store.ForConcurrentWorker(s.supervisor.ctx)
+		relaunching := pg.Worker(s.supervisor.ctx, pg.ClassSupervise)
 		waiting := waitingLaunches(tokens)
 		if reconciled {
 			waiting = s.launchUnfinished(relaunching, waiting, deaths...)
@@ -367,6 +611,9 @@ func (s *supervision) relaunchUnfinished(tokens, deaths []claim.Token, reconcile
 			case <-s.supervisor.ctx.Done():
 				return
 			case <-ticker.C:
+			}
+			if s.plan.release.held() {
+				continue
 			}
 			if !reconciled {
 				if reconciled = s.reconcileBootOrphans(relaunching); !reconciled {

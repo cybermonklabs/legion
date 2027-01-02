@@ -2,67 +2,37 @@ package cistore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// maxRecordBytes and maxSettlementBytes bound a head's record and the settlement published from
-// it, each of which goes to NATS whole. GitHub allows 50,000 check runs in one check suite, so the
-// number of check names a head collects has no bound of GitHub's own. The record is kept well under
-// the server's 1 MiB default, since it is written whole on every observation; about 1,300 checks of
-// ordinary names fit. The settlement needs its own bound, because a name costs more there: a
-// failing check is named three times to the record's two, inside a JSON string in the envelope's
-// JSON, so a `"` costs 12 bytes a character in the settlement against 4 in the record. Its bound
-// is 64 KiB under the 1 MiB default, room for what a later settlement of the same record adds (a
-// longer generation, `superseded_settlement`).
 const (
 	maxRecordBytes     = 384 << 10
 	maxSettlementBytes = 1<<20 - 64<<10
+	maxOverflowedBytes = maxRecordBytes + len(`,"overflowed":true`)
 )
 
-// write applies mutate to the current state of identity's record, a new one carrying only the
-// identity when there is none, and writes it with a compare-and-swap. A lost compare-and-swap or a
-// transient KV error (kvErrorLasts) is retried from a fresh read until recordBudget runs out: the
-// write carries every observation of a batch, so a NATS reconnect or a JetStream 503 during a
-// server restart must not fail them all, and GitHub does not redeliver a delivery the listener
-// refused. A lasting error fails it at once. Each attempt takes the handle the latest Rewatch
-// installed, and each KV call is given up on if the store is rewatched before it is answered. A KV
-// call is also given up on when ctx ends (errKVUnanswered, the caller's wait: update), which fails
-// the write at once, since no retry fits in an ended ctx. A write that runs out of the budget, or
-// of ctx, logs `ci record exceeded its retry budget`, one JSON line naming the head, the checks the
-// record would have held (0 when no attempt read it), the attempts it made, the observations it
-// carried (each a delivery the webhook answers 503) and the last attempt's error, so an alarm can
-// count those 503s by their cause. It is an ERROR because each one means GitHub was answered 503.
-//
-// A write given up on that way may still land after its callers have answered. It is a
-// compare-and-swap at the revision its attempt read (a create when it read none), so it never
-// overwrites a write that landed since: that write moved the revision and this one conflicts and
-// is dropped. If it lands, the record holds the batch's observations although each delivery was
-// answered 503, and the redelivery of one finds its observation there, which its mutation's rules
-// apply as no change, so nothing is written twice.
-//
-// The record's bounds: a write that would take the record past maxRecordBytes, or its settlement
-// past maxSettlementBytes, is refused with bus.ErrTooLarge, which a redelivery would meet again,
-// and commit statuses give way before a check run or check suite does, so a status never costs a
-// head the settlements of its check runs (atBounds). A write that passes a bound only for the
-// statuses it carries records none of them; one that passes it only for the statuses the record
-// holds drops them. A write past its bound with no status left to give way is refused: the record
-// is written as it was, marked Overflowed, so it never settles on the checks it could not hold.
-// Each rule judges the write as its batch carries it, every caller's observation applied.
 func (s *Store) write(ctx context.Context, identity State, b *batch) error {
+	ctx = bus.ShareLeaderAsks(ctx)
 	key := Key(identity.Owner, identity.Repo, identity.Number, identity.SHA)
-	deadline := time.Now().Add(recordBudget)
+	deadline := s.clock.Now().Add(recordBudget)
 	var retryErr error
 	checks := 0
 	spent := func(attempts int, err error) error {
+		b.gaveUp = true
 		s.logger.Error("ci record exceeded its retry budget",
 			slog.String("owner", identity.Owner),
 			slog.String("repo", identity.Repo),
@@ -74,31 +44,50 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			slog.String("error", err.Error()))
 		return err
 	}
+	fromLeader, refused := false, false
 	for attempt := 0; ; attempt++ {
 		if retryErr != nil {
-			if time.Now().After(deadline) {
+			if s.clock.Now().After(deadline) {
 				return spent(attempt, retryErr)
 			}
-			time.Sleep(casBackoff(attempt - 1))
+			if !s.reconnected(ctx, deadline, retryErr) {
+				_ = s.clock.Sleep(context.Background(), casBackoff(attempt-1))
+			}
 		}
-		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.Get(key) })
+		began := s.clock.Now()
+		rewatched, kv := s.currentHandle()
+		read := kv.Get
+		if fromLeader {
+			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) }
+		}
+		entry, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) { return read(key) })
+		if !fromLeader {
+			eventline.APIError("Store.write", "DIRECT.GET", err)
+		}
 		var rev uint64
 		switch {
 		case err == nil:
 			rev = entry.Revision()
+		case errors.Is(err, nats.ErrKeyNotFound) && !fromLeader:
+			fromLeader = true
+			continue
 		case errors.Is(err, nats.ErrKeyNotFound):
+		case errors.Is(err, bus.ErrUnreadableSubject):
+			return err
+		case errors.Is(err, bus.ErrNoLeaderAnswered) && !refused && !b.heldOnly():
+		case errors.Is(err, bus.ErrNoLeaderAnswered):
+			fromLeader, retryErr = false, err
+			continue
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
+		case errors.Is(err, bus.ErrTooLarge):
+			return storageRefusal{op: "read", err: err}
 		case kvErrorLasts(err):
 			return err
 		default:
 			retryErr = err
 			continue
 		}
-		// stored is the record as this attempt read it, decoded afresh at each call rather than
-		// copied: apply changes a record in place, and the maps a shallow copy of the read would
-		// share are the ones it changed.
 		stored := func() (State, error) {
 			st := identity
 			if rev != 0 {
@@ -108,50 +97,76 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			}
 			return st, nil
 		}
-		st, err := stored()
+		st, before, err := s.storedState(key, entry, rev, stored)
 		if err != nil {
 			return err
 		}
-		beforeHash := st.Hash()
-		generation := st.Generation
-		if !b.apply(&st, true) {
+		overflowed := st.Overflowed
+		if !b.apply(&st, true, rev != 0) {
 			return nil
 		}
+		if overflowed {
+			b.wasOverflowed = true
+			return fmt.Errorf("%w: %w: head %s's record already overflowed", contracts.ErrCIRecordBound, bus.ErrTooLarge, key)
+		}
 		checks = len(st.Checks)
-		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
-		// bounded is what a write past a bound writes in the batch's place, and the zero
-		// boundWrite for a write within its bounds, which warns of nothing and answers nil.
+		buf, written, err := s.sealChanged(key, &st, rev != 0, before)
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
-			if bounded, err = s.atBounds(key, stored, rev != 0, b, err); err != nil {
+			if b.fitHeadEvidence {
+				now := s.clock.Now()
+				end, _ := ctx.Deadline()
+				cutoff := now.Add(end.Sub(now) / 2)
+				bounded, err = s.atHeadEvidenceBounds(ctx, cutoff, key, stored, rev != 0, b)
+			} else {
+				bounded, err = s.atBounds(key, stored, rev != 0, b, err, true)
+			}
+			if err != nil {
 				return err
 			}
 			if bounded.buf == nil {
 				bounded.warn(s.logger, identity)
 				return bounded.refused
 			}
-			buf = bounded.buf
+			buf, written = bounded.buf, bounded.state
 		} else if err != nil {
 			return err
 		}
-		if s.casHook != nil {
-			s.casHook(key)
-		}
-		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
-			if rev == 0 {
-				return kv.Create(key, buf)
+		if rev == 0 {
+			_, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) {
+				return kv.GetListedFromLeader(ctx, pendingJobsKey(identity.Owner, identity.Repo, identity.SHA))
+			})
+			if errors.Is(err, bus.ErrUnreadableSubject) {
+				return err
 			}
-			return kv.Update(key, buf, rev)
+		}
+		kept := s.written.keep(key, rev, buf, written, s.verdictApp)
+		s.testHooks.beforeSwap(key)
+		sent := ctx.Err() == nil
+		var revision uint64
+		revision, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
+			if rev == 0 {
+				return kv.CreateWithin(ctx, key, buf)
+			}
+			return kv.UpdateWithin(ctx, key, buf, rev)
 		})
+		refusedForGood := errors.Is(err, bus.ErrTooLarge) || kvErrorLasts(err)
+		b.mayHaveCreated = b.mayHaveCreated || rev == 0 && sent && !refusedForGood
 		switch {
 		case err == nil:
+			s.openGap(key, s.clock.Now().Sub(began))
+			s.written.landed(key, kept, revision)
+			b.written = true
 			bounded.warn(s.logger, identity)
 			return bounded.refused
 		case errors.Is(err, errKVUnanswered):
 			return spent(attempt+1, err)
+		case errors.Is(err, bus.ErrTooLarge):
+			return storageRefusal{op: "write", err: err}
 		case kvErrorLasts(err):
 			return err
 		case bus.IsCASConflict(err):
+			fromLeader, refused = true, true
 			retryErr = errors.New("cistore: record exceeded CAS budget")
 		default:
 			retryErr = err
@@ -159,51 +174,174 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	}
 }
 
-// sealRecord makes st, a record its write changed, ready to write to key: it advances the
-// generation where an existing record's snapshot moved and no mutation advanced it (hash and
-// generation are the record's as read), encodes it, and answers boundsRefusal's error when the
-// record or its settlement would pass its bound.
-func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {
-	if existing && st.Hash() != hash && st.Generation == generation {
-		bumpGeneration(st)
+// storedState is the record the write read, entry at revision rev, as stored decodes it. Where the
+// store's own last write of key put entry (writtenRecords), it is the state that write encoded. The
+// evidence is that state's.
+func (s *Store) storedState(key string, entry nats.KeyValueEntry, rev uint64, stored func() (State, error)) (State, recordEvidence, error) {
+	if rev != 0 {
+		if st, evidence, held := s.written.take(key, rev, entry.Value()); held {
+			checkTaken(key, st, func() (any, error) { return stored() })
+			checkTaken(key, evidence, func() (any, error) {
+				decoded, err := stored()
+				return s.evidenceOf(decoded), err
+			})
+			return st, evidence, nil
+		}
 	}
-	buf, err := encodeRecord(st)
+	st, err := stored()
 	if err != nil {
-		return nil, err
+		return State{}, recordEvidence{}, err
 	}
-	settlement, err := settlementSize(*st)
-	if err != nil {
-		return nil, err
-	}
-	if err := boundsRefusal(key, len(buf), settlement); err != nil {
-		return nil, err
-	}
-	return buf, nil
+	return st, s.evidenceOf(st), nil
 }
 
-// boundWrite is what a write past a bound writes in its place (atBounds), and what that write
-// warns of once it lands (warn).
+func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
+	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
+	defer cancel()
+	return bus.Reconnected(waitCtx, lost)
+}
+
+// sealRecord also answers st where the store may keep it as the record's decoded state, and nil where it may not (State.encode).
+func sealRecord(key string, st *State, moved bool, generation uint64) ([]byte, *State, error) {
+	if moved {
+		st.unverify()
+		if st.Generation == generation {
+			bumpGeneration(st)
+		}
+	}
+	buf, exact, err := st.encode()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := recordRefusal(key, len(buf)); err != nil {
+		return nil, nil, err
+	}
+	if !exact {
+		return buf, nil, nil
+	}
+	return buf, st, nil
+}
+
+type recordEvidence struct {
+	generation uint64
+	hash       string
+	proven     bool
+	replaced   []checkRunID
+	observed   string
+	window     windowResult
+}
+
+func (s *Store) evidenceOf(st State) recordEvidence {
+	return s.evidenceFrom(st, readRuns(st, s.verdictApp))
+}
+
+func (s *Store) evidenceFrom(st State, read runsRead) recordEvidence {
+	view := read.view
+	evidence := recordEvidence{
+		generation: st.Generation, hash: hex.EncodeToString(read.snapshot[:]),
+		proven: len(read.gaps) == 0, window: s.mergeWindowResult(view.runs),
+	}
+	if st.holdsEveryRun() {
+		evidence.replaced = s.unmerged(st, view.superseded)
+	} else {
+		evidence.observed = s.digestOf(observed(st, view).runs)
+	}
+	return evidence
+}
+
+func (s *Store) digestOf(runs []projectedRun) string {
+	h := sha256.New()
+	for _, run := range runs {
+		if !s.mergeRun(*run.Check) {
+			fmt.Fprintf(h, "run %q %d %q %q\n", run.Name, run.CheckRunID, run.Status, run.Conclusion)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *Store) mergeRunIDs(st State) map[checkRunID]bool {
+	merges := map[checkRunID]bool{}
+	for run := range st.eachRun() {
+		if run.CheckRunID > 0 && s.mergeRun(run) {
+			merges[run.CheckRunID] = true
+		}
+	}
+	return merges
+}
+
+func (s *Store) unmerged(st State, ids []checkRunID) []checkRunID {
+	if len(ids) == 0 {
+		return nil
+	}
+	merges := s.mergeRunIDs(st)
+	return slices.DeleteFunc(slices.Clone(ids), func(id checkRunID) bool { return merges[id] })
+}
+
+func (s *Store) replacementsMoved(st State, before, after []checkRunID) bool {
+	missing := func(ids, from []checkRunID) []checkRunID {
+		return slices.DeleteFunc(slices.Clone(ids), func(id checkRunID) bool {
+			_, held := slices.BinarySearch(from, id)
+			return held
+		})
+	}
+	return len(missing(after, before)) > 0 || len(s.unmerged(st, missing(before, after))) > 0
+}
+
+func (s *Store) sealChanged(key string, st *State, existing bool, before recordEvidence) ([]byte, *sealedState, error) {
+	moved, read, after := s.rearmChangedReport(st, before)
+	buf, sealed, err := sealRecord(key, st, existing && moved, before.generation)
+	if err != nil || sealed == nil {
+		return buf, nil, err
+	}
+	after.generation = sealed.Generation
+	return buf, &sealedState{State: *sealed, evidence: after, read: read}, nil
+}
+
+// rearmChangedReport also answers what it read of st and the evidence. Both still hold for the state it
+// leaves, except for the evidence's generation: it changes only fields that neither reads.
+func (s *Store) rearmChangedReport(st *State, before recordEvidence) (moved bool, read runsRead, after recordEvidence) {
+	read = readRuns(*st, s.verdictApp)
+	after = s.evidenceFrom(*st, read)
+	moved = after.hash != before.hash
+	if after.window != before.window {
+		st.RefusedHash = ""
+		st.LastEventAt = s.clock.Now().UnixMilli()
+		if st.SettledEmitted {
+			rearm(st)
+		}
+	}
+	if !moved && after.proven == before.proven && after.observed == before.observed && !s.replacementsMoved(*st, before.replaced, after.replaced) {
+		return false, read, after
+	}
+	st.RefusedHash = ""
+	rearm(st)
+	if moved {
+		st.unverify()
+	}
+	st.LastEventAt = s.clock.Now().UnixMilli()
+	return moved, read, after
+}
+
+type evidenceRefusal struct {
+	message string
+	item    slog.Attr
+	err     error
+}
+
 type boundWrite struct {
-	// buf is the record to write, and nil where the record stays as it was.
-	buf []byte
-	// refused is the write's answer: nil where it fits once commit statuses gave way, and the
-	// bound's refusal where the record is marked Overflowed or already was.
-	refused error
-	// refusedStatuses is the contexts of the batch's commit statuses that gave way, and
-	// refusedFor the refusal of the batch applied whole, which they gave way to.
-	refusedStatuses []string
-	refusedFor      error
-	// dropped is how many statuses the record held that it dropped to keep a check within its
-	// bound, zero where it dropped none, and droppedFor the refusal they were dropped for.
-	dropped    int
-	droppedFor error
+	buf              []byte
+	state            *sealedState // the state buf encodes, where the path that sealed buf reports it
+	refused          error
+	evidenceRefusals []evidenceRefusal
+	refusedStatuses  []string
+	refusedNotes     []string
+	refusedFor       error
+	dropped          int
+	droppedFor       error
 }
 
-// warn logs what gave way at the bound, each line naming head: one WARN line for each of the
-// batch's statuses that gave way, and one line for the record's own statuses it dropped, with
-// how many. write calls it once the write lands, or at once when there is nothing to write.
 func (w boundWrite) warn(logger *logging.Logger, head State) {
-	if len(w.refusedStatuses) == 0 && w.dropped == 0 {
+	if len(w.evidenceRefusals) == 0 && len(w.refusedStatuses) == 0 && len(w.refusedNotes) == 0 && w.dropped == 0 {
 		return
 	}
 	attrs := []slog.Attr{
@@ -212,9 +350,16 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 		slog.String("number", head.Number),
 		slog.String("sha", head.SHA),
 	}
+	for _, refusal := range w.evidenceRefusals {
+		logger.Warn(refusal.message, append(attrs, refusal.item, slog.String("error", refusal.err.Error()))...)
+	}
 	for _, name := range w.refusedStatuses {
 		logger.Warn("ci record refused a commit status past its bound",
 			append(attrs, slog.String("context", name), slog.String("error", w.refusedFor.Error()))...)
+	}
+	for _, name := range w.refusedNotes {
+		logger.Warn("ci record refused a note past its bound",
+			append(attrs, slog.String("note", name), slog.String("error", w.refusedFor.Error()))...)
 	}
 	if w.dropped > 0 {
 		logger.Warn("ci record dropped its commit statuses to keep a check within its bound",
@@ -222,46 +367,25 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 	}
 }
 
-// atBounds is the write of b to key's record when the record it would write, b applied whole,
-// passes a bound (refused, boundsRefusal's error). Commit statuses give way, in this order, so a
-// status never costs the head the settlements of its check runs:
-//
-//   - The batch is applied again without the statuses it carries. None of them that changed the
-//     record is recorded: each logs one WARN line naming the head and the context, and counts as
-//     no change (batch.answer). With nothing else changed the record stays as it was, not
-//     Overflowed, and where the rest fits it is written without them.
-//   - Where the rest still passes a bound and the record holds statuses, the rest is applied once
-//     more, to the record without its statuses: where that fits it is written so, the record's
-//     statuses dropped, with one WARN line naming the head and how many it dropped.
-//   - Otherwise the record is written as it was, marked Overflowed, as a record with no status to
-//     give way always was (one already Overflowed is not written again), and the write answers the
-//     refusal.
-//
-// stored is the record as the write's attempt read it, decoded afresh at each call, and existing
-// says the attempt read one. A step that still passes a bound refuses the write afresh, and the
-// latest refusal is the one the record's dropped statuses and the write's answer name; a status
-// of the batch that gave way names the refusal of the batch applied whole.
-func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, refused error) (boundWrite, error) {
-	bounded := boundWrite{refusedStatuses: b.statuses(), refusedFor: refused}
-	// fit applies b, without the statuses it carries, to the record as read, the record's own
-	// statuses dropped first when drop is set. It answers the record to write, nil where b then
-	// changes nothing, or the bound's refusal (bus.ErrTooLarge) where the result still passes a
-	// bound.
+func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, refused error, markOverflow bool) (boundWrite, error) {
+	bounded := boundWrite{refusedStatuses: b.statuses(), refusedNotes: b.notes(), refusedFor: refused}
 	fit := func(drop bool) ([]byte, error) {
 		st, err := stored()
 		if err != nil {
 			return nil, err
 		}
-		hash, generation := st.Hash(), st.Generation
+		before := s.evidenceOf(st)
 		if drop {
 			st.Statuses = nil
 		}
-		if !b.apply(&st, false) {
+		if !b.apply(&st, false, existing) {
 			return nil, nil
 		}
-		return sealRecord(key, &st, existing, hash, generation)
+		buf, written, err := s.sealChanged(key, &st, existing, before)
+		bounded.state = written
+		return buf, err
 	}
-	if len(bounded.refusedStatuses) > 0 {
+	if len(bounded.refusedStatuses) > 0 || len(bounded.refusedNotes) > 0 {
 		buf, err := fit(false)
 		if err == nil {
 			bounded.buf = buf
@@ -290,77 +414,66 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		}
 		refused = err
 	}
-	bounded.refused = refused
-	if st.Overflowed {
-		return bounded, nil
+	bounded.refused = fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, refused)
+	if markOverflow {
+		bounded.buf, err = encodeOverflowed(&st)
 	}
-	st.Overflowed = true
-	if bounded.buf, err = encodeRecord(&st); err != nil {
-		return boundWrite{}, err
-	}
-	return bounded, nil
+	return bounded, err
 }
 
-// boundsRefusal is the refusal of a write to key's record of record bytes whose settlement is
-// settlement bytes, when either is past its bound (maxRecordBytes, maxSettlementBytes), and nil
-// otherwise.
-func boundsRefusal(key string, record, settlement int) error {
-	switch {
-	case record > maxRecordBytes:
+func encodeOverflowed(st *State) ([]byte, error) {
+	st.Overflowed, st.RunsWhole = true, false
+	buf, err := encodeRecord(st)
+	if err != nil || len(buf) <= maxRecordBytes {
+		return buf, err
+	}
+	st.Runs, st.JobAttempts, st.DroppedRuns = nil, nil, nil
+	if buf, err = encodeRecord(st); err != nil || len(buf) <= maxOverflowedBytes {
+		return buf, err
+	}
+	*st = State{
+		Owner: st.Owner, Repo: st.Repo, Number: st.Number, SHA: st.SHA, Checks: map[string]Check{}, Suites: map[string]Suite{},
+		LastEventAt: st.LastEventAt, Generation: st.Generation, EmittedCount: st.EmittedCount, SettledEmitted: st.SettledEmitted,
+		Webhook: st.Webhook, WebhookAt: st.WebhookAt, Overflowed: true,
+	}
+	return encodeRecord(st)
+}
+
+func recordRefusal(key string, record int) error {
+	if record > maxRecordBytes {
 		return fmt.Errorf("%w: head %s's record would be %d bytes, past its %d-byte bound",
 			bus.ErrTooLarge, key, record, maxRecordBytes)
-	case settlement > maxSettlementBytes:
+	}
+	return nil
+}
+
+func settlementRefusal(key string, settlement int) error {
+	if settlement > maxSettlementBytes {
 		return fmt.Errorf("%w: head %s's settlement would be %d bytes, past its %d-byte bound",
 			bus.ErrTooLarge, key, settlement, maxSettlementBytes)
 	}
 	return nil
 }
 
-// settlementSize is the size of the settlement st would publish, encoded as the summary loop sends
-// it; its topic travels in the protocol line, which a server's max payload does not count.
-func settlementSize(st State) (int, error) {
-	env, err := settlementEnvelope(st, time.Now().UnixMilli())
-	if err != nil {
-		return 0, err
-	}
+func envelopeSize(env contracts.Envelope) (int, error) {
 	data, err := json.Marshal(env)
-	if err != nil {
-		return 0, err
-	}
-	return len(data), nil
+	return len(data), err
 }
 
-// errKVRewatched is what a KV call answers when the store was rewatched before its answer came.
 var errKVRewatched = errors.New("cistore: store rewatched before the KV call was answered")
 
-// errKVUnanswered is what a KV call answers, wrapping ctx's error, when ctx ended before its
-// answer came.
 var errKVUnanswered = errors.New("cistore: the KV call did not answer")
 
-// kvCall returns call's answer, errKVRewatched if rewatched closes first, or errKVUnanswered if ctx
-// ends first; a ctx that has already ended starts no call. A legacy nats.go KV call takes no
-// context and waits up to the JetStream MaxWait for its answer. One sent just before the server
-// went away gets none, so it would hold its write, and every caller queued behind the write, for
-// the whole wait. Rewatch runs on every reconnect, so the call is given up on then and retried on
-// the new connection within the write's budget. Rewatch also runs when the listener's self-health
-// rebuilds a watcher on a live connection; a call given up on there may still have been answered,
-// and is retried like any other. Otherwise a call is waited for until ctx ends (the caller's wait,
-// two budgets at most: update), even past the write's budget, so a server that stalls and then
-// answers within that wait still answers that call, and one that stays silent fails the write when
-// it ends rather than at the MaxWait. A stall of a few seconds can also fail a batch whose
-// compare-and-swap then loses, since such an attempt returns rather than reading again once the
-// budget is spent (write). This is bus.Bounded with the rewatch and the panic handling below added.
-// A call given up on ends on its own, with its answer or at the MaxWait. A write it carried is a
-// compare-and-swap at the revision its attempt read, so if the server applies it after the retry's
-// write it conflicts, and if before, the retry's fresh read finds the batch's observations already
-// there and writes nothing; one given up on at ctx's end has no retry, and write says why its
-// landing late is safe too. A call that panics re-panics in its caller, as it would without the
-// goroutine, so the batch fails (writeBatch); one that panics after its caller has moved on is
-// logged through logger.
 func kvCall[T any](ctx context.Context, logger *logging.Logger, rewatched <-chan struct{}, call func() (T, error)) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, fmt.Errorf("%w: %w", errKVUnanswered, err)
+	}
+	// In a bucket made anew, another writer's record can stand at the revision that this handle read.
+	select {
+	case <-rewatched:
+		return zero, errKVRewatched
+	default:
 	}
 	type answer struct {
 		value    T
@@ -400,38 +513,57 @@ func kvCall[T any](ctx context.Context, logger *logging.Logger, rewatched <-chan
 	}
 }
 
-// nextRewatch returns the channel the next Rewatch closes.
 func (s *Store) nextRewatch() <-chan struct{} {
 	s.rewatchMu.Lock()
 	defer s.rewatchMu.Unlock()
 	return s.rewatched
 }
 
-// kvErrorLasts reports whether a KV error will outlast a retry within a write's budget. A
-// compare-and-swap conflict never does: both kinds are JetStream 400s (ErrKeyExists, wrong last
-// sequence), so it is answered first, and a caller need not ask bus.IsCASConflict before it. Lasting:
-// the connection is closed, draining or invalid; the connection is not allowed the request
-// (authorization, an expired credential, a permissions violation); the bucket is not there when
-// the handle is taken; JetStream is not enabled for the server or the account, which JetStream
-// reports as a 503 but which is configuration no retry within the budget changes, unlike the 503
-// of a server restarting; JetStream refuses the request itself (any other 4xx, a record over the
-// payload limit); or the handle refuses the key (bus.ErrRefused, bus.EnsureKeyValue: one whose
-// subject NATS would refuse, or one outside nats.go's key alphabet). Anything else is transient,
-// and what the retry actually rescues is a NATS reconnect (ErrReconnectBufExceeded, a request
-// refused while the connection reconnects, and errKVRewatched, a request given up on at the
-// rewatch that follows it), a JetStream 503 while a server restarts, and no responders, which a
-// request gets whenever no server answers for the stream it names. A timeout is transient too,
-// though one at the JetStream MaxWait never comes: the caller's wait (update, two budgets) ends
-// first, and the call is given up on then (errKVUnanswered, which write fails on first).
-//
-// No responders is transient because it cannot be told apart from a restart: a restarting server
-// answers it for as long as it is away, and a batch that should have been retried failed instead.
-// It is the read (kv.Get) that this decides: on the write side nats.go answers ErrNoStreamResponse
-// instead (js.go), which this never named as lasting. The trade is the case it also covers, a
-// bucket deleted under a live handle, which answers no responders like a key no stream serves:
-// such a write now spends the whole budget before it fails, rather than failing at once. It still
-// fails within the budget, and nothing is written either way; a caller queued behind that write
-// waits for its own write too, so it can wait two budgets (cistore.go).
+func (s *Store) currentHandle() (<-chan struct{}, bus.KeyValue) {
+	// In the other order, a rewatch between the two leaves the old handle beside a channel that stays open.
+	rewatched := s.nextRewatch()
+	return rewatched, s.kv()
+}
+
+type bucketReads struct {
+	store     *Store
+	rewatched <-chan struct{}
+	kv        bus.KeyValue
+	made      time.Time
+}
+
+func (s *Store) newBucketReads() *bucketReads {
+	rewatched, kv := s.currentHandle()
+	return &bucketReads{store: s, rewatched: rewatched, kv: kv}
+}
+
+func readAcrossRewatches[T any](ctx context.Context, reads *bucketReads, read func(kv bus.KeyValue) (T, error)) (T, error) {
+	for {
+		kv := reads.kv
+		answer, err := kvCall(ctx, reads.store.logger, reads.rewatched, func() (T, error) { return read(kv) })
+		if !errors.Is(err, errKVRewatched) {
+			return answer, err
+		}
+		if err := reads.takeNewHandle(ctx); err != nil {
+			return answer, err
+		}
+	}
+}
+
+func (r *bucketReads) takeNewHandle(ctx context.Context) error {
+	r.rewatched, r.kv = r.store.currentHandle()
+	if r.made.IsZero() {
+		return nil
+	}
+	kv := r.kv
+	state, err := kvCall(ctx, r.store.logger, r.rewatched, func() (bus.StreamState, error) { return kv.ReadLeadersState(ctx) })
+	// What the caller listed or wrote before is not in a bucket that was made anew, so going on would lose it unseen.
+	if err != nil || !state.Created.Equal(r.made) {
+		return errKVRewatched
+	}
+	return nil
+}
+
 func kvErrorLasts(err error) bool {
 	if bus.IsCASConflict(err) {
 		return false
@@ -450,11 +582,43 @@ func kvErrorLasts(err error) bool {
 	return false
 }
 
-// lastingKVErrors are the errors kvErrorLasts names by value.
+type storageRefusal struct {
+	op  string
+	err error
+}
+
+func (e storageRefusal) Error() string {
+	return fmt.Sprintf("cistore: key-value %s refused: %v", e.op, e.err)
+}
+
+func (e storageRefusal) Unwrap() []error {
+	return withoutRefusal(e.err)
+}
+
+func withoutRefusal(err error) []error {
+	if !errors.Is(err, bus.ErrRefused) {
+		return []error{err}
+	}
+	var causes []error
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() []error }:
+		causes = wrapped.Unwrap()
+	case interface{ Unwrap() error }:
+		causes = []error{wrapped.Unwrap()}
+	}
+	var kept []error
+	for _, cause := range causes {
+		if cause != nil {
+			kept = append(kept, withoutRefusal(cause)...)
+		}
+	}
+	return kept
+}
+
 var lastingKVErrors = []error{
 	nats.ErrConnectionClosed, nats.ErrConnectionDraining, nats.ErrInvalidConnection,
 	nats.ErrAuthorization, nats.ErrAuthExpired, nats.ErrPermissionViolation,
 	nats.ErrBucketNotFound,
 	nats.ErrJetStreamNotEnabled, nats.ErrJetStreamNotEnabledForAccount,
-	nats.ErrMaxPayload, bus.ErrRefused,
+	nats.ErrMaxPayload, bus.ErrRefused, bus.ErrUnreadableSubject,
 }

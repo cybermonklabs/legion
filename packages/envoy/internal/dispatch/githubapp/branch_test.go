@@ -14,11 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// branchServer serves handler as the GitHub API and answers a client pointed at it.
 func branchServer(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: handler})
-	_, pemText := testKeyPEM(t)
+	_, pemText := githubtest.Key(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -26,9 +25,6 @@ func branchServer(t *testing.T, handler http.HandlerFunc) *Client {
 	return client
 }
 
-// Branch reads the exact ref of the branch under the installation token, its name path-escaped
-// so a `/` in it reaches GitHub as %2F (GitHub answers `infra-391%2Farchitecture` with
-// refs/heads/infra-391/architecture), and answers the head commit.
 func TestBranchReadsTheExactRefOfTheBranch(t *testing.T) {
 	var seen []string
 	client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +39,112 @@ func TestBranchReadsTheExactRefOfTheBranch(t *testing.T) {
 	want := []string{"GET /repos/legion/arch/git/ref/heads/infra-391%2Farchitecture Bearer ghs_installation application/vnd.github+json"}
 	if !reflect.DeepEqual(seen, want) {
 		t.Fatalf("GitHub saw %q, want %q", seen, want)
+	}
+}
+
+func TestClassicBranchProtectionReadsWhetherAClassicRuleApplies(t *testing.T) {
+	t.Parallel()
+	const rulesetsAlone = `{"name":"release/1","protected":true,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}`
+	for _, tc := range []struct {
+		name, body       string
+		protected, valid bool
+	}{
+		{"rulesets alone", rulesetsAlone, false, true},
+		{"a classic rule", strings.Replace(rulesetsAlone, `"enabled":false`, `"enabled":true`, 1), true, true},
+		{"an unprotected branch", strings.Replace(rulesetsAlone, `"protected":true`, `"protected":false`, 1), false, true},
+		{"another branch", strings.Replace(rulesetsAlone, `"release/1"`, `"main"`, 1), false, false},
+		{"no protection object", `{"name":"release/1","protected":true}`, false, false},
+		{"no enabled field", strings.Replace(rulesetsAlone, `"enabled":false,`, ``, 1), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.EscapedPath() != "/repos/acme/widgets/branches/release%2F1" {
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprint(w, tc.body)
+			})
+			got, err := client.ClassicBranchProtection(t.Context(), "ghs_installation", "acme", "widgets", "release/1")
+			if (err == nil) != tc.valid || got != tc.protected {
+				t.Fatalf("ClassicBranchProtection = %t, %v; want %t and success = %t", got, err, tc.protected, tc.valid)
+			}
+		})
+	}
+}
+
+// TestRulesetRefNameMatchesGitHubPatterns holds the shared matcher to GitHub's
+// pathname glob syntax and distinguishes an unsupported pattern from a non-match.
+func TestRulesetRefNameMatchesGitHubPatterns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		pattern, branch         string
+		isDefault, match, wrong bool
+	}{
+		{"~ALL", "topic/nested", false, true, false},
+		{"~DEFAULT_BRANCH", "trunk", true, true, false},
+		{"~DEFAULT_BRANCH", "main", false, false, false},
+		{"refs/heads/qa/*", "qa/a", false, true, false},
+		{"refs/heads/qa/*", "qa/a/b", false, false, false},
+		{"refs/heads/qa/**", "qa/a/b", false, false, false},
+		{"refs/heads/qa/**/*", "qa/a", false, true, false},
+		{"refs/heads/qa/**/*", "qa/a/b/c", false, true, false},
+		{"refs/heads/qa**/**/*", "quality/a/b", false, false, false},
+		{"refs/heads/qa**/**/*", "qa-team/a/b", false, true, false},
+		{"refs/heads/**/fix/**/x", "nested/fix/a/b/x", false, true, false},
+		{"refs/heads/qa/?", "qa/a/b", false, false, false},
+		{"refs/heads/*??", "€", false, false, false},
+		{"refs/heads/*??", "€a", false, true, false},
+		{"refs/heads/**/*[!a][!b]", "qa/€", false, false, false},
+		{"refs/heads/**/*[!a][!b]", "qa/€c", false, true, false},
+		{"refs/heads/[ab]?", "az", false, true, false},
+		{"refs/heads/[a/]x", "ax", false, true, false},
+		{"refs/heads/[a/]x", "a/x", false, false, false},
+		{"refs/heads/[!a]?", "bz", false, true, false},
+		{"refs/heads/[!a]?", "az", false, false, false},
+		{"refs/heads/[z-m]ain", "main", false, true, false},
+		{"refs/heads/[m[^]ain", "main", true, true, false},
+		{"refs/heads/[]m]ain", "main", true, true, false},
+		{"refs/heads/[]m]ain", "]ain", false, true, false},
+		{"refs/heads/[]m]ain", "xain", false, false, false},
+		{"refs/heads/[!]]*", "!]topic", false, true, false},
+		{"refs/heads/[!]]*", "]topic", false, false, false},
+		{"refs/heads/[]m/]ain", "main", true, true, false},
+		{"refs/heads/[]-a]ain", "_ain", false, false, false},
+		{"refs/heads/[]ain", "main", true, false, true},
+		{"refs/heads/[!]ain", "main", true, false, true},
+		{"refs/heads/{a,b}", "a", false, false, false},
+		{"refs/heads/{a,b}", "{a,b}", false, true, false},
+		{"refs/heads/[^a]", "b", false, false, true},
+		{`refs/heads/\*`, "main", true, false, true},
+		{"refs/heads/[", "main", true, false, true},
+		{"~UNRECOGNIZED", "main", true, false, true},
+	} {
+		c := RulesetRefNameCondition{Include: []string{tc.pattern}}
+		got, err := c.MatchesBranch(tc.branch, tc.isDefault)
+		if got != tc.match || (err != nil) != tc.wrong {
+			t.Errorf("%q against %q: matched = %t, error = %v; want %t, error = %t", tc.pattern, tc.branch, got, err, tc.match, tc.wrong)
+		}
+	}
+}
+
+// TestRulesetRefNameExclusionsCannotHideAnUnreadPattern checks that exclusions
+// override a match, but an unread pattern in either list does not yield a result.
+func TestRulesetRefNameExclusionsCannotHideAnUnreadPattern(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		include, exclude []string
+		wrong            bool
+	}{
+		{[]string{"~ALL"}, []string{"refs/heads/release/*"}, false},
+		{[]string{"~ALL", "~UNKNOWN"}, []string{"refs/heads/release/*"}, true},
+		{[]string{"refs/heads/main"}, []string{"refs/heads/["}, true},
+	} {
+		c := RulesetRefNameCondition{Include: tc.include, Exclude: tc.exclude}
+		got, err := c.MatchesBranch("release/v2", false)
+		if got || (err != nil) != tc.wrong {
+			t.Errorf("%+v: got %t, error = %v; want no match, error = %t", c, got, err, tc.wrong)
+		}
 	}
 }
 
@@ -67,8 +169,6 @@ func TestBranchMissingIsErrNoBranch(t *testing.T) {
 	}
 }
 
-// A 200 that names another ref than the branch's, or carries no 40-hex SHA, proves no branch:
-// GitHub's exact read never answers one, and the check does not trust that it cannot.
 func TestBranchRefusesAnAnswerForAnotherRef(t *testing.T) {
 	for _, tc := range []struct{ name, branch, body string }{
 		{"another branch", "infra-391", `{"ref":"refs/heads/infra-391/architecture","object":{"sha":"` + mainCommit + `","type":"commit"}}`},
@@ -91,8 +191,6 @@ func TestBranchRefusesAnAnswerForAnotherRef(t *testing.T) {
 	}
 }
 
-// Any other status is a failed read naming the status and the target, never ErrNoBranch; with no
-// App key there is no client, and Branch answers ErrNoAppKey.
 func TestBranchOtherFailures(t *testing.T) {
 	client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadGateway)
@@ -105,5 +203,62 @@ func TestBranchOtherFailures(t *testing.T) {
 	var none *Client
 	if _, err := none.Branch(context.Background(), "ghs_installation", "legion", "arch", "main"); !errors.Is(err, ErrNoAppKey) {
 		t.Fatalf("Branch without a client: err=%v, want ErrNoAppKey", err)
+	}
+}
+
+// A read the architecture import makes, refused with a status GitHub gives, carries that status as a
+// *StatusError, so the import can tell a 5xx it tries again from a refusal it records at once. The
+// text stays the one StatusText words.
+func TestTheImportsReadsCarryTheStatusGitHubRefusedThemWith(t *testing.T) {
+	t.Parallel()
+	client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+	})
+	ctx, token := context.Background(), "ghs_installation"
+	reads := map[string]func() error{
+		"CheckSource": func() error { _, err := client.CheckSource(ctx, "legion", "arch"); return err },
+		"Branch":      func() error { _, err := client.Branch(ctx, token, "legion", "arch", "main"); return err },
+		"Ref":         func() error { _, err := client.Ref(ctx, token, "legion", "arch", "main"); return err },
+		"Dir":         func() error { _, err := client.Dir(ctx, token, "legion", "arch", mainCommit, "docs", nil); return err },
+		"blob": func() error {
+			_, err := client.blob(ctx, token, client.base+"/repos/legion/arch", "docs/a.md", mainCommit)
+			return err
+		},
+	}
+	for name, read := range reads {
+		err := read()
+		status, ok := errors.AsType[*StatusError](err)
+		if !ok || status.Status != http.StatusBadGateway || !strings.Contains(err.Error(), "status 502: ") {
+			t.Errorf("%s on a 502: err=%v; want a *StatusError of 502 worded as StatusText", name, err)
+		}
+	}
+}
+
+// A token mint GitHub fails with a 5xx carries that status as a *StatusError, so a caller that
+// tries a 5xx again (the architecture import's push retry) tries the mint again. The error's text
+// stays the one StatusText words.
+func TestATokenMintGitHubFailedWithA5xxCarriesItsStatus(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /app/installations/7":
+					fmt.Fprint(w, `{"id":7,"app_slug":"dispatch-test","permissions":{"contents":"read"}}`)
+				case "POST /app/installations/7/access_tokens":
+					w.WriteHeader(status)
+					fmt.Fprint(w, `{"message":"refused"}`)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			})
+			_, err := client.Token(context.Background(), 7)
+			got, typed := errors.AsType[*StatusError](err)
+			if !typed || got.Status != status || !strings.Contains(err.Error(), fmt.Sprintf("status %d: ", status)) {
+				t.Fatalf("a mint GitHub answered %d: err=%v; want a *StatusError of %d worded as StatusText", status, err, status)
+			}
+		})
 	}
 }

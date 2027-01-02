@@ -11,27 +11,21 @@ import (
 	"time"
 )
 
-// trendFrom and trendTo are the minutes of the hour's window that the trend fits: from
-// minute 5, inclusive, past the warm-up, to minute 60, exclusive.
 const (
 	trendFrom = 5
 	trendTo   = 60
 )
 
-// trendPoint is one minute's mean of a series, by its minute index from window_start.
 type trendPoint struct {
 	minute int
 	v      float64
 }
 
-// trendFit is the ordinary least-squares line through a series' minute means: n points, their
-// mean, and the slope per hour with its 95% interval [lo, hi] (Student t, n−2 degrees of freedom).
 type trendFit struct {
 	n                   int
 	mean, slope, lo, hi float64
 }
 
-// fitTrend fits the points against their time in hours; false with fewer than 3 points.
 func fitTrend(points []trendPoint) (trendFit, bool) {
 	n := float64(len(points))
 	if len(points) < 3 {
@@ -63,12 +57,8 @@ func fitTrend(points []trendPoint) (trendFit, bool) {
 	return trendFit{n: len(points), mean: my, slope: slope, lo: slope - half, hi: slope + half}, true
 }
 
-// upward says the series trends upward: the interval's lower bound above 0, and the slope above
-// 5% of the mean per hour.
 func (f trendFit) upward() bool { return f.lo > 0 && f.slope > 0.05*f.mean }
 
-// studentT975 is the 0.975 quantile of Student's t with df degrees of freedom, the half-width
-// factor of a two-sided 95% interval: the bisection of its CDF.
 func studentT975(df float64) float64 {
 	lo, hi := 0.0, 1000.0
 	for range 100 {
@@ -82,14 +72,10 @@ func studentT975(df float64) float64 {
 	return (lo + hi) / 2
 }
 
-// studentTCDF is P(T ≤ t) for t ≥ 0 with df degrees of freedom: 1 − I_x(df/2, 1/2)/2 at
-// x = df/(df+t²).
 func studentTCDF(t, df float64) float64 {
 	return 1 - 0.5*regIncBeta(df/(df+t*t), df/2, 0.5)
 }
 
-// regIncBeta is the regularized incomplete beta function I_x(a, b), by its continued fraction
-// (betaCF) on the side of x where it converges fast.
 func regIncBeta(x, a, b float64) float64 {
 	if x <= 0 {
 		return 0
@@ -107,8 +93,6 @@ func regIncBeta(x, a, b float64) float64 {
 	return 1 - front*betaCF(1-x, b, a)/b
 }
 
-// betaCF evaluates the incomplete beta function's continued fraction by the modified Lentz
-// method.
 func betaCF(x, a, b float64) float64 {
 	const tiny = 1e-300
 	clamp := func(v float64) float64 {
@@ -136,8 +120,6 @@ func betaCF(x, a, b float64) float64 {
 	return h
 }
 
-// trendSeries is one row of TREND.md: its name, the decimals of its numbers, and its minute
-// means; why says why it has none.
 type trendSeries struct {
 	name   string
 	d      int
@@ -145,9 +127,6 @@ type trendSeries struct {
 	why    string
 }
 
-// hourSeries are the hour step's three series over minutes trendFrom to trendTo: Dispatch's cores
-// and working set from cgroup.json's minutes (a null minute is left out), and its Go heap from
-// samples.json (hourHeap).
 func hourSeries(s *curveStep) []trendSeries {
 	cores := trendSeries{name: "Dispatch cores", d: 3}
 	wset := trendSeries{name: "Dispatch working set MiB", d: 1}
@@ -171,17 +150,11 @@ func hourSeries(s *curveStep) []trendSeries {
 	return []trendSeries{cores, wset, hourHeap(s)}
 }
 
-// The names of the hour's heap series: the heap profile's in-use bytes, or an older run's
-// runtime.MemStats HeapInuse, a different metric.
 const (
 	trendHeapLive     = "Go heap live MiB (heap profile)"
 	trendHeapMemStats = "MemStats HeapInuse MiB (older run)"
 )
 
-// hourHeap is the hour step's 1-minute means of its Go heap, MiB, over the heap reads of
-// samples.json that worked and ended in the window, each in the minute it ended (sample.HeapAt):
-// the heap profile's in-use bytes, or, in an older run's samples.json (one with `heap_inuse`),
-// runtime.MemStats HeapInuse under its own name. Its why says why there are none.
 func hourHeap(s *curveStep) trendSeries {
 	heap := trendSeries{name: trendHeapLive, d: 1}
 	if s.meta == nil || s.meta.WindowStart.IsZero() {
@@ -206,7 +179,6 @@ func hourHeap(s *curveStep) trendSeries {
 	var sum [trendTo]float64
 	var n [trendTo]int
 	for _, x := range ss {
-		// An older samples.json read the heap in the sample itself: it has no heap_at.
 		at, in := x.HeapAt, x.HeapInWindow
 		if at.IsZero() {
 			at, in = x.At, x.InWindow
@@ -229,7 +201,6 @@ func hourHeap(s *curveStep) trendSeries {
 	return heap
 }
 
-// renderTrend is TREND.md over the hour steps, "" when there is none.
 func renderTrend(steps []*curveStep) string {
 	var hours []*curveStep
 	for _, s := range steps {
@@ -242,7 +213,7 @@ func renderTrend(steps []*curveStep) string {
 	}
 	var md markdown
 	md.line("# Trend over the hour\n")
-	md.line("Each row is a series of 1-minute means over minutes %d to %d of the hour step's window (minute %d inclusive to %d exclusive, past the warm-up): Dispatch's cores and working set from cgroup.json's `minutes` (a minute with a gap over %s in the cgroup samples is left out), and its Go heap from samples.json's in-window heap reads: `%s` is the heap profile's in-use bytes, a sampled estimate of the live heap; `%s` is an older run's runtime.MemStats HeapInuse, a different metric. The slope is the ordinary least-squares slope per hour with its 95%% interval (Student t, n − 2 degrees of freedom), and as a share of the series' mean per hour.\n",
+	md.line("Each row is a series of 1-minute means over minutes %d to %d of the hour step's window (minute %d inclusive to %d exclusive, past the warm-up): Dispatch's cores and working set from cgroup.json's `minutes` (of several replicas, the sum of their cores and the mean of their working sets; a minute with a gap over %s in the cgroup samples is left out), and its Go heap from samples.json's in-window heap reads: `%s` is the heap profile's in-use bytes, a sampled estimate of the live heap; `%s` is an older run's runtime.MemStats HeapInuse, a different metric. The slope is the ordinary least-squares slope per hour with its 95%% interval (Student t, n − 2 degrees of freedom), and as a share of the series' mean per hour.\n",
 		trendFrom, trendTo, trendFrom, trendTo, seconds(cgroupMaxGap), trendHeapLive, trendHeapMemStats)
 	md.line("Rule: a series is upward when the interval's lower bound is above 0 and the slope is above 5%% of the mean per hour. This is reported as measured; nothing here judges a step pass or fail.")
 	for _, s := range hours {

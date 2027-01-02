@@ -10,29 +10,28 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A root waiting for a slot while its tree's cleanup is reserved is not lost and not admitted: the
-// promotion leaves it waiting, writes no start, and a later tick admits it once the cleanup is
-// confirmed, opening the tree's next lifecycle epoch under the normalized project the claims use.
 func TestPromotionWaitsForAReservedTreeCleanupThenAdmitsTheNextEpoch(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx := context.Background()
 	const tree = "LEGION-W"
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.Open(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.ReserveCleanup(testpg.Held(t, ctx), tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatal(err)
 		}
 	})
 	seedWaiting(t, pool, tree, "A")
 	tick := func(id string) {
 		t.Helper()
-		if _, err := intake.ApplyFact(ctx, pool, "controller", id, intake.ControllerTick{}, admission); err != nil {
+		if _, err := applyRankedFact(t, ctx, pool, "controller", id, intake.ControllerTick{}, admission); err != nil {
 			t.Fatalf("tick %s: %v", id, err)
 		}
 	}
@@ -47,7 +46,7 @@ func TestPromotionWaitsForAReservedTreeCleanupThenAdmitsTheNextEpoch(t *testing.
 	}
 
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", tree, 1); err != nil {
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, ctx), tx, "legion", tree, 1); err != nil {
 			t.Fatal(err)
 		}
 	})

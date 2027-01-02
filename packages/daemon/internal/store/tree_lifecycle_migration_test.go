@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A database that admitted trees before the lifecycle barrier existed keeps them runnable: the
-// migration opens epoch one for each workflow root (under the normalized project token its claims
-// use, not the issue row's Dispatch key) and for each operator tree no workflow issue backs, and
-// binds the existing claims to it. Without that, the first relaunch of a live claim would be
-// refused as unbound and its next start as having no lifecycle. The project controller's claim
-// (0032, on no tree) opens no lifecycle and binds none, and its launch is never refused for it.
 func TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -54,9 +48,9 @@ func TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt(t *testing.T
 			t.Fatalf("lifecycle of %s = epoch %d, %s, cleanup started %t; want open epoch 1, %s", want.tree, epoch, authority, started, want.authority)
 		}
 	}
-	for _, token := range []string{"legion-legion-legion-209-implementer", "legion-legion-legion-300-architect"} {
+	for token, operator := range map[string]bool{"legion-legion-legion-209-implementer": false, "legion-legion-legion-300-architect": true} {
 		c := supervise.Claim{Token: claim.Token(token)}
-		loaded, err := store.Claims(ctx)
+		loaded, err := everyStoredClaim(ctx, store)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,8 +59,8 @@ func TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt(t *testing.T
 				c = l
 			}
 		}
-		if c.TreeEpoch != 1 {
-			t.Fatalf("claim %s after the migration is bound to epoch %d, want 1", token, c.TreeEpoch)
+		if c.OperatorTree != operator {
+			t.Fatalf("claim %s after the migrations joined the operator's tree %t, want %t", token, c.OperatorTree, operator)
 		}
 		if err := store.CheckLaunch(ctx, c); err != nil {
 			t.Fatalf("relaunch check of %s after the migration: %v", token, err)
@@ -79,7 +73,7 @@ func TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt(t *testing.T
 	if lifecycles != 0 {
 		t.Fatalf("the migration opened %d lifecycles for tree '', the controller's claim's; want none", lifecycles)
 	}
-	loaded, err := store.Claims(ctx)
+	loaded, err := everyStoredClaim(ctx, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,14 +81,14 @@ func TestTheLifecycleMigrationOpensEpochOneForTreesAdmittedBeforeIt(t *testing.T
 	if i < 0 {
 		t.Fatalf("the controller's claim is gone after the migration: %v", loaded)
 	}
-	if loaded[i].TreeEpoch != 0 {
-		t.Fatalf("the controller's claim after the migration is bound to epoch %d, want none", loaded[i].TreeEpoch)
+	if loaded[i].OperatorTree {
+		t.Fatalf("the controller's claim after the migrations joined the operator's tree, want no tree")
 	}
 	if err := store.CheckLaunch(ctx, loaded[i]); err != nil {
 		t.Fatalf("relaunch check of the controller's claim after the migration: %v", err)
 	}
 	admitted, err := store.AdmitClaim(ctx, loaded[i])
-	if err != nil || admitted.TreeEpoch != 0 {
-		t.Fatalf("admit the controller's claim: epoch %d, %v; want it written at epoch zero", admitted.TreeEpoch, err)
+	if err != nil || admitted.OperatorTree {
+		t.Fatalf("admit the controller's claim: %+v, %v; want it written in no tree", admitted, err)
 	}
 }

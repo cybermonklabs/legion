@@ -1,170 +1,455 @@
-import { afterEach, expect, test } from "bun:test";
-import { lstat, mkdir, mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
-import * as os from "node:os";
+import { expect, test } from "bun:test";
+import { closeSync, constants, openSync } from "node:fs";
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  realpath,
+  rename,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import * as path from "node:path";
-import { fillNativesCache, linkTree } from "./omp-natives";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
+import * as ompNatives from "./omp-natives";
+import { backingStages, reopenHeld, resolveBinary } from "./omp-natives";
 
-const cleanup: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  for (const undo of cleanup.splice(0).reverse()) await undo();
-});
+const directory = temporaryDirectories("omp-natives-resolve");
 
-async function scratch(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "test-omp-natives-"));
-  cleanup.push(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
+const wrapperText = `#!/bin/sh
+# agent-session omp wrapper: installed entry point
+real="$(dirname -- "$(readlink -f -- "$0")")/omp.real"
+exec "$real" "$@"
+`;
+const scriptText = '#!/bin/sh\nexec /opt/omp/bin/omp.real "$@"\n';
+const unsafe = "must name a regular executable of the same owner";
+const notCompiled = "which is not a compiled executable";
 
-/** A stand-in binary under `dir`: a script carrying the embedded natives list, in the format the
- * real binary carries it, that runs `body`. */
-async function standIn(dir: string, list: readonly string[], body: string): Promise<string> {
-  const binary = path.join(dir, "omp");
-  const header = list.map((line) => `# ${line}\n`).join("");
-  await writeFile(binary, `#!/bin/sh\n${header}${body}`, { mode: 0o755 });
-  return binary;
-}
+type File = { readonly kind: "script" | "binary"; readonly mode: number };
+const script: File = { kind: "script", mode: 0o755 };
+const binary: File = { kind: "binary", mode: 0o755 };
 
-/** The cache's name for `binary`, as the daemon's tests name it (`testbin.OMPHome`). */
-async function cacheDigest(binary: string): Promise<string> {
-  const hasher = new Bun.CryptoHasher("sha256").update(await readFile(binary));
-  return hasher.digest("hex").slice(0, 32);
-}
+const rows: readonly {
+  readonly name: string;
+  readonly linked: boolean;
+  readonly besideWrapper: File;
+  readonly beside?: File;
+  readonly takes?: "wrapper" | "entry";
+  readonly refused?: string;
+}[] = [
+  {
+    name: "a script beside the wrapper and the binary beside the entry",
+    linked: true,
+    besideWrapper: script,
+    beside: binary,
+    takes: "entry",
+  },
+  {
+    name: "the binary beside the wrapper and beside the entry",
+    linked: true,
+    besideWrapper: binary,
+    beside: binary,
+    takes: "wrapper",
+  },
+  {
+    name: "the binary beside an entry that is the wrapper",
+    linked: false,
+    besideWrapper: binary,
+    takes: "wrapper",
+  },
+  {
+    name: "a nonexecutable binary beside the wrapper and the binary beside the entry",
+    linked: true,
+    besideWrapper: { kind: "binary", mode: 0o644 },
+    beside: binary,
+    refused: unsafe,
+  },
+  {
+    name: "a script beside the wrapper and nothing beside the entry",
+    linked: true,
+    besideWrapper: script,
+    refused: notCompiled,
+  },
+  {
+    name: "a script beside the wrapper and beside the entry",
+    linked: true,
+    besideWrapper: script,
+    beside: script,
+    refused: notCompiled,
+  },
+  {
+    name: "a script beside the wrapper and a group-writable binary beside the entry",
+    linked: true,
+    besideWrapper: script,
+    beside: { kind: "binary", mode: 0o775 },
+    refused: unsafe,
+  },
+  {
+    name: "a script beside an entry that is the wrapper",
+    linked: false,
+    besideWrapper: script,
+    refused: notCompiled,
+  },
+];
 
-async function missing(file: string): Promise<boolean> {
-  return stat(file).then(
-    () => false,
-    (error: NodeJS.ErrnoException) => error.code === "ENOENT"
-  );
-}
-
-// Of eight fills that race for one binary's cache, as the six real-binary cases and a Go test
-// binary may, one runs the binary and the rest find its copy, under the name the Go tests give it;
-// each HOME on the cache's filesystem then holds that copy's inode, as a hardlink and not a
-// symlink, rather than bytes of its own, and the copy takes no write through a link. The staging
-// directory of a filler that died is gone once the cache is filled.
-test("fills racing for one binary's natives cache run it once, and each HOME links the one read-only copy", async () => {
-  const dir = await scratch();
-  const runs = path.join(dir, "runs");
-  const binary = await standIn(
-    dir,
-    ['{ variant: "default", filename: "pi_natives.test.node", size: 6 },'],
-    `echo run >>${runs}\nmkdir -p "$HOME/.omp/natives/9.9.9"\nprintf native >"$HOME/.omp/natives/9.9.9/pi_natives.test.node"\n`
-  );
-  const root = path.join(dir, "cache");
-  const cache = path.join(root, await cacheDigest(binary));
-  const dead = `${cache}.fill-dead`;
-  await mkdir(path.join(dead, "home"), { recursive: true });
-
-  const caches = await Promise.all(Array.from({ length: 8 }, () => fillNativesCache(root, binary)));
-
-  expect(new Set(caches)).toEqual(new Set([cache]));
-  expect(await readFile(runs, "utf8")).toBe("run\n");
-  expect(await missing(dead)).toBe(true);
-  const cached = await stat(path.join(cache, "9.9.9", "pi_natives.test.node"));
-  expect(cached.mode & 0o222).toBe(0);
-  for (const home of [path.join(dir, "a"), path.join(dir, "b")]) {
-    await linkTree(cache, path.join(home, ".omp", "natives"));
-    const linked = await lstat(path.join(home, ".omp", "natives", "9.9.9", "pi_natives.test.node"));
-    expect([linked.dev, linked.ino]).toEqual([cached.dev, cached.ino]);
+async function place(file: File, at: string): Promise<void> {
+  if (file.kind === "script") {
+    await writeFile(at, scriptText);
+  } else {
+    const compiled = Bun.which("true");
+    if (compiled === null)
+      throw new Error("no true command on PATH to stand for Oh My Pi's binary");
+    await copyFile(compiled, at);
   }
+  await chmod(at, file.mode);
+}
+
+for (const row of rows) {
+  test(`resolveBinary: ${row.name}`, async () => {
+    const wrapperDir = directory("wrapper");
+    const entryDir = directory("entry");
+    const wrapper = path.join(wrapperDir, "omp");
+    await writeFile(wrapper, wrapperText);
+    await chmod(wrapper, 0o755);
+    await place(row.besideWrapper, `${wrapper}.real`);
+    let entry = wrapper;
+    if (row.linked) {
+      entry = path.join(entryDir, "omp");
+      await symlink(wrapper, entry);
+    }
+    if (row.beside !== undefined) await place(row.beside, path.join(entryDir, "omp.real"));
+    const resolving = resolveBinary(entry);
+    if (row.refused !== undefined) {
+      await expect(resolving).rejects.toThrow(row.refused);
+      return;
+    }
+    const dir = await realpath(row.takes === "entry" ? entryDir : wrapperDir);
+    expect(await resolving).toBe(path.join(dir, "omp.real"));
+  });
+}
+
+const unsafeRows: readonly {
+  readonly name: string;
+  readonly wrapperMode: number;
+  readonly backing?: { readonly at: "file" | "link" | "directory"; readonly mode: number };
+}[] = [
+  { name: "missing backing file", wrapperMode: 0o755 },
+  { name: "symlink backing file", wrapperMode: 0o755, backing: { at: "link", mode: 0o755 } },
+  { name: "directory backing file", wrapperMode: 0o755, backing: { at: "directory", mode: 0o755 } },
+  { name: "group-writable backing file", wrapperMode: 0o755, backing: { at: "file", mode: 0o775 } },
+  { name: "nonexecutable backing file", wrapperMode: 0o755, backing: { at: "file", mode: 0o644 } },
+  { name: "world-writable wrapper", wrapperMode: 0o757, backing: { at: "file", mode: 0o755 } },
+];
+
+for (const row of unsafeRows) {
+  test(`resolveBinary refuses an installation: ${row.name}`, async () => {
+    const wrapperDir = directory("wrapper");
+    const entryDir = directory("entry");
+    const wrapper = path.join(wrapperDir, "omp");
+    await writeFile(wrapper, wrapperText);
+    await chmod(wrapper, row.wrapperMode);
+    const backing = `${wrapper}.real`;
+    if (row.backing?.at === "directory") {
+      await mkdir(backing);
+      await chmod(backing, row.backing.mode);
+    } else if (row.backing !== undefined) {
+      const file = row.backing.at === "link" ? `${backing}.target` : backing;
+      await place({ kind: "binary", mode: row.backing.mode }, file);
+      if (file !== backing) await symlink(file, backing);
+    }
+    const entry = path.join(entryDir, "omp");
+    await symlink(wrapper, entry);
+    await place(binary, path.join(entryDir, "omp.real"));
+    const resolving = resolveBinary(entry);
+    if (row.backing === undefined) {
+      await expect(resolving).rejects.toMatchObject({ cause: { code: "ENOENT" } });
+    } else {
+      await expect(resolving).rejects.toThrow(unsafe);
+    }
+  });
+}
+
+for (const row of [
+  {
+    name: "a script beside the wrapper and a binary in the lexical parent",
+    besideWrapper: script,
+    takes: "entry",
+  },
+  {
+    name: "the binary beside the wrapper and no lexical parent",
+    besideWrapper: binary,
+    takes: "wrapper",
+  },
+] as const) {
+  test(`resolveBinary resolves a link in the entry path before the .. after it: ${row.name}`, async () => {
+    const root = directory("dotdot");
+    const wrapperDir = path.join(root, "wrapper");
+    const entryDir = path.join(root, "physical", "bin");
+    const lexical = path.join(root, "lexical");
+    const nested = path.join(root, "physical", "nested");
+    for (const dir of [wrapperDir, entryDir, nested, lexical])
+      await mkdir(dir, { recursive: true });
+    await symlink(nested, path.join(lexical, "link"));
+    const wrapper = path.join(wrapperDir, "omp");
+    await writeFile(wrapper, wrapperText);
+    await chmod(wrapper, 0o755);
+    await place(row.besideWrapper, `${wrapper}.real`);
+    await symlink(wrapper, path.join(entryDir, "omp"));
+    await place(binary, path.join(entryDir, "omp.real"));
+    if (row.takes === "entry") {
+      await mkdir(path.join(lexical, "bin"));
+      await place(binary, path.join(lexical, "bin", "omp.real"));
+    }
+    const entry = `${path.join(lexical, "link")}/../bin/omp`;
+    const dir = await realpath(row.takes === "entry" ? entryDir : wrapperDir);
+    expect(await resolveBinary(entry)).toBe(path.join(dir, "omp.real"));
+  });
+}
+
+async function linkedInstall(first: File = binary, second: File = binary) {
+  const wrapper = path.join(await realpath(directory("repair-wrapper")), "omp");
+  const entry = path.join(await realpath(directory("repair-entry")), "omp");
+  await writeFile(wrapper, wrapperText, { mode: 0o755 });
+  await symlink(wrapper, entry);
+  await place(first, `${wrapper}.real`);
+  await place(second, `${entry}.real`);
+  return { entry, backing: `${wrapper}.real`, fallback: `${entry}.real` };
+}
+
+function errorCode(error: unknown): unknown {
+  if (!(error instanceof Error)) return undefined;
+  return (error as NodeJS.ErrnoException).code ?? errorCode(error.cause);
+}
+
+const normalStages = ["lstat", "held", "read", "final"];
+const executeOnlyStages = ["lstat", "held", "final"];
+const replaced = "changed while it was checked";
+const permissionMode = { kind: "binary", mode: 0o111 } as const;
+
+for (const row of [
+  { name: "execute-only", stages: executeOnlyStages, permission: true },
+  {
+    name: "execute-only-swap-after-hold",
+    stages: executeOnlyStages,
+    permission: true,
+    refuses: replaced,
+  },
+  { name: "readable", stages: normalStages },
+  { name: "stable", stages: normalStages },
+  { name: "replace-link", stages: ["lstat"], refuses: replaced },
+  { name: "replace-file", stages: ["lstat"], refuses: replaced },
+  { name: "execute-only-replaced", stages: ["lstat"], permission: true, refuses: replaced },
+  { name: "replace-fifo", stages: ["lstat"], refuses: replaced },
+  { name: "swap-after-hold", stages: normalStages, refuses: replaced },
+  { name: "swap-back-after-hold", stages: normalStages },
+  { name: "denied-readable", stages: ["lstat", "held"], permissionError: true },
+  { name: "unreadable-second", permission: true, permissionError: true },
+] as const) {
+  test.skipIf("permission" in row && process.geteuid?.() === 0)(
+    `resolver repair: ${row.name}`,
+    async () => {
+      const second = row.name === "unreadable-second";
+      const firstFile = second ? script : "permission" in row ? permissionMode : binary;
+      const { entry, backing, fallback } = await linkedInstall(
+        firstFile,
+        second ? permissionMode : binary
+      );
+      const original = `${backing}.original`;
+      const stages: string[] = [];
+      const fallbackStages: string[] = [];
+      let dataError: unknown;
+      const before = await lstat(backing, { bigint: true });
+      if ("permission" in row) {
+        const executable = second ? fallback : backing;
+        expect(Bun.spawnSync([executable]).exitCode).toBe(0);
+        expect(
+          errorCode(
+            await Promise.resolve()
+              .then(() => closeSync(openSync(executable, "r")))
+              .catch((error: unknown) => error)
+          )
+        ).toBe("EACCES");
+      }
+      if (row.name === "readable") {
+        await chmod(backing, 0o111);
+        await chmod(backing, 0o755);
+      }
+      backingStages.observe = async (stage, candidate) => {
+        if (stage === "identity") return;
+        if (candidate === fallback) {
+          fallbackStages.push(stage);
+          return;
+        }
+        expect(candidate).toBe(backing);
+        stages.push(stage);
+        if (stage === "lstat" && row.name === "replace-link") {
+          await rename(backing, original);
+          await symlink(original, backing);
+          const followed = await stat(backing, { bigint: true });
+          expect([followed.dev, followed.ino]).toEqual([before.dev, before.ino]);
+          expect(
+            errorCode(
+              await Promise.resolve()
+                .then(() => closeSync(openSync(backing, constants.O_RDONLY | constants.O_NOFOLLOW)))
+                .catch((error: unknown) => error)
+            )
+          ).toBe("ELOOP");
+        } else if (
+          (stage === "lstat" &&
+            (row.name === "replace-file" || row.name === "execute-only-replaced")) ||
+          (stage === "held" && row.name === "execute-only-swap-after-hold")
+        ) {
+          await rename(backing, original);
+          await place(firstFile, backing);
+          expect((await lstat(backing, { bigint: true })).ino).not.toBe(before.ino);
+        } else if (stage === "lstat" && row.name === "replace-fifo") {
+          await rename(backing, original);
+          expect(Bun.spawnSync(["mkfifo", backing]).exitCode).toBe(0);
+        } else if (
+          stage === "held" &&
+          (row.name === "swap-after-hold" || row.name === "swap-back-after-hold")
+        ) {
+          await rename(backing, original);
+          await place(script, backing);
+        } else if (stage === "read" && row.name === "swap-back-after-hold") {
+          await rename(backing, `${backing}.script`);
+          await rename(original, backing);
+        }
+      };
+      if (row.name === "denied-readable") {
+        backingStages.openData = () =>
+          Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" }));
+      } else if (row.name === "execute-only-swap-after-hold") {
+        backingStages.openData = async (fd, candidate) => {
+          try {
+            return await reopenHeld(fd, candidate);
+          } catch (error) {
+            dataError = error;
+            throw error;
+          }
+        };
+      }
+      try {
+        let resolution = resolveBinary(entry);
+        if (row.name === "replace-fifo") {
+          let answered = false;
+          const answer = resolution.finally(() => {
+            answered = true;
+          });
+          resolution = settled(
+            "the resolver's answer for a FIFO put in place of omp.real",
+            answer
+          ).catch((error: unknown) => {
+            // The resolver has not answered: with Bun 1.4.4, main's resolver holds the FIFO open
+            // for reading and waits for bytes that no writer sends. Opening the FIFO for writing
+            // and closing it again ends that read with no bytes; ENXIO means no reader holds it.
+            // The wait's own error stays the thrown one; a failed writer open is added to it.
+            if (!answered) {
+              try {
+                closeSync(openSync(backing, constants.O_WRONLY | constants.O_NONBLOCK));
+              } catch (opened) {
+                if (errorCode(opened) !== "ENXIO") {
+                  const gaveUp = error instanceof Error ? error.message : String(error);
+                  throw new Error(
+                    `${gaveUp}; the writer open that would release it failed: ${String(opened)}`,
+                    {
+                      cause: error,
+                    }
+                  );
+                }
+              }
+            }
+            throw error;
+          });
+        }
+        if ("refuses" in row) {
+          await expect(resolution).rejects.toThrow(row.refuses);
+        } else if ("permissionError" in row) {
+          const error = await resolution.catch((error: unknown) => error);
+          expect(errorCode(error)).toBe("EACCES");
+          if (second) {
+            expect(String(error)).toContain(fallback);
+            expect(String(error)).not.toContain("/proc/self/fd/");
+          }
+        } else {
+          expect(await resolution).toBe(backing);
+        }
+        if (row.stages !== undefined) expect(stages).toEqual([...row.stages]);
+        if (!second) expect(fallbackStages).toEqual([]);
+        if (row.name === "execute-only-swap-after-hold") {
+          expect(errorCode(dataError)).toBe("EACCES");
+        }
+      } finally {
+        delete backingStages.observe;
+        delete backingStages.openData;
+      }
+    }
+  );
+}
+
+for (const blocked of [true, false]) {
+  test.skipIf(blocked && process.geteuid?.() === 0)(
+    `resolver repair: ${blocked ? "blocked" : "searchable"}-dotdot`,
+    async () => {
+      const root = await realpath(directory("repair-dotdot"));
+      const denied = path.join(root, "blocked");
+      const entry = path.join(root, "omp");
+      await mkdir(denied, { mode: blocked ? 0o600 : 0o700 });
+      await writeFile(entry, wrapperText, { mode: 0o755 });
+      await place(binary, `${entry}.real`);
+      const raw = `${denied}/../omp`;
+      try {
+        expect((await stat(path.resolve(raw))).isFile()).toBe(true);
+        if (blocked) {
+          expect(errorCode(await stat(raw).catch((error: unknown) => error))).toBe("EACCES");
+          expect(errorCode(await resolveBinary(raw).catch((error: unknown) => error))).toBe(
+            "EACCES"
+          );
+        } else {
+          expect((await stat(raw)).isFile()).toBe(true);
+          expect(await resolveBinary(raw)).toBe(`${entry}.real`);
+        }
+      } finally {
+        await chmod(denied, 0o700);
+      }
+    }
+  );
+}
+
+test("resolver repair: plain-entry", async () => {
+  const entry = path.join(await realpath(directory("repair-plain")), "omp");
+  await place(binary, entry);
+  expect(await resolveBinary(entry)).toBe(entry);
 });
 
-// A HOME on another filesystem than the cache (a TMPDIR on a data disk, the cache under $HOME)
-// cannot take a hardlink: link(2) fails with EXDEV. Its native is then a symlink to the cached
-// file, which the HOME reads whole with no byte of its own. The case makes link(2) fail as it does
-// across filesystems, so it holds that branch on any machine; a link that fails for another reason
-// still fails the HOME.
-test("a HOME on another filesystem than the cache holds a symlink to the cached native", async () => {
-  const dir = await scratch();
-  const cache = path.join(dir, "cache");
-  const cached = path.join(cache, "9.9.9", "pi_natives.test.node");
-  await mkdir(path.dirname(cached), { recursive: true });
-  await writeFile(cached, "native", { mode: 0o500 });
-  const failing = (code: string) => async () => {
-    throw Object.assign(new Error(`${code}: link`), { code });
+test("resolver repair: full-width identity", () => {
+  const same = { dev: 1n, ino: 9007199254740992n };
+  const diff = { dev: 1n, ino: 9007199254740993n };
+  expect(Number(same.ino)).toBe(Number(diff.ino));
+  expect(ompNatives.sameIdentity(same, diff)).toBe(false);
+  expect(ompNatives.sameIdentity(same, { ...same })).toBe(true);
+});
+
+test("resolver repair: resolver compares bigint identities", async () => {
+  const { entry, backing } = await linkedInstall();
+  const types: string[] = [];
+  backingStages.observe = (stage, candidate, detail) => {
+    if (stage !== "identity") return;
+    expect(candidate).toBe(backing);
+    types.push(
+      typeof detail?.snap.ino,
+      typeof detail?.held.ino,
+      typeof detail?.snap.dev,
+      typeof detail?.held.dev
+    );
   };
-
-  const natives = path.join(dir, "home", ".omp", "natives");
-  await linkTree(cache, natives, failing("EXDEV"));
-  const home = path.join(natives, "9.9.9", "pi_natives.test.node");
-  expect((await lstat(home)).isSymbolicLink()).toBe(true);
-  expect(await readlink(home)).toBe(cached);
-  expect(await readFile(home, "utf8")).toBe("native");
-
-  await expect(
-    linkTree(cache, path.join(dir, "other", ".omp", "natives"), failing("EACCES"))
-  ).rejects.toThrow("EACCES: link");
-});
-
-// A binary that writes only one of the variants it embeds, which the pin does, is a whole fill. A
-// file that is not what the binary embeds at its embedded size is not, however it got there. The
-// stand-in writes its native short on the first run and whole after.
-test("a fill holding a file short of its embedded size caches nothing, and the next whole one is cached", async () => {
-  const dir = await scratch();
-  const runs = path.join(dir, "runs");
-  const binary = await standIn(
-    dir,
-    [
-      '{ variant: "modern", filename: "pi_natives.test-modern.node", size: 6 },',
-      '{ variant: "baseline", filename: "pi_natives.test-baseline.node", size: 8 },',
-    ],
-    `natives="$HOME/.omp/natives/9.9.9"\nmkdir -p "$natives"\n` +
-      `if [ -e ${runs} ]; then printf modern >"$natives/pi_natives.test-modern.node"; ` +
-      `else printf mod >"$natives/pi_natives.test-modern.node"; fi\necho run >>${runs}\n`
-  );
-  const root = path.join(dir, "cache");
-  const cache = path.join(root, await cacheDigest(binary));
-
-  await expect(fillNativesCache(root, binary)).rejects.toThrow(
-    "embeds pi_natives.test-modern.node at 6 bytes, but extracted it at 3"
-  );
-  expect(await missing(cache)).toBe(true);
-  expect(await fillNativesCache(root, binary)).toBe(cache);
-  expect(await missing(path.join(cache, "9.9.9", "pi_natives.test-modern.node"))).toBe(false);
-});
-
-// A file under natives that is not a native the binary embeds is refused by its name. Oh My Pi
-// writes each native to a `.tmp.<pid>.<uuid>` file and renames it once whole, so a write that failed
-// and whose cleanup failed too leaves that file in place of its native.
-test("a fill holding a leftover temporary file caches nothing", async () => {
-  const dir = await scratch();
-  const binary = await standIn(
-    dir,
-    ['{ variant: "default", filename: "pi_natives.test.node", size: 6 },'],
-    `natives="$HOME/.omp/natives/9.9.9"\nmkdir -p "$natives"\n` +
-      `printf nat >"$natives/pi_natives.test.node.tmp.1.2"\n`
-  );
-  const root = path.join(dir, "cache");
-
-  await expect(fillNativesCache(root, binary)).rejects.toThrow(
-    "extracted pi_natives.test.node.tmp.1.2 under"
-  );
-  expect(await missing(path.join(root, await cacheDigest(binary)))).toBe(true);
-});
-
-// A fill that writes nothing at all, as a failed write and its cleanup leave it.
-test("a fill whose extraction writes no native caches nothing", async () => {
-  const dir = await scratch();
-  const binary = await standIn(
-    dir,
-    ['{ variant: "default", filename: "pi_natives.test.node", size: 6 },'],
-    `mkdir -p "$HOME/.omp/natives/9.9.9"\n`
-  );
-  const root = path.join(dir, "cache");
-
-  await expect(fillNativesCache(root, binary)).rejects.toThrow("extracted no native under");
-  expect(await missing(path.join(root, await cacheDigest(binary)))).toBe(true);
-});
-
-// With no embedded list, every file an extraction holds would be refused by name anyway, so
-// refusing first fails with a precise message and never runs the binary to extract about 125 MiB.
-test("a binary that lists no embedded natives is refused before it runs", async () => {
-  const dir = await scratch();
-  const runs = path.join(dir, "runs");
-  const binary = await standIn(dir, [], `echo run >>${runs}\n`);
-
-  await expect(fillNativesCache(path.join(dir, "cache"), binary)).rejects.toThrow(
-    "lists no embedded natives"
-  );
-  expect(await missing(runs)).toBe(true);
+  try {
+    expect(await resolveBinary(entry)).toBe(backing);
+    expect(types).toEqual(["bigint", "bigint", "bigint", "bigint"]);
+  } finally {
+    delete backingStages.observe;
+  }
 });

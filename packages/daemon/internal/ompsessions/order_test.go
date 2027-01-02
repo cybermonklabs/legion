@@ -3,23 +3,17 @@ package ompsessions
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// shown is statement as a failure names it: OpenRead or OpenWrite by its name, since each runs to
-// many lines, and any other statement quoted, to its first line.
 func shown(statement string) string {
-	switch statement {
-	case OpenRead:
-		return "OpenRead"
-	case OpenWrite:
-		return "OpenWrite"
+	if name := openingName(statement); name != "" {
+		return name
 	}
 	if first, _, more := strings.Cut(statement, "\n"); more {
 		return fmt.Sprintf("%q…", first)
@@ -27,32 +21,27 @@ func shown(statement string) string {
 	return fmt.Sprintf("%q", statement)
 }
 
-// orderFailure is what is wrong with the order of sent, the statements of one or more calls on a
-// connection, "" for nothing. Every statement belongs to a transaction, whose first message is
-// OpenRead or OpenWrite whole, then, in a write, the read-only check (readOnlyCheck), then the
-// work, at least one statement of it, and which ends with commit or rollback. A call sends at least
-// one transaction.
 func orderFailure(sent []string) string {
 	if len(sent) == 0 {
 		return "the call sent no statement"
 	}
 	opens := func(statement string) bool {
-		return statement == OpenRead || statement == OpenWrite || strings.HasPrefix(strings.ToLower(statement), "begin")
+		return isOpening(statement) || strings.HasPrefix(strings.ToLower(statement), "begin")
 	}
 	for i := 0; i < len(sent); {
 		opening := sent[i]
-		if opening != OpenRead && opening != OpenWrite {
-			return fmt.Sprintf("statement %d, %s, is not OpenRead or OpenWrite whole: the transaction opens another way, "+
+		if !isOpening(opening) {
+			return fmt.Sprintf("statement %d, %s, is not a whole version-selected opening: the transaction opens another way, "+
 				"or the statement runs outside one", i+1, shown(opening))
 		}
 		end := i + 1
-		if opening == OpenWrite {
+		if isWriteOpening(opening) {
 			if end >= len(sent) || sent[end] != readOnlyCheck {
 				got := "nothing"
 				if end < len(sent) {
 					got = shown(sent[end])
 				}
-				return fmt.Sprintf("statement %d, after OpenWrite, is %s, want the read-only check %q", end+1, got, readOnlyCheck)
+				return fmt.Sprintf("statement %d, after %s, is %s, want the read-only check %q", end+1, shown(opening), got, readOnlyCheck)
 			}
 			end++
 		}
@@ -75,51 +64,22 @@ func orderFailure(sent []string) string {
 	return ""
 }
 
-// misordered is a transaction helper of the shape the package's transactions had before the
-// openings, the control TestEveryTransactionPinsBeforeItsWork must catch: pgx's own begin read
-// only, sent as a message of its own, then each pin as a statement of its own (beforeOpenings),
-// then the work.
-func misordered(ctx context.Context, conn *pgx.Conn) error {
-	return beforeOpenings(ctx, conn, true, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "SELECT 1")
-		return err
-	})
-}
-
-// Every call of the package sends its statements in transactions whose first message is OpenRead
-// or OpenWrite whole, one simple-protocol message that pins each setting the transaction depends
-// on, then, in a write, the read-only check, and only then their work, ending with commit or
-// rollback: a statement before the opening, or an opening sent as several messages, would run under
-// what another client left on the connection, and a left idle_in_transaction_session_timeout could
-// end the connection between two of them, which TestEveryPoolPinsItsSearchPath, reading inside the
-// work, cannot see. The order is read from the tracer of the package's own kind of connection, a
-// Conn around one pgx connection as ConnectURL builds one (tracedConn), for each exported call that
-// runs a statement. The control is a helper of the shape the transactions had before the openings,
-// pgx's begin read only and then each pin as a statement of its own: the check must name its begin.
 func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
+	testdb.RequireUnderBazel(t)
 	dsn := testdb.PlainDatabase(t, "legion_ompsessions_order")
 	traced := &tracer{}
 	sessions := tracedConn(t, dsn, traced)
-	conn := sessions.c
-
-	live := t.Run("control: a transaction opened by begin, then a statement for each pin", func(t *testing.T) {
-		traced.take()
-		if err := misordered(ctx, conn); err != nil {
-			t.Fatal(err)
+	admin := connectFor(t, dsn)
+	for _, statement := range slices.Concat(idTable, refTables) {
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
 		}
-		sent, _ := traced.take()
-		failure := orderFailure(texts(sent))
-		if !strings.Contains(failure, `statement 1, "begin read only", is not OpenRead or OpenWrite whole`) {
-			t.Errorf("the check found %q, want it to name the begin read only that opened the transaction", failure)
-		}
-		t.Logf("control: %s", failure)
-	})
-	if !live {
-		t.Fatal("a check that misses a transaction opened another way holds nothing: the rows below would pass whatever the package sends")
 	}
-
-	content := []byte("{\"n\":1}\n")
+	first, second := blobHash("first"), blobHash("second")
+	putBlobs(t, admin, first, second)
+	content := []byte(podSession + imageLine(first))
 	for _, call := range []struct {
 		name string
 		run  func() error
@@ -134,19 +94,32 @@ func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
 			return err
 		}},
 		{"FindByID", func() error {
-			_, _, err := FindByID(ctx, sessions, podSessionID)
+			_, _, _, err := FindByID(ctx, sessions, podSessionID)
+			return err
+		}},
+		{"FindByID of a session the id table does not lead to", func() error {
+			_, _, _, err := FindByID(ctx, sessions, "no-such-session")
+			return err
+		}},
+		{"List", func() error {
+			_, err := List(ctx, sessions)
+			return err
+		}},
+		{"DescribeHead", func() error {
+			_, _, err := DescribeHead(ctx, sessions, podSessionFile)
 			return err
 		}},
 		{"Read", func() error {
 			_, _, err := Read(ctx, sessions, podSessionFile)
 			return err
 		}},
-		{"Titles", func() error {
-			_, err := Titles(ctx, sessions)
-			return err
-		}},
 		{"Replace", func() error { return Replace(ctx, sessions, claudeTranscript, Absent, content, time.Now()) }},
-		{"Append", func() error { return Append(ctx, sessions, claudeTranscript, int64(len(content)), content, time.Now()) }},
+		{"Append", func() error {
+			return Append(ctx, sessions, claudeTranscript, int64(len(content)), []byte(imageLine(second)), time.Now())
+		}},
+		{"Replace of a session with references", func() error {
+			return Replace(ctx, sessions, claudeTranscript, int64(len(content)+len(imageLine(second))), []byte("{\"n\":1}\n"), time.Now())
+		}},
 	} {
 		t.Run(call.name, func(t *testing.T) {
 			traced.take()

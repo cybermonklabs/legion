@@ -2,23 +2,52 @@ package events
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// EventCursorCheck reads the newest event's id (0 when the log is empty) and the created_at of the
-// event at cursor (nil when no row holds it): a reader of the log by a global id cursor compares
-// them with what it read for its cursor to tell an event log that was reset (EventLogWasReset).
-// Its readers are the event stream relay (api's resetCursor), an events subscription (api's
-// feedEvents, through eventSubscriptionCheck, which reads the same two in a statement of its own)
-// and the keyword fill (textversions), each with its own cursor.
-//
-// Both come from one statement, so they describe one log. A `truncate events restart identity`
-// (e2e/seed.ts) takes an ACCESS EXCLUSIVE lock, and a statement holds its ACCESS SHARE lock on
-// events until it ends, so the reset lands wholly before or wholly after this read. Read as two
-// statements, a reset committing between them answered with the old log's newest id and no row at
-// the cursor: the relay then took the old log's head for the new log's and ended the generation
-// opened after the reset as a second reset.
-func EventCursorCheck(ctx context.Context, q Queryer, cursor int64) (maxID int64, cursorAt *time.Time, err error) {
+var eventLogIdentitySQL = store.StorageIdentity{
+	Tables: []string{"public.events", "public.events_id_seq"},
+}.SQL()
+
+var eventLogIdentityQuery = `select ` + eventLogIdentitySQL
+
+// EventLogIdentity answers the identity of the event log that stands now, and an error where it is
+// not known. A reader that takes several statements reads it before and after them: a reset gives the
+// log a new identity and none comes back, so where the two are equal, each statement read that log.
+func EventLogIdentity(ctx context.Context, q store.Queryer) (string, error) {
+	var log string
+	if err := q.QueryRow(ctx, eventLogIdentityQuery).Scan(&log); err != nil {
+		return "", err
+	}
+	return log, knownEventLog(log)
+}
+
+// OnLog is query with the identity of the log that it read as its last column. Query reads events
+// and names their ids id. The rows come in id order, and a query that finds none answers one row
+// that holds the identity alone.
+// One statement tells of one log: it locks events before it takes its snapshot and until it ends,
+// so no truncate falls between, and the identity is empty where the files that the snapshot shows
+// are no longer the current ones, as after a reset beside the statement that restarted the ids.
+func OnLog(query string) string {
+	return `
+		select stored.*, log.identity
+		from (select ` + eventLogIdentitySQL + ` as identity) log
+		left join (` + query + `) stored on true
+		order by stored.id
+	`
+}
+
+func knownEventLog(log string) error {
+	if log == "" {
+		return errors.New("the event log's identity is not known: its storage is changing, or is not permanent")
+	}
+	return nil
+}
+
+func EventCursorCheck(ctx context.Context, q store.Queryer, cursor int64) (maxID int64, cursorAt *time.Time, err error) {
 	if err := q.QueryRow(ctx, `
 		select coalesce((select max(id) from events), 0), (select created_at from events where id = $1)
 	`, cursor).Scan(&maxID, &cursorAt); err != nil {
@@ -27,13 +56,6 @@ func EventCursorCheck(ctx context.Context, q Queryer, cursor int64) (maxID int64
 	return maxID, cursorAt, nil
 }
 
-// EventLogWasReset is whether the event log was reset under a reader's cursor, from what
-// EventCursorCheck read for it (maxID, cursorAt) and what the reader read when it moved there (at):
-// a log whose newest id is below the cursor, or whose row at the cursor is gone or carries another
-// created_at: a log reset and refilled past it, as e2e/seed.ts does between browser scenarios by
-// deleting its rows and restarting its ids (`truncate events restart identity` does the same). The
-// cursor is always an existing row's id, or 0 before the first, so until a reset the row at it
-// carries the created_at the reader read.
 func EventLogWasReset(cursor int64, at time.Time, maxID int64, cursorAt *time.Time) bool {
 	return maxID < cursor || (cursor > 0 && (cursorAt == nil || !cursorAt.Equal(at)))
 }

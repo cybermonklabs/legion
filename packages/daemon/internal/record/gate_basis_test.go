@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// basisOf is the approved basis of ancestor's document at version, registered at registered: what
-// a root's architect registers when the ancestor holds a person's approval of that version.
 func basisOf(ancestor string, version int, registered time.Time) GateBasis {
 	return GateBasis{
 		Issue: ancestor, ArtifactID: "artifact-" + ancestor, Version: version,
@@ -26,13 +24,8 @@ func basisOf(ancestor string, version int, registered time.Time) GateBasis {
 	}
 }
 
-// A step a basis opened reads open to every reader of whether a step is open, with no rule of
-// their own: GateOpen, the tree's gate and its first opening. The waiting line's moment for that
-// opening is the daemon's own time of the registration (k1 of dispatch://INFRA-3320), never a
-// zero time, since the basis's approval is a place in the ancestor's event log and the step
-// records no approval of its own; a step a person opened keeps the moment of that approval, and
-// the tree's moment is the later of its steps'.
 func TestABasisOpeningTakesTheRegistrationsMomentInTheLine(t *testing.T) {
+	t.Parallel()
 	registered := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
 	approvedAt := registered.Add(-2 * time.Hour)
 	closed := DesignGate{Issue: "LEGION-208", Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 4}
@@ -49,7 +42,6 @@ func TestABasisOpeningTakesTheRegistrationsMomentInTheLine(t *testing.T) {
 		t.Fatalf("the tree's moment = %v, want the daemon's time of the registration %v, never zero", got, registered)
 	}
 
-	// PutGate lights EverOpened from GateOpen; read here as the store reads it.
 	opened.EverOpened = GateOpen(opened)
 	criteria := DesignGate{Issue: "LEGION-208", Step: DesignStepCriteria, ArtifactID: "artifact-criteria", LatestVersion: 2,
 		ApprovedVersion: new(2), ApprovedMark: EventMark{Seq: 12, At: approvedAt}, EverOpened: true}
@@ -62,8 +54,6 @@ func TestABasisOpeningTakesTheRegistrationsMomentInTheLine(t *testing.T) {
 		t.Fatalf("the two-step tree's moment = %v, want the later of the person's approval %v and the registration %v", got, approvedAt, registered)
 	}
 
-	// A new version of the root's own document ends the basis: the step reads closed, gives the
-	// line no moment, and still reads as having opened once in this generation.
 	newer := CloseBasis(opened)
 	newer.LatestVersion = 5
 	closedTree := TreeGate{Rows: map[DesignStep]DesignGate{DesignStepSpec: newer}}
@@ -75,11 +65,8 @@ func TestABasisOpeningTakesTheRegistrationsMomentInTheLine(t *testing.T) {
 	}
 }
 
-// The transitions keep a person's approval apart while a basis stands, and fall back to it, or
-// to none, never to the version the basis opened (R2, R3). A step a person's approval holds open
-// at its latest version stays on that approval. Each ancestor a basis opens the step on is one it
-// rests on for the generation, and a pending wait rests on its ancestor only while it waits.
 func TestTheBasisTransitionsKeepThePersonsApprovalApart(t *testing.T) {
+	t.Parallel()
 	registered := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
 	personal := EventMark{Seq: 9, At: registered.Add(-48 * time.Hour)}
 	earlier := DesignGate{Issue: "LEGION-208", Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 4,
@@ -95,10 +82,6 @@ func TestTheBasisTransitionsKeepThePersonsApprovalApart(t *testing.T) {
 	if !slices.Equal(opened.RestsOn, []string{"LEGION-100"}) || !opened.RestsOnIssue("LEGION-100") || opened.RestsOnIssue("LEGION-101") {
 		t.Fatalf("the open step rests on %q, want LEGION-100 alone", opened.RestsOn)
 	}
-	// OpenOnBasis takes the gate by value, so only what it shares with the gate it was given could
-	// be written through: the approved version, through its pointer, and the rests, through the
-	// slice's backing array. A gate whose rests have room to grow, opened once on each of two other
-	// ancestors, shows the second: the first opening still rests on its own ancestor, not the second's.
 	if *earlier.ApprovedVersion != 2 {
 		t.Fatalf("the transition wrote through the approved version of the gate it was given: %#v", earlier)
 	}
@@ -125,15 +108,12 @@ func TestTheBasisTransitionsKeepThePersonsApprovalApart(t *testing.T) {
 		t.Fatalf("a step with no person's approval falls back to %#v, want none, never the version the basis opened", never)
 	}
 
-	// A second basis on another ancestor keeps the approval the first kept, and the step rests on
-	// both ancestors.
 	again := OpenOnBasis(opened, basisOf("LEGION-101", 5, registered.Add(time.Minute)))
 	if again.KeptPerson == nil || again.KeptPerson.Version != 2 || !slices.Equal(again.RestsOn, []string{"LEGION-100", "LEGION-101"}) ||
 		!again.RestsOnIssue("LEGION-101") || !again.RestsOnIssue("LEGION-100") {
 		t.Fatalf("the step opened again on another ancestor = %#v, want the kept approval of version 2 and both rests", again)
 	}
 
-	// A person's approval at the latest version outranks any basis.
 	personOpen := DesignGate{Issue: "LEGION-210", ArtifactID: "artifact-210", LatestVersion: 4, ApprovedVersion: new(4), ApprovedMark: personal}
 	if got := OpenOnBasis(personOpen, basisOf("LEGION-100", 3, registered)); !reflect.DeepEqual(got, personOpen) {
 		t.Fatalf("a basis over a step a person opened = %#v, want the step left on the person's approval", got)
@@ -142,8 +122,6 @@ func TestTheBasisTransitionsKeepThePersonsApprovalApart(t *testing.T) {
 		t.Fatalf("a pending basis over a step a person opened = %#v, want the step left on the person's approval", got)
 	}
 
-	// A pending step stays closed on the person's approval it holds, rests on its ancestor while
-	// it waits, and leaves no rest when the wait ends without opening.
 	pending := PendOnBasis(earlier, basisOf("LEGION-102", 3, registered), "ask-1")
 	if !pending.PendingOnBasis() || pending.OnBasis() || GateOpen(pending) || pending.Basis.Pending.Ask != "ask-1" ||
 		pending.Basis.Approval != (EventMark{}) || pending.Basis.Approver != "" || pending.KeptPerson != nil {
@@ -172,12 +150,50 @@ func TestTheBasisTransitionsKeepThePersonsApprovalApart(t *testing.T) {
 	}
 }
 
-// The gate carries its basis, the person's approval it keeps apart and the ancestors it rests on
-// through the store, and the three reads find a step by its basis document, by the request it
-// waits on and by an ancestor it rests on, across trees. rests_on only grows: a write that carries
-// none takes nothing away. A basis is written whole or refused, and a row a release before the
-// basis moved reads as that move's end of the basis.
+func TestAGateWaitsOnASeedOnlyWhereEachFieldMatches(t *testing.T) {
+	t.Parallel()
+	registered := time.Date(2026, 11, 14, 6, 0, 0, 123456000, time.UTC)
+	root := DesignGate{Issue: "LEGION-208", Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 4}
+	pending := PendOnBasis(root, basisOf("LEGION-100", 4, registered), "ask-1")
+	seed := PendingBasisSeed{Step: DesignStepSpec, ArtifactID: "artifact-208", BasisArtifactID: "artifact-LEGION-100", BasisVersion: 4,
+		Ask: "ask-1", Generation: 1, RegisteredAt: registered.In(time.FixedZone("UTC+2", 2*60*60))}
+	if !pending.WaitsOnSeed(seed) {
+		t.Fatalf("the pending step %#v waits on no seed of its own fields %#v, want it to wait", pending, seed)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(*PendingBasisSeed)
+	}{
+		{"another document of the root's", func(s *PendingBasisSeed) { s.ArtifactID = "artifact-209" }},
+		{"another document of the ancestor's", func(s *PendingBasisSeed) { s.BasisArtifactID = "artifact-LEGION-101" }},
+		{"another version", func(s *PendingBasisSeed) { s.BasisVersion = 5 }},
+		{"another request", func(s *PendingBasisSeed) { s.Ask = "ask-2" }},
+		{"another registration", func(s *PendingBasisSeed) { s.RegisteredAt = registered.Add(time.Microsecond) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := seed
+			tc.change(&changed)
+			if pending.WaitsOnSeed(changed) {
+				t.Fatalf("the pending step %#v waits on the seed %#v, want not: the seed names %s", pending, changed, tc.name)
+			}
+		})
+	}
+
+	for name, gate := range map[string]DesignGate{
+		"a step a person's answer of the request opened": OpenPendingBasis(pending, EventMark{Seq: 60, At: registered.Add(time.Hour)}, "user:bob"),
+		"a step whose wait ended":                        EndPendingBasis(pending),
+		"a step open on an approved basis":               OpenOnBasis(root, basisOf("LEGION-100", 4, registered)),
+		"a step with no basis":                           root,
+	} {
+		if gate.WaitsOnSeed(seed) {
+			t.Errorf("%s %#v waits on the seed %#v, want not: it waits on no request", name, gate, seed)
+		}
+	}
+}
+
 func TestTheGateRoundTripsItsBasis(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -200,13 +216,12 @@ func TestTheGateRoundTripsItsBasis(t *testing.T) {
 
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, key := range []string{"LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211"} {
-			must(t, records.PutIssue(ctx, tx, issue(key)))
+			must(t, writeIssue(ctx, tx, records, issue(key)))
 		}
 		for _, gate := range []DesignGate{open, pending, elsewhere, plain} {
 			must(t, records.PutGate(ctx, tx, gate))
 		}
 	})
-	// Each row reads back with its basis counted once, the one a new row carries.
 	openBack, pendingBack, elsewhereBack := open, pending, elsewhere
 	openBack.EverOpened = true
 	openBack.BasisMoves, pendingBack.BasisMoves, elsewhereBack.BasisMoves = 1, 1, 1
@@ -244,14 +259,11 @@ func TestTheGateRoundTripsItsBasis(t *testing.T) {
 		}
 	})
 
-	// The open step's basis closes and the pending step's wait ends: the one still rests on
-	// LEGION-100, the other no longer does, and neither is found by the ancestor's document.
 	inTx(t, st, func(tx pgx.Tx) {
 		closed := CloseBasis(read(tx, "LEGION-208"))
 		closed.LatestVersion = 5
 		must(t, records.PutGate(ctx, tx, closed))
 		must(t, records.PutGate(ctx, tx, EndPendingBasis(read(tx, "LEGION-209"))))
-		// A write that carries no rest, as a stale copy would, keeps it.
 		carriesNone := read(tx, "LEGION-208")
 		carriesNone.RestsOn = nil
 		must(t, records.PutGate(ctx, tx, carriesNone))
@@ -295,13 +307,8 @@ func TestTheGateRoundTripsItsBasis(t *testing.T) {
 	})
 }
 
-// A step rests on every ancestor a basis of its generation opened it on (R8), not on the first
-// alone: a root that opened its step on a far ancestor's approval and then registered on a nearer
-// ancestor's newly approved document rests on both once the step closes. The transitions keep each
-// rest, and so does the store, whose writes come from a registration that builds the step afresh,
-// carrying only the ancestor it opens the step on; the read of the gates resting on either finds
-// the step.
 func TestAStepRestsOnEachAncestorABasisOpenedItOn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -316,7 +323,7 @@ func TestAStepRestsOnEachAncestorABasisOpenedItOn(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	issue.Tree, issue.Phase, issue.Status = "LEGION-208", phase.Admitted, "in_progress"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutGate(ctx, tx, far))
 		must(t, records.PutGate(ctx, tx, OpenOnBasis(fresh, basisOf("LEGION-150", 2, registered.Add(time.Hour)))))
 		gates, err := records.GatesOf(ctx, tx, "LEGION-208")
@@ -341,12 +348,8 @@ func TestAStepRestsOnEachAncestorABasisOpenedItOn(t *testing.T) {
 	})
 }
 
-// The row counts each write that moves its basis and no other (DesignGate.BasisMoves): a new
-// row with no basis starts at zero; a pending basis set on it, the person's approval answering its
-// request, another ancestor's basis registered over it and its end each add one. A write of the
-// same basis again, with another reason and registration time, adds nothing, and neither does a
-// write of no basis over a row that holds none.
 func TestTheGateCountsEachMoveOfItsBasis(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -359,7 +362,7 @@ func TestTheGateCountsEachMoveOfItsBasis(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	issue.Tree, issue.Phase, issue.Status = "LEGION-208", phase.Admitted, "in_progress"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		for _, write := range []struct {
 			what string
 			gate DesignGate
@@ -385,14 +388,8 @@ func TestTheGateCountsEachMoveOfItsBasis(t *testing.T) {
 	})
 }
 
-// A release before the basis names none of its columns, so a move it makes of a step a basis
-// opened leaves the basis behind. This release reads such a row as that move's end of the basis,
-// as its own rule would have made it: a newer version falls back to the person's kept approval,
-// never to the version the basis opened; a changes request clears the approval; a person's
-// approval stands as the person's. A pending step a person's approval opened has ended its wait.
-// The earlier release counts nothing in basis_moves, so the row reads back with the one basis
-// its first write carried.
 func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -420,7 +417,7 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
 				issue := issueFixture(key)
 				issue.Phase = phase.Admitted
-				must(t, records.PutIssue(ctx, tx, issue))
+				must(t, writeIssue(ctx, tx, records, issue))
 				must(t, records.PutGate(ctx, tx, open))
 				if _, err := tx.Exec(ctx, tc.moved, key); err != nil {
 					t.Fatalf("move the step as an earlier release does: %v", err)
@@ -440,7 +437,7 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			issue := issueFixture(key)
 			issue.Phase = phase.Admitted
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, writeIssue(ctx, tx, records, issue))
 			must(t, records.PutGate(ctx, tx, PendOnBasis(DesignGate{Issue: key, Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 4},
 				basisOf("LEGION-100", 3, registered), "ask-1")))
 			if _, err := tx.Exec(ctx, `update design_gates set approved_version = 4, approved_seq = 50 where issue = $1`, key); err != nil {
@@ -453,15 +450,11 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 			if got := SpecGate(gates); !reflect.DeepEqual(got, &want) {
 				t.Fatalf("the pending step a person's approval opened reads back as %#v, want %#v", got, want)
 			}
-			// Its basis_issue still names LEGION-100, which the store's condition selects on, but
-			// the step as read rests on nothing.
 			resting, err := records.GatesRestingOn(ctx, tx, "LEGION-100")
 			must(t, err)
 			if len(resting) != 0 {
 				t.Fatalf("the gates resting on LEGION-100 = %#v, want none: the step's wait ended", resting)
 			}
-			// Its basis_artifact_id still names LEGION-100's document, but the step as read is no
-			// step on that document, standing or pending.
 			byDocument, err := records.GatesForBasisArtifact(ctx, tx, "artifact-LEGION-100")
 			must(t, err)
 			if len(byDocument) != 0 {
@@ -471,10 +464,8 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 	})
 }
 
-// The ancestor an issue's spec is a view on is the record's: PutIssue stores it and every read
-// behind issueColumns gives it back, and a write that carries none, as a registration that found
-// no ancestor to be a view on makes, takes it away.
 func TestStoreRoundTripsTheAncestorAnIssueIsAViewOn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -482,7 +473,7 @@ func TestStoreRoundTripsTheAncestorAnIssueIsAViewOn(t *testing.T) {
 	view.Phase, view.ViewOf = phase.Admitted, "LEGION-100"
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, view))
+		must(t, writeIssue(ctx, tx, records, view))
 		got, err := records.Issue(ctx, tx, view.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &view) {
@@ -497,7 +488,7 @@ func TestStoreRoundTripsTheAncestorAnIssueIsAViewOn(t *testing.T) {
 	none := view
 	none.ViewOf = ""
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, none))
+		must(t, writeIssue(ctx, tx, records, none))
 		got, err := records.Issue(ctx, tx, none.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &none) {

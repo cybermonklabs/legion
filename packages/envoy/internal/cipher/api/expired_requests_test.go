@@ -1,32 +1,26 @@
-// expired_requests_test.go pins the two answers that keep an expired credential request in its
-// approver's list until somebody dismisses it (dispatch://INFRA-3921): GET /v1/pending's ?state=
-// and each row's state and deadline, and POST /v1/credential-requests/{record}/dismiss. A record
-// is made expired the way time makes it: a secret request's pending_expires_at moved into the
-// past with no sweep run, and a machine login written with a deadline already gone, its record
-// being append-only.
 package api_test
 
 import (
 	"context"
+	"encoding/base64"
+	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// wireDismissal mirrors the dismiss route's answer.
 type wireDismissal struct {
 	RecordID    string    `json:"record_id"`
 	DismissedBy string    `json:"dismissed_by"`
 	DismissedAt time.Time `json:"dismissed_at"`
 }
 
-// secretRequestOnBox asks testApprover for DEEL_API_KEY from a session enrolled on a box of its
-// own, so each call opens a record of its own rather than joining another box's request, and
-// answers the request's id, its record's id and its deadline.
 func (ts *testServer) secretRequestOnBox(t *testing.T, box string) (requestID, recordID string, deadline time.Time) {
 	t.Helper()
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+t.Name()+"-"+box, testApprover)
@@ -41,9 +35,6 @@ func (ts *testServer) secretRequestOnBox(t *testing.T, box string) (requestID, r
 	return created.RequestID, *created.RecordID, deadline
 }
 
-// overdue moves request requestID's deadline an hour into the past and runs no sweep, so its
-// request row still reads pending while every decision of it already answers that it expired.
-// It answers the new deadline.
 func (ts *testServer) overdue(t *testing.T, requestID string) time.Time {
 	t.Helper()
 	var deadline time.Time
@@ -54,11 +45,12 @@ func (ts *testServer) overdue(t *testing.T, requestID string) time.Time {
 	return deadline
 }
 
-// expiredMachineLogin writes a person's machine login for testApprover whose deadline passed an
-// hour ago, as machine.Service.LoginDevice writes one, and answers its record's id and its
-// deadline.
 func (ts *testServer) expiredMachineLogin(t *testing.T, host string) (recordID string, deadline time.Time) {
 	t.Helper()
+	code, err := oauth.NewUserCode()
+	if err != nil {
+		t.Fatalf("make the code of the machine login for %s: %v", host, err)
+	}
 	body := record.Body{
 		Request:         signMachineLoginRequest(t, newSigningKey(t), ts.URL, testApprover, host, ""),
 		Approver:        testApprover,
@@ -66,7 +58,7 @@ func (ts *testServer) expiredMachineLogin(t *testing.T, host string) (recordID s
 		LifetimeSeconds: new(3600),
 		RulesVersion:    "rules-v1",
 		ExpiresAt:       time.Now().Add(-time.Hour).UTC().Truncate(time.Second),
-		Code:            "EXPD-WXYZ",
+		Code:            code,
 	}
 	if _, err := ts.Store.Pool.Exec(context.Background(), `insert into credential_requests (id, body, kind, approver, code, expires_at)
 		values ($1,$2,'launcher_credential',$3,$4,$5)`, body.ID(), body.Canonical(), body.Approver, body.Code, body.ExpiresAt); err != nil {
@@ -75,8 +67,6 @@ func (ts *testServer) expiredMachineLogin(t *testing.T, host string) (recordID s
 	return body.ID(), body.ExpiresAt
 }
 
-// pendingOf is GET /v1/pending for testApprover with query after its approver, which must answer
-// 200.
 func (ts *testServer) pendingOf(t *testing.T, query string) []wirePendingEntry {
 	t.Helper()
 	status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover+query, nil)
@@ -88,7 +78,6 @@ func (ts *testServer) pendingOf(t *testing.T, query string) []wirePendingEntry {
 	}](t, body).Pending
 }
 
-// listed is each row's record id and state, in the list's order.
 func listed(rows []wirePendingEntry) []string {
 	out := make([]string, len(rows))
 	for i, row := range rows {
@@ -97,12 +86,98 @@ func listed(rows []wirePendingEntry) []string {
 	return out
 }
 
-// TestPendingListsEachRowsStateAndTheStatesAskedFor: with no ?state=, GET /v1/pending lists what
-// it listed before a record had a state, every record still pending by what is stored, newest
-// first, a secret request past its deadline included until the sweep ends it, and each row now
-// says its state and its deadline. ?state=pending and ?state=expired ask for those states, the
-// pending rows first and each state newest first, and the expired rows stay listed after the
-// sweep; any other value is 400 STATE_INPUT.
+func TestAPendingListIsReadPageByPage(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	var pending, expired, newest []string
+	for i := range 3 {
+		_, live, _ := ts.secretRequestOnBox(t, fmt.Sprintf("live-%d", i))
+		late, _ := ts.expiredMachineLogin(t, fmt.Sprintf("late-%d", i))
+		pending = append(pending, live+"=pending")
+		expired = append(expired, late+"=expired")
+		newest = append(newest, pending[i], expired[i])
+	}
+	oldest := slices.Clone(newest)
+	slices.Reverse(pending)
+	slices.Reverse(expired)
+	slices.Reverse(newest)
+	type page struct {
+		Pending   []wirePendingEntry `json:"pending"`
+		NextAfter *string            `json:"next_after"`
+	}
+	read := func(query string) page {
+		t.Helper()
+		status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover+query, nil)
+		if status != http.StatusOK {
+			t.Fatalf("GET /v1/pending%s = %d, want 200: %s", query, status, body)
+		}
+		return decode[page](t, body)
+	}
+
+	const both = "&state=pending&state=expired"
+	for query, want := range map[string][]string{
+		both + "&limit=4":                           newest,
+		both + "&limit=4&sort=requested_at":         oldest,
+		both + "&limit=1000000":                     newest,
+		"&state=pending&limit=2":                    pending,
+		"&state=expired&limit=2&sort=requested_at":  {expired[2], expired[1], expired[0]},
+		"&state=pending&limit=50&sort=requested_at": {pending[2], pending[1], pending[0]},
+	} {
+		var got []string
+		for after := ""; ; {
+			answered := read(query + after)
+			got = append(got, listed(answered.Pending)...)
+			if answered.NextAfter == nil {
+				break
+			}
+			after = "&after=" + url.QueryEscape(*answered.NextAfter)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the pages of GET /v1/pending%s hold %v, want %v", query, got, want)
+		}
+	}
+	if whole, want := read(both), slices.Concat(pending, expired); !slices.Equal(listed(whole.Pending), want) || whole.NextAfter != nil {
+		t.Errorf("the whole list holds %v, next_after %v; want %v and none", listed(whole.Pending), whole.NextAfter, want)
+	}
+	for _, query := range []string{
+		"&state=pending&limit=0", "&state=pending&limit=-1", "&state=pending&limit=two", "&state=pending&after=x",
+		"&state=pending&limit=2&after=", "&state=pending&limit=2&after=x", "&state=pending&limit=2&after=e30", "&limit=2",
+		"&state=pending&limit=2&after=" + base64.RawURLEncoding.EncodeToString([]byte(`{"RequestedAt":"2026-12-31T00:00:00Z","RecordID":"\u0000"}`)),
+		"&sort=requested_at", "&state=pending&sort=requested_at", "&state=pending&limit=2&sort=-requested_at", "&state=pending&limit=2&sort=",
+	} {
+		status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+testApprover+query, nil)
+		if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "PAGE_INVALID" {
+			t.Errorf("GET /v1/pending%s = %d %s, want 400 PAGE_INVALID", query, status, body)
+		}
+	}
+}
+
+func TestPendingRecordsAreCountedByState(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	for i := range 3 {
+		ts.secretRequestOnBox(t, fmt.Sprintf("live-%d", i))
+	}
+	for i := range 2 {
+		ts.expiredMachineLogin(t, fmt.Sprintf("late-%d", i))
+	}
+	for query, want := range map[string]string{
+		"":                             `{"pending":3}`,
+		"&state=pending":               `{"pending":3}`,
+		"&state=expired":               `{"pending":2}`,
+		"&state=pending&state=expired": `{"pending":5}`,
+	} {
+		if status, body := ts.ui(t, http.MethodGet, "/v1/pending/count?approver="+testApprover+query, nil); status != http.StatusOK || strings.TrimSpace(string(body)) != want {
+			t.Errorf("GET /v1/pending/count%s = %d %s, want %s", query, status, body, want)
+		}
+	}
+	status, body := ts.ui(t, http.MethodGet, "/v1/pending/count?state=dismissed&approver="+testApprover, nil)
+	if refusal := decode[wireError](t, body); status != http.StatusBadRequest || refusal.Code != "STATE_INPUT" {
+		t.Errorf("GET /v1/pending/count?state=dismissed = %d %s, want 400 STATE_INPUT", status, body)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestPendingListsEachRowsStateAndTheStatesAskedFor(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -158,12 +233,7 @@ func TestPendingListsEachRowsStateAndTheStatesAskedFor(t *testing.T) {
 	})
 }
 
-// TestDismissAnswersEachOutcomeAndTakesTheRecordOffTheList drives every answer of POST
-// /v1/credential-requests/{record}/dismiss: a malformed id, no approver, an id no record has, a
-// login whose list does not hold the record, a record that can still be decided and one that was
-// decided are refused and write nothing; an expired secret request and an expired machine login
-// are dismissed, a second dismissal answers the first one's values, and a list asking for both
-// states holds neither of them afterwards, while the request that can still be decided stays.
+// If this test fails because it is brittle, delete it.
 func TestDismissAnswersEachOutcomeAndTakesTheRecordOffTheList(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

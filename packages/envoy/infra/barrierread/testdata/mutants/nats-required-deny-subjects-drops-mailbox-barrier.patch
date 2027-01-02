@@ -1,0 +1,16 @@
+# nats-required-deny-subjects-drops-mailbox-barrier: the list of subjects every static user must be refused (core.RequiredDenySubjects) drops the mailbox stream's barrier, so both reads pass a user that can publish it.
+# package: ./infra/barrierread/
+# must fail: TestABroadCustomAllowPassesOnlyWithCompleteDenies/missing-mailbox-barrier
+# must fail: TestTheStepReadChecksTheExpectedRender/missing-mailbox-barrier
+# must fail: TestTheReadRefusesAStaticUserThatCanPublishABarrier
+--- a/packages/envoy/infra/core/protected.go
++++ b/packages/envoy/infra/core/protected.go
+@@ -15,7 +15,7 @@
+ // each stream of role mail (natsgrant.RoleMailBarriers). Only the held operator publishes a barrier.
+ // Each call returns a list of its own.
+ func RequiredDenySubjects() []string {
+-	return slices.Concat([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, natsgrant.FlowControlDenyForms(), natsgrant.RoleMailBarriers())
++	return slices.Concat([]string{bus.NotificationsHoldBarrier}, natsgrant.FlowControlDenyForms(), natsgrant.RoleMailBarriers())
+ }
+ 
+ // AdmittedRequiredDenySubjects is each required subject (RequiredDenySubjects) that publish admits,

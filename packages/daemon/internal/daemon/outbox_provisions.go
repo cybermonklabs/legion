@@ -5,41 +5,15 @@ import (
 	"sync"
 )
 
-// provisionConcurrency is how many workspace checkouts the outbox's provisions run at once
-// (provisionLocks.slot, workspace.Request.CheckoutSlot). Under tmux each provision checks out the
-// issue's whole working copy on the daemon's host — one project's repository is 80,975 files and
-// 1.5 GB, about 20 s to check out on a loaded build host — and a daemon that takes over a project's
-// store provisions a workspace for every claim it relaunches, hundreds at once, which one at a time
-// takes hours. The checkouts write only their own directories and run side by side
-// (workspace.Request.StoreLock); sixteen keep a host's disk busy without a few hundred writers
-// contending for it. Only the checkout takes a place: the rest of a provision is ordered by its
-// repository's store lock, and a provision that waited on that lock while it held a place would
-// keep every other repository's checkouts waiting behind it. The clone and fetch under each store
-// lock are one at a time per repository and unbounded across repositories, on purpose: a project
-// works in a handful of repositories, each fetch brings two branches, and a bound shared across
-// repositories would bring back the cross-repository wait the place's position removed.
 const provisionConcurrency = 16
 
-// provisionLocks orders the outbox's workspace provisions and removals. At most
-// provisionConcurrency checkouts run at once (slot). Provisions and removals of one issue take
-// turns (issues, by workspace directory): two launches that both found a workspace missing or not
-// checked out provision it once, and a removal never runs under its issue's provision. Each
-// repository's shared clone has one store lock (stores, by clone directory), which
-// workspace.Provision holds for every command on the clone but the checkout, and workspace.Remove
-// for every step but the delete of the workspace's files. A provision takes its issue's turn, then
-// its store lock, and lets the lock go before it waits for a checkout place; a removal takes its
-// issue's turn, then its store lock. Nothing that holds a place waits on a store lock or a turn,
-// and nothing that holds a store lock waits on a turn or a place, so no two wait on each other.
-// The zero value is ready to use.
 type provisionLocks struct {
 	mu     sync.Mutex
 	slots  chan struct{}
 	issues keyedLocks
-	stores keyedLocks
+	stores cloneLocks
 }
 
-// slot waits for one of the provisionConcurrency checkout places, or for ctx to end, and returns
-// the release of the place it took: a workspace.Request's CheckoutSlot.
 func (p *provisionLocks) slot(ctx context.Context) (func(), error) {
 	p.mu.Lock()
 	if p.slots == nil {
@@ -55,22 +29,36 @@ func (p *provisionLocks) slot(ctx context.Context) (func(), error) {
 	}
 }
 
-// keyedLocks is one mutex per key, kept only while someone holds or awaits it. The zero value is
-// ready to use.
 type keyedLocks struct {
 	mu    sync.Mutex
 	locks map[string]*keyedLock
 }
 
-// keyedLock is one key's mutex and the number of its current users.
 type keyedLock struct {
-	sync.Mutex
-	users int
+	mu     sync.Mutex
+	users  int
+	across sync.Locker
 }
 
-// take is key's mutex, not locked, and the release that ends this use of it: once a key's last
-// user releases it, the key's entry goes.
+func (l *keyedLock) Lock() {
+	l.mu.Lock()
+	if l.across != nil {
+		l.across.Lock()
+	}
+}
+
+func (l *keyedLock) Unlock() {
+	if l.across != nil {
+		l.across.Unlock()
+	}
+	l.mu.Unlock()
+}
+
 func (k *keyedLocks) take(key string) (*keyedLock, func()) {
+	return k.takeAcross(key, nil)
+}
+
+func (k *keyedLocks) takeAcross(key string, across func(key string) sync.Locker) (*keyedLock, func()) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.locks == nil {
@@ -79,6 +67,9 @@ func (k *keyedLocks) take(key string) (*keyedLock, func()) {
 	lock := k.locks[key]
 	if lock == nil {
 		lock = &keyedLock{}
+		if across != nil {
+			lock.across = across(key)
+		}
 		k.locks[key] = lock
 	}
 	lock.users++
@@ -89,4 +80,10 @@ func (k *keyedLocks) take(key string) (*keyedLock, func()) {
 			delete(k.locks, key)
 		}
 	}
+}
+
+type cloneLocks struct{ keyedLocks }
+
+func (c *cloneLocks) take(clone string, across func(clone string) sync.Locker) (*keyedLock, func()) {
+	return c.takeAcross(clone, across)
 }

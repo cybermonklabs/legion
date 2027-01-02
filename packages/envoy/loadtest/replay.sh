@@ -1,36 +1,63 @@
-# shellcheck shell=bash
-# replay.sh: the LINUX replay's own stack.sh commands (README.md), sourced by stack.sh, which
-# dispatches them and documents them in its header. Not executable.
-#
-# It holds replay-seed-patch-check and replay-seed (the seed build at REPLAY_COMMIT, the work
-# Dispatch still owes, the dump and its parts), replay-manifest, replay-get (the manifest's parts,
-# the bundle, the restored seed template), replay-prepare and its prepared templates, and the
-# `reset --replay` that resets database dispatch from one (cmd_reset_replay). Its functions call
-# stack.sh's own helpers (sql, spawn, start_dispatch, build_dispatch_at, loadgen) and common.sh's
-# (die, note, sha256_of, joined_sha256, and the part download and bundle verify that cluster.sh
-# shares with it: replay_fetch_parts, replay_get_bundle), which bash resolves when called, so stack.sh
-# sources it before it defines them; its top-level constants read $here and $ROOT, which stack.sh
-# sets before the source line. $here, $ROOT, $BIN, $LOGS, $PGBIN, base_env and BUILT_TREE (set by
-# build_dispatch_at) are stack.sh's (SC2154).
+#!/usr/bin/env bash
 # shellcheck disable=SC2154
 
-# The LINUX replay's seed: Dispatch at production's commit on 2026-10-26 (newest migration 0114,
-# no cmd/dispatch/pprof.go), with the allocation-free len16 patch unless --stock, on its own database.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1:-} in
+    -h | --help)
+      cat <<'EOF'
+replay.sh: the LINUX replay's commands. stack.sh sources this file and runs each command as
+`stack.sh <command>`; `stack.sh --help` says more of each.
+
+  replay.sh -h | --help
+      Print this help.
+  stack.sh replay-seed-patch-check BUNDLE_DIR
+      Build Dispatch at the replay seed's commit with replay-seed-len16.patch and run the patch's
+      tests (TestLen16Seed) with every *.md under BUNDLE_DIR as the corpus.
+  stack.sh replay-seed --bundle DIR [--keys-file FILE] [--stock] [--resume] [--out DIR] [-- ARGS]
+      The seed of the bundle, made by Dispatch at 35efd326 on database dispatch_replay_build,
+      dumped into 24 MiB parts beside its seed.meta.json.
+        --bundle DIR      the bundle, loadgen replay-fetch's directory; required
+        --keys-file FILE  seed only the issues FILE lists; the others become placeholders
+        --stock           build Dispatch without replay-seed-len16.patch
+        --resume          keep dispatch_replay_build and go on from a killed seed
+        --out DIR         where the parts and seed.meta.json go (default $LOADTEST_ROOT/replay-seed)
+        -- ARGS           the arguments after -- go to loadgen replay-seed as given
+  stack.sh replay-manifest --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N] > MANIFEST
+      Print a replay manifest (schema 1).
+        --bundle-pack FILE  loadgen replay-pack's JSON; required
+        --bundle DIR        the bundle, for its bundle.meta.json; required
+        --seed-dir DIR      replay-seed's --out, for its seed.meta.json; without it "seed" is null
+        --part-version N    the version of every part (default 1)
+  stack.sh replay-get [--manifest FILE] [--from-dir DIR]
+      The manifest's parts under $LOADTEST_ROOT/replay/parts, each checked against its sha256, the
+      bundle unpacked and verified, and the seed dump restored once into the template
+      dispatch_replay_seed. LOADTEST_REPLAY_ISSUE names the issue the parts are file artifacts of.
+        --manifest FILE  the manifest (default replay-2026-10-26.json)
+        --from-dir DIR   copy each part from DIR instead of downloading it
+  stack.sh replay-prepare
+      This build's replay template dispatch_replay_<key>, made from dispatch_replay_seed.
+  stack.sh reset --replay [LOG]
+      Reset the stack from this build's replay template and start Dispatch, its log to LOG.
+EOF
+      exit 0
+      ;;
+    *)
+      echo "replay.sh: stack.sh runs these commands: stack.sh <command>; replay.sh --help lists them" >&2
+      exit 2
+      ;;
+  esac
+fi
+
 REPLAY_COMMIT=35efd326b66aea9ee2476396dabab7f7685fdbf3
 REPLAY_MIGRATION=114
 REPLAY_PATCH=$here/replay-seed-len16.patch
 REPLAY_DB=dispatch_replay_build
-# The replay's inputs (replay-get) and templates (replay-prepare, reset --replay): the manifest
-# that names the bundle's and the seed dump's parts, the restored seed's template database and how
-# many prepared templates are kept. The manifest names no Dispatch issue: the parts are file
-# artifacts of an issue the operator names in LOADTEST_REPLAY_ISSUE, which replay-get requires.
 REPLAY_MANIFEST=$here/replay-2026-10-26.json
 REPLAY_DIR=$ROOT/replay
 REPLAY_SEED_DB=dispatch_replay_seed
 REPLAY_KEEP=3
 BUNDLE_META=bundle.meta.json
 
-# ---- the LINUX replay's seed -------------------------------------------------------------------------
 
 cmd_replay_seed_patch_check() {
   [ $# -eq 1 ] || die "usage: stack.sh replay-seed-patch-check BUNDLE_DIR"
@@ -41,32 +68,28 @@ cmd_replay_seed_patch_check() {
   mkdir -p -- "$BIN" "$LOGS"
   build_dispatch_at "$REPLAY_COMMIT" "$BIN/dispatch-seed" "$REPLAY_PATCH"
   local log=$LOGS/replay-seed-patch-check.log status=0
-  note "go test ./internal/dispatch/pmdoc -run TestLen16Seed in $BUILT_TREE, corpus $bundle; log $log"
+  note "go test -tags testhooks ./internal/dispatch/pmdoc -run TestLen16Seed in $BUILT_TREE, corpus $bundle; log $log"
   (cd -- "$BUILT_TREE" && GOWORK=off GOTOOLCHAIN=local LOADTEST_LEN16_CORPUS=$bundle \
-    go test ./internal/dispatch/pmdoc -run 'TestLen16Seed' -count=1 -v) >"$log" 2>&1 || status=$?
+    go test -tags testhooks ./internal/dispatch/pmdoc -run 'TestLen16Seed' -count=1 -v) >"$log" 2>&1 || status=$?
   grep -E 'len16 corpus:|^(--- |ok |FAIL|PASS)' -- "$log" || true
   ((status == 0)) || die "the len16 patch's tests failed (exit $status); see $log"
   note "the len16 patch's tests pass"
 }
 
-# has_table DB TABLE: TABLE exists in DB. Postgres resolves every table a statement names before it
-# runs, so the existence check is a query of its own.
 has_table() { [ "$(sql "$1" "select to_regclass('public.$2') is not null")" = t ]; }
 
-# owe WHAT COUNT: owed_work's tally.
 owe() {
   OWED=$((OWED + $2))
   (($2 == 0)) || OWED_WHAT+="${OWED_WHAT:+, }$2 $1"
 }
 
-# owed_work DB: sets OWED to the number of rows of work Dispatch still owes in DB and OWED_WHAT to
-# what they are, each table read only when it exists. At 0114 the settle timer is in memory, but every
-# durable document update writes a doc_settlements_pending row and settlement deletes it.
 owed_work() {
   local db=$1 n
   OWED=0
   OWED_WHAT=""
-  if has_table "$db" events; then
+  if has_table "$db" event_delivery; then
+    owe "unpublished events" "$(sql "$db" 'select count(*) from public.event_delivery where published_at is null')"
+  elif has_table "$db" events; then
     owe "unpublished events" "$(sql "$db" 'select count(*) from public.events where published_at is null')"
   fi
   if has_table "$db" comment_deliveries; then
@@ -79,7 +102,7 @@ owed_work() {
     owe "pending document settlements" "$(sql "$db" 'select count(*) from public.doc_settlements_pending')"
   fi
   if has_table "$db" document_block_versions; then
-    n=$(sql "$db" 'select count(*) from public.document_block_versions where version is null')
+    n=$(sql "$db" "select count(*) from public.document_block_versions where version is null${BLOCK_INDEX_SKIP:-}")
     owe "unversioned document blocks" "$n"
   fi
   if has_table "$db" block_grammar_owed; then
@@ -87,17 +110,13 @@ owed_work() {
   fi
 }
 
-# cpu_ticks PID: the process's utime + stime, in clock ticks.
 cpu_ticks() {
   local stat fields
   stat=$(cat -- "/proc/$1/stat") || return 1
   read -ra fields <<<"${stat##*) }"
-  # After "pid (comm) ", utime and stime are the 12th and 13th fields.
   printf '%s\n' "$((fields[11] + fields[12]))"
 }
 
-# wait_quiet DB LOG: wait until Dispatch owes no work in DB (within 1800 s), then until it uses less
-# than 0.05 cores over 30 s (within 900 s), then read the owed work again. Sets QUIET_SECONDS.
 wait_quiet() {
   local db=$1 log=$2 started=$SECONDS deadline
   note "waiting for Dispatch to owe no work in $db"
@@ -118,7 +137,6 @@ wait_quiet() {
     before=$(cpu_ticks "$pid")
     sleep 30
     after=$(cpu_ticks "$pid") || die "Dispatch exited before it went idle; see $log"
-    # Below 0.05 cores over 30 s: fewer than 1.5 s of CPU, 2 * ticks < 3 * CLK_TCK.
     if ((2 * (after - before) < 3 * clk)); then
       break
     fi
@@ -129,17 +147,6 @@ wait_quiet() {
   ((OWED == 0)) || die "Dispatch went idle yet owes $OWED_WHAT; see $log"
   QUIET_SECONDS=$((SECONDS - started))
   note "Dispatch is quiet after $QUIET_SECONDS s"
-}
-
-# pg_tool NAME: the Postgres client NAME of the stack's own Postgres (pgserver), else the system's.
-pg_tool() {
-  if [ -x "$PGBIN/$1" ]; then
-    printf '%s\n' "$PGBIN/$1"
-  elif [ -x "/usr/bin/$1" ]; then
-    printf '%s\n' "/usr/bin/$1"
-  else
-    die "no $1: neither $PGBIN/$1 nor /usr/bin/$1 exists"
-  fi
 }
 
 cmd_replay_seed() {
@@ -175,8 +182,9 @@ cmd_replay_seed() {
   mkdir -p -- "$out"
   out=$(cd -- "$out" && pwd -P)
   need_stack
+  need_postgres
   local p
-  for p in postgres nats listener; do
+  for p in nats listener; do
     running "$p" || die "$p is not running; stack.sh start first"
   done
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh stop dispatch first"
@@ -219,8 +227,6 @@ cmd_replay_seed() {
   [ "$migration" = "$REPLAY_MIGRATION" ] ||
     die "database $REPLAY_DB is at migration '$migration', not $REPLAY_MIGRATION; refusing to dump it"
 
-  # The seed's check (loadgen replay-check-seed) with the bundle and keys file it seeded: no dump
-  # unless it passed. Its file goes beside the dump as seed-check.json and into seed.meta.json.
   local check_file=$ROOT/tmp/seed-check.json check_args=(replay-check-seed -bundle "$bundle" -db "$REPLAY_DB")
   [ -z "$keys" ] || check_args+=(-keys-file "$keys")
   rm -f -- "$check_file"
@@ -232,12 +238,10 @@ cmd_replay_seed() {
   cp -- "$check_file" "$out/seed-check.json"
   note "replay-check-seed passed: $(jq -c '{documents, anchor_rules, sign_flipped}' "$check_file")"
 
-  # pg_dump's custom format under each compression; pgserver's 16.2 is built without zstd and
-  # refuses those, which is logged and skipped. The smallest is kept.
   local name dump_log=$LOGS/replay-seed-dump.log candidates=() spec file best="" best_bytes=0 best_spec="" i=0
   name=linux-replay-seed-$(printf '%04d' "$REPLAY_MIGRATION")
   local pg_dump compression='[]'
-  pg_dump=$(pg_tool pg_dump)
+  pg_dump=$(pg_tool "$PGBIN" pg_dump) || return 1
   : >"$dump_log"
   for spec in gzip:9 zstd:19 zstd:level=19,long; do
     file=$ROOT/tmp/$name.dump.$i
@@ -297,9 +301,7 @@ cmd_replay_seed() {
   note "replay seed done: $(jq '.parts | length' "$out/seed.meta.json") parts of $best_bytes bytes ($best_spec) in $out; $(jq -c .counts "$out/seed.meta.json")"
 }
 
-# ---- the LINUX replay's inputs and templates ---------------------------------------------------------
 
-# now_ns: the time now, UTC, to the nanosecond, so last_used_at orders prepared templates.
 now_ns() { date -u +%FT%T.%NZ; }
 
 cmd_replay_manifest() {
@@ -329,12 +331,6 @@ cmd_replay_manifest() {
     [ -f "$seed_dir/seed.meta.json" ] || die "no seed.meta.json in $seed_dir"
     seed_args=(--slurpfile seed "$seed_dir/seed.meta.json")
   fi
-  # A part's slug is its file name lower-cased with every character outside [a-z0-9] a '-'; its
-  # version is --part-version (default 1: each part uploaded once; a part uploaded again under the
-  # same name is a later version of the same artifact). The manifest names no Dispatch issue, so a
-  # part is {file, slug, version, bytes, sha256} alone and replay-get takes the issue from
-  # LOADTEST_REPLAY_ISSUE. The seed check's *_list fields are dropped: a passing check has none,
-  # and they would name production issues.
   # shellcheck disable=SC2016
   jq -n --argjson version "$part_version" --slurpfile pack "$pack" --slurpfile meta "$bundle/$BUNDLE_META" "${seed_args[@]}" '
     def part: (.file | ascii_downcase | gsub("[^a-z0-9]"; "-")) as $s |
@@ -352,7 +348,6 @@ cmd_replay_manifest() {
         parts: [$s.parts[] | part]} end)}'
 }
 
-# drop_prepared_templates: drop every prepared template (dispatch_replay_<16 hex>) and its record.
 drop_prepared_templates() {
   local db
   for db in $(sql postgres "select datname from pg_database where datname ~ '^dispatch_replay_[0-9a-f]{16}\$'"); do
@@ -362,9 +357,6 @@ drop_prepared_templates() {
   rm -f -- "$REPLAY_DIR"/prepared/*.json
 }
 
-# restore_replay_seed MANIFEST DUMP_PARTS...: restore the joined dump once into $REPLAY_SEED_DB and
-# write seed-restored.json; the same dump sha256 restored before is kept, another one drops the old
-# restore and every prepared template first.
 restore_replay_seed() {
   local manifest=$1
   shift
@@ -374,6 +366,8 @@ restore_replay_seed() {
     note "seed dump $want is already restored into $REPLAY_SEED_DB; kept"
     return 0
   fi
+  local pg_restore
+  pg_restore=$(pg_tool "$PGBIN" pg_restore) || return 1
   if [ -f "$restored" ] || db_exists "$REPLAY_SEED_DB"; then
     note "$REPLAY_SEED_DB holds another seed dump or an unfinished restore: dropping it and every prepared template"
     drop_prepared_templates
@@ -385,7 +379,7 @@ restore_replay_seed() {
   mkdir -p -- "$ROOT/tmp"
   cat -- "$@" >"$dump"
   note "pg_restore -j 2 of seed dump $want into $REPLAY_SEED_DB; log $log"
-  env -i "${base_env[@]}" "$(pg_tool pg_restore)" --no-owner --no-privileges -j 2 -h 127.0.0.1 \
+  env -i "${base_env[@]}" "$pg_restore" --no-owner --no-privileges -j 2 -h 127.0.0.1 \
     -p "$(port postgres)" -U postgres -d "$REPLAY_SEED_DB" "$dump" >"$log" 2>&1 || {
     rm -f -- "$dump"
     tail -n 20 -- "$log" >&2 || true
@@ -421,8 +415,6 @@ cmd_replay_get() {
       *) die "unknown argument '$1'; $usage" ;;
     esac
   done
-  # The manifest names no Dispatch issue: the operator names the issue its parts are file
-  # artifacts of, and replay-get refuses before it reads or downloads anything without it.
   [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
     die "LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
   [ -f "$manifest" ] || die "no replay manifest at $manifest"
@@ -433,7 +425,10 @@ cmd_replay_get() {
   local has_seed
   has_seed=$(jq '.seed != null' "$manifest")
   if [ "$has_seed" = true ]; then
-    running postgres || die "Postgres is not running; stack.sh start first (replay-get restores the seed into it)"
+    need_postgres
+    local build_versions
+    build_versions=$(stack_build_migration_versions) || exit 1
+    seed_reuse_check "$build_versions" "$(jq -er .seed.migration "$manifest")" "manifest $manifest" manifest
   fi
   local started=$SECONDS
   replay_get_bundle "$manifest" "$REPLAY_DIR" "$from_dir" loadgen
@@ -447,24 +442,20 @@ cmd_replay_get() {
   note "replay-get done in $((SECONDS - started)) s"
 }
 
-# build_key: the first 16 hex of bin/envoy-dispatch.json's dispatch_binary_sha256, the build's
-# prepared template key. Sets BUILD_COMMIT and BUILD_MIGRATION too.
 build_key() {
   local build=$BIN/envoy-dispatch.json sha
   [ -f "$build" ] || die "no $build; run stack.sh setup first"
-  sha=$(jq -er .dispatch_binary_sha256 "$build")
+  sha=$(jq -er .dispatch_binary_sha256 "$build") || die "cannot read the Dispatch build record $build; run stack.sh setup again"
   BUILD_KEY=${sha:0:16}
   [[ $BUILD_KEY =~ ^[0-9a-f]{16}$ ]] || die "$build's dispatch_binary_sha256 '$sha' is not a sha256"
   BUILD_COMMIT=$(jq -r .dispatch_commit "$build")
-  BUILD_MIGRATION=$(jq -er .newest_migration "$build")
+  BUILD_MIGRATION=$(jq -er .newest_migration "$build") ||
+    die "cannot read the newest migration in the Dispatch build record $build; run stack.sh setup again"
 }
 
-# touch_prepared RECORD: refresh a prepared template's last_used_at.
 # shellcheck disable=SC2016
 touch_prepared() { json_set "$1" '.last_used_at = $t' --arg t "$(now_ns)"; }
 
-# prune_prepared: keep the REPLAY_KEEP most recently used prepared templates; drop the rest, each
-# database with its record.
 prune_prepared() {
   local files=() f i db
   mapfile -t files < <(for f in "$REPLAY_DIR"/prepared/*.json; do
@@ -482,13 +473,13 @@ prune_prepared() {
 cmd_replay_prepare() {
   [ $# -eq 0 ] || die "usage: stack.sh replay-prepare"
   need_stack
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   build_key
   local restored=$REPLAY_DIR/seed-restored.json
   { [ -f "$restored" ] && db_exists "$REPLAY_SEED_DB"; } ||
     die "no restored replay seed (database $REPLAY_SEED_DB and $restored); run stack.sh replay-get first"
   local seed_migration seed_sha
-  seed_migration=$(jq -er .migration "$restored")
+  seed_migration=$(sql "$REPLAY_SEED_DB" 'select max(version) from public.schema_migrations')
   seed_sha=$(jq -er .seed_dump_sha256 "$restored")
   ((BUILD_MIGRATION >= seed_migration)) ||
     die "this build (envoy-dispatch from $BUILD_COMMIT) has newest migration $BUILD_MIGRATION, older than the replay seed's $seed_migration; build a newer Dispatch (LOADTEST_DISPATCH_COMMIT=<rev> stack.sh setup)"
@@ -496,10 +487,12 @@ cmd_replay_prepare() {
     die "the restored replay seed's check did not pass (the manifest's seed.check.passed is not true); refusing to prepare it"
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json
   if [ -f "$rec" ] && db_exists "$db" && [ "$(jq -r .seed_dump_sha256 "$rec")" = "$seed_sha" ]; then
+    stack_seed_check "$db"
     touch_prepared "$rec"
     note "prepared template $db for this build (envoy-dispatch from $BUILD_COMMIT) exists; reused"
     return 0
   fi
+  stack_seed_check "$REPLAY_SEED_DB"
   local p
   for p in nats listener; do [ -x "$(binary_of "$p")" ] || die "no $(binary_of "$p"); run stack.sh setup first"; done
   local started=$SECONDS log=$LOGS/dispatch-replay-prepare-$BUILD_KEY.log
@@ -509,30 +502,38 @@ cmd_replay_prepare() {
   stop_one listener
   sql postgres "drop database if exists $db" >/dev/null
   sql postgres "create database $db template $REPLAY_SEED_DB" >/dev/null
+  sql "$db" "insert into people (email) values ('person-seed') on conflict do nothing;
+    update events set actor = actor || jsonb_build_object('owner', 'person-seed')
+    where type = 'project.created' and coalesce(actor->>'kind', '') <> 'user'
+      and coalesce(actor->>'owner', '') = ''" >/dev/null
+  local legacy_names
+  legacy_names=$(
+    cat <<'SQL'
+do $$ begin
+  if to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null then
+    alter table loadtest.replay_ids rename to loadtest_replay_ids;
+    alter table loadtest.loadtest_replay_ids set schema public;
+  end if;
+  if to_regclass('loadtest.replay_anchors') is not null and to_regclass('public.loadtest_replay_anchors') is null then
+    alter table loadtest.replay_anchors rename to loadtest_replay_anchors;
+    alter table loadtest.loadtest_replay_anchors set schema public;
+  end if;
+  if to_regnamespace('loadtest') is not null
+    and not exists (select from pg_catalog.pg_class where relnamespace = to_regnamespace('loadtest')) then
+    drop schema loadtest;
+  end if;
+end $$
+SQL
+  )
+  sql "$db" "$legacy_names" >/dev/null
   stop_one nats
   start_nats
   start_listener
   trap 'stop_one dispatch' EXIT
-  # Dispatch migrates the copy forward before it serves /healthz; the template is not measured, so
-  # Dispatch reaches Postgres directly.
   note "preparing $db: envoy-dispatch from $BUILD_COMMIT (migration $BUILD_MIGRATION) on the seed (migration $seed_migration); log $log"
   LOADTEST_PG_DIRECT=1 start_dispatch "$log" "$BIN/envoy-dispatch" "$db" 1800
   local backfill_started=$SECONDS
-  if has_table "$db" document_block_versions && has_table "$db" block_grammar_owed; then
-    note "waiting for Dispatch's block-index backfill in $db (at most 3600 s)"
-    local deadline=$((SECONDS + 3600)) logged=$SECONDS pending
-    while :; do
-      pending=$(sql "$db" 'select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)')
-      [ "$pending" = 0 ] && break
-      running dispatch || die "Dispatch exited while the block index still owed $pending entries; see $log"
-      ((SECONDS < deadline)) || die "Dispatch still owes $pending block-index entries after 3600 s; see $log"
-      if ((SECONDS - logged >= 30)); then
-        note "block-index backfill: $pending entries owed after $((SECONDS - backfill_started)) s"
-        logged=$SECONDS
-      fi
-      sleep 2
-    done
-  fi
+  wait_block_index_backfill "$db" "$seed_sha" "$log" 3600
   local backfill_seconds=$((SECONDS - backfill_started))
   note "block-index backfill done after $backfill_seconds s"
   wait_quiet "$db" "$log"
@@ -546,17 +547,43 @@ cmd_replay_prepare() {
   jq -n --arg key "$BUILD_KEY" --arg commit "$BUILD_COMMIT" \
     --arg binary_sha "$(jq -r .dispatch_binary_sha256 "$BIN/envoy-dispatch.json")" --arg seed "$seed_sha" \
     --argjson before "$seed_migration" --argjson after "$migration_after" \
+    --argjson excluded "$BLOCK_INDEX_EXCLUDED" \
     --argjson seconds "$((SECONDS - started))" --argjson backfill "$backfill_seconds" \
     --argjson quiet "$QUIET_SECONDS" --arg at "$at" \
     '{key: $key, dispatch_commit: $commit, dispatch_binary_sha256: $binary_sha, seed_dump_sha256: $seed,
       migration_before: $before, migration_after: $after, prepare_seconds: $seconds,
-      backfill_wait_seconds: $backfill, quiet_wait_seconds: $quiet, created_at: $at, last_used_at: $at}' >"$rec"
+      backfill_wait_seconds: $backfill, quiet_wait_seconds: $quiet,
+      block_index_excluded: $excluded, created_at: $at, last_used_at: $at}' >"$rec"
   note "prepared template $db in $((SECONDS - started)) s: $(jq -c . "$rec")"
   prune_prepared
 }
 
-# block_index_owed DB: the block-index entries Dispatch owes in DB (document_block_versions with a
-# null version and block_grammar_owed), 0 when the tables do not exist.
+wait_block_index_backfill() {
+  local db=$1 seed=$2 log=$3 bound=$4 started=$SECONDS logged=$SECONDS pending deadline
+  BLOCK_INDEX_SKIP=""
+  BLOCK_INDEX_EXCLUDED=null
+  { has_table "$db" document_block_versions && has_table "$db" block_grammar_owed; } || return 0
+  BLOCK_INDEX_SKIP=$(replay_block_index_skip "$seed")
+  if [ -n "$BLOCK_INDEX_SKIP" ]; then
+    BLOCK_INDEX_EXCLUDED=$(jq -cn --arg seed "$seed" '{seed_dump_sha256: $seed, artifact_ids: $ARGS.positional}' \
+      --args "${REPLAY_UNINDEXABLE_ARTIFACTS[@]}")
+    note "seed dump $seed: the block-index waits leave out its unindexable documents ${REPLAY_UNINDEXABLE_ARTIFACTS[*]}"
+  fi
+  note "waiting for Dispatch's block-index backfill in $db (at most $bound s)"
+  deadline=$((SECONDS + bound))
+  while :; do
+    pending=$(sql "$db" "select (select count(*) from public.document_block_versions where version is null$BLOCK_INDEX_SKIP) + (select count(*) from public.block_grammar_owed)")
+    [ "$pending" = 0 ] && break
+    running dispatch || die "Dispatch exited while the block index still owed $pending entries; see $log"
+    ((SECONDS < deadline)) || die "Dispatch still owes $pending block-index entries after $bound s; see $log"
+    if ((SECONDS - logged >= 30)); then
+      note "block-index backfill: $pending entries owed after $((SECONDS - started)) s"
+      logged=$SECONDS
+    fi
+    sleep 2
+  done
+}
+
 block_index_owed() {
   local n=0
   if has_table "$1" document_block_versions; then
@@ -571,7 +598,7 @@ block_index_owed() {
 cmd_reset_replay() {
   local log=${1:-$LOGS/dispatch.log}
   need_stack
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   build_key
   local db=dispatch_replay_$BUILD_KEY rec=$REPLAY_DIR/prepared/$BUILD_KEY.json restored=$REPLAY_DIR/seed-restored.json
   { [ -f "$rec" ] && db_exists "$db"; } ||
@@ -580,6 +607,7 @@ cmd_reset_replay() {
   seed_sha=$(jq -r .seed_dump_sha256 "$rec")
   { [ -f "$restored" ] && [ "$(jq -r .seed_dump_sha256 "$restored")" = "$seed_sha" ]; } ||
     die "prepared template $db was made from seed dump $seed_sha, not the restored one; run stack.sh replay-prepare"
+  stack_seed_check "$db"
   local last=$REPLAY_DIR/last-reset.json
   rm -f -- "$last"
   stop_one dispatch

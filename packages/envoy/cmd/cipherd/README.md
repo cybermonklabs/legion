@@ -1,11 +1,5 @@
 # broker
 
-The secrets broker: it enrolls agent sessions, decides their secret requests from each secret's
-owner and tier tags or by a person's approval on its own approval page, where the person signs in
-to the broker, records every request and decision, and releases granted values.
-The broker's documentation, generated reference included, is the "Secrets Broker" section of the
-docs site, built from `docs/site/src/content/docs/broker/`.
-
 ## Build
 
 ```sh
@@ -46,210 +40,136 @@ The docs site's "Operating the broker" page
 everything the broker depends on, and its generated configuration reference lists every variable
 with its default.
 
+The NATS auth service supports the hub intake login through `BROKER_NATS_SERVICES=intake-receiver/-/*=<service account>`.
+This kind takes no machine ID, requires the all-projects scope `*`, and receives exactly `natsgrant.IntakeReceiver()`.
+Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
+
+The `broker-wake/-/*=<account>` kind admits a broker account to publish only `notifications.envoy.brokerwake.*` and receive acknowledgements under `_INBOX_envoy._broker_wake`.
+It takes no machine ID and only the scope `*`, and multiple broker accounts can each have an entry.
+Without an entry, the auth service admits no broker wake user.
+At either account-layout step, the user sits alone in store-less `BROKER_WAKE`, importing only its wake lane from `JETSTREAM`.
+Deploy a broker that knows this kind before adding the entry, since an older broker refuses it.
+
+The `session-watch/-/*=<account>` kind admits theorem-session's watch with exactly `natsgrant.SessionWatch()`.
+The grant is: create and read one named durable, `theorem-session-watch-wake`, that filters `notifications.legion.wake`,
+plus a lookup of the private-projects list (STREAM.INFO and STREAM.MSG.GET on KV_envoy_private_projects), and nothing else.
+The lookup is there because a session whose token lists a private project is not suspended until the watch can read that project's private wakes.
+It receives answers and deliveries under `_INBOX_envoy._session_watch`, which it sets as its connection's inbox prefix.
+It takes no machine ID and only the scope `*`, and its account must be a Kubernetes ServiceAccount.
+A deployment lists one entry: two readers of the one durable would each take a share of the wakes.
+The durable is a protected consumer, so no other grant that the auth service issues,
+and no static user a hub builds from `natsgrant`, can take it over.
+
+The watch reads the private projects bucket with two raw requests, and makes no consumer of it:
+
+1. `$JS.API.STREAM.INFO.KV_envoy_private_projects` with `{"subjects_filter":"$KV.envoy_private_projects.>"}` lists the keys that the stream holds, page by page with `offset`.
+2. `$JS.API.STREAM.MSG.GET.KV_envoy_private_projects` with `{"last_by_subj":"$KV.envoy_private_projects.<key>"}` reads one key's last record from the stream's leader.
+   A record whose `KV-Operation` header is `DEL` or `PURGE` is a key that is gone.
+   An answer with error code 10037 (no message found) or 10051 (the store failed) for a key that request 1 listed does not say that the key is gone: a leader that cannot read the block that holds the record answers so too.
+   After such an answer, list that key again with request 1.
+   The key is gone only if the stream no longer lists it.
+   If the stream still lists it, or a request fails, the list is unknown.
+   `bus.KeyValue.GetListedFromLeader` (`internal/bus/kv_listed_read.go`) reads a key by this rule, and `TestAListedKeyTheLeaderCannotReadIsNoDeletedKey` shows a leader that lists a key and cannot read it.
+
+The bucket holds one key for each private project, and the key `synced`.
+The list is complete only while the key `synced` holds a time in RFC 3339 form with nanoseconds, in UTC, as Dispatch writes it (`time.RFC3339Nano`). Where `synced` is missing or holds anything else, the list is unknown, and the watch fails closed: it suspends no session whose token lists a project.
+`bus.PrivateProjectsMarkerCounts` (`internal/bus/private_projects_writer.go`) is the code that enforces this rule: the listener and the role service count the marker only through it, and Dispatch's writer writes the marker again where it does not count.
+nats.go's key-value `Get`, `Keys`, `ListKeys` and `Watch` send a direct get or create a consumer, so they fail under this grant.
+
+The watch goes live in this order.
+It needs no account-layout step: where the hub has accounts, the watch stands in `CLIENTS` by itself, and on a hub with no step it stands in the account that `BROKER_NATS_ACCOUNT` names.
+
+1. Deploy an auth service that knows this kind on every deployment that answers the hub's sign-ins, since an older one refuses the entry.
+   legion-envoy 89.0.0 knows the kind but refuses the watch on a hub with no account-layout step, so such a hub needs a later release.
+2. Protect the durable.
+   Every login that an auth service of legion-envoy 89.0.0 or later signs carries the denies that protect the durable, whatever the hub's login level.
+   On a hub that is to run at the session watch's level, raise the hub's login level to it (`infra/docs/nats-hub.md`, "To raise the level").
+   The denies need no entry, so with the level raised first no listener can take the durable from the watch's first day.
+   On every other hub, the denies protect the durable on these terms:
+   - every auth service that answers the hub is legion-envoy 89.0.0 or later;
+   - none of them goes back to an older release while the watch runs;
+   - a client that signed in before every auth service had such a release keeps its old rights until it signs in again.
+3. Check once whether ENVOY_NOTIFICATIONS holds a consumer named `theorem-session-watch-wake`.
+   If it holds one that the watch did not make, such as one that another client made before every auth service that answers the hub had legion-envoy 89.0.0 or later, delete it as below.
+4. Add the `session-watch` entry.
+5. Start the watch.
+
+The way back is the other order.
+The durable loses its protection only where an auth service without the kind, a release before legion-envoy 89.0.0, answers the hub.
+So stop the watch and remove the `session-watch` entry before you take an auth service back to such a release, which also refuses the whole of `BROKER_NATS_SERVICES` and does not start,
+and before you lower the hub's login level below the session watch's level, which lets such an auth service sign in to the hub (`infra/docs/nats-hub.md`, "To lower the level").
+
+No grant that the auth service issues can delete the durable, the held operator's included,
+and nats-server keeps some of its settings, such as its start and its storage, after the first create.
+To replace a durable that was created wrong, stop the watch,
+delete the durable as a hand-written `permissions` user of the hub whose allow holds `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake`
+(a hand-written user gets no protected deny), and start the watch, which creates it again.
+
+The `dispatch-listener/<machine id>/*=<account>` kind admits the listener beside Dispatch with the rights that this listener uses (`natsgrant.DispatchListener`), and `dispatch/<machine id>/*` admits Dispatch itself.
+Both name one machine ID, Dispatch's.
+An older broker refuses this entry too: `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity", gives the order of the change.
+
+The `session-move/-/*=<account>` kind admits the tool that moves a session from one message path to the other, which may also call `/v1/nats/sessions`.
+It takes no machine ID and only the scope `*`, and its grant (`natsgrant.SessionMove`) writes the records of moves, reads what a move is decided on and asks the read service to end the list of a session, with replies under `_INBOX_envoy._session_move`.
+What runs under this account can write the record of any session, end the list of any session and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
+The auth service sees only the account, so the deployment keeps that rule.
+A broker that gives the kind no rights admits no login of the tool, and one that does not know it refuses to start, so deploy this release before adding the entry.
+
+With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
+`BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
+Project keys are separated by spaces or commas.
+Machine ids use that form for service ids, or `json=` followed by a JSON string array such as
+`json=["example-machine", "example host"]` for static ids with interior spaces.
+Only the `json=` prefix selects JSON; a value beginning with `[` alone keeps the space/comma form.
+Malformed selected JSON is refused without printing its value.
+The first list includes each `proof-frontier` entry's projects; the second includes every listener,
+webhook-listener, dispatch, dispatch-listener and edge-listener entry's machine id in `BROKER_NATS_SERVICES`.
+Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
+The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
+With the auth service off, it reads neither list.
+A `wake-advisories` entry also requires `BROKER_NATS_WAKE_READERS`, the wake readers its grant enrolls,
+parted by spaces: each a wake reader of a project of `BROKER_NATS_LEGION_PROJECTS` or the session
+watch's `theorem-session-watch-wake`, none listed twice (`config.ParseNATSWakeReaders`).
+The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.
+Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.
+Render both variables before deploying a release that requires them; an older release ignores them.
+
+With `BROKER_NATIVE_NATS_URLS` set beside `BROKER_NATS_URLS`, the same process also answers a second set of hub servers, those with `accountLayout: native`.
+It has a connection and a login level of its own for them, and the series of these servers carry the label `hub="native"`.
+`BROKER_NATIVE_NATS_SERVER_NAMES` names each of those servers, as `BROKER_NATS_SERVER_NAMES` names today's.
+With these names the broker cuts the connections of an ended right on both sets, and the end counts as done once every server of both has answered.
+Without them it asks today's servers alone, and each end stays open until no login from before it can be left.
+Nothing of the second set holds up the start, `GET /healthz` or a rollout.
+Those servers let in sessions on the mail path `native` alone. `BROKER_NATS_PATHS_LET_IN` says which paths today's servers let in: `legacy,native`, the default, or `legacy`.
+`packages/envoy/infra/docs/nats-hub.md`, "Two sets of servers", gives the order of a rollout and the way back.
+
+**Introspection and strict readers**
+
+Deploy a broker that writes `valid_for` before deploying strict Dispatch and listener readers.
+
 `envoy-broker` with no argument serves.
-It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
-operate page's "A migration recorded under another file".
-`envoy-broker end-sessions <login>` ends every browser session that login holds on the approval
-page and prints how many it ended;
-it reads the same configuration, binds no listener and applies no migration.
-`envoy-broker revoke-dispatch-signins` has the broker revoke every launcher credential whose
-`dispatch_scopes` is not null itself, under its own actor, which ends the tokens each Dispatch
-sign-in issued, and prints how many it revoked: step 3 of rolling `BROKER_DISPATCH_SIGNIN` back, in
-the operate page's "What to run".
-It reads no broker setting but `BROKER_DATABASE_URL`, signs in to the database as the broker does,
-binds no listener and applies no migration.
-`envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]`
-reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
-the field, or the parse position, when the broker would not serve that file: its parser holds the
-results profile `DISPATCH_RESULTS_TOKEN` to a name and a proxy block of kind `dpop`, and the
-start's check of every `dpop` block holds each to one exact host, an allow list and the
-`Authorization` header alone.
-In a file that declares a kind, a `proxy` block of any kind but `dpop` is refused, naming `kinds`,
-which replaced it. A file that declares no kind is read as the broker before the kinds read it,
-until every deployment's file declares kinds: each block of no kind, `aws` or `azure` serves its
-profile's name behind the block's hosts, headers and `allow`, under a kind of its own that no
-`proxy` tag names, and a block's `judge` or `guidance` is refused, naming the source's tag that
-holds it now. The results profile `DISPATCH_RESULTS_TOKEN` is outside that older reading: its
-block is held to kind `dpop` in every file, since the broker mints and holds that credential and
-releases it to nobody.
-`--private-upstream` takes the value `BROKER_PROXY_PRIVATE_UPSTREAM` gives the broker, and holds
-each destination's address to the start's rule: an address no broker takes as a destination
-(loopback, link-local, a metadata server, an IPv6 form that carries an IPv4 address and the rest of
-`netaddr.DestinationNever`) and `localhost` exit 2, as a value the setting does not take.
-`--cluster-ranges` takes the value `BROKER_AIRLOCK_CLUSTER_RANGES` gives the broker and makes that
-rule the start's whole one, so an address outside the private ranges and outside every range given
-exits 2 and one inside a range given passes; without it such an address, which only a broker's
-`BROKER_AIRLOCK_CLUSTER_RANGES` admit, prints one line saying it was not judged against the
-cluster ranges.
-On a file it would serve it prints every field of each kind and each profile the file adds and
-removes against the file `--against` names, and each field one both files hold changes: a kind's
-hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_grant`; a profile's
-source, tier, requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
-rows, its GitHub accounts, repositories, permissions and value, its Google scopes, and a `dpop`
-block's hosts, headers, `allow` and `kind`.
-Who decides a request is no field of the file: it is the source key's `judge` and `guidance` tags;
-an old file's proxy block may still set `judge` and guidance, which `--against` reads and drops.
-So a pull request changing the deployment's `profiles.json` leaves a reviewer only the question of
-whether each of those is right.
-It also refuses each fault for which the policy load would refuse a name behind the proxy, with
-the load's own rules and in its words, one line each, `profile "<name>": <reason>: <detail>` or
-`secret "<name>": <reason>: <detail>`: a `proxy` string that names another kind than its source's
-`proxy` tag, a source only the proxy scopes or an `allow` behind no kind, a way or a `max-grant`
-the kind does not take, an `allow` whose source lacks `proxy-narrowed=true`, a row on a host the
-kind does not bind, rows outside the kind's `allow`, a tag naming no kind, the narrowed rule
-(`Profiles.NarrowedFaults`) for a secret tagged `proxy-narrowed=true`, and a profile whose source
-the load does not serve: refused, absent, or another profile, which is never a source. It reads the
-store's tags and not its values, so a source the load refuses for its value, or one still waiting
-for its value, reads as a served one. A profile's kind is its own `proxy` string, or else its
-source's `proxy` tag, which is in the secret store, not the file: `--secrets-json` reads the tags
-from the output of
-`gcloud secrets list --filter='name~agent-secrets-' --format='json(name,annotations)'`. Without it,
-a profile with a `proxy` string is held to all the file decides of it, and each profile with none,
-in a file that declares a kind, gets an `UNKNOWN` line naming it; a run that refuses nothing then
-exits 3 after the whole report, so a caller that cannot read the store can accept 3 and still fail
-on 1.
-With `--against`, it lists under `widens` each row of a name's `allow` under the file that its
-`allow` under the old file does not cover, for each name behind the proxy under both files (its
-profile's own `allow`, else its kind's, else its proxy block's; a missing `allow` allows every
-method and path), and each host the change adds to a name. A widening exits 0: the reviewer reads
-it, and a gate that must see none reads the list. A name whose `allow` or hosts only the tags give
-is listed as not compared. Without `--secrets-json`, a stored secret behind a kind by its own
-`proxy` tag cannot be named, so each kind both files declare is compared on its own instead
-(`widens kind "<kind>": <row>`, `hosts kind "<kind>": <host> added`). Each of these makes a run
-without `--secrets-json` exit 3.
-With `--secrets-json`, it lists each secret's `proxy` and `proxy-narrowed` tags, then each name
-behind the proxy under the old file and how the file serves it, and exits 1 when a name leaves the
-proxy. The old file may be in either form, kinds or the proxy blocks they replaced.
-A profile whose proxy block is of kind `dpop`, a capability the broker mints and holds, is held to
-the boot's rules for it: one exact host, a non-empty `allow` list none of whose entries is every path
-(`""` or `/`), the `Authorization` header alone, and no kind that binds that host.
-Its host must also be one private destination's, which only the broker's own
-`BROKER_PROXY_PRIVATE_UPSTREAM` names: `--private-upstream '<host>=<url> ...'` checks that too, and
-without the flag each such profile gets one line saying its tie to the destination was not checked.
-`profiles check` reads no configuration, opens no database and binds nothing.
-The removed `envoy-broker airlock-check` exits 2 naming `profiles check`.
 
 For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTGRES_URL`, the
 memory store over a file the script writes, and the clients), run
 `packages/envoy/scripts/dev-broker.sh`.
 
-## Google groups
-
-A secret's `owner` tag, and any entry of its `requesters` tag, may name a Google group as `group:`
-and the group's lowercase email (`group:approvers@example.com`); an entry that starts `group:` and
-holds no lowercase email is refused, as a malformed owner or requester is. Each member of an owner
-group decides the secret's requests on the approval page, which Dispatch's Inbox lists for each
-member, who may dismiss one once it expires. A member the group's last good read listed, however
-old that read is, lists and revokes the grants the group approved, as the one owner of a person's
-secret does. No rule stops a member approving a request their own session made, as a sole owner
-may approve their own: a group owner is not a second person. An agent-tier secret a group owns
-goes to a member's own sessions at once and waits for a member's approval from any other session.
-A group in `requesters` admits its members' sessions. A list, revoke or dismissal that names a
-group as its approver, rather than a member, is refused `400 APPROVER_IS_GROUP`.
-
-The broker reads the members of each group a served secret names with the Directory API's
-`members.list`, nested members included (`internal/cipher/groups`): a group the five-minute policy
-load names that it has not read yet, at once, a group whose first read failed included, and every
-group once an hour after that. At start, the pod waits up to 15 seconds for its first reads before
-it serves. A reread of one secret names no group to read, so a `retag` that names a new group
-admits nobody until the next five-minute load reads it. A read that fails keeps the last good
-members. A group whose last good read is more than 2 hours old, or that was never read, admits
-nobody: no member decides, no session gets its agent-tier secret at once, and a grant a member
-approved, or an automatic grant of a member's session, releases nothing from its next release. A
-grant the model judge approved for a group's secret rests on no member, so it keeps releasing, and
-the judge keeps deciding new requests for that secret, while the profiles in force give the judge
-that secret. A `requesters` entry naming such a group cannot say who is on the list, so a
-request it decides is denied `requester-group-unread`, a live grant it decides is paused, not
-revoked, and releases again once a read lists the person, and an approval of a pending request
-waits rather than being recorded. A member the group's last good read listed may still revoke the
-group's grants while it is stale, since a revoke only takes power away. Each read writes one log
-line, `group members read`, with
-`group`, `members` (how many members the broker holds for the group after the read) and `result`:
-`ok` at INFO, or the cause at WARN, with Google's reason where Google gave one, and a failed call
-named by its class alone. The Directory and IAM calls follow no redirect.
-
-The broker reads the members as a reader account, which `BROKER_DIRECTORY_ACCOUNT` names: a
-user-managed Google service account that holds Workspace's Groups Reader role and no other, and on
-which the broker's own credential holds `roles/iam.serviceAccountTokenCreator`. The broker mints
-that account's access token at IAM's `generateAccessToken` with the one scope
-`admin.directory.group.member.readonly`, and sends it to the Directory API alone, which refuses
-the pod's own token. Unset, the broker reads no group, each read logs
-`result="no directory account"`, and every group admits nobody. The broker refuses to start on an
-account that `BROKER_SERVICE_ACCOUNT_SECRETS` binds to a secret, since a grant of that secret
-would release the token the group read uses. `BROKER_DIRECTORY_URL` is the Directory API's base
-URL, Google's `https://admin.googleapis.com` when unset; a test names its stand-in there. It is an
-https URL, or http to a loopback host for a run on one machine, since the reader account's token
-goes to it.
-
-A grant a member approved records the group as its approver and the member as the person who
-decided it, and it releases only while the group admits that member. When the group does not, the
-release is refused, and the broker writes one WARN line, `group approval lapsed`, with `grant`,
-`record_id`, `secret`, `decider`, `group`, `reason` (`decider is not a member now`) and `at`
-(`values`, `airlock` or `reuse`). Where the group is stale or was never read, that is a lapsed
-grant: the session is answered `GRANT_NOT_LIVE`, and no other line is written. Where the group was
-read in the last 2 hours and does not list the decider, that is a broken approval chain: the
-session is answered `403 GRANT_CHAIN_INVALID`, and the line
-`broker: a grant's approval chain does not verify; it releases nothing` is written beside it.
-
-## Anthropic federation grants
-
-An `anthropic-federation` secret gives a session an Anthropic access token for one organization,
-which the broker gets by workload identity federation as a Google service account
-([Anthropic's reference](https://platform.claude.com/docs/en/manage-claude/wif-reference)). Its
-stored value is a JSON object: `organization_id` (a UUID), `federation_rule_id` (`fdrl_…`),
-`service_account_id` (`svac_…`), `service_account`, the Google service account the broker mints
-as (`<id>@<project>.iam.gserviceaccount.com`), and `workspace_id` (`wrkspc_…`), which the value
-holds only where the federation rule is enabled for more than one workspace.
-`BROKER_SERVICE_ACCOUNT_SECRETS` binds each such secret to one account, as it binds a
-`google-service-account` secret: a secret it binds to no account, or whose `service_account` names
-another one, releases nothing, and the broker logs `class=binding`. A release mints a new Google
-identity token of the bound account for the audience `https://api.anthropic.com` at IAM's
-`generateIdToken`, with the account's email in it, and trades it at
-`POST https://api.anthropic.com/v1/oauth/token` (the jwt-bearer grant, with the value's ids, and
-`workspace_id` only where the value holds one). It refuses a token that does not start
-`sk-ant-oat01-`. Each release reads an identity token for its own exchange, which it sends once and
-never again: the identity token may be good for one exchange only, so the next release reads a new
-one and asks again. A failed mint is logged `class=refused` when Anthropic refused it (its
-`401 authentication_error` when no rule admits the token), `class=stored-value` for a value the
-decoder refuses, and `class=upstream` for any other failure. The federation rule's
-`token_lifetime_seconds` must be 3600 or less: a grant of the secret lasts an hour at most, so the
-broker refuses a token that lives longer, `class=refused`, naming that setting. The minted value
-expires at the token's own end, which the airlock's proxy reads to mint again five minutes before
-it, as it does for every minted value; the release's `expires_at` is the grant's end. A rule that
-sets five minutes or less works, but every proxied call then mints again. The secret is human tier
-alone (the broker refuses one at agent tier as `type-human-tier`), and a person approves every
-release of it: the model judge decides none, whatever seconds its `judge` tag gives the judge, as
-for a secret tagged `admin`. It takes a `max-grant` of an hour or less, names its owner in
-`requesters` as a `google-service-account` secret does (one person, or one group, beside
-registered services), may carry `admin: true`, and carries no `scopes`.
-
-Behind the airlock, such a secret is served by the `anthropic` kind: its `proxy` tag names the
-kind, which binds `api.anthropic.com`, the header `Authorization`, the way `mint`, a `max_grant`
-of `1h` and an `allow` of `GET`, `POST` and `DELETE` under `/v1/organizations/`, so its token
-reaches Anthropic's Admin API alone and never the token exchange or the Messages API on the same
-host. The kind also declares the variable `ANTHROPIC_ADMIN_TOKEN`, which no release applies yet: a
-command reads the placeholder in the variable named as its secret. A secret narrowed further
-carries `proxy-narrowed=true` and one profile with an `allow` of its own inside the kind's. The
-local stack mints at stand-ins:
-`BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL` names the origin of the `generateIdToken` it reads the
-identity token at, and `BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL` the token exchange; a production
-start (one whose `BROKER_SECRETS_STORE` is no development store) refuses either, naming it, as it
-refuses every `BROKER_AIRLOCK_TEST_*` setting.
-
 ## Test
 
 ```sh
 cd packages/envoy
-go test ./internal/cipher/... ./cmd/cipherd/...
+go test $(scripts/nats-server-stamp.sh) -tags testhooks ./internal/cipher/... ./cmd/cipherd/...
 ```
 
-Postgres-backed tests skip unless `BROKER_TEST_DATABASE_URL` is set;
-`packages/envoy/scripts/dev-postgres.sh` starts a local Postgres for them. `FuzzAirlock` skips
-unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/airlock_fuzz_test.go`).
-The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
-`guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
-reference pages from the code's doc comments at the docs build, not in `go test`.
+Postgres-backed tests use `BROKER_TEST_DATABASE_URL`.
+They skip outside CI and fail in GitHub Actions when it is unset.
+`packages/envoy/scripts/dev-postgres.sh` starts a local Postgres for them.
+`FuzzAirlock` and `TestModelAgreesOnHostShapes` fail unless `AIRLOCK_MODEL` names a built Lean model
+(`internal/cipher/proxyrules/airlock_fuzz_test.go`).
 
-Cipher's proxy signs each bound host's leaf with a pod's own intermediate; "The proxy's chain" in
-`concepts.md` says which names its constraints bind, and in which clients.
-A copied intermediate key can sign, for up to 7 days, a certificate with no DNS alternative name that curl, Python and Node accept for a name outside the allowed ones when its common name is one label, such as `localhost`, or a wildcard over two or more labels, such as `*.evil.example` for `a.evil.example`. They refuse a plain name, such as `evil.example`, and a wildcard over one label, such as `*.example`, so for them the key reaches names of one label, and names of three or more labels through a wildcard, but no name of two labels. Bun accepts any name through the common name when the certificate also has a URI, email or registered-ID alternative name. git on GnuTLS rejects every form. Only the 7-day life limits this.
+`TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs a verifier built from an actual
+published release against this tree's compiled broker.
+It skips unless `BROKER_TEST_RELEASED_CLIENT` names the directory that
+`packages/envoy/scripts/build-released-scalar-client.sh` wrote.
+`TestThePreviousScalarProducerResponse` captures that release's broker's actual answers for the
+strict-reader rollout check and also needs the script's `--with-broker` output.
+Run compilation and compiled-process checks on CI or a build Job, not in a shared issue pod.

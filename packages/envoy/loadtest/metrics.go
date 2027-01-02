@@ -13,17 +13,13 @@ import (
 	"strings"
 )
 
-// The Prometheus endpoint that DISPATCH_METRICS_ADDR names (GET /metrics). The 5 s sampler
-// scrapes it and keeps every dispatch_* series in its sample (sample.Metrics). A scrape it
-// does not answer is a failed read. summarizeMetrics reduces the in-window samples to the
-// Pools and admission table.
+var metricsPrefixes = []string{"dispatch_", poolAcquireMetric, advisoryLockPrefix}
 
-// metricsPrefix is the prefix of the series a sample keeps.
-const metricsPrefix = "dispatch_"
+const (
+	poolAcquireMetric  = "envoy_dispatch_db_pool_acquire_seconds"
+	advisoryLockPrefix = "envoy_dispatch_advisory_lock_"
+)
 
-// metricKey is a series' key in sample.Metrics: its name, then its labels sorted by name,
-// name{a="1",b="2"}, each value escaped as the text format escapes it; the name alone when it has
-// no label.
 func metricKey(name string, labels map[string]string) string {
 	if len(labels) == 0 {
 		return name
@@ -43,10 +39,7 @@ func metricKey(name string, labels map[string]string) string {
 
 var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
-// parseMetrics reads Prometheus's text exposition format and keeps the samples of the series
-// whose name starts with prefix, by metricKey. Comment and blank lines are skipped; a sample's
-// timestamp is ignored. A line that is not a sample is an error.
-func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
+func parseMetrics(r io.Reader, prefixes ...string) (map[string]float64, error) {
 	out := map[string]float64{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
@@ -59,7 +52,7 @@ func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
 		if err != nil {
 			return nil, fmt.Errorf("line %d: %w", n, err)
 		}
-		if strings.HasPrefix(name, prefix) {
+		if slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
 			out[metricKey(name, labels)] = value
 		}
 	}
@@ -69,7 +62,6 @@ func parseMetrics(r io.Reader, prefix string) (map[string]float64, error) {
 	return out, nil
 }
 
-// parseMetricLine reads one sample line: name{labels} value [timestamp].
 func parseMetricLine(line string) (name string, labels map[string]string, value float64, err error) {
 	end := strings.IndexAny(line, "{ \t")
 	if end <= 0 {
@@ -91,7 +83,6 @@ func parseMetricLine(line string) (name string, labels map[string]string, value 
 	return name, labels, value, nil
 }
 
-// parseLabels reads the labels after a series' "{" up to its "}", and returns what follows it.
 func parseLabels(s string) (map[string]string, string, error) {
 	labels := map[string]string{}
 	for {
@@ -143,7 +134,6 @@ func parseLabels(s string) (map[string]string, string, error) {
 	}
 }
 
-// splitMetricKey is the name and labels of a metricKey.
 func splitMetricKey(key string) (string, map[string]string) {
 	name, rest, ok := strings.Cut(key, "{")
 	if !ok {
@@ -156,9 +146,6 @@ func splitMetricKey(key string) (string, map[string]string) {
 	return name, labels
 }
 
-// scrapeMetrics GETs base/metrics and keeps its dispatch_* series; an error when the GET fails,
-// answers other than 200, does not parse or holds no dispatch_* series (a Dispatch build without
-// the endpoint).
 func scrapeMetrics(base string) (map[string]float64, error) {
 	url := base + "/metrics"
 	body, err := getOK(context.Background(), shortClient, url)
@@ -166,25 +153,21 @@ func scrapeMetrics(base string) (map[string]float64, error) {
 		return nil, err
 	}
 	defer body.Close()
-	m, err := parseMetrics(body, metricsPrefix)
+	m, err := parseMetrics(body, metricsPrefixes...)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", redactURL(url), err)
 	}
 	if len(m) == 0 {
-		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), metricsPrefix)
+		return nil, fmt.Errorf("GET %s: no %s* series", redactURL(url), strings.Join(metricsPrefixes, "* or "))
 	}
 	return m, nil
 }
 
-// histBucket is one cumulative bucket of a histogram: the observations at or below le.
 type histBucket struct {
 	le    float64
 	count float64
 }
 
-// histogramPct is the upper bound of the bucket that holds the p-th percentile (the lower nearest
-// rank, as pct) of the observations that cumulative buckets count: +Inf when it lies past the last
-// finite bound. false when the buckets count no observation.
 func histogramPct(buckets []histBucket, p float64) (float64, bool) {
 	bs := slices.Clone(buckets)
 	sort.Slice(bs, func(i, j int) bool { return bs[i].le < bs[j].le })
@@ -195,7 +178,7 @@ func histogramPct(buckets []histBucket, p float64) (float64, bool) {
 	if total <= 0 {
 		return 0, false
 	}
-	rank := math.Floor(p/100*(total-1)) + 1
+	rank := max(math.Ceil(p/100*total), 1)
 	for _, b := range bs {
 		if b.count >= rank {
 			return b.le, true
@@ -204,68 +187,125 @@ func histogramPct(buckets []histBucket, p float64) (float64, bool) {
 	return math.Inf(1), true
 }
 
-// metricsSummary is Dispatch's /metrics over the window. Maxima are over the in-window samples
-// whose scrape worked; deltas are from the first of them to the last, and need two. A value whose
-// series no scrape held is absent (null).
-type metricsSummary struct {
-	// Scraped counts the in-window samples whose scrape worked, Skipped those whose scrape failed
-	// (a Dispatch build without the endpoint, or no -metrics under -allow-foreign).
-	Scraped int `json:"scraped"`
-	Skipped int `json:"skipped"`
-	// Pools holds each database pool, by its pool label.
-	Pools map[string]poolMetrics `json:"pools,omitempty"`
-	// CheckoutsPerRequest is the requests pool's checkouts (the delta of
-	// dispatch_db_pool_acquire_seconds_count) per in-window request or write that got an HTTP
-	// status.
-	CheckoutsPerRequest *float64 `json:"checkouts_per_request"`
-	// HTTPQueuedMax and HTTPInFlightMax are dispatch_http_queued and dispatch_http_in_flight, by
-	// class (read, write).
-	HTTPQueuedMax   map[string]float64 `json:"http_queued_max,omitempty"`
-	HTTPInFlightMax map[string]float64 `json:"http_in_flight_max,omitempty"`
-	// HTTPRefused is the delta of dispatch_http_refused_total, by reason (queue_full,
-	// wait_exceeded), both classes summed.
-	HTTPRefused           map[string]float64 `json:"http_refused,omitempty"`
-	DocWriterQueuedMax    *float64           `json:"doc_writer_queued_max"`
-	SettlementsRunningMax *float64           `json:"settlements_running_max"`
-	SettlementsWaitingMax *float64           `json:"settlements_waiting_max"`
-	// LogDropped is the delta of dispatch_log_dropped_total, every level summed.
-	LogDropped *float64 `json:"log_dropped"`
+func histogramMs(buckets []histBucket, p float64) (ms, aboveMs *float64) {
+	le, found := histogramPct(buckets, p)
+	if !found {
+		return nil, nil
+	}
+	if !math.IsInf(le, 1) {
+		v := le * 1000
+		return &v, nil
+	}
+	finite := 0.0
+	for _, b := range buckets {
+		if !math.IsInf(b.le, 1) {
+			finite = max(finite, b.le)
+		}
+	}
+	v := finite * 1000
+	return nil, &v
 }
 
-// poolMetrics is one database pool over the window.
+type metricsSummary struct {
+	Scraped               int                    `json:"scraped"`
+	Skipped               int                    `json:"skipped"`
+	Pools                 map[string]poolMetrics `json:"pools,omitempty"`
+	CheckoutsPerRequest   *float64               `json:"checkouts_per_request"`
+	HTTPQueuedMax         map[string]float64     `json:"http_queued_max,omitempty"`
+	HTTPInFlightMax       map[string]float64     `json:"http_in_flight_max,omitempty"`
+	HTTPRefused           map[string]float64     `json:"http_refused,omitempty"`
+	DocWriterQueuedMax    *float64               `json:"doc_writer_queued_max"`
+	SettlementsRunningMax *float64               `json:"settlements_running_max"`
+	SettlementsWaitingMax *float64               `json:"settlements_waiting_max"`
+	LogDropped            *float64               `json:"log_dropped"`
+}
+
 type poolMetrics struct {
-	WaitingMax *float64 `json:"waiting_max"` // dispatch_db_pool_waiting
-	InUseMax   *float64 `json:"in_use_max"`  // dispatch_db_pool_in_use_conns
-	// AcquireP99Ms is the upper bound, in ms, of the dispatch_db_pool_acquire_seconds bucket that
-	// holds the 99th percentile of the window's acquires (the bucket deltas); null with no acquire,
-	// or when that bucket is +Inf: AcquireP99AboveMs is then the last finite bound, in ms.
+	WaitingMax        *float64 `json:"waiting_max"`
+	InUseMax          *float64 `json:"in_use_max"`
 	AcquireP99Ms      *float64 `json:"acquire_p99_ms"`
 	AcquireP99AboveMs *float64 `json:"acquire_p99_above_ms,omitempty"`
-	// Checkouts is the delta of dispatch_db_pool_acquire_seconds_count.
-	Checkouts *float64 `json:"checkouts"`
+	Checkouts         *float64 `json:"checkouts"`
 }
 
-// summarizeMetrics reduces the in-window samples' metrics; answered is the in-window requests and
-// writes that got an HTTP status.
-func summarizeMetrics(ss []sample, answered int) metricsSummary {
-	var out metricsSummary
-	var ok []sample
+func inWindowScrapes(ss []sample) (ok []sample, skipped int) {
 	for _, s := range ss {
-		if !s.InWindow {
+		if !s.MetricsInWindow {
 			continue
 		}
 		if slices.Contains(s.FailedReads, readMetrics) || s.Metrics == nil {
-			out.Skipped++
+			skipped++
 			continue
 		}
-		out.Scraped++
 		ok = append(ok, s)
 	}
+	return ok, skipped
+}
+
+type counterScrapes struct {
+	latest, increase map[string]float64
+}
+
+func (c *counterScrapes) add(series map[string]float64, restarted bool) {
+	if c.latest == nil && !restarted {
+		c.latest, c.increase = series, map[string]float64{}
+		return
+	}
+	if c.increase == nil {
+		c.increase = map[string]float64{}
+	}
+	for key, before := range c.latest {
+		if v, ok := series[key]; !ok || v < before {
+			restarted = true
+			break
+		}
+	}
+	for key, v := range series {
+		if !restarted {
+			v -= c.latest[key]
+		}
+		c.increase[key] += v
+	}
+	c.latest = series
+}
+
+func isPoolCounter(name string) bool {
+	switch name {
+	case poolAcquireMetric + "_bucket", poolAcquireMetric + "_count", "dispatch_http_refused_total", "dispatch_log_dropped_total":
+		return true
+	}
+	return false
+}
+
+func counterIncreases(ss []sample) map[string]float64 {
+	var c counterScrapes
+	var newProcesses uint64
+	for _, s := range ss {
+		if !s.MetricsInWindow || s.Metrics == nil || s.restartScrape {
+			continue
+		}
+		series := maps.Clone(s.locks)
+		if series == nil {
+			series = map[string]float64{}
+		}
+		for key, v := range s.Metrics {
+			if name, _ := splitMetricKey(key); isPoolCounter(name) {
+				series[key] = v
+			}
+		}
+		c.add(series, s.newProcesses > newProcesses)
+		newProcesses = s.newProcesses
+	}
+	return c.increase
+}
+
+func summarizeMetrics(ss []sample, increase map[string]float64, answered int) metricsSummary {
+	var out metricsSummary
+	ok, skipped := inWindowScrapes(ss)
+	out.Scraped, out.Skipped = len(ok), skipped
 	if len(ok) == 0 {
 		return out
 	}
-	first, last := ok[0].Metrics, ok[len(ok)-1].Metrics
-	deltas := len(ok) >= 2
 	maxOf := func(keep func(name string, labels map[string]string) (string, bool)) map[string]float64 {
 		m := map[string]float64{}
 		for _, s := range ok {
@@ -280,17 +320,12 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 		}
 		return m
 	}
-	// deltaOf sums, by group, last minus first of each kept series; a series the first sample
-	// lacks counts from 0 (a pool opened during the window).
 	deltaOf := func(keep func(name string, labels map[string]string) (string, bool)) map[string]float64 {
 		m := map[string]float64{}
-		if !deltas {
-			return m
-		}
-		for key, v := range last {
+		for key, v := range increase {
 			name, labels := splitMetricKey(key)
 			if group, keepIt := keep(name, labels); keepIt {
-				m[group] += v - first[key]
+				m[group] += v
 			}
 		}
 		return m
@@ -312,20 +347,18 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 
 	waiting := maxOf(by("dispatch_db_pool_waiting", "pool"))
 	inUse := maxOf(by("dispatch_db_pool_in_use_conns", "pool"))
-	checkouts := deltaOf(by("dispatch_db_pool_acquire_seconds_count", "pool"))
+	checkouts := deltaOf(by(poolAcquireMetric+"_count", "pool"))
 	buckets := map[string][]histBucket{}
-	if deltas {
-		for key, v := range last {
-			name, labels := splitMetricKey(key)
-			if name != "dispatch_db_pool_acquire_seconds_bucket" {
-				continue
-			}
-			le, err := strconv.ParseFloat(labels["le"], 64)
-			if err != nil {
-				continue
-			}
-			buckets[labels["pool"]] = append(buckets[labels["pool"]], histBucket{le: le, count: v - first[key]})
+	for key, v := range increase {
+		name, labels := splitMetricKey(key)
+		if name != poolAcquireMetric+"_bucket" {
+			continue
 		}
+		le, err := strconv.ParseFloat(labels["le"], 64)
+		if err != nil {
+			continue
+		}
+		buckets[labels["pool"]] = append(buckets[labels["pool"]], histBucket{le: le, count: v})
 	}
 	pools := map[string]bool{}
 	for _, m := range []map[string]float64{waiting, inUse, checkouts} {
@@ -341,25 +374,11 @@ func summarizeMetrics(ss []sample, answered int) metricsSummary {
 	}
 	for p := range pools {
 		pm := poolMetrics{WaitingMax: ptr(waiting, p), InUseMax: ptr(inUse, p), Checkouts: ptr(checkouts, p)}
-		if le, found := histogramPct(buckets[p], 99); found {
-			if math.IsInf(le, 1) {
-				finiteMax := 0.0
-				for _, b := range buckets[p] {
-					if !math.IsInf(b.le, 1) {
-						finiteMax = max(finiteMax, b.le)
-					}
-				}
-				above := finiteMax * 1000
-				pm.AcquireP99AboveMs = &above
-			} else {
-				ms := le * 1000
-				pm.AcquireP99Ms = &ms
-			}
-		}
+		pm.AcquireP99Ms, pm.AcquireP99AboveMs = histogramMs(buckets[p], 99)
 		out.Pools[p] = pm
 	}
 	if c, has := checkouts["requests"]; has && answered > 0 {
-		v := c / float64(answered)
+		v := (c + checkouts["request-role"]) / float64(answered)
 		out.CheckoutsPerRequest = &v
 	}
 	nonEmpty := func(m map[string]float64) map[string]float64 {

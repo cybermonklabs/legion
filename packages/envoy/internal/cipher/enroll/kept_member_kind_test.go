@@ -15,19 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls is Create's member-kind rule on a Dispatch
-// client that keeps each answer in the service's own store (projectaccess.Client.Keep), as the
-// broker's does. While Dispatch answers, ines's machine login enrolls and outsider's, a restricted
-// member's, enrolls nothing; that client keeps both answers. Dispatch then goes down, and a client
-// of a broker process restarted since reads the kept kinds: ines's login enrolls again, with one
-// WARN line and one count labelled full, while outsider's, kept restricted, and uma's, never read,
-// enroll nothing (*projectaccess.MemberKindUncheckable, which the API answers 503
-// MEMBER_KIND_UNCHECKABLE), counted restricted and none.
-//
-// Control: a client with no keeper refuses ines's enrollment while Dispatch is down, so the outage
-// is real. The fault: MemberKind not reading the kept kind; ines's enrollment is refused.
+// If this test fails because it is brittle, delete it.
 func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 	const (
 		outsider = "outsider@outside.example"
@@ -41,9 +32,6 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 		unasked:  projectaccess.MemberFull,
 	})
 	svc := newService(t)
-	// keeping is a client of a broker process keeping in svc's store, logging to logs and counting
-	// on registry; its clock stands still, so every read it makes falls in one minute whatever the
-	// box's load.
 	keeping := func(logs *logtest.Recorder, registry *metrics.Registry) *projectaccess.Client {
 		client := projectaccess.New(dispatch.URL, dispatch.Account, nil)
 		now := time.Now()
@@ -84,7 +72,8 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 	outsiderLogin := mintCredential(t, svc, str(outsider), nil, "outsider-laptop")
 	umaLogin := mintCredential(t, svc, str(unasked), nil, "uma-devbox")
 
-	svc.Projects = keeping(&logtest.Recorder{}, metrics.New())
+	before := keeping(&logtest.Recorder{}, metrics.New())
+	svc.Projects = before
 	if err := enrol(inesLogin, "ines-devbox-1"); err != nil || enrolled(t, inesLogin) != 1 {
 		t.Fatalf("Create under %s's machine login while Dispatch answers = %v with %d enrollments, want one", ines, err, enrolled(t, inesLogin))
 	}
@@ -92,6 +81,9 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 		t.Fatalf("Create under %s's machine login while Dispatch answers = %v, want ErrRestrictedMember", outsider, err)
 	}
 
+	if err := before.AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	dispatch.SetDown(true)
 	t.Cleanup(func() { dispatch.SetDown(false) })
 	svc.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)

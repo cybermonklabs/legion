@@ -1,9 +1,69 @@
 ---
 title: Delivery timeline intake and reconcile
-parent: dispatch-server
-depends_on: [contracts, envoy-listener, dispatch-auth, dispatch-duty, dispatch-events, dispatch-model, dispatch-refs, dispatch-store]
-paths: [packages/envoy/internal/dispatch/delivery]
+parent: dispatch-deploys
+depends_on:
+  clock: build
+  contracts: build
+  daemon-api: runtime
+  dispatch-api: build
+  dispatch-architecture: build
+  dispatch-auth: build
+  dispatch-docs: build
+  dispatch-duty: build
+  dispatch-events: build
+  dispatch-github: build
+  dispatch-graph: build
+  dispatch-issues: build
+  dispatch-legion: build
+  dispatch-lib: build
+  dispatch-model: build
+  dispatch-platform: build
+  dispatch-refs: build
+  dispatch-store: build
+  dispatch-text: build
+  envoy: build
+  envoy-ci-evidence: build
+  envoy-eventline: build
+  envoy-listener: build
+paths:
+  - packages/envoy/cmd/merge-window
+  - packages/envoy/cmd/merge-window-replay
+  - packages/envoy/cmd/merge-groups
+  - packages/envoy/internal/dispatch/cievents
+  - packages/envoy/internal/dispatch/lanerepair
+  - packages/envoy/internal/dispatch/delivery
+  - packages/envoy/internal/dispatch/mergewindow
+  - packages/envoy/internal/dispatch/mergebot
+  - packages/envoy/internal/dispatch/prclose
+  - packages/envoy/mergegroupcancel
+  - packages/envoy/internal/dispatch/api/apicode/delivery_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/delivery_conditions.go
+  - packages/envoy/internal/contracts/github_authority_event.go
+  - packages/envoy/internal/contracts/github_authority_event_test.go
+  - packages/envoy/internal/contracts/github_snippet_event_compatibility_test.go
+  - packages/envoy/cmd/dispatch/boot_config_delivery.go
+  - packages/envoy/cmd/dispatch/merge_window_tail.go
+  - packages/envoy/cmd/dispatch/merge_window_tail_test.go
+  - packages/envoy/cmd/dispatch/settings_merge_window.go
+  - packages/envoy/cmd/dispatch/settings_broker.go
+  - packages/envoy/cmd/dispatch/settings_merge_window_test.go
+  - packages/envoy/cmd/dispatch/settings_broker_test.go
+  - packages/envoy/internal/dispatch/api/delivery/deps_delivery.go
+  - packages/envoy/internal/dispatch/api/core/deps_delivery.go
+  - packages/envoy/internal/dispatch/api/delivery/server_delivery_state.go
+  - packages/envoy/internal/dispatch/api/core/server_delivery_state.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver_delivery.go
+  - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_delivery.go
+  - packages/envoy/cmd/dispatch/window_settings_test.go
+  - packages/envoy/cmd/dispatch/merge_window_ci_gate_test.go
+  - packages/envoy/cmd/dispatch/merge_bot_sizes_test.go
+  - packages/envoy/cmd/dispatch/merge_bot_stacks_test.go
+  - packages/envoy/cmd/dispatch/merge_group_cancel_settings_test.go
+  - packages/envoy/cmd/dispatch/settings_delivery.go
+  - packages/envoy/cmd/dispatch/settings_delivery_test.go
+  - packages/envoy/internal/dispatch/api/apitest/routedrives/module_delivery.go
+  - packages/envoy/internal/dispatch/api/testdata/issue_key_census/delivery.txt
+  - packages/envoy/internal/dispatch/api/tests/sight/module_delivery_test.go
+  - packages/envoy/internal/dispatch/api/tests/routes/module_delivery_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_delivery.go
 ---
-The Delivery page's record of pull requests, workflow runs and deploys, kept from GitHub two ways. The intakes consume GitHub notifications from NATS on durable consumers (one binder per durable, the other process standing by): `Intake` checks each message's subject before decoding anything, and runs pull requests and workflow runs at once up to the consumer's `MaxAckPending`, in delivery order per pull request or run; `StopDelivering` hands its queued messages back to NATS for the next holder. `Intake` also hands each push of a branch to the architecture importer, while delivery settings are saved (it runs only then) and as no delivery fact, so a component source is imported when its branch moves; it reaches the importer through `PushImports`, an interface this package declares, so the package imports no `architecture` package (`cmd/dispatch` passes the importer to `StartIntakes`). Both intakes route by one `SettingsCache`, read at start and again when `delivery_settings_changed` notifies `dispatch_delivery_settings` (migration 0156). The reconcile (`Reconcile.Run`) is a five-minute timer loop (`duty.RunJittered`, lease `delivery-reconcile`) that catches up what no webhook delivered, since GitHub has no feed of what was missed; `measures` computes the DORA and pipeline figures from the stored rows. The unowned P0 measure and the open P0 set (`ListUnownedP0`, `CountUnownedP0`, `OpenP0Keys`) count an issue that inherits P0 beside one whose own priority is 0, live at each read: each statement starts with `openP0Descent` (`unowned.go`), which takes the issues whose own priority is 0 through `issues_open_p0` and `issues_done_p0` and descends through `issues_parent_key` to each issue under them that takes that P0. It reaches NATS through the listener's bus client (`envoy-listener`), GitHub through the App client (`dispatch-auth`), and decodes envelopes with the generated Go contracts (`contracts`).
-
-The views in `model.go` are what the Delivery page's reads answer: `GET /api/v1/delivery/timeline` and `GET /api/v2/delivery/timeline`, one row of the INFRA-979 tree that keeps its v1 shape in both versions (`OfINFRA979`, `api/routes_versions.go`), and one run with its jobs at `GET /api/v1/delivery/runs/{id}` and `GET /api/v2/deploy-runs/{id}` (`api/route_api_v2_deploy-runs_{id}+get.go`). The first `legion-envoy` release that carries pull request #4274 serves the `/api/v2` paths; the `/api/v1` paths are deprecated from that release and answer the same until a deployment ends `/api/v1`.
