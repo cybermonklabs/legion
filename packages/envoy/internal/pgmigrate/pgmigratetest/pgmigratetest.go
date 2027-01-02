@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -150,11 +151,89 @@ func Through(migrations []pgmigrate.Migration, target int) func(version int) boo
 
 var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
 
+// HarnessWaitBefore is a reproduction harness only, never merged: before the migration of that
+// name, the check waits until an autovacuum worker holds a lock on one of the four tables that
+// 20261230193000 locks NOWAIT, and it reports what it saw.
+var HarnessWaitBefore string
+
+type harness struct {
+	diag  *pgx.Conn
+	check uint32
+	seen  string
+}
+
+func (h *harness) locks(ctx context.Context, where string) (string, error) {
+	rows, err := h.diag.Query(ctx, `select l.pid, coalesce(a.backend_type, '?'), c.relname, l.mode
+		from pg_locks l
+		join pg_class c on c.oid = l.relation
+		left join pg_stat_activity a on a.pid = l.pid
+		where l.locktype = 'relation' and l.granted
+			and l.database = (select oid from pg_database where datname = current_database())
+			and c.relnamespace = 'public'::regnamespace
+			and c.relname in ('going_requests', 'going_runs', 'graph_nodes', 'graph_tuples')
+			and l.pid <> pg_backend_pid() and l.pid <> $1`+where+`
+		order by 1, 3`, h.check)
+	if err != nil {
+		return "", err
+	}
+	var parts []string
+	var pid uint32
+	var backend, relation, mode string
+	if _, err := pgx.ForEachRow(rows, []any{&pid, &backend, &relation, &mode}, func() error {
+		parts = append(parts, fmt.Sprintf("pid %d (%s) %s on %s", pid, backend, mode, relation))
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	return strings.Join(parts, ", "), nil
+}
+
+func (h *harness) stats(ctx context.Context) string {
+	rows, err := h.diag.Query(ctx, `select relname, n_mod_since_analyze, n_ins_since_vacuum, autovacuum_count, autoanalyze_count
+		from pg_stat_user_tables
+		where schemaname = 'public' and relname in ('going_requests', 'going_runs', 'graph_nodes', 'graph_tuples')
+		order by relname`)
+	if err != nil {
+		return "stats: " + err.Error()
+	}
+	var parts []string
+	var relation string
+	var modified, inserted, vacuums, analyzes int64
+	if _, err := pgx.ForEachRow(rows, []any{&relation, &modified, &inserted, &vacuums, &analyzes}, func() error {
+		parts = append(parts, fmt.Sprintf("%s mod=%d ins=%d autovacuums=%d autoanalyzes=%d", relation, modified, inserted, vacuums, analyzes))
+		return nil
+	}); err != nil {
+		return "stats: " + err.Error()
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (h *harness) await(ctx context.Context) string {
+	start := time.Now()
+	for time.Since(start) < 150*time.Second {
+		seen, err := h.locks(ctx, " and a.backend_type = 'autovacuum worker'")
+		if err != nil {
+			return "harness error: " + err.Error()
+		}
+		if seen != "" {
+			return fmt.Sprintf("after %s: %s", time.Since(start).Round(time.Millisecond), seen)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return "no autovacuum lock within 150s; " + h.stats(ctx)
+}
+
 func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS, dir string) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
 	if err != nil {
 		return err
 	}
+	diag, err := pgx.ConnectConfig(ctx, conn.Config())
+	if err != nil {
+		return fmt.Errorf("harness: connect: %w", err)
+	}
+	defer diag.Close(context.WithoutCancel(ctx))
+	h := &harness{diag: diag, check: conn.PgConn().PID()}
 	if _, err := conn.Exec(ctx, `create table public.schema_migrations (
 		version bigint primary key,
 		applied_at timestamptz not null default now(),
@@ -181,17 +260,20 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 			if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 				return err
 			}
-		} else if err := auditFirstLocks(ctx, conn, migration); err != nil {
+		} else if err := auditFirstLocks(ctx, conn, migration, h); err != nil {
 			return err
 		}
 		if err := pgmigrate.Record(ctx, conn, "schema_migrations", migration); err != nil {
 			return fmt.Errorf("record the replayed migration: %w", err)
 		}
 	}
+	if HarnessWaitBefore != "" {
+		return fmt.Errorf("harness: every migration applied; before %s the harness saw %s", HarnessWaitBefore, h.seen)
+	}
 	return nil
 }
 
-func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration) error {
+func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration, h *harness) error {
 	before, err := schemaTables(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("migration %s: list tables before it: %w", migration.Name, err)
@@ -232,8 +314,16 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 			return fmt.Errorf("migration %s: read the first-locked tables' descendants: %w", migration.Name, err)
 		}
 	}
+	if HarnessWaitBefore != "" && migration.Name == HarnessWaitBefore {
+		h.seen = h.await(ctx)
+	}
 	if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-		return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
+		held, lockErr := h.locks(ctx, "")
+		if lockErr != nil {
+			held = "harness error: " + lockErr.Error()
+		}
+		time.Sleep(500 * time.Millisecond)
+		return fmt.Errorf("migration %s: apply: %w; harness: seen before it: %q; other sessions' granted locks on its four tables at the refusal: %q; stats 500ms later: %s", migration.Name, err, h.seen, held, h.stats(ctx))
 	}
 	rows, err := tx.Query(ctx, `
 		select distinct coalesce(i.indrelid, l.relation), l.mode

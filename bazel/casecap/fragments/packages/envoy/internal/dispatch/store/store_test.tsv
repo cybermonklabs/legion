@@ -94,6 +94,7 @@
 ["TestEverySessionDispatchOpensRunsWithJITOff"]	1800
 ["TestEveryWriteOfAQuestionMapInputMovesItsKeys"]	1800
 ["TestExecNonTransactionalUnderTheCallersContextLeavesABuildItEndsInvalid"]	1800
+["TestFirstLockHarnessAutovacuum"]	1800
 ["TestGraphEdgesCarryBlockMentionsAndPartOf"]	1800
 ["TestGraphEdgesUnionsMentionsWithEveryStructuralRelation"]	1800
 ["TestHealthRetirementBoundsOverlapAndPreservesHooksAndRetry"]	1800

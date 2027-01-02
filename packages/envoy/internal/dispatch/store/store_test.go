@@ -640,6 +640,19 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	}
 }
 
+// Reproduction harness only, never merged.
+//
+//nolint:paralleltest // the harness sets a package variable of pgmigratetest
+func TestFirstLockHarnessAutovacuum(t *testing.T) {
+	pgmigratetest.HarnessWaitBefore = "20261230193000_command_bar_follows_graph.up.sql"
+	t.Cleanup(func() { pgmigratetest.HarnessWaitBefore = "" })
+	ctx := context.Background()
+	conn := connectForTest(t, ctx, openEmptyTestStore(t))
+	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The first-lock check runs no baseline where the set holds the files that it covers: it applies
 // each file of a set on an empty database in version order. Over failingBaselineSet, whose baseline fails where it runs,
 // the check passes.
