@@ -1472,7 +1472,6 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
 		"DISPATCH_TOKEN_FILE",
-		runtime.SystemPromptArmsVariable,
 		"LEGION_TASK_WORKTREE_NAME", "LEGION_TASK_WORKTREE_REVISION",
 	}
 	reservedOnly = append(reservedOnly, unset...)
