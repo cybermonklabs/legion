@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -55,14 +56,14 @@ type chainStores struct {
 	read    *atomic.Int64
 }
 
-func (s chainStores) Recorded(ctx context.Context, session string) ([]oldlog.Listed, error) {
+func (s chainStores) Recorded(ctx context.Context, session string, log look.Ancestry) ([]oldlog.Listed, error) {
 	if s.read != nil {
 		s.read.Add(1)
 	}
 	if slices.Contains(s.records.unlisted, session) {
 		return nil, fmt.Errorf("%w: the lists of %s", oldlog.ErrListUnreadable, session)
 	}
-	return s.rigStores.Recorded(ctx, session)
+	return s.rigStores.Recorded(ctx, session, log)
 }
 
 func (s chainStores) Leads(_ context.Context, session string) ([]string, error) {

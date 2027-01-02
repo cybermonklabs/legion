@@ -22,13 +22,6 @@ var ErrReadOtherwise = errors.New("slice: the log gave other messages than it ho
 
 const stretchReads = 16
 
-func lookStart(p native.FanoutPlace) look.Known {
-	if p.LookSum == "" {
-		return look.Known{LogID: p.LogID, Seq: p.LogSeq, StoredAt: p.LogAt}
-	}
-	return look.Known{LogID: p.LogID, Seq: p.LookSeq, StoredAt: p.LookAt}
-}
-
 func sumOf(above []look.Known, through uint64) string {
 	var sum signkey.Sum
 	for _, m := range above {
@@ -51,7 +44,7 @@ type stretch struct {
 }
 
 func newStretch(found native.FanoutPlace, unread look.Range, next int64) *stretch {
-	s := &stretch{start: lookStart(found), found: found, endedThrough: unread.Last, nextAt: next}
+	s := &stretch{start: look.StartOf(found), found: found, endedThrough: unread.Last, nextAt: next}
 	s.passed(s.start.Seq)
 	return s
 }

@@ -447,6 +447,59 @@ func TestNoTurnBeginsWhileAStopHasNoAnswer(t *testing.T) {
 	})
 }
 
+func TestARepeatOfAStoppedMessageWaitsForTheNextTurnsRequest(t *testing.T) {
+	t.Parallel()
+	stopped := func(t *testing.T, r *rig) (kept *agentruntest.Turn, turn string) {
+		r.agent.Commands, r.agent.Local = []string{"usage"}, []string{"usage"}
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			kept = turn
+			return turn.Hold().WithoutRow()
+		}
+		r.launch()
+		first := r.turn("m1", "Not shown.")
+		synctest.Wait()
+		turn = r.running()
+		wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+		wantRefused(t, first.next(), launcherwire.RefusalStopped)
+		return kept, turn
+	}
+	t.Run("a turn that asks the model", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t)
+			kept, turn := stopped(t, r)
+			var id string
+			r.agent.Aside = func(prompt string, _ func(string)) { id = prompt }
+			next := r.turn("m2", "And this.")
+			synctest.Wait()
+			r.agent.Write(id, "And this.")
+			if answer, started := next.next().(launcherwire.TurnStarted); !started || answer.Turn == turn {
+				t.Fatalf("the message after the stop got %+v, want a turn of its own", answer)
+			}
+			repeat := r.turn("m1", "Not shown.")
+			repeat.silent()
+			kept.Show()
+			r.agent.Raw(map[string]any{"type": "system", "subtype": "status", "status": "requesting", "user_message_uuids": []string{id}})
+			wantStarted(t, repeat.within(launcherwire.RepeatAfter), turn)
+		})
+	})
+	t.Run("a command that ends without the model", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t)
+			stopped(t, r)
+			next := r.turn("m2", "/usage")
+			synctest.Wait()
+			repeat := r.turn("m1", "Not shown.")
+			repeat.silent()
+			if answer, started := next.next().(launcherwire.TurnStarted); !started {
+				t.Fatalf("the command after the stop got %+v, want a turn", answer)
+			}
+			wantRefused(t, repeat.within(launcherwire.RepeatAfter), launcherwire.RefusalStopped)
+		})
+	})
+}
+
 func TestMessageStoppedBeforeItsPromptGoesOutGetsALaterTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

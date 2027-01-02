@@ -1,5 +1,5 @@
+import type { IssueSummary, IssueSummaryPage } from "@legion/contracts";
 import { ISSUE_PAGE_ROWS } from "../../api/issue-pages";
-import type { IssueSummary, IssueSummaryPage } from "../../api/types";
 
 interface PageRequest {
   readonly limit: number;
