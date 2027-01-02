@@ -166,12 +166,21 @@ func (e *Executor) releaseUse(session uuid.UUID, gen *generation) {
 
 func (e *Executor) releaseUseAfter(session uuid.UUID, gen *generation, exited <-chan struct{}) {
 	if exited == nil {
-		e.releaseUse(session, gen)
+		if e.ctx.Err() == nil {
+			e.releaseUse(session, gen)
+		}
 		return
 	}
+	e.wg.Add(1)
 	go func() {
-		<-exited
-		e.releaseUse(session, gen)
+		defer e.wg.Done()
+		select {
+		case <-exited:
+			if e.ctx.Err() == nil {
+				e.releaseUse(session, gen)
+			}
+		case <-e.ctx.Done():
+		}
 	}()
 }
 
@@ -329,29 +338,28 @@ func (e *Executor) sweepIdle() {
 	}
 }
 
-func (e *Executor) stillDue(work idleWork) bool {
-	e.generationsMu.Lock()
-	defer e.generationsMu.Unlock()
+func (e *Executor) stillDueLocked(work idleWork) bool {
 	entry, held := e.idle[work.session]
 	return held && entry.busy && entry.due.Equal(work.due) && e.ctx.Err() == nil
 }
 
 func (e *Executor) idleCheck(work idleWork) {
 	session := work.session
-	if !e.stillDue(work) {
-		return
-	}
 	e.generationsMu.Lock()
 	s := e.generations[session]
 	if s == nil {
-		e.unidleLocked(session)
-	}
-	e.generationsMu.Unlock()
-	if s == nil {
+		if e.stillDueLocked(work) {
+			e.unidleLocked(session)
+		}
+		e.generationsMu.Unlock()
 		return
 	}
+	e.generationsMu.Unlock()
 	s.mu.Lock()
-	if !e.stillDue(work) {
+	e.generationsMu.Lock()
+	due := e.stillDueLocked(work)
+	e.generationsMu.Unlock()
+	if !due {
 		s.mu.Unlock()
 		return
 	}
@@ -474,7 +482,7 @@ func endReaper(gen *generation) error {
 
 const (
 	lossEnded   = "the executor ended this idle generation's reaper after its last child had exited"
-	lossRetried = "the executor ended this idle generation's reaper, and records its loss on a retry"
+	lossRetried = "the executor stopped using this idle generation's reaper, and records its loss on a retry"
 )
 
 func (e *Executor) recordLoss(ctx context.Context, session uuid.UUID, number int64, reason string) error {
@@ -520,23 +528,18 @@ func (e *Executor) removeReaperState(session uuid.UUID, gen *generation) {
 	if err != nil {
 		return
 	}
-	dir, parent := reaperStateDir(e.cfg.Dir, session, reporter.Incarnation, gen.number), reaperDir(e.cfg.Dir, session)
+	dir, work := reaperStateDir(e.cfg.Dir, session, reporter.Incarnation, gen.number), reaperDir(e.cfg.Dir, session)
 	if err := e.removeAll(dir); err != nil {
 		e.cfg.Logf("executor: remove the state of session %s's ended reaper of generation %d, to retry: %v", session, gen.number, err)
 		e.generationsMu.Lock()
 		if e.leftovers == nil {
-			e.leftovers = map[string]string{}
+			e.leftovers = map[string]struct{}{}
 		}
-		e.leftovers[dir] = parent
+		e.leftovers[dir] = struct{}{}
 		e.generationsMu.Unlock()
-		return
 	}
-	e.removeReaperDir(parent)
-}
-
-func (e *Executor) removeReaperDir(parent string) {
-	if err := os.Remove(parent); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
-		e.cfg.Logf("executor: remove a session's reaper working directory %s: %v", parent, err)
+	if err := os.Remove(work); err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
+		e.cfg.Logf("executor: remove session %s's reaper working directory: %v", session, err)
 	}
 }
 
@@ -549,13 +552,12 @@ func (e *Executor) removeAll(dir string) error {
 
 func (e *Executor) retryLeftovers() {
 	e.generationsMu.Lock()
-	left := maps.Clone(e.leftovers)
+	left := slices.Collect(maps.Keys(e.leftovers))
 	e.generationsMu.Unlock()
-	for dir, parent := range left {
+	for _, dir := range left {
 		if e.removeAll(dir) != nil {
 			continue
 		}
-		e.removeReaperDir(parent)
 		e.generationsMu.Lock()
 		delete(e.leftovers, dir)
 		e.generationsMu.Unlock()

@@ -178,7 +178,7 @@ type Executor struct {
 	generationsMu sync.Mutex
 	generations   map[uuid.UUID]*sessionState
 	idle          map[uuid.UUID]idleEntry
-	leftovers     map[string]string
+	leftovers     map[string]struct{}
 	removeDir     func(string) error
 
 	mu               sync.Mutex
