@@ -92,3 +92,18 @@ test("with no base a fault fails only where --fail-on-main asks for it", () => {
   expect(passes.exitCode).toBe(0);
   expect(compare("main-fails", wrong, "--no-base", "--fail-on-main").exitCode).toBe(1);
 });
+
+test("a text that Dispatch refuses for the content of its ask counts as refused", () => {
+  const texts = join(scratch, "asks.jsonl");
+  const ask = (content: string) => `:::ask{#ask-1 urgency="med"}\n${content}\n:::\n`;
+  writeFileSync(
+    texts,
+    [ask("Which transport?\n\n- REST\n- gRPC"), ask("- REST\n- gRPC: Adds st\n\nreaming")]
+      .map((md, index) => `${JSON.stringify({ id: String(index), md })}\n`)
+      .join("")
+  );
+  const only = ["--generated", "0", "--corpus", texts];
+  const { exitCode, out } = compare("asks", right, "--no-base", "--fail-on-main", ...only);
+  expect(out).toContain("judged 2 texts, of which the server stores 1\n");
+  expect(exitCode).toBe(0);
+});

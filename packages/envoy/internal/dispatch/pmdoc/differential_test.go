@@ -245,7 +245,12 @@ func TestDifferentialDump(t *testing.T) {
 
 func diffStore(dump *diffDump, name, markdown string) (stored *Node, err error) {
 	SetBlockIDGenerator(counterBlockIDs())
-	err = diffStep(dump, name, func() (err error) { stored, err = ParseForWrite(markdown, nil); return err })
+	err = diffStep(dump, name, func() (err error) {
+		if stored, err = ParseForWrite(markdown, nil); err != nil {
+			return err
+		}
+		return AskWrittenContentError(stored)
+	})
 	if err != nil {
 		return nil, err
 	}

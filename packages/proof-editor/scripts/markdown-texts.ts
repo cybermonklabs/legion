@@ -311,9 +311,9 @@ export function mutate(seed: number, texts: readonly Text[]): Text {
         break;
       }
       default: {
-        const line = lines[at];
-        const inside = place(line.length + 1);
-        lines[at] = line.slice(0, inside) + pick(next, marks) + line.slice(inside);
+        const letters = [...lines[at]];
+        letters.splice(place(letters.length + 1), 0, pick(next, marks));
+        lines[at] = letters.join("");
         lines = lines.join("\n").split("\n");
       }
     }
