@@ -17,6 +17,7 @@ import (
 	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -41,7 +42,7 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `drop table issue_role_holders`); err != nil {
 		t.Fatalf("drop the older role-holder table: %v", err)
 	}
-	written, err := WriteSeed(ctx, database, seed)
+	written, err := WriteSeed(ctx, database, doctext.Go(), seed)
 	if err != nil || !written {
 		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
 	}
@@ -356,7 +357,7 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		t.Errorf("%d projects number their next issue at another number than one past their last (%v)", unnumbered, err)
 	}
 
-	again, err := WriteSeed(ctx, database, seed)
+	again, err := WriteSeed(ctx, database, doctext.Go(), seed)
 	if err != nil || again {
 		t.Errorf("WriteSeed on the seeded database = %v, %v; want nothing written and no error", again, err)
 	}
@@ -374,7 +375,7 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if written, err := WriteSeed(ctx, other, seed); written || err == nil || !strings.Contains(err.Error(), "ELSE") {
+	if written, err := WriteSeed(ctx, other, doctext.Go(), seed); written || err == nil || !strings.Contains(err.Error(), "ELSE") {
 		t.Errorf("WriteSeed on a database holding project ELSE = %v, %v; want a refusal naming ELSE", written, err)
 	}
 }
@@ -386,7 +387,7 @@ func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := storetest.Open(t)
-	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
+	if written, err := WriteSeed(ctx, database, doctext.Go(), seed); err != nil || !written {
 		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
 	}
 	server := seededServer(t, database)

@@ -1,34 +1,4 @@
 {
-	"cmd/dispatch-seed/write_docs.go": {
-		"renderVersion": [
-			"pmdoc.ParseWithBlockIDs",
-			"pmdoc.RenderWithBlockOffsets"
-		],
-		"seedRun.drawDocument": [
-			"pmdoc.ParseRendering"
-		]
-	},
-	"cmd/dispatch/load_card_corpus.go": {
-		"loadedSchemaVersion": [
-			"pmdoc.ParseRendering"
-		],
-		"loadedTaskIDs": [
-			"pmdoc.VersionSource"
-		]
-	},
-	"going/eval/grade.go": {
-		"blockPlaces": [
-			"pmdoc.AdmitDeclared",
-			"pmdoc.Parse",
-			"pmdoc.RenderWithBlockOffsets"
-		]
-	},
-	"going/eval/write.go": {
-		"seedWriter.writeDocumentVersion": [
-			"pmdoc.Parse",
-			"pmdoc.RenderWithBlockOffsets"
-		]
-	},
 	"internal/dispatch/docs/ask_inline_code.go": {
 		"codeSpansOf": [
 			"pmdoc.CodeSpanPadded"

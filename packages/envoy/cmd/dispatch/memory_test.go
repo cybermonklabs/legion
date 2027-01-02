@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -242,7 +243,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	shape := admittedShape{name: coldReadShapeName, markdown: heaviestAdmittedNamed(t, coldReadShapeName)}
 	markdown := withSentinelWord(t, shape.markdown)
 	requireStoredCopyWeight(t, shape, markdown)
-	weight, err := docs.DocumentReadWeightForTest(markdown)
+	weight, err := docs.DocumentReadWeightForTest(t.Context(), doctext.Go(), markdown)
 	if err != nil {
 		t.Fatalf("weigh cache-fill document: %v", err)
 	}

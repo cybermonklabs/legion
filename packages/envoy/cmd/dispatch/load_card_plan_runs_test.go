@@ -67,7 +67,7 @@ func TestLoadedPlanRunStartsFollowVersionNumbers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != 2 {
+	if _, loaded, err := runLoadPlan(ctx, tx, doctext.Go(), steps); err != nil || loaded != 2 {
 		t.Fatalf("load the two plan versions: loaded %d, error %v", loaded, err)
 	}
 	got := migrateRead[string](t, db, `
@@ -107,7 +107,7 @@ func TestIncrementalCorpusLoadContinuesTheReadableRunAfterAnUnreadableVersion(t 
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != want {
+		if _, loaded, err := runLoadPlan(ctx, tx, doctext.Go(), steps); err != nil || loaded != want {
 			t.Fatalf("loaded %d versions, want %d: %v", loaded, want, err)
 		}
 	}
@@ -144,7 +144,7 @@ func loadVersionsOf(t *testing.T, db *store.Store, plan []any, document string, 
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if _, loaded, err := runLoadPlan(ctx, tx, steps); err != nil || loaded != len(texts) {
+	if _, loaded, err := runLoadPlan(ctx, tx, doctext.Go(), steps); err != nil || loaded != len(texts) {
 		t.Fatalf("loaded %d versions, want %d: %v", loaded, len(texts), err)
 	}
 }

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,7 +42,7 @@ func TestLoadCardCorpusWritesEachVersionThroughTheAccessorInOneTransaction(t *te
 		map[string]any{"version": map[string]any{"artifact_id": document, "number": 7, "markdown": required, "created_at": second.Format(time.RFC3339Nano)}},
 	)
 	var out, errOut bytes.Buffer
-	if code := loadCardCorpus(ctx, []string{writeLoadPlan(t, steps)}, databaseURL, &out, &errOut); code != 0 {
+	if code := loadCardCorpus(ctx, []string{writeLoadPlan(t, steps)}, databaseURL, doctext.Go(), &out, &errOut); code != 0 {
 		t.Fatalf("load-card-corpus exited %d, want 0:\n%s%s", code, out.String(), errOut.String())
 	}
 
@@ -138,6 +140,7 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 		steps                   func(project, document string) []any
 		loseReplyTo             string
 		trackCountsOff          bool
+		codec                   doctext.Codec
 		sequence                string
 		code                    int
 		says                    []string
@@ -275,6 +278,12 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			code:           1, says: []string{"the version tables' writes cannot be checked: track_counts is off"},
 		},
 		{
+			name: "a version whose text the codec gives no answer for", project: "NOA", document: "8b0f2d4e-7c9a-4e3b-9d8f-0a2b4c6e8f97",
+			steps: func(p, d string) []any { return plan(p, d, version(d, 1)) },
+			codec: doctexttest.Failing(doctext.ErrNoAnswer),
+			code:  1, says: []string{"version 1 of 8b0f2d4e-7c9a-4e3b-9d8f-0a2b4c6e8f97", "nothing of the plan is written"},
+		},
+		{
 			name: "a commit whose answer is an error", project: "DFR", document: "6f8d0b2c-5a7e-4c1f-9b6d-8e0f2a4c6d75",
 			steps: func(p, d string) []any { return plan(p, d, sql(`insert into load_deferred values (1), (1)`)) },
 			code:  3, says: []string{"commit the load: ERROR: duplicate key value violates unique constraint"},
@@ -322,10 +331,14 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			if row.sequence != "" {
 				sequenceBefore = sequenceValue()
 			}
+			codec := row.codec
+			if codec == nil {
+				codec = doctext.Go()
+			}
 			rowCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 			defer cancel()
 			var out, errOut bytes.Buffer
-			code := loadCardCorpus(rowCtx, []string{writeLoadPlan(t, row.steps(row.project, row.document))}, loadURL, &out, &errOut)
+			code := loadCardCorpus(rowCtx, []string{writeLoadPlan(t, row.steps(row.project, row.document))}, loadURL, codec, &out, &errOut)
 			said := out.String() + errOut.String()
 			if code != row.code {
 				t.Errorf("load-card-corpus exited %d, want %d:\n%s", code, row.code, said)

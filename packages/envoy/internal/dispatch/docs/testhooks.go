@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
@@ -248,11 +249,14 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 		if node := seed.Node(); node != nil {
 			counted = pmdoc.CountTasks(node)
 		} else {
-			rendered, err := pmdoc.ParseRendering(markdown)
+			read, _, err := doctext.ReadUnstamped(ctx, s.codec, markdown)
+			if failed := doctext.Unanswered(ctx, err); failed != nil {
+				return model.Version{}, NoAnswer(artifactID, failed)
+			}
 			if err != nil {
 				return model.Version{}, uncountedSeed(err)
 			}
-			counted = pmdoc.CountTasks(rendered)
+			counted = pmdoc.CountTasks(read)
 		}
 	}
 	tx, err := s.store.Pool.Begin(ctx)
@@ -276,8 +280,12 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 		return model.Version{}, err
 	}
 	schemaVersion := pmdoc.SchemaVersion()
-	if parsed, err := pmdoc.ParseRendering(markdown); err == nil {
-		schemaVersion = pmdoc.DocumentSince(parsed)
+	read, _, err := doctext.ReadUnstamped(ctx, s.codec, markdown)
+	if failed := doctext.Unanswered(ctx, err); failed != nil {
+		return model.Version{}, NoAnswer(artifactID, failed)
+	}
+	if err == nil {
+		schemaVersion = pmdoc.DocumentSince(read)
 	}
 	ids, err := versions.StoredPlanTaskIDs(ctx, s.codec, markdown)
 	if err != nil {
@@ -846,8 +854,8 @@ func seededUpdateForTest(markdown string, doc *crdt.Doc, ids []string) ([]byte, 
 // DocumentReadWeightForTest is the cache weight of markdown parsed as a document read. The
 // memory-process test uses it to choose enough distinct documents to cross ColdReadBudgetDefault
 // without duplicating the cache's accounting.
-func DocumentReadWeightForTest(markdown string) (int64, error) {
-	tree, err := pmdoc.Parse(markdown)
+func DocumentReadWeightForTest(ctx context.Context, codec doctext.Codec, markdown string) (int64, error) {
+	tree, _, err := doctext.ReadStored(ctx, codec, markdown, nil)
 	if err != nil {
 		return 0, err
 	}

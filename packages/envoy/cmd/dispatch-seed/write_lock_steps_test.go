@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -334,6 +335,7 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 		database: database,
 		run: &seedRun{
 			database: storetest.SingleConnection(t, database),
+			codec:    doctext.Go(),
 			out:      io.Discard,
 			form:     versionstest.HeadForm,
 			plan: &seedPlan{

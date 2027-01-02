@@ -3,12 +3,16 @@ package eval
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,7 +33,7 @@ func seededStore(t *testing.T) (*store.Store, *Seed, []Task, *Store) {
 		t.Fatal(err)
 	}
 	database := storetest.Open(t)
-	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
+	if written, err := WriteSeed(ctx, database, doctext.Go(), seed); err != nil || !written {
 		t.Fatalf("WriteSeed = %v, %v; want the seed written", written, err)
 	}
 	before, err := ReadStore(ctx, database.Pool)
@@ -48,6 +52,15 @@ func taskByID(t *testing.T, tasks []Task, id string) Task {
 	}
 	t.Fatalf("the eval holds no task %s", id)
 	return Task{}
+}
+
+func gradeEnd(t *testing.T, seed *Seed, task Task, before, after *Store) Verdict {
+	t.Helper()
+	verdict, err := GradeEnd(t.Context(), doctext.Go(), seed, task, before, after, evalPerson)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return verdict
 }
 
 func exec(t *testing.T, database *store.Store, statements ...string) {
@@ -69,7 +82,7 @@ func TestAChangeTaskFailsOnAChangeItDidNotAskFor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if verdict := GradeEnd(seed, task, before, after, evalPerson); !verdict.Pass() {
+	if verdict := gradeEnd(t, seed, task, before, after); !verdict.Pass() {
 		t.Fatalf("change-03 with exactly its changes graded %+v; want a pass", verdict)
 	}
 
@@ -78,7 +91,7 @@ func TestAChangeTaskFailsOnAChangeItDidNotAskFor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verdict := GradeEnd(seed, task, before, after, evalPerson)
+	verdict := gradeEnd(t, seed, task, before, after)
 	if verdict.Pass() {
 		t.Fatalf("change-03 with its changes and a new priority on DEMO-9 graded a pass; want a fail")
 	}
@@ -351,7 +364,7 @@ func TestASuggestionOnASpecIsGradedOnItsDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if verdict := GradeEnd(seed, task, before, after, evalPerson); !verdict.Pass() {
+	if verdict := gradeEnd(t, seed, task, before, after); !verdict.Pass() {
 		t.Errorf("document-01 with a suggestion on DEMO-3's spec that puts the back-link first graded %+v; want a pass", verdict)
 	}
 }
@@ -393,7 +406,7 @@ func TestSuggestionsAreGradedWhereEachStands(t *testing.T) {
 						ID: ids[index], Artifact: document.ID, Quote: s.quote, Suggestion: &Suggested{ReplaceWith: s.with},
 					}
 				}
-				text, open, err := withSuggestions(after, document, map[string]bool{"a": true, "b": true})
+				text, open, err := withSuggestions(t.Context(), doctext.Go(), after, document, map[string]bool{"a": true, "b": true})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -419,7 +432,7 @@ func gradeDocument01(t *testing.T, doc StoredDocument, ids [3]string, blockOf fu
 		after.Comments[ids[index]] = StoredComment{ID: ids[index], Artifact: doc.ID, Quote: s.quote, Block: blockOf(s.quote), Suggestion: &Suggested{ReplaceWith: s.with}}
 		fresh[ids[index]] = true
 	}
-	text, open, err := withSuggestions(after, doc, fresh)
+	text, open, err := withSuggestions(t.Context(), doctext.Go(), after, doc, fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +461,7 @@ func TestASuggestionInsideAWordOrTiedIsGradedTheSameWhateverItsID(t *testing.T) 
 }
 
 func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
-	_, _, _, before := seededStore(t)
+	_, seed, tasks, before := seededStore(t)
 	var spec StoredDocument
 	for _, d := range before.Documents {
 		if d.Issue == "DEMO-3" && d.Slug == "spec" {
@@ -459,7 +472,7 @@ func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 		t.Helper()
 		least := ""
 		size := len(spec.Text) + 1
-		offsets, err := blockPlaces(spec.Text, spec.SchemaVersion)
+		offsets, err := blockPlaces(t.Context(), doctext.Go(), spec.Text, spec.SchemaVersion)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -486,13 +499,21 @@ func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 		{"anchored to a block the index does not hold", "no-such-block", "Back-links in ticket specs", "a link back to the ticket it belongs to"},
 	} {
 		after := &Store{Comments: map[string]StoredComment{"a": {ID: "a", Artifact: spec.ID, Quote: "issue", Block: row.block, Suggestion: &Suggested{ReplaceWith: "ticket"}}}}
-		text, _, err := withSuggestions(after, spec, map[string]bool{"a": true})
+		text, _, err := withSuggestions(t.Context(), doctext.Go(), after, spec, map[string]bool{"a": true})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(text, row.holds) || strings.Contains(text, row.lacks) {
 			t.Errorf("the suggestion of issue %s reads %q; want it to hold %q and not %q", row.name, text, row.holds, row.lacks)
 		}
+	}
+
+	after := *before
+	after.Comments = maps.Clone(before.Comments)
+	after.Comments["a"] = StoredComment{ID: "a", Artifact: spec.ID, Quote: "issue", Block: blockOf("so a reader who opens a spec"), Suggestion: &Suggested{ReplaceWith: "ticket"}}
+	silent := doctexttest.Failing(doctext.ErrNoAnswer)
+	if verdict, err := GradeEnd(t.Context(), silent, seed, taskByID(t, tasks, "document-01"), before, &after, evalPerson); !errors.Is(err, doctext.ErrNoAnswer) {
+		t.Errorf("without an answer of the codec the grade is %+v, %v; want none", verdict, err)
 	}
 
 	headingFirst, passed := gradeDocument01(t, spec, [3]string{"a", "b", "c"}, blockOf)
@@ -541,7 +562,11 @@ func TestAVersionDeclaringANewerSchemaVersionIsRefusedBeforeItsBlocksAreParsed(t
 		document := spec
 		document.Text, document.SchemaVersion = row.text, row.declared
 		after := &Store{Documents: map[string]StoredDocument{spec.ID: document}, Comments: map[string]StoredComment{"a": suggestion}}
-		got := seededRow(seed, after, want, nil, fresh)
+		suggested, err := suggestedTexts(t.Context(), doctext.Go(), after, fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := seededRow(seed, after, want, nil, fresh, suggested)
 		if row.named != "" && !strings.Contains(got, row.named) {
 			t.Errorf("the suggestion row on DEMO-3's spec %s reads %q; want a refusal that names %q", row.name, got, row.named)
 		}

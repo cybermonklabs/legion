@@ -45,7 +45,7 @@ type drawnDocument struct {
 
 func (d drawnDocument) latest() indexedVersion { return d.indexed[len(d.indexed)-1] }
 
-func (r *seedRun) drawDocument(index int, record func(number int, markdown string, schemaVersion int) error) (drawnDocument, error) {
+func (r *seedRun) drawDocument(ctx context.Context, index int, record func(number int, markdown string, schemaVersion int) error) (drawnDocument, error) {
 	document := r.plan.documents[index]
 	drawn := drawnDocument{title: r.plan.vocabulary.phrase(r.random, 4)}
 	firstIndexed := r.sizes.firstIndexedVersion(index, document.Versions)
@@ -58,7 +58,7 @@ func (r *seedRun) drawDocument(index int, record func(number int, markdown strin
 		schemaVersion := 0
 		switch {
 		case shouldIndex:
-			rendered, offsets, tableRow, tree, err := renderVersion(markdown, blocksPerLatestVersion+document.Tail)
+			rendered, offsets, tableRow, tree, err := renderVersion(ctx, r.codec, markdown, blocksPerLatestVersion+document.Tail)
 			if err != nil {
 				return drawnDocument{}, err
 			}
@@ -73,7 +73,7 @@ func (r *seedRun) drawDocument(index int, record func(number int, markdown strin
 				drawn.latestTree = tree
 			}
 		case r.form.HasTextForm():
-			tree, err := pmdoc.ParseRendering(markdown)
+			tree, _, err := doctext.ReadUnstamped(ctx, r.codec, markdown)
 			if err != nil {
 				return drawnDocument{}, fmt.Errorf("read version %d back for its schema version: %w", number, err)
 			}
@@ -101,9 +101,9 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	}
 	rows := make([][]any, 0, document.Versions)
 	var starts map[string]int
-	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
+	drawn, err := r.drawDocument(ctx, index, func(number int, markdown string, schemaVersion int) error {
 		if r.form.TaskRunStarts {
-			ids, err := versions.StoredPlanTaskIDs(ctx, doctext.Go(), markdown)
+			ids, err := versions.StoredPlanTaskIDs(ctx, r.codec, markdown)
 			if err != nil {
 				return fmt.Errorf("version %d task run starts: %w", number, err)
 			}
@@ -187,19 +187,20 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 
 const versionStep = 36 * time.Hour
 
-func renderVersion(markdown string, wantBlocks int) (string, []pmdoc.BlockOffset, string, *pmdoc.Node, error) {
+func renderVersion(ctx context.Context, codec doctext.Codec, markdown string, wantBlocks int) (string, []pmdoc.BlockOffset, string, *pmdoc.Node, error) {
 	block := 0
-	tree, err := pmdoc.ParseWithBlockIDs(markdown, func() string {
+	tree, err := doctext.ReadSent(ctx, codec, markdown, func() string {
 		block++
 		return fmt.Sprintf("b%d", block)
 	})
 	if err != nil {
 		return "", nil, "", nil, fmt.Errorf("parse the generated markdown: %w", err)
 	}
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	written, err := doctext.WriteDocument(ctx, codec, tree)
 	if err != nil {
 		return "", nil, "", nil, fmt.Errorf("render the generated markdown: %w", err)
 	}
+	rendered, offsets := written.Markdown, written.Offsets
 	if len(offsets) != wantBlocks {
 		return "", nil, "", nil, fmt.Errorf("version rendered %d blocks, not the %d the seed lays out",
 			len(offsets), wantBlocks)

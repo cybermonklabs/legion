@@ -9,6 +9,7 @@ depends_on:
   dispatch-architecture: build
   dispatch-auth: build
   dispatch-docs: build
+  dispatch-doctext: build
   dispatch-duty: build
   dispatch-events: build
   dispatch-github: build
