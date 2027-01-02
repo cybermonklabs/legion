@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TestStagingKeepsTheTesterThatStartedIt: a staging reads back the tester that started it, and a
@@ -1113,8 +1114,8 @@ func TestGroupMainFailureRecordsRequireSuccessfulLanding(t *testing.T) {
 	}
 }
 
-// TestOneStoreAtATimeSendsBuildParts: a send under the lease merge-bot-build-send runs while a
-// second store's try runs nothing and answers false at once. A send that fails gives the lease
+// TestOneStoreAtATimeSendsBuildParts: a send under the claim merge-bot-build-send runs while a
+// second store's try runs nothing and answers false at once. A send that fails gives the claim
 // back, and the next try runs.
 func TestOneStoreAtATimeSendsBuildParts(t *testing.T) {
 	t.Parallel()
@@ -1141,5 +1142,39 @@ func TestOneStoreAtATimeSendsBuildParts(t *testing.T) {
 	})
 	if !took || err != nil || ran != 1 {
 		t.Fatalf("a try after the first send failed: took %t, %v, %d sends ran; want the lease and one send", took, err, ran)
+	}
+}
+
+// TestBuildSendHoldsNoConnectionWhileItReadsAndWrites: a send reads and writes the journal through
+// the store under a context that tracks its pooled connections (poolguard.WithTransactionTracking),
+// so the claim holds no connection of the pool while the send runs, and an intent that the send
+// appends is in the journal for another store before the send ends.
+func TestBuildSendHoldsNoConnectionWhileItReadsAndWrites(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	other := mergebotstore.New(pool)
+	g := pushedBuildStaging(t, s, "acme/widgets", false)
+	intent := mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 2, Kind: mergebot.BuildJobIntent, Job: "t1-part-0", Token: "t1", Role: mergebot.BuildRolePart}
+	took, err := s.TryBuildSend(poolguard.WithTransactionTracking(t.Context()), func(ctx context.Context) error {
+		if poolguard.HoldsPooledConnection(ctx) {
+			return errors.New("the send holds a pooled connection")
+		}
+		if _, err := s.BuildEvents(ctx, g.Repo, g.ID, 2); err != nil {
+			return fmt.Errorf("read the run: %w", err)
+		}
+		if _, err := s.UnfinishedBuildIntents(ctx); err != nil {
+			return fmt.Errorf("read the unfinished intents: %w", err)
+		}
+		if err := s.AppendBuildEvent(ctx, intent); err != nil {
+			return fmt.Errorf("append the intent: %w", err)
+		}
+		events, err := other.BuildEvents(t.Context(), g.Repo, g.ID, 2)
+		if err != nil || len(events) != 1 || events[0].Kind != mergebot.BuildJobIntent {
+			return fmt.Errorf("another store read %+v, %v during the send; want the intent", events, err)
+		}
+		return nil
+	})
+	if !took || err != nil {
+		t.Fatalf("TryBuildSend = %t, %v; want the claim and no error", took, err)
 	}
 }
