@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -128,7 +129,7 @@ type designGateChangeRead struct {
 
 func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	apitest.SeedPeople(t, database, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "PUB", "PRIV")
 	apitest.SeedExec(t, database, "PRIV made private", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
@@ -200,6 +201,12 @@ func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t
 		t.Fatalf("bob's changes of 2026-12-07 = %+v, want %+v: none of PRIV's, whose project he does not see",
 			got, []designGateChangeRead{midnight, afternoon, sameInstant, last})
 	}
+	const list = "/api/internal/design-gate-changes"
+	for _, login := range []string{"alice", "bob"} {
+		apitest.RequireListPagesTheWhole(t, handler, list+"?day=2026-12-07", "/api/v2/design-gate-changes?day=2026-12-07", "changes", func(target string) *http.Request {
+			return apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
+		})
+	}
 	if _, body := read("alice", "day=2026-12-09"); !bytes.Equal(bytes.TrimSpace(body), []byte(`{"changes":[]}`)) {
 		t.Fatalf("a day with no change answered %s, want {\"changes\":[]}", body)
 	}
@@ -215,5 +222,25 @@ func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t
 		{"day=2026-12-07&issue=PUB-1", "QUERY_KEY_UNKNOWN"},
 	} {
 		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/design-gate-changes?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
+	}
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, list+"?day=2026-12-07", nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+	for _, tc := range []struct{ query, code string }{
+		{"", "INVALID_INPUT"}, {"?day=", "INVALID_INPUT"}, {"?day=bad", "INVALID_QUERY"}, {"?day=2026-12-07&limit=201", "INVALID_INPUT"}, {"?day=2026-12-07&issue=PUB-1", "QUERY_KEY_UNKNOWN"},
+	} {
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, list+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
+	}
+}
+
+func TestTheListOfDesignGateChangesReadsItsCallerAndRowsTogether(t *testing.T) {
+	t.Parallel()
+	bob, alice := testserver.RequireListReadsItsCallerAndRowsTogether(t, testserver.TestServerOptions{Register: apptest.RegisterModules}, "/api/internal/design-gate-changes?day=2026-12-07",
+		func(writer http.Handler) {
+			testserver.CreateTestIssue(t, writer, "VAULT", "An issue with a design gate")
+		},
+		func(_ http.Handler, database *store.Store) {
+			apitest.SeedExec(t, database, "a change of the issue's design gate", `insert into design_gate_changes (issue, changed_at) values ('VAULT-1', '2026-12-07T09:00:00Z')`)
+		})
+	if bob.Total != 0 || alice.Total != 1 {
+		t.Errorf("afterwards bob reads %d changes and alice %d, want none and one", bob.Total, alice.Total)
 	}
 }

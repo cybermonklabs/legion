@@ -322,6 +322,7 @@ go_library(
         "lens_artifact_id.go",
         "link_seed.go",
         "list_answers.go",
+        "list_pages.go",
         "listed_count.go",
         "listener_front.go",
         "listener_takeover.go",

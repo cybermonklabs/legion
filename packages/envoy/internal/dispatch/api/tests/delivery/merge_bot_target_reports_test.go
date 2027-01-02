@@ -187,9 +187,8 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t 
 	alice, bob := outsiderPerson(t, "alice"), outsiderPerson(t, "bob")
 	read := func(person func(target string) *http.Request) string {
 		t.Helper()
-		whole := outsiderAnswer(t, handler, person(target))
-		requireSameRecords(t, targetReportList.address, pagedRecords(t, handler, 1, targetReportList.address+"?repo=acme/widgets&commit="+s.SHA, person), targetReportList.wholeRecords(t, whole))
-		return whole
+		apitest.RequireListPagesTheWhole(t, handler, targetReportList.address+"?repo=acme/widgets&commit="+s.SHA, target, targetReportList.member, person)
+		return outsiderAnswer(t, handler, person(target))
 	}
 	before := read(alice)
 	for _, word := range []string{targetReportFixtureLabel, "pkg.Example.ok", `"result":"PASSED"`, `"number":17`, s.Members[0].Head, s.ID.String() + "/1", s.ID.String() + "/2"} {

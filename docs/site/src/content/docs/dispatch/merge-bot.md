@@ -1386,7 +1386,8 @@ ended its full read began. Either read can have left single pull requests or che
 UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
 acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
 write of that UTC day, its node, `plan` or `acceptance`, its issue and the time Dispatch stamped
-it with, for the issues the caller may see, oldest first. These routes write nothing.
+it with, for the issues the caller may see, oldest first. `GET /api/internal/design-gate-changes` and
+`GET /api/internal/workflow-changes`, for `merge-bot-check` alone, read the same changes as lists with pages. These routes write nothing.
 
 In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each write of
 `merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
@@ -1398,6 +1399,7 @@ of unknown outcome, left unmatched. The last counted write of each pull request 
 other write past 30 days is deleted.
 `GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
 oldest first, and writes nothing.
+`GET /api/internal/merge-window/labels`, for `merge-bot-check` alone, reads them as a list with pages.
 
 ## Clean groups for a train run by hand
 

@@ -5,7 +5,6 @@ package delivery_test
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -184,33 +183,25 @@ func TestMergeWindowDecisionsPageTheEventsOfTheWholeDay(t *testing.T) {
 		(repo, default_branch, base_sha, required_checks, read_at, complete_read_at) values
 		('acme/widgets', 'main', 'm1', '{}', '2026-12-07T10:00:03Z', '2026-12-07T10:00:02Z')`)
 	alice := outsiderPerson(t, "alice")
-	list := recordList{address: "/api/internal/merge-window/decisions", whole: "/api/v2/merge-window/decisions", member: "events"}
-	const query, total = "?repo=ACME/Widgets&day=2026-12-07", 5
-	answer := outsiderAnswer(t, handler, alice(list.whole+query))
-	whole := list.wholeRecords(t, answer)
-	if len(whole) != total {
-		t.Fatalf("%s holds %d events, want %d", list.whole, len(whole), total)
-	}
-	for _, limit := range []int{1, 2, 3, total, total + 1} {
-		requireSameRecords(t, fmt.Sprintf("limit=%d", limit), pagedRecords(t, handler, limit, list.address+query, alice), whole)
+	const address, whole, query = "/api/internal/merge-window/decisions", "/api/v2/merge-window/decisions", "?repo=ACME/Widgets&day=2026-12-07"
+	if events := apitest.RequireListPagesTheWhole(t, handler, address+query, whole+query, "events", alice); len(events) != 5 {
+		t.Fatalf("the day holds %d events, want 5", len(events))
 	}
 
 	type reads struct {
 		RepositoryReads json.RawMessage `json:"repository_reads"`
 	}
 	var want reads
+	answer := outsiderAnswer(t, handler, alice(whole+query))
 	if err := json.Unmarshal([]byte(answer), &want); err != nil || !strings.Contains(string(want.RepositoryReads), "2026-12-07T10:00:03Z") {
 		t.Fatalf("the repository's reads of %s: %v", answer, err)
 	}
-	first := readRecordPage(t, handler, alice(list.address+query+"&limit=4"))
-	for _, page := range []string{list.address + query + "&limit=4", *first.Next, list.address + query + "&limit=0"} {
+	first := apitest.ReadListPage(t, handler, alice(address+query+"&limit=4"))
+	for _, page := range []string{address + query + "&limit=4", *first.Next, address + query + "&limit=0"} {
 		var got reads
 		if err := json.Unmarshal([]byte(outsiderAnswer(t, handler, alice(page))), &got); err != nil || !bytes.Equal(got.RepositoryReads, want.RepositoryReads) {
 			t.Errorf("%s gives the repository's reads %s (%v), want %s", page, got.RepositoryReads, err, want.RepositoryReads)
 		}
-	}
-	if count := readRecordPage(t, handler, alice(list.address+query+"&limit=0")); len(count.Items) != 0 || count.Total != total || count.Next != nil {
-		t.Errorf("limit=0 answers %+v, want the total %d alone", count, total)
 	}
 
 	_, token, _ := strings.Cut(*first.Next, "page_token=")
@@ -227,7 +218,7 @@ func TestMergeWindowDecisionsPageTheEventsOfTheWholeDay(t *testing.T) {
 		{query + "&page_token=none", "alice", "PAGE_TOKEN_INVALID", http.StatusBadRequest},
 		{"?repo=acme/other&day=2026-12-07&page_token=" + token, "alice", "PAGE_TOKEN_FILTERS", http.StatusBadRequest},
 	} {
-		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, list.address+refused.query, nil, refused.login), refused.status, refused.code)
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, address+refused.query, nil, refused.login), refused.status, refused.code)
 	}
 }
 

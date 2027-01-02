@@ -176,6 +176,7 @@ go_library(
         "lens_read.go",
         "lenses_v2.go",
         "list_answers.go",
+        "list_snapshot.go",
         "live_agent.go",
         "live_agent_replay.go",
         "live_delivery.go",
