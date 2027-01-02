@@ -514,8 +514,10 @@ func TestARouteStatusFilterNeedsNoListenerForAClosedIssuesRoute(t *testing.T) {
 		roster.Refilling.Store(listener.refilling)
 		roster.Down.Store(listener.down)
 		for _, filter := range []string{"live", "holder_unresponsive", "no_holder", "unknown"} {
-			if rows := issueListPage(t, handler, "project=TEST&route_status="+filter).Items; rows == nil || len(rows) != 0 {
-				t.Errorf("route_status=%s while the listener %s lists %#v, want an empty list", filter, listener.state, rows)
+			for _, form := range []string{"", "&limit=50"} {
+				if rows := issueListPage(t, handler, "project=TEST&route_status="+filter+form).Items; rows == nil || len(rows) != 0 {
+					t.Errorf("route_status=%s%s while the listener %s lists %#v, want an empty list", filter, form, listener.state, rows)
+				}
 			}
 		}
 	}
@@ -532,11 +534,13 @@ func TestARouteStatusFilterFailsOnlyWhereItKeepsAClaimThatDoesNotDecode(t *testi
 	if _, err := database.Pool.Exec(t.Context(), `update issues set claimed_by = '[]', claimed_at = now() where key = $1`, broken); err != nil {
 		t.Fatalf("store a claim of %s that does not decode: %v", broken, err)
 	}
-	if kept := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=TEST&route_status=live", nil, "alice"); kept.Code != http.StatusInternalServerError {
-		t.Errorf("route_status=live, which keeps %s: status=%d body=%s, want 500", broken, kept.Code, kept.Body.String())
-	}
-	if keys := issuestest.SummaryKeys(issueListPage(t, handler, "project=TEST&route_status=no_holder").Items); !slices.Equal(keys, []string{unheld}) {
-		t.Errorf("route_status=no_holder, which leaves %s out, lists %v, want %s alone", broken, keys, unheld)
+	for _, form := range []string{"", "&limit=50"} {
+		if kept := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=TEST&route_status=live"+form, nil, "alice"); kept.Code != http.StatusInternalServerError {
+			t.Errorf("route_status=live%s, which keeps %s: status=%d body=%s, want 500", form, broken, kept.Code, kept.Body.String())
+		}
+		if keys := issuestest.SummaryKeys(issueListPage(t, handler, "project=TEST&route_status=no_holder"+form).Items); !slices.Equal(keys, []string{unheld}) {
+			t.Errorf("route_status=no_holder%s, which leaves %s out, lists %v, want %s alone", form, broken, keys, unheld)
+		}
 	}
 }
 
