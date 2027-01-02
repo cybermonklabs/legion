@@ -17,6 +17,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv(declaredChild) == "" {
+		testwait.SkipChildTests("TestDeclaredBinaryChild")
+	}
 	if os.Getenv("LEGION_TEST_CHECKOUT") != "" {
 		os.Exit(testwait.Run(m))
 	}

@@ -2,15 +2,14 @@ package upkeep_test
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -20,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-var coveragePaths = []string{"/api/v1/search/coverage", "/api/v2/search-coverage"}
+const coveragePath = "/api/v2/search-coverage"
 
 func openCoverageFixture(t *testing.T, dropped bool) *fixture {
 	t.Helper()
@@ -109,14 +108,12 @@ func requireCoverageRoutes(t *testing.T, f *fixture, identity string) {
 		if !gate.On {
 			t.Fatal("the source oracle requires the upkeep coverage path to remain active")
 		}
-		for _, path := range coveragePaths {
-			var report model.SearchCoverage
-			must(t, json.Unmarshal(f.request(t, http.MethodGet, path, nil, http.StatusOK), &report))
-			if identity == "" && report.Identity != nil || identity != "" && (report.Identity == nil || *report.Identity != identity) {
-				t.Fatalf("%s named identity %v, want %q", path, report.Identity, identity)
-			}
-			compareCoverage(t, path, report, sourceCoverage(t, f, identity))
+		var report model.SearchCoverage
+		must(t, json.Unmarshal(f.request(t, http.MethodGet, coveragePath, nil, http.StatusOK), &report))
+		if identity == "" && report.Identity != nil || identity != "" && (report.Identity == nil || *report.Identity != identity) {
+			t.Fatalf("%s named identity %v, want %q", coveragePath, report.Identity, identity)
 		}
+		compareCoverage(t, coveragePath, report, sourceCoverage(t, f, identity))
 	})
 }
 
@@ -160,9 +157,7 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 	assert("updated the stored window")
 	tx := begin(t, f, pgx.RepeatableRead)
 	_, err := tx.Exec(t.Context(), `update embeddings set model='older-model' where kind='document_block' and id=$1`, first)
-	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "25001" {
-		t.Fatalf("a vector row's model changed under REPEATABLE READ: %v, want SQLSTATE 25001", err)
-	}
+	sqlState(t, err, pgerrcode.ActiveSQLTransaction)
 	must(t, tx.Rollback(t.Context()))
 	tx = begin(t, f, pgx.ReadCommitted)
 	exec(t, tx, `update embeddings set model='older-model' where kind='document_block' and id=$1`, first)
@@ -181,7 +176,7 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 	requireCoverageRoutes(t, f, dev.Identity())
 }
 
-func TestAKeywordBacklogLeavesBothRoutesAnswering(t *testing.T) {
+func TestAKeywordBacklogLeavesTheCoverageRouteAnswering(t *testing.T) {
 	f := openCoverageFixture(t, true)
 	f.api(t)
 	w, _ := f.worker(t)

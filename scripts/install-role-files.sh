@@ -11,6 +11,7 @@ roles_source=""
 role_dest=""
 skill_table=""
 target_dir=""
+shared_skills=""
 declare -A community_roots
 
 while [ $# -gt 0 ]; do
@@ -22,6 +23,7 @@ while [ $# -gt 0 ]; do
     --roles-source) roles_source="$2"; shift 2 ;;
     --role-dest) role_dest="$2"; shift 2 ;;
     --skill-table) skill_table="$2"; shift 2 ;;
+    --shared-skills) shared_skills="$2"; shift 2 ;;
     --community-root)
       key="${2%%=*}"
       value="${2#*=}"
@@ -55,10 +57,30 @@ fi
 row=$(jq -e --arg role "$role" '.[$role] // empty' "$skill_table" 2>/dev/null) ||
   refuse "role \"$role\" not found in $skill_table"
 
+# model_invoked says whether Legion's prompts tell the model to load the skill, as MODEL_INVOKED in
+# packages/pi-shared/src/role-skills.ts does.
+model_invoked() {
+  [ "$1/$2" = "compound-engineering/ce-dogfood" ]
+}
+
+# allow_model_invocation takes the line that forbids it out of the skill's front matter.
+allow_model_invocation() {
+  local file=$1 text
+  text=$(awk '
+    NR == 1 && $0 == "---" { front = 1; print; next }
+    front && $0 == "---" { front = 0 }
+    front && $0 == "disable-model-invocation: true" { cut = 1; next }
+    { print }
+    END { exit !cut }
+  ' "$file") || refuse "$file has no disable-model-invocation line in its front matter, and the prompts load the skill"
+  printf '%s\n' "$text" > "$file"
+}
+
 install_skill() {
   local source_key=$1 name=$2 source_dir
   case "$source_key" in
     legion) source_dir="$skills_source/$name" ;;
+    shared) source_dir="$shared_skills/$name" ;;
     *)
       local root="${community_roots[$source_key]:-}"
       [ -n "$root" ] || refuse "no community root for $source_key; use --community-root $source_key=<dir>"
@@ -73,6 +95,9 @@ install_skill() {
   mkdir -p "$dest"
   cp -R "$source_dir/." "$dest/"
   chmod -R a+rX,go-w "$dest"
+  if model_invoked "$source_key" "$name"; then
+    allow_model_invocation "$dest/SKILL.md"
+  fi
 
   if [ "$host" = "codex" ]; then
     local transform_script
@@ -99,6 +124,22 @@ for source_key in legion superpowers compound-engineering; do
     install_skill "$source_key" "$name"
   done
 done
+
+if [ -n "$shared_skills" ]; then
+  [ -d "$shared_skills" ] || refuse "no directory of shared skills at $shared_skills"
+  for entry in "$shared_skills"/*/; do
+    [ -d "$entry" ] || refuse "$shared_skills holds no skill"
+    name=$(basename "$entry")
+    case "$role/$name" in
+      reviewer/*) ;;
+      */thermonuclear-*) continue ;;
+    esac
+    if jq -e --arg name "$name" 'any(.[]; index($name) != null)' <<< "$row" > /dev/null; then
+      refuse "the shared skill $name has the name of a skill in the row of $role"
+    fi
+    install_skill shared "$name"
+  done
+fi
 
 role_file="$roles_source/$role.md"
 if [ -f "$role_file" ]; then

@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,18 +22,14 @@ func shortCardSourcesReadable(run string, viewer func() string) string {
 	return `not (` + graphstore.RunRowGoneSQL(run) + `) and not exists (
 		select 1 from (
 			select kind, item_id as id from going_request_sources where request_id = ` + run + `
-			union all select data->>'kind', data->>'id' from going_events
-				where request_id = ` + run + ` and name = '` + contracts.GoingEventItem + `'
 			union all select 'comment', comment_id::text from going_request_posts
 				where request_id = ` + run + ` and comment_id is not null
-			union all select 'message', message_id::text from going_request_posts
-				where request_id = ` + run + ` and message_id is not null
 		) source where (case source.kind
 			when 'issue' then exists (select 1 from issues i where i.key = source.id)` + held(graphstore.KindIssue) + `
 			when 'document' then exists (select 1 from artifacts a where a.id = ` + id + `)` + held(graphstore.KindArtifact) + `
 			when 'ask' then exists (select 1 from asks a where a.id = ` + id + `)` + held(graphstore.KindAsk) + `
 			when 'comment' then exists (select 1 from comments c where c.id = ` + id + `)` + held(graphstore.KindComment) + `
-			when 'message' then exists (select 1 from messages m where m.id = ` + id + `)` + held(graphstore.KindMessage) + `
+			when 'message' then exists (select 1 from comments c where c.id = ` + id + `)` + held(graphstore.KindMessage) + `
 			when 'session' then ` + session + `
 			when 'project' then ` + project + `
 			else false end) is not true)`
@@ -50,7 +45,7 @@ var (
 )
 
 // ShortCardSourcesReadable reports whether the short-answer run id still exists and is not
-// withdrawn (graphstore.RunWithdrawnSQL), and viewer may read its inputs, citations and posts.
+// withdrawn (graphstore.RunWithdrawnSQL), and viewer may read its inputs and posts.
 // Item sources must still exist; a viewer that sees every row needs no session or project source
 // row. It asks for withdrawal itself, since a post can be deleted after its caller read the run's
 // state. The run's node makes the same decision while selecting its frames (interactionFrames).

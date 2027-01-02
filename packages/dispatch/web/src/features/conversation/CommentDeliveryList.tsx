@@ -1,16 +1,14 @@
-import {
-  DELETED_POST_DELIVERY_ERROR,
-  sendNeverTried,
-} from "@legion/contracts/dispatch-api-constants";
+import type { CommentDelivery, DisplayTree } from "@legion/contracts";
+import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { MENTION_SIGN } from "@legion/contracts/dispatch-mention-sign";
 import { isMentionWords } from "@legion/contracts/dispatch-mentions";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useState } from "react";
 import { api } from "../../api/client";
-import type { CommentDelivery, DisplayTree } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { armHeldClick, heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { linkText, textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { type AgentPart, AgentParts, type AgentText } from "../refs/AgentName";
 import {
   linkMarkOf,
@@ -18,10 +16,10 @@ import {
   type MarkdownRendering,
   renderWithEngine,
 } from "../refs/markdown-engine";
-import { sessionOfAddress } from "../refs/party-mention";
 import type { PostDeletion } from "../refs/post-marks";
 import { nodeRouteFromHref } from "../refs/routes";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { latestAttempts } from "./conversation-model";
 import { DeliveryRecipient } from "./DeliveryRecipient";
 import {
   type CommentDeliveryAttempt,
@@ -30,26 +28,16 @@ import {
   endedByDeleteText,
   failedSendWords,
   failureGuidance,
-  isSafeRetry,
   keptForRole,
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
-  takenLater,
+  targetPart,
+  withdrawnText,
   withGuidance,
 } from "./delivery";
+import { ResendModes, takesMode } from "./TargetedMessageCard";
 import { useTabAgents } from "./tab-values";
-
-export function targetPart(
-  target: string | null,
-  storedTitles?: ReadonlyMap<string, string>
-): AgentPart {
-  if (target === null) return "agent";
-  const sessionId = sessionOfAddress(target);
-  return sessionId === undefined
-    ? target
-    : { sessionId, storedTitle: storedTitles?.get(sessionId) };
-}
 
 function storedMentionTitles(
   parsed: MarkdownRendering["parsed"]
@@ -85,6 +73,7 @@ export function CommentDeliveryList({
   deleted,
   deliveries,
   fit = "whole",
+  hasPost,
   onRetry,
   retrying,
 }: {
@@ -92,6 +81,7 @@ export function CommentDeliveryList({
   deleted: PostDeletion | null;
   deliveries: readonly CommentDeliveryAttempt[];
   fit?: "whole" | "line";
+  hasPost: (delivery: CommentDeliveryAttempt) => boolean;
   onRetry: MentionRetryPress;
   retrying: boolean;
 }): ReactNode {
@@ -105,6 +95,7 @@ export function CommentDeliveryList({
     [comment.body, comment.body_tree]
   );
   const offered = resendable(deleted);
+  const latest = latestAttempts(deliveries);
   const line = fit === "line";
   return (
     <ul
@@ -117,20 +108,14 @@ export function CommentDeliveryList({
     >
       {deliveries.map((delivery) => {
         const capabilities = capabilitiesForTarget(delivery.target, agents);
-        const outcome = {
-          state: delivery.state,
-          createdAt: delivery.created_at,
-          duplicate: delivery.duplicate,
-          answeredWithError: delivery.answeredWithError,
-          error: delivery.error,
-          neverTried: sendNeverTried(delivery),
-          takenLater: takenLater(delivery, deliveries),
-        };
-        const safeRetry = offered && isSafeRetry(outcome);
-        const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
-        const guidance = offered && !line ? failureGuidance(outcome, "mention") : undefined;
+        const actionable =
+          offered && latest.get(delivery.target) === delivery.attempt && !hasPost(delivery);
+        const canRetry = takesMode(capabilities, delivery.delivery);
+        const guidance = actionable && !line ? failureGuidance(delivery) : undefined;
         const recipient = targetPart(delivery.target, mentionTitles);
         const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
+        const withdrawn = delivery.withdrawn_at != null;
+        const retries = canRetry && actionable && (delivery.state === "failed" || withdrawn);
         const failure =
           delivery.error === null || ended
             ? undefined
@@ -144,7 +129,9 @@ export function CommentDeliveryList({
           >
             <span>
               <DeliveryRecipient reached={delivery.session_id} recipient={recipient} /> ·{" "}
-              {delivery.state === "queued" ? (
+              {withdrawn ? (
+                withdrawnText
+              ) : delivery.state === "queued" ? (
                 <AgentParts
                   parts={queuedAttemptParts(
                     recipient,
@@ -163,30 +150,46 @@ export function CommentDeliveryList({
                 : ` · ${guidance === undefined ? failure : withGuidance(failure, guidance)}`}
               {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
             </span>
-            {!canRetry || !safeRetry ? null : line ? (
+            {!retries ? null : line ? (
               <>
                 {" "}
                 <Button
                   onClick={heldPress(retrying, () => onRetry(delivery, recipient)).onClick}
                   pending={retrying}
                   presentation="retry"
-                  surface="page"
                   variant="inline"
                 >
                   {retrying ? "Retrying…" : "Retry"}
                 </Button>
               </>
             ) : (
-              // biome-ignore lint/plugin/native-control: the old Conversation keeps its Retry as it was, 32 px tall beside the words
-              <button
-                className={`min-h-8 font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText}`}
-                {...heldPress(retrying, () => onRetry(delivery, recipient))}
-                type="button"
-              >
-                {retrying ? "Retrying…" : "Retry"}
-              </button>
+              <div className="flex min-h-8 any-pointer-coarse:min-h-11">
+                <Button
+                  onClick={(event) => {
+                    armHeldClick(event);
+                    onRetry(delivery, recipient);
+                  }}
+                  pending={retrying}
+                  variant="link"
+                  wrap
+                >
+                  {retrying ? "Retrying…" : "Retry"}
+                </Button>
+              </div>
             )}
-            {canRetry ? null : (
+            {!actionable || line ? null : (
+              <ResendModes
+                capabilities={capabilities}
+                onRetry={(mode) => onRetry({ ...delivery, delivery: mode }, recipient)}
+                retrying={retrying}
+                state={delivery.state}
+                targetName={recipient}
+                used={delivery.delivery}
+                variant="link"
+                withdrawn={withdrawn}
+              />
+            )}
+            {canRetry || (actionable && delivery.state === "sent" && !withdrawn) ? null : (
               <>
                 {line ? " " : null}
                 <span className={line ? undefined : textMutedOnSurface}>
@@ -215,14 +218,15 @@ export interface MentionRetry {
 
 export function useMentionRetry(
   text: Pick<AgentText, "part">,
-  onAnswer: (answer: CommentDelivery | null) => void
+  onAnswer: (answer: CommentDelivery | null, press: WritePress) => unknown
 ): MentionRetry {
   const guard = useSubmitGuard();
-  const retry = useKeyedWrite<CommentDelivery, RetryPress>({
+  const retry = useKeyedWrite<CommentDelivery, RetryPress, WritePress>({
     label: ({ delivery, recipient }) =>
       `Delivery of the comment to ${text.part(recipient)} again, as ${MODE_LABELS[delivery.delivery]}`,
+    onMutate: pressOfWrite,
     onSettled: () => guard.release(),
-    onSuccess: (answer) => onAnswer(answer),
+    onSuccess: (answer, _retry, press) => onAnswer(answer, press),
     method: "POST",
     write: ({ delivery }, bounds) =>
       api.createCommentDelivery(delivery.comment_id, delivery.target, delivery.delivery, bounds),

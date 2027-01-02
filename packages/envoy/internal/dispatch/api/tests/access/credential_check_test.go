@@ -22,8 +22,8 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -120,7 +120,7 @@ func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
 	id, secret := pair.Mint(t, map[string]any{"name": "a token checked past the bound", "scopes": []string{model.ScopePerson}})
 	opened := pair.B.Clock.Now()
 	client := pair.B.OpenLive(t, http.Header{"Authorization": {"Bearer " + secret}})
-	if response := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+	if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
 	}
 	lock, err := pair.Database.Pool.Begin(context.Background())
@@ -206,7 +206,7 @@ func TestADelayedLiveUpgradeNamesTheAdmittedScopesNotABackgroundCheck(t *testing
 	start := pair.B.Clock.Now()
 	upgrade := dialHeld(t, pair.B.WsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=/assets/index-held.js"), apitest.WithBearer(secret))
 	apitest.WaitUntil(t, "the admitted upgrade to wait on the build-registry gate", func() bool { return apitest.LockWaiters(t, pair.Database) > 0 })
-	if response := pair.A.Serve(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+id,
+	if response := pair.A.Serve(t, http.MethodPatch, "/api/v2/me/agent-tokens/"+id,
 		map[string]any{"scopes": []string{model.ScopePerson}}, pair.Cookie); response.Code != http.StatusOK {
 		t.Fatalf("edit the token's scopes: %d %s", response.Code, response.Body.String())
 	}
@@ -244,7 +244,7 @@ func TestADelayedLiveUpgradeNamesTheAdmittedScopesNotABackgroundCheck(t *testing
 		t.Errorf("the socket was admitted under %v, want person and approve", admitted.Caller.Credential.Scopes)
 	}
 	client := testserver.NewSocketClient(upgrade.conn).Read()
-	if response := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+	if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the admitted token: %d %s", response.Code, response.Body.String())
 	}
 	pair.B.Cache.ForgetToken(id)
@@ -273,7 +273,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		if closed := client.CloseError(t); closed.Code != gws.ClosePolicyViolation {
 			t.Fatalf("the live socket closed with %d %q at the first check after its caller's entry ended, want 1008", closed.Code, closed.Text)
 		}
-		response := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, presented)
+		response := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, presented)
 		if response.Code != http.StatusUnauthorized || (refusedCode != "" && apitest.ResponseCode(t, response) != refusedCode) {
 			t.Fatalf("a request on B after the close: status=%d body=%s, want 401 %s", response.Code, response.Body.String(), refusedCode)
 		}
@@ -297,7 +297,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 		if err != nil || !strings.Contains(text, "written after the close") {
 			t.Fatalf("read the document after the close: text=%q err=%v, want the edit in the room", text, err)
 		}
-		if response := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, pair.Cookie); response.Code != http.StatusUnauthorized {
+		if response := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, pair.Cookie); response.Code != http.StatusUnauthorized {
 			t.Fatalf("a request on B after the close: status=%d body=%s, want 401", response.Code, response.Body.String())
 		}
 	}
@@ -306,7 +306,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 	membershipEnds := func(t *testing.T, pair *testserver.CheckPair) { pair.EndSignInAsMembershipDoes(t) }
 	revokeToken := func(id *string) func(*testing.T, *testserver.CheckPair) {
 		return func(t *testing.T, pair *testserver.CheckPair) {
-			if response := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+*id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+			if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+*id, nil, pair.Cookie); response.Code != http.StatusNoContent {
 				t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
 			}
 		}
@@ -356,16 +356,16 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 			t.Fatalf("a read-only token's upgrade on B: status=%d body=%s (%v), want 403 READ_ONLY_TOKEN", response.StatusCode, body, err)
 		}
 		opened := pair.B.Clock.Now()
-		if read := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, presented); read.Code != http.StatusOK {
+		if read := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, presented); read.Code != http.StatusOK {
 			t.Fatalf("a read on B with the read-only token: status=%d body=%s, want 200", read.Code, read.Body.String())
 		}
 		revokeToken(&id)(t, pair)
 		pair.B.Clock.Set(opened.Add(identity.IdentityCacheTTL - time.Millisecond))
-		if read := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, presented); read.Code != http.StatusOK {
+		if read := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, presented); read.Code != http.StatusOK {
 			t.Fatalf("a read on B inside its entry after the revoke on A: status=%d body=%s, want 200 from the entry", read.Code, read.Body.String())
 		}
 		pair.B.Clock.Set(opened.Add(identity.IdentityCacheTTL))
-		if read := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, presented); read.Code != http.StatusUnauthorized || apitest.ResponseCode(t, read) != "TOKEN_REVOKED" {
+		if read := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, presented); read.Code != http.StatusUnauthorized || apitest.ResponseCode(t, read) != "TOKEN_REVOKED" {
 			t.Fatalf("a read on B once its entry ended: status=%d body=%s, want 401 TOKEN_REVOKED", read.Code, read.Body.String())
 		}
 	})
@@ -404,7 +404,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 			t.Fatalf("the broker token's live socket closed with %d %q, want 1008", closed.Code, closed.Text)
 		}
 		response := httptest.NewRecorder()
-		rig.Api.ServeHTTP(response, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		rig.Api.ServeHTTP(response, caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 		if response.Code != http.StatusUnauthorized || apitest.ResponseCode(t, response) != "BROKER_TOKEN_NOT_ACTIVE" {
 			t.Fatalf("a request after the close: status=%d body=%s, want 401 BROKER_TOKEN_NOT_ACTIVE", response.Code, response.Body.String())
 		}
@@ -470,7 +470,7 @@ func strangerAtTheSocketsAddress(t *testing.T, rig *testserver.DocumentSocketTok
 	t.Helper()
 	stranger := testserver.NewBrokerCaller(t)
 	return func(token string) *httptest.ResponseRecorder {
-		request := stranger.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+		request := stranger.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)
 		request.RemoteAddr = "127.0.0.1:40001"
 		response := httptest.NewRecorder()
 		rig.Api.ServeHTTP(response, request)
@@ -562,7 +562,7 @@ func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.
 
 	cacheClock.Fake.Set(keptEnd)
 	holdNext.Store(true)
-	request := caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+	request := caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)
 	request.RemoteAddr = "127.0.0.1:40001"
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -847,7 +847,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 			return rig.Broker.Count() == asked
 		})
 		rec := httptest.NewRecorder()
-		rig.Api.ServeHTTP(rec, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+		rig.Api.ServeHTTP(rec, caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("the next request on the token: status=%d body=%s, want 200", rec.Code, rec.Body.String())
 		}
@@ -889,7 +889,7 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		whoamiDone := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			rec := httptest.NewRecorder()
-			rig.Api.ServeHTTP(rec, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+			rig.Api.ServeHTTP(rec, caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 			whoamiDone <- rec
 		}()
 		testwait.Receive(t, "the other request's introspection to enter the slow broker stand-in", started)
@@ -1125,7 +1125,7 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 	fake.Set(keptEnd)
 	testwait.Receive(t, "the socket check's introspection to enter the slow broker stand-in", started)
 
-	whoami := caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
+	whoami := caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)
 	beforeReads := rig.VerifierClock.Reads.Load()
 	whoamiDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -1333,8 +1333,8 @@ func liveUpgradeHeld(t *testing.T, rig *testserver.DocumentSocketTokenRig, calle
 	})
 }
 
-// A sign-in's live socket is checked from its caller gate's resolution on, beside the sight gate's
-// read of the caller's viewer (liveSocketViewer), so a sign-out while that read waits refuses the
+// A sign-in's live socket is checked from its caller gate's resolution on, beside the upgrade's
+// read of what the caller may see (liveSocketViewer), so a sign-out while that read waits refuses the
 // upgrade by the socket's own bound. On B, checkPerson's cookie dials the live socket while the read
 // waits (holdViewerGate); the first check is armed one check after the open, the sign-out commits
 // through A, and B's clock moves a check at a time to the end of B's entry for the sign-in, whose
@@ -1362,7 +1362,7 @@ func TestASignInsLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T) {
 	release()
 }
 
-// A personal token's live upgrade is checked while its viewer gate's read waits, as a sign-in's
+// A personal token's live upgrade is checked while its viewer read waits, as a sign-in's
 // is: the token is revoked through A, B's clock moves a check at a time to the end of B's entry for
 // the token, whose check refuses it, and the upgrade is refused 401 TOKEN_REVOKED, what a request
 // with the token is answered.
@@ -1380,7 +1380,7 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 		return dialHeld(t, pair.B.WsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev"), apitest.WithBearer(secret))
 	})
 	apitest.AwaitArmedAt(t, pair.B.Clock, "the upgrade's first check while its viewer read waits", opened.Add(check))
-	if response := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+	if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
 	}
 	next := opened.Add(identity.IdentityCacheTTL)
@@ -1391,8 +1391,8 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 	release()
 }
 
-// A personal token's document upgrade is checked from its caller's resolution, beside the sight
-// gate's read of the caller's viewer (documentSocketViewer), as a live upgrade is, so a token that
+// A personal token's document upgrade is checked from its caller's resolution, beside the
+// upgrade's read of what the caller may see (documentSocketViewer), as a live upgrade is, so a token that
 // expires while that read waits is refused before any 101. B's store reads its clock at at, the
 // token is minted to live 4 s past it and dials B's document socket while the read waits on
 // project_access, as holdViewerGate holds it; the first check is armed one check after the open,
@@ -1400,10 +1400,10 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 // the token, which its 4 s of life end, and whose check refuses it. The upgrade is then refused 401
 // TOKEN_EXPIRED, what a request with the token is answered, while the read still waits.
 //
-// Controls, each a planted edit: the sight gate wrapping the checks' loop (documentSocketHandler
-// handing holdUntilPrivate whileCallerResolves over seenDocumentSocket), so the checks start after
+// Controls, each a planted edit: CarryViewer wrapping the checks' loop (DocumentSocketHandler
+// handing it WhileCallerResolves over seenDocumentSocket), so the checks start after
 // the viewer read, arms no check while the read waits, and the row gives up waiting for the first;
-// the gate refusing with the read's own error (writeSocketRefusal without the check's end) answers 500
+// the upgrade refused with the read's own error (WriteSocketRefusal without the check's end) answers 500
 // INTERNAL.
 func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWaits(t *testing.T) {
 	t.Parallel()
@@ -1411,7 +1411,7 @@ func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWai
 }
 
 // A personal token's document upgrade is checked too while its admission reads the room's
-// document's project (seenDocumentSocket's roomReadBy), after the sight gate: the row holds that
+// document's project (seenDocumentSocket's RoomReadBy), after the viewer read: the row holds that
 // read on artifacts, which callerReadsRoom's artifactProject reads and neither the caller's
 // resolution nor the viewer read does, and the token expires while it waits. The check at the end of
 // B's entry for the token refuses it and cancels the read, and the upgrade is refused 401
@@ -1426,7 +1426,7 @@ func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsRoomReadWaits
 }
 
 // TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsPlanReadWaits holds only
-// managedPlanRoom after the sight and room gates. Removing the socket check after that read
+// managedPlanRoom after the viewer and room reads. Removing the socket check after that read
 // loses the expired credential's 401.
 func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsPlanReadWaits(t *testing.T) {
 	t.Parallel()
@@ -1488,7 +1488,7 @@ func documentUpgradeRefusedAtExpiry(t *testing.T, table, read string) {
 }
 
 // A personal token's live upgrade is checked while it waits in its read of whether its page's
-// build is retired (serveLiveSocket's retiredBuild), as while its viewer gate's read waits. The
+// build is retired (serveLiveSocket's retiredBuild), as while its viewer read waits. The
 // fleet serves one dashboard build, whose entry chunk the page names, so the read reaches
 // dashboard_builds, which nothing else reads or writes while the row holds it, and waits there
 // (holdLiveUpgradeRead). The token is revoked through A, B's clock moves a check at a time to the
@@ -1510,7 +1510,7 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsBuildReadWaits(t *testing.T)
 		return dialHeld(t, pair.B.WsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"="+entry), apitest.WithBearer(secret))
 	})
 	apitest.AwaitArmedAt(t, pair.B.Clock, "the upgrade's first check while its build read waits", opened.Add(check))
-	if response := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
+	if response := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
 	}
 	next := opened.Add(identity.IdentityCacheTTL)
@@ -1521,8 +1521,8 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsBuildReadWaits(t *testing.T)
 	release()
 }
 
-// A broker token's live socket is checked from its caller gate's resolution on, beside the sight
-// gate's viewer read, waking at the kept end U as an open socket does, so a revoke at the broker while that read
+// A broker token's live socket is checked from its caller gate's resolution on, beside the read of
+// its viewer, waking at the kept end U as an open socket does, so a revoke at the broker while that read
 // waits refuses the upgrade 401 BROKER_TOKEN_NOT_ACTIVE, what a request with the token is answered
 // (brokerTokenRefusal). The read waits (holdViewerGate) while the server's clock moves a check at a
 // time to U, where the check asks the broker, which answers that it no longer holds the token live.
@@ -1549,7 +1549,7 @@ func TestABrokerTokensLiveUpgradeIsCheckedAtItsKeptEndWhileItsViewerGateWaits(t 
 }
 
 // A broker token's check that has no answer from the broker by its deadline (the kept end U plus
-// CredentialCheck, brokerTokenStillLive) while the gate's viewer read waits refuses the upgrade
+// CredentialCheck, brokerTokenStillLive) while the viewer read waits refuses the upgrade
 // 500 INTERNAL, a fault of the server's, because no broker answer arrived before the check's
 // own deadline. The bound on a check (socketCheckBound) is an hour, so only that deadline ends
 // the check while the server's clock moves past it.
@@ -1579,7 +1579,7 @@ func TestALiveUpgradeWhoseBrokerCheckHasNoAnswerWhileItsViewerGateWaitsIsRefused
 	release()
 }
 
-// A check that passes its bound (socketCheckBound, short here) unanswered while the gate's viewer
+// A check that passes its bound (socketCheckBound, short here) unanswered while the viewer
 // read waits refuses the upgrade 500 INTERNAL, as a request whose read had no answer in time
 // is answered. The row stands in a check, set before the socket opens, that waits for its context.
 //
@@ -1606,7 +1606,7 @@ func TestALiveUpgradeWhoseCheckPassesItsBoundWhileItsViewerGateWaitsIsRefused500
 	release()
 }
 
-// A check beside the gate's viewer read that finds the caller still resolving costs a sound upgrade
+// A check beside the viewer read that finds the caller still resolving costs a sound upgrade
 // nothing. As in TestABrokerTokensLiveUpgradeIsCheckedAtItsKeptEndWhileItsViewerGateWaits, the
 // checks run to the kept end U with the read held, but there the broker answers live, keeping the
 // answer until U', U plus the answer's validity; the lock then goes, the upgrade answers 101, the

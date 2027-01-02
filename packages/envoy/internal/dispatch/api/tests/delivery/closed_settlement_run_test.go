@@ -49,7 +49,7 @@ func storedBlockNodes(t *testing.T, database *store.Store, refKey string) map[st
 	return nodes
 }
 
-// on the request's own context, which carries the run (withinGoingRun), and that settlement is
+// on the request's own context, which carries the run (WithinGoingRun), and that settlement is
 func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 	t.Parallel()
 	for _, route := range []struct {
@@ -166,10 +166,11 @@ func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 			own := []string{graphstore.KindIssue + "/" + issue.Key}
 			if route.notes {
 				var note string
-				if err := database.Pool.QueryRow(ctx, `select id::text from messages where issue_key = $1`, issue.Key).Scan(&note); err != nil {
+				if err := database.Pool.QueryRow(ctx, `select id::text from comments where issue_key = $1`, issue.Key).Scan(&note); err != nil {
 					t.Fatalf("read the note of the close's reason: %v", err)
 				}
-				own = append(own, graphstore.KindMessage+"/"+note)
+				own = append(own, graphstore.KindComment+"/"+note)
+				slices.Sort(own)
 			}
 			if into := apitest.ChangedByRunInto(t, database, run.ID); !slices.Equal(into, own) {
 				t.Errorf("the nodes %v hold a changed_by_run tuple to run %s, want only %v, the close's own writes", into, run.ID, own)

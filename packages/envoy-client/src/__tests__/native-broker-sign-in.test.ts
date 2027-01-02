@@ -6,15 +6,19 @@ import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/nats-core";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
+import { NATIVE_CAPABLE, PATH_SERVERS } from "../../test/native/path-token";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { brokerCredential, heldTokenFor } from "../broker-credential";
+import { messageFor } from "../errors";
 import { createTransportPath } from "../host/transport-path";
 import { brokerSignIn } from "../native/broker-sign-in";
 import type { SignedIn } from "../native/mail-connection";
+import { NatsListHeldError } from "../nats-connection";
 import { type NatsToken, type NatsTokenFunctions, sharedTokenFunctions } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
 
@@ -73,7 +77,7 @@ function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boo
       env: {},
       session: SESSION,
       tokens,
-      servers: ["nats://unused"],
+      servers: { urls: ["nats://unused"], setting: "ENVOY_NATIVE_NATS_URL" },
       connectionName: "host",
       warn: () => {},
       clock,
@@ -181,6 +185,32 @@ test("A5: a token without rights is renewed on its connection until one states t
   expect(dials).toBe(1);
   r.trades(() => {});
   expect((await signIn()).rights?.projects).toEqual(["ACME"]);
+  await signed.connection.close();
+});
+
+test("the host's log tells a native connection that is gone for 60 s, and its end", async () => {
+  const r = rig();
+  const warned: string[] = [];
+  const connection = r.hub.connect();
+  const signed = await brokerSignIn({
+    ...r.options,
+    warn: (text) => warned.push(text),
+    dial: async (options) => {
+      await authenticate(options);
+      return connection;
+    },
+  })();
+  connection.break();
+  await nextTurn();
+  await r.clock.runUntil(r.clock.now() + 59_999);
+  expect(warned).toEqual([]);
+  await r.clock.runUntil(r.clock.now() + 1);
+  connection.comeBack();
+  await until("the line of the end", () => warned.length > 1);
+  expect(warned).toEqual([
+    `the session ${SESSION} has had no NATS connection for 60 s (dials: 0)`,
+    `the session ${SESSION} has a NATS connection again, after 60 s without one (dials: 0)`,
+  ]);
   await signed.connection.close();
 });
 
@@ -295,6 +325,22 @@ test("A10: a hub that refuses every dial has one token dropped until a connectio
   works = false;
   await attempt();
   expect(r.dropped).toEqual(["token-1", "token-1"]);
+});
+
+test("a failed dial names the setting of its servers, and no address of them", async () => {
+  const r = rig();
+  const secret = fixtureSecret("nats");
+  const url = `nats://${secret}@native.example.com:4222`;
+  const failure = await brokerSignIn({
+    ...r.options,
+    servers: { urls: [url], setting: "ENVOY_NATIVE_NATS_URL" },
+    dial: async () => {
+      throw new Error(`no route to ${url}`);
+    },
+  })().then(() => "signed in", messageFor);
+  expect(failure).toContain("ENVOY_NATIVE_NATS_URL");
+  expect(failure).not.toContain(secret);
+  expect(failure).not.toContain("native.example.com");
 });
 
 test("A10: a connection that opened is closed where the token in hand cannot be read", async () => {
@@ -498,15 +544,8 @@ async function pathHost(tokens?: NatsTokenFunctions) {
   const starts: string[] = [];
   const controller = createTransportPath({
     context: {},
-    capabilities: {
-      host: "claude",
-      durableRecords: true,
-      confirmsDurableWrites: true,
-      removalRequestsAndReports: true,
-      library: { roleMail: true, sessionMailR7ToR11: true },
-      listenerSocket: false,
-      codexTakeBackApproved: false,
-    },
+    capabilities: NATIVE_CAPABLE,
+    servers: PATH_SERVERS,
     firstConnectionStands: true,
     deliveryModes: { kind: "known", takes: [] },
     broker: {
@@ -714,3 +753,62 @@ for (const isBehindPath of [false, true])
     await signed.connection.close();
     await host?.controller.close();
   });
+
+test("RI17: after one renewal at once, each new token waits for a pause, until a valid one comes", async () => {
+  const r = rig();
+  const asked: number[] = [];
+  const from = r.clock.now();
+  const problem = (isOver: boolean) => {
+    r.change(rightsTo("OPS"));
+    Object.assign(r.options.tokens.held(SESSION)?.token ?? {}, {
+      pathProblem: isOver ? "" : "try_again",
+    });
+  };
+  problem(false);
+  r.trades(() => {
+    asked.push(r.clock.now());
+    problem(asked.length > 3);
+  });
+  const signingIn = brokerSignIn({
+    ...r.options,
+    dial: async (options) => {
+      await authenticate(options);
+      if (asked.length <= 3) throw new errors.AuthorizationError(REFUSED);
+      return r.hub.connect();
+    },
+  });
+  let signed: SignedIn | undefined;
+  while (signed === undefined) {
+    const ends = signingIn().catch(() => undefined);
+    await r.clock.runUntil(r.clock.now() + 60_000);
+    signed = await ends;
+  }
+  expect(signed.rights?.projects).toEqual(["OPS"]);
+  const [first = 0, ...later] = asked.map((at, one) => at - (asked[one - 1] ?? from));
+  expect(first).toBeLessThan(1_000);
+  expect(later).toHaveLength(3);
+  expect(Math.min(...later)).toBeGreaterThanOrEqual(2_000);
+  expect(r.dropped).toEqual([]);
+  await signed.connection.close();
+});
+
+test("RI14: a token of another list ends the dial at its first refusal, with the parts that differ", async () => {
+  const r = rig();
+  Object.assign(r.options.tokens.held(SESSION)?.token ?? {}, {
+    pathProblem: "another_list",
+    listDiffers: "projects",
+  });
+  let dials = 0;
+  const signingIn = brokerSignIn({
+    ...r.options,
+    dial: async (options) => {
+      dials += 1;
+      await authenticate(options);
+      throw new errors.AuthorizationError(REFUSED);
+    },
+  })();
+  const error = await signingIn.catch((error: unknown) => error);
+  expect(error).toBeInstanceOf(NatsListHeldError);
+  expect(error).toMatchObject({ listDiffers: "projects" });
+  expect(dials).toBe(1);
+});

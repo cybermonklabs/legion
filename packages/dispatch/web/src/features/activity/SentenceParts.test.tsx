@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import {
   answerQuestionOf,
@@ -9,7 +9,6 @@ import {
   NAMED_DOCUMENT,
   NAMED_QUESTION,
 } from "../../__tests__/question-answers";
-import type { DispatchEvent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { activityDescription } from "./activity-model";
 import { SentenceParts } from "./SentenceParts";

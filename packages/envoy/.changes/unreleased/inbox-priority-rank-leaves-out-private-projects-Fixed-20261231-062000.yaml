@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, `priority_rank` of an entry of `GET /api/v2/me/inbox` no longer comes from an issue that the caller may not read. A priority that the entry's issue inherits counts only where the issue that advances it is reached through parents that the caller may read, as in the `/api/v2` issue list. The issue's own priorities count as before. While no project is private, the answers are as before.
+time: 2026-12-31T06:20:00Z
+custom:
+  Issue: INFRA-7291

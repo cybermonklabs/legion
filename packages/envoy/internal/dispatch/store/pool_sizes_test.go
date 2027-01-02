@@ -57,11 +57,11 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 
 	minPlusOne := PoolLimits{
-		Shared: 3, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
+		Shared: 5, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 5, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
 	if sizes, err := ScaledPoolSizes(MinBudget() + 1); err != nil || sizes != minPlusOne {
-		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the shared pool at 3, and the lease pool at 5", MinBudget()+1, sizes, err)
+		t.Errorf("budget %d, one above MinBudget: %+v, %v; want every pool at its minimum, the shared pool at 5, and the lease pool at 5", MinBudget()+1, sizes, err)
 	}
 	if _, err := ScaledPoolSizes(MinBudget() - 1); err == nil || !strings.Contains(err.Error(), "store.MinBudget") {
 		t.Errorf("budget %d, one below MinBudget: err = %v, want the refusal naming store.MinBudget", MinBudget()-1, err)
@@ -226,7 +226,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Fatalf("open with default options: %v", err)
 	}
 	t.Cleanup(plain.Pool.Close)
-	plainRequest, err := OpenRequestPool(ctx, plain.Pool)
+	plainRequest, err := openRequestPoolAtItsShare(ctx, plain.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		t.Errorf("WithMaxConnIdleTime alone changed pool sizes: Sizes=%+v MaxConns=%d, want %+v and %d",
 			withIdle.Pool.Sizes(), withIdle.Pool.Config().MaxConns, productionPoolSizes, workerSharedPoolSize)
 	}
-	request15, err := OpenRequestPool(ctx, withIdle.Pool)
+	request15, err := openRequestPoolAtItsShare(ctx, withIdle.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}

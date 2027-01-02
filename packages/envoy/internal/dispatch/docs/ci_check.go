@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,10 +26,45 @@ const (
 	ciCheckRuleRun             = "a check proved by CI carries no run"
 	ciCheckRuleWhen            = "ci_check takes when of before_merge"
 	ciCheckRuleNegativeControl = "a check proved by CI names its negative control"
-	ciCheckRuleRecorded        = "this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one"
+	ciCheckRuleRecorded        = "a result recorded by hand against these same words makes this check ordinary, so it does not become CI's; change its words, and the results recorded before stay as its history"
 )
 
 const ciCheckRuleCIOK = "ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing"
+
+const stagingTargetPrefix = "bazel://"
+
+// StagingTargetSelector reads the local Bazel target and optional test case from ci_check.
+func StagingTargetSelector(value string) (label, test string, ok bool) {
+	selector, found := strings.CutPrefix(strings.TrimSpace(value), stagingTargetPrefix)
+	if !found {
+		return "", "", false
+	}
+	local, test, hasCase := strings.Cut(selector, "#")
+	pkg, target, named := strings.Cut(local, ":")
+	if !named || target == "." || !fs.ValidPath(target) || strings.Contains(target, ":") ||
+		!validStagingBazelPackage(pkg) || strings.IndexFunc(local, func(r rune) bool { return r <= ' ' || r == '\x7f' || r == '\\' }) >= 0 {
+		return "", "", false
+	}
+	if hasCase && (test == "" || strings.TrimSpace(test) != test || strings.ContainsAny(test, "#\r\n")) {
+		return "", "", false
+	}
+	return "//" + local, test, true
+}
+
+func validStagingBazelPackage(pkg string) bool {
+	if pkg == "" {
+		return true
+	}
+	if !fs.ValidPath(pkg) || strings.IndexFunc(pkg, func(r rune) bool { return r > '~' }) >= 0 {
+		return false
+	}
+	for segment := range strings.SplitSeq(pkg, "/") {
+		if strings.Trim(segment, ".") == "" {
+			return false
+		}
+	}
+	return true
+}
 
 func introducesCIOK(check CheckAttributes, held string) bool {
 	return contracts.NamesCIOK(check.CICheck) && check.CICheck != held
@@ -90,6 +127,10 @@ func CICheckRule(check CheckAttributes) string {
 		return ciCheckRuleWhen
 	case check.NegativeControl == "":
 		return ciCheckRuleNegativeControl
+	case strings.HasPrefix(check.CICheck, stagingTargetPrefix):
+		if _, _, ok := StagingTargetSelector(check.CICheck); !ok {
+			return `a staging test takes ci_check="bazel://package:target" with an optional "#TestCase" suffix`
+		}
 	}
 	return ""
 }
@@ -104,25 +145,55 @@ func ciRepoRule(check CheckAttributes) string {
 	return ""
 }
 
-func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes) (string, error) {
+// CICheckRuleIn is the rule that a check carrying a ci_check breaks, or "": a rule of CICheckRule,
+// or a result recorded by hand against the check's words as they stand, whose text sum words
+// answers. A result recorded against other words, such as the check's words from before its
+// ci_check, is the check's history and breaks no rule.
+func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes, words func() string) (string, error) {
 	if rule := CICheckRule(check); rule != "" {
 		return rule, nil
 	}
-	recorded, err := ciCheckRecorded(ctx, q, artifactID, blockID)
+	recorded, err := ciCheckRecorded(ctx, q, artifactID, blockID, words)
 	if err != nil || !recorded {
 		return "", err
 	}
 	return ciCheckRuleRecorded, nil
 }
 
-func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string) (bool, error) {
-	var recorded bool
+func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string, words func() string) (bool, error) {
+	var sums []string
 	if err := q.QueryRow(ctx, `
-		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2 and not ci_absent)
-	`, artifactID, blockID).Scan(&recorded); err != nil {
-		return false, fmt.Errorf("read whether check %s of document %s holds a result: %w", blockID, artifactID, err)
+		select coalesce(array_agg(distinct check_sha256), '{}') from check_results
+		where check_artifact_id = $1::uuid and check_block_id = $2 and not ci_absent
+	`, artifactID, blockID).Scan(&sums); err != nil {
+		return false, fmt.Errorf("read the words that the results of check %s of document %s were recorded against: %w", blockID, artifactID, err)
 	}
-	return recorded, nil
+	if len(sums) == 0 {
+		return false, nil
+	}
+	sum := words()
+	return sum != "" && slices.Contains(sums, sum), nil
+}
+
+type checkWords struct {
+	tree *pmdoc.Node
+	sums map[string]string
+}
+
+func (w *checkWords) of(blockID string) func() string {
+	return func() string {
+		if w.sums == nil {
+			w.sums = map[string]string{}
+			if markdown, offsets, err := pmdoc.RenderWithBlockOffsets(w.tree); err == nil {
+				for _, offset := range offsets {
+					if _, held := w.sums[offset.ID]; offset.Type == "check" && !held {
+						w.sums[offset.ID] = refs.BlockTextSum(markdown[offset.From:offset.To])
+					}
+				}
+			}
+		}
+		return w.sums[blockID]
+	}
 }
 
 type ErrInvalidCICheck struct {
@@ -233,12 +304,13 @@ func refuseCICheckText(introduced []introducedCICheck) error {
 	return nil
 }
 
-func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, introduced []introducedCICheck) error {
+func refuseCICheckBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, introduced []introducedCICheck) error {
+	words := checkWords{tree: tree}
 	for _, block := range introduced {
 		if !CarriesCICheck(block.check) {
 			continue
 		}
-		recorded, err := ciCheckRecorded(ctx, tx, artifactID, block.blockID)
+		recorded, err := ciCheckRecorded(ctx, tx, artifactID, block.blockID, words.of(block.blockID))
 		if err != nil {
 			return err
 		}
@@ -260,13 +332,14 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 ) error {
 	var held map[string]CheckAttributes
 	heldRead, heldReadable := false, false
+	words := checkWords{tree: tree}
 	for _, node := range checkBlockNodes(tree) {
 		block := CheckBlockOf(node)
 		check := CheckAttributesOfBlock(block)
 		var rule string
 		if CarriesCICheck(check) {
 			var err error
-			if rule, err = CICheckRuleIn(ctx, tx, artifactID, block.BlockID, check); err != nil {
+			if rule, err = CICheckRuleIn(ctx, tx, artifactID, block.BlockID, check, words.of(block.BlockID)); err != nil {
 				return err
 			}
 			if rule == "" && contracts.NamesCIOK(check.CICheck) {

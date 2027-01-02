@@ -25,6 +25,8 @@ exports_files(
     ["by-hand.sh"],
     visibility = [
         "//packages/daemon:__subpackages__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/infra/serversbuild:__pkg__",
         "//packages/envoy/internal/dispatch:__subpackages__",
     ],
 )
@@ -101,8 +103,6 @@ harness_test(
             "go_name_lists.py",
             "//bazel:bazel_patterns.py",
             "//bazel:ratchet_moves.py",
-            # Four cases read the export resolver of the Bun timeout census, which reads these
-            # (graph.py also reads //bazel:ratchet_moves.py above).
             "//bazel/casecap:bun_timeouts.py",
             "//bazel/casecap:go_census.py",
             "//bazel/casecap:graph.py",
@@ -148,7 +148,10 @@ go_vet_suite_test(
 
 exports_files(
     ["vet-tag-sets.sh"],
-    visibility = ["//packages:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages:__subpackages__",
+    ],
 )
 
 exports_files(
@@ -164,8 +167,10 @@ exports_files(
 exports_files(
     ["module-proxy.sh"],
     visibility = [
+        "//bazel:__pkg__",
         "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -193,7 +198,11 @@ sh_test(
     name = "required_cases_check_test",
     size = "small",
     srcs = ["required-cases-check.test.sh"],
-    data = ["required-cases-check.sh"],
+    args = ["$(rootpath //bazel/go/internal/requiredcases)"],
+    data = [
+        "required-cases-check.sh",
+        "//bazel/go/internal/requiredcases",
+    ],
 )
 
 sh_test(
@@ -203,7 +212,6 @@ sh_test(
     data = ["wrapper.sh"],
 )
 
-# The compiled Go fixture used by wrapper_shard_test.
 go_test(
     name = "shard_fixture_test",
     size = "small",
@@ -238,6 +246,8 @@ go_sdk_command(
         "//packages/envoy/internal/mergestate:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
+        "//scripts/skew-live:__pkg__",
         "//tools/models/internal/runner:__pkg__",
     ],
 )
@@ -250,6 +260,8 @@ exports_files(
 workspace_import_skeleton(
     name = "workspace_import_skeleton",
     srcs = [
+        "//dispatch/internal:go_import_tree",
+        "//packages/atefake:go_import_tree",
         "//packages/daemon:go_import_tree",
         "//packages/envoy:go_import_tree",
         "//tools:go_import_tree",
@@ -295,6 +307,7 @@ tree_files(
     srcs = ["//:tree"],
     name_suffixes = ["Dockerfile"],
     paths = [
+        "dispatch/internal/go.mod",
         "packages/daemon/go.mod",
         "packages/envoy/go.mod",
         "packages/envoy/infra/go.mod",

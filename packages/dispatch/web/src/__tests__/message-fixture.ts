@@ -1,4 +1,4 @@
-import type { Message } from "../api/types";
+import type { Message } from "@legion/contracts";
 
 export function messageCorrectionFields(): Pick<
   Message,

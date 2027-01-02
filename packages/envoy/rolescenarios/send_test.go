@@ -1,14 +1,15 @@
 package rolescenarios
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const somebodyElse = "person:hopper@example.com"
@@ -84,6 +85,95 @@ func TestEverySendHasOneOutcome(t *testing.T) {
 	}
 }
 
+// A message can ask in its payload to be given to the agent in one mode. The holder's presence says which modes it
+// takes, so the sender hears a refusal at once and nothing waits that the holder would refuse. The states follow
+// each other on one role.
+func TestAHolderGetsOnlyADeliveryModeThatItTakes(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sender, holder := r.agent("ses_sender").by, r.agent("ses_a")
+	const unreadable = "{}"
+	payload := func(by *caller, id, mode string) string {
+		text := map[string]json.RawMessage{}
+		if by == r.dispatch {
+			if err := json.Unmarshal([]byte(issueEvent(t, "ACME", id)), &text); err != nil {
+				t.Fatal(err)
+			}
+		}
+		switch mode {
+		case "":
+		case unreadable:
+			text["delivery"] = json.RawMessage(unreadable)
+		default:
+			text["delivery"] = json.RawMessage(`{"mode":"` + mode + `"}`)
+		}
+		raw, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	takes := func(modes ...string) func() {
+		return func() {
+			holder.modes = modes
+			holder.holds()
+		}
+	}
+	type send struct {
+		by             *caller
+		id, mode       string
+		result, reason string
+	}
+	stored := 0
+	for _, state := range []struct {
+		what  string
+		enter func()
+		sends []send
+	}{
+		{"nobody holds the role", func() {}, []send{{sender, "early", "steer", rolelease.SendStored, ""}}},
+		{"the holder takes one mode", takes("aside"), []send{
+			{sender, "from a session", "steer", rolelease.SendRefused, rolelease.SendForbiddenMode},
+			{r.daemon, "from a daemon", "steer", rolelease.SendRefused, rolelease.SendForbiddenMode},
+			{r.dispatch, "from Dispatch", "steer", rolelease.SendRefused, rolelease.SendForbiddenMode},
+			{r.operator, "from an operator", "steer", rolelease.SendRefused, rolelease.SendForbiddenMode},
+			{sender, "in no form that anybody can read", unreadable, rolelease.SendRefused, rolelease.SendForbiddenMode},
+			{sender, "aside", "aside", rolelease.SendDelivered, ""},
+			{sender, "plain", "", rolelease.SendDelivered, ""},
+			{r.dispatch, "plain from Dispatch", "", rolelease.SendDelivered, ""},
+		}},
+		{"the holder takes none", takes(), []send{
+			{sender, "to nobody's taste", "aside", rolelease.SendRefused, rolelease.SendForbiddenMode},
+			{r.daemon, "plain from a daemon", "", rolelease.SendDelivered, ""},
+		}},
+		{"nobody knows what the holder takes", holder.beatsUnreadably, []send{{sender, "a guess", "steer", rolelease.SendDelivered, ""}}},
+		{"the holder takes it now", takes("aside", "steer"), []send{
+			{sender, "steered", "steer", rolelease.SendDelivered, ""},
+			{sender, "from a session", "steer", rolelease.SendRefused, rolelease.SendForbiddenMode},
+		}},
+		{"the holder takes one mode, and is silent", func() {
+			takes("aside")()
+			r.clock.Pass(301 * time.Second)
+		}, []send{
+			{sender, "too late", "steer", rolelease.SendRefused, rolelease.SendForbiddenMode},
+			{sender, "for later", "aside", rolelease.SendStored, ""},
+		}},
+	} {
+		state.enter()
+		for _, s := range state.sends {
+			got := r.send(s.by, reviewer, s.id, payload(s.by, s.id, s.mode))
+			if got.Outcome != s.result || got.Reason != s.reason {
+				t.Errorf("%s: %q hears %+v, want %s %s", state.what, s.id, got, s.result, s.reason)
+			}
+			if s.result != rolelease.SendRefused {
+				stored++
+			}
+			if n := r.inMailbox(); n != stored {
+				t.Fatalf("%s: after %q the mailbox holds %d copies, want %d", state.what, s.id, n, stored)
+			}
+		}
+	}
+}
+
 func TestAFullStoreRefusesInTheOpen(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -92,12 +182,11 @@ func TestAFullStoreRefusesInTheOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := rolestoretest.Configs()[native.RoleMailboxStream]
-	info, err := js.StreamInfo(native.RoleMailboxStream)
+	info, err := js.StreamInfo(topology.RoleMailStreamOf(reviewer.Project, reviewer.Name).Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	config = info.Config
+	config := info.Config
 	config.MaxMsgs = 2
 	if _, err := js.UpdateStream(&config); err != nil {
 		t.Fatal(err)

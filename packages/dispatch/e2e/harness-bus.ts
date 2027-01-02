@@ -12,6 +12,7 @@ import {
   startRefusal,
   watchOutput,
 } from "./local-instance-support";
+import { tearDown } from "./teardown-errors";
 
 const execFileAsync = promisify(execFile);
 
@@ -101,6 +102,7 @@ export function stackBus(options: {
       const stackDir = join(options.dir, `worker-${index}`);
       const store = join(stackDir, "nats-store");
       mkdirSync(store, { recursive: true });
+      if (logDir !== undefined) mkdirSync(logDir, { recursive: true });
       const what = `stack ${index}'s bus (${natsd})`;
       const supervisor = new Supervisor();
       const interrupt = () => supervisor.interrupt();
@@ -122,7 +124,6 @@ export function stackBus(options: {
         process.env
       );
       const log = logDir === undefined ? undefined : join(logDir, "natsd.log");
-      if (logDir !== undefined) mkdirSync(logDir, { recursive: true });
       let clientAddress: string | undefined;
       let ready = false;
       const output = watchOutput(running, log, (line) => {
@@ -153,8 +154,11 @@ export function stackBus(options: {
         }
         return { stop, url: `nats://${address}` };
       } catch (error) {
-        await stop();
-        throw error;
+        return await tearDown(
+          { error },
+          [[`the stop of ${what}, which did not start`, stop]],
+          what
+        );
       } finally {
         signal?.removeEventListener("abort", interrupt);
       }

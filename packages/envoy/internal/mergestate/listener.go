@@ -60,6 +60,7 @@ type Listener struct {
 	scanned     sync.Map
 	retired     map[PullRequest]bool
 	pushes      atomic.Pointer[pushIndex]
+	noted       notedPushes
 }
 
 const (
@@ -112,7 +113,7 @@ func (l *Listener) Observe(ctx context.Context, event string, body map[string]an
 		return nil
 	}
 	if trigger.pull.Number == "" {
-		return l.basePushed(ctx, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
+		return l.notePush(ctx, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
 	}
 	if trigger.closed {
 		return l.closePushed(trigger.pull, trigger.base, trigger.merged)
@@ -145,20 +146,27 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 	return err
 }
 
-func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) error {
+func (l *Listener) basePushed(ctx context.Context, owner, repo string, branches ...string) error {
 	filter := RepositoryKeys(owner, repo)
 	index := l.pushes.Load()
-	if pulls, caughtUp := index.pulls(ctx, filter, branch); caughtUp && l.pushes.Load() == index {
-		return l.oweEach(pulls)
-	}
-	recs, err := records(ctx, l.Bucket, filter, l.log())
-	if err != nil {
-		return err
-	}
 	var pulls []PullRequest
-	for _, r := range recs {
-		if !r.Closed && (r.Base == "" || r.Base == branch) {
-			pulls = append(pulls, r.PullRequest)
+	for len(branches) > 0 {
+		found, caughtUp := index.pulls(ctx, filter, branches[0])
+		if !caughtUp || l.pushes.Load() != index {
+			break
+		}
+		pulls = append(pulls, found...)
+		branches = branches[1:]
+	}
+	if len(branches) > 0 {
+		recs, err := records(ctx, l.Bucket, filter, l.log())
+		if err != nil {
+			return err
+		}
+		for _, r := range recs {
+			if !r.Closed && (r.Base == "" || slices.Contains(branches, r.Base)) {
+				pulls = append(pulls, r.PullRequest)
+			}
 		}
 	}
 	return l.oweEach(pulls)
@@ -180,14 +188,31 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 
 func (l *Listener) oweEach(pulls []PullRequest) error {
 	return onEachKey(pulls, func(p PullRequest) error {
-		_, _, err := update(l.Bucket, p, false, func(r *Record) error {
+		var marked Record
+		owe := func(r *Record) error {
 			r.Owe("")
 			r.InterestUntil = l.leaseEnd(p)
+			marked = *r
 			return nil
-		})
+		}
+		_, owed, err := update(l.Bucket, p, false, owe)
+		if err == nil && !owed || errors.Is(err, bus.ErrTooLarge) {
+			_, _, err = update(leaderBucket{l.Bucket}, p, false, owe)
+		}
+		if errors.Is(err, bus.ErrTooLarge) {
+			value, _ := encode(marked)
+			l.log().Error("merge state cannot mark a pull request: its record is too large to store",
+				slog.String("repository", p.Owner+"/"+p.Repo), slog.String("pull_request", p.Number), slog.String("branch", marked.Base),
+				slog.Int("record_bytes", len(value)), slog.String("error", err.Error()))
+			return nil
+		}
 		return err
 	})
 }
+
+type leaderBucket struct{ Bucket }
+
+func (b leaderBucket) Get(key string) ([]byte, uint64, error) { return b.GetFromLeader(key) }
 
 func (l *Listener) leaseEnd(p PullRequest) int64 {
 	until := l.now()
@@ -199,7 +224,7 @@ func (l *Listener) leaseEnd(p PullRequest) int64 {
 
 func onEachKey(pulls []PullRequest, work func(PullRequest) error) error {
 	named := map[string]bool{}
-	pulls = slices.DeleteFunc(pulls, func(p PullRequest) bool {
+	pulls = slices.DeleteFunc(slices.Clone(pulls), func(p PullRequest) bool {
 		key := Key(p)
 		again := named[key]
 		named[key] = true
@@ -223,13 +248,18 @@ func (l *Listener) Scan() error {
 	if err != nil {
 		return err
 	}
-	recs, err := records(context.Background(), l.Bucket, AllKeys, l.log())
+	recs, notes, err := stored(context.Background(), l.Bucket, AllKeys, l.log())
 	if err != nil {
 		return err
 	}
-	recs, err = l.prepareMoves(context.Background(), recs)
+	return l.scanSubscribed(subscriptions, recs, notes)
+}
+
+func (l *Listener) scanSubscribed(subscriptions []Subscription, recs []Record, notes []pushNote) error {
+	recs, err := l.prepareMoves(context.Background(), recs)
 	if err != nil {
-		return err
+		_, worked := l.workPushes(context.Background(), notes)
+		return errors.Join(err, worked)
 	}
 	byTopic := map[string][]PullRequest{}
 	for _, r := range recs {
@@ -258,14 +288,16 @@ func (l *Listener) Scan() error {
 			}
 		}
 	}
-	err = onEachKey(pulls, func(p PullRequest) error {
-		err := l.scanOne(p)
+	renewed := onEachKey(pulls, l.scanOne)
+	// A push may have cleared a standing conflict, so its mark comes before the copies.
+	_, worked := l.workPushes(context.Background(), notes)
+	copied := onEachKey(pulls, func(p PullRequest) error {
 		if p.TopicOnly {
-			return err
+			return nil
 		}
-		return errors.Join(err, l.copyOne(p, sessions[Key(p)]))
+		return l.copyOne(p, sessions[Key(p)])
 	})
-	return errors.Join(err, l.pruneRecords(recs))
+	return errors.Join(renewed, worked, copied, l.pruneRecords(recs))
 }
 
 func (l *Listener) pruneRecords(recs []Record) error {
@@ -416,7 +448,7 @@ func (l *Listener) publishOne(r Record) error {
 		return err
 	}
 	_, _, err = update(l.Bucket, r.PullRequest, false, func(current *Record) error {
-		if !current.Published(event.Head, nil) {
+		if !current.Published(event.Head) {
 			return ErrUnchanged
 		}
 		return nil
@@ -594,7 +626,7 @@ func NamesPullRequest(pattern string) (PullRequest, bool) {
 		return PullRequest{}, false
 	}
 	for _, t := range tokens[2:4] {
-		if t == "" || t == "*" || t == ">" {
+		if !native.ValidSubjectToken(t) {
 			return PullRequest{}, false
 		}
 	}

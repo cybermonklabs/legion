@@ -1,0 +1,35 @@
+{
+  "id": "20270101190000-dispatch-comment-delivery-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/conversations/comment_delivery.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/conversations/comment_delivery_reply.go",
+    "packages/envoy/internal/dispatch/api/conversations/kept_role_reply.go",
+    "packages/envoy/internal/dispatch/api/conversations/mention_frame_event.go",
+    "packages/envoy/internal/dispatch/api/conversations/mention_target.go",
+    "packages/envoy/internal/dispatch/api/conversations/resolved_delivery.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/conversations/comment_delivery.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/conversations/comment_delivery.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/conversations/comment_delivery.go",
+    "packages/envoy/internal/dispatch/api/conversations/BUILD.bazel",
+    "packages/envoy/internal/dispatch/api/apitest/own_dismiss.go",
+    "packages/envoy/internal/dispatch/api/tests/conversations/comment_delivery_resolution_test.go",
+    "packages/envoy/internal/dispatch/api/tests/rest/item_row_owner_lock_test.go"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/conversations/comment_delivery.go",
+    "packages/envoy/internal/dispatch/api/conversations/comment_delivery_reply.go",
+    "packages/envoy/internal/dispatch/api/conversations/kept_role_reply.go",
+    "packages/envoy/internal/dispatch/api/conversations/mention_frame_event.go",
+    "packages/envoy/internal/dispatch/api/conversations/mention_target.go",
+    "packages/envoy/internal/dispatch/api/conversations/resolved_delivery.go",
+    "packages/envoy/internal/dispatch/api/conversations/BUILD.bazel",
+    "packages/envoy/internal/dispatch/api/apitest/own_dismiss.go",
+    "packages/envoy/internal/dispatch/api/tests/conversations/comment_delivery_resolution_test.go",
+    "packages/envoy/internal/dispatch/api/tests/rest/item_row_owner_lock_test.go"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "76d93cce0d2ca60377f1c3bcb92b80f6d339b316"
+}

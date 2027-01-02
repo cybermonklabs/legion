@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -169,13 +170,18 @@ func holdersOf(answer native.RoleHoldersAnswer) map[string]string {
 	return held
 }
 
-func (p speaker) sends(t *testing.T, id string, role rolelease.Role, fields map[string]any) native.RoleSendAnswer {
+func (p speaker) request(t *testing.T, id string, role rolelease.Role, fields map[string]any) native.RoleSendRequest {
 	t.Helper()
 	stated := map[string]any{"topic": contracts.RoleTopicPrefix + role.Key(), "source_session": nil}
 	maps.Copy(stated, fields)
 	request := sendOf(t, id, native.CanonicalScope{}, stated)
 	request.Role, request.Project, request.Projects, request.Authority = role.Name, role.Project, nil, p.authority
-	answer := p.send(t, request)
+	return request
+}
+
+func (p speaker) sends(t *testing.T, id string, role rolelease.Role, fields map[string]any) native.RoleSendAnswer {
+	t.Helper()
+	answer := p.send(t, p.request(t, id, role, fields))
 	require.Empty(t, answer.code, "%+v", answer)
 	return answer.RoleSendAnswer
 }
@@ -190,7 +196,11 @@ func (s *service) stream(t *testing.T) nats.JetStreamContext {
 func (s *service) written(t *testing.T) map[string]uint64 {
 	t.Helper()
 	last := map[string]uint64{}
-	for _, stream := range []string{"KV_" + bus.RoleLeasesBucket, "KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleOutcomesBucket, native.RoleMailboxStream} {
+	streams := []string{"KV_" + bus.RoleLeasesBucket, "KV_" + bus.RoleSuccessionBucket, "KV_" + bus.RoleOutcomesBucket}
+	for n := range topology.RoleMailStreams {
+		streams = append(streams, n.Name())
+	}
+	for _, stream := range streams {
 		info, err := s.stream(t).StreamInfo(stream)
 		require.NoError(t, err)
 		last[stream] = info.State.LastSeq
@@ -287,7 +297,7 @@ func TestASessionIsServedThroughAListenerAsWhenItCallsItself(t *testing.T) {
 		name string
 		as   func(id string, scope native.CanonicalScope) speaker
 	}{
-		{"itself", func(id string, scope native.CanonicalScope) speaker { return s.session(t, id, scope) }},
+		{"itself", func(id string, scope native.CanonicalScope) speaker { return s.session(t, id, full(scope)) }},
 		{"through", hub.forSession},
 	} {
 		t.Run(way.name, func(t *testing.T) {
@@ -483,7 +493,8 @@ func TestAHolderEndsItsRoleOfAPrivateProjectWithoutNamingTheProject(t *testing.T
 	epoch := hub.forSession("ses_priv", named("PRIV")).takes(t, role)
 	for what, scope := range map[string]native.CanonicalScope{"of the scope public": public(person), "that nobody verified": public(native.RoleUnverified)} {
 		itself := hub.forSession("ses_priv", scope)
-		require.Equal(t, native.LeaseResultNotAllowed, itself.read(t, role).Result, what)
+		require.Equal(t, native.LeaseResultLease, itself.read(t, role).Result, what)
+		require.Equal(t, native.LeaseResultNotAllowed, hub.forSession("ses_other", scope).read(t, role).Result, "another session "+what)
 		require.Equal(t, native.RoleEndResultSuperseded, hub.forSession("ses_other", scope).release(t, role, epoch, native.RoleReleaseModeRelease).Result, "another session "+what)
 		require.Equal(t, native.RoleEndResultDone, itself.release(t, role, epoch, native.RoleReleaseModeHandBack).Result, what)
 	}
@@ -497,22 +508,22 @@ func TestAHeldRoleLooksFreeOnlyWhereItsHolderIsPrivate(t *testing.T) {
 	s.seen(t, "ses_acme", "p1")
 	s.seen(t, "ses_priv", "p1")
 	s.session(t, "ses_acme", named("ACME")).takes(t, open)
-	s.session(t, "ses_priv", named("PRIV")).takes(t, hidden)
+	s.session(t, "ses_priv", full(named("PRIV"))).takes(t, hidden)
 	for what, who := range map[string]speaker{
 		"nobody": hub, "a session of the scope public": hub.forSession("ses_x", public(person)),
 		"a session that nobody verified": hub.forSession("ses_y", public(native.RoleUnverified)),
 		"a session of another project":   hub.forSession("ses_z", named("CORE")),
-		"such a session itself":          s.session(t, "ses_z", named("CORE")),
+		"such a session itself":          s.session(t, "ses_z", full(named("CORE"))),
 	} {
 		read := who.read(t, open)
 		require.Equal(t, native.LeaseResultLease, read.Result, what)
 		require.Equal(t, "ses_acme", read.Holder.Session, what)
 		require.Equal(t, native.LeaseResultNoLease, who.read(t, hidden).Result, what)
 	}
-	refused := s.session(t, "ses_z", named("CORE")).claim(t, open, soft, "")
+	refused := s.session(t, "ses_z", full(named("CORE"))).claim(t, open, soft, "")
 	require.Equal(t, native.RoleClaimRefusalHeldByOther, refused.Reason)
 	require.Equal(t, "ses_acme", refused.Holder.Session)
-	require.Nil(t, s.session(t, "ses_z", named("CORE")).claim(t, hidden, soft, "").Holder)
+	require.Nil(t, s.session(t, "ses_z", full(named("CORE"))).claim(t, hidden, soft, "").Holder)
 }
 
 func TestADaemonBehindAListenerReadsWhoHoldsARoleOfItsProject(t *testing.T) {
@@ -539,7 +550,7 @@ func TestNoDaemonReadsWhoHoldsARoleWithNoProject(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, served(), served())
 	own, nowhere := acme("reviewer"), rolelease.Role{Project: contracts.NoProject, Name: "reviewer"}
-	scope, holder := behind("daemon:acme", named("ACME")), s.session(t, "ses_a", named("ACME"))
+	scope, holder := behind("daemon:acme", named("ACME")), s.session(t, "ses_a", full(named("ACME")))
 	s.seen(t, "ses_a", "p1")
 	holder.takes(t, own)
 	holder.takes(t, nowhere)
@@ -689,6 +700,33 @@ func TestAnUnnamedSendIsStoredOnceAndReadByTheHolder(t *testing.T) {
 	require.Equal(t, []string{first.EventID, "read this", ""}, []string{item.EventID, item.PayloadSummary, item.SourceSession})
 	require.Nil(t, item.Sender, "the message names a session that did not send it")
 	require.Contains(t, scrape(t, s.base), seriesOf("unnamed", "delivered", "")+"2\n")
+}
+
+func TestASendThatAListenerPassesOnMeetsTheRulesOfEverySend(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	role, hub := acme("reviewer"), s.listener(t, hubListener)
+	mailboxes := topology.RoleMailStreamOf(role.Project, role.Name).Name()
+	s.seen(t, "ses_a", "p1")
+	hub.forSession("ses_a", named("ACME")).takes(t, role)
+	for kind, through := range map[string]speaker{
+		native.RoleCallerSession: hub.forSession("ses_b", named("ACME")),
+		native.RoleCallerUnnamed: hub.naming(native.VerifiedDelegatedCaller{Kind: native.RoleCallerUnnamed, Identity: native.RoleUnnamedIdentity, Scope: public(native.RoleUnverified)}),
+	} {
+		before := s.written(t)[mailboxes]
+		steers := through.sends(t, "publish.steer."+kind, role, map[string]any{"payload": `{"delivery":{"mode":"steer"}}`})
+		require.Equal(t, []string{native.RoleSendOutcomeRefused, native.RoleSendRefusalForbiddenMode}, []string{steers.Outcome, steers.Reason}, "a mode that the holder does not take, from a caller of kind %s", kind)
+
+		request := through.request(t, "publish.twice."+kind, role, nil)
+		request.Envelope = append([]byte(`{"payload_summary":"read that",`), request.Envelope[1:]...)
+		twice := through.send(t, request)
+		require.Equal(t, "400", twice.code, "a field that stands twice, from a caller of kind %s: %+v", kind, twice)
+		require.Contains(t, twice.text, "the envelope states a field in two ways")
+		require.Equal(t, before, s.written(t)[mailboxes], "a refused message is stored")
+
+		plain := through.sends(t, "publish.plain."+kind, role, nil)
+		require.Equal(t, native.RoleSendOutcomeDelivered, plain.Outcome, "%+v", plain)
+	}
 }
 
 func answersQuestions(t *testing.T, conn *nats.Conn, answer func(question *nats.Msg) []byte) <-chan native.RolePassRead {
@@ -850,4 +888,19 @@ func TestTheHoldersOfAGroupThatMovesAwayStayInTheList(t *testing.T) {
 	require.Equal(t, map[string]string{"ACME/leaves": "ses_a"}, holdersOf(page))
 	require.Equal(t, native.RoleClaimResultUnavailable, hub.forSession("ses_a", named("ACME")).claim(t, acme("leaves"), hard, "").Result)
 	awaitReady(t, s.base, http.StatusOK)
+}
+
+func TestTheHoldersNameARoleWhoseLeaseALaterReleaseWrote(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	hub := s.listener(t, hubListener)
+	s.seen(t, "ses_a", "p1")
+	for _, name := range []string{"reviewer", "tester"} {
+		hub.forSession("ses_a", named("ACME")).takes(t, acme(name))
+	}
+	_, err := s.stream(t).Publish("$KV."+bus.RoleLeasesBucket+".ACME.later", []byte(`{"v":99}`), nats.ExpectLastSequencePerSubject(0))
+	require.NoError(t, err)
+	page := hub.holders(t)
+	require.Equal(t, map[string]string{"ACME/reviewer": "ses_a", "ACME/tester": "ses_a"}, holdersOf(page))
+	require.Equal(t, []native.RoleName{{Project: "ACME", Role: "later"}}, page.Unreadable)
 }

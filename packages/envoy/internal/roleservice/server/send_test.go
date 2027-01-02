@@ -272,8 +272,8 @@ func TestEachCallerStatesItsOwnSourceAlone(t *testing.T) {
 		return request
 	}
 	require.Equal(t, "403", session.send(t, thenSpelled("source-twice", "dispatch", "agent")).code)
-	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, thenSpelled("own-spelling", "agent", "human")).Outcome, "another spelling of a name states nothing")
-	require.EqualValues(t, handedOver+1, listener.count.Load())
+	require.Equal(t, "400", session.send(t, thenSpelled("own-spelling", "agent", "human")).code, "a listener refuses a second spelling of a name too")
+	require.EqualValues(t, handedOver, listener.count.Load())
 }
 
 func TestAFaultOfTheAuthorityIsRefusedAndTheMessagesOwnFaultIsAnError(t *testing.T) {
@@ -468,6 +468,34 @@ func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
 			require.NotNil(t, refusal, "%s from %s", row.name, kind)
 			require.Equal(t, http.StatusBadRequest, refusal.Status)
 			require.Contains(t, refusal.Message, "publication_id must equal the envelope's dedupe_key")
+		}
+	}
+}
+
+func TestAnEnvelopeStatesEachFieldOnce(t *testing.T) {
+	t.Parallel()
+	const key = "publish.post-1"
+	for _, row := range []struct {
+		name, member string
+		takes        bool
+	}{
+		{"a field that stands twice", `"dedupe_key":"` + key + `"`, false},
+		{"a field again in another case", `"Topic":"notifications.role.infra-implementer"`, false},
+		{"a member that is no field, in any case", `"note":1,"Note":2`, true},
+	} {
+		for kind, source := range map[string]string{native.RoleCallerSession: "agent", native.RoleCallerDispatch: "dispatch"} {
+			request := sendOf(t, key, everyProject(), map[string]any{"source": source, "source_session": nil})
+			request.Envelope = append([]byte("{"+row.member+","), request.Envelope[1:]...)
+			stated, err := listenerwire.DecodeEnvelope(request.Envelope)
+			require.NoError(t, err)
+			refusal := checkMessage(kind, request, stated)
+			if row.takes {
+				require.Nil(t, refusal, "%s from %s", row.name, kind)
+				continue
+			}
+			require.NotNil(t, refusal, "%s from %s", row.name, kind)
+			require.Equal(t, http.StatusBadRequest, refusal.Status)
+			require.Contains(t, refusal.Message, "states a field in two ways")
 		}
 	}
 }
@@ -750,6 +778,45 @@ func TestEachSendIsLoggedOnce(t *testing.T) {
 	for _, field := range []string{`"handover":"answered"`, `"listener_status":200`, `"caller":"` + sender + `"`, `"outcome":"delivered","reason":""`,
 		`"outcome":"refused","reason":"forbidden_caller","error":"native: the authority of session ses_sender does not match`} {
 		require.Contains(t, logs, field)
+	}
+}
+
+func TestNoLogLineHoldsTheTextOfAMessage(t *testing.T) {
+	t.Parallel()
+	const words, number, letter = "words-of-a-message", "7316529480137.25", "Ж"
+	url := testnats.URL(t)
+	r := newRig(t, url)
+	newStandIn(t, url, accepted())
+	session := newSession(t, url, sender, named("INFRA"))
+	of := func(id string, field string, value any) []byte {
+		return envelope(t, id, map[string]any{"payload_summary": words, "payload": words, field: value})
+	}
+	twice := of("publish.two-ways", "body", nil)
+	for id, message := range map[string]struct {
+		envelope []byte
+		code     string
+	}{
+		"publish.read":     {of("publish.read", "body", nil), ""},
+		"publish.no-text":  {of("publish.no-text", "trace_id", json.Number(number)), "400"},
+		"publish.no-whole": {of("publish.no-whole", "issued_at", json.Number(number)), "400"},
+		"publish.no-json":  {[]byte(letter + words), "400"},
+		"publish.two-ways": {append([]byte(`{"Payload":"`+words+`",`), twice[1:]...), "400"},
+	} {
+		body := encoded(t, sendOf(t, id, named("INFRA"), nil))
+		plain, err := json.Marshal(string(envelope(t, id, nil)))
+		require.NoError(t, err)
+		stated, err := json.Marshal(string(message.envelope))
+		require.NoError(t, err)
+		require.Equal(t, 1, bytes.Count(body, plain), "%s", body)
+		answer, err := session.ask(t, bytes.Replace(body, plain, stated, 1))
+		require.NoError(t, err)
+		require.Equal(t, message.code, answer.code, "%s: %+v", id, answer)
+	}
+	logs := r.logs.String()
+	require.Contains(t, logs, "publish.read")
+	require.Equal(t, 4, strings.Count(logs, "role send refused"), logs)
+	for _, mark := range []string{words, number, letter} {
+		require.NotContains(t, logs, mark)
 	}
 }
 

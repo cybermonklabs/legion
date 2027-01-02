@@ -1,74 +1,47 @@
+//go:build testhooks
+
 package mergebot_test
 
 import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 func TestWindowAndBotExcludeAFailedRulesetCheckBeforeHoldingOthers(t *testing.T) {
+	t.Parallel()
 	high, low := readyPull(1, 1), readyPull(2, 2)
-	high.PassedChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
-	high.SuccessfulChecks = []string{"ci-ok", "pr-title", "legion-verdict"}
-	high.FailedChecks = []string{"check-metadata"}
-	low.PassedChecks = []string{"ci-ok", "pr-title", "check-metadata", "legion-verdict"}
-	low.SuccessfulChecks = append([]string(nil), low.PassedChecks...)
+	setRequiredGitHubCheck(&high, "check-metadata", "FAILURE")
+	setRequiredGitHubCheck(&low, "check-metadata", "SUCCESS")
 	in := botInput([]mergewindow.PullRequest{high, low}, 4)
-	in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "check-metadata", "legion-verdict", "merge-bot"}
-	in.Snapshot.BotHeadChecks = true
-	answers := mergewindow.Answers{}
-	for _, q := range mergewindow.Needed(in.Snapshot) {
-		answers[mergewindow.ConflictKey{Base: in.Snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictConflict, Method: conflicts.MethodVersion}
-	}
-	window := mergewindow.Evaluate(in.Snapshot, answers)
-	found := false
-	for _, a := range window.Admissions {
-		if a.Number == 2 {
-			found = true
-			if a.Kind != mergewindow.Free {
-				t.Fatalf("the head with a failed ruleset check held the lower head: %+v", window.Admissions)
-			}
-		}
-	}
-	if !found {
-		t.Fatalf("the lower head has no admission: %+v", window.Admissions)
-	}
+	requireLowerFree(t, in.Snapshot)
 	bot := mergebot.Build(in)
 	if len(bot.LeftOut) != 1 || bot.LeftOut[0].Number != 1 || bot.LeftOut[0].Check != "check-metadata" {
 		t.Fatalf("bot group = %+v", bot)
 	}
 }
 
-func TestWindowStrictChecksApplyOnlyInStageOrLand(t *testing.T) {
+func TestWindowAndBotShareObservedCheckPolicyAcrossModes(t *testing.T) {
+	t.Parallel()
 	for _, check := range []string{"check-metadata", "ci-ok"} {
-		for _, tc := range []struct {
-			mode    string
-			enabled bool
-		}{
-			{mergebot.ModeOff, false}, {mergebot.ModePrint, false}, {mergebot.ModeStage, true}, {mergebot.ModeLand, true},
-		} {
-			t.Run(check+"/"+tc.mode, func(t *testing.T) {
+		for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
+			t.Run(check+"/"+mode, func(t *testing.T) {
 				high, low := readyPull(1, 1), readyPull(2, 2)
-				high.PassedChecks = []string{"ci-ok", "pr-title", "check-metadata", "legion-verdict"}
-				high.SuccessfulChecks = []string{"ci-ok", "pr-title", "check-metadata", "legion-verdict"}
-				high.SuccessfulChecks = slices.DeleteFunc(high.SuccessfulChecks, func(name string) bool { return name == check })
-				low.PassedChecks = []string{"ci-ok", "pr-title", "check-metadata", "legion-verdict"}
-				low.SuccessfulChecks = append([]string(nil), low.PassedChecks...)
+				setRequiredGitHubCheck(&high, check, "FAILURE")
+				setRequiredGitHubCheck(&low, check, "SUCCESS")
 				in := botInput([]mergewindow.PullRequest{high, low}, 4)
-				in.Snapshot.RequiredChecks = []string{"ci-ok", "pr-title", "check-metadata", "legion-verdict", "merge-bot"}
-				in.Snapshot.BotHeadChecks = (mergebot.Modes{botRepo: tc.mode}).HeadChecksEnabled(botRepo)
-				answers := mergewindow.Answers{}
-				for _, q := range mergewindow.Needed(in.Snapshot) {
-					answers[mergewindow.ConflictKey{Base: in.Snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictConflict, Method: conflicts.MethodVersion}
+				in.Mode = mode
+				in.Snapshot.Producer = mergewindow.AdmissionProducer{App: mergewindow.MergeBotApp, Check: checknames.MergeWindowCheck}
+				if mode != mergebot.ModeOff {
+					in.Snapshot.Producer = mergebot.CheckProducer()
+					in.Snapshot.Admission, in.Snapshot.BotRoute = mergewindow.RequireHeadCIOK, true
 				}
-				window := mergewindow.Evaluate(in.Snapshot, answers)
-				free := slices.ContainsFunc(window.Admissions, func(a mergewindow.Admission) bool { return a.Number == 2 && a.Kind == mergewindow.Free })
-				if free != tc.enabled {
-					t.Fatalf("lower free=%t, want %t: %+v", free, tc.enabled, window.Admissions)
-				}
+				requireLowerFree(t, in.Snapshot)
 				bot := mergebot.Build(in)
 				if !slices.ContainsFunc(bot.LeftOut, func(left mergebot.LeftOut) bool {
 					return left.Number == 1 && (left.Check == check || check == "ci-ok" && left.Reason == mergebot.LeftOutCIOKNotPassed)
@@ -81,25 +54,37 @@ func TestWindowStrictChecksApplyOnlyInStageOrLand(t *testing.T) {
 }
 
 func TestBotChecksDoNotChangeTheApprovalSource(t *testing.T) {
+	t.Parallel()
 	high, low := readyPull(1, 1), readyPull(2, 2)
-	high.Approvals = nil
-	high.ApprovalCheck = &mergewindow.ApprovalCheckRun{Head: high.Head, AppID: 123, ID: 9, Conclusion: "success", CompletedAt: botPassAt}
+	for _, p := range []*mergewindow.PullRequest{&high, &low} {
+		o := p.GitHubReadiness
+		o.Rules.Required = append(o.Rules.Required, checknames.DispatchVerificationCheck)
+		o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+			Name: checknames.DispatchVerificationCheck, Run: 10, App: mergewindowtest.DispatchApp, State: "COMPLETED", Conclusion: "SUCCESS",
+		})
+	}
+	high.GitHubReadiness.Review = "REVIEW_REQUIRED"
 	in := botInput([]mergewindow.PullRequest{high, low}, 4)
-	in.Snapshot.RequiredChecks = []string{"pr-title"}
-	in.Snapshot.ApprovalCheck = mergewindow.ApprovalCheck{Name: "ci-ok", AppID: 123}
-	in.Snapshot.BotHeadChecks = true
-	answers := mergewindow.Answers{}
-	for _, q := range mergewindow.Needed(in.Snapshot) {
-		answers[mergewindow.ConflictKey{Base: in.Snapshot.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictConflict, Method: conflicts.MethodVersion}
-	}
-	window := mergewindow.Evaluate(in.Snapshot, answers)
-	if !slices.ContainsFunc(window.Admissions, func(a mergewindow.Admission) bool { return a.Number == 2 && a.Kind == mergewindow.Free }) {
-		t.Fatalf("a passing bot check replaced review approval: %+v", window.Admissions)
-	}
+	in.Snapshot.Producer.DispatchApp = mergewindowtest.DispatchApp
+	requireLowerFree(t, in.Snapshot)
 	bot := mergebot.Build(in)
 	if !slices.ContainsFunc(bot.LeftOut, func(left mergebot.LeftOut) bool {
 		return left.Number == 1 && left.Reason == mergebot.LeftOutNotApproved
 	}) {
 		t.Fatalf("bot accepted a check in place of review approval: %+v", bot)
+	}
+}
+
+func requireLowerFree(t *testing.T, s mergewindow.Snapshot) {
+	t.Helper()
+	answers := make(mergewindow.Answers)
+	for _, q := range mergewindow.Needed(s) {
+		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
+			Question: q, Verdict: conflicts.VerdictConflict, Method: conflicts.MethodVersion,
+		}
+	}
+	window := mergewindow.Evaluate(s, answers)
+	if !slices.ContainsFunc(window.Admissions, func(a mergewindow.Admission) bool { return a.Number == 2 && a.Kind == mergewindow.Free }) {
+		t.Fatalf("the unready higher head held the lower head: %+v", window.Admissions)
 	}
 }

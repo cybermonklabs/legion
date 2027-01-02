@@ -2,6 +2,7 @@ import type {
   HeartbeatMail,
   SessionCallRefusal,
   SessionList,
+  SessionLiveCopy,
   SessionMailCopy,
   SessionMailPage,
   SessionMailPageGap,
@@ -73,7 +74,7 @@ export const page = (
   ...rest,
 });
 
-export function textOf(state: Session): string {
+export function textOf(state: unknown): string {
   return JSON.stringify(state, (_key, value: unknown) =>
     typeof value === "bigint"
       ? { bigint: `${value}` }
@@ -87,7 +88,7 @@ export function textOf(state: Session): string {
 
 export class Rig {
   state: Session;
-  now = 0;
+  #now = 0;
   random = () => 0;
   at: number | undefined;
   readonly acts: SessionAct[] = [];
@@ -113,7 +114,9 @@ export class Rig {
     this.state = result.state;
     this.at = result.at;
     this.acts.push(...result.acts);
-    return this;
+    return input.kind === "end" || input.kind === "close"
+      ? this.event({ kind: "roles-ended" })
+      : this;
   }
   run(): this {
     for (let n = 0; this.at !== undefined && this.at <= this.now; n++) {
@@ -122,6 +125,15 @@ export class Rig {
     }
     return this;
   }
+  get now(): number {
+    return this.#now;
+  }
+
+  set now(now: number) {
+    if (now < this.#now) throw new Error(`the clock goes back from ${this.#now} to ${now}`);
+    this.#now = now;
+  }
+
   advance(now: number): this {
     this.now = now;
     return this.run();
@@ -238,7 +250,7 @@ export function moves(rig: Rig, mail: SessionMailPage): Rig {
 export const beat = (rig: Rig, mail: HeartbeatMail = known()) =>
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
 
-export const comes = (rig: Rig, copy: SessionMailCopy, mailbox_id = "m1") =>
+export const comes = (rig: Rig, copy: SessionLiveCopy["copy"], mailbox_id = "m1") =>
   rig.event({ kind: "live", own: true, live: { mailbox_id, copy } }).run();
 
 export const answerTo = (

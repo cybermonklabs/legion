@@ -4,6 +4,8 @@ package rolestoretest
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const projectsStream = "KV_" + bus.PrivateProjectsBucket
@@ -27,7 +30,7 @@ const projectsStream = "KV_" + bus.PrivateProjectsBucket
 // Buckets are the buckets that rolestore.Open wants. The stream of each has KV_ before its name.
 func Buckets() []string {
 	return []string{
-		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket, bus.RoleGroupsBucket,
+		bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleOutcomesBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket,
 		native.PresenceBucket, bus.PrivateProjectsBucket,
 	}
 }
@@ -35,23 +38,23 @@ func Buckets() []string {
 // Configs are the streams of all stores, as the provisioning has to make them.
 func Configs() map[string]nats.StreamConfig {
 	configs := map[string]nats.StreamConfig{
-		native.RoleMailboxStream: {
-			Subjects: []string{"notifications.envoy.mailbox.role.>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, DiscardNewPerSubject: true, AllowDirect: true,
-		},
 		bus.Stream: {
-			Subjects: []string{
-				"notifications.agent.>", "notifications.legion.>", "notifications.envoy.notice.>",
-				bus.KeptExpiredSubjectPrefix + ">", bus.KeptDaemonPrefix + ">", "private.*." + bus.LegionWakeTopic,
-			},
-			MaxAge: 72 * time.Hour, Duplicates: 72 * time.Hour,
+			Subjects: append(bus.StreamCarriedSubjects(), bus.RoleNoticeSubjects),
+			MaxAge:   72 * time.Hour, Duplicates: 72 * time.Hour,
 		},
+	}
+	for n := range topology.RoleMailStreams {
+		configs[n.Name()] = nats.StreamConfig{
+			Subjects: []string{n.Prefix() + ">"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, DiscardNewPerSubject: true, AllowDirect: true,
+			Metadata: n.Metadata(),
+		}
 	}
 	for _, bucket := range Buckets() {
 		config := nats.StreamConfig{
 			Subjects: []string{"$KV." + bucket + ".>"}, MaxMsgsPerSubject: 1, Discard: nats.DiscardNew, AllowDirect: true,
 		}
 		switch bucket {
-		case bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket:
+		case bus.RoleLeasesBucket, bus.RoleSuccessionBucket, bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket:
 			config.MaxMsgsPerSubject = rolestore.KeptValues
 		case bus.RoleOutcomesBucket:
 			config.MaxAge = rolelease.CopyAge
@@ -72,10 +75,19 @@ func Configs() map[string]nats.StreamConfig {
 func Make(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn, config nats.StreamConfig) {
 	t.Helper()
 	config.Replicas = len(cluster.Servers)
-	config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
+	config.Metadata = withIdentity(config.Metadata)
 	testnats.CreateStreamOn(t, conn, config)
 	testnats.AwaitStreamCopies(t, jetStream(t, conn), config.Name, config.Replicas)
 	awaitWriters(t, cluster, config)
+}
+
+func withIdentity(metadata map[string]string) map[string]string {
+	named := maps.Clone(metadata)
+	if named == nil {
+		named = map[string]string{}
+	}
+	named[bus.StreamIDMetadataKey] = id.New()
+	return named
 }
 
 // awaitWriters returns once each server passes a write to the stream on. A server that does not know of a
@@ -88,12 +100,44 @@ func awaitWriters(t testing.TB, cluster *testnats.Cluster, config nats.StreamCon
 }
 
 // Provision makes every store that rolestore.Open wants, and the stream of the notices. The groups have no
-// record and the private projects no list yet: Serve and Private write them.
+// record, the private projects no list and the presences no writer yet: Serve, Private and WriterBack write them.
 func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	t.Helper()
 	for _, config := range Configs() {
 		Make(t, cluster, conn, config)
 	}
+}
+
+// ProvisionOn makes, on one server whose groups have no record yet, each store of Configs that is missing,
+// and leaves both groups to the listeners, as a deployment stands before it moves a group.
+func ProvisionOn(js nats.JetStreamContext) error {
+	for name, config := range Configs() {
+		switch _, err := js.StreamInfo(name); {
+		case err == nil:
+			continue
+		case !errors.Is(err, nats.ErrStreamNotFound):
+			return fmt.Errorf("read stream %s: %w", name, err)
+		}
+		config.Metadata = withIdentity(config.Metadata)
+		if _, err := js.AddStream(&config); err != nil {
+			return fmt.Errorf("make stream %s: %w", name, err)
+		}
+	}
+	for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
+		value, err := roles.EncodeGroup(key, roles.Group{Side: roles.GroupListener, Number: 1})
+		if err != nil {
+			return err
+		}
+		for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+			if _, err := js.PublishMsg(&nats.Msg{
+				Subject: "$KV." + bucket + "." + key, Data: value,
+				Header: nats.Header{nats.ExpectedLastSubjSeqHdr: {"0"}},
+			}); err != nil {
+				return fmt.Errorf("write role group %s into bucket %s: %w", key, bucket, err)
+			}
+		}
+	}
+	return nil
 }
 
 // ProvisionMissing makes each of those stores that the servers lack.
@@ -186,16 +230,46 @@ func jetStream(t testing.TB, conn *nats.Conn) nats.JetStreamContext {
 	return js
 }
 
-// Serve writes the records of both groups.
+// Serve writes the records of both groups into both of their stores, the first one first, each with a number
+// above that of every record that it replaces.
 func Serve(t testing.TB, conn *nats.Conn, small, rest roles.Group) {
 	t.Helper()
+	stores := []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket}
 	for key, group := range map[string]roles.Group{bus.RoleGroupSmall: small, bus.RoleGroupRest: rest} {
-		value, err := roles.EncodeGroup(key, group)
-		if err != nil {
-			t.Fatal(err)
+		for _, bucket := range stores {
+			if stored, err := jetStream(t, conn).GetLastMsg("KV_"+bucket, "$KV."+bucket+"."+key); err == nil {
+				if before, err := roles.DecodeGroup(key, stored.Data); err == nil {
+					group.Number = max(group.Number, before.Number)
+				}
+			} else if !errors.Is(err, nats.ErrMsgNotFound) {
+				t.Fatalf("read %s of bucket %s: %v", key, bucket, err)
+			}
 		}
-		Put(t, conn, bus.RoleGroupsBucket, key, value)
+		group.Number++
+		for _, bucket := range stores {
+			PutGroup(t, conn, bucket, key, group)
+		}
 	}
+}
+
+// PutGroup writes the record of one group into one of its stores, as it is.
+func PutGroup(t testing.TB, conn *nats.Conn, bucket, key string, group roles.Group) {
+	t.Helper()
+	value, err := roles.EncodeGroup(key, group)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Put(t, conn, bucket, key, value)
+}
+
+// WriterBack writes that the read service has written the presences for this long without a break.
+func WriterBack(t testing.TB, conn *nats.Conn, ago time.Duration) {
+	t.Helper()
+	value, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: time.Now().Add(-ago), Previous: time.Now().Add(-time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	Put(t, conn, native.PresenceBucket, native.ReadServiceKey, value)
 }
 
 // Private writes the whole list of the private projects with its marker, as Dispatch does: each value without
@@ -215,5 +289,8 @@ func Private(t testing.TB, conn *nats.Conn, projects ...string) {
 			Drop(t, conn, bus.PrivateProjectsBucket, key)
 		}
 	}
-	write(t, conn, &nats.Msg{Subject: prefix + bus.PrivateProjectsSyncedKey, Data: []byte(time.Now().UTC().Format(time.RFC3339Nano))})
+	write(t, conn, &nats.Msg{Subject: prefix + bus.PrivateProjectsSyncedKey, Data: Synced()})
 }
+
+// Synced is a value of the marker that Dispatch writes when the list is whole.
+func Synced() []byte { return []byte(time.Now().UTC().Format(time.RFC3339Nano)) }

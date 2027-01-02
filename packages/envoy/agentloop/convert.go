@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/grafana/ai-sdk/provider"
 )
@@ -16,7 +18,7 @@ func toProvider(messages []Message, kind Kind, place bool) (out []provider.Messa
 		at = make([]int, len(messages))
 	}
 	for i, m := range messages {
-		msg, err := providerMessage(m, kind)
+		msg, err := providerMessage(m, kind, nil)
 		if err != nil {
 			return nil, nil, fmt.Errorf("message %d: %w", i+1, err)
 		}
@@ -33,13 +35,13 @@ func toProvider(messages []Message, kind Kind, place bool) (out []provider.Messa
 	return out, at, nil
 }
 
-func providerMessage(m Message, kind Kind) (provider.Message, error) {
+func providerMessage(m Message, kind Kind, pieces map[string][]string) (provider.Message, error) {
 	switch m.Role {
 	case User:
-		parts, err := userParts(m.Blocks)
+		parts, err := userParts(m.Blocks, pieces)
 		return provider.NewUserMessage(parts...), err
 	case ToolRole:
-		parts, err := toolParts(m.Blocks)
+		parts, err := toolParts(m.Blocks, anthropicKind(kind))
 		return provider.NewToolMessage(parts...), err
 	case Assistant:
 		parts, err := assistantParts(m.Blocks, kind)
@@ -49,12 +51,12 @@ func providerMessage(m Message, kind Kind) (provider.Message, error) {
 	}
 }
 
-func userParts(blocks []Block) ([]provider.ContentPart, error) {
+func userParts(blocks []Block, pieces map[string][]string) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
 		switch b.Kind {
 		case TextBlock:
-			parts = append(parts, provider.TextPart(b.Text))
+			parts = append(parts, provider.TextPart(textOf(b, pieces)))
 		case ImageBlock:
 			parts = append(parts, provider.FilePart(b.MediaType, provider.Base64DataContent(b.Data)))
 		default:
@@ -64,13 +66,44 @@ func userParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-func toolParts(blocks []Block) ([]provider.ContentPart, error) {
+func (b Block) wholeText() string {
+	if len(b.Pieces) == 0 {
+		return b.Text
+	}
+	n := len(b.Text)
+	for _, piece := range b.Pieces {
+		n += len(piece)
+	}
+	var s strings.Builder
+	s.Grow(n)
+	s.WriteString(b.Text)
+	for _, piece := range b.Pieces {
+		s.WriteString(piece)
+	}
+	return s.String()
+}
+
+func textOf(b Block, pieces map[string][]string) string {
+	if len(b.Pieces) == 0 || pieces == nil || !utf8.ValidString(b.Text) ||
+		slices.ContainsFunc(b.Pieces, func(piece string) bool { return !utf8.ValidString(piece) }) {
+		return b.wholeText()
+	}
+	all := b.Pieces
+	if b.Text != "" {
+		all = append([]string{b.Text}, b.Pieces...)
+	}
+	token := fmt.Sprintf("agentloop-pieces-%016x%016x", rand.Uint64(), rand.Uint64())
+	pieces[token] = all
+	return token
+}
+
+func toolParts(blocks []Block, anthropic bool) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
 		if b.Kind != ToolResultBlock {
 			return nil, fmt.Errorf("a %s block in a tool message", b.Kind)
 		}
-		output, err := toolOutput(b)
+		output, err := toolOutput(b, anthropic)
 		if err != nil {
 			return nil, err
 		}
@@ -79,7 +112,7 @@ func toolParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-func toolOutput(b Block) (*provider.ToolResultOutput, error) {
+func toolOutput(b Block, anthropic bool) (*provider.ToolResultOutput, error) {
 	content := b.Content
 	if len(content) == 0 && b.Text != "" {
 		content = []Block{{Kind: TextBlock, Text: b.Text}}
@@ -89,7 +122,11 @@ func toolOutput(b Block) (*provider.ToolResultOutput, error) {
 	for _, part := range content {
 		switch part.Kind {
 		case TextBlock:
-			texts = append(texts, part.Text)
+			text := part.wholeText()
+			if anthropic && strings.TrimSpace(text) == "" {
+				continue
+			}
+			texts = append(texts, text)
 		case ImageBlock:
 			images = true
 		default:
@@ -97,16 +134,27 @@ func toolOutput(b Block) (*provider.ToolResultOutput, error) {
 		}
 	}
 	if !images {
+		if anthropic && len(texts) == 0 && !b.IsError {
+			return &provider.ToolResultOutput{Type: provider.ToolOutputContent, Content: []provider.ToolResultContentValue{}}, nil
+		}
 		kind := provider.ToolOutputText
 		if b.IsError {
 			kind = provider.ToolOutputErrorText
 		}
-		return &provider.ToolResultOutput{Type: kind, Text: strings.Join(texts, "\n")}, nil
+		text := strings.Join(texts, "\n")
+		if anthropic && b.IsError && text == "" {
+			text = "The tool reported an error without output."
+		}
+		return &provider.ToolResultOutput{Type: kind, Text: text}, nil
 	}
 	output := &provider.ToolResultOutput{Type: provider.ToolOutputContent}
 	for _, part := range content {
 		if part.Kind == TextBlock {
-			output.Content = append(output.Content, provider.ToolResultContentValue{Type: provider.ToolContentText, Text: part.Text})
+			text := part.wholeText()
+			if anthropic && strings.TrimSpace(text) == "" {
+				continue
+			}
+			output.Content = append(output.Content, provider.ToolResultContentValue{Type: provider.ToolContentText, Text: text})
 			continue
 		}
 		data := provider.Base64DataContent(part.Data)
@@ -146,7 +194,7 @@ func anthropicParts(blocks []Block) ([]provider.ContentPart, error) {
 			}
 			parts = append(parts, part)
 		case TextBlock:
-			parts = append(parts, provider.TextPart(b.Text))
+			parts = append(parts, provider.TextPart(b.wholeText()))
 		case ToolCallBlock:
 			parts = append(parts, provider.ToolCallPart(b.ToolCallID, b.Name, b.Input))
 		case ReasoningBlock:
@@ -175,7 +223,7 @@ func openaiResponsesParts(blocks []Block) ([]provider.ContentPart, error) {
 			part.ProviderOptions = sdk.ReasoningOptions(b.ItemID, b.Encrypted)
 			parts = append(parts, part)
 		case TextBlock:
-			part := provider.TextPart(b.Text)
+			part := provider.TextPart(b.wholeText())
 			if b.Phase != "" {
 				part.ProviderOptions = sdk.PhaseOptions(b.Phase)
 			}
@@ -195,7 +243,7 @@ func openaiChatParts(blocks []Block) ([]provider.ContentPart, error) {
 	for _, b := range blocks {
 		switch b.Kind {
 		case TextBlock:
-			parts = append(parts, provider.TextPart(b.Text))
+			parts = append(parts, provider.TextPart(b.wholeText()))
 		case ToolCallBlock:
 			parts = append(parts, provider.ToolCallPart(b.ToolCallID, b.Name, b.Input))
 		case ThinkingBlock, ReasoningBlock:
@@ -294,6 +342,19 @@ func markOpenAIHistory(messages []provider.Message, history int, shared bool) {
 			continue
 		}
 		part := &m.Content[len(m.Content)-1]
+		if part.Type == provider.ContentPartTypeToolResult {
+			out := part.Output
+			switch out.Type {
+			case provider.ToolOutputText, provider.ToolOutputErrorText:
+				if strings.TrimSpace(out.Text) == "" {
+					continue
+				}
+			case provider.ToolOutputContent:
+				if len(out.Content) == 0 {
+					continue
+				}
+			}
+		}
 		if shared {
 			switch part.Type {
 			case provider.ContentPartTypeText, provider.ContentPartTypeFile, provider.ContentPartTypeToolResult:

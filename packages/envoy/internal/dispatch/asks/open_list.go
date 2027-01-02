@@ -47,6 +47,7 @@ func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope
 		anySince = `exists (select 1 from ` + built(asof.AskCandidatesSince(clock, `$2::timestamptz`, inScope)) + ofScope + `)`
 	}
 	var list OpenList
+	var reader []byte
 	if err := r.db.QueryRow(ctx, `
 		with recursive ask_visibility as materialized (select `+access.ResolveArgumentSQL(`$4`)+` as arg), mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
@@ -92,9 +93,15 @@ func (r *Reads) ListOpen(ctx context.Context, credential []byte, scope OpenScope
 		select
 			`+clock+`,
 			`+anySince+`,
-			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb)
-	`, args...).Scan(&list.AsOf, &list.OpenedSince, &list.Asks); err != nil {
+			coalesce((select jsonb_agg(to_jsonb(active) order by resolved_priority asc nulls last, created_at asc, id) from active), '[]'::jsonb),
+			(select arg from ask_visibility)
+	`, args...).Scan(&list.AsOf, &list.OpenedSince, &list.Asks, &reader); err != nil {
 		return OpenList{}, fmt.Errorf("list the open asks: %w", err)
 	}
+	viewer, err := access.ArgumentViewer(reader)
+	if err != nil {
+		return OpenList{}, err
+	}
+	access.KeepReader(ctx, viewer)
 	return list, nil
 }

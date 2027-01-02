@@ -83,6 +83,9 @@ func callerKeyPost(t *testing.T, d *listenerDeps, route string, body any, creden
 	} else {
 		handler = sendHandler(d, logging.New("caller-key"))
 	}
+	routes := http.NewServeMux()
+	privateRoutes{mux: refusalCheckedRoutes{routes}, deps: d}.Handle(path, handler)
+	handler = routes
 	if credential.shared {
 		handler = apiAuth(listenerAPIAuth{token: rigSharedToken, logger: logging.New("caller-key-auth")}, handler)
 		request.Host = "127.0.0.1:9020"
@@ -387,8 +390,8 @@ func TestCallerKeySendUnderADispatchDeliveryKeyLeavesDispatchsCopiesHandoffAndWa
 		queued, ack := callerKeyPublishQueued(t, rig.harness.client, target, key, false)
 		handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), ack.Sequence)
 		awaitNoWakeInFlight(t, rig.deps.wakes)
-		callerWake := agentWakeKeyOf(target, bus.MsgIDKey(contracts.AgentSendEnvelope(target, key, contracts.Message{Source: "agent", Text: "delivery message"})))
-		dispatchWake := agentWakeKeyOf(target, bus.MsgIDKey(queued))
+		callerWake := id.Keyed(agentWakeKeyOf(target, bus.MsgIDKey(contracts.AgentSendEnvelope(target, key, contracts.Message{Source: "agent", Text: "delivery message"}))))
+		dispatchWake := id.Keyed(agentWakeKeyOf(target, bus.MsgIDKey(queued)))
 		wakes := storedWakeCopies(t, rig.harness.client, wakeKindAgent, target)[bus.LegionWakeTopic]
 		if len(wakes) != 2 || !slices.ContainsFunc(wakes, func(w wakeCopy) bool { return w.msgID == callerWake }) ||
 			!slices.ContainsFunc(wakes, func(w wakeCopy) bool { return w.msgID == dispatchWake }) {
@@ -991,7 +994,8 @@ func TestAMessageOnAProgramsTopicThatNamesAnotherTopicReachesNobody(t *testing.T
 				t.Errorf("the listener judged %v for the sessions that follow a program's topic, want %v", judged, want)
 			}
 			for _, sessionID := range []string{holder, follower, other} {
-				if seen := harness.config.attemptCache.Seen(bus.MsgIDKey(item), sessionID); seen != (row.reaches && sessionID == follower) {
+				key := bus.MsgIDKey(item).String()
+				if seen := ledgerAttempted(t, harness.config, key, sessionID) || ledgerDelivered(t, harness.config, key, sessionID); seen != (row.reaches && sessionID == follower) {
 					t.Errorf("the listener's records hold the message for %s: %t", sessionID, seen)
 				}
 			}

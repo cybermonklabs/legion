@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -44,6 +46,8 @@ type composedWorkerInput struct {
 	Boot, Session, SessionFile       string
 	Claim                            claim.Token
 	Generation                       uint64
+	ReadCheckout                     bool
+	CaptureBrief                     bool
 }
 
 type composedWorkerStart struct {
@@ -59,15 +63,19 @@ type composedWorkerStart struct {
 	BindingID           string      `json:"binding_id,omitempty"`
 	Session             string      `json:"session"`
 	Delivery            string      `json:"delivery"`
+	Checkout            string      `json:"checkout,omitempty"`
 	ChangedArchiveScope bool        `json:"changed_archive_scope,omitempty"`
 }
 
+const composedWorkerObservationsFD = 3
+
 type composedWorker struct {
-	start      composedWorkerStart
-	input      *json.Encoder
-	output     *json.Decoder
-	stdoutPath string
-	reused     bool
+	start   composedWorkerStart
+	input   *json.Encoder
+	output  *json.Decoder
+	logPath string
+	reused  bool
+	brief   string
 }
 
 type composedWorkerOutput struct {
@@ -110,13 +118,16 @@ type composedWorkerMessage struct {
 	Refusal       *composedWorkerRefusal `json:"refusal,omitempty"`
 	Review        *githubReviewAnswer    `json:"review,omitempty"`
 	Error         string                 `json:"error,omitempty"`
+	Brief         string                 `json:"brief,omitempty"`
 }
 
 type composedWorkerRuntime struct {
 	*fake.Runtime
-	mu        sync.Mutex
-	processes map[composedProcessKey]*composedProcess
-	launches  []*composedLaunch
+	mu            sync.Mutex
+	processes     map[composedProcessKey]*composedProcess
+	launches      []*composedLaunch
+	taskCopiesPod *tasksPod
+	podLaunch     sync.Mutex
 }
 
 type composedLaunch struct {
@@ -159,12 +170,30 @@ func composedProcessOf(loc runtime.Locator) composedProcessKey {
 }
 
 func (r *composedWorkerRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if r.taskCopiesPod != nil {
+		r.podLaunch.Lock()
+		defer r.podLaunch.Unlock()
+		loc, err := r.taskCopiesPod.launch("Spawn", spec)
+		if err != nil {
+			return runtime.Locator{}, err
+		}
+		r.ScriptSpawn(fake.SpawnResult{Locator: loc})
+	}
 	launch := r.recordLaunch(ctx, "Spawn", spec)
 	loc, err := r.Runtime.Spawn(ctx, spec)
 	return r.rememberProcess(launch, loc, err)
 }
 
 func (r *composedWorkerRuntime) Resume(ctx context.Context, previous *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if r.taskCopiesPod != nil {
+		r.podLaunch.Lock()
+		defer r.podLaunch.Unlock()
+		loc, err := r.taskCopiesPod.launch("Resume", spec)
+		if err != nil {
+			return runtime.Locator{}, err
+		}
+		r.ScriptResume(fake.SpawnResult{Locator: loc})
+	}
 	launch := r.recordLaunch(ctx, "Resume", spec)
 	loc, err := r.Runtime.Resume(ctx, previous, spec)
 	return r.rememberProcess(launch, loc, err)
@@ -397,6 +426,24 @@ func TestComposedWorkerRuntimeProvesOnlyTheStoppedGeneration(t *testing.T) {
 
 func (f *composedOutside) worker(r *personHandoverRig, issue string, role claim.Role, excluding ...claim.Token) composedWorker {
 	f.t.Helper()
+	return f.workerFor(r, issue, role, "", excluding...)
+}
+
+func (f *composedOutside) workerFor(r *personHandoverRig, issue string, role claim.Role, task string, excluding ...claim.Token) composedWorker {
+	f.t.Helper()
+	return f.workerForTask(r, issue, role, task, false, excluding...)
+}
+
+func (f *composedOutside) workerForTask(r *personHandoverRig, issue string, role claim.Role, task string, worktree bool, excluding ...claim.Token) composedWorker {
+	f.t.Helper()
+	launch, bound := f.awaitLaunch(r, issue, "the daemon's "+string(role)+" process start for "+issue, func(candidate composedLaunch) bool {
+		return candidate.spec.Role == role && (task == "" || task == candidate.task) && !slices.Contains(excluding, candidate.spec.Claim)
+	})
+	return f.connectWorker(r, launch.spec, bound, "composed-"+uuid.NewString(), worktree)
+}
+
+func (f *composedOutside) awaitLaunch(r *personHandoverRig, issue, what string, wanted func(composedLaunch) bool) (composedLaunch, store.SavedTaskLaunch) {
+	f.t.Helper()
 	ctx := f.t.Context()
 	built := f.streams[r]
 	built.mu.Lock()
@@ -404,10 +451,9 @@ func (f *composedOutside) worker(r *personHandoverRig, issue string, role claim.
 	built.mu.Unlock()
 	var launch composedLaunch
 	var bound store.SavedTaskLaunch
-	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the daemon's "+string(role)+" process start for "+issue, func() bool {
+	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, what, func() bool {
 		for _, candidate := range f.workerRuntimes[r].launchesFor(issue) {
-			if candidate.spec.Role != role || slices.Contains(excluding, candidate.spec.Claim) ||
-				candidate.locator.Incarnation == "" || candidate.task == "" || candidate.attempt == "" {
+			if !wanted(candidate) || candidate.locator.Incarnation == "" || candidate.task == "" || candidate.attempt == "" {
 				continue
 			}
 			saved, found, err := launchStore.LatestTaskLaunch(ctx, issue, candidate.task, candidate.attempt)
@@ -428,7 +474,7 @@ func (f *composedOutside) worker(r *personHandoverRig, issue string, role claim.
 		f.t.Fatalf("the launch for %s/%s has claim %s in %s, want the executing issue %s in %s",
 			issue, launch.task, launch.spec.Claim, launch.spec.Issue, launch.teamIssue, r.cfg.Project)
 	}
-	return f.connectWorker(r, launch.spec, bound)
+	return launch, bound
 }
 
 func (f *composedOutside) registerRole(r *personHandoverRig, session string, generation uint64) *rigRole {
@@ -449,9 +495,12 @@ func (f *composedOutside) registerRole(r *personHandoverRig, session string, gen
 	return role
 }
 
-func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec, bound store.SavedTaskLaunch) composedWorker {
+func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec, bound store.SavedTaskLaunch, session string, worktree bool) composedWorker {
 	f.t.Helper()
-	session := "composed-" + uuid.NewString()
+	label, sessionFile := session, ""
+	if session == launch.ResumeSessionID {
+		label, sessionFile = fmt.Sprintf("%s-%d", session, launch.Generation), launch.ResumeSessionFile
+	}
 	role := f.registerRole(r, session, launch.Generation)
 	binary, err := os.Executable()
 	if err != nil {
@@ -459,32 +508,50 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	}
 	command := exec.Command(binary, "-test.run=^TestComposedWorkflowWorkerProcess$")
 	command.Dir = role.home
+	if worktree {
+		if launch.Repository.String() != composedSourceRepo {
+			f.t.Fatalf("launch %s/%s did not request the source repository: got %s",
+				bound.Task, bound.Attempt, launch.Repository)
+		}
+		revision := launch.ReviewHead
+		if revision == "" {
+			if launch.DefaultBranch == "" {
+				f.t.Fatalf("launch %s/%s named neither an assigned revision nor a default branch", bound.Task, bound.Attempt)
+			}
+			revision = "refs/heads/" + launch.DefaultBranch
+		}
+		command.Dir = filepath.Join(role.home, "checkout")
+		fixturegit.Isolated(f.t, role.home).Run(role.home, "git", "--git-dir="+f.gitHome.Dir(),
+			"worktree", "add", "--detach", command.Dir, revision)
+	}
 	command.Env = append(os.Environ(), "LEGION_E2E_COMPOSED_WORKER=1", "HOME="+role.home,
 		cipherclient.BrokerURLVar+"="+f.broker.URL, cipherclient.IdentityVar+"="+cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar+"="+role.subject, cipherclient.KeyDirVar+"="+role.keyDir)
-	command.Stderr = evidenceFile(f.t, filepath.Join(composedEvidence(f.t), f.name+"-worker-"+session+".log"))
-	stdoutPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+session+".stdout")
-	rawStdout := evidenceFile(f.t, stdoutPath)
+	logPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+label+".log")
+	log := evidenceFile(f.t, logPath)
+	command.Stdout, command.Stderr = log, log
+	observationsPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+label+".observations")
+	rawObservations := evidenceFile(f.t, observationsPath)
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	stdout, workerOutput, err := os.Pipe()
+	observations, workerOutput, err := os.Pipe()
 	if err != nil {
 		_ = stdin.Close()
 		f.t.Fatal(err)
 	}
-	command.Stdout = workerOutput
+	command.ExtraFiles = []*os.File{workerOutput}
 	child, err := f.workerRuntimes[r].startWorker(f.t.Context(), launch, command)
 	_ = workerOutput.Close()
 	if err != nil {
-		_ = stdout.Close()
+		_ = observations.Close()
 		_ = stdin.Close()
 		f.t.Fatal(err)
 	}
-	output := &composedWorkerOutput{reader: io.TeeReader(stdout, rawStdout)}
+	output := &composedWorkerOutput{reader: io.TeeReader(observations, rawObservations)}
 	f.t.Cleanup(func() {
-		defer stdout.Close()
+		defer observations.Close()
 		drained := make(chan error, 1)
 		go func() {
 			_, err := io.Copy(io.Discard, output)
@@ -502,17 +569,18 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 			f.t.Errorf("worker %s (%d) did not exit after its input closed", session, command.Process.Pid)
 		}
 		if err := <-drained; err != nil && !f.t.Failed() {
-			f.t.Errorf("could not finish recording worker stdout to %s: %v", stdoutPath, err)
+			f.t.Errorf("could not finish recording the worker's observations to %s: %v", observationsPath, err)
 		}
 	})
 	f.streams[r].mu.Lock()
 	stream := f.streams[r].address
 	launchStore := f.streams[r].store
 	f.streams[r].mu.Unlock()
-	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), stdoutPath: stdoutPath}
+	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), logPath: logPath}
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
-		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,
+		Session: session, SessionFile: cmp.Or(sessionFile, filepath.Join(role.home, session+".jsonl")), Claim: launch.Claim, Generation: launch.Generation,
+		ReadCheckout: worktree, CaptureBrief: f.workerRuntimes[r].taskCopiesPod != nil,
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -529,12 +597,13 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 		f.t.Fatalf("the original launch did not record worker session %s: %+v (%v)", session, registered, err)
 	}
 	worker.start = *message.Start
+	worker.brief = message.Brief
 	ticks, _, err := startTicks(command.Process.Pid)
 	if err != nil || ticks == 0 {
 		f.t.Fatalf("UNKNOWN: worker PID %d disappeared before its process observation: %v", command.Process.Pid, err)
 	}
 	worker.start.StartTicks = ticks
-	composedCapture(f.t, f.name+"-start-"+session+".json", worker.start)
+	composedCapture(f.t, f.name+"-start-"+label+".json", worker.start)
 	return worker
 }
 
@@ -555,13 +624,21 @@ func (w composedWorker) read(t *testing.T) composedWorkerMessage {
 	select {
 	case result := <-read:
 		if result.err != nil || result.message.Error != "" {
-			t.Fatalf("UNKNOWN: worker observation: %s (%v). Raw stdout is in %s", result.message.Error, result.err, w.stdoutPath)
+			t.Fatalf("UNKNOWN: worker observation: %s (%v). %s", result.message.Error, result.err, w.printed())
 		}
 		return result.message
 	case <-time.After(time.Minute):
-		t.Fatalf("UNKNOWN: timed out reading the worker process's observation. Raw stdout is in %s", w.stdoutPath)
+		t.Fatalf("UNKNOWN: timed out reading the worker process's observation. %s", w.printed())
 	}
 	return composedWorkerMessage{}
+}
+
+func (w composedWorker) printed() string {
+	log, err := os.ReadFile(w.logPath)
+	if err != nil {
+		return fmt.Sprintf("What the worker printed is unknown: %v", err)
+	}
+	return fmt.Sprintf("The worker printed:\n%s", log)
 }
 
 func (f *composedOutside) report(w composedWorker, facts report.Facts, other ...*rigRole) report.Receipt {
@@ -656,19 +733,38 @@ func (f *composedOutside) nextWorkerDelivery(worker composedWorker) composedWork
 	return worker
 }
 
+func (f *composedOutside) restartedWorker(r *personHandoverRig, prior composedWorker, head string) composedWorker {
+	f.t.Helper()
+	old := prior.start
+	launch, bound := f.awaitLaunch(r, old.Issue, "another process of "+string(old.Claim), func(candidate composedLaunch) bool {
+		return candidate.spec.Claim == old.Claim && candidate.spec.Generation > old.Generation
+	})
+	if launch.spec.ResumeSessionID != old.Session || launch.spec.ReviewHead != head {
+		f.t.Fatalf("process %d of %s goes on with session %q at review head %q, want %s and %s",
+			launch.spec.Generation, old.Claim, launch.spec.ResumeSessionID, launch.spec.ReviewHead, old.Session, head)
+	}
+	worker := f.connectWorker(r, launch.spec, bound, old.Session, false)
+	if start := worker.start; start.PID == old.PID || start.Task != old.Task || start.Attempt == old.Attempt || start.Delivery == old.Delivery {
+		f.t.Fatalf("the restarted worker did not get a new delivery for its returned task: previous %+v, next %+v", old, start)
+	}
+	worker.reused = true
+	return worker
+}
+
 func TestComposedWorkflowWorkerProcess(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LEGION_E2E_COMPOSED_WORKER") == "" {
 		t.Skip("the composed driver starts this worker only after a daemon launch")
 	}
-	if err := composedWorkerProcess(t); err != nil {
-		_ = json.NewEncoder(os.Stdout).Encode(composedWorkerMessage{Error: err.Error()})
+	output := json.NewEncoder(os.NewFile(composedWorkerObservationsFD, "worker observations"))
+	if err := composedWorkerProcess(t, output); err != nil {
+		_ = output.Encode(composedWorkerMessage{Error: err.Error()})
 		t.Fail()
 	}
 }
 
-func composedWorkerProcess(t *testing.T) error {
-	input, output := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
+	input := json.NewDecoder(os.Stdin)
 	var setup composedWorkerInput
 	if err := input.Decode(&setup); err != nil {
 		return err
@@ -708,9 +804,16 @@ func composedWorkerProcess(t *testing.T) error {
 	runTask := func() error {
 		next = false
 		client := &http.Client{Timeout: 20 * time.Second}
+		driverSpoke := make(chan struct{})
+		go func() {
+			defer close(driverSpoke)
+			if !input.More() {
+				_ = stream.conn.Close()
+			}
+		}()
 		var prompt shimwire.Prompt
 		for prompt.ID == "" {
-			switch frame := stream.next().(type) {
+			switch frame := stream.nextBefore(time.Time{}).(type) {
 			case shimwire.NegotiateProtocol:
 				stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 			case shimwire.GetState:
@@ -746,9 +849,22 @@ func composedWorkerProcess(t *testing.T) error {
 			return err
 		}
 		start.BindingID = binding
-		if err := output.Encode(composedWorkerMessage{Start: &start}); err != nil {
+		if setup.ReadCheckout {
+			cmd := exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "HEAD")
+			checked, err := cmd.Output()
+			if err != nil {
+				return fmt.Errorf("worker %s read HEAD for %s: %w", setup.Session, start.Attempt, err)
+			}
+			start.Checkout = strings.TrimSpace(string(checked))
+		}
+		message := composedWorkerMessage{Start: &start}
+		if setup.CaptureBrief {
+			message.Brief = prompt.Message
+		}
+		if err := output.Encode(message); err != nil {
 			return err
 		}
+		<-driverSpoke
 		var submission composedWorkerReportInput
 		for {
 			submission = composedWorkerReportInput{}

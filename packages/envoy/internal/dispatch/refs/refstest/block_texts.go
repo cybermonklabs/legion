@@ -14,7 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -132,7 +132,7 @@ func writeSeededVersions(t testing.TB, database *store.Store, documents []Seeded
 		}
 		for version := first; version <= last; version++ {
 			markdown := document.List(version)
-			row, err := versions.HeadForm.CopyRow(uuid.NewString(), document.ID, version, markdown,
+			row, err := versionstest.CopyRow(versionstest.HeadForm, uuid.NewString(), document.ID, version, markdown,
 				`[{"kind":"user","id":"alice"}]`, false, at, 1, map[string]int{})
 			if err != nil {
 				t.Fatalf("make version %d of %s: %v", version, document.Slug, err)
@@ -151,7 +151,7 @@ func writeSeededVersions(t testing.TB, database *store.Store, documents []Seeded
 		t.Fatalf("begin seeding the history: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := versions.HeadForm.CopyVersions(ctx, tx, written); err != nil {
+	if err := versionstest.CopyVersions(ctx, tx, versionstest.HeadForm, written); err != nil {
 		t.Fatalf("seed the history's versions: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
@@ -176,11 +176,10 @@ func writeSeededVersions(t testing.TB, database *store.Store, documents []Seeded
 
 // BlockTextRead is one read of a block's past text that HoldBlockTextReads holds.
 type BlockTextRead struct {
-	Name       string
-	Read       func(ctx context.Context, tx *explaintest.RecordedTx) (string, error)
-	Want       string
-	Takes      []string
-	OfTheStore bool
+	Name  string
+	Read  func(ctx context.Context, tx *explaintest.RecordedTx) (string, error)
+	Want  string
+	Takes []string
 }
 
 func TakeText(block string, version int) string    { return take("text", block, version) }
@@ -195,10 +194,10 @@ func take(column, block string, version int) string {
 // history SeedBlockTexts wrote into database, which the caller may have added rows to:
 //
 //   - it answers what it wants, as the history was written, after SeededEdit wrote every block again,
-//     and from a database that pg_dump and pg_restore made of that;
+//     after each past text that stands in its version is shortened, and from a database that pg_dump
+//     and pg_restore made of that;
 //   - its statement reads document_block_texts through its primary key alone, on the document, under
-//     each plan a prepared statement is held to, unless it is OfTheStore. The control is a read of the
-//     history by its text;
+//     each plan a prepared statement is held to. The control is a read of the history by its text;
 //   - its statement takes the text, the digest and the opening of the history's rows it says and of no
 //     other, and none of them twice.
 func HoldBlockTextReads(t *testing.T, database *store.Store, documents []SeededDocument, reads func(latest int) []BlockTextRead) {
@@ -218,6 +217,8 @@ func HoldBlockTextReads(t *testing.T, database *store.Store, documents []SeededD
 	}
 	writeSeededVersions(t, database, documents, SeededEdit, SeededEdit)
 	holdAnswers(t, database, "after a later edit", reads(SeededEdit), false)
+	ShortenEveryPastText(t, database)
+	holdAnswers(t, database, "with its past texts shortened", reads(SeededEdit), false)
 	restored := storetest.Restore(t, database)
 	holdAnswers(t, restored, "from a restore", reads(SeededEdit), false)
 	recordTakes(t, restored)
@@ -246,9 +247,7 @@ func holdAnswers(t *testing.T, database *store.Store, phase string, reads []Bloc
 		if answer != read.Want {
 			t.Errorf("%s, %s, answers\n%s\nwant\n%s", read.Name, phase, answer, read.Want)
 		}
-		if statement := recorded.Holding(t, blockTextsReads); !read.OfTheStore {
-			statements[read.Name] = statement
-		}
+		statements[read.Name] = recorded.Holding(t, blockTextsReads)
 		if !takes {
 			continue
 		}
@@ -315,5 +314,24 @@ func requireReadThroughItsKey(t testing.TB, keys *explaintest.IndexKeys, plan js
 	}
 	if read == 0 {
 		t.Errorf("%s reads no %s:\n%s", subject, blockTexts, explaintest.Outline(t, plan))
+	}
+}
+
+// ShortenEveryPastText leaves each text that a later row of its block follows in its version alone, where it stands there.
+func ShortenEveryPastText(t *testing.T, database *store.Store) {
+	t.Helper()
+	tag, err := database.Pool.Exec(t.Context(), `with found as (
+			select b.artifact_id, b.block_id, b.version,
+				position(convert_to(b.kept_text, 'UTF8') in convert_to(artifact_version_text(b.artifact_id, b.version), 'UTF8')) as place
+			from document_block_texts b
+			where b.kept_text <> '' and exists (select from document_block_texts later
+				where later.artifact_id = b.artifact_id and later.block_id = b.block_id and later.version > b.version))
+		update document_block_texts t set kept_text = null, shortened_version = t.version,
+			shortened_offset = f.place, shortened_length = octet_length(t.kept_text),
+			shortened_sha256 = encode(sha256(convert_to(t.kept_text, 'UTF8')), 'hex'), shortened_opening = left(t.kept_text, 300)
+		from found f
+		where (t.artifact_id, t.block_id, t.version) = (f.artifact_id, f.block_id, f.version) and f.place > 0`)
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("shortened %d past texts, %v, want each one that stands in its version", tag.RowsAffected(), err)
 	}
 }

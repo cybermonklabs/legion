@@ -95,6 +95,18 @@ var commentMembers = map[string]Member{
 	"project":      pathNamed,
 	"ref":          pathNamed,
 	"images":       noPictures,
+	"session":      {Unsent: "only the session's own row posts in its conversation"},
+}
+
+var directPostMembers = map[string]Member{
+	"reply_to_ask": {Unsent: "a direct post is a reply to no ask"},
+	"turn":         {Unsent: "a turn is an ask's, and a direct post is a reply to none"},
+	"project":      {Unsent: "a direct post belongs to no project"},
+	"ref":          {Unsent: "a direct post belongs to no issue and no document"},
+	"under":        {Unsent: "a direct post has no place in an issue's tree"},
+	"after":        {Unsent: "a direct post has no place in an issue's tree"},
+	"responds_to":  {Unsent: "a direct post has no place in an issue's tree"},
+	"images":       noPictures,
 }
 
 var suggestMembers = map[string]Member{
@@ -108,8 +120,8 @@ var suggestMembers = map[string]Member{
 
 var retractMembers = func() map[string]Member {
 	members := map[string]Member{"issue": pathNamed, "project": pathNamed}
-	for _, argument := range []string{"carried_from", "check", "commit", "excluded", "failed", "negative_control", "observed", "role", "run",
-		"screenshots", "skipped", "surface", "verdict"} {
+	for _, argument := range []string{"carried_from", "check", "commit", "excluded", "failed", "negative_control", "observed", "ran", "request_id",
+		"role", "run", "screenshots", "skipped", "surface", "verdict"} {
 		members[argument] = Member{Unsent: "a retract records no check: only the record row takes it"}
 	}
 	return members
@@ -123,7 +135,7 @@ type Tool struct {
 	Class  WriteClass
 }
 
-// Lookup returns a bound tool. A write awaiting a v2 route has a nil route slice.
+// Lookup returns a bound tool.
 func Lookup(name string) (Tool, bool) {
 	index, found := specIndex[name]
 	if !found {
@@ -162,7 +174,6 @@ func legacyWritesV2(table map[string][]Route) map[string][]Route {
 	return table
 }
 
-// A nil entry means the operation has no v2 successor yet.
 var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_ask": {
 		{
@@ -172,13 +183,17 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Members: map[string]Member{
 				"artifact": {To: "anchor.artifact", Joins: true},
 				"project":  pathNamed, "ref": pathNamed, "images": noPictures,
+				"refusal": {To: "comparison"},
 			},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/asks",
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "followed_by", "mentions"},
-			Members:   map[string]Member{"project": pathNamed, "ref": pathNamed, "images": noPictures},
+			Members: map[string]Member{
+				"project": pathNamed, "ref": pathNamed, "images": noPictures,
+				"refusal": {To: "comparison"},
+			},
 		},
 	},
 	"dispatch_edit_ask": {{
@@ -213,6 +228,12 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
 			Members:   commentMembers,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/comments",
+			Path:      map[string]string{"session_id": "session"},
+			Relations: []string{"answers", "replies_to"},
+			Members:   directPostMembers,
 		},
 	},
 	"dispatch_edit_comment": {{
@@ -276,6 +297,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 				"project":      pathNamed,
 				"reason":       {Unsent: "a record carries no reason: the tool's reason is its retract's"},
 				"carried_from": {Unsent: "only the dedicated carry route takes a source commit"},
+				"role":         {Unsent: "Dispatch records the role the session holds on the issue, and refuses a result that names one"},
 			},
 		},
 	},
@@ -321,13 +343,4 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs",
 		Path: map[string]string{"key": "issue"},
 	}},
-	"dispatch_lens": {{
-		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/lenses",
-		Path:      map[string]string{"key": "issue"},
-		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
-	}},
-	"dispatch_finding":    nil,
-	"dispatch_risk":       nil,
-	"dispatch_constraint": nil,
-	"dispatch_pointer":    nil,
 })

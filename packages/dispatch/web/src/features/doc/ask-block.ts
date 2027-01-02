@@ -1,3 +1,4 @@
+import type { BlockSchema, BlockTypeSchema } from "@legion/contracts";
 import {
   type AnchoredBlock,
   type AnchoredBlockHost,
@@ -5,6 +6,7 @@ import {
   type AskStateOf,
   askBlockEditingPlugin,
   DOMSerializer,
+  type DrawnBlock,
   type EditorView,
   type NodeView,
   type NodeViewConstructor,
@@ -14,8 +16,6 @@ import {
   SlottedBlockView,
   type ViewMutationRecord,
 } from "@legion/proof-editor";
-
-import type { BlockSchema, BlockTypeSchema } from "../../api/types";
 import { pictureNodeView, type WatchPicture } from "./picture-view";
 import {
   type AskBlockHost,
@@ -29,26 +29,13 @@ function typedBlockView(
   node: ProseMirrorNode,
   document: Document,
   type: BlockTypeSchema
-): { dom: HTMLElement; contentDOM: HTMLElement | undefined } {
+): DrawnBlock {
   const { dom, contentDOM } = DOMSerializer.renderSpec(document, renderTypedBlock(node, type));
   const blockId = node.attrs.blockId;
   if (typeof blockId === "string" && blockId !== "") {
     (dom as HTMLElement).dataset.blockId = blockId;
   }
   return { contentDOM, dom: dom as HTMLElement };
-}
-
-class TypedBlockView extends SlottedBlockView {
-  readonly dom: HTMLElement;
-  readonly contentDOM: HTMLElement | undefined;
-  protected readonly slots: readonly HTMLElement[] = [];
-
-  constructor(node: ProseMirrorNode, document: Document, type: BlockTypeSchema) {
-    super(node);
-    const drawn = typedBlockView(node, document, type);
-    this.dom = drawn.dom;
-    this.contentDOM = drawn.contentDOM;
-  }
 }
 
 let nextHostKey = 0;
@@ -71,9 +58,6 @@ export interface RequirementSlots {
 }
 
 class RequirementBlockView extends SlottedBlockView {
-  readonly dom: HTMLElement;
-  readonly contentDOM: HTMLElement | undefined;
-  protected readonly slots: readonly HTMLElement[];
   private readonly key = nextHostKey++;
 
   constructor(
@@ -83,13 +67,9 @@ class RequirementBlockView extends SlottedBlockView {
     private readonly registry: Map<number, RequirementBlockHost>,
     private readonly publish: () => void
   ) {
-    super(node);
-    const drawn = typedBlockView(node, document, type);
-    this.dom = drawn.dom;
-    this.contentDOM = drawn.contentDOM;
     const marks = portalSlot(document, "requirementSlot", "marks");
     const references = portalSlot(document, "requirementSlot", "references");
-    this.slots = [marks, references];
+    super(node, typedBlockView(node, document, type), [marks, references]);
     this.dom.querySelector(":scope > [data-proof-block-summary]")?.append(marks);
     this.contentDOM?.after(references);
     const blockId = node.attrs.blockId;
@@ -184,11 +164,18 @@ export function installTypedBlocks(
   watchPicture: WatchPicture,
   anchoredBlock?: AnchoredBlock,
   askStateOf?: AskStateOf,
-  requirementSlots?: RequirementSlots
+  requirementSlots?: RequirementSlots,
+  witness?: AskBlockHost["witness"],
+  framedTables = false
 ): void {
   const registry = new Map<number, AskBlockHost>();
   const publish = () => {
-    onHostsChange(inDocumentOrder(registry.values(), (host) => host.header));
+    onHostsChange(
+      inDocumentOrder(registry.values(), (host) => host.header).map((host) => ({
+        ...host,
+        witness,
+      }))
+    );
   };
   const nodeViews: Record<string, NodeViewConstructor> = {
     ...view.props.nodeViews,
@@ -197,7 +184,8 @@ export function installTypedBlocks(
         .filter((type) => type.name !== "ask")
         .map((type) => [
           type.name,
-          (node: ProseMirrorNode) => new TypedBlockView(node, view.dom.ownerDocument, type),
+          (node: ProseMirrorNode) =>
+            new SlottedBlockView(node, typedBlockView(node, view.dom.ownerDocument, type)),
         ])
     ),
     ask: (node: ProseMirrorNode) =>
@@ -232,21 +220,39 @@ export function installTypedBlocks(
   if (anchoredBlock !== undefined) {
     const anchored = new Map<number, AnchoredBlockHost>();
     const publishAnchored = () => anchoredBlock.onHostChange([...anchored.values()].at(-1));
+    const pluginViews: Record<string, NodeViewConstructor> = {};
+    view.someProp("nodeViews", (views) => {
+      for (const [name, construct] of Object.entries(views)) pluginViews[name] ??= construct;
+    });
     for (const type of Object.values(view.state.schema.nodes)) {
       if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
         continue;
       }
-      if (type.name in nodeViews) {
-        continue;
-      }
-      nodeViews[type.name] = (node: ProseMirrorNode) =>
-        new AnchoredBlockView(
+      if (type.name in nodeViews || (framedTables && type.spec.tableRole !== undefined)) continue;
+      nodeViews[type.name] = (...drawing) => {
+        const [node, editor, getPos] = drawing;
+        let id = anchoredBlock.blockId;
+        if (framedTables && node.attrs.blockId === id) {
+          const pos = getPos();
+          if (pos !== undefined) {
+            const $pos = editor.state.doc.resolve(pos);
+            for (let depth = $pos.depth; depth > 0; depth -= 1) {
+              if ($pos.node(depth).type.spec.tableRole === "table") {
+                id = "";
+                break;
+              }
+            }
+          }
+        }
+        return new AnchoredBlockView(
           node,
           view.dom.ownerDocument,
-          anchoredBlock.blockId,
+          id,
           anchored,
-          publishAnchored
+          publishAnchored,
+          pluginViews[type.name]?.(...drawing)
         );
+      };
     }
   }
   view.setProps({

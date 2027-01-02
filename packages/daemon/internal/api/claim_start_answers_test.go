@@ -231,8 +231,7 @@ func retryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T, reopenOldTree 
 	h.recordIssue(record.Issue{Key: issue, Project: testDispatchProject, Tree: newTree, Parent: &parent,
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: issue,
 		Generation: 4, Phase: phase.Implementing, Status: "in_progress"})
-	opened, err := h.store.OpenTreeLifecycle(h.ctx, testProject, newTree, treelifecycle.AuthorityWorkflow)
-	if err != nil {
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, newTree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
 	linger := time.Now().Add(-time.Minute)
@@ -259,9 +258,9 @@ func retryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T, reopenOldTree 
 	}
 	startEnded(h, token)
 	after := h.stored(token)
-	if after.State != supervise.StateLaunching || after.Tree != newTree || after.TreeEpoch != opened.Epoch || after.Session != session {
-		t.Fatalf("after retry: state = %s, tree = %s/%d, session = %s; want launching in %s/%d on %s",
-			after.State, after.Tree, after.TreeEpoch, after.Session, newTree, opened.Epoch, session)
+	if after.State != supervise.StateLaunching || after.Tree != newTree || after.OperatorTree || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s (the operator's %t), session = %s; want launching in the workflow's %s on %s",
+			after.State, after.Tree, after.OperatorTree, after.Session, newTree, session)
 	}
 }
 
@@ -270,8 +269,7 @@ func TestRetryKeepsTheTreeAnOperatorStillHolds(t *testing.T) {
 	h, _ := freshSessionWorkflow(t)
 	const issue, operatorTree, workflowTree = "LEGION-209", "LEGION-208", "LEGION-210"
 	const session = "ses_reviewer"
-	operator, err := h.store.OpenTreeLifecycle(h.ctx, testProject, operatorTree, treelifecycle.AuthorityOperator)
-	if err != nil {
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, operatorTree, treelifecycle.AuthorityOperator); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, workflowTree, treelifecycle.AuthorityWorkflow); err != nil {
@@ -305,9 +303,9 @@ func TestRetryKeepsTheTreeAnOperatorStillHolds(t *testing.T) {
 	}
 	startEnded(h, token)
 	after := h.stored(token)
-	if after.State != supervise.StateLaunching || after.Tree != operatorTree || after.TreeEpoch != operator.Epoch || after.Session != session {
-		t.Fatalf("after retry: state = %s, tree = %s/%d, session = %s; want launching in the operator's %s/%d on %s",
-			after.State, after.Tree, after.TreeEpoch, after.Session, operatorTree, operator.Epoch, session)
+	if after.State != supervise.StateLaunching || after.Tree != operatorTree || !after.OperatorTree || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s (the operator's %t), session = %s; want launching in the operator's %s on %s",
+			after.State, after.Tree, after.OperatorTree, after.Session, operatorTree, session)
 	}
 }
 
@@ -331,27 +329,51 @@ func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 	}
 }
 
-func TestAFreshSessionOfAnEndedWorkerWhoseTaskWaitsForASlotSaysItRuns(t *testing.T) {
+func TestAFreshSessionOfAWorkerWhoseIssueHoldsNoSlotStartsNoProcessBesideTheOneThatRuns(t *testing.T) {
 	t.Parallel()
 	for _, door := range freshSessionDoors() {
-		t.Run(door.name, func(t *testing.T) {
-			h, _ := freshSessionWorkflow(t)
-			waitingTree(t, h)
-			token := endedImplementer(t, h)
+		for _, tc := range []struct {
+			name    string
+			start   func(t *testing.T, h *harness) claim.Token
+			blocker string
+			says    string
+			state   supervise.ClaimState
+			spawns  int
+		}{
+			{"an ended worker stays queued", endedImplementer, "",
+				"stays queued with its recorded session ses_implementer left behind, and the start of its phase", supervise.StateQueued, 0},
+			{"an ended worker of a blocked issue stays queued", endedImplementer, "LEGION-300",
+				"stays queued with its recorded session ses_implementer left behind, and the start of its phase", supervise.StateQueued, 0},
+			{"a ready worker's process is replaced", readyImplementer, "",
+				"is back in a new session, and the task of its phase", supervise.StateLaunching, 1},
+		} {
+			t.Run(door.name+": "+tc.name, func(t *testing.T) {
+				h, _ := freshSessionWorkflow(t)
+				waitingTree(t, h)
+				token := tc.start(t, h)
+				none := "holds none"
+				if tc.blocker != "" {
+					blockedBy(t, h, "LEGION-209", tc.blocker)
+					none += " and waits on " + tc.blocker
+				}
+				spawns := len(h.runtime.CallsOf("Spawn"))
 
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
+				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
-			door.wantStartAnswered(t, recorder)
-			want := string(token) + " is back in a new session, and the task of its phase implementing " +
-				"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"
-			if got := freshSessionNote(t, recorder); got != want {
-				t.Errorf("the answer says %q, want %q", got, want)
-			}
-			m, _ := h.supervisor.Machine(token)
-			if after := m.Claim(); after.State != supervise.StateLaunching || after.Session != "" {
-				t.Errorf("the claim is %s recording session %q, want it launching in a new session", after.State, after.Session)
-			}
-		})
+				door.wantStartAnswered(t, recorder)
+				want := string(token) + " " + tc.says + " implementing waits for an admission slot of LEGION-209, which " + none +
+					"; `read_state` (`legion claims list`) shows its state"
+				if got := freshSessionNote(t, recorder); got != want {
+					t.Errorf("the answer says %q, want %q", got, want)
+				}
+				if after := startEnded(h, token); after.State != tc.state || after.Session != "" {
+					t.Errorf("the claim is %s recording session %q, want it %s with no session", after.State, after.Session, tc.state)
+				}
+				if got := len(h.runtime.CallsOf("Spawn")) - spawns; got != tc.spawns {
+					t.Errorf("the fresh session made %d spawns, want %d", got, tc.spawns)
+				}
+			})
+		}
 	}
 }
 
@@ -529,7 +551,7 @@ func TestAFreshSessionRefusedForAnEndedClaimLeavesTheClaimAsItWas(t *testing.T) 
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
-			token := endedImplementer(t, h)
+			token := holdingItsSlot(endedImplementer)(t, h)
 			if _, err := h.store.Pool().Exec(h.ctx, "update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'"); err != nil {
 				t.Fatalf("reserve the tree's cleanup: %v", err)
 			}

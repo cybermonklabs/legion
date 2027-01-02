@@ -159,6 +159,10 @@ func TestARoleQuestionDoesNotShowAHolderFromAnotherPrivateProject(t *testing.T) 
 	rig.makePrivate(t, "PRIV")
 	rig.claimed(t, passHolder, passRole, "INFRA")
 	requireStatus(t, rig.subscribe(t, rig.personToken(passHolder, "PRIV"), passHolder), http.StatusOK, "the holder's private registration")
+	entry, err := rig.deps.sessions.Get(passHolder)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		caller native.VerifiedDelegatedCaller
 		want   native.LeaseResult
@@ -171,6 +175,50 @@ func TestARoleQuestionDoesNotShowAHolderFromAnotherPrivateProject(t *testing.T) 
 		if answer.Result != row.want || answer.Result == native.LeaseResultNoLease && (answer.Holder != nil || answer.HolderEpoch != 0) {
 			t.Fatalf("%s's visibility answered %+v, want %s", row.caller.Kind, answer, row.want)
 		}
+		if answer.Holder != nil && answeredTime(answer.Holder.LastSeen) != answeredTime(&entry.UpdatedAt) {
+			t.Errorf("%s was answered last_seen %s, want %d", row.caller.Kind, answeredTime(answer.Holder.LastSeen), entry.UpdatedAt)
+		}
+	}
+}
+
+func TestARoleQuestionShowsAStoppedPrivateRegistrationsTimeOnlyToACallerNamingItsProject(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		caller native.VerifiedDelegatedCaller
+		also   string
+		shown  bool
+	}{
+		{"session_without_PRIV", passSession(passSender, "INFRA"), "", false},
+		{"control_session_names_PRIV", passSession(passSender, "INFRA", "PRIV"), "", true},
+		{"session_names_PRIV_and_not_the_private_PRIW", passSession(passSender, "INFRA", "PRIV"), "PRIW", true},
+		{"control_Dispatch", passDispatch(), "", true},
+		{"control_daemon_of_the_roles_project", passDaemon("INFRA"), "", true},
+		{"control_the_holder_itself", passSession(passHolder, "INFRA"), "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := questionRig(t)
+			rig.makePrivate(t, "PRIV")
+			if row.also != "" {
+				rig.makePrivate(t, row.also)
+			}
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			rig.harness.sessionClock.Advance(time.Minute)
+			stopped := stopUnderPRIVWith(t, rig.privateRig, rig.personToken(passHolder, "PRIV"), passHolder)
+			putSnapshotRecord(t, rig.privateRig, publicSnapshot(passHolder, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
+			answer := askRoleQuestion(t, rig.service, native.RolePassRead{Role: passRole, Project: "INFRA", Caller: row.caller})
+			if answer.Result != native.LeaseResultLease || answer.Holder == nil || answer.Holder.Session != passHolder {
+				t.Fatalf("the question answered %+v, want the lease of %s, so its time is not under test", answer, passHolder)
+			}
+			var want *int64
+			if row.shown {
+				want = &stopped.UpdatedAt
+			}
+			if seen := answeredTime(answer.Holder.LastSeen); seen != answeredTime(want) {
+				t.Errorf("the question answered last_seen %s, want %s (the heartbeat of the stopped registration under PRIV: %d)", seen, answeredTime(want), stopped.UpdatedAt)
+			}
+		})
 	}
 }
 

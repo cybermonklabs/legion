@@ -8,11 +8,9 @@ import (
 	"maps"
 	"slices"
 	"sync"
-	"time"
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -23,13 +21,11 @@ var errBehind = errors.New("the copy of the leases is not whole now")
 
 type heldLeases struct {
 	bucket  *Bucket
+	seen    *Seen
 	watcher *kvwatch.Watcher
 
 	mu     sync.Mutex
 	leases kvwatch.Copy[lease]
-	id     string
-	made   time.Time
-	seen   *SeenLeases
 }
 
 type lease struct {
@@ -37,8 +33,8 @@ type lease struct {
 	revision uint64
 }
 
-func follow(ctx context.Context, leases *Bucket, id string, seen *SeenLeases, logger *slog.Logger) (*heldLeases, error) {
-	h := &heldLeases{bucket: leases, id: id, seen: seen, leases: kvwatch.NewCopy(kvwatch.Rows[lease]{
+func follow(ctx context.Context, leases *Bucket, seen *Seen, logger *slog.Logger) (*heldLeases, error) {
+	h := &heldLeases{bucket: leases, seen: seen, leases: kvwatch.NewCopy(kvwatch.Rows[lease]{
 		Decode: func(entry kvwatch.Entry) (lease, bool, error) { return lease{entry.Value, entry.Revision}, true, nil },
 	})}
 	h.watcher = kvwatch.New("role leases", leases.kv, h, kvwatch.WithLogger(logger))
@@ -52,45 +48,55 @@ func (h *heldLeases) end() {
 }
 
 // All asks the leader how far the bucket is, so an answer has every write that was confirmed before the
-// call. The watch hears of no deletion, so a key that the leader does not list is gone. A watch that ended,
-// or that follows nothing, on a connection that still works is started again, and the next call has its
-// copy. The watch does not say who wrote a value or a removal, so each new one is read once by itself, which
-// also repairs it. A role whose record nobody can know has a value that nobody can decode, so that it does
-// not hide the others. After any other error the next call reads only what this one could not.
+// call. The watch hears of no deletion, so a key that the leader does not list counts as gone. A watch that
+// ended, or that follows nothing, on a connection that still works is started again, and the next call has its
+// copy. A server that cannot open a block sends the watch nothing of the leases in it, so a lease that the leader
+// lists and the watch did not bring is read by itself, also where the copy still has an older one. The watch does
+// not say who wrote a value or a removal, so each new one is read once by itself, which also repairs it, and so is a
+// lease that this process has seen and that is not listed. A role whose lease is spoiled, or older than the one that
+// was seen, or that the leader lists and cannot read, has a value that nobody can decode, so that it does not hide
+// the others. After any other error the next call reads only what this one could not.
 func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	if h.watcher.Err() != nil || h.watcher.NeedsRead() {
 		if err := h.watcher.Rewatch(ctx, h.bucket.conn); err != nil {
 			return nil, err
 		}
 	}
+	before, asked := h.seen.all()
 	progress, err := atLeader(ctx, func(ctx context.Context) (kvwatch.Progress, error) {
 		return h.watcher.WaitCaughtUp(ctx, leaderTry/2)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errBehind, err)
 	}
-	if !progress.CaughtUp || !h.watcher.Following() {
+	if !progress.CaughtUp {
 		return nil, errBehind
 	}
-	stored, err := atLeader(ctx, func(ctx context.Context) ([]string, error) { return h.bucket.kv.StoredKeys(ctx, ">", 0) })
+	firstRead, end := context.WithTimeout(ctx, leaderTry/2)
+	defer end()
+	if err := h.watcher.WaitFollowing(firstRead); err != nil {
+		return nil, fmt.Errorf("%w: %w", errBehind, err)
+	}
+	unread := h.watcher.Unread()
+	stored, err := h.bucket.Keys(ctx, ">")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errBehind, err)
 	}
+	h.seen.followedAt(asked)
 	slices.Sort(stored)
 	h.mu.Lock()
-	leases, bucket := maps.Collect(h.leases.All()), h.id+h.made.UTC().Format(time.RFC3339Nano)
+	leases := maps.Collect(h.leases.All())
 	h.mu.Unlock()
 	maps.DeleteFunc(leases, func(key string, _ lease) bool {
 		_, there := slices.BinarySearch(stored, key)
-		return !there
+		return !there || slices.Contains(unread, key)
 	})
-
-	good := h.seen.all(bucket)
-	for key := range good {
-		if _, held := leases[key]; !held {
-			h.seen.forget(key)
+	for _, key := range slices.AppendSeq(stored, maps.Keys(before)) {
+		if _, there := leases[key]; !there {
+			leases[key] = lease{}
 		}
 	}
+
 	all := make(map[string][]byte, len(leases))
 	var mu sync.Mutex
 	add := func(key string, value []byte) {
@@ -101,7 +107,8 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	var reads errgroup.Group
 	reads.SetLimit(readsAtOnce)
 	for key, l := range leases {
-		if _, notRole := rolelease.ParseRole(key); notRole != nil || good[key] == l.revision {
+		known, seen := before[key]
+		if _, notRole := rolelease.ParseRole(key); notRole != nil || seen && known.is(l) {
 			if l.value != nil {
 				add(key, l.value)
 			}
@@ -109,15 +116,12 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 		}
 		reads.Go(func() error {
 			switch record, err := h.bucket.Read(ctx, key); {
-			case errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject):
+			case nobodyKnows(err):
 				add(key, nil)
 			case err != nil:
 				return err
-			default:
-				h.seen.saw(bucket, key, max(record.Revision, l.revision))
-				if record.Found {
-					add(key, record.Value)
-				}
+			case record.Found:
+				add(key, record.Value)
 			}
 			return nil
 		})
@@ -131,7 +135,6 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 func (h *heldLeases) BeginRead(read kvwatch.Read) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.made = read.Stream
 	h.leases.BeginRead(read)
 }
 

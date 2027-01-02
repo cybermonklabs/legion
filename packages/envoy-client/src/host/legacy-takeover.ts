@@ -117,8 +117,10 @@ export type LegacyTakeoverInput = {
     | {
         readonly kind: "replace";
         readonly topics: readonly string[];
+        readonly asked?: readonly string[] | undefined;
         readonly unfollowed?: readonly string[];
         readonly unreleasedShortKeys?: readonly string[];
+        readonly rowTaken?: true | undefined;
       }
     | { readonly kind: "retain" }
     | { readonly kind: "unavailable"; readonly reason: string };
@@ -240,12 +242,14 @@ export function* legacyTakeoverSteps(
       make("follow-change", {
         operation: "replace",
         topics: [...new Set(input.follows.topics)],
+        ...(input.follows.asked === undefined ? {} : { asked: [...new Set(input.follows.asked)] }),
         ...(input.follows.unfollowed === undefined
           ? {}
           : { unfollowed: [...new Set(input.follows.unfollowed)] }),
         ...(input.follows.unreleasedShortKeys === undefined
           ? {}
           : { unreleasedShortKeys: [...new Set(input.follows.unreleasedShortKeys)] }),
+        ...(input.follows.rowTaken ? { rowTaken: true } : {}),
       })
     );
   const priorSources = new Map(

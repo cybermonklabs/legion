@@ -1,0 +1,15 @@
+# nats-role-cutoff-storage-writer: the store of roles may write the cutoff that the move of a role writes.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestLoginLevelRecordNewest
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -118,7 +118,7 @@
+ 		family(levelFourFanoutControl, writerFanout),
+ 		family(bus.KeptTopicPrefix + "session.>"),
+ 		family(bus.KeptDaemonPrefix+">", writerRoleStorage, writerRoleMove),
+-		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleMove),
++		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleStorage, writerRoleMove),
+ 		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
+ 		listenerWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
+ 		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),

@@ -1,33 +1,21 @@
+import type { UserState } from "@legion/contracts";
 import {
   infiniteQueryOptions,
   replaceEqualDeep,
   useInfiniteQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
-
+import { type ReactNode, useMemo } from "react";
 import { api, isReadRefusal } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import type { UserState } from "../../api/types";
-import {
-  armAcceptedPress,
-  causedByReader,
-  focusableIn,
-  focusedOutOfSight,
-  focusNoScroll,
-  inSightWhole,
-  ownStopOf,
-  pressLive,
-  pressOfWrite,
-  useFocusLossOwner,
-  type WritePress,
-} from "../../components/focus-place";
+import { focusableIn } from "../../components/focus-place";
+import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
@@ -157,43 +145,15 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
     }));
 
-  const section = useRef<HTMLElement>(null);
-  const lastRowBeforeRead = useRef<number | undefined>(undefined);
-  const olderPress = useRef<WritePress>(null);
-  const markOlderPress = (control: HTMLButtonElement) => {
-    armAcceptedPress(control);
-    olderPress.current = pressOfWrite();
-  };
-  const hasOlder = after.cursor !== undefined;
-  useLayoutEffect(() => {
-    if (hasOlder) lastRowBeforeRead.current = events.at(-1)?.seq;
-  }, [events, hasOlder]);
-  const firstOlderPin = () => {
-    const rows = [...(section.current?.querySelectorAll("[data-event-seq]") ?? [])];
-    const at = rows.findIndex(
-      (row) => Number(row.getAttribute("data-event-seq")) === lastRowBeforeRead.current
-    );
-    if (at < 0) return undefined;
-    const clips = new Map<Element, boolean>();
-    return rows
-      .slice(at, at + 2)
-      .reverse()
-      .map((row) => focusableIn(row).at(-1))
-      .find((pin) => pin !== undefined && inSightWhole(pin, clips));
-  };
-  useFocusLossOwner(section, () => {
-    if (!pressLive(olderPress.current) || focusedOutOfSight()) return false;
-    const pin = firstOlderPin();
-    return pin !== undefined && focusNoScroll(pin);
+  const { onPagePress, pageControlRef, section } = useNextPageFocus({
+    hasMore: after.cursor !== undefined,
+    last: events.at(-1)?.seq.toString(),
+    rowAttribute: "data-event-seq",
+    stopIn: (row) => focusableIn(row).at(-1),
   });
-  const olderLeft = useFocusHandOff((control) =>
-    section.current === null || causedByReader(control)
-      ? undefined
-      : (firstOlderPin() ?? ownStopOf(section.current))
-  );
 
   if (log.isPending) {
-    return <p className={textMutedOnCanvas}>Loading activity…</p>;
+    return <LoadingLine>Loading activity…</LoadingLine>;
   }
   if (log.isError && (log.data === undefined || (log.isRefetchError && isReadRefusal(log.error)))) {
     return (
@@ -227,8 +187,8 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         estimate={(item) => (item.kind === "event" ? EVENT_ROW_PX : DIVIDER_ROW_PX)}
         gap={4}
         label="Issue activity"
-        onPagePress={markOlderPress}
-        pageControlRef={olderLeft}
+        onPagePress={onPagePress}
+        pageControlRef={pageControlRef}
         rowKey={(item) => item.id}
         rows={items}
         words={OLDER_ACTIVITY}

@@ -12,7 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -95,21 +97,21 @@ func aNewLensFindingOrRiskUnderADeletedDocumentIsRefusedOn(t *testing.T, routes 
 	ld := rig.Invoke(address, graphstore.LensKindPreMortem, "alice", nil)
 	lb := rig.Invoke(refs.BlockRef(address, testserver.FirstBlockOf(t, rig.Handler, d.ID)), "trade-off", "alice", nil)
 	writes := []struct {
-		name, path string
-		body       map[string]any
+		name, target string
+		body         map[string]any
 	}{
-		{"a lens on D", "/lenses", map[string]any{"on": address, "kind": "trade-off"}},
-		{"a finding under LD", apitest.NodePath(ld.Address, "findings"), map[string]any{"text": "The import holds a lock."}},
-		{"a risk under LD", "/risks", map[string]any{
+		{"a lens on D", routes.Lenses(rig.Issue), map[string]any{"on": address, "kind": "trade-off"}},
+		{"a finding under LD", routes.Under(rig.Issue, apitest.NodePath(ld.Address, "findings")), map[string]any{"text": "The import holds a lock."}},
+		{"a risk under LD", routes.Under(rig.Issue, "/risks"), map[string]any{
 			"lens": ld.Address, "heading": "The import stalls.", "early_warning": "Rows stop.", "prevention": "Batch it.",
 		}},
-		{"a finding under LB, on D's block", apitest.NodePath(lb.Address, "findings"), map[string]any{"text": "The paragraph says too little."}},
+		{"a finding under LB, on D's block", routes.Under(rig.Issue, apitest.NodePath(lb.Address, "findings")), map[string]any{"text": "The paragraph says too little."}},
 	}
 
 	apitest.MarkDeleted(t, rig.Database, d.ID, 1)
 	for _, write := range writes {
 		nodes, tuples := reasoningWrites(t, rig.Database)
-		apitest.RequireDeletedAnswer(t, "while D is deleted, "+write.name, rig.Post(write.path, write.body, "alice"))
+		apitest.RequireDeletedAnswer(t, "while D is deleted, "+write.name, rig.As()(http.MethodPost, write.target, write.body))
 		if afterNodes, afterTuples := reasoningWrites(t, rig.Database); afterNodes != nodes || afterTuples != tuples {
 			t.Errorf("while D is deleted, the refused %s moved the lenses, findings and risks from %d to %d and the tuples out of them from %d to %d",
 				write.name, nodes, afterNodes, tuples, afterTuples)
@@ -123,7 +125,7 @@ func aNewLensFindingOrRiskUnderADeletedDocumentIsRefusedOn(t *testing.T, routes 
 
 	apitest.UnmarkDeleted(t, rig.Database, d.ID)
 	for _, write := range writes {
-		apitest.Created(t, "once D is restored, "+write.name, rig.Post(write.path, write.body, "alice"))
+		apitest.Created(t, "once D is restored, "+write.name, rig.As()(http.MethodPost, write.target, write.body))
 	}
 }
 
@@ -146,7 +148,7 @@ func aWriteOnANodeThatStandsOnADeletedDocumentIsRefusedOn(t *testing.T, routes a
 	}
 	tuplesOut := func(address string) int64 {
 		t.Helper()
-		kind, id, _ := core.DecodeNodeAddressForTest(address)
+		kind, id, _ := graphkit.DecodeNodeAddressForTest(address)
 		return apitest.CountRows(t, rig.Database, `select count(*) from graph_tuples where from_kind = $1 and from_id = $2`, refs.StoredKindOf(kind), id)
 	}
 	type write struct {
@@ -172,8 +174,8 @@ func aWriteOnANodeThatStandsOnADeletedDocumentIsRefusedOn(t *testing.T, routes a
 		{"the settle", [2]write{settle, settle}},
 		{"overtaken", [2]write{overtaken, overtaken}},
 		{"a pointer", [2]write{
-			point(map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerAppendForTest, "to": "botec"}, http.StatusBadRequest, "INVALID_POINTER"),
-			point(map[string]any{"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": "trade-off", "to": "botec"}, http.StatusOK, ""),
+			point(map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerAppendForTest, "to": "botec"}, http.StatusBadRequest, "INVALID_POINTER"),
+			point(map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": "trade-off", "to": "botec"}, http.StatusOK, ""),
 		}},
 	}
 

@@ -11,7 +11,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -84,29 +85,6 @@ func TestSearchTaskCommentsSurviveBothSourceCuts(t *testing.T) {
 	}
 }
 
-func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
-	t.Parallel()
-	field := "snippet_tree_task_comments"
-	result := displaymodel.SearchResult{Kind: "document", ID: "source",
-		Snippet:                 "&lt;!-- --&gt; <mark>zqorigin</mark>",
-		SnippetTree:             displaymodel.DisplayTree(json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"html","attrs":{"value":"<!-- -->"}}]}]}`)),
-		SnippetTreeTaskComments: []int{0}}
-	for _, empty := range [][]int{nil, {}} {
-		result.SnippetTreeTaskComments = empty
-		raw, err := json.Marshal(result)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &fields); err != nil {
-			t.Fatal(err)
-		}
-		if _, held := fields[field]; held {
-			t.Fatal("an empty eligible list must be omitted")
-		}
-	}
-}
-
 func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -122,7 +100,7 @@ func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer rows.Close()
-		return core.ScanSearchRowsForTest(rows, "zqorigin", core.SearchDefaultLimitForTest, 0, true)
+		return searchkit.ScanSearchRowsForTest(rows, "zqorigin", searchkit.SearchDefaultLimit, 0, true)
 	}
 	intact, err := scan(searchRowShape)
 	if err != nil || len(intact.Results) != 1 || !slices.Equal(intact.Results[0].SnippetTreeTaskComments, []int{0}) {

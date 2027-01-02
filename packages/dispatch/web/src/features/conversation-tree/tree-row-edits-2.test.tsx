@@ -1,10 +1,13 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { act, waitFor } from "@testing-library/react";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import "../writes/kinds";
-import { plainWrite, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
 import { nodeOperationsRequest } from "./conversation-wire";
 import {
   keptLinesEntry,
@@ -13,10 +16,11 @@ import {
   rowLineKey,
   unsentLines,
 } from "./kept-lines";
-import { IDS, KEY, READER } from "./tree-fixtures";
+import { IDS, KEY, READER, treeNode } from "./tree-fixtures";
 import { forgetTreeLineStores, resetTreeLineStores, treeLineStore } from "./tree-line-store";
 import { editRequest, keepLines, readLines, type StoredNode } from "./tree-lines";
 import {
+  answerOf,
   C1,
   changed,
   EDITS,
@@ -70,17 +74,22 @@ for (const { kind, row: id } of EDITS.filter(
         return Promise.reject(new SendStoppedError());
       };
       const tree = await openTree();
-      await tree.user.type(await editRow(tree, id), " Mine.");
-      await tree.user.keyboard("{Escape}");
+      const field = await editRow(tree, id);
+      await tree.user.type(field, " Mine.");
       const unanswered = TREE_WORDS.notes.textUnsaved(TREE_WORDS.notes.noAnswer);
-      await waitFor(() => expect(noteOf(tree.row(id))).toBe(unanswered));
-      await rest(100);
-      expect(noteOf(tree.row(id)), "the read before the save was stored ended the note").toBe(
-        unanswered
-      );
-      late.resolve();
-      await waitFor(() => expect(textOf(server, id)).toBe(`${before} Mine.`));
-      await waitFor(() => expect(noteOf(tree.row(id))).toBe(""), { timeout: 3_000 });
+      await onFakeClock(async () => {
+        await userOnFakeClock().type(field, "{Escape}", { skipClick: true });
+        await tick(1_000, 50);
+        expect(noteOf(tree.row(id)), "the read before the save was stored ended the note").toBe(
+          unanswered
+        );
+        late.resolve();
+        await tick(500, 50);
+        expect(textOf(server, id)).toBe(`${before} Mine.`);
+        expect(noteOf(tree.row(id)), "the note went before the second try").toBe(unanswered);
+        await tick(1_000, 50);
+        expect(noteOf(tree.row(id))).toBe("");
+      });
       expect(server.sent.map((sent) => sent.key)).toEqual([
         server.sent[0]?.key ?? "",
         server.sent[0]?.key ?? "",
@@ -153,7 +162,7 @@ test("a requirement saved as new words and emptied back to its old ones while th
     expect(tree.row(R1).textContent).not.toContain(" New.");
   }));
 
-test("when the tree opens, the last row with kept words stands open in its own place with its by-line; another row's kept words go out once the read shows it still holds what they were made on, and a row changed since keeps them with the note and sends nothing", () =>
+test("when the tree opens, the last row with kept words stands open in its own place with its by-line; another row's kept words go out once the read shows it still holds what they were made on, and a row changed since keeps them with the note: they go out once at the revision they were made on, and the server refuses them and keeps the newer words", () =>
   withServer(async (server) => {
     const post = textOf(server, POST);
     const rule = textOf(server, R1);
@@ -208,13 +217,19 @@ test("when the tree opens, the last row with kept words stands open in its own p
     expect(tree.row(POST).querySelector("[data-tree-fields]")).not.toBeNull();
     expect(drawnRows(tree)).toEqual(drawnBefore);
     await waitFor(() => expect(textOf(server, R1)).toBe(`${rule} Kept.`));
-    expect(server.sent.map(opsOf)).toEqual([
-      [{ node: `dispatch://${R1}`, op: "text", revision: "41", text: `${rule} Kept.` }],
-    ]);
     await waitFor(() => expect(noteOf(tree.row(C1))).toBe(TREE_WORDS.notes.textChanged));
     expect(tree.row(C1).textContent).toContain(`${check} Kept.`);
     await rest(50);
-    expect(server.sent).toHaveLength(1);
+    expect(server.sent.map(opsOf)).toEqual([
+      [{ node: `dispatch://${R1}`, op: "text", revision: "41", text: `${rule} Kept.` }],
+      [{ node: `dispatch://${C1}`, op: "text", revision: "44", text: `${check} Kept.` }],
+    ]);
+    await expect(answerOf(server, server.sent[1])).rejects.toMatchObject({
+      code: "NODE_CHANGED",
+      status: 409,
+    });
+    expect(textOf(server, C1)).toBe("Somebody's newer words.");
+    expect(textOf(server, POST)).toBe(post);
   }));
 
 function drawnRows(tree: Tree): string[] {
@@ -259,9 +274,158 @@ test("a second tab of the same browser follows an edit of a saved row: it shows 
     expect(server.sent).toHaveLength(1);
   }));
 
+test("a second tab of the same browser draws the words of a requirement saved in the first before its own read of the tree comes back, and opens the row on them", () =>
+  withServer(async (server) => {
+    const before = textOf(server, R1);
+    const first = await openTree();
+    const field = await editRow(first, R1);
+    await first.user.type(field, " Mine.");
+    forgetTreeLineStores();
+    const second = await openTree();
+    act(() => field.blur());
+    await waitFor(() => expect(textOf(server, R1)).toBe(`${before} Mine.`));
+    const reads = Promise.withResolvers<void>();
+    server.reads = reads.promise;
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: keptLinesEntry(READER.id, KEY) }));
+    });
+    leavePage(first);
+    await waitFor(() => expect(second.row(R1).textContent).toContain(`${before} Mine.`));
+    const again = await editRow(second, R1);
+    expect(again.value).toBe(`${before} Mine.`);
+    await second.user.type(again, " More.");
+    act(() => again.blur());
+    await waitFor(() => expect(textOf(server, R1)).toBe(`${before} Mine. More.`));
+    expect(noteOf(second.row(R1))).toBe("");
+    reads.resolve();
+  }));
+
+test("letters typed in a new row under a proposal, while a second tab stores that row, stay in the row: none of them accepts or deletes the proposal", () =>
+  withServer(async (server) => {
+    const lost = () => Promise.reject(new SendStoppedError());
+    server.reply = lost;
+    const tree = await openTree();
+    act(() => tree.row(C1).focus());
+    await waitFor(() => expect(tree.row(C1).getAttribute("aria-selected")).toBe("true"));
+    await tree.user.keyboard("{Enter}");
+    const newRow = () =>
+      tree.view.container.querySelector<HTMLTextAreaElement>("[data-tree-line] textarea");
+    const field = await waitFor(() => {
+      const found = newRow();
+      if (found === null) throw new Error("Enter opened no row to write in");
+      return found;
+    });
+    await tree.user.type(field, "Begun.");
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    await rest(5);
+    await tree.user.keyboard("{Enter}");
+    await waitFor(() => expect(newRow()?.value).toBe("Begun."));
+
+    server.nodes = [
+      ...server.nodes,
+      treeNode({ author: [READER], id: "stored", kind: "comment", text: "Begun." }),
+    ];
+    const entry = keptLinesEntry(READER.id, KEY);
+    act(() => {
+      window.localStorage.removeItem(entry);
+      window.dispatchEvent(new StorageEvent("storage", { key: entry }));
+    });
+    await tree.user.keyboard(" a r");
+    await rest(20);
+    expect(server.sent.slice(1).map(({ request }) => request)).toEqual([]);
+    expect(newRow()?.value).toBe("Begun. a r");
+    expect(document.activeElement).toBe(newRow());
+
+    server.reply = () => Promise.resolve({ id: "stored" });
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() => expect(server.sent).toHaveLength(3));
+    expect(server.sent[1]?.key).toBe(server.sent[0]?.key as string);
+    expect(server.sent[2]?.request).toMatchObject({
+      body: { body: "Begun. a r" },
+      method: "PATCH",
+    });
+  }));
+
+test("Enter in a new row that a second tab deleted opens the next row in its place", () =>
+  withServer(async (server) => {
+    const tree = await openTree();
+    act(() => tree.row(C1).focus());
+    await waitFor(() => expect(tree.row(C1).getAttribute("aria-selected")).toBe("true"));
+    const lines = () => [
+      ...tree.view.container.querySelectorAll<HTMLTextAreaElement>("[data-tree-line] textarea"),
+    ];
+    const placed = () => {
+      const items = tree.view.getAllByRole("treeitem");
+      const at = items.findIndex((item) => item.contains(lines()[0] ?? null));
+      return [at, items[at]?.getAttribute("aria-level")];
+    };
+    await tree.user.keyboard("{Enter}");
+    await waitFor(() => expect(lines()).toHaveLength(1));
+    await tree.user.keyboard("Begun.");
+    const place = placed();
+    expect(place[0]).toBeGreaterThan(0);
+    const entry = keptLinesEntry(READER.id, KEY);
+    act(() => {
+      window.localStorage.removeItem(entry);
+      window.dispatchEvent(new StorageEvent("storage", { key: entry }));
+    });
+    expect(lines().map(({ value }) => value)).toEqual(["Begun."]);
+    await tree.user.keyboard("{Enter}");
+    await waitFor(() => expect(lines().map(({ value }) => value)).toEqual([""]));
+    expect(placed()).toEqual(place);
+    await tree.user.keyboard("Next.{Escape}");
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    expect(server.sent[0]?.request.body).toMatchObject({
+      after: `dispatch://${C1}`,
+      body: "Next.",
+      under: `dispatch://${C1}`,
+    });
+  }));
+
+for (const key of ["{Enter}", "e"]) {
+  test(`a new row that was saved and holds more words in another tab opens with ${key === "e" ? "e" : "Enter"} in this one, and its words are saved once when it is left`, () =>
+    withServer(async (server) => {
+      const tree = await openTree();
+      const entry = keptLinesEntry(READER.id, KEY);
+      const begun = "Begun in the other tab";
+      const node = server.nodes.find((each) => rowOf(each) === POST);
+      if (node === undefined) throw new Error("the fixture holds no post");
+      server.nodes = [...server.nodes, { ...node, id: "c-new", text: begun }];
+      const line = {
+        after: null,
+        key: "line:new",
+        kind: "post",
+        parent: null,
+        savedText: begun,
+        stored: { id: "c-new", kind: "comment" },
+        text: `${begun}, and more.`,
+      };
+      act(() => {
+        window.localStorage.setItem(entry, JSON.stringify([line]));
+        window.dispatchEvent(new StorageEvent("storage", { key: entry }));
+      });
+      const shown = await waitFor(() => {
+        const row = tree.view
+          .getAllByRole("treeitem")
+          .find((each) => each.textContent?.includes(line.text));
+        if (row === undefined) throw new Error("this tab does not show the words of the other");
+        return row;
+      });
+      act(() => shown.focus());
+      await tree.user.keyboard(key);
+      const field = await tree.view.findByDisplayValue(line.text, {}, { timeout: 500 });
+      expect(document.activeElement).toBe(field);
+      act(() => field.blur());
+      await waitFor(() => expect(textOf(server, "comment/c-new")).toBe(line.text));
+      await rest(20);
+      expect(server.sent).toHaveLength(1);
+    }));
+}
+
 for (const { kind, row: id } of EDITS) {
   for (const way of ["closed", "open"] as const) {
-    test(`words typed into a saved ${kind}, whose row somebody else changed while ${way === "closed" ? "the tab was closed" : "it was open"}, are not sent over the newer words when the row is left; they stay with the note and go out once their person changes them`, () =>
+    test(`words typed into a saved ${kind}, whose row somebody else changed while ${way === "closed" ? "the tab was closed" : "it was open"}, do not replace the newer words when the row is left: the server refuses them, they stay with the note, and they go out once their person changes them`, () =>
       withServer(async (server) => {
         const before = textOf(server, id);
         const theirs = "Somebody's newer words.";
@@ -291,6 +455,11 @@ for (const { kind, row: id } of EDITS) {
         );
         expect(textOf(server, id), "the newer words were replaced").toBe(theirs);
         expect(tree.row(id).textContent).toContain(`${before} Mine.`);
+        expect(server.sent, "the words went out more than once").toHaveLength(1);
+        await expect(answerOf(server, server.sent[0])).rejects.toMatchObject({
+          code: "NODE_CHANGED",
+          status: 409,
+        });
 
         for (const each of closed) leavePage(each);
         await rest(20);
@@ -362,9 +531,16 @@ for (const { kind, row: id } of EDITS) {
       expect(unsentLines("bob"), "another person").toEqual([]);
       await tree.user.keyboard("{Escape}");
       await waitFor(() => expect(server.sent).toHaveLength(1));
-      const pressed = Date.now();
-      await act(async () => lineSavesAnswered(READER.id));
-      expect(Date.now() - pressed, "no answer").toBeGreaterThanOrEqual(LINE_SAVES_MS);
+      await onFakeClock(async () => {
+        let ended = false;
+        void lineSavesAnswered(READER.id)?.then(() => {
+          ended = true;
+        });
+        await tick(LINE_SAVES_MS - 100, 50);
+        expect(ended, "the wait ended before its two seconds").toBe(false);
+        await tick(200, 50);
+        expect(ended, "the wait went on after its two seconds").toBe(true);
+      });
       expect(unsentLines(READER.id), "still on its way").toEqual(asked);
       const answered = lineSavesAnswered(READER.id);
       await act(async () => held.reject(new SendStoppedError()));
@@ -465,6 +641,7 @@ for (const { kind, row: id } of EDITS) {
   test(`an edit of a saved ${kind} that a page of an earlier build kept without an answer, over which somebody saved newer words, does not replace them and stays in the row with a note`, () =>
     withServer(async (server) => {
       const mine = `${textOf(server, id)} Mine.`;
+      const revision = server.nodes.find((node) => rowOf(node) === id)?.revision;
       keptByAnEarlierPage(server, id, mine);
       changed(server, id, "Somebody's newer words.");
       const tree = await reloaded();
@@ -480,7 +657,16 @@ for (const { kind, row: id } of EDITS) {
       await rest(50);
       expect(tree.row(id).textContent).toContain(mine);
       expect(textOf(server, id)).toBe("Somebody's newer words.");
-      expect(server.sent).toEqual([]);
+      if (isNode) {
+        expect(server.sent.map((sent) => sent.key)).toEqual([EARLIER_KEY]);
+        expect(opsOf(server.sent[0])).toEqual([
+          { node: `dispatch://${id}`, op: "text", revision, text: mine },
+        ]);
+        await expect(answerOf(server, server.sent[0])).rejects.toMatchObject({
+          code: "NODE_CHANGED",
+          status: 409,
+        });
+      } else expect(server.sent).toEqual([]);
       expect(keptWrites()).toEqual([]);
     }));
 

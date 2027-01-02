@@ -2,6 +2,7 @@ package natscred_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -804,17 +805,14 @@ func TestIdentityNamesTheTokensAccount(t *testing.T) {
 	account, err := natscred.Identity(platformToken(daemonAccount, time.Now().Add(time.Hour)))
 	require.NoError(t, err)
 	require.Equal(t, daemonAccount, account)
+	encode := base64.RawURLEncoding.EncodeToString
+	issuer, account, err := natscred.IssuerAndAccount(encode([]byte(`{}`)) + "." + encode([]byte(`{"iss":"https://accounts.google.com","sub":"117","email":"watch@example-project.iam.gserviceaccount.com"}`)) + ".x")
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://accounts.google.com", "watch@example-project.iam.gserviceaccount.com"}, []string{issuer, account})
 	_, err = natscred.Identity("not-a-jwt")
 	require.Error(t, err)
 }
 
-// The CONNECT user check takes the users a service presents beside its platform token: service,
-// stepdown, capture-read, role-service, audit-drill, audit-drill-control, catchup-store and
-// catchup-answer, the hold's census user, connection-cut, and an operator user, operator- and one account word of
-// lower-case letters, digits and '_'. It takes no other name, ClickHouse's user among them, so a
-// client naming another user never reaches the service entries. Which entry and which account admit a
-// user is the auth service's to decide: a well-formed operator user that no step declares is refused
-// there.
 func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 	t.Parallel()
 	for user, want := range map[string]bool{
@@ -828,6 +826,7 @@ func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 		"audit-drill":             true,
 		"audit-drill-control":     true,
 		"audit-read":              false,
+		"wake-advisories":         false,
 		"audit-drill-":            false,
 		"hold-census":             true,
 		"connection-cut":          true,
@@ -837,6 +836,9 @@ func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 		"catchup":                 false,
 		"catchup-census":          false,
 		"Catchup-store":           false,
+		"fanout":                  true,
+		"fanout-answer":           true,
+		"fanout-":                 false,
 		"operator-notifications":  true,
 		"operator-rolesuccession": true,
 		"operator-catchup_store":  true,
@@ -844,6 +846,7 @@ func TestTheConnectUserCheckTakesTheServiceUsers(t *testing.T) {
 		"":                        false,
 		"clickhouse":              false,
 		"session":                 false,
+		"program":                 false,
 		"operator":                false,
 		"operator-":               false,
 		"operator-Notifications":  false,

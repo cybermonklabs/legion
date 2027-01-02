@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -87,7 +87,7 @@
+   /// "open" where no end stands, "decided" where it stands for this copy, "again" where it stands for an
+   /// earlier copy, which a send stored again after that end, and "gone" where it stands for a later one.
+   pure def endFor(x: Message, n: int): str =
+-    if (x.end == NO_END) "open" else if (x.endOf == n) "decided" else if (x.endOf < n) "again" else "gone"
++    if (x.end == NO_END) "open" else if (x.endOf == n) "decided" else if (x.endOf < n) "open" else "gone"
+   /// The end that an act finishes after DECIDE. It takes the end that stands, and finishes only the
+   /// delete of a copy that was stored again. Where no end stands, it decides its own end, and it does so
+   /// only while its copy is stored at its number. Else it leaves the copy: GONE.

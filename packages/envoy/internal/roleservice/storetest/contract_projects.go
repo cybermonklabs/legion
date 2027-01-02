@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -26,6 +27,20 @@ func TestProjects(t *testing.T, open func(t *testing.T) (store roleservice.Proje
 			}
 			if got := store.Public(t.Context(), "ACME"); got != want {
 				t.Errorf("the project is read as %d, want %d", got, want)
+			}
+			private, err := store.Private(t.Context())
+			if want == rolelease.Unknown {
+				if err == nil {
+					t.Errorf("the list is %v while nobody can judge a project", private)
+				}
+				return
+			}
+			var wanted []string
+			if want == rolelease.No {
+				wanted = []string{"ACME"}
+			}
+			if err != nil || !slices.Equal(private, wanted) {
+				t.Errorf("the list is %v (%v) after the project was said to be %v, want %v", private, err, said, wanted)
 			}
 		})
 	}

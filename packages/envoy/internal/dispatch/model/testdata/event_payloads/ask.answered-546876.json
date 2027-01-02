@@ -16,9 +16,7 @@
     "answer": {
       "at": "2026-11-14T21:50:17.107735Z",
       "id": "b5",
-      "selected": [
-        "lorem ipsum do"
-      ],
+      "selected": ["lorem ipsum do"],
       "text": null,
       "user": "alice@example.com"
     },
@@ -58,9 +56,7 @@
     ],
     "previous_answer": {
       "at": "2026-11-14T21:50:09.494611Z",
-      "selected": [
-        "lore"
-      ],
+      "selected": ["lore"],
       "text": null,
       "user": "alice@example.com"
     },
@@ -68,9 +64,7 @@
     "referenced_by_count": 1,
     "revision": 3,
     "state": "answered",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "urgency": "high"
   }
 }

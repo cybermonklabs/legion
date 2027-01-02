@@ -158,9 +158,17 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		return read, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	// The facts rows lock in number order, as a staging's start (StartStaging) and a ruleset wake
+	// (writeRulesetWake) take them, so none of them waits for a row the other holds while it holds
+	// one the other waits for. numbers is never nil: pgx sends a nil slice as null, and the updates
+	// below then match no row through `not (number = any($2))` where the queue is empty.
 	numbers := make([]int, 0, len(queued))
-	for number, head := range queued {
+	for number := range queued {
 		numbers = append(numbers, number)
+	}
+	slices.Sort(numbers)
+	for _, number := range numbers {
+		head := queued[number]
 		if _, err := tx.Exec(ctx, `
 			insert into pull_request_window_facts (repo, number, head_sha, queued, queue_head) values ($1, $2, $3, true, $3)
 			on conflict (repo, number) do update
@@ -309,7 +317,8 @@ type windowQueueReadEntry struct {
 	Position int    `json:"position"`
 }
 
-const queueReadRetention = 30 * 24 * time.Hour
+// MergeBotRecordRetention is the age limit for queue reads and eligible merge-bot proposals.
+const MergeBotRecordRetention = 30 * 24 * time.Hour
 
 func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.Time, entries []windowQueueEntry) error {
 	groups := []windowQueueReadGroup{}
@@ -329,6 +338,6 @@ func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.T
 		return err
 	}
 	_, err := tx.Exec(ctx, `delete from merge_bot_queue_reads where repo = $1 and read_at < $2::timestamptz - $3::interval`,
-		repo, started, queueReadRetention)
+		repo, started, MergeBotRecordRetention)
 	return err
 }

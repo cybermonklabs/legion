@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
@@ -118,7 +119,7 @@ func (c *Client) deliveriesCursor(link string) (string, error) {
 
 // ErrNoDelivery is GitHub's 404 for a redelivery request: it no longer has the delivery (GitHub
 // keeps a delivery three days), so no later request can succeed.
-var ErrNoDelivery = errors.New("GitHub no longer has the delivery")
+var ErrNoDelivery = githubreads.OfKind(githubreads.NotFound, errors.New("GitHub no longer has the delivery"))
 
 // Redeliver asks GitHub to attempt a recorded delivery again
 // (`POST /app/hook/deliveries/{id}/attempts`). GitHub answers 202 and delivers asynchronously;
@@ -141,7 +142,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 		return fmt.Errorf("POST %s: status %d: %w", ShownBody(target), status, ErrNoDelivery)
 	}
 	if status != http.StatusAccepted {
-		return fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
+		return &failedAnswer[[]byte]{method: http.MethodPost, target: target, status: status, detail: body}
 	}
 	return nil
 }
@@ -152,7 +153,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 //
 // Body is GitHub's refusal, the body it answered the request with, and the error's text carries
 // it only at a status other than 2xx, as StatusText does: a 2xx body is the data the request asked
-// for, which can be a private repository's, and the text reaches GET /healthz as a cause however a
+// for, which can be a private repository's, and the server's log keeps the text as a cause however a
 // loop wraps it. At a 2xx the text carries wording in Body's place, whoever builds the error:
 // GitHub's limit wording or headers, leaving Body empty there.
 //
@@ -192,6 +193,9 @@ func (e *RateLimitError) Error() string {
 	}
 	return withBody(limitAnswered(e.Status, e.Wait), e.Body)
 }
+
+// FailureKind is what sort of failure of a GitHub read the error is.
+func (e *RateLimitError) FailureKind() githubreads.Kind { return githubreads.RateLimited }
 
 func limitAnswered(status int, wait time.Duration) string {
 	return fmt.Sprintf("rate-limited by GitHub (status %d), next request in %s", status, wait)
@@ -511,14 +515,22 @@ func (c *Client) limitNow() time.Time {
 // StatusError is GitHub answering a request with a status other than 200 that is no rate limit
 // (CheckResponse): the status, and the whole body GitHub answered. Its text is StatusText's, which
 // leaves out the body of an answer at a 2xx status and shows any other body as ShownBody does.
+// ProxyNotForwarded and ProxyOutcomeUnknown mark an answer the secrets broker's proxy wrote itself
+// (Cipher-Proxy-Forwarded false or unknown), not GitHub: with false the request never left the
+// proxy, and with unknown it may have reached GitHub first.
 type StatusError struct {
-	Status int
-	Body   string
+	Status              int
+	Body                string
+	ProxyNotForwarded   bool
+	ProxyOutcomeUnknown bool
 }
 
 func (e *StatusError) Error() string {
 	return StatusText(e.Status, e.Body)
 }
+
+// FailureKind is what sort of failure of a GitHub read the error is, by the status.
+func (e *StatusError) FailureKind() githubreads.Kind { return kindOfStatus(e.Status) }
 
 // Message is the `message` of Body, the JSON GitHub answers a refused request with, and "" for a
 // body that is not JSON or names none (responseMessage).
@@ -694,8 +706,8 @@ func (e *shownError) Temporary() bool {
 // a failure: `status <n>: <body>`, or `status <n>` alone for an answer with no body (withBody)
 // and for every answer at a 2xx status, whatever its body. A 2xx body is the data the request
 // asked for, not GitHub's refusal of it -- the token mint expects 201, so a 200 there would carry
-// an installation token -- and a loop notes such a text as its cause, which GET /healthz serves
-// with no credential. The status alone says what went wrong, an answer other than the one its
+// an installation token -- and a loop notes such a text as its cause, which the server's log
+// keeps. The status alone says what went wrong, an answer other than the one its
 // reader expected, so no marker stands in for the body, and every text that carries no body has
 // the one shape. Every error of this package that words such an answer words it so, and so does
 // any other package's (cmd/dispatch's merge-state query, mergebotgithub's land writes).

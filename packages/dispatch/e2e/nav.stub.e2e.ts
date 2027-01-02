@@ -17,10 +17,25 @@ import { expect, type Page } from "@playwright/test";
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import { createAsk, createIssue, createProject } from "./api";
 import { stubProjects } from "./configurations";
+import { expectView } from "./issue-views";
 import { engineOf } from "./stub/engine";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
 const session = { actor: { id: "e2e-nav", kind: "session" as const }, as: "agent" as const };
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/issues?open=true&project=CORE",
+    row: "the rail's New issue button opens the create dialog, preselecting the page's project",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/me/state",
+    row: "the rail's New issue button opens the create dialog, preselecting the page's project",
+  }
+);
 
 const test = stubbed(async () => {
   await createProject({ key: "ARC", name: "Archive" });
@@ -29,6 +44,8 @@ const test = stubbed(async () => {
   await createIssue({ parent: issue.key, project: "CORE", title: "Child task" });
   return { issueKey: issue.key, issueTitle: issue.title, project: "CORE" };
 });
+
+test.use({ abortsUnanswered });
 
 const badgeTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -59,7 +76,7 @@ test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct
   expect(await engineOf(page), "the engine the page runs in").toBe(
     stubProjects[testInfo.project.name]?.engine
   );
-  await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
+  await expectView(page, "Spec");
 
   await page.getByRole("tab", { name: "Children" }).click();
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/children$`));
@@ -72,37 +89,35 @@ test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct
 
   await page.getByRole("tab", { name: "Children" }).focus();
   await page.keyboard.press("ArrowLeft");
-  await expect(page.getByRole("tab", { name: "Conversation" })).toBeFocused();
-  await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "Artifacts" })).toBeFocused();
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/children$`));
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: "Artifacts" })).toHaveAttribute(
     "aria-selected",
     "true"
   );
-  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/conversation$`));
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/artifacts$`));
 
   await page.keyboard.press("End");
   await expect(page.getByRole("tab", { name: "Collaborators" })).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/collaborators$`));
   await page.keyboard.press("ArrowLeft");
-  await expect(page.getByRole("tab", { name: "Decisions" })).toBeFocused();
-  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/decisions$`));
-  await page.keyboard.press("ArrowLeft");
   await expect(page.getByRole("tab", { name: "Activity" })).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/activity$`));
   await expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("tab", { name: "Children" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/children$`));
 
-  const retries = 2;
   const missing = reads(page, "/api/v1/issues/CORE-999");
   await page.goto("/issues/CORE-999");
-  for (let refusal = 1; refusal <= retries; refusal += 1) {
-    await expect
-      .poll(missing.refused, { intervals: [50, 50, 100, 200, 500] })
-      .toBeGreaterThanOrEqual(refusal);
-    await page.clock.runFor(QUERY_RETRY_DELAY_MS + 50);
-  }
   await expect(page.getByRole("heading", { name: "Issue not found" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Back to inbox" })).toBeVisible();
   await page.clock.runFor(QUERY_RETRY_DELAY_MS * 10);
-  expect(missing.asked()).toBe(retries + 1);
+  expect(missing.asked(), "a refused issue read is not sent again").toBe(1);
 
   await page.goto(`/issues/${scene.issueKey}/not-a-tab`);
   await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();

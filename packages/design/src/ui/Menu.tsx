@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { buttonLook } from "./Button";
+import { buttonLook } from "./button-look";
 import {
   isInputMethodKey,
   PANEL_MARKER,
@@ -20,7 +20,7 @@ import {
 } from "./layers";
 import { CHECK_PATH, LIST_MARK, MENU_POPUP, MENU_ROW } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
-import { useAnchorWatch } from "./popup-rules";
+import { useAnchorWatch, useFocusShown } from "./popup-rules";
 
 const NO_MENU = { close: () => {}, held: false };
 const MenuContext = createContext<{
@@ -106,10 +106,11 @@ function useHighlightAtFocus(positioner: HTMLElement | null) {
 export type MenuTriggerProps<Payload = unknown> = Omit<
   BaseMenu.Trigger.Props<Payload>,
   "className"
-> & { className?: string; keepSelection?: boolean };
+> & { className?: string; keepSelection?: boolean; variant?: "ghost" | "plain" };
 
 export function MenuTrigger<Payload = unknown>({
   keepSelection = false,
+  variant = "ghost",
   className,
   render,
   onKeyDown,
@@ -124,7 +125,7 @@ export function MenuTrigger<Payload = unknown>({
       {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
-      className={render ? className : `${buttonLook("ghost", false)} ${className ?? ""}`}
+      className={render ? className : `${buttonLook(variant, false)} ${className ?? ""}`}
       aria-disabled={held || props["aria-disabled"] || undefined}
       onKeyDown={(event) => {
         if (event.repeat && isPressKey(event.key)) {
@@ -164,6 +165,7 @@ export function MenuPopup({
   const [positioner, setPositioner] = useState<HTMLDivElement | null>(null);
   const button = useAnchorWatch(positioner, open === true && staysInWindow, anchor, close);
   useHighlightAtFocus(positioner);
+  useFocusShown(positioner);
   const palette = usePaletteMark();
   if (staysInWindow && open !== undefined && button.waits) return null;
   return (

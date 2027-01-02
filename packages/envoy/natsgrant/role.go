@@ -32,8 +32,9 @@ var roleHolderVerbs = []string{
 // micro service's queue alone, the micro service's monitoring subjects and its own inbox. Publish: the
 // hand-over of a send to a listener and the question to one who holds a role, for each caller kind the
 // prefix of its role replies (native.RoleServiceReplyPrefix) and no other reply, since a program can
-// take a message on its inbox for a stream's confirmation, and LoginSubject. It holds no JetStream call
-// and no notification topic.
+// take a message on its inbox for a stream's confirmation, the live subject of each session, where the
+// push says that role mail waits, and LoginSubject. It holds no JetStream call and no notification
+// topic.
 func RoleService() Permissions {
 	subscribe := []string{RoleServiceInbox + ".>"}
 	for _, verb := range append([]string{native.RoleSendVerb, native.RoleHoldersVerb, native.RoleChainVerb}, roleHolderVerbs...) {
@@ -52,6 +53,7 @@ func RoleService() Permissions {
 			ReplyRoot + "." + native.RoleCallerDispatch + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerDaemon + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerOperator + ".*." + native.RoleReplyToken + ".>",
+			native.SessionLivePrefix + "*.*",
 			LoginSubject,
 		},
 		Subscribe: subscribe,
@@ -124,9 +126,7 @@ var roleListenerVerbs = []string{
 // RoleListenerScope makes from its entry. The role service believes the scope that a listener states
 // because this grant lets it state no other.
 //
-// It also asks each store of the role service for its info, which says whether the hub has the store,
-// and reads the two records that say who serves a role, each in both of its copies, at the stream's
-// leader. It writes none of these stores.
+// It also has RoleListenerReads, and writes none of the role service's stores.
 func RoleListener(machineID string, scope native.CanonicalScope) (Permissions, error) {
 	identity := bus.ListenerSpelling(machineID)
 	contextID, err := native.ListenerContextID(identity, scope)
@@ -137,15 +137,23 @@ func RoleListener(machineID string, scope native.CanonicalScope) (Permissions, e
 	if err != nil {
 		return Permissions{}, err
 	}
-	grant.Publish = slices.Concat(grant.Publish, KVRead(bus.RoleGroupsBucket), KVRead(bus.RoleGroupsCopyBucket), []string{
+	grant.Publish = append(grant.Publish, RoleListenerReads()...)
+	return built(grant), nil
+}
+
+// RoleListenerReads are what a listener asks of the stores of the role service, each answered by the
+// stream's leader: the info of each store, which says whether the hub has it, and the two records that
+// say who serves a role, each in both of its copies.
+func RoleListenerReads() []string {
+	reads := slices.Concat(KVRead(bus.RoleGroupsBucket), KVRead(bus.RoleGroupsCopyBucket), []string{
 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleLeasesBucket,
 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleSuccessionBucket,
 		jsAPI + "STREAM.INFO." + kvStream + bus.RoleOutcomesBucket,
 	})
 	for n := range topology.RoleMailStreams {
-		grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+n.Name())
+		reads = append(reads, jsAPI+"STREAM.INFO."+n.Name())
 	}
-	return built(grant), nil
+	return reads
 }
 
 func roleCaller(kind, identity, contextID string, verbs ...string) (Permissions, error) {
@@ -187,8 +195,8 @@ func RolePassListener() Permissions {
 // other kind, and what Edge refuses.
 //
 // It lacks the denies that the auth service adds as it issues the grant (ProtectedConsumers.Deny and
-// FamilyDeny): each release carries it (cmd/dispatch-grant -listeners) for a comparison with another
-// release's, which would take a new deny for a right withdrawn.
+// FamilyDeny): each release carries it (cmd/dispatch-grant) for a comparison with another release's, which
+// would take a new deny for a right withdrawn.
 func ListenerEntry(kind, machineID string, storeWords []string, allProjects bool, projects []string) (Permissions, error) {
 	var static, pass Permissions
 	var privateProjects []string

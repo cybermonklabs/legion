@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -92,8 +93,8 @@ const (
 	// credited is bob's content change with bob the room's only connection, so its credit pins
 	// the edit on him (soleConnectedActor).
 	credited
-	// uncredited is bob's retype of a run as it was, which the room renders as no change, so it
-	// carries no credit while no live write is open (unchangedCredit).
+	// uncredited is bob's retype of a run as it was, which the room renders as no change, so it is
+	// stored with no credit (storedClasses).
 	uncredited
 )
 
@@ -218,7 +219,7 @@ func settleTheDocumentsAsk(t *testing.T, service *Service, artifactID string, ch
 	if err != nil || len(ids) != 1 {
 		t.Fatalf("the document holds asks %v (%v), want its one", ids, err)
 	}
-	if _, err := asks.SettleAtOnce(ctx, tx, ids[0], change); err != nil {
+	if _, err := askstest.SettleAtOnce(ctx, tx, ids[0], change); err != nil {
 		t.Fatalf("write the answer state of ask %s: %v", ids[0], err)
 	}
 	if err := tx.Commit(ctx); err != nil {

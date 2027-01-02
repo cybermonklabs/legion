@@ -57,6 +57,9 @@ func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testin
 			if err := s.warmLiveDocument(context.Background(), room); err != nil {
 				t.Fatal(err)
 			}
+			if got, want := s.residentBytes.Load(), int64(len(loaded.Update)+len(loaded.guarded)); got != want {
+				t.Errorf("the load counts %d bytes, want %d with the guarded part", got, want)
+			}
 			live := s.srv.GetDoc(room)
 			if live.PendingStats().Guarded == 0 || checked.Load() != 0 {
 				t.Fatalf("load guarded %d structs and judged %d items, want an incomplete group, unjudged",
@@ -230,10 +233,10 @@ func TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth(t *testi
 	if err := s.warmLiveDocument(context.Background(), room); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, f.update); err != nil {
+	if _, _, err := p.AppendGuardedUpdate(context.Background(), room, BrowserUpdate{Update: f.update}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.AppendParkedUpdate(context.Background(), room, trusted); err != nil {
+	if _, err := p.AppendParkedUpdate(context.Background(), room, BrowserUpdate{Update: trusted}); err != nil {
 		t.Fatal(err)
 	}
 	appendUpdates(t, p, room, f.predecessor)

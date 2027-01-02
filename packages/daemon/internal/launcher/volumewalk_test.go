@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -38,8 +41,8 @@ func walkTree(t *testing.T, at time.Time) string {
 	return root
 }
 
-func walkOf(root string, clock *fakeClock, ticks *fakeTicks, measure func(context.Context, *dirHandle, string, time.Time) measured) sizeWalk {
-	return sizeWalk{root: root, now: clock.now, after: ticks.make, budget: volumeWalkBudget, measure: measure}
+func walkOf(root string, clock *fakeClock, ticks *fakeTicks, measure func(walkTurn, *dirHandle, string, time.Time) measured) sizeWalk {
+	return sizeWalk{root: root, freeable: freeableTargets(root, rebasedRoots(root)), now: clock.now, after: ticks.make, budget: volumeWalkBudget, measure: measure}
 }
 
 func TestTheWalkMeasuresTwoLevelsUnderTheRootInItsOwnOrder(t *testing.T) {
@@ -49,9 +52,8 @@ func TestTheWalkMeasuresTwoLevelsUnderTheRootInItsOwnOrder(t *testing.T) {
 	result := walkOf(root, clock, &fakeTicks{}, measureTree).run(context.Background())
 
 	want := []string{
-		"scratch/bun", "scratch/cache", "scratch/tmp",
-		"go/build", "go/mod",
-		"archive", "lost+found.txt", "uv/cache", "uv/python", "workspaces/cybermonklabs",
+		"scratch/tmp", "go/build", "scratch/cache", "scratch/bun",
+		"archive", "go/mod", "lost+found.txt", "uv/cache", "uv/python", "workspaces/cybermonklabs",
 	}
 	var got []string
 	for _, size := range result.Sizes {
@@ -88,10 +90,785 @@ func TestTheWalkMeasuresTwoLevelsUnderTheRootInItsOwnOrder(t *testing.T) {
 	if files == 0 {
 		t.Fatal("the tree holds no file at all, so the case accounts for nothing")
 	}
-	for _, size := range result.Sizes {
-		if size.Bytes == 0 {
-			t.Errorf("the walk measured %s at no bytes, want the file this tree puts under every one", size.Path)
+	if wantSizes := wholeSizes(t, root); !slices.Equal(result.Sizes, wantSizes) {
+		t.Errorf("the walk measured\n%+v\nwant the files' allocated bytes:\n%+v", result.Sizes, wantSizes)
+	}
+}
+
+func endShare(t *testing.T, clock *fakeClock, ticks *fakeTicks, ctx walkTurn) {
+	t.Helper()
+	newest := ticks.count() - 1
+	clock.advance(ticks.periodOf(newest))
+	if !ticks.offer(t, newest, waitBound(t)) {
+		t.Error("the walk is not waiting on the time of the path it measures: nothing took the tick")
+	}
+	awaitClosed(t, ctx.of.share.Done(), "the end of the path's share")
+	ctx.rest()
+}
+
+func wholeSizes(t *testing.T, root string) []shimwire.LauncherVolumeSize {
+	t.Helper()
+	var sizes []shimwire.LauncherVolumeSize
+	for _, file := range []struct{ target, name string }{
+		{"scratch/tmp", "one"}, {"go/build", "one"}, {"scratch/cache", "one"}, {"scratch/bun", "one"},
+		{"archive", "issue.json"}, {"go/mod", "one"}, {"lost+found.txt", ""},
+		{"uv/cache", "one"}, {"uv/python", "one"}, {"workspaces/cybermonklabs", "one"},
+	} {
+		target := filepath.Join(root, file.target)
+		allocated := allocatedWalkFileBytes(t, filepath.Join(target, file.name))
+		sizes = append(sizes, shimwire.LauncherVolumeSize{Path: target, Bytes: allocated, BytesOverHour: allocated})
+	}
+	return sizes
+}
+
+func TestWhatASweepCanFreeHasItsSizeWhenAnotherPathTakesMoreThanTheWholeBudget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, slow string }{
+		{"a path beside the ones a sweep can free", "aaa/files"},
+		{"a path in the directory of the ones a sweep can free", "scratch/aaa"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := newFakeClock()
+			root := walkTree(t, clock.at.Add(-2*time.Hour))
+			slow := filepath.Join(root, tc.slow)
+			mkdirFixture(t, slow)
+			writeAged(t, filepath.Join(slow, "one"), clock.at.Add(-2*time.Hour))
+			ticks := &fakeTicks{}
+			result := walkOf(root, clock, ticks, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+				out := measureTree(ctx, dir, name, at)
+				if name != filepath.Base(slow) {
+					return out
+				}
+				endShare(t, clock, ticks, ctx)
+				if !ticks.offer(t, 0, waitBound(t)) {
+					t.Error("the walk is not waiting on its budget: nothing took the tick")
+				}
+				<-ctx.Done()
+				out.cut = true
+				return out
+			}).run(context.Background())
+
+			want := wholeSizes(t, root)
+			at := slices.IndexFunc(want[4:], func(size shimwire.LauncherVolumeSize) bool { return size.Path > slow }) + 4
+			allocated := allocatedWalkFileBytes(t, filepath.Join(slow, "one"))
+			want = slices.Insert(want, at, shimwire.LauncherVolumeSize{Path: slow, Bytes: allocated, BytesOverHour: allocated, Refused: restUncounted, Refusals: 1})
+			if !slices.Equal(result.Sizes, want) {
+				t.Errorf("the walk measured\n%+v\nwant each path whole but the slow one, which is cut short with the bytes it had counted:\n%+v", result.Sizes, want)
+			}
+			if result.Partial || len(result.Missing) != 0 {
+				t.Errorf("the walk is partial (%t) and names %+v as unmeasured, want neither: it reached every path", result.Partial, result.Missing)
+			}
+		})
+	}
+}
+
+func TestAPathGoesOnInTheTimeThatIsLeftWhereItsShareEnded(t *testing.T) {
+	t.Parallel()
+	for _, slow := range []string{"scratch/tmp", "archive"} {
+		t.Run(slow, func(t *testing.T) {
+			t.Parallel()
+			clock := newFakeClock()
+			root := walkTree(t, clock.at.Add(-2*time.Hour))
+			ticks := &fakeTicks{}
+			var order []string
+			result := walkOf(root, clock, ticks, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+				order = append(order, name)
+				out := measureTree(ctx, dir, name, at)
+				if name == filepath.Base(slow) {
+					endShare(t, clock, ticks, ctx)
+					if ctx.Err() != nil {
+						out.cut = true
+						return out
+					}
+					order = append(order, name+" goes on")
+				}
+				return out
+			}).run(context.Background())
+
+			if want := wholeSizes(t, root); !slices.Equal(result.Sizes, want) || result.Partial || len(result.Missing) != 0 {
+				t.Errorf("the walk is partial (%t), names %+v as unmeasured and measured\n%+v\nwant each path whole:\n%+v", result.Partial, result.Missing, result.Sizes, want)
+			}
+			if len(order) != 11 || order[10] != filepath.Base(slow)+" goes on" {
+				t.Errorf("the walk measured in the order %q, want each path once and then the rest of %s", order, slow)
+			}
+		})
+	}
+}
+
+func TestMeasuringGoesOnWithTheEntryAfterTheLastOneCounted(t *testing.T) {
+	t.Parallel()
+	const files = 5
+	root := t.TempDir()
+	var allocated int64
+	for at := range files {
+		path := filepath.Join(root, "uv", "cache", strconv.Itoa(at))
+		sizedFile(t, path, 1, time.Now())
+		allocated += allocatedWalkFileBytes(t, path)
+	}
+	held, err := openVolumeDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	over, end := context.WithCancel(context.Background())
+	end()
+	m := &measuring{target: walkTarget{child: "uv", inside: "cache"}, share: over}
+	sizeWalk{root: root, measure: measureTree}.begin(context.Background(), held, m, time.Now())
+	t.Cleanup(m.end)
+
+	rests := 0
+	for _, more := m.next(); more; _, more = m.next() {
+		rests++
+	}
+
+	if rests != files || m.out.size.Bytes != allocated || m.out.cut {
+		t.Errorf("a path of %d files whose share is always over rested %d times and holds %+v, want a rest before each file and %d allocated bytes", files, rests, m.out, allocated)
+	}
+}
+
+func TestAPathThatIsCutShortStaysInTheReportBesideFiftyLargerOnes(t *testing.T) {
+	t.Parallel()
+	var result walkResult
+	cut := shimwire.LauncherVolumeSize{Path: "/legion/cut", Bytes: 1, Refused: restUncounted, Refusals: 1}
+	result.keep(cut)
+	for at := range shimwire.VolumeReportSizes + 5 {
+		result.keep(shimwire.LauncherVolumeSize{Path: "/legion/" + strconv.Itoa(at), Bytes: int64(100 + at)})
+	}
+	if len(result.Sizes) != shimwire.VolumeReportSizes || result.Sizes[0] != cut || result.PartlyOmitted != 0 || result.SizesOmitted != 6 {
+		t.Errorf("the walk keeps %d sizes and leaves %d out, %d of them read in part; the first is %+v, want the one that was cut short", len(result.Sizes), result.SizesOmitted, result.PartlyOmitted, result.Sizes[0])
+	}
+}
+
+func TestAPathASweepCanFreeThatAppearsDuringTheWalkHasItsSize(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := walkTree(t, clock.at.Add(-2*time.Hour))
+	want := pathsOf(wholeSizes(t, root))
+	build, moved := filepath.Join(root, "go", "build"), filepath.Join(root, "moved")
+	if err := os.Rename(build, moved); err != nil {
+		t.Fatal(err)
+	}
+	result := walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+		if name == "tmp" {
+			if err := os.Rename(moved, build); err != nil {
+				t.Error(err)
+			}
 		}
+		return measureTree(ctx, dir, name, at)
+	}).run(context.Background())
+
+	paths := pathsOf(result.Sizes)
+	slices.Sort(paths)
+	slices.Sort(want)
+	if !slices.Equal(paths, want) || len(result.Missing) != 0 {
+		t.Errorf("the walk measured %v and names %+v as unmeasured, want the build cache that came back among %v", paths, result.Missing, want)
+	}
+}
+
+func TestAPathThatRestsGoesOnBesideALastPathThatNeverEnds(t *testing.T) {
+	t.Parallel()
+	for _, rested := range []string{"scratch/tmp", "archive"} {
+		t.Run(rested, func(t *testing.T) {
+			t.Parallel()
+			clock := newFakeClock()
+			root := walkTree(t, clock.at.Add(-2*time.Hour))
+			ticks := &fakeTicks{}
+			seen := 0
+			result := walkOf(root, clock, ticks, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+				hasShare := ticks.count() > seen
+				seen = ticks.count()
+				out := measureTree(ctx, dir, name, at)
+				switch name {
+				case filepath.Base(rested):
+					endShare(t, clock, ticks, ctx)
+					out.cut = ctx.Err() != nil
+				case "cybermonklabs":
+					if hasShare {
+						endShare(t, clock, ticks, ctx)
+					}
+					if !ticks.offer(t, 0, waitBound(t)) {
+						t.Error("the walk is not waiting on its budget: nothing took the tick")
+					}
+					<-ctx.Done()
+					out.cut = true
+				}
+				return out
+			}).run(context.Background())
+
+			want := wholeSizes(t, root)
+			want[len(want)-1].Refused, want[len(want)-1].Refusals = restUncounted, 1
+			if !slices.Equal(result.Sizes, want) {
+				t.Errorf("the walk measured\n%+v\nwant each path whole but the last one, which never ends:\n%+v", result.Sizes, want)
+			}
+		})
+	}
+}
+
+func TestAPathThatRestsGoesOnBesideAListingThatIsNotOver(t *testing.T) {
+	t.Parallel()
+	const children = 2000
+	clock := newFakeClock()
+	root := walkTree(t, clock.at.Add(-2*time.Hour))
+	for at := range children {
+		mkdirFixture(t, filepath.Join(root, fmt.Sprintf("many-%04d", at), "inner"))
+	}
+	ticks := &fakeTicks{}
+	const budgetAndFreeable = 5
+	var order []string
+	var goesOnFor []time.Duration
+	walk := walkOf(root, clock, ticks, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+		order = append(order, name)
+		out := measureTree(ctx, dir, name, at)
+		if name == "tmp" {
+			endShare(t, clock, ticks, ctx)
+			order = append(order, "tmp goes on")
+			for at := budgetAndFreeable + 1; at < ticks.count(); at++ {
+				goesOnFor = append(goesOnFor, ticks.periodOf(at))
+			}
+		}
+		return out
+	})
+	walk.after = func(period time.Duration) (<-chan time.Time, func()) {
+		tick, stop := ticks.make(period)
+		if ticks.count() != budgetAndFreeable+1 {
+			return tick, stop
+		}
+		over := make(chan time.Time)
+		close(over)
+		return over, stop
+	}
+
+	result := walk.run(context.Background())
+
+	if want := []string{"tmp", "build", "cache", "bun", "tmp goes on"}; len(order) < len(want) || !slices.Equal(order[:len(want)], want) {
+		t.Errorf("the walk began with %q, want the path that rests to go on when the share of the listing is over", order[:min(len(order), 6)])
+	}
+	if want := []time.Duration{24 * time.Second}; !slices.Equal(goesOnFor, want) {
+		t.Errorf("the path that rests goes on for %v, want %v, half of the 48 seconds that are left, because the listing is not over", goesOnFor, want)
+	}
+	if whole := len(wholeSizes(t, root)) + children; len(order) != whole+1 || result.Partial || len(result.Missing) != 0 {
+		t.Errorf("the walk measured %d times, is partial (%t) and names %+v as unmeasured, want each of the %d paths once and the rest of one", len(order), result.Partial, result.Missing, whole)
+	}
+}
+
+func TestAListingGoesOnWithTheNameAfterTheLastOneItRead(t *testing.T) {
+	t.Parallel()
+	root := walkTree(t, time.Now())
+	held, err := openVolumeDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	walk := sizeWalk{root: root}
+	var once, again walkResult
+	want := walk.targets(walkTurn{Context: context.Background()}, held, &once)
+	over, end := context.WithCancel(context.Background())
+	end()
+	var got []walkTarget
+	listing := &measuring{share: over, list: func(turn walkTurn) { got = walk.targets(turn, held, &again) }}
+	walk.begin(context.Background(), held, listing, time.Now())
+	t.Cleanup(listing.end)
+
+	rests := 0
+	for _, more := listing.next(); more; _, more = listing.next() {
+		rests++
+	}
+
+	if rests == 0 || len(want) == 0 || !slices.Equal(got, want) || again.Partial || len(again.Missing) != 0 {
+		t.Errorf("a listing that rested %d times found\n%v\nand names %+v as unmeasured, want what one without a rest finds:\n%v", rests, got, again.Missing, want)
+	}
+}
+
+func TestReadingOneLargeDirectoryRestsAfterEachBatchOfNames(t *testing.T) {
+	t.Parallel()
+	const batches = 3
+	root := t.TempDir()
+	for at := range batches * walkEntriesBatch {
+		mkdirFixture(t, filepath.Join(root, "large", strconv.Itoa(at)))
+	}
+	held, err := openVolumeDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	over, end := context.WithCancel(context.Background())
+	end()
+	var names []os.DirEntry
+	var cut bool
+	var readErr error
+	reading := &measuring{share: over, list: func(turn walkTurn) {
+		names, cut, readErr = sizeWalk{root: root}.readChild(turn, held, "large")
+	}}
+	sizeWalk{root: root}.begin(context.Background(), held, reading, time.Now())
+	t.Cleanup(reading.end)
+
+	rests := 0
+	for _, more := reading.next(); more; _, more = reading.next() {
+		rests++
+	}
+
+	if rests < batches-1 || len(names) != batches*walkEntriesBatch || cut || readErr != nil {
+		t.Errorf("the read of a directory of %d batches rested %d times and ended with %d names (cut short %t, %v), want a rest between the batches and each name", batches, rests, len(names), cut, readErr)
+	}
+}
+
+func TestAListingThatRestsWhenTheMinuteIsOverNamesWhatItDidNotReach(t *testing.T) {
+	t.Parallel()
+	root := walkTree(t, time.Now())
+	held, err := openVolumeDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	walk := sizeWalk{root: root}
+	over, end := context.WithCancel(context.Background())
+	end()
+	var result walkResult
+	found := []walkTarget{{child: "not set"}}
+	listing := &measuring{share: over, list: func(turn walkTurn) { found = walk.targets(turn, held, &result) }}
+	walk.begin(context.Background(), held, listing, time.Now())
+	if _, more := listing.next(); !more {
+		t.Fatal("the listing did not rest when its share was over")
+	}
+	listing.end()
+
+	if len(found) != 0 || !result.Partial || len(result.Missing) == 0 {
+		t.Errorf("the listing that was ended at rest found %v, is partial (%t) and names %+v, want nothing to measure and each child named", found, result.Partial, result.Missing)
+	}
+}
+
+func TestNoMorePathsRestAtOnceThanAReportHasSizes(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := walkTree(t, clock.at)
+	for at := range shimwire.VolumeReportSizes + 5 {
+		mkdirFixture(t, filepath.Join(root, "uv", strconv.Itoa(at)))
+	}
+	begun, going, most, stopped := 0, 0, 0, 0
+	walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, _ *dirHandle, _ string, _ time.Time) measured {
+		begun++
+		going++
+		most = max(most, going)
+		ctx.yield(struct{}{})
+		going--
+		if ctx.Err() != nil {
+			stopped++
+		}
+		return measured{}
+	}).run(context.Background())
+
+	if want := shimwire.VolumeReportSizes + 1; most != want {
+		t.Errorf("at most %d paths were begun and not ended, want %d: the ones that rest and the one that is measured", most, want)
+	}
+	if want := begun - shimwire.VolumeReportSizes; stopped != want {
+		t.Errorf("%d of %d paths were told to stop at their rest, want %d: each one that has no place among the ones that rest", stopped, begun, want)
+	}
+}
+
+func TestAMeasurementThatPanicsLeavesNoOtherPathAtRest(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := walkTree(t, clock.at)
+	begun, going := 0, 0
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the walk ended without the panic of its last path")
+			}
+		}()
+		walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, _ *dirHandle, name string, _ time.Time) measured {
+			begun++
+			going++
+			defer func() { going-- }()
+			if name == "cybermonklabs" {
+				panic("a measurement that fails")
+			}
+			ctx.yield(struct{}{})
+			return measured{}
+		}).run(context.Background())
+	}()
+	if begun != 10 || going != 0 {
+		t.Errorf("%d paths were begun and %d of them never ended, want 10 and none", begun, going)
+	}
+}
+
+func TestWhatASweepCanFreeGoesOnBeforeTheOtherPathsThatRest(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := walkTree(t, clock.at.Add(-2*time.Hour))
+	var order []string
+	result := walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+		if slices.Contains([]string{"tmp", "build", "archive"}, name) {
+			for range 2 {
+				ctx.yield(struct{}{})
+				if ctx.Err() != nil {
+					return measured{cut: true}
+				}
+				order = append(order, name)
+			}
+		}
+		return measureTree(ctx, dir, name, at)
+	}).run(context.Background())
+
+	if want := []string{"tmp", "build", "tmp", "build", "archive", "archive"}; !slices.Equal(order, want) {
+		t.Errorf("the paths that rest go on in the order %q, want %q", order, want)
+	}
+	if want := wholeSizes(t, root); !slices.Equal(result.Sizes, want) {
+		t.Errorf("the walk measured\n%+v\nwant each path whole:\n%+v", result.Sizes, want)
+	}
+}
+
+func TestAPathASweepCanFreeThatAppearsDuringTheWalkStaysInTheReportBesideLargerOnes(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := walkTree(t, clock.at)
+	build, moved := filepath.Join(root, "go", "build"), filepath.Join(root, "moved")
+	if err := os.Rename(build, moved); err != nil {
+		t.Fatal(err)
+	}
+	buildBytes := allocatedWalkFileBytes(t, filepath.Join(moved, "one"))
+	for at := range shimwire.VolumeReportSizes + 5 {
+		path := filepath.Join(root, "uv", strconv.Itoa(at), "large")
+		sizedFile(t, path, 128<<10, clock.at)
+		if allocated := allocatedWalkFileBytes(t, path); allocated <= buildBytes {
+			t.Fatalf("%s allocates %d B, want more than the build cache's %d B", path, allocated, buildBytes)
+		}
+	}
+	result := walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+		if name == "tmp" {
+			if err := os.Rename(moved, build); err != nil {
+				t.Error(err)
+			}
+		}
+		return measureTree(ctx, dir, name, at)
+	}).run(context.Background())
+
+	if paths := pathsOf(result.Sizes); !slices.Contains(paths, build) || len(paths) != shimwire.VolumeReportSizes {
+		t.Errorf("the walk reports %d sizes, %v, want %d with %s among them", len(paths), paths, shimwire.VolumeReportSizes, build)
+	}
+}
+
+func TestEachPathHasAnEqualShareOfTheTimeThatIsLeft(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		spent time.Duration
+		want  []time.Duration
+	}{
+		{"the first path takes ten seconds", 10 * time.Second, []time.Duration{
+			time.Minute,
+			12 * time.Second, 50 * time.Second / 4, 50 * time.Second / 3, 25 * time.Second,
+			50 * time.Second / 6, 10 * time.Second, 50 * time.Second / 4, 50 * time.Second / 3, 25 * time.Second,
+		}},
+		{"the first path took more than the whole budget", 2 * time.Minute, []time.Duration{
+			time.Minute,
+			12 * time.Second, 1, 1, 1,
+			1, 1, 1, 1, 1,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := newFakeClock()
+			root := walkTree(t, clock.at.Add(-2*time.Hour))
+			ticks := &fakeTicks{}
+			walkOf(root, clock, ticks, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
+				if name == "tmp" {
+					clock.advance(tc.spent)
+				}
+				return measureTree(ctx, dir, name, at)
+			}).run(context.Background())
+
+			var got []time.Duration
+			for at := range ticks.count() {
+				got = append(got, ticks.periodOf(at))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("the walk asked for the times\n%v\nwant its budget, a share for each of the four paths a sweep can free and one for all others together, then a share for each other path but the last:\n%v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAPathASweepCanFreeThatIsNotThereTakesNoTimeAndIsNotReported(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := t.TempDir()
+	tmp, uv := filepath.Join(root, "scratch", "tmp"), filepath.Join(root, "uv", "cache")
+	for _, dir := range []string{tmp, uv} {
+		sizedFile(t, filepath.Join(dir, "one"), 1, clock.at)
+	}
+	ticks := &fakeTicks{}
+
+	result := walkOf(root, clock, ticks, measureTree).run(context.Background())
+
+	if want := []string{tmp, uv}; !slices.Equal(pathsOf(result.Sizes), want) || len(result.Missing) != 0 {
+		t.Errorf("the walk measured %v and names %+v as unmeasured, want %v alone", pathsOf(result.Sizes), result.Missing, want)
+	}
+	if ticks.count() < 2 {
+		t.Fatal("the one path a sweep can free had no share of its own")
+	}
+	if share := ticks.periodOf(1); share != 30*time.Second {
+		t.Errorf("the one path a sweep can free had %s, want half the minute: the other three are not there", share)
+	}
+}
+
+func TestAPathASweepCanFreeThatTheWalkCannotReachIsNamedWithTheRefusedRead(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("the test process is root, which opens a mode-000 directory: a refused open cannot be staged for it")
+	}
+	clock := newFakeClock()
+	root := walkTree(t, clock.at)
+	scratch := filepath.Join(root, "scratch")
+	if err := os.Chmod(scratch, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(scratch, 0o755) })
+
+	result := walkOf(root, clock, &fakeTicks{}, measureTree).run(context.Background())
+
+	refused := "openat: " + syscall.EACCES.Error()
+	want := []shimwire.LauncherVolumeMissing{
+		{Path: filepath.Join(scratch, "tmp"), Reason: refused},
+		{Path: filepath.Join(scratch, "cache"), Reason: refused},
+		{Path: filepath.Join(scratch, "bun"), Reason: refused},
+		{Path: scratch, Reason: refused},
+	}
+	if !slices.Equal(result.Missing, want) || result.Partial {
+		t.Errorf("the walk is partial (%t) and names %+v as unmeasured, want it at its end with %+v", result.Partial, result.Missing, want)
+	}
+	if len(result.Sizes) == 0 || result.Sizes[0].Path != filepath.Join(root, "go", "build") {
+		t.Errorf("the walk measured %v, want the Go build cache first", pathsOf(result.Sizes))
+	}
+}
+
+func TestAMeasurementThatIsCutKeepsTheBytesItCounted(t *testing.T) {
+	t.Parallel()
+	const files, counted = 10, 4
+	dir := t.TempDir()
+	var fileBytes int64
+	for at := range files {
+		path := filepath.Join(dir, "target", strconv.Itoa(at))
+		sizedFile(t, path, 1, time.Now())
+		allocated := allocatedWalkFileBytes(t, path)
+		if at == 0 {
+			fileBytes = allocated
+		} else if allocated != fileBytes {
+			t.Fatalf("%s allocates %d B, want %d B so any %d files contribute the same total", path, allocated, fileBytes, counted)
+		}
+	}
+	wantBytes := counted * fileBytes
+	held, err := openVolumeDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	asked := 0
+
+	out := measureTree(walkTurn{Context: askedContext{Context: ctx, asked: func() {
+		if asked++; asked > counted {
+			cancel()
+		}
+	}}}, held, "target", time.Now())
+
+	if !out.cut || out.size.Bytes != wantBytes {
+		t.Errorf("the measurement cut after %d of %d files answers %+v, want it cut with their %d allocated bytes", counted, files, out, wantBytes)
+	}
+}
+
+func TestTheWalkMeasuresOnlyTheAllocatedBytesOfASparseFile(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	mkdirFixture(t, target)
+	path := filepath.Join(target, "sparse")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	if _, err := file.WriteAt([]byte("data"), 8<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	old := clock.at.Add(-48 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	var stat syscall.Stat_t
+	if err := syscall.Stat(path, &stat); err != nil {
+		t.Fatal(err)
+	}
+	allocated := stat.Blocks * 512
+	if allocated <= 0 || allocated >= stat.Size {
+		t.Fatalf("sparse fixture %s reports %d allocated bytes and %d apparent bytes, want a nonzero allocation smaller than the apparent size", path, allocated, stat.Size)
+	}
+
+	result := walkOf(root, clock, &fakeTicks{}, measureTree).run(context.Background())
+	want := []shimwire.LauncherVolumeSize{
+		{Path: target, Bytes: allocated, BytesOverHour: allocated, BytesOverDay: allocated},
+	}
+	if !slices.Equal(result.Sizes, want) || result.Partial || len(result.Missing) != 0 {
+		t.Errorf("the walk measured %+v (partial: %t, missing: %+v), want %+v with no partial or missing results", result.Sizes, result.Partial, result.Missing, want)
+	}
+}
+
+func TestTheWalkChargesEachHardLinkedInodeOncePerTarget(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	root := t.TempDir()
+	checkouts := filepath.Join(root, "checkouts", "shared")
+	store := filepath.Join(root, "store")
+	base := filepath.Join(store, "base.db")
+	sizedFile(t, base, 8<<20, clock.at.Add(-48*time.Hour))
+	for _, checkout := range []string{"a", "b", "c"} {
+		dir := filepath.Join(checkouts, checkout)
+		mkdirFixture(t, dir)
+		if err := os.Link(base, filepath.Join(dir, "index.base")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed := filepath.Join(checkouts, "changed")
+	sizedFile(t, changed, 256<<10, clock.at)
+	baseBytes, changedBytes := allocatedWalkFileBytes(t, base), allocatedWalkFileBytes(t, changed)
+	if baseBytes == 0 || changedBytes == 0 {
+		t.Fatalf("the fixture must allocate both files, got %d B and %d B", baseBytes, changedBytes)
+	}
+
+	result := walkOf(root, clock, &fakeTicks{}, measureTree).run(context.Background())
+	want := []shimwire.LauncherVolumeSize{
+		{Path: checkouts, Bytes: baseBytes + changedBytes, BytesOverHour: baseBytes, BytesOverDay: baseBytes},
+		{Path: store, Bytes: baseBytes, BytesOverHour: baseBytes, BytesOverDay: baseBytes},
+	}
+	if !slices.Equal(result.Sizes, want) || result.Partial || len(result.Missing) != 0 {
+		t.Errorf("the walk measured %+v (partial: %t, missing: %+v), want %+v with no partial or missing results", result.Sizes, result.Partial, result.Missing, want)
+	}
+}
+
+type walkFileInfo struct {
+	os.FileInfo
+	stat any
+}
+
+func (info walkFileInfo) Sys() any { return info.stat }
+
+func TestFileAllocationRefusesMissingStat(t *testing.T) {
+	t.Parallel()
+	clock := newFakeClock()
+	path := filepath.Join(t.TempDir(), "file")
+	sizedFile(t, path, 4096, clock.at.Add(-48*time.Hour))
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, stat := range []any{nil, (*syscall.Stat_t)(nil)} {
+		var out measured
+		got := countFile(&out, walkFileInfo{FileInfo: info, stat: stat}, clock.at.Add(-time.Hour), clock.at.Add(-24*time.Hour), nil)
+		if !errors.Is(got, errMissingAllocationStat) || out.size.Bytes != 0 {
+			t.Errorf("countFile with stat %#v returned %v and counted %d bytes, want an allocation error and zero bytes", stat, got, out.size.Bytes)
+		}
+	}
+}
+
+func TestTheWalkReportsMissingAllocationStats(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	clock := newFakeClock()
+	target := filepath.Join(root, "target")
+	mkdirFixture(t, target)
+	unread := filepath.Join(root, "unread")
+	nested := filepath.Join(target, "unread")
+	good := filepath.Join(target, "good")
+	for _, path := range []string{unread, nested, good} {
+		writeAged(t, path, clock.at)
+	}
+	withoutStat := func(info os.FileInfo, err error) (os.FileInfo, error) {
+		if err == nil && info.Name() == "unread" {
+			info = walkFileInfo{FileInfo: info, stat: struct{}{}}
+		}
+		return info, err
+	}
+	stat := walkStat{
+		lstat: func(dir *dirHandle, name string) (os.FileInfo, error) {
+			return withoutStat(dir.Lstat(name))
+		},
+		info: func(entry os.DirEntry) (os.FileInfo, error) {
+			return withoutStat(entry.Info())
+		},
+	}
+
+	result := walkOf(root, clock, &fakeTicks{}, stat.measure).run(context.Background())
+	wantMissing := []shimwire.LauncherVolumeMissing{{Path: unread, Reason: "file allocation stat unavailable"}}
+	if !slices.Equal(result.Missing, wantMissing) || slices.ContainsFunc(result.Sizes, func(size shimwire.LauncherVolumeSize) bool {
+		return size.Path == unread
+	}) {
+		t.Errorf("top-level allocation error reported as missing %+v and sizes %+v, want only the missing entry %+v", result.Missing, result.Sizes, wantMissing)
+	}
+	wantSize := shimwire.LauncherVolumeSize{
+		Path: target, Bytes: allocatedWalkFileBytes(t, good), Refused: nested, Refusals: 1,
+	}
+	at := slices.IndexFunc(result.Sizes, func(size shimwire.LauncherVolumeSize) bool { return size.Path == target })
+	if at < 0 || result.Sizes[at] != wantSize {
+		t.Errorf("nested allocation error reported in sizes %+v, want %+v", result.Sizes, wantSize)
+	}
+	if line := walkShortfall(result); !strings.Contains(line, "unavailable allocation metadata") {
+		t.Errorf("the walk shortfall does not mention unavailable allocation metadata: %s", line)
+	}
+}
+
+func TestTheWalkReportsItsHardLinkLimitAndCountsAdditionalLinks(t *testing.T) {
+	t.Parallel()
+	const largeInodes, largeBytes = 4097, 1 << 20
+	clock := newFakeClock()
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	mkdirFixture(t, target)
+	old := clock.at.Add(-48 * time.Hour)
+	for i := range largeInodes {
+		path := filepath.Join(target, fmt.Sprintf("large-%04d", i))
+		writeAged(t, path, old)
+		if err := os.Link(path, path+"-alias"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	small := filepath.Join(target, "small")
+	writeAged(t, small, clock.at)
+	if err := os.Link(small, small+"-alias"); err != nil {
+		t.Fatal(err)
+	}
+	smallBytes := allocatedWalkFileBytes(t, small)
+	if smallBytes <= 0 || smallBytes >= largeBytes {
+		t.Fatalf("the small linked file allocates %d bytes, want fewer than %d", smallBytes, largeBytes)
+	}
+	stat := walkStat{
+		lstat: (*dirHandle).Lstat,
+		info: func(entry os.DirEntry) (os.FileInfo, error) {
+			info, err := entry.Info()
+			if err != nil || !strings.HasPrefix(entry.Name(), "large-") {
+				return info, err
+			}
+			allocated := *info.Sys().(*syscall.Stat_t)
+			allocated.Blocks = largeBytes / 512
+			return walkFileInfo{FileInfo: info, stat: &allocated}, nil
+		},
+	}
+
+	result := walkOf(root, clock, &fakeTicks{}, stat.measure).run(context.Background())
+	const oldBytes = (largeInodes + 1) * largeBytes
+	want := []shimwire.LauncherVolumeSize{{
+		Path: target, Bytes: oldBytes + 2*smallBytes, BytesOverHour: oldBytes, BytesOverDay: oldBytes,
+		HardLinkLimitReached: true,
+	}}
+	if !slices.Equal(result.Sizes, want) || result.Partial || len(result.Missing) != 0 {
+		t.Errorf("the walk reported %+v, want %+v with no reads missed", result, want)
 	}
 }
 
@@ -107,18 +884,15 @@ func TestEachSizeCarriesItsTwoAgeSplits(t *testing.T) {
 		at    time.Time
 		bytes int
 	}{
-		"fresh": {clock.at.Add(-10 * time.Minute), 100},
-		"hour":  {clock.at.Add(-2 * time.Hour), 20},
-		"day":   {clock.at.Add(-48 * time.Hour), 3},
+		"fresh": {clock.at.Add(-10 * time.Minute), 256 << 10},
+		"hour":  {clock.at.Add(-2 * time.Hour), 128 << 10},
+		"day":   {clock.at.Add(-48 * time.Hour), 16 << 10},
 	}
+	allocated := make(map[string]int64, len(written))
 	for name, file := range written {
 		path := filepath.Join(measured, name)
-		if err := os.WriteFile(path, make([]byte, file.bytes), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(path, file.at, file.at); err != nil {
-			t.Fatal(err)
-		}
+		sizedFile(t, path, file.bytes, file.at)
+		allocated[name] = allocatedWalkFileBytes(t, path)
 	}
 
 	result := walkOf(root, clock, &fakeTicks{}, measureTree).run(context.Background())
@@ -127,13 +901,16 @@ func TestEachSizeCarriesItsTwoAgeSplits(t *testing.T) {
 		t.Fatalf("the walk did not measure %s at all: %+v", measured, result.Sizes)
 	}
 	size := result.Sizes[at]
+	day := allocated["day"]
+	hour := allocated["hour"] + day
+	total := allocated["fresh"] + hour
 	switch {
-	case size.Bytes != 123:
-		t.Errorf("%s holds %d B, want the 123 of the three files in it", measured, size.Bytes)
-	case size.BytesOverHour != 23:
-		t.Errorf("%s holds %d B older than an hour, want the 23 of the two files written before it", measured, size.BytesOverHour)
-	case size.BytesOverDay != 3:
-		t.Errorf("%s holds %d B older than a day, want the 3 of the one file written before it", measured, size.BytesOverDay)
+	case size.Bytes != total:
+		t.Errorf("%s holds %d B, want the %d allocated by its three files", measured, size.Bytes, total)
+	case size.BytesOverHour != hour:
+		t.Errorf("%s holds %d B older than an hour, want the %d allocated by the two files written before it", measured, size.BytesOverHour, hour)
+	case size.BytesOverDay != day:
+		t.Errorf("%s holds %d B older than a day, want the %d allocated by the one file written before it", measured, size.BytesOverDay, day)
 	}
 }
 
@@ -145,23 +922,20 @@ func TestAFileExactlyAnHourOrADayOldIsNotOverItAndOneASecondOlderIs(t *testing.T
 	if err := os.Remove(filepath.Join(measured, "one")); err != nil {
 		t.Fatal(err)
 	}
+	allocated := make(map[string]int64, 4)
 	for _, file := range []struct {
 		name  string
 		age   time.Duration
 		bytes int
 	}{
-		{"an-hour", time.Hour, 1},
-		{"a-second-past-an-hour", time.Hour + time.Second, 10},
-		{"a-day", 24 * time.Hour, 100},
-		{"a-second-past-a-day", 24*time.Hour + time.Second, 1000},
+		{"an-hour", time.Hour, 16 << 10},
+		{"a-second-past-an-hour", time.Hour + time.Second, 128 << 10},
+		{"a-day", 24 * time.Hour, 256 << 10},
+		{"a-second-past-a-day", 24*time.Hour + time.Second, 512 << 10},
 	} {
 		path, at := filepath.Join(measured, file.name), clock.at.Add(-file.age)
-		if err := os.WriteFile(path, make([]byte, file.bytes), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(path, at, at); err != nil {
-			t.Fatal(err)
-		}
+		sizedFile(t, path, file.bytes, at)
+		allocated[file.name] = allocatedWalkFileBytes(t, path)
 		if info, err := os.Lstat(path); err != nil || !info.ModTime().Equal(at) {
 			t.Fatalf("%s does not read as written at %s (%v): the case would not stand where it says", path, at, err)
 		}
@@ -173,14 +947,15 @@ func TestAFileExactlyAnHourOrADayOldIsNotOverItAndOneASecondOlderIs(t *testing.T
 		t.Fatalf("the walk did not measure %s at all: %+v", measured, result.Sizes)
 	}
 	size := result.Sizes[at]
-	if size.Bytes != 1111 {
-		t.Errorf("%s holds %d B, want the 1111 of the four files in it", measured, size.Bytes)
+	hour := allocated["a-second-past-an-hour"] + allocated["a-day"] + allocated["a-second-past-a-day"]
+	if total := allocated["an-hour"] + hour; size.Bytes != total {
+		t.Errorf("%s holds %d B, want the %d allocated by its four files", measured, size.Bytes, total)
 	}
-	if size.BytesOverHour != 1110 {
-		t.Errorf("%s holds %d B older than an hour, want the 1110 of the three files a second or more past the hour: the file exactly an hour old is not more than an hour old", measured, size.BytesOverHour)
+	if size.BytesOverHour != hour {
+		t.Errorf("%s holds %d B older than an hour, want the %d allocated by the three files a second or more past the hour", measured, size.BytesOverHour, hour)
 	}
-	if size.BytesOverDay != 1000 {
-		t.Errorf("%s holds %d B older than a day, want the 1000 of the file a second past the day: the file exactly a day old is not more than a day old", measured, size.BytesOverDay)
+	if day := allocated["a-second-past-a-day"]; size.BytesOverDay != day {
+		t.Errorf("%s holds %d B older than a day, want the %d allocated by the file a second past the day", measured, size.BytesOverDay, day)
 	}
 }
 
@@ -191,14 +966,14 @@ func TestTheWalkEndsOnItsBudgetAgainstAWalkerThatBlocks(t *testing.T) {
 	ticks := &fakeTicks{}
 	reached := make(chan struct{})
 	calls := 0
-	measure := func(ctx context.Context, _ *dirHandle, _ string, _ time.Time) measured {
+	measure := func(ctx walkTurn, _ *dirHandle, _ string, _ time.Time) measured {
 		calls++
 		if calls <= 2 {
 			return measured{size: shimwire.LauncherVolumeSize{Bytes: int64(calls)}}
 		}
 		close(reached)
 		<-ctx.Done()
-		return measured{cut: true}
+		return measured{cut: true, size: shimwire.LauncherVolumeSize{Bytes: int64(calls)}}
 	}
 
 	results := make(chan walkResult, 1)
@@ -234,23 +1009,24 @@ func TestTheWalkEndsOnItsBudgetAgainstAWalkerThatBlocks(t *testing.T) {
 		t.Fatal("the walk did not end when its budget ran out")
 	}
 
-	want := []string{filepath.Join(root, "scratch", "bun"), filepath.Join(root, "scratch", "cache")}
-	var got []string
-	for _, size := range result.Sizes {
-		got = append(got, size.Path)
+	cache := filepath.Join(root, "scratch", "cache")
+	want := []shimwire.LauncherVolumeSize{
+		{Path: filepath.Join(root, "scratch", "tmp"), Bytes: 1},
+		{Path: filepath.Join(root, "go", "build"), Bytes: 2},
+		{Path: cache, Bytes: 3, Refused: restUncounted, Refusals: 1},
 	}
-	if !slices.Equal(got, want) {
-		t.Errorf("the walk produced %v, want the first two of its own order %v", got, want)
+	if !slices.Equal(result.Sizes, want) {
+		t.Errorf("the walk produced %+v, want the first two of its own order whole and the one it was cut in with the bytes it had counted: %+v", result.Sizes, want)
 	}
 	if !result.Partial {
 		t.Error("the walk that was cut is not marked partial")
 	}
-	missing := missingPaths(result.Missing)
-	if len(missing) == 0 || missing[0] != filepath.Join(root, "scratch", "tmp") {
-		t.Errorf("the walk named %v as missing, want the directory it was cut in and everything after it", missing)
+	missing := []shimwire.LauncherVolumeMissing{
+		{Path: filepath.Join(root, "scratch", "bun")},
+		{Path: root, Reason: restUnlisted},
 	}
-	if slices.Contains(missing, want[0]) {
-		t.Errorf("the walk named %s both measured and missing", want[0])
+	if !slices.Equal(result.Missing, missing) {
+		t.Errorf("the walk named %+v as missing, want everything after the directory it was cut in: %+v", result.Missing, missing)
 	}
 }
 
@@ -299,8 +1075,9 @@ func TestARefusedReadUnderATargetIsNamedOnItsSizeAndIsNoEarlyEnd(t *testing.T) {
 		}
 		return result.Sizes[at], true
 	}
-	if size, ok := sizeOf(auxiliary); ok && (size.Bytes != 1 || size.Refused != first || size.Refusals != 2) {
-		t.Errorf("the walk measured the auxiliary directory as %+v, want the 1 B it could read, refused first at %s and 2 refusals in all", size, first)
+	auxiliaryBytes := allocatedWalkFileBytes(t, filepath.Join(auxiliary, "issue.json"))
+	if size, ok := sizeOf(auxiliary); ok && (size.Bytes != auxiliaryBytes || size.Refused != first || size.Refusals != 2) {
+		t.Errorf("the walk measured the auxiliary directory as %+v, want the %d allocated bytes it could read, refused first at %s and 2 refusals in all", size, auxiliaryBytes, first)
 	}
 	if at := slices.IndexFunc(result.Sizes, func(size shimwire.LauncherVolumeSize) bool { return size.Path == locked }); at >= 0 {
 		t.Errorf("the walk reports the directory it could not open as the size %+v, want it named as unmeasured and no size at all", result.Sizes[at])
@@ -379,7 +1156,7 @@ func TestTheWalksBudgetCutsTheListingOfItsTargets(t *testing.T) {
 			close(spent)
 			return spent, func() {}
 		},
-		measure: func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+		measure: func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 			measurements++
 			return measureTree(ctx, dir, name, at)
 		},
@@ -427,7 +1204,8 @@ func TestTheWalksBudgetCutsTheListingOfOneChildBetweenItsBatches(t *testing.T) {
 	t.Cleanup(func() { _ = held.Close() })
 	ctx := &liveFor{Context: context.Background(), asks: 4}
 
-	targets, result := sizeWalk{root: root}.targets(ctx, held)
+	var result walkResult
+	targets := sizeWalk{root: root}.targets(walkTurn{Context: ctx}, held, &result)
 
 	if !result.Partial || len(targets) != 0 {
 		t.Errorf("the listing cut inside scratch is partial %t with %d targets to measure, want partial and none", result.Partial, len(targets))
@@ -459,7 +1237,8 @@ func TestTheWalksBudgetCutsTheListingOfTheVolumeRootBetweenItsBatches(t *testing
 	t.Cleanup(func() { _ = held.Close() })
 	ctx := &liveFor{Context: context.Background(), asks: 1}
 
-	targets, result := sizeWalk{root: root}.targets(ctx, held)
+	var result walkResult
+	targets := sizeWalk{root: root}.targets(walkTurn{Context: ctx}, held, &result)
 
 	if !result.Partial || len(targets) != 0 {
 		t.Errorf("the listing cut inside the root's own names is partial %t with %d targets to measure, want partial and none", result.Partial, len(targets))
@@ -486,7 +1265,7 @@ func TestTheWalkListsEveryBatchOfAChildItIsNotCutIn(t *testing.T) {
 		want = append(want, name)
 	}
 	var got []string
-	result := walkOf(root, clock, &fakeTicks{}, func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	result := walkOf(root, clock, &fakeTicks{}, func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		got = append(got, name)
 		return measureTree(ctx, dir, name, at)
 	}).run(context.Background())
@@ -530,27 +1309,30 @@ func TestTheWalkMeasuresNothingThroughAChildSwappedForARelativeLinkCrossingAnAbs
 	t.Parallel()
 	clock := &fakeClock{at: time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)}
 	root := walkTree(t, clock.at.Add(-2*time.Hour))
+	swapped := filepath.Join(root, "scratch")
+	var localBytes int64
+	for _, size := range wholeSizes(t, root) {
+		localBytes += size.Bytes
+	}
+	openTargetBytes := allocatedWalkFileBytes(t, filepath.Join(swapped, "tmp", "one"))
+	maxMeasuredBytes := localBytes + openTargetBytes
 	bait := t.TempDir()
 	if err := os.Symlink(bait, filepath.Join(root, "zz")); err != nil {
 		t.Fatal(err)
 	}
-	const baitFileBytes = 64 * 1024
-	baitBytes := int64(0)
+	var baitBytes int64
 	for _, name := range []string{"bun", "cache", "tmp"} {
-		under := filepath.Join(bait, "sh", name)
-		mkdirFixture(t, under)
-		if err := os.WriteFile(filepath.Join(under, "secrets.json"), make([]byte, baitFileBytes), 0o600); err != nil {
-			t.Fatal(err)
+		path := filepath.Join(bait, "sh", name, "secrets.json")
+		sizedFile(t, path, 1<<20, clock.at)
+		allocated := allocatedWalkFileBytes(t, path)
+		if allocated <= maxMeasuredBytes {
+			t.Fatalf("bait file %s allocates %d B, want more than the maximum legitimate measurement of %d B", path, allocated, maxMeasuredBytes)
 		}
-		baitBytes += baitFileBytes
-	}
-	if baitBytes == 0 {
-		t.Fatal("the bait tree holds no bytes at all, so a walk that read it whole would look like one that read none of it")
+		baitBytes += allocated
 	}
 
-	swapped := filepath.Join(root, volumeScratchDir)
 	swaps := 0
-	measure := func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	measure := func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		if swaps == 0 {
 			swaps++
 			if err := os.Rename(swapped, swapped+".moved"); err != nil {
@@ -578,8 +1360,8 @@ func TestTheWalkMeasuresNothingThroughAChildSwappedForARelativeLinkCrossingAnAbs
 		if strings.HasPrefix(size.Path, bait) {
 			t.Errorf("the walk names %s in its sizes, which is outside the volume root %s", size.Path, root)
 		}
-		if size.Bytes >= baitFileBytes {
-			t.Errorf("the walk measured %s at %d B, and no directory of this volume holds a file over one byte: it read through the relative link and across the absolute one, into %s", size.Path, size.Bytes, bait)
+		if size.Bytes > localBytes {
+			t.Errorf("the walk measured %s at %d B, more than the %d B the whole volume fixture allocates: it read through the links into %s", size.Path, size.Bytes, localBytes, bait)
 		}
 	}
 	for _, missing := range missingPaths(result.Missing) {
@@ -594,9 +1376,9 @@ func TestTheWalkMeasuresNothingThroughAChildSwappedForARelativeLinkCrossingAnAbs
 		t.Fatalf("the walk neither measured nor missed one directory under %s, so the link stood in front of nothing it did: %+v, missing %v",
 			swapped, result.Sizes, result.Missing)
 	}
-	if measured >= baitFileBytes {
-		t.Errorf("the walk measured %d B over %d directories, and every file the volume itself holds is one byte: it read the %d B tree the links lead to",
-			measured, len(result.Sizes), baitBytes)
+	if measured > maxMeasuredBytes {
+		t.Errorf("the walk measured %d B over %d directories, want at most %d B including the %d B already open at the swap: it read the %d B tree the links lead to",
+			measured, len(result.Sizes), maxMeasuredBytes, openTargetBytes, baitBytes)
 	}
 	if result.Partial {
 		t.Error("a walk that named the targets it could no longer reach as missing and went on to its end is marked partial, which a reader reads as a walk that ended early")
@@ -608,7 +1390,7 @@ func TestNoSecondWalkIsMadeInsideTheHour(t *testing.T) {
 	f := newTrimFixture(t, 1)
 	tr := f.trimmer()
 	calls := 0
-	tr.measure = func(_ context.Context, _ *dirHandle, _ string, _ time.Time) measured {
+	tr.measure = func(_ walkTurn, _ *dirHandle, _ string, _ time.Time) measured {
 		calls++
 		return measured{size: shimwire.LauncherVolumeSize{Bytes: int64(calls)}}
 	}
@@ -649,7 +1431,7 @@ func TestAWalkAnHourOldIsMadeAgainAndOneASecondYoungerIsNot(t *testing.T) {
 	f := newTrimFixture(t, 1)
 	tr := f.trimmer()
 	calls := 0
-	tr.measure = func(_ context.Context, _ *dirHandle, _ string, _ time.Time) measured {
+	tr.measure = func(_ walkTurn, _ *dirHandle, _ string, _ time.Time) measured {
 		calls++
 		return measured{size: shimwire.LauncherVolumeSize{Bytes: int64(calls)}}
 	}
@@ -676,15 +1458,27 @@ func TestTheTrimmersWalkIsGivenABudgetOfAMinute(t *testing.T) {
 	t.Parallel()
 	f := newTrimFixture(t, 1)
 	tr := f.trimmer()
-	before := f.ticks.count()
+	before := f.walkTicks.count()
 	if walk := tr.sizes(context.Background()); walk.Partial {
 		t.Fatalf("the walk was cut, want it whole: the budget's clock never ticks in this case: %+v", walk)
 	}
-	if made := f.ticks.count() - before; made != 1 {
-		t.Fatalf("the walk made %d clocks, want the one its budget runs on", made)
+	if f.walkTicks.count() == before {
+		t.Fatal("the walk made no clock, want the one its budget runs on first")
 	}
-	if period := f.ticks.periodOf(before); period != time.Minute {
+	if period := f.walkTicks.periodOf(before); period != time.Minute {
 		t.Errorf("the trimmer's walk asked for a budget of %s, want a minute", period)
+	}
+}
+
+func TestTheTrimmersWalkHasAClockThatTicks(t *testing.T) {
+	t.Parallel()
+	f := newTrimFixture(t, 1)
+	ticks, stop := newTrimmer(f.settings, f.trimming, f.send, f.log, f.cover, startRemover(&pidGuard{}, false, nil)).walkTicks(time.Millisecond)
+	defer stop()
+	select {
+	case <-ticks:
+	case <-time.After(waitBound(t)):
+		t.Error("the clock that ends the walk's budget and its shares never ticks")
 	}
 }
 
@@ -718,6 +1512,7 @@ func TestAWalkThatMetARefusedReadSaysWhereAndNotThatItEndedEarly(t *testing.T) {
 	refused := filepath.Join(pack, "under")
 	mkdirFixture(t, pack)
 	writeAged(t, filepath.Join(pack, "issue.json"), f.clock.at)
+	packBytes := allocatedWalkFileBytes(t, filepath.Join(pack, "issue.json"))
 	lockedUnder(t, refused, f.clock.at)
 	tr := f.trimmer()
 
@@ -733,8 +1528,8 @@ func TestAWalkThatMetARefusedReadSaysWhereAndNotThatItEndedEarly(t *testing.T) {
 			continue
 		}
 		partly++
-		if size.Path != pack || size.Refused != refused || size.Refusals != 1 || size.Bytes != 1 {
-			t.Errorf("the report carries %+v, want %s at the 1 B the walk could read, refused once at %s", size, pack, refused)
+		if size.Path != pack || size.Refused != refused || size.Refusals != 1 || size.Bytes != packBytes {
+			t.Errorf("the report carries %+v, want %s at the %d allocated bytes the walk could read, refused once at %s", size, pack, packBytes, refused)
 		}
 	}
 	if partly != 1 {
@@ -761,32 +1556,29 @@ func TestAWalkThatWasCutSaysSoWithWhatItDidNotReach(t *testing.T) {
 	f := newTrimFixture(t, 1)
 	tr := f.trimmer()
 	calls := 0
-	tr.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	tr.measure = func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		calls++
 		if calls > 2 {
-			return measured{cut: true}
+			return f.endWalk(ctx)
 		}
 		return measureTree(ctx, dir, name, at)
 	}
 
 	report := tr.report(context.Background(), sweepOutcome{reason: "the sweep this walk's report goes with"})
 
-	if !report.SizesPartial || len(report.Sizes) != 2 || len(report.SizesMissing) == 0 {
-		t.Fatalf("the report of a walk cut at its third target is partial %t with %d sizes and %q unmeasured, want partial, the two it measured and the rest named",
-			report.SizesPartial, len(report.Sizes), report.SizesMissing)
+	if !report.SizesPartial || len(report.Sizes) != 3 || report.Sizes[2].Refused != restUncounted || len(report.SizesMissing) == 0 {
+		t.Fatalf("the report of a walk cut at its third target is partial %t with sizes %+v and %q unmeasured, want partial, the two it measured, the third cut short and the rest named",
+			report.SizesPartial, report.Sizes, report.SizesMissing)
 	}
 	lines := walkLines(f)
 	if len(lines) != 1 {
 		t.Fatalf("the trimmer wrote %d lines of the walk, want one: %q", len(lines), f.linesWritten())
 	}
 	for _, want := range []string{"was cut by its budget or the container's stop before it reached every target",
-		"measured 2 sizes", fmt.Sprintf("left %d unmeasured", len(report.SizesMissing)), strconv.Quote(report.SizesMissing[0].Path)} {
+		"measured 3 sizes, 1 of them only in part", strconv.Quote(report.Sizes[2].Path) + " at " + strconv.Quote(restUncounted) + "), and left", fmt.Sprintf("left %d unmeasured", len(report.SizesMissing)), strconv.Quote(report.SizesMissing[0].Path)} {
 		if !strings.Contains(lines[0], want) {
 			t.Errorf("the walk's line does not say %q: %s", want, lines[0])
 		}
-	}
-	if strings.Contains(lines[0], "only in part") {
-		t.Errorf("the walk's line says a directory was read in part, and no read was refused: %s", lines[0])
 	}
 }
 
@@ -807,7 +1599,7 @@ func TestDirectoriesReadInPartAreBoundedInTheReportAndTheLog(t *testing.T) {
 	locked := 0
 	for _, entry := range entries {
 		if len(entry.Name()) == 255 {
-			sizedFile(t, filepath.Join(scratch, entry.Name(), "bulk"), 1<<20, f.clock.at)
+			sizedFile(t, filepath.Join(scratch, entry.Name(), "bulk"), 128<<10, f.clock.at)
 			lockedUnder(t, filepath.Join(scratch, entry.Name(), refusedName), f.clock.at)
 			locked++
 		}
@@ -834,40 +1626,46 @@ func TestDirectoriesReadInPartAreBoundedInTheReportAndTheLog(t *testing.T) {
 	if len(lines) != 1 {
 		t.Fatalf("the trimmer wrote %d lines of the walk, want one: %q", len(lines), f.linesWritten())
 	}
-	if listed := strings.Count(lines[0], `" at "`); listed != shimwire.VolumeReportSizes {
-		t.Errorf("the walk's line names %d directories read in part, want the %d a report carries", listed, shimwire.VolumeReportSizes)
+	carried := shimwire.VolumeReportSizes - len(freeableTargets(VolumeRoot, ReclaimableRoots))
+	if listed := strings.Count(lines[0], `" at "`); listed != carried {
+		t.Errorf("the walk's line names %d directories read in part, want the %d a report carries beside what a sweep can free", listed, carried)
 	}
 	if want := fmt.Sprintf("%d of them only in part", planted); !strings.Contains(lines[0], want) {
 		t.Errorf("the walk's line does not say %q: %.400s", want, lines[0])
 	}
-	if want := fmt.Sprintf(", and %d more)", planted-shimwire.VolumeReportSizes); !strings.Contains(lines[0], want) {
+	if want := fmt.Sprintf(", and %d more)", planted-carried); !strings.Contains(lines[0], want) {
 		t.Errorf("the walk's line does not say %q, how many it left out: %.400s", want, lines[0])
 	}
 }
 
-func TestTheWalksFirstTwoChildrenAreTheOnesTheReclaimableRootsLieUnder(t *testing.T) {
+func TestEachReclaimableRootLiesInAPathTheWalkMeasuresFirst(t *testing.T) {
 	t.Parallel()
-	under := map[string]int{}
+	first := freeableTargets(VolumeRoot, ReclaimableRoots)
 	for _, root := range ReclaimableRoots {
-		relative := root.Path[len(VolumeRoot)+1:]
-		child, _, _ := strings.Cut(relative, "/")
-		under[child]++
-	}
-	for _, want := range []string{volumeScratchDir, volumeGoDir} {
-		if under[want] == 0 {
-			t.Errorf("no reclaimable root lies under %s/%s, which the walk measures first: %v", VolumeRoot, want, ReclaimableRoots)
+		if !slices.ContainsFunc(first, func(target walkTarget) bool {
+			path := sizeWalk{root: VolumeRoot}.pathOf(target)
+			return target.inside != "" && (root.Path == path || strings.HasPrefix(root.Path, path+"/"))
+		}) {
+			t.Errorf("the walk measures %v first, and %s lies in none of them", first, root.Path)
 		}
-	}
-	if len(under) != 2 {
-		t.Errorf("the reclaimable roots lie under %v, want the two children the walk measures first", under)
 	}
 }
 
-func sizedFile(t *testing.T, path string, size int64, at time.Time) {
+func allocatedWalkFileBytes(t *testing.T, path string) int64 {
+	t.Helper()
+	var stat syscall.Stat_t
+	if err := syscall.Stat(path, &stat); err != nil {
+		t.Fatal(err)
+	}
+	return stat.Blocks * 512
+}
+
+func sizedFile(t *testing.T, path string, size int, at time.Time) {
 	t.Helper()
 	mkdirFixture(t, filepath.Dir(path))
-	writeAged(t, path, at)
-	if err := os.Truncate(path, size); err != nil {
+	data := make([]byte, size)
+	_, _ = rand.NewChaCha8([32]byte{}).Read(data)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(path, at, at); err != nil {
@@ -877,46 +1675,94 @@ func sizedFile(t *testing.T, path string, size int64, at time.Time) {
 
 func TestTheWalkKeepsTheLargestSizesInTheOrderItMeasuredThem(t *testing.T) {
 	t.Parallel()
-	const empty, build = 55, 5 << 20
+	const small, build, big = 55, 5 << 20, 7 << 20
 	clock := &fakeClock{at: time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)}
 	root := t.TempDir()
-	for at := range empty {
-		mkdirFixture(t, filepath.Join(root, "scratch", fmt.Sprintf("empty-%02d", at)))
+	var largestSmall int64
+	for at := range small {
+		path := filepath.Join(root, "scratch", fmt.Sprintf("small-%02d", at), "one")
+		sizedFile(t, path, 1, clock.at.Add(-2*time.Hour))
+		largestSmall = max(largestSmall, allocatedWalkFileBytes(t, path))
 	}
 	cache := filepath.Join(root, "go", "build")
-	sizedFile(t, filepath.Join(cache, "ab", "abcdef-a"), build, clock.at.Add(-2*time.Hour))
+	buildFile := filepath.Join(cache, "ab", "abcdef-a")
+	sizedFile(t, buildFile, build, clock.at.Add(-2*time.Hour))
+	cached := filepath.Join(root, "scratch", "cache")
+	mkdirFixture(t, cached)
+	mod := filepath.Join(root, "go", "mod")
+	modFile := filepath.Join(mod, "module")
+	sizedFile(t, modFile, big, clock.at.Add(-2*time.Hour))
+	buildBytes, modBytes := allocatedWalkFileBytes(t, buildFile), allocatedWalkFileBytes(t, modFile)
+	if modBytes <= largestSmall {
+		t.Fatalf("the modules allocate %d B, want more than the largest small fixture's %d B", modBytes, largestSmall)
+	}
 	tr := newTrimFixture(t, 0).trimmer()
-	tr.volumeRoot, tr.now = root, clock.now
+	tr.volumeRoot, tr.roots, tr.now = root, rebasedRoots(root), clock.now
 
 	report := tr.report(context.Background(), sweepOutcome{reason: "the sweep this walk's report goes with"})
 
-	var want []string
-	for at := range shimwire.VolumeReportSizes - 1 {
-		want = append(want, filepath.Join(root, "scratch", fmt.Sprintf("empty-%02d", at)))
+	want := []string{cache, cached, mod}
+	for at := range shimwire.VolumeReportSizes - len(want) {
+		want = append(want, filepath.Join(root, "scratch", fmt.Sprintf("small-%02d", at)))
 	}
-	want = append(want, cache)
 	if got := pathsOf(tr.walk.Sizes); !slices.Equal(got, want) {
-		t.Errorf("the walk the trimmer keeps for the hour holds %d sizes:\n%v\nwant the build cache and the first %d empty directories, in walk order:\n%v",
-			len(got), got, shimwire.VolumeReportSizes-1, want)
+		t.Errorf("the walk the trimmer keeps for the hour holds %d sizes:\n%v\nwant what a sweep can free, the empty one too, the largest of the others and the first small ones, in walk order:\n%v",
+			len(got), got, want)
 	}
-	if got := pathsOf(report.Sizes); !slices.Equal(got, want) || report.SizesOmitted != empty+1-shimwire.VolumeReportSizes {
-		t.Errorf("the report carries\n%v\nand counts %d left out, want\n%v\nand %d", got, report.SizesOmitted, want, empty+1-shimwire.VolumeReportSizes)
+	if got := pathsOf(report.Sizes); !slices.Equal(got, want) || report.SizesOmitted != small+3-shimwire.VolumeReportSizes {
+		t.Errorf("the report carries\n%v\nand counts %d left out, want\n%v\nand %d", got, report.SizesOmitted, want, small+3-shimwire.VolumeReportSizes)
 	}
-	if last := report.Sizes[len(report.Sizes)-1]; last.Bytes != build {
-		t.Errorf("the report carries the build cache at %d bytes, want %d", last.Bytes, build)
+	if report.Sizes[0].Bytes != buildBytes || report.Sizes[2].Bytes != modBytes {
+		t.Errorf("the report carries the build cache at %d bytes and the modules at %d, want %d and %d allocated bytes", report.Sizes[0].Bytes, report.Sizes[2].Bytes, buildBytes, modBytes)
 	}
 }
 
 //nolint:paralleltest // it measures the whole process's heap, which parallel tests allocate on.
 func TestTheSizeWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
-	const names, sample, bound = 20000, 2000, 1 << 20
+	t.Run("single links", func(t *testing.T) {
+		checkSizeWalkHeap(t, 20000, false)
+	})
+	t.Run("small hard links", func(t *testing.T) {
+		checkSizeWalkHeap(t, 50000, true)
+	})
+}
+
+func checkSizeWalkHeap(t *testing.T, names int, hardLinked bool) {
+	t.Helper()
+	const sample, bound = 2000, 1 << 20
 	dir := t.TempDir()
 	wide := filepath.Join(dir, "target", "wide")
 	mkdirFixture(t, wide)
+	links := filepath.Join(dir, "links")
+	if hardLinked {
+		mkdirFixture(t, links)
+	}
+	name := func(at int) string {
+		return filepath.Join(wide, fmt.Sprintf("%05d", at)+strings.Repeat("n", 195))
+	}
 	for at := range names {
-		if err := os.WriteFile(filepath.Join(wide, fmt.Sprintf("%05d", at)+strings.Repeat("n", 195)), []byte("x"), 0o644); err != nil {
+		path := name(at)
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		if hardLinked {
+			if err := os.Link(path, filepath.Join(links, filepath.Base(path))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	filesystem, err := os.Open(wide)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncErr := unix.Syncfs(int(filesystem.Fd()))
+	_ = filesystem.Close()
+	if syncErr != nil {
+		t.Fatal(syncErr)
+	}
+	var allocated int64
+	for at := range names {
+		allocated += allocatedWalkFileBytes(t, name(at))
 	}
 	held, err := openVolumeDir(dir)
 	if err != nil {
@@ -932,21 +1778,23 @@ func TestTheSizeWalkHoldsABatchOfALevelsNamesAndNotAllOfThem(t *testing.T) {
 	}
 	before := live()
 	asked, peak := 0, before
-	ctx := askedContext{Context: context.Background(), asked: func() {
+	ctx := walkTurn{Context: askedContext{Context: context.Background(), asked: func() {
 		asked++
 		if asked%sample == 0 {
 			peak = max(peak, live())
 		}
-	}}
+	}}}
 	out := measureTree(ctx, held, "target", time.Now())
-	if out.unread != "" || out.refused != 0 || out.cut || out.size.Bytes != names {
-		t.Fatalf("the walk read %+v, want the %d bytes of the %d files whole", out, names, names)
+	if out.unread != "" || out.refused != 0 || out.cut || out.size.Bytes != allocated {
+		t.Fatalf("the walk read %+v, want the %d allocated bytes of the %d files whole", out, allocated, names)
 	}
 	if asked != names+1 {
 		t.Fatalf("the walk asked its context %d times, want once for the directory and once for each of its %d names", asked, names)
 	}
-	if rise := peak - before; rise > bound {
-		t.Errorf("the live heap rose %d bytes over the walk of a directory of %d names, want no more than %d: the walk held the level whole", rise, names, bound)
+	rise := peak - before
+	t.Logf("heap walk sampled %d names, peak live heap rose %d bytes", names, rise)
+	if rise > bound {
+		t.Errorf("the live heap rose %d bytes over the walk of a directory of %d names, want no more than %d", rise, names, bound)
 	}
 }
 
@@ -974,12 +1822,12 @@ func TestAFileBesideTheDirectoriesOfAChildIsASizeOfItsOwn(t *testing.T) {
 
 	walk := walkOf(root, clock, &fakeTicks{}, measureTree).run(context.Background())
 
-	want := []string{image, filepath.Join(root, "scratch", "tmp")}
+	want := []string{filepath.Join(root, "scratch", "tmp"), image}
 	if got := pathsOf(walk.Sizes); !slices.Equal(got, want) {
 		t.Fatalf("the walk measured %v, want %v: the file beside the directory, and no size for the link, which holds no bytes", got, want)
 	}
-	if walk.Sizes[0].Bytes != big || walk.Sizes[0].BytesOverHour != big {
-		t.Errorf("the walk measured %s as %+v, want its %d bytes, all older than an hour", image, walk.Sizes[0], big)
+	if allocated := allocatedWalkFileBytes(t, image); walk.Sizes[1].Bytes != allocated || walk.Sizes[1].BytesOverHour != allocated {
+		t.Errorf("the walk measured %s as %+v, want its %d allocated bytes, all older than an hour", image, walk.Sizes[1], allocated)
 	}
 	if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || !entry.Type().IsRegular() {
@@ -1007,10 +1855,13 @@ func TestTheWalkDescendsNoDeeperThanItsDepthAndCountsTheRestRefused(t *testing.T
 	root := t.TempDir()
 	target := filepath.Join(root, "scratch", "deep")
 	chain := target
+	var reachedBytes int64
 	for level := 1; level <= volumeWalkDepth+1; level++ {
 		chain = filepath.Join(chain, fmt.Sprintf("d%02d", level))
 		if level == volumeWalkDepth {
-			sizedFile(t, filepath.Join(chain, "reached"), reached, clock.at.Add(-2*time.Hour))
+			path := filepath.Join(chain, "reached")
+			sizedFile(t, path, reached, clock.at.Add(-2*time.Hour))
+			reachedBytes = allocatedWalkFileBytes(t, path)
 		}
 	}
 	sizedFile(t, filepath.Join(chain, "past"), past, clock.at.Add(-2*time.Hour))
@@ -1025,8 +1876,8 @@ func TestTheWalkDescendsNoDeeperThanItsDepthAndCountsTheRestRefused(t *testing.T
 		t.Fatalf("the walk did not measure %s: %+v", target, walk.Sizes)
 	}
 	size := walk.Sizes[at]
-	if size.Bytes != reached {
-		t.Errorf("the walk measured %d bytes under the chain, want the %d of the file at the deepest level it opens and not the %d past it", size.Bytes, reached, past)
+	if size.Bytes != reachedBytes {
+		t.Errorf("the walk measured %d bytes under the chain, want the %d allocated by the file at the deepest level it opens", size.Bytes, reachedBytes)
 	}
 	if want := refusedPath(target, fmt.Sprintf("d%02d", volumeWalkDepth+1), volumeWalkDepth+1); size.Refused != want || size.Refusals != 1 {
 		t.Errorf("the walk names %q with %d refusals, want %q and 1: the directory past its depth, by its name and depth", size.Refused, size.Refusals, want)

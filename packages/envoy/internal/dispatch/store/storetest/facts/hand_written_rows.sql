@@ -4,7 +4,9 @@
 -- server or a migration writes. To load it again replaces it.
 --
 -- A statement that names node_kind says itself which node its row has, and each insert of the server
--- does. Its rows stay as they are, so a server that forgets a node is not hidden.
+-- does. Its rows stay as they are, so a server that forgets a node is not hidden. So do a comment that
+-- a message was moved to and a direct post: the server's pass gives the first its node, and the node of
+-- a direct post names its two parties, which a hand-written row does not say.
 --
 -- The facts name no event (source_event 0), and the links in a row's words are not among them.
 
@@ -166,6 +168,14 @@ begin
   from by_hand.answer_of(p_state, p_answer, p_resolution) given;
 end $$;
 
+-- The text of a bulk insert grows with its rows, so one trigger reads it once for each statement and
+-- the triggers of the rows read the answer.
+create function by_hand.read_statement() returns trigger language plpgsql as $$
+begin
+  perform set_config('by_hand.statement_names_node_kind', (current_query() ~* '\mnode_kind\M')::text, true);
+  return null;
+end $$;
+
 create function by_hand.give_facts() returns trigger language plpgsql as $$
 declare
   item text := case tg_table_name when 'comments' then 'comment' else 'ask' end;
@@ -175,7 +185,7 @@ declare
   author record;
   asker jsonb;
 begin
-  if current_query() ~* '\mnode_kind\M' then return new; end if;
+  if current_setting('by_hand.statement_names_node_kind')::boolean then return new; end if;
   if tg_table_name = 'ask_followers' then
     select node.made_by into asker from public.graph_nodes node where node.kind = 'ask' and node.id = new.ask_id::text;
     if not found or octet_length(new.session_id) > 1024
@@ -191,6 +201,7 @@ begin
     new.node_address := new.ask_id::text;
     return new;
   end if;
+  if item = 'comment' and (to_jsonb(new) ->> 'moved' = 'true' or to_jsonb(new) ->> 'direct_session_id' is not null) then return new; end if;
   if exists (select from public.graph_nodes node where node.kind = item and node.id = new.id::text) then return new; end if;
   if item = 'ask' then block := new.block_artifact_id; end if;
   documents := by_hand.documents_of(new.anchor, new.artifact_id, block);
@@ -209,6 +220,9 @@ begin
   return new;
 end $$;
 
+create trigger hand_written_statement before insert on public.comments for each statement execute function by_hand.read_statement();
+create trigger hand_written_statement before insert on public.asks for each statement execute function by_hand.read_statement();
+create trigger hand_written_statement before insert on public.ask_followers for each statement execute function by_hand.read_statement();
 create trigger hand_written_facts before insert on public.comments for each row when (new.node_kind is null) execute function by_hand.give_facts();
 create trigger hand_written_facts before insert on public.asks for each row when (new.node_kind is null) execute function by_hand.give_facts();
 create trigger hand_written_facts before insert on public.ask_followers for each row when (new.node_kind is null) execute function by_hand.give_facts();

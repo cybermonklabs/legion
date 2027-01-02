@@ -76,18 +76,18 @@ func requireNoRouteOrCommandWritesAType(t *testing.T) {
 	if len(tableV2.Items) == 0 {
 		t.Fatal("the /api/v2 route index lists no route, so its check below reads nothing")
 	}
-	for _, route := range tableV2.Items {
+	for _, route := range table.Routes {
 		if namesAType(route.Path) && route.Method != "GET" {
 			t.Errorf("%s %s addresses a type node and writes; no route creates, retitles or deletes one", route.Method, route.Path)
 		}
 	}
 	schemaRoutes := 0
-	for _, route := range table.Routes {
+	for _, route := range tableV2.Items {
 		names := namesAType(route.Path)
 		if names && route.Method != "GET" {
 			t.Errorf("%s %s addresses a type node and writes; no route creates, retitles or deletes one", route.Method, route.Path)
 		}
-		if route.Path == "/api/v1/schema/blocks" {
+		if route.Path == "/api/v2/block-schema" {
 			schemaRoutes++
 			if route.Method != "GET" || route.Auth != "public" {
 				t.Errorf("the block schema route is %s %s (%s), want a public GET", route.Method, route.Path, route.Auth)
@@ -95,7 +95,7 @@ func requireNoRouteOrCommandWritesAType(t *testing.T) {
 		}
 	}
 	if schemaRoutes != 1 {
-		t.Errorf("the route table holds %d rows for /api/v1/schema/blocks, want exactly the one that serves it", schemaRoutes)
+		t.Errorf("the route table holds %d rows for /api/v2/block-schema, want exactly the one that serves it", schemaRoutes)
 	}
 	for _, command := range subcommands {
 		if namesAType(command.name) {
@@ -252,17 +252,17 @@ func writeStampedPointer(t *testing.T, ctx context.Context, pool *store.Pool, do
 	defer tx.Rollback(ctx)
 	var nodes []graphstore.Node
 	tuples := []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: task, Kind: "serves", ToKind: refs.BlockNodeKind, ToID: requirement,
+		FromKind: refs.BlockNodeKind, FromID: task, Kind: graphstore.LinkServes, ToKind: refs.BlockNodeKind, ToID: requirement,
 		At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}
 	for _, block := range []string{requirement, task} {
 		nodes = append(nodes, graphstore.Node{
-			Kind: refs.BlockNodeKind, ID: block, Supertag: refs.BlockNodeKind,
+			Type: graphstore.TypeBlock, ID: block,
 			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			MadeAt: at, MadeBy: writer, SourceEvent: graphstore.NoEvent,
 		})
 		tuples = append(tuples, graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: block, Kind: refs.TupleInDocument, ToKind: "artifact", ToID: document.refKey,
+			FromKind: refs.BlockNodeKind, FromID: block, Kind: graphstore.LinkInDocument, ToKind: "artifact", ToID: document.refKey,
 			At: at, Who: writer, SourceEvent: graphstore.NoEvent, Asserted: true,
 		})
 	}

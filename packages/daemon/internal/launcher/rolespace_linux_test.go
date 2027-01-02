@@ -185,9 +185,30 @@ func TestAFailedLookLosesNothingThatACommandLeft(t *testing.T) {
 	defer agent.close()
 	file := filepath.Join(t.TempDir(), "left")
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	ended := make(chan error, 1)
 	go func() { ended <- r.m.Run(ctx, roleCommand{Generation: 1, Argv: leaves(file)}) }()
 	job := left(t, file)
+	t.Cleanup(func() {
+		stopped := r.stop(1)
+		if gone := job.gone(); !stopped.OK || !stopped.ScopeEnded || gone != "yes" {
+			t.Errorf("the stop of the run was answered %+v, and what its command left is gone: %s, want the proof and yes", stopped, gone)
+		}
+	})
+	r.m.mu.Lock()
+	agentSpace := r.m.child.space
+	agentHeld := agentSpace != nil && r.m.spaces[agentSpace] && agentSpace.user != nil
+	var commandSpace *roleSpace
+	for space := range r.m.spaces {
+		if space != agentSpace && space.user != nil {
+			commandSpace = space
+		}
+	}
+	held := len(r.m.spaces)
+	r.m.mu.Unlock()
+	if held != 2 || !agentHeld || commandSpace == nil {
+		t.Fatalf("before lowering the file limit: %d namespaces, agent held %t, command held %t, want both held", held, agentHeld, commandSpace != nil)
+	}
 	var files syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
 		t.Fatal(err)
@@ -195,21 +216,25 @@ func TestAFailedLookLosesNothingThatACommandLeft(t *testing.T) {
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &syscall.Rlimit{Cur: 0, Max: files.Max}); err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files) }()
+	r.m.mu.Lock()
+	_, lookErr := r.m.guard.within([]*roleSpace{commandSpace})
+	r.m.mu.Unlock()
 	cancel()
 	err = testwait.Receive(t, "the end of the command", ended)
 	alive, agentAlive := job.alive(), agent.alive()
 	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
 		t.Fatal(err)
 	}
+	var pathErr *os.PathError
+	if !errors.Is(lookErr, syscall.EMFILE) || !errors.As(lookErr, &pathErr) || pathErr.Path != "/proc" {
+		t.Fatalf("look for the command's processes returned %v, want EMFILE from /proc", lookErr)
+	}
 	if err == nil || alive != "yes" {
 		t.Fatalf("the command ended with %v and what it left is alive: %s, want an error and yes: the case needs both", err, alive)
 	}
 	if agentAlive != "yes" {
 		t.Errorf("the agent is alive after the end of the command: %s, want yes", agentAlive)
-	}
-	stopped := r.stop(1)
-	if gone := job.gone(); !stopped.OK || !stopped.ScopeEnded || gone != "yes" {
-		t.Errorf("the stop of the run was answered %+v, and what its command left is gone: %s, want the proof and yes", stopped, gone)
 	}
 }
 
@@ -296,8 +321,8 @@ func TestACommandWhoseNamespaceIsNotHeldIsNotForgotten(t *testing.T) {
 	if err := r.m.beginScope(1); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.m.Run(t.Context(), roleCommand{Generation: 1, Argv: leaves(file)}); !errors.Is(err, syscall.EMFILE) {
-		t.Errorf("the command ended with %v, want that its namespace was not held", err)
+	if err := r.m.Run(t.Context(), roleCommand{Generation: 1, Argv: leaves(file)}); !errors.Is(err, syscall.EMFILE) || !errors.Is(err, errCommandLeft) {
+		t.Errorf("the command ended with %v, want that its namespace was not held and that it is left", err)
 	}
 	stopped, next := r.stop(1), r.start(2, "/bin/sleep", "600")
 	if alive := job.alive(); alive == "yes" && (stopped.OK || next.OK) {

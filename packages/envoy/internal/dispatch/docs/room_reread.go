@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomwork"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -25,6 +25,8 @@ const (
 	issueWorkPlaces    = 24
 )
 
+var roomRereadRetry = retry.Backoff{Base: 250 * time.Millisecond, Cap: 2 * time.Second}
+
 const currentRoomsStatement = `
 	select room.id::text,
 	       a.id is not null
@@ -34,7 +36,8 @@ const currentRoomsStatement = `
 	       coalesce(checkpoint.ceiling, (select max(u.version) from doc_updates u where u.artifact_id = room.id), 0),
 	       coalesce(state.generation, 0),
 	       coalesce(state.owner::text, ''),
-	       coalesce(state.owner_fence, 0)
+	       coalesce(state.owner_fence, 0),
+	       coalesce((select min(u.version) from doc_updates u where u.artifact_id = room.id), 0)
 	from unnest($1::uuid[]) as room(id)
 	left join artifacts a on a.id = room.id
 	left join issues i on i.key = a.issue_key
@@ -46,6 +49,7 @@ type currentRoom struct {
 	stands  bool
 	open    bool
 	history historyHead
+	oldest  int64
 }
 
 type roomWorkKey struct {
@@ -56,6 +60,7 @@ type roomWorkKey struct {
 type roomWork struct {
 	removed bool
 	behind  bool
+	folded  bool
 	head    int64
 	read    issueRead
 }
@@ -64,6 +69,7 @@ func mergeRoomWork(waiting, next roomWork) roomWork {
 	merged := roomWork{
 		removed: waiting.removed || next.removed,
 		behind:  waiting.behind || next.behind,
+		folded:  waiting.folded || next.folded,
 		head:    max(waiting.head, next.head),
 		read:    waiting.read,
 	}
@@ -89,32 +95,50 @@ func newRoomReread(service *Service) *roomReread {
 		keeper:  newRoomKeeper(service),
 		locks:   newRoomLockWaits(service.store),
 	}
-	limit := math.MaxInt
-	if service.roomCap <= math.MaxInt-issueWorkPlaces {
-		limit = max(roomWorkLimit, service.roomCap+issueWorkPlaces)
-	}
-	r.work = roomwork.New(limit, mergeRoomWork, r.perform)
+	openAtMost := int(service.roomSlots.limit / roomHeapFixed)
+	r.work = roomwork.New(max(roomWorkLimit, openAtMost+issueWorkPlaces), mergeRoomWork, r.perform)
 	return r
 }
 
 func (r *roomReread) start() (run func(ctx context.Context)) {
 	r.started.Store(true)
 	ticker := clock.NewTicker(r.service.clock, roomRereadInterval, false)
+	reread := r.service.roomFaults.AroundReread(r.pass)
 	return func(ctx context.Context) {
 		defer ticker.Stop()
 		var working sync.WaitGroup
 		defer working.Wait()
 		working.Go(func() { r.work.Run(ctx) })
 		working.Go(func() { r.keeper.run(poolguard.ForConcurrentWorker(ctx)) })
+		failures, stop := 0, func() bool { return true }
+		var again <-chan time.Time
+		pass := func() {
+			stop()
+			again = nil
+			err := reread(ctx)
+			if err == nil || ctx.Err() != nil {
+				failures = 0
+				return
+			}
+			failures++
+			wait := roomRereadRetry.Ceiling(failures)
+			r.service.log().Error("dispatch: reread the stored state of this process's document rooms", "error", err, "next_try_in", wait)
+			timer := r.service.clock.NewTimer(wait)
+			again, stop = timer.C(), timer.Stop
+		}
+		tick := r.service.roomFaults.AroundRereadTick(pass)
+		defer func() { stop() }()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-r.asked:
-				r.pass(ctx)
+				pass()
+			case <-again:
+				pass()
 			case <-ticker.C():
 				ticker.Took()
-				r.pass(ctx)
+				tick()
 				ticker.Next()
 			}
 		}
@@ -142,18 +166,12 @@ func (r *roomReread) put(key roomWorkKey, work roomWork) {
 	}
 }
 
-func (r *roomReread) pass(ctx context.Context) {
+func (r *roomReread) pass(ctx context.Context) error {
 	service := r.service
-	if service.roomFaults.RereadOff() {
-		return
-	}
 	started := time.Now()
 	rooms, err := service.readCurrentRooms(ctx, service.store.Pool, service.currentRoomNames())
 	if err != nil {
-		if ctx.Err() == nil {
-			service.log().Error("dispatch: reread the stored state of this process's document rooms; the next interval tries again", "error", err)
-		}
-		return
+		return err
 	}
 	r.keeper.reread(slices.Clone(rooms))
 	for _, room := range rooms {
@@ -162,9 +180,10 @@ func (r *roomReread) pass(ctx context.Context) {
 			continue
 		}
 		if err := r.work.PutWait(ctx, roomWorkKey{room: room.Room}, work); err != nil {
-			return
+			return err
 		}
 	}
+	return nil
 }
 
 func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room string, issue issueRead) (read issueRead, gone bool, err error) {
@@ -175,7 +194,8 @@ func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room strin
 	rooms, err := r.service.readCurrentRooms(ctx, q, []string{room})
 	if err != nil {
 		if ctx.Err() == nil {
-			r.service.log().Warn("dispatch: reread a document's stored state as its room loads; the next interval tries again", "room", room, "error", err)
+			r.service.log().Warn("dispatch: reread a document's stored state as its room loads; a reread of every room follows", "room", room, "error", err)
+			r.ask()
 		}
 		return issue, false, nil
 	}
@@ -207,6 +227,9 @@ func (r *roomReread) perform(ctx context.Context, key roomWorkKey, work roomWork
 	if work.behind {
 		service.noteOwnedUpdates(key.room, work.head)
 		service.catchUps.catchUpFor(ctx, key.room, catchUpSwept)
+	}
+	if work.folded {
+		service.reviseRoomCharge(ctx, key.room)
 	}
 	if work.removed {
 		service.documentRemoved(ctx, key.room)
@@ -323,11 +346,11 @@ func (s *Service) roomWorkOf(room currentRoom, started time.Time) (work roomWork
 	if !room.stands {
 		return roomWork{removed: true}, s.roomHeld(room.Room)
 	}
-	work = roomWork{behind: s.roomOff(room), head: room.history.head}
+	work = roomWork{behind: s.roomOff(room), folded: s.foldedSinceCharged(room.Room, room.oldest), head: room.history.head}
 	if read := (issueRead{open: room.open, at: started}); !s.recordStandingIssue(room.Room, read) {
 		work.read = read
 	}
-	return work, work.behind || !work.read.at.IsZero()
+	return work, work.behind || work.folded || !work.read.at.IsZero()
 }
 
 func (s *Service) recordStandingIssue(room string, read issueRead) (stands bool) {
@@ -387,7 +410,7 @@ func (s *Service) readCurrentRooms(ctx context.Context, q store.Queryer, names [
 	}
 	rooms, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (currentRoom, error) {
 		var room currentRoom
-		err := row.Scan(&room.Room, &room.stands, &room.open, &room.history.head, &room.history.generation, &room.Owner, &room.Fence)
+		err := row.Scan(&room.Room, &room.stands, &room.open, &room.history.head, &room.history.generation, &room.Owner, &room.Fence, &room.oldest)
 		return room, err
 	})
 	if err != nil {

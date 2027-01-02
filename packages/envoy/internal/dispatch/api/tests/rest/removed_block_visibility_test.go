@@ -55,7 +55,7 @@ func TestAPinnedReadOfABlockHiddenFromTheReaderAnswersWhatNobodyHolds(t *testing
 		values ($1::uuid, 'private', $2, 'paragraph', '', $3, 1, now())
 	`, issue.PrimaryArtifactID, refKey+"#private", privateText)
 	apitest.SeedExec(t, database, "the blocks' recorded texts", `
-		insert into document_block_texts (artifact_id, block_id, version, text) values
+		insert into document_block_texts (artifact_id, block_id, version, kept_text) values
 			($1::uuid, 'private', 1, $2), ($1::uuid, 'gone', 1, $3), ($1::uuid, 'gone', 2, null)
 	`, issue.PrimaryArtifactID, privateText, goneText)
 	tx, err := database.Pool.Begin(ctx)
@@ -65,9 +65,9 @@ func TestAPinnedReadOfABlockHiddenFromTheReaderAnswersWhatNobodyHolds(t *testing
 	defer tx.Rollback(ctx)
 	madeAt := time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx,
-		graphstore.Node{Kind: "block", ID: refKey + "#gone", Supertag: "block", State: graphstore.StateGone,
+		graphstore.Node{Type: graphstore.TypeBlock, ID: refKey + "#gone", State: graphstore.StateGone,
 			MadeAt: madeAt, MadeBy: author, SourceEvent: graphstore.NoEvent},
-		graphstore.Node{Kind: "block", ID: refKey + "#private", Supertag: "block", State: graphstore.StateLive,
+		graphstore.Node{Type: graphstore.TypeBlock, ID: refKey + "#private", State: graphstore.StateLive,
 			MadeAt: madeAt, MadeBy: author, SourceEvent: graphstore.NoEvent},
 	); err != nil {
 		t.Fatalf("write the private nodes: %v", err)

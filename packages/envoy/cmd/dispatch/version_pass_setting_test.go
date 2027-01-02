@@ -64,6 +64,7 @@ func seedVersionPassDocument(t *testing.T, database *store.Store, key string) {
 ')`, artifactID); err != nil {
 		t.Fatalf("seed %s's versions: %v", key, err)
 	}
+	storetest.MakeVersionWords(t, database)
 }
 
 func deltaVersions(t *testing.T, database *store.Store) []int {
@@ -257,7 +258,7 @@ func TestAServersVersionPassWaitsForASlotPastTheRolesDefault(t *testing.T) {
 	}
 	setBound := func(statement string) uint32 {
 		t.Helper()
-		conn, err := one.Pool.Acquire(ctx)
+		conn, err := one.Pool.AcquireJudged(ctx)
 		if err != nil {
 			t.Fatalf("take the pass's connection: %v", err)
 		}
@@ -265,7 +266,11 @@ func TestAServersVersionPassWaitsForASlotPastTheRolesDefault(t *testing.T) {
 		if _, err := conn.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
-		return conn.Conn().PgConn().PID()
+		var pid uint32
+		if err := conn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatalf("read the backend of the pass's connection: %v", err)
+		}
+		return pid
 	}
 
 	seedVersionPassDocument(t, database, "FREE")

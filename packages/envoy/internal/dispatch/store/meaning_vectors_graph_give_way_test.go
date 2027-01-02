@@ -22,7 +22,7 @@ import (
 // each in its last wait, behind a snapshot that a session of the test's own holds, and a third waits
 // for their memory. A migration of the first graph's table applies inside the runner's bounds. That
 // build alone ends, the third does not start in the memory it freed, and the second turns valid once
-// the snapshot goes. The next pass builds the other two.
+// the snapshot goes. The next pass builds the other two at once, so it may name them in either order.
 func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -57,15 +57,18 @@ func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 	if oid, _ := graphIndex(t, ctx, database, waiting); oid != 0 {
 		t.Errorf("%s started after a graph of its pass gave way", waiting.Index.Index)
 	}
-	if built, err := pass(); err != nil || !slices.Equal(built, []string{inTheWay.Index.Index, waiting.Index.Index}) {
+	built, err := pass()
+	slices.Sort(built)
+	if err != nil || !slices.Equal(built, []string{inTheWay.Index.Index, waiting.Index.Index}) {
 		t.Fatalf("the next pass built %v and answered %v, want %s and %s", built, err, inTheWay.Index.Index, waiting.Index.Index)
 	}
 }
 
 // TestNoGraphStartsAfterAGraphOfItsPassGaveWay: the pass is held in the launch of its second graph
 // while a migration cancels its first, so it has not yet read that give-way when the launch goes on:
-// once where the second graph stands built, so the pass goes on to launch the third, and once as the
-// launch writes the second graph's row, before its build. Neither starts another build, the third
+// once where the second graph stands built, so the pass goes on to launch the third, once as the
+// launch writes the second graph's row, before its build, and once after the launch, as the second
+// build's session takes its settings, before its statement. None starts another build, the third
 // graph gets no row, and the pass answers the give-way.
 func TestNoGraphStartsAfterAGraphOfItsPassGaveWay(t *testing.T) {
 	t.Parallel()
@@ -84,6 +87,9 @@ func TestNoGraphStartsAfterAGraphOfItsPassGaveWay(t *testing.T) {
 				return strings.Contains(query.SQL, "insert into public.index_build_declarations") && slices.Contains(query.Args, any(second.Index.Index))
 			}
 		}},
+		{"between a launch and its statement", false, func(MeaningGraphBuild) func(pgx.TraceQueryStartData) bool {
+			return func(query pgx.TraceQueryStartData) bool { return slices.Contains(query.Args, any("300MB")) }
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -93,7 +99,7 @@ func TestNoGraphStartsAfterAGraphOfItsPassGaveWay(t *testing.T) {
 			first := graphTestBuild(t, ctx, database, "gw_first", 20, 450, "")
 			second := graphTestBuild(t, ctx, database, "gw_second", 20, 300, "")
 			third := graphTestBuild(t, ctx, database, "gw_third", 20, 200, "")
-			budget := GraphBuildBudget{MemoryBytes: 1000 << 20, CPUs: 3, lockTimeout: time.Minute}
+			budget := GraphBuildBudget{MemoryBytes: 800 << 20, CPUs: 3, lockTimeout: time.Minute}
 			if row.built {
 				if built, err := database.runMeaningGraphBuilds(ctx, budget, awaiting(second)); err != nil || len(built) != 1 {
 					t.Fatalf("build %s before the pass: %v, %v", second.Index.Index, built, err)
@@ -118,13 +124,7 @@ func TestNoGraphStartsAfterAGraphOfItsPassGaveWay(t *testing.T) {
 			testwait.Receive(t, "the second graph's launch to reach its hold", gate.arrived)
 			pid := awaitIndexBuildPhase(t, database, first.Index.Index, "waiting for old snapshots")
 			migrateBesideOtherTask(t, database, "alter table gw_first add column give_way_test integer")
-			testwait.Until(t, "the first graph's session to end", func() (bool, bool) {
-				var stands bool
-				if err := database.Pool.QueryRow(ctx, "select exists (select from pg_stat_activity where pid = $1)", pid).Scan(&stands); err != nil {
-					t.Fatal(err)
-				}
-				return stands, !stands
-			})
+			waitForGoneBackend(t, database, pid, "the first graph's session has not ended")
 			if err := release(); err != nil {
 				t.Fatal(err)
 			}

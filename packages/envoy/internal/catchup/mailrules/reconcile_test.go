@@ -1,6 +1,9 @@
 package mailrules
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestTheCopyOfAListIsNeverBehindTheLog(t *testing.T) {
 	finished := ListEntry{LogID: "l", Number: 9, WriteID: "finished", Count: 2, Kind: "handover"}
@@ -255,6 +258,92 @@ func TestANewRecordsIdentityNotesAGapEvenWhenEveryAnswersNoList(t *testing.T) {
 	}
 }
 
+func TestARestoreOfTheRecordsIsNotedWithTheirNameAlone(t *testing.T) {
+	t.Parallel()
+	entry := ListEntry{LogID: "l", Number: 7, WriteID: "P", Count: 5, Kind: "list"}
+	for _, copied := range []struct {
+		name   string
+		list   *ListEntry
+		status string
+	}{{"a copy with a list", &entry, "take_over"}, {"a copy without a list", nil, "no_list"}} {
+		for _, noted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, noted=%t", copied.name, noted), func(t *testing.T) {
+				f := ReconcileFacts{LogID: "l", RecordLogID: "l", LogLast: 8, Finished: copied.list, Newest: copied.list, NewestRead: true, Fanout: LogPosition{"l", 8}, Copied: true, RestoreNoted: noted, BackupReached: true, RowKnown: true, AllSlicesPlaced: true, Now: 900000000}
+				got := ReconcileList(f)
+				if got.Status != copied.status || got.Gap == noted {
+					t.Fatalf("the gap for the restore belongs to the write that names the records: %+v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestANotedNumberSpeaksForItsOwnFindingAlone(t *testing.T) {
+	t.Parallel()
+	kept := ListEntry{LogID: "l", Number: 40, WriteID: "P", Count: 5, Kind: "list"}
+	wanted := &WholeWanted{Above: LogPosition{"l", 90}, Since: 7}
+	rowNames := func(number uint64) func(*ReconcileFacts) {
+		return func(f *ReconcileFacts) { f.Row, f.RowID = LogPosition{"l", number}, "gone" }
+	}
+	ages := func(f *ReconcileFacts) {
+		f.Row, f.RowID, f.RowExpired, f.AtFinished = LogPosition{"l", 40}, "P", true, nil
+	}
+	standsAgainAt := func(number uint64) func(*ReconcileFacts) {
+		return func(f *ReconcileFacts) {
+			again := kept
+			again.Number = number
+			f.Newest, f.AtRow, f.Row, f.RowID, f.WholeWanted = &again, &again, LogPosition{"l", number}, "P", wanted
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		lost, again uint64
+		set         func(*ReconcileFacts)
+		status      string
+		gap         bool
+		since       int64
+		seen        [2]uint64
+	}{
+		{"the row names the noted number and the copy is older", 90, 0, rowNames(90), "take", false, 0, [2]uint64{}},
+		{"the row names a number that only the mark names", 0, 0, func(f *ReconcileFacts) {
+			f.Row, f.RowID, f.WholeWanted = LogPosition{"l", 90}, "gone", wanted
+		}, "take", true, 640800000, [2]uint64{90, 0}},
+		{"the row names a lost list and a program a higher one", 0, 0, func(f *ReconcileFacts) {
+			f.Row, f.RowID, f.Base, f.BaseWrite = LogPosition{"l", 90}, "gone", &LogPosition{"l", 95}, "R"
+		}, "no_list", true, 640800000, [2]uint64{90, 0}},
+		{"a program names the noted number", 90, 90, func(f *ReconcileFacts) {
+			f.Row, f.RowID, f.WholeWanted, f.Base, f.BaseWrite = LogPosition{"l", 90}, "gone", wanted, &LogPosition{"l", 90}, "R"
+		}, "no_list", true, 640800000, [2]uint64{}},
+		{"the row names a higher number", 90, 0, rowNames(91), "take", true, 640800000, [2]uint64{91, 0}},
+		{"the row names a number and only a list that stood again is noted", 0, 95, rowNames(90), "take", true, 640800000, [2]uint64{90, 0}},
+		{"the list of the noted number left the log by its age and the copy is older", 40, 0, ages, "no_list", false, 0, [2]uint64{}},
+		{"a later list left the log by its age", 30, 95, ages, "no_list", true, 640800000, [2]uint64{40, 0}},
+		{"the list stands again at the noted number and the copy is older", 90, 70, standsAgainAt(70), "take_over", false, 0, [2]uint64{}},
+		{"the list stands again higher than before", 90, 70, standsAgainAt(75), "take_over", true, 640800000, [2]uint64{0, 75}},
+		{"the list stands again below a number that the row showed", 90, 0, standsAgainAt(70), "take_over", true, 640800000, [2]uint64{0, 70}},
+		{"a program's list ends the mark of a noted number", 90, 90, func(f *ReconcileFacts) {
+			f.Newest, f.WholeWanted, f.ProgramList = &ListEntry{LogID: "l", Number: 96, WriteID: "S", Count: 8, Kind: "list"}, wanted, true
+		}, "take_over", true, 7, [2]uint64{}},
+		{"a program names a list that was lost below a noted number", 90, 90, func(f *ReconcileFacts) {
+			inForce := ListEntry{LogID: "l", Number: 95, WriteID: "Q", Count: 7, Kind: "list"}
+			f.Finished, f.Newest, f.AtFinished, f.AtRow, f.Row, f.RowID = &inForce, &inForce, &inForce, &inForce, LogPosition{"l", 95}, "Q"
+			f.Base, f.BaseWrite, f.AtBase = &LogPosition{"l", 80}, "R", &ListBaseRead{LogID: "l", Number: 80, First: 1, Leader: true, NothingForTenMinutes: true}
+		}, "take", true, 640800000, [2]uint64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ReconcileFacts{LogID: "l", RecordLogID: "l", LogLast: 99, Finished: &kept, AtFinished: &kept, NewestRead: true, Fanout: LogPosition{"l", 99}, Copied: true, RecordsCurrent: true, RowKnown: true, AllSlicesPlaced: true, Now: 900000000, NotedListLost: tc.lost, NotedListAgain: tc.again}
+			tc.set(&f)
+			got := ReconcileList(f)
+			if got.Status != tc.status || got.Gap != tc.gap || got.GapSince != tc.since || [2]uint64{got.NotedListLost, got.NotedListAgain} != tc.seen {
+				t.Fatalf("got %+v", got)
+			}
+			if f.RowID == "gone" && f.Base == nil && (got.WholeWanted == nil || got.WholeWanted.Above != f.Row) {
+				t.Fatalf("whoever finds a noted loss still asks for the whole list: %+v", got)
+			}
+		})
+	}
+}
+
 func TestARowLostWithBothStoresAsksForEachList(t *testing.T) {
 	got := ReconcileList(ReconcileFacts{LogID: "new", RecordLogID: "old", LogLast: 9, NewestRead: true, Row: LogPosition{"new", 7}, RowID: "gone", Fanout: LogPosition{"new", 8}, BackupReached: true, BothStoresChanged: true, RowKnown: true, AllSlicesPlaced: true, Now: 900000000})
 	if got.Status != "no_list" || got.Entry != nil || !got.Gap || got.GapSince != 640800000 || !got.OpenStart || got.WholeWanted == nil || !got.WholeWanted.Every || got.WholeWanted.Since != 900000000 {
@@ -278,12 +367,26 @@ func TestEveryReconciliationGapKeepsItsContractStart(t *testing.T) {
 		{"records restored", func(f *ReconcileFacts) {
 			f.RecordsCurrent = false
 		}, 640800000, true},
+		{"records restored, and it is known since when they lack something", func(f *ReconcileFacts) {
+			f.RecordsCurrent, f.RecordsLostAt = false, 800000000
+		}, 800000000, false},
+		{"records restored since a known time, and nobody has the list", func(f *ReconcileFacts) {
+			f.RecordsCurrent, f.RecordsLostAt, f.Finished, f.Newest, f.AtFinished = false, 800000000, nil, nil, nil
+		}, 800000000, false},
 		{"both stores restored", func(f *ReconcileFacts) {
 			f.BothStoresChanged, f.RecordsCurrent, f.RecordLogID, f.Finished = true, false, "old", &old
 		}, 640800000, true},
 		{"previous log retained entry", func(f *ReconcileFacts) {
-			f.RecordLogID, f.PreviousLogID, f.Finished = "old", "old", &old
+			f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = "old", "old", &old, old.Number
 		}, 123, false},
+		{"previous log lost entry", func(f *ReconcileFacts) {
+			f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = "old", "old", &old, old.Number-1
+		}, 123, true},
+		{"previous log lost renewal", func(f *ReconcileFacts) {
+			renewed := old
+			renewed.FirstNumber, renewed.FirstWrite = 3, "first"
+			f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = "old", "old", &renewed, old.Number-1
+		}, 123, true},
 		{"older log retained entry", func(f *ReconcileFacts) {
 			f.RecordLogID, f.PreviousLogID, f.Finished = "old", "intermediate", &old
 		}, 640800000, true},
@@ -291,14 +394,14 @@ func TestEveryReconciliationGapKeepsItsContractStart(t *testing.T) {
 			f.Newest, f.AtFinished, f.LogLast, f.Fanout = nil, nil, 12, LogPosition{"l", 12}
 		}, 640800000, true},
 		{"records and previous log", func(f *ReconcileFacts) {
-			f.RecordsCurrent, f.RecordLogID, f.PreviousLogID, f.Finished = false, "old", "old", &old
+			f.RecordsCurrent, f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = false, "old", "old", &old, old.Number
 			f.LogLossAt = 800000000
 		}, 640800000, true},
 		{"earlier log and records", func(f *ReconcileFacts) {
-			f.RecordsCurrent, f.RecordLogID, f.PreviousLogID, f.Finished = false, "old", "old", &old
+			f.RecordsCurrent, f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = false, "old", "old", &old, old.Number
 		}, 123, true},
 		{"implausible start and previous log", func(f *ReconcileFacts) {
-			f.RecordLogID, f.PreviousLogID, f.Finished = "old", "old", &old
+			f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = "old", "old", &old, old.Number
 			f.Base, f.Start = &LogPosition{"l", 1000041}, true
 		}, 123, true},
 	} {
@@ -410,7 +513,7 @@ func TestATakenOverIdentityJudgesItsBaseOnlyAfterAdoption(t *testing.T) {
 	finished := ListEntry{LogID: "old", Number: 10, WriteID: "kept", Count: 2, Kind: "list"}
 	retained := finished
 	retained.LogID = "l"
-	f := ReconcileFacts{LogID: "l", RecordLogID: "old", PreviousLogID: "old", LogLossAt: 800000000, Finished: &finished, AtFinished: &retained, NewestRead: true, RowKnown: true, AllSlicesPlaced: true, RecordsCurrent: true, LogLast: 40, Now: 900000000, Base: &LogPosition{"l", 7}, BaseWrite: "lost", AtBase: &ListBaseRead{LogID: "l", Number: 7, First: 1, Leader: true, NothingForTenMinutes: true}}
+	f := ReconcileFacts{LogID: "l", RecordLogID: "old", PreviousLogID: "old", Through: 10, LogLossAt: 800000000, Finished: &finished, AtFinished: &retained, NewestRead: true, RowKnown: true, AllSlicesPlaced: true, RecordsCurrent: true, LogLast: 40, Now: 900000000, Base: &LogPosition{"l", 7}, BaseWrite: "lost", AtBase: &ListBaseRead{LogID: "l", Number: 7, First: 1, Leader: true, NothingForTenMinutes: true}}
 	first := ReconcileList(f)
 	if first.Status != "take_over" || first.BaseLost || !first.Gap || first.GapSince != 800000000 || first.OpenStart || first.Entry == nil {
 		t.Fatalf("identity adoption also reported its unjudged base: %+v", first)

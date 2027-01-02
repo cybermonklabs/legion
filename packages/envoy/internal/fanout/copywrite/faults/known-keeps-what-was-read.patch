@@ -1,11 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -153,7 +153,7 @@
- 	if len(s.queue) > 0 {
- 		return false
- 	}
--	s.position, s.held = position{seq: seq, at: at, known: seq, unread: seq}, false
-+	s.position, s.held = position{seq: seq, at: at, known: seq, unread: seq, read: slices.DeleteFunc(s.read, func(e Result) bool { return e.Answer.Seq <= seq })}, false
- 	return true
+@@ -204,7 +204,9 @@
+ 		if seq == s.seq {
+ 			condition = s.condition
+ 		}
++		read := slices.DeleteFunc(s.read, func(e Result) bool { return e.Answer.Seq <= seq })
+ 		s.position = knownAt(seq, condition, at)
++		s.read = read
+ 	})
  }
  

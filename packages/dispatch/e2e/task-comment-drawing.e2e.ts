@@ -121,6 +121,15 @@ import { htmlOccurrences, treeDifferences } from "./task-drawing/trees";
 import { type Browser, expect, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
+// Queue the longest row first so it runs alongside the shorter rows.
+// SLOW(>=2s): a target document, a citing document whose three blocks the test hook cuts, two asks
+test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, keeps the comment's node and draws it", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  await excerptKeptRow(browser, testInfo);
+});
+
 // SLOW(>=2s): fourteen documents written through the published write or the test hook, each
 test("task drawing/live: the live editor hides only the task form's comment and keeps its box, state, block, tree and selection", async ({
   browser,
@@ -593,22 +602,20 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
   }
   const broadcast = written.find(({ kind }) => kind === "broadcast")?.id;
   if (broadcast === undefined) throw new Error("seedBodies wrote no broadcast");
-  const turns = written
-    .filter(({ kind }) => kind !== "broadcast")
-    .map(({ id, kind }) => `${kind}:${id}`);
+  const posts = written.filter(({ kind }) => kind !== "broadcast");
   for (const stripped of [false, true]) {
     const alice = await asUser(browser, "alice");
     try {
       if (stripped) await serveWithoutDisplayTrees(alice);
       const page = await alice.newPage();
       await page.goto(`/issues/${issueKey}/conversation`);
-      for (const turn of turns) {
-        const body = page.locator(`[data-turn="${turn}"] .dispatch-markdown`).first();
-        await expectCompleted(body, `the ${turn} body`);
-        const text = await shownText(body, `the ${turn} body`);
-        expect(markerAbsence(text, form), turn).toEqual([]);
+      for (const { id, kind } of posts) {
+        const body = page.locator(`[data-turn="comment:${id}"] .dispatch-markdown`).first();
+        await expectCompleted(body, `the ${kind} body`);
+        const text = await shownText(body, `the ${kind} body`);
+        expect(markerAbsence(text, form), kind).toEqual([]);
         evidence.add({
-          mount: `Conversation ${turn}`,
+          mount: `Conversation ${kind}`,
           render: await renderMode(body),
           shown: text,
           stripped,
@@ -679,14 +686,6 @@ test("task drawing/picker-block: the [[ picker's block rows project each documen
 }, testInfo) => {
   test.setTimeout(180_000);
   await pickerBlockRow(browser, testInfo);
-});
-
-// SLOW(>=2s): a target document, a citing document whose three blocks the test hook cuts, two asks
-test("task drawing/excerpt-kept: a graph excerpt or an answer's start cut right after a comment with words after it, or whose source text is gone or unproven, keeps the comment's node and draws it", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(240_000);
-  await excerptKeptRow(browser, testInfo);
 });
 
 // biome-ignore lint/correctness/noEmptyPattern: the hook takes no fixture, only the row's info.

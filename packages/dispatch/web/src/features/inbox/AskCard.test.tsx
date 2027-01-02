@@ -1,16 +1,27 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type {
+  AnswerAskInput,
+  Artifact,
+  ArtifactVersionContent,
+  Ask,
+  AskAnswer,
+  AskRead,
+  Comment,
+  CreateCommentInput,
+  InboxRow,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
+import { fileVersion } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
@@ -32,28 +43,28 @@ import { ApiError, answerAskRequest, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  AnswerAskInput,
-  Artifact,
-  ArtifactVersionContent,
-  Ask,
-  AskAnswer,
-  AskRead,
-  Comment,
-  CreateCommentInput,
-  InboxRow,
-} from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
+import { successText } from "../../theme/classes";
+import { dangerText } from "../../theme/shell-classes";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
-import { writesOf } from "../writes/write-store";
+import { ReadHoldContext } from "../writes/read-hold";
+import { writesOf } from "../writes/useWrites";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
-import { answerDraft, answerDraftsSignedIn, setAnswerDraft, setAnswerPick } from "./answer-drafts";
+import {
+  answerDraft,
+  answerDraftsSignedIn,
+  reloadAnswerDrafts,
+  setAnswerDraft,
+  setAnswerPick,
+} from "./answer-drafts";
 import {
   answeredAsk,
   type DrawnCard,
@@ -64,12 +75,13 @@ import {
   renderCard,
   thread,
 } from "./ask-card-fixture";
-import { HeadActsContext } from "./head-acts";
+import { type HeadActs, HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
-import { replyDraft, setReplyDraft } from "./reply-drafts";
+import { reloadReplyDrafts, replyDraft, replyDraftsSignedIn, setReplyDraft } from "./reply-drafts";
 import { ThreadBody } from "./ThreadBody";
+import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
 pressEachControlAtItsOwnPlace();
 
@@ -867,11 +879,7 @@ test("the diff stops loading at an approved version kept from a file, and diffs 
       await user.click(card.getByRole("button", { name: "Show diff" }));
       expect(card.getByText("Loading versions to compare…")).toBeInTheDocument();
       await act(async () => {
-        fileRead.resolve({
-          blob: new Blob(['{"markdown":""}'], { type: "application/json" }),
-          mime: "application/json",
-          version: 11,
-        });
+        fileRead.resolve(fileVersion(11));
       });
       expect(await card.findByText("Could not load versions to compare.")).toBeInTheDocument();
       expect(card.queryByText("Loading versions to compare…")).not.toBeInTheDocument();
@@ -1957,7 +1965,9 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   try {
     const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
     await pickPlanner(view, field, "Over to ");
-    expect(view.getByRole("list", { name: "Mention targets" }).textContent).toContain("session:A");
+    expect((await view.findByRole("list", { name: "Mention targets" })).textContent).toContain(
+      "session:A"
+    );
     await userEvent.setup().click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() =>
       expect(sent).toEqual([
@@ -2406,7 +2416,8 @@ test("an approval sent with a note leaves no unsent copy of the note once the ca
       text: APPROVAL_NOTE,
     });
     drawn.rerender(approvalNoteCard(answered, () => {}));
-    expect(await scope.findByText("Answered by", { exact: false })).toBeInTheDocument();
+    expect(await scope.findByText(APPROVAL_NOTE)).toBeInTheDocument();
+    expect(drawn.view.container.querySelector('[data-ask-result="approved"]')).not.toBeNull();
     expect(answerDraft(open.id)).toBe("");
     expect(scope.queryByTestId("ask-unsent-answer")).not.toBeInTheDocument();
   } finally {
@@ -2467,6 +2478,7 @@ test("a broken statement's refusal of the foot's kept approval, sent again with 
   const open = { ...approvalAsk(), id: "ask-refused-kept-form" };
   const answer = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
   const { key, kept } = await keptBeforeReload({
+    about: formRefusalVersionsOf(open),
     label: "Approval of spec.md",
     request: answerAskRequest(open.id, {
       expected_edited_at: open.edited_at,
@@ -2488,8 +2500,8 @@ test("a broken statement's refusal of the foot's kept approval, sent again with 
     const send = await scope.findByRole("button", { name: "Send request for changes" });
     await waitFor(() => expect(send).toHaveFocus());
   } finally {
-    writes.clear();
     drawn.view.unmount();
+    writes.clear();
     realClock();
   }
 });
@@ -2659,6 +2671,64 @@ for (const edited of [true, false]) {
   });
 }
 
+for (const edited of [true, false]) {
+  test(`a refused request for changes, sent again with Retry ${edited ? "after the reader changed the reason, keeps the new reason" : "with the reason unchanged, empties the reason"}`, async () => {
+    const user = userEvent.setup();
+    const open = { ...approvalAsk(), id: `ask-changes-retry-${edited ? "edited" : "same"}` };
+    const sent = "Step 4 needs the staging number.";
+    const typed = "Step 5 needs the rollback owner.";
+    const landed = Promise.withResolvers<Ask>();
+    const answer = answerAskAnswers()
+      .mockRejectedValueOnce(new ApiError(409, { error: "Dispatch refused this answer." }))
+      .mockReturnValue(landed.promise);
+    const drawn = renderCard(approvalNoteCard(open, () => {}));
+    const scope = within(drawn.view.container);
+    try {
+      await user.click(await scope.findByRole("button", { name: "Request changes" }));
+      const box = (await scope.findByRole("textbox", {
+        name: "Reason (required)",
+      })) as HTMLTextAreaElement;
+      await user.type(box, sent);
+      await user.click(scope.getByRole("button", { name: "Send request for changes" }));
+      const alert = await scope.findByRole("alert");
+      expect(alert).toHaveTextContent("Dispatch refused this answer.");
+      if (edited) {
+        await user.clear(box);
+        await user.type(box, typed);
+      }
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(answer).toHaveBeenCalledTimes(2));
+      expect(answer.mock.calls[1]?.[1]).toMatchObject({
+        selected: ["Request changes"],
+        text: sent,
+      });
+      await act(async () =>
+        landed.resolve({
+          ...open,
+          answer: {
+            at: "2026-10-08T01:00:00Z",
+            selected: ["Request changes"],
+            text: sent,
+            user: "alice",
+          },
+          state: "answered",
+        })
+      );
+      await waitFor(() => expect(scope.queryByRole("alert")).toBeNull());
+      await afterFrameAndTasks();
+      expect(answer).toHaveBeenCalledTimes(2);
+      expect(answerDraft(open.id)).toBe(edited ? typed : "");
+      if (edited) {
+        const unsent = scope.getByTestId("ask-unsent-answer");
+        expect(unsent).toHaveTextContent(typed);
+        expect(unsent).toHaveTextContent(ASK_CARD_WORDS.unsent_after_answer);
+      } else expect(scope.queryByTestId("ask-unsent-answer")).toBeNull();
+    } finally {
+      drawn.view.unmount();
+    }
+  });
+}
+
 for (const note of ["", "Looks right to me."]) {
   test(`a reply typed in an open approval's own reply box before its foot took replies shows in the foot's box${note === "" ? "" : ", after the note"}`, async () => {
     const open = { ...approvalAsk(), id: `ask-stranded-reply-${note === "" ? "alone" : "note"}` };
@@ -2678,7 +2748,43 @@ for (const note of ["", "Looks right to me."]) {
   });
 }
 
-test("the approval's foot holds Approve while a picture pasted into the note uploads, then sends the note with it", async () => {
+test("a reply typed in an open approval's own reply box, too long to keep together with the note in the foot's box, stays kept over a reload and moves into the box once it has room", async () => {
+  answerDraftsSignedIn("alice");
+  replyDraftsSignedIn("alice");
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-stranded-reply-long" };
+  const note = "The note runs long. ".repeat(2_000).trim();
+  const reply = "The reply runs long. ".repeat(1_500).trim();
+  setReplyDraft(open.id, { text: reply, writtenSettled: false });
+  setAnswerDraft(open.id, note);
+  const first = renderCard(approvalNoteCard(open, () => {}));
+  try {
+    await within(first.view.container).findByRole("textbox", NOTE);
+    await afterFrameAndTasks();
+  } finally {
+    first.view.unmount();
+  }
+
+  reloadAnswerDrafts();
+  reloadReplyDrafts();
+  answerDraftsSignedIn("alice");
+  replyDraftsSignedIn("alice");
+  expect(answerDraft(open.id)).toBe(note);
+  expect(replyDraft(open.id)).toBe(reply);
+
+  const again = renderCard(approvalNoteCard(open, () => {}));
+  try {
+    const box = await within(again.view.container).findByRole("textbox", NOTE);
+    expect(box).toHaveValue(note);
+    await user.clear(box);
+    await waitFor(() => expect(box).toHaveValue(reply));
+    expect(replyDraft(open.id)).toBe("");
+  } finally {
+    again.view.unmount();
+  }
+});
+
+test("the approval's foot holds Approve while a picture pasted into the note uploads, takes no click like the one on it while held as it frees, and Enter sends the note with it", async () => {
   const user = userEvent.setup();
   const open = { ...approvalAsk(), id: "ask-upload-holds-approve" };
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
@@ -2709,6 +2815,9 @@ test("the approval's foot holds Approve while a picture pasted into the note upl
     const withPicture = `${APPROVAL_NOTE} ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)`;
     await waitFor(() => expect(box.value).toBe(withPicture));
     await user.click(scope.getByRole("button", { name: "Approve" }));
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
     expect(answer.mock.calls[0]?.[1]).toMatchObject({
       selected: ["Approve"],
@@ -2770,6 +2879,62 @@ test("the approval's foot holds Send request for changes while a picture pasted 
   }
 });
 
+test("Send request for changes stays held for a picture that still uploads after the reader left the item and came back", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-upload-held-on-return" };
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
+    await landed;
+    return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
+  });
+  const answer = answerAskAnswers().mockResolvedValue({ ...open, state: "answered" });
+  const first = renderCard(approvalNoteCard(open, () => {}));
+  const reason = "Step 4 needs the staging number.";
+  let again: DrawnCard | undefined;
+  try {
+    const scope = within(first.view.container);
+    await user.click(await scope.findByRole("button", { name: "Request changes" }));
+    const box = await scope.findByRole("textbox", { name: "Reason (required)" });
+    await user.click(box);
+    await user.paste(reason);
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+      },
+    });
+    await scope.findByText("Uploading file…");
+    first.view.unmount();
+
+    again = renderCard(
+      approvalNoteCard(open, () => {}),
+      first.queryClient
+    );
+    const back = within(again.view.container);
+    const send = await back.findByRole("button", { name: "Send request for changes" });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    await user.click(send);
+    act(() => send.closest("form")?.requestSubmit());
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+
+    land();
+    const withPicture = `${reason} ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)`;
+    const reasonBox = back.getByRole("textbox", { name: "Reason (required)" });
+    await waitFor(() => expect(reasonBox).toHaveValue(withPicture));
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    await user.click(send);
+    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+    expect(answer.mock.calls[0]?.[1]).toMatchObject({
+      selected: ["Request changes"],
+      text: withPicture,
+    });
+  } finally {
+    again?.view.unmount();
+    land();
+    uploadArtifact.mockRestore();
+  }
+});
+
 test("Cancel of Request changes hands the focus back to Request changes and keeps the reason", async () => {
   const user = userEvent.setup();
   const open = { ...approvalAsk(), id: "ask-cancel-changes" };
@@ -2811,12 +2976,11 @@ test("Next change in the head's More closes the menu and hands the focus back to
   try {
     const more = view.getByRole("button", { name: "More" });
     await user.click(more);
-    await user.tab();
-    expect(view.getByRole("menuitem", { name: "Next change" })).toHaveFocus();
+    expect(within(document.body).getByRole("menuitem", { name: "Next change" })).toHaveFocus();
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
     expect(jumped).toBe(1);
-    expect(view.queryByRole("menuitem", { name: "Next change" })).toBeNull();
+    expect(within(document.body).queryByRole("menuitem", { name: "Next change" })).toBeNull();
     expect(more).toHaveFocus();
   } finally {
     view.unmount();
@@ -2826,15 +2990,9 @@ test("Next change in the head's More closes the menu and hands the focus back to
 test("the head's More is drawn while it holds the thread's own acts alone, so Pin in More is never cut off", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(
-    <HeadActsContext
-      value={(threadId) => (
-        <button role="menuitem" type="button">
-          {`Pin ${threadId}`}
-        </button>
-      )}
-    >
+    <HeadActsContext value={() => ({ pinned: false, toggle: () => {} })}>
       <AskMoreMenu
-        acts={{ className: "", of: "ask-1" }}
+        acts="ask-1"
         label="Ship it?"
         namesQuestion={false}
         openPage={undefined}
@@ -2845,7 +3003,37 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
   );
   try {
     await user.click(view.getByRole("button", { name: "More" }));
-    expect(view.getByRole("menuitem", { name: "Pin ask-1" })).toBeTruthy();
+    expect(within(document.body).getByRole("menuitem", { name: "Pin" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Pin in the head's More pins nothing while the card still reads its question, and asks the card to say so", async () => {
+  const user = userEvent.setup();
+  const toggle = jest.fn();
+  const press = jest.fn();
+  const { view } = renderCard(
+    <ReadHoldContext value={{ press, pressed: false }}>
+      <HeadActsContext value={() => ({ pinned: false, toggle })}>
+        <AskMoreMenu
+          acts="ask-1"
+          label="Ship it?"
+          namesQuestion={false}
+          openPage={undefined}
+          reference={undefined}
+          sessionAuthor={undefined}
+        />
+      </HeadActsContext>
+    </ReadHoldContext>
+  );
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    await user.click(within(document.body).getByRole("menuitem", { name: "Pin" }));
+    expect({ asked: press.mock.calls.length, pinned: toggle.mock.calls.length }).toEqual({
+      asked: 1,
+      pinned: 0,
+    });
   } finally {
     view.unmount();
   }
@@ -2853,15 +3041,11 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
 
 test("More shuts when its last entry goes while it is open, so the next Escape reaches the page", async () => {
   const user = userEvent.setup();
-  const pin = (threadId: string) => (
-    <button role="menuitem" type="button">
-      {`Pin ${threadId}`}
-    </button>
-  );
-  const drawn = (acts: (threadId: string) => ReactNode) => (
+  const pin: HeadActs = () => ({ pinned: false, toggle: () => {} });
+  const drawn = (acts: HeadActs) => (
     <HeadActsContext value={acts}>
       <AskMoreMenu
-        acts={{ className: "", of: "ask-1" }}
+        acts="ask-1"
         label="Ship it?"
         namesQuestion={false}
         openPage={undefined}
@@ -2875,13 +3059,13 @@ test("More shuts when its last entry goes while it is open, so the next Escape r
   window.addEventListener("keydown", heard);
   try {
     await user.click(view.getByRole("button", { name: "More" }));
-    expect(view.getByRole("menuitem", { name: "Pin ask-1" })).toBeTruthy();
+    expect(within(document.body).getByRole("menuitem", { name: "Pin" })).toBeTruthy();
     rerender(drawn(() => null));
     expect(view.queryByRole("button", { name: "More" })).toBeNull();
     await user.keyboard("{Escape}");
     expect(heard).toHaveBeenCalledTimes(1);
     rerender(drawn(pin));
-    expect(view.queryByRole("menuitem", { name: "Pin ask-1" })).toBeNull();
+    expect(within(document.body).queryByRole("menuitem", { name: "Pin" })).toBeNull();
   } finally {
     window.removeEventListener("keydown", heard);
     view.unmount();
@@ -2891,7 +3075,7 @@ test("More shuts when its last entry goes while it is open, so the next Escape r
 test("the head draws no More while it holds the thread's own acts alone and nothing gives an act", () => {
   const { view } = renderCard(
     <AskMoreMenu
-      acts={{ className: "", of: "ask-1" }}
+      acts="ask-1"
       label="Ship it?"
       namesQuestion={false}
       openPage={undefined}
@@ -2905,6 +3089,140 @@ test("the head draws no More while it holds the thread's own acts alone and noth
     view.unmount();
   }
 });
+
+test("a copy in the head's More is said under the row pressed last, and only once its own answer is there", async () => {
+  const user = userEvent.setup();
+  const answers: (() => void)[] = [];
+  const write = spyOn(navigator.clipboard, "writeText").mockImplementation(
+    () => new Promise<void>((resolve) => answers.push(resolve))
+  );
+  const { view } = renderCard(
+    <AskMoreMenu
+      label="Ship it?"
+      namesQuestion={false}
+      openPage={undefined}
+      reference={undefined}
+      sessionAuthor={{ id: "planner", title: "planner" }}
+    />
+  );
+  const page = within(document.body);
+  const answer = async (press: number) => {
+    await act(async () => answers[press]?.());
+  };
+  const marks = () =>
+    page
+      .getAllByRole("menuitem")
+      .map((row) => row.querySelector("[data-icon]")?.getAttribute("data-icon"));
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    const id = page.getByRole("menuitem", { name: "Copy session ID planner" });
+    const title = page.getByRole("menuitem", { name: "Copy session title planner" });
+    await user.click(id);
+    await answer(0);
+    expect(marks()).toEqual(["check", "copy"]);
+    await user.click(title);
+    expect(marks()).toEqual(["copy", "copy"]);
+    await user.click(id);
+    await answer(1);
+    expect(marks()).toEqual(["copy", "copy"]);
+    await answer(2);
+    expect(marks()).toEqual(["check", "copy"]);
+  } finally {
+    write.mockRestore();
+    view.unmount();
+  }
+});
+
+test("Open page in the head's More opens an agent in the workspace from inside the card, and leaves a press with Ctrl to the browser", async () => {
+  const user = userEvent.setup();
+  const open = jest.fn((_session: string, _source: HTMLElement) => true);
+  const { view } = renderCard(
+    <AgentWorkspaceNavigation value={{ activeSession: null, open, shown: true }}>
+      <AskMoreMenu
+        label="Ship it?"
+        namesQuestion={false}
+        openPage="/agents/planner/live"
+        reference={undefined}
+        sessionAuthor={undefined}
+      />
+    </AgentWorkspaceNavigation>
+  );
+  const page = within(document.body);
+  const kept = jest.fn((event: MouseEvent) => {
+    const followed = !event.defaultPrevented;
+    event.preventDefault();
+    return followed;
+  });
+  window.addEventListener("click", kept);
+  try {
+    const more = view.getByRole("button", { name: "More" });
+    await user.click(more);
+    const row = page.getByRole("menuitem", { name: "Open page" });
+    expect(row).toHaveAttribute("href", "/agents/planner/live");
+    kept.mockClear();
+    fireEvent.click(row, { ctrlKey: true });
+    expect(open).not.toHaveBeenCalled();
+    expect(kept.mock.results.map(({ value }) => value)).toEqual([true]);
+    expect(page.queryByRole("menu")).toBeNull();
+    await user.click(more);
+    await user.click(page.getByRole("menuitem", { name: "Open page" }));
+    expect(open.mock.calls.map(([session]) => session)).toEqual(["planner"]);
+    expect(view.container).toContainElement(open.mock.calls[0]?.[1] ?? null);
+    expect(page.queryByRole("menu")).toBeNull();
+    expect(more).toHaveFocus();
+  } finally {
+    window.removeEventListener("click", kept);
+    view.unmount();
+  }
+});
+
+for (const { outcome, tone, words, works } of [
+  { outcome: "finished", tone: successText, words: "Copied", works: true },
+  { outcome: "failed", tone: dangerText, words: "Copy failed - planner", works: false },
+] as const) {
+  test(`a ${outcome} copy is said in the head's More while it is open, and in the head once it is shut`, async () => {
+    const user = userEvent.setup();
+    const write = spyOn(navigator.clipboard, "writeText").mockImplementation(async () => {
+      if (!works) throw new Error("Clipboard denied");
+    });
+    const { view } = renderCard(
+      <AskMoreMenu
+        label="Ship it?"
+        namesQuestion={false}
+        openPage={undefined}
+        reference={undefined}
+        sessionAuthor={{ id: "planner" }}
+      />
+    );
+    const page = within(document.body);
+    const inHead = () => within(view.container).queryByText(words, { ignore: "code" });
+    const said = (place: HTMLElement) =>
+      place.querySelector("[data-copy-status]")?.textContent ?? place.textContent;
+    try {
+      const more = view.getByRole("button", { name: "More" });
+      const status = view.getByRole("status", { name: "Reference copy status" });
+      await user.click(more);
+      const row = page.getByRole("menuitem", { name: "Copy session ID planner" });
+      expect(row).toHaveAttribute("title", "Copy session ID planner");
+      await user.click(row);
+      const menu = page.getByRole("menu", { name: "More" });
+      await waitFor(() => expect(said(menu)).toBe(words));
+      expect(row).toHaveFocus();
+      expect(inHead()).toBeNull();
+      expect(status).toBeEmptyDOMElement();
+      await user.keyboard("{Escape}");
+      expect(page.queryByRole("menu")).toBeNull();
+      expect(more).toHaveFocus();
+      expect(said(status)).toBe(words);
+      const note = status.querySelector("[data-copy-status]");
+      expect(note).toHaveClass("text-xs", "font-medium", tone);
+      expect(note).not.toHaveClass("max-w-64");
+    } finally {
+      write.mockRestore();
+      view.unmount();
+    }
+  });
+}
 
 test("a mark that leaves the head with the focus in it takes no focus when it is drawn again later", async () => {
   const user = userEvent.setup();
@@ -2971,12 +3289,15 @@ test("Skip to the answer in the head's More closes the menu and hands the focus 
   try {
     const more = scope.getByRole("button", { name: /^More for / });
     await user.click(more);
-    await user.tab();
-    expect(scope.getByRole("menuitem", { name: "Skip to the answer" })).toHaveFocus();
+    expect(
+      within(document.body).getByRole("menuitem", { name: "Skip to the answer" })
+    ).toHaveFocus();
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
     expect(skipped).toBe(1);
-    expect(scope.queryByRole("menuitem", { name: "Skip to the answer" })).toBeNull();
+    expect(
+      within(document.body).queryByRole("menuitem", { name: "Skip to the answer" })
+    ).toBeNull();
     expect(scope.getByRole("radio", { name: /^Ship\b/ })).toHaveFocus();
   } finally {
     view.unmount();

@@ -1,8 +1,8 @@
 // Command fixturebuckets provisions the operator-managed buckets on a test's or dev rig's NATS
 // server and marks it as a fixture (bustest.Provision).
 //
-//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence]
-//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence]
+//	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects | -private-projects-synced | -dispatch-endpoints] [-ci-evidence] [-role-stores]
+//	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects | -private-projects-synced | -dispatch-endpoints] [-ci-evidence] [-role-stores]
 //
 // A listener that serves callers without a login of their own reads the list of private projects.
 // Where a Dispatch writes that list, give -private-projects, which makes its bucket. Where none
@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 )
 
 func main() {
@@ -43,8 +44,10 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	replicas := flags.Int("replicas", 1, "the copies each bucket is created with")
 	privateProjects := flags.Bool("private-projects", false, "also provision the private-projects topology row")
 	privateProjectsSynced := flags.Bool("private-projects-synced", false, "also provision the private-projects topology row and mark its list as finished, for a rig that runs no Dispatch")
+	dispatchEndpoints := flags.Bool("dispatch-endpoints", false, "also provision the private-projects and presence topology rows, for a listener that serves its endpoints for Dispatch")
 	ciEvidence := flags.Bool("ci-evidence", false, "also provision the dedicated CI copy and receipt streams")
 	ciEvidenceMaxBytes := flags.Int64("ci-evidence-max-bytes", 64<<20, "maximum bytes per dedicated CI stream")
+	roleStores := flags.Bool("role-stores", false, "also provision the role service's stores, one copy each, with every role served by the listeners")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -55,7 +58,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 		*url = getenv("FIXTUREBUCKETS_URL")
 	}
 	if *url == "" || flags.NArg() > 0 {
-		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N] [-private-projects | -private-projects-synced] [-ci-evidence], or FIXTUREBUCKETS_URL in place of -url")
+		return fmt.Errorf("usage: fixturebuckets -url nats://127.0.0.1:<port> [-replicas N] [-private-projects | -private-projects-synced | -dispatch-endpoints] [-ci-evidence] [-role-stores], or FIXTUREBUCKETS_URL in place of -url")
 	}
 	if strings.Contains(*url, ",") {
 		return fmt.Errorf("the URL names a list of servers (it holds a ','), and nats.go would dial any of them: a fixture provisions one server, its own, so give it that server alone")
@@ -81,7 +84,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	if err := bustest.Provision(conn, *replicas); err != nil {
 		return err
 	}
-	if *privateProjects || *privateProjectsSynced || *ciEvidence {
+	if *privateProjects || *privateProjectsSynced || *dispatchEndpoints || *ciEvidence || *roleStores {
 		js, err := conn.JetStream()
 		if err != nil {
 			return err
@@ -96,8 +99,18 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 				return err
 			}
 		}
+		if *dispatchEndpoints {
+			if err := bustest.ProvisionDispatchEndpoints(js, *replicas); err != nil {
+				return err
+			}
+		}
 		if *ciEvidence {
 			if err := bustest.ProvisionCIEvidenceWithLimit(js, *replicas, *ciEvidenceMaxBytes); err != nil {
+				return err
+			}
+		}
+		if *roleStores {
+			if err := rolestoretest.ProvisionOn(js); err != nil {
 				return err
 			}
 		}

@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "batches": {
+      "items": {
+        "$ref": "#/components/schemas/BuildTargetReportBatch"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "batches"
+  ],
+  "type": "object"
+}

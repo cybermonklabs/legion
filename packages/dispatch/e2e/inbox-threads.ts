@@ -1,6 +1,5 @@
+import type { Actor, InboxRow, Message } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-
-import type { Actor, InboxRow, Message } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   acceptAgentDelivery,
@@ -168,6 +167,8 @@ export function authorLiteral(author: Actor): string {
   return `jsonb_build_object('kind', ${sqlLiteral(author.kind)}, 'id', ${sqlLiteral(author.id)})`;
 }
 
+const THREADS_IN_A_STATEMENT = 1_000;
+
 export async function seedBulkReplyThreads({
   count,
   issueKey,
@@ -183,21 +184,24 @@ export async function seedBulkReplyThreads({
   prefix: string;
   session?: FakeSession;
 }): Promise<void> {
-  await insertItems(`
-    with roots as (
-      insert into comments (issue_key, author, body, created_at)
-      select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
-             '${prefix} root ' || g,
-             now() - ((${olderThan} + 2 * g + 1) || ' minutes')::interval
-      from generate_series(1, ${count}) g
-      returning id, body, created_at
-    )
-    insert into comments (issue_key, author, body, reply_to, created_at)
-    select '${issueKey}', ${authorLiteral(sessionActor(session))},
-           replace(roots.body, ' root ', ' reply '), roots.id,
-           roots.created_at + interval '1 minute'
-    from roots
-  `);
+  for (let first = 1; first <= count; first += THREADS_IN_A_STATEMENT) {
+    const last = Math.min(count, first + THREADS_IN_A_STATEMENT - 1);
+    await insertItems(`
+      with roots as (
+        insert into comments (issue_key, author, body, created_at)
+        select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
+               '${prefix} root ' || g,
+               now() - ((${olderThan} + 2 * g + 1) || ' minutes')::interval
+        from generate_series(${first}, ${last}) g
+        returning id, body, created_at
+      )
+      insert into comments (issue_key, author, body, reply_to, created_at)
+      select '${issueKey}', ${authorLiteral(sessionActor(session))},
+             replace(roots.body, ' root ', ' reply '), roots.id,
+             roots.created_at + interval '1 minute'
+      from roots
+    `);
+  }
 }
 
 export async function seedBulkAgentThreads({
@@ -249,8 +253,10 @@ export async function openThread(page: Page, threadId: string): Promise<Locator>
   return inboxPane(page);
 }
 
-export function sidebarInbox(page: Page): Locator {
-  return page.getByRole("navigation", { name: "Navigation" }).getByRole("link", { name: /^Inbox/ });
+export function sidebarInbox(page: Page, includeHidden = false): Locator {
+  return page
+    .getByRole("navigation", { includeHidden, name: "Navigation" })
+    .getByRole("link", { includeHidden, name: /^Inbox/ });
 }
 
 export async function expectSidebarInboxCount(page: Page, count: number): Promise<void> {
@@ -268,8 +274,10 @@ export function compactInboxLink(page: Page): Locator {
 
 export const COMPACT_VIEWPORT_WIDTH = 1280;
 
-export function inboxCountBadge(page: Page): Locator {
-  if ((page.viewportSize()?.width ?? 0) >= COMPACT_VIEWPORT_WIDTH) return sidebarInbox(page);
+export function inboxCountBadge(page: Page, includeHidden = false): Locator {
+  if ((page.viewportSize()?.width ?? 0) >= COMPACT_VIEWPORT_WIDTH) {
+    return sidebarInbox(page, includeHidden);
+  }
   return page
     .locator("header")
     .first()
@@ -280,8 +288,12 @@ export function inboxCountText(count: number): RegExp {
   return count === 0 ? /^Inbox$/ : new RegExp(`^Inbox\\s*${count}$`);
 }
 
-export async function expectInboxCount(page: Page, count: number): Promise<void> {
-  await expect(inboxCountBadge(page)).toHaveText(inboxCountText(count));
+export async function expectInboxCount(
+  page: Page,
+  count: number,
+  includeHidden = false
+): Promise<void> {
+  await expect(inboxCountBadge(page, includeHidden)).toHaveText(inboxCountText(count));
 }
 
 export function newestDeliveryOf(items: readonly Pick<Message, "deliveries">[]) {

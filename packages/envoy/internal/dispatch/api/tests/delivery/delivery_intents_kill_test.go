@@ -48,8 +48,8 @@ const killCopyGuard = 3 * time.Minute
 // delivery intent is inserted and before the write commits leaves no intent and no attempt, and
 // a relay run afterwards sends nothing (dispatch://INFRA-7343, R1, "a kill of the process before
 // the commit leaves no intent"; plan v9, W1). The test starts a copy of its own binary
-// (docs/testing.md, "A Go test that starts a copy of its own test binary": -test.run names this
-// test alone, which reads its marker), which writes a comment mentioning a session on this test's
+// (-test.run names this test alone, which reads its marker), which writes a comment mentioning a
+// session on this test's
 // database, through this test's listener stand-in. The copy's beforeDeliveryCommit reads the
 // write's intents through the write's own transaction, writes their ids on its standard output and
 // sends the copy SIGKILL. The parent then finds no comment, no attempt and no intent, runs the
@@ -61,12 +61,12 @@ func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 		killBeforeDeliveryCommit(t, encoded)
 		return
 	}
-	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
-		"s-kill": {title: "kill", capabilities: []string{"steer"}},
+	listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
+		"s-kill": {Title: "kill", Capabilities: []string{"steer"}},
 	}, nil)
-	rig := newIntentRig(t, "KIL", listener, nil, testserver.TestServerOptions{})
+	rig := testserver.NewIntentRig(t, "KIL", listener, nil, testserver.TestServerOptions{})
 	marker := killCopyMarker{
-		Database: rig.database.Pool.Config().ConnString(), Listener: rig.listened.url, Issue: rig.issue,
+		Database: rig.Database.Pool.Config().ConnString(), Listener: rig.Listened.Url, Issue: rig.Issue,
 		Body: "A comment whose write is killed between its intent and its commit (" + uuid.NewString() + ")",
 	}
 	encoded, err := json.Marshal(marker)
@@ -91,7 +91,7 @@ func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 	t.Logf("the copy's write of comment %s held the intents %s when it was killed", comment, intents)
 
 	var comments, attempts int
-	if err := rig.database.Pool.QueryRow(context.Background(), `
+	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from comments where id = $1 or body = $2),
 		       (select count(*) from comment_deliveries where comment_id = $1)
 	`, comment, marker.Body).Scan(&comments, &attempts); err != nil {
@@ -100,25 +100,25 @@ func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 	if comments != 0 || attempts != 0 {
 		t.Fatalf("the write killed before its commit left %d comments and %d attempts, want none", comments, attempts)
 	}
-	if left := testserver.IntentsOf(t, rig.database, comment); len(left) > 0 {
+	if left := testserver.IntentsOf(t, rig.Database, comment); len(left) > 0 {
 		t.Fatalf("the write killed before its commit left its intents: %+v", left)
 	}
 
-	testserver.RunRelayBeside(t, rig.served)
+	testserver.RunRelayBeside(t, rig.Served)
 	testwait.Until(t, "the relay to go over every event of the issue and every delivery intent", func() (string, bool) {
 		var unpublished, pending int
-		if err := rig.database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from events where issue_key = $1 and published_at is null),
+		if err := rig.Database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from event_delivery where issue_key = $1 and published_at is null),
 			       (select count(*) from delivery_intents where state = 'pending')
-		`, rig.issue).Scan(&unpublished, &pending); err != nil {
+		`, rig.Issue).Scan(&unpublished, &pending); err != nil {
 			t.Fatalf("read what the relay has left: %v", err)
 		}
-		return fmt.Sprintf("%d events of %s unpublished, %d intents pending", unpublished, rig.issue, pending),
+		return fmt.Sprintf("%d events of %s unpublished, %d intents pending", unpublished, rig.Issue, pending),
 			unpublished == 0 && pending == 0
 	})
 	var sends []string
-	for _, call := range rig.listened.Since(0) {
-		if call.path == "/v1/messages/send" {
+	for _, call := range rig.Listened.Since(0) {
+		if call.Path == "/v1/messages/send" {
 			sends = append(sends, call.String())
 		}
 	}

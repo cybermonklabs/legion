@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
+import type { CheckBlock, Decision } from "@legion/contracts";
 import { renderHook } from "@testing-library/react";
-
-import type { CheckBlock, Decision } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueTree, node, READER, READER_ACTOR } from "../decisions-filter/decisions-fixtures";
+import { firstSentenceOf } from "../first-line";
 import type { TreeNode } from "../issue-tree";
 import { CHIP_LIMIT } from "../node-row-chip";
 import { type LineNames, useIssueNames } from "../one-line";
@@ -17,7 +17,7 @@ import {
   OTHER_COMMIT,
   result,
 } from "../verification-filter/verification-fixtures";
-import { firstSentenceOf, type SpecGroup, specDecidedBy } from "./spec-decided-by";
+import { type SpecGroup, specDecidedBy } from "./spec-decided-by";
 import {
   answeredAsk,
   decision,
@@ -292,7 +292,7 @@ test("a statement informed by two decisions names the second by its words within
   expect(named.length).toBeLessThanOrEqual(CHIP_LIMIT);
 });
 
-test("the name of a decision that informed a statement is cut before its references are named", () => {
+test("the name of a decision that informed a statement is cut inside the long name of its reference", () => {
   const cited = statementRef("r2");
   const words = `See ${cited} as the reader reads it.`;
   const groups = bodyOf(
@@ -312,6 +312,29 @@ test("the name of a decision that informed a statement is cut before its referen
   );
   const informed = groups[0]?.runs[0]?.statements[0]?.alsoShapedBy[0];
   expect(informed?.quote).toBe("See R2. Every address is drawn by… as the reader reads it.");
+  expect(informed?.chip).toBe("See R2. Every address is drawn…");
+});
+
+test("the name of a decision that informed a statement ends with one cut mark when the limit falls behind a reference's cut name", () => {
+  const cited = statementRef("r2");
+  const words = `See ${cited} as the reader reads it.`;
+  const groups = bodyOf(
+    issueTree([
+      statement("r1"),
+      statement("r2"),
+      decisionNode("d1"),
+      decisionNode("d2", { text: words }),
+    ]),
+    [
+      decision({ block_id: "d1", kind: "agent", links: [shaped(statementRef("r1"))] }),
+      decision({ block_id: "d2", kind: "agent", links: [shaped(statementRef("r1"))], text: words }),
+    ],
+    READER,
+    [],
+    lineNamesOf(KEY, { lines: new Map([[cited, "R2. Every address is drawn…"]]) })
+  );
+  const informed = groups[0]?.runs[0]?.statements[0]?.alsoShapedBy[0];
+  expect(informed?.quote).toBe("See R2. Every address is drawn… as the reader reads it.");
   expect(informed?.chip).toBe("See R2. Every address is drawn…");
 });
 

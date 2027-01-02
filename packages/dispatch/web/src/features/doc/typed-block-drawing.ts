@@ -1,3 +1,4 @@
+import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "@legion/contracts";
 import {
   askOpenerAttributes,
   askOpenerLines,
@@ -5,8 +6,6 @@ import {
   parseBlockPointerValue,
 } from "@legion/contracts/dispatch-block-ref";
 import type { DOMOutputSpec, ProseMirrorNode } from "@legion/proof-editor/display";
-
-import type { Ask, AskOption, AskUrgency, BlockTypeSchema, TextAsk } from "../../api/types";
 import {
   URGENCY_LABELS,
   type UrgencyMarks,
@@ -358,6 +357,12 @@ export interface AskBlockHost {
   readonly node: ProseMirrorNode;
   readonly header: HTMLElement;
   readonly footer: HTMLElement;
+  readonly witness?: DocumentWitness | undefined;
+}
+
+export interface DocumentWitness {
+  contains(snapshot: string): boolean;
+  subscribe(listener: () => void): () => void;
 }
 
 type AskBlockStamps = UrgencyMarks & {
@@ -393,9 +398,25 @@ export function renderAskBlockShell(node: ProseMirrorNode): DOMOutputSpec {
   return [
     "section",
     { class: shell.frameClass, [TYPED_BLOCK_TYPE_ATTRIBUTE]: "ask", ...shell.stamps },
-    ["div", { class: "not-prose", contenteditable: "false", "data-dispatch-ask-header": "" }],
+    [
+      "div",
+      {
+        class: "not-prose",
+        contenteditable: "false",
+        "data-dispatch-ask-header": "",
+        "data-quote-skip": "",
+      },
+    ],
     ["div", { class: shell.contentClass, "data-proof-block-content": "" }, 0],
-    ["div", { class: "not-prose", contenteditable: "false", "data-dispatch-ask-footer": "" }],
+    [
+      "div",
+      {
+        class: "not-prose",
+        contenteditable: "false",
+        "data-dispatch-ask-footer": "",
+        "data-quote-skip": "",
+      },
+    ],
   ];
 }
 

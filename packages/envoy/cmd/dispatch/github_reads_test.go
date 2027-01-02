@@ -75,7 +75,10 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 		t.Fatalf("/healthz with a failed GitHub read = %d %s, want 200 with ok true", failed.status, failed.body)
 	}
 	failedAt := attemptTime(t, failed, githubreads.WebhookRedelivery)
-	cause := *failed.reads[string(githubreads.WebhookRedelivery)].Cause
+	if strings.Contains(failed.body, github.URL) || strings.Contains(failed.body, "€") {
+		t.Errorf("/healthz gives words of the failure: %s", failed.body)
+	}
+	cause := process.failedReadLogged(t, githubreads.WebhookRedelivery)
 	if len(cause) > githubreads.CauseLimit || !utf8.ValidString(cause) || !strings.HasPrefix(cause, prefix) || !strings.HasSuffix(cause, marker) {
 		t.Fatalf("cause %q is %d bytes, valid UTF-8 %t; want at most %d bytes of valid UTF-8 starting %q and ending %q",
 			cause, len(cause), utf8.ValidString(cause), githubreads.CauseLimit, prefix, marker)
@@ -134,7 +137,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
-	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
 
@@ -157,18 +159,20 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	source := logLine("dispatch architecture: scheduled source", "repo", "acme/arch")
+	source := logLine("dispatch architecture: read a source", "repo", "acme/arch")
 	process.awaitLoggedLine(t, source)
 	process.awaitLinesQueuedSoFar(t)
 	lines := process.linesMatching(source)
-	var scheduled struct {
-		PassAt   time.Time `json:"pass_at"`
-		Project  string    `json:"project"`
-		Requests int       `json:"github_requests"`
+	// GitHub answers every request 503, so the read records a failure on the source's row: stored is
+	// true, and answered is false, since GitHub gave the read no answer.
+	var read struct {
+		Project  string `json:"project"`
+		Requests int    `json:"github_requests"`
+		Stored   bool   `json:"stored"`
+		Answered *bool  `json:"answered"`
 	}
-	if len(lines) != 1 || json.Unmarshal([]byte(lines[0].Raw), &scheduled) != nil ||
-		scheduled.PassAt.IsZero() || scheduled.Project != "ARCH" || scheduled.Requests != 1 {
-		t.Fatalf("Dispatch logged %v for the architecture pass; want one structured source line for ARCH with one GitHub request", rawLines(lines))
+	if len(lines) == 0 || json.Unmarshal([]byte(lines[0].Raw), &read) != nil || read.Project != "ARCH" || read.Requests != 1 || !read.Stored || read.Answered == nil || *read.Answered {
+		t.Fatalf("Dispatch logged %v for the architecture read; want a structured read line for ARCH with one GitHub request that GitHub did not answer and a recorded failure", rawLines(lines))
 	}
 	names := map[githubreads.Read][]string{
 		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},
@@ -176,7 +180,7 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		githubreads.DeliveryReconcile:  {"acme/deploy", "/app/installations"},
 	}
 	for read, want := range names {
-		cause := *answer.reads[string(read)].Cause
+		cause := process.failedReadLogged(t, read)
 		if !slices.ContainsFunc(want, func(name string) bool { return strings.Contains(strings.ToLower(cause), strings.ToLower(name)) }) {
 			t.Errorf("%s's cause names no request of its own loop, want one naming any of %q: %s", read, want, cause)
 		}
@@ -240,10 +244,22 @@ func (p *dispatchProcess) waitForGitHubReads(t *testing.T, missing func(healthzA
 
 func failedOn503(answer healthzAnswer, read githubreads.Read) string {
 	entry := answer.reads[string(read)]
-	if entry.State == "failed" && entry.Cause != nil && strings.Contains(*entry.Cause, "status 503") {
+	if entry.State == "failed" && entry.Cause != nil && *entry.Cause == (githubreads.Failure{Kind: githubreads.NoAnswer}).Public() {
 		return ""
 	}
-	return fmt.Sprintf("%s is %q, not failed with a cause holding status 503", read, entry.State)
+	return fmt.Sprintf("%s is %q, not failed for want of an answer", read, entry.State)
+}
+
+func (p *dispatchProcess) failedReadLogged(t *testing.T, read githubreads.Read) (cause string) {
+	t.Helper()
+	failed := logLine("dispatch: a GitHub read failed", "read", string(read), "kind", string(githubreads.NoAnswer))
+	p.awaitLoggedLine(t, failed)
+	line := p.linesMatching(failed)[0]
+	cause, held := line.Field("cause")
+	if !held {
+		t.Fatalf("the log's line of the failed %s holds no cause: %s", read, line.Raw)
+	}
+	return cause
 }
 
 func attemptTime(t *testing.T, answer healthzAnswer, read githubreads.Read) time.Time {

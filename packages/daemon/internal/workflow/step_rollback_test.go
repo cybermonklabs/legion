@@ -1,7 +1,7 @@
 package workflow
 
 import (
-	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -36,11 +37,13 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 			rollBackFrom := databaseNow(t, pool)
 			rollBackStepRecords(t, pool)
 			rollBackTo := databaseNow(t, pool)
-			secondRun := stepClock.Add(time.Hour)
+			secondRun := databaseNow(t, pool)
 			execSQL(t, pool, `update issues set phase = 'testing' where key = 'LEGION-208'`)
 			execSQL(t, pool, `update plan_tasks set running_kind = 'step', position = 3, state = 'running'
 				where issue = 'LEGION-208' and generation = 1 and task = 'default'`)
-			execSQL(t, pool, `update phases set entry = entry + 1, entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, secondRun)
+			execSQL(t, pool, `update phases set entry = entry + 1, entry_raised_at = $1,
+				claim = $2, step_task = 'default', step_place = 3 where issue = 'LEGION-208' and role = 'tester'`,
+				secondRun, treeRoleToken(t, "LEGION-208", claim.RoleTester))
 			rollForwardStepRecords(t, pool)
 			counted := StepID("LEGION-208", 1, placeOf("step", 3), 1)
 			abandoned, abandonedStep, abandonedRole := counted, 3, claim.RoleTester
@@ -57,37 +60,35 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 				t.Fatalf("the roll forward's end = %+v, want the record %s, its %s and its start at %s, stopped at the rollback, between %s and %s",
 					ended[0], abandoned, abandonedRole, stepClock, rollBackFrom, rollBackTo)
 			}
-			if tc.open {
-				engine := stepEngine(nil)
-				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
-					if err != nil {
-						return err
-					}
-					s, err := firstScope(ctx, tx, engine, *issue)
-					if err != nil {
-						return err
-					}
-					return engine.recordPass(ctx, tx, s, phase.Testing, phase.Implementing, nil, false)
-				})
+			legacy := capturedStepRuns(t, pool, "LEGION-208")
+			if !slices.ContainsFunc(legacy.Runs, func(run store.LegacyTaskRun) bool {
+				return run.ID("LEGION-208") == abandoned && run.State != "open" &&
+					run.Claim == treeRoleToken(t, "LEGION-208", abandonedRole) && run.StartedAt != nil && run.StartedAt.Equal(stepClock)
+			}) {
+				t.Fatalf("the import did not keep the abandoned run %s with its rollback end: %+v", abandoned, legacy.Runs)
+			}
+			var tasks []byte
+			if err := pool.QueryRow(t.Context(), `select tasks from task_workflow_imports where issue = 'LEGION-208' and project = 'LEGION'`).
+				Scan(&tasks); err != nil {
+				t.Fatalf("read the import's tasks: %v", err)
+			}
+			live, err := legacy.WithUncountedRuns("LEGION-208", 1, tasks)
+			if err != nil {
+				t.Fatalf("open the earlier release's tester run in the import: %v", err)
+			}
+			want := StepID("LEGION-208", 1, placeOf("step", 3), 2)
+			if !slices.ContainsFunc(live.Runs, func(run store.LegacyTaskRun) bool {
+				return run.ID("LEGION-208") == want && run.State == "open" && run.Uncounted &&
+					run.StartedAt != nil && run.StartedAt.Equal(secondRun) && run.Claim == treeRoleToken(t, "LEGION-208", claim.RoleTester)
+			}) {
+				gaps, err := legacy.UncountedRunGaps("LEGION-208", 1, tasks)
+				t.Fatalf("the import opens %+v, want the second tester run %s at %s: gaps %+v (%v)", live.Runs, want, secondRun, gaps, err)
 			}
 
 			before = len(stepWrites(t, pool, "LEGION-208"))
 			move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-			after := stepWrites(t, pool, "LEGION-208")[before:]
-			for _, w := range after {
-				if w.ID == counted {
-					t.Fatalf("a write after the roll forward names the run this release counted (%s): %+v", counted, w)
-				}
-			}
-			if len(after) != 2 {
-				t.Fatalf("writes after the roll forward = %+v, want the end of the earlier release's tester run and the start of reviewing", after)
-			}
-			end := after[0]
-			assertEnd(t, end, "step", 3, 1, "passed", nil)
-			if want := StepID("LEGION-208", 1, placeOf("step", 3), 2); end.ID != want || end.StartedAt == nil || !end.StartedAt.Equal(secondRun) ||
-				end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleTester) {
-				t.Fatalf("the end = %+v, want the record %s of the second count, the tester's, started at %s", end, want, secondRun)
+			if after := stepWrites(t, pool, "LEGION-208")[before:]; len(after) != 0 {
+				t.Fatalf("the positional completion wrote %+v, want the tester run %s left to Dispatch", after, want)
 			}
 		})
 	}

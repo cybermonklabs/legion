@@ -1,6 +1,7 @@
 package envconf
 
 import (
+	"cmp"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -8,6 +9,28 @@ import (
 
 	"github.com/sjawhar/envoy/internal/session"
 )
+
+const (
+	DeliveryListener    = "listener"
+	RoleDeliverySetting = "DISPATCH_ROLE_DELIVERY"
+	RoleDeliveryService = "service"
+)
+
+// RoleDelivery is how Dispatch sends to a role: through the Envoy listener or through Envoy's role service.
+func RoleDelivery(environment func(string) (string, bool)) (string, error) {
+	return Delivery(environment, RoleDeliverySetting, RoleDeliveryService)
+}
+
+// Delivery is the value of a setting that is listener, as with the setting unset, or native. Beside an error it
+// is the value that the error refuses.
+func Delivery(environment func(string) (string, bool), setting, native string) (string, error) {
+	value, _ := environment(setting)
+	delivery := cmp.Or(value, DeliveryListener)
+	if delivery != DeliveryListener && delivery != native {
+		return delivery, fmt.Errorf("%s=%q (expected %s, %s or unset)", setting, delivery, DeliveryListener, native)
+	}
+	return delivery, nil
+}
 
 func Duration(logger *slog.Logger, environment func(string) (string, bool), name string, fallback time.Duration) time.Duration {
 	v, _ := environment(name)

@@ -1,0 +1,412 @@
+package graphkit
+
+import (
+	"context"
+	"encoding/json"
+
+	"fmt"
+
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"cmp"
+	"errors"
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+const (
+	DefinitionAgentNone       = "none"
+	DefinitionAgentWaiting    = "waiting"
+	DefinitionAgentAnswered   = "answered"
+	definitionAgentUnanswered = "unanswered"
+
+	DefinitionDefining = "defining"
+	DefinitionDefined  = "defined"
+	DefinitionFailed   = "failed"
+)
+
+type DefinitionAgent struct {
+	State      string     `json:"state"`
+	Session    string     `json:"session,omitempty"`
+	Question   string     `json:"question,omitempty"`
+	Answer     string     `json:"answer,omitempty"`
+	AnsweredAt *time.Time `json:"answered_at,omitempty"`
+	Until      *time.Time `json:"until,omitempty"`
+}
+
+type DefinitionRead struct {
+	ID          string                         `json:"id"`
+	Person      string                         `json:"person"`
+	AskID       *string                        `json:"ask_id"`
+	ArtifactID  *string                        `json:"artifact_id"`
+	Version     *int                           `json:"version"`
+	Words       []string                       `json:"words"`
+	Inputs      []string                       `json:"inputs"`
+	State       string                         `json:"state,omitempty" enum:"defining,defined,failed"`
+	Definitions []reviewer.Definition          `json:"definitions"`
+	Failure     string                         `json:"failure,omitempty"`
+	Agent       DefinitionAgent                `json:"agent"`
+	Calls       []conversationkit.ReviewerCall `json:"calls"`
+	CreatedAt   time.Time                      `json:"created_at"`
+}
+
+const DefinitionColumns = `id::text, person, ask_id::text, artifact_id::text, version, words, inputs, definitions,
+	coalesce(failure, ''), calls, coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
+	agent_answered_at, created_at, created_at + $2::interval, created_at + $2::interval > now(),
+	(attempts is not null and finished_at is null)`
+
+func ScanDefinition(row pgx.Row, after ...any) (DefinitionRead, error) {
+	var (
+		read               DefinitionRead
+		definitions, calls []byte
+		until              time.Time
+		open               bool
+		pending            bool
+	)
+	columns := []any{&read.ID, &read.Person, &read.AskID, &read.ArtifactID, &read.Version, &read.Words, &read.Inputs,
+		&definitions, &read.Failure, &calls, &read.Agent.Session, &read.Agent.Question, &read.Agent.Answer,
+		&read.Agent.AnsweredAt, &read.CreatedAt, &until, &open, &pending}
+	if err := row.Scan(append(columns, after...)...); err != nil {
+		return DefinitionRead{}, err
+	}
+	if err := json.Unmarshal(definitions, &read.Definitions); err != nil {
+		return DefinitionRead{}, fmt.Errorf("read definition %s: %w", read.ID, err)
+	}
+	if err := json.Unmarshal(calls, &read.Calls); err != nil {
+		return DefinitionRead{}, fmt.Errorf("read definition %s's calls: %w", read.ID, err)
+	}
+	switch {
+	case pending:
+		read.State = DefinitionDefining
+	case read.Failure != "":
+		read.State = DefinitionFailed
+	default:
+		read.State = DefinitionDefined
+	}
+	switch {
+	case read.Agent.Question == "":
+		read.Agent.State = DefinitionAgentNone
+	case read.Agent.Answer != "":
+		read.Agent.State = DefinitionAgentAnswered
+	case open:
+		read.Agent.State = DefinitionAgentWaiting
+	default:
+		read.Agent.State = definitionAgentUnanswered
+	}
+	if read.Agent.Question != "" {
+		until = until.UTC()
+		read.Agent.Until = &until
+	}
+	return read, nil
+}
+
+// ReadingViewer is the visibility argument that ReadingAs computes.
+const ReadingViewer = `(select viewer from reading)`
+
+// ReadingAs opens a statement that decides the access in its own snapshot. Bind access.CredentialArgument
+// at the parameter credential.
+func ReadingAs(credential string) string {
+	return `with reading as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as viewer) `
+}
+
+// DefinitionsOf reads one page of the definitions that a person keeps and the request's caller may
+// see, the newest first, and how many there are. Each statement decides the access in its own snapshot.
+func (s *Server) DefinitionsOf(ctx context.Context, person string, page core.PageQuery) (items []DefinitionRead, total int, err error) {
+	credential, err := core.CredentialArgumentIn(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	kept := ` from definitions where person = $1 and ` + core.DefinitionVisible("definitions", ReadingViewer)
+	rows, err := s.Deps.Store.Pool.Query(ctx, ReadingAs("$3")+`select `+DefinitionColumns+`, (select count(*)`+kept+`)`+kept+`
+		order by created_at desc, id desc limit $4 offset $5`,
+		person, conversationkit.IntervalOf(core.SideQuestionWait), credential, page.Limit, page.Offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	items = []DefinitionRead{}
+	for rows.Next() {
+		read, err := ScanDefinition(rows, &total)
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, read)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if len(items) == 0 && (page.Limit == 0 || page.Offset > 0) {
+		err = s.Deps.Store.Pool.QueryRow(ctx, ReadingAs("$2")+`select count(*) from definitions where person = $1 and `+
+			core.DefinitionVisible("definitions", ReadingViewer), person, credential).Scan(&total)
+	}
+	return items, total, err
+}
+
+// DefinitionOf reads the definition id that a person keeps and the request's caller may see. The
+// statement decides the access in its own snapshot.
+func (s *Server) DefinitionOf(ctx context.Context, id, person string) (DefinitionRead, error) {
+	credential, err := core.CredentialArgumentIn(ctx)
+	if err != nil {
+		return DefinitionRead{}, err
+	}
+	read, err := ScanDefinition(s.Deps.Store.Pool.QueryRow(ctx, ReadingAs("$4")+`
+		select `+DefinitionColumns+` from definitions where id = $1::uuid and person = $3 and `+core.DefinitionVisible("definitions", ReadingViewer),
+		id, conversationkit.IntervalOf(core.SideQuestionWait), person, credential))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DefinitionRead{}, core.Errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
+	}
+	return read, err
+}
+
+// DefineBound runs from the start of the POST, including input reads and the
+// initial transaction. A recovered run has only the remainder of this time.
+const DefineBound = 150 * time.Second
+
+func (s *Server) DefineBound() time.Duration {
+	return cmp.Or(s.Deps.DefineBound, DefineBound)
+}
+
+type DefineInput struct {
+	AskID    string   `json:"ask_id"`
+	Document string   `json:"document"`
+	Version  *int     `json:"version"`
+	Words    []string `json:"words" required:"true"`
+}
+
+type DefineSubject struct {
+	Subject    reviewer.Subject   `json:"-" dispatch:"private"`
+	Answers    string             `json:"-" dispatch:"private"`
+	Project    string             `json:"-" dispatch:"private"`
+	AskID      *string            `json:"-" dispatch:"private"`
+	Original   *model.TextWording `json:"-" dispatch:"private"`
+	Block      *model.TextWording `json:"-" dispatch:"private"`
+	ArtifactID *string            `json:"-" dispatch:"private"`
+	Version    *int               `json:"-" dispatch:"private"`
+}
+
+func defineFailure(failed *reviewer.ModelError) string {
+	if failed.Status == 0 {
+		return "the model gave no definition: " + conversationkit.ModelFailure(failed)
+	}
+	answered := strconv.Itoa(failed.Status)
+	if words := http.StatusText(failed.Status); words != "" {
+		answered += " " + words
+	}
+	return "the model gave no definition: the model's provider answered " + answered
+}
+
+type systemFrame struct {
+	id, body, writer, key, mode, project string
+	private                              bool
+	expects                              contracts.ExpectsReply
+	protected                            access.ProtectedProjects
+}
+
+func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
+	if s.Deps.Envoy == nil || frame.writer == "" {
+		return errors.New("no listener reaches the writer session")
+	}
+	target := "session:" + frame.writer
+	question := model.Comment{
+		ID: frame.id, DirectSessionID: &frame.writer, Author: conversationkit.ReviewerActor, Body: frame.body, CreatedAt: time.Now().UTC(),
+		Mentions: []model.Mention{{Target: target, Delivery: frame.mode, SessionID: &frame.writer}},
+	}
+	encoded, err := json.Marshal(model.DeliveryFrame{
+		Event:    model.Event{Type: model.CommentCreated.Type(), Actor: conversationkit.ReviewerActor, Payload: core.DirectPostPayloadOf(question)},
+		Delivery: model.FrameDelivery{Attempt: 1, CommentID: frame.id, Mode: frame.mode, Target: target},
+	})
+	if err != nil {
+		return fmt.Errorf("encode the frame: %w", err)
+	}
+	if encoded, err = core.WithProtectedProjects(encoded, frame.protected); err != nil {
+		return err
+	}
+	carried, _ := model.EventBody(frame.body)
+	_, err = s.Deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
+		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
+		ExpectsReply: frame.expects, Project: frame.project, Private: frame.private,
+	})
+	return err
+}
+
+func lineFeedDefinitions(definitions []reviewer.Definition) {
+	for i := range definitions {
+		definition := &definitions[i]
+		definition.Words, definition.Meaning = lineending.ToLF(definition.Words), lineending.ToLF(definition.Meaning)
+		for j, link := range definition.Links {
+			definition.Links[j] = lineending.ToLF(link)
+		}
+	}
+}
+
+var (
+	definedDocumentQuery = `
+		select a.kind, a.session_id is not null,
+			coalesce((select i.project_key from issues i where i.key = a.issue_key), a.project_key, ''),
+			v.number, coalesce(v.text, ''), a.slug, a.name, ad.deleted_at, ad.deleted_by
+		from artifacts a
+		left join lateral (
+			select av.number, ` + versions.TextOf("av") + ` as text from artifact_versions av
+			where av.artifact_id = a.id and ($2::int is null or av.number = $2)
+			order by av.number desc limit 1
+		) v on true
+		left join artifact_deletions ad on ad.artifact_id = a.id
+		where a.id = $1::uuid`
+	seenDefinedDocumentQuery = definedDocumentQuery + ` and ` + access.DocumentClause("a", "$3")
+)
+
+func (s *Server) DefineSubject(ctx context.Context, input DefineInput, person string, words []string) (DefineSubject, error) {
+	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
+	if (askID == "") == (document == "") {
+		return DefineSubject{}, core.Errorf(apicode.DefinitionInput, "name the words' ask in ask_id or their document in document, one of the two")
+	}
+	if input.Version != nil && (*input.Version < 1 || !core.FitsIntegerColumn(*input.Version)) {
+		return DefineSubject{}, core.Errorf(apicode.DefinitionInput, "version must be a whole number from 1 to %d", core.MaxIntegerColumn)
+	}
+	if askID != "" {
+		askID, valid := asks.IDOf(askID)
+		if !valid {
+			return DefineSubject{}, core.Errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
+		}
+		viewer, err := s.RequestViewer(ctx)
+		if err != nil {
+			return DefineSubject{}, err
+		}
+		if !access.SeesEveryRow(viewer) {
+			found, sees, err := core.ReadAskSeen(asof.WithoutCut(ctx), s.Deps.Store.Pool, askID, viewer)
+			if err != nil {
+				return DefineSubject{}, err
+			}
+			if !found || !sees {
+				return DefineSubject{}, core.Errorf(apicode.NotFound, "no ask has the id %s", askID)
+			}
+		}
+		facts, err := asks.FactsUnchecked(ctx, s.Deps.Store.Pool, askID)
+		var subject reviewer.Subject
+		if err == nil {
+			subject, err = reviewer.AskSubject(ctx, s.Deps.Store, askID)
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return DefineSubject{}, core.Errorf(apicode.NotFound, "no ask has the id %s", askID)
+		}
+		if err != nil {
+			return DefineSubject{}, err
+		}
+		if err := conversationkit.RefuseDeletedAskDocument(ctx, s.Deps.Store.Pool, subject.DocumentID); err != nil {
+			return DefineSubject{}, err
+		}
+		subject.Reader, subject.Viewer = person, viewer
+		rewrites, err := s.AskReads().RewordingsUnchecked(ctx, []string{askID})
+		if err != nil {
+			return DefineSubject{}, err
+		}
+		var original *model.TextWording
+		if rewrite, held := rewrites[askID]; held {
+			original = &rewrite.Original
+		}
+		var block *model.TextWording
+		if input.Version != nil {
+			if block, err = s.blockWordingAt(ctx, askID, subject, *input.Version); err != nil {
+				return DefineSubject{}, err
+			}
+		}
+		return DefineSubject{
+			Subject: subject, Answers: "ask:" + askID, Project: core.Deref(facts.Project), AskID: &askID, Original: original, Block: block, Version: input.Version,
+		}, nil
+	}
+	if _, err := uuid.Parse(document); err != nil {
+		return DefineSubject{}, core.Errorf(apicode.DefinitionInput, "document is not a document's id")
+	}
+	var (
+		kind, project, markdown string
+		agentOwned              bool
+		version                 *int
+		held                    model.Artifact
+		deletedAt               *time.Time
+		deletedBy               []byte
+	)
+	if _, err := s.RequestViewer(ctx); err != nil {
+		return DefineSubject{}, err
+	}
+	statement, args := core.HeldStatement(ctx, definedDocumentQuery, seenDefinedDocumentQuery, document, input.Version)
+	err := s.Deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&kind, &agentOwned, &project, &version, &markdown,
+		&held.Slug, &held.Name, &deletedAt, &deletedBy)
+	if err == nil {
+		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+			return DefineSubject{}, fmt.Errorf("decode the actor that deleted document %s: %w", document, err)
+		}
+		err = core.ArtifactDeletedError(held)
+	}
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return DefineSubject{}, core.Errorf(apicode.ArtifactNotFound, "artifact not found")
+	case err != nil:
+		return DefineSubject{}, err
+	case kind != "doc" || agentOwned || (version == nil && input.Version == nil):
+		return DefineSubject{}, core.Errorf(apicode.DefinitionInput,
+			"document is not a document of an issue or a project: a file, an image or an agent conversation's upload has no words to define")
+	case version == nil:
+		return DefineSubject{}, core.Errorf(apicode.VersionNotFound, "the document has no version %d", *input.Version)
+	}
+	subject := reviewer.Subject{
+		Text:       reviewer.Text{Kind: reviewer.KindDocument, Body: markdown},
+		ID:         document,
+		DocumentID: document,
+		Quote:      words[0],
+		Reader:     person,
+	}
+	return DefineSubject{
+		Subject: subject, Answers: fmt.Sprintf("version:%s:%d", document, *version), Project: project,
+		ArtifactID: &document, Version: version,
+	}, nil
+}
+
+func (s *Server) blockWordingAt(ctx context.Context, askID string, subject reviewer.Subject, version int) (*model.TextWording, error) {
+	if subject.Text.Kind != reviewer.KindDecisionBlock {
+		return nil, core.Errorf(apicode.DefinitionInput,
+			"version names a version of a decision block's document, and ask %s is no decision block: name no version with it", askID)
+	}
+	stored, err := versions.Text(ctx, s.Deps.Store.Pool, subject.DocumentID, version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, core.Errorf(apicode.VersionNotFound, "the decision block's document has no version %d", version)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var (
+		question string
+		options  []model.AskOption
+	)
+	if err = stored.Admit(); err == nil {
+		question, options, err = docs.AskBlockWording(stored.Text, subject.BlockID)
+	}
+	if err != nil {
+		var unreadable *docs.ErrAskBlockUnrepresentable
+		if !errors.Is(err, pmdoc.ErrTargetNotFound) && !errors.As(err, &unreadable) {
+			slog.Warn("dispatch: read a decision block's wording at a past version",
+				"block", subject.BlockID, "version", version, "error", docs.LoggedError(err))
+		}
+		return &model.TextWording{}, nil
+	}
+	return &model.TextWording{Body: question, Options: options}, nil
+}

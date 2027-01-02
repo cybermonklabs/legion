@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -144,8 +145,9 @@ func TestHorizonGapClosesOnAnImmediateSecondObservation(t *testing.T) {
 var horizonTestStart = time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
 
 type awaitedHorizon struct {
-	safe int64
-	err  error
+	safe   int64
+	proven bool
+	err    error
 }
 
 func startAwait(ctx context.Context, horizon *Horizon) <-chan awaitedHorizon {
@@ -736,10 +738,10 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 	answered := safeInBackground(ctx, horizon)
 	awaitObservationAtGate(t, gate, observation, answered, "inside its read of the event writers")
 	gid := fmt.Sprintf("horizon-test-%d", writerXid)
-	if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+	if _, err := storetest.ConnOf(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatalf("prepare the event writer's transaction: %v", err)
 	}
-	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+	t.Cleanup(func() { _ = storetest.RunScript(context.Background(), database.Pool, "rollback prepared '"+gid+"'") })
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatalf("release the gate: %v", err)
 	}
@@ -749,7 +751,7 @@ func TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead(t *testing.T) 
 			open, got.safe, got.err, open, committed)
 	}
 	requireHorizonBelow(ctx, t, horizon, open)
-	if _, err := database.Pool.Exec(ctx, "commit prepared '"+gid+"'"); err != nil {
+	if err := storetest.RunScript(ctx, database.Pool, "commit prepared '"+gid+"'"); err != nil {
 		t.Fatalf("commit the prepared event write: %v", err)
 	}
 	if safe, err := horizon.Await(ctx); err != nil || safe < committed {
@@ -1359,6 +1361,75 @@ func TestHorizonAMarkWhoseCallerLeavesBeforeItHasAConnectionSendsNothing(t *test
 	}
 }
 
+func TestHorizonGivesASharedConnectionBackAsNew(t *testing.T) {
+	t.Parallel()
+	for name, read := range map[string]func(ctx context.Context, horizon *Horizon) error{
+		"a mark": func(ctx context.Context, horizon *Horizon) error {
+			_, err := horizon.Mark(ctx)
+			return err
+		},
+		"an observation": func(ctx context.Context, horizon *Horizon) error {
+			_, err := horizon.Safe(ctx)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.SingleConnection(t, storetest.Open(t)).Pool
+			storetest.RequireSameConnections(t, pool, func() {
+				if err := read(t.Context(), NewHorizon(pool)); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+func TestHorizonAMarkOnTheHorizonPoolResetsNoSession(t *testing.T) {
+	t.Parallel()
+	sent := new(storetest.StatementRecorder)
+	pool, err := storetest.TracedStore(t, storetest.Open(t), sent).Pool.Horizon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewHorizon(pool).Mark(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if statements := sent.Statements(); !slices.Contains(statements, markSQL) || slices.Contains(statements, "discard all") {
+		t.Errorf("a mark on the horizon pool sent %q, want its batch and no reset of the session", statements)
+	}
+}
+
+type leavesAtTheMark struct {
+	*storetest.StatementRecorder
+	leave context.CancelFunc
+}
+
+func (l leavesAtTheMark) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return query.SQL == markSQL }) {
+		l.leave()
+	}
+	return l.StatementRecorder.TraceBatchStart(ctx, conn, data)
+}
+
+func TestHorizonAMarkWhoseCallerLeftResetsNoSession(t *testing.T) {
+	t.Parallel()
+	caller, leave := context.WithCancel(t.Context())
+	defer leave()
+	sent := leavesAtTheMark{new(storetest.StatementRecorder), leave}
+	pool := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.ConnConfig.Tracer = sent }).Pool
+	if _, err := NewHorizon(pool).Mark(caller); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the mark to release its connection after its caller left", func() (int32, bool) {
+		held := pool.Stat().AcquiredConns()
+		return held, held == 0
+	})
+	if statements := sent.Statements(); caller.Err() == nil || !slices.Contains(statements, markSQL) || slices.Contains(statements, "discard all") {
+		t.Errorf("a mark whose caller left (%v) sent %q, want its batch and no reset of the session", caller.Err(), statements)
+	}
+}
+
 func TestHorizonStallWarningNamesTheOpenEventWriter(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1486,10 +1557,10 @@ func (r stallRig) unboundedWriter(ctx context.Context, t *testing.T) pgx.Tx {
 func (r stallRig) busyWriter(ctx context.Context, t *testing.T, statement, does string) uint32 {
 	t.Helper()
 	writer := r.unboundedWriter(ctx, t)
-	pid := writer.Conn().PgConn().PID()
+	pid := storetest.ConnOf(writer).PgConn().PID()
 	ended := make(chan error, 1)
 	go func() {
-		_, err := writer.Exec(context.Background(), statement)
+		_, err := storetest.ConnOf(writer).Exec(context.Background(), statement)
 		ended <- err
 	}()
 	t.Cleanup(func() {
@@ -1528,7 +1599,7 @@ func TestHorizonStallWarningNamesTheLockAndTheBackendThatBlocksTheHolder(t *test
 	if _, err := blocker.Exec(ctx, `lock table contended in access exclusive mode`); err != nil {
 		t.Fatalf("take the lock that blocks: %v", err)
 	}
-	holderPID, blockerPID := holder.Conn().PgConn().PID(), blocker.Conn().PgConn().PID()
+	holderPID, blockerPID := storetest.ConnOf(holder).PgConn().PID(), storetest.ConnOf(blocker).PgConn().PID()
 	answered := make(chan error, 1)
 	go func() {
 		_, err := holder.Exec(context.Background(), `lock table contended in access share mode`)
@@ -1578,7 +1649,7 @@ func TestHorizonStallWarningSaysThatNoBackendBlocksTheHolder(t *testing.T) {
 		holder, _ := openEventWriter(ctx, t, rig.database)
 		insertHorizonEvent(ctx, t, holder)
 		rig.wantWarning(ctx, t, map[string]any{
-			"pid": holder.Conn().PgConn().PID(), "state": "idle in transaction",
+			"pid": storetest.ConnOf(holder).PgConn().PID(), "state": "idle in transaction",
 			"wait_event_type": "Client", "wait_event": "ClientRead", "waits_for": nil, "blocked_by": "no backend",
 		})
 	})
@@ -1591,10 +1662,12 @@ func TestHorizonStallWarningSaysThatNoBackendBlocksTheHolder(t *testing.T) {
 			t.Fatalf("take the lock of an event writer: %v", err)
 		}
 		gid := fmt.Sprintf("horizon-stall-%d", xid)
-		if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+		if _, err := storetest.ConnOf(writer).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 			t.Fatalf("prepare the event writer: %v", err)
 		}
-		t.Cleanup(func() { _, _ = rig.database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+		t.Cleanup(func() {
+			_ = storetest.RunScript(context.Background(), rig.database.Pool, "rollback prepared '"+gid+"'")
+		})
 		rig.wantWarning(ctx, t, map[string]any{
 			"holder": "prepared", "pid": uint32(0), "waits_for": "commit prepared or rollback prepared",
 			"wait_event_type": nil, "query_start": nil, "blocked_by": nil,
@@ -1623,11 +1696,11 @@ func TestHorizonStallWarningNamesTheWriterThatBeganFirst(t *testing.T) {
 			rig := newStallRig(ctx, t)
 			write := func(dated bool) uint32 {
 				if !dated {
-					return lockEventsWithNoTransactionID(ctx, t, rig.database, "row exclusive").Conn().PgConn().PID()
+					return storetest.ConnOf(lockEventsWithNoTransactionID(ctx, t, rig.database, "row exclusive")).PgConn().PID()
 				}
 				writer, _ := openEventWriter(ctx, t, rig.database)
 				insertHorizonEvent(ctx, t, writer)
-				return writer.Conn().PgConn().PID()
+				return storetest.ConnOf(writer).PgConn().PID()
 			}
 			older := write(dated)
 			write(!dated)
@@ -1729,7 +1802,21 @@ func commitHorizonEvent(ctx context.Context, t *testing.T, database *store.Store
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit event: %v", err)
 	}
+	wakeRelays(database)
 	return id
+}
+
+var testRelays struct {
+	sync.Mutex
+	on map[string][]*EventStreamRelay
+}
+
+func wakeRelays(database *store.Store) {
+	testRelays.Lock()
+	defer testRelays.Unlock()
+	for _, relay := range testRelays.on[database.Pool.Config().ConnConfig.Database] {
+		relay.Wake()
+	}
 }
 
 func takeOne(ctx context.Context, t *testing.T, horizon *Horizon) horizonObservation {
@@ -1738,7 +1825,7 @@ func takeOne(ctx context.Context, t *testing.T, horizon *Horizon) horizonObserva
 	if err != nil {
 		t.Fatalf("acquire a connection for one observation: %v", err)
 	}
-	observation, _, err := horizon.take(ctx, conn)
+	observation, _, err := horizon.take(ctx, ctx, conn)
 	if err != nil {
 		t.Fatalf("take one observation: %v", err)
 	}
@@ -2133,6 +2220,23 @@ func TestAFailedPersistIsTriedAgainOnlyOnceEveryPersistInterval(t *testing.T) {
 	}
 }
 
+// AwaitWithin answers from Await where an observation that started after the call is proven
+// within its wait, and says so: the scripted second observation proves the first, which the call
+// took, so H is 8 and proven, its wait still live.
+func TestHorizonAwaitWithinSaysItsHorizonIsProvenWithinItsWait(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	horizon := NewHorizon(&scriptedHorizonDB{script: []scriptedObservation{
+		{newest: 8, writer: 90, xid: 101},
+		{newest: 8, writer: 102, xid: 102},
+	}})
+	wait, endWait := context.WithCancel(ctx)
+	defer endWait()
+	if safe, proven, err := horizon.AwaitWithin(ctx, wait); err != nil || safe != 8 || !proven {
+		t.Fatalf("AwaitWithin = H %d, proven %t, %v; want H 8 proven within its wait", safe, proven, err)
+	}
+}
+
 func TestHorizonAwaitWithinAnswersItsCallersCancellation(t *testing.T) {
 	t.Parallel()
 	horizon := newHeldHorizon(&scriptedHorizonDB{})
@@ -2140,7 +2244,7 @@ func TestHorizonAwaitWithinAnswersItsCallersCancellation(t *testing.T) {
 	wait, endWait := context.WithDeadline(ctx, time.Now().Add(-time.Second))
 	defer endWait()
 	cancel()
-	if _, err := horizon.AwaitWithin(ctx, wait); !errors.Is(err, context.Canceled) {
+	if _, _, err := horizon.AwaitWithin(ctx, wait); !errors.Is(err, context.Canceled) {
 		t.Fatalf("AwaitWithin with its bounded wait past its deadline and then its context cancelled = %v, want the context's cancellation", err)
 	}
 }
@@ -2446,10 +2550,10 @@ func TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon(t *testing.T) {
 	if _, err := prepared.Exec(ctx, `create table no_event_prepared (id int)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepared.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+	if _, err := storetest.ConnOf(prepared).Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+	t.Cleanup(func() { _ = storetest.RunScript(context.Background(), database.Pool, "rollback prepared '"+gid+"'") })
 	id := commitHorizonEvent(ctx, t, database)
 	writer, _ := openEventWriter(ctx, t, database)
 	if _, err := writer.Exec(ctx, `set local application_name = 'actual-event-writer'`); err != nil {

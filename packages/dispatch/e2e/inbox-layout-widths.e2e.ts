@@ -8,7 +8,10 @@
  */
 import { chromium } from "@playwright/test";
 
-import { BAR_STEPS_LIST_WIDTH, LIST_MIN_WIDTH } from "../web/src/features/inbox/useInboxLayout";
+import {
+  BAR_STEPS_LIST_WIDTH,
+  LIST_MIN_WIDTH,
+} from "../web/src/components/list-pane/useInboxLayout";
 import { createIssue, createProject, requestApproval, withOpenedAsk } from "./api";
 import { designFindings } from "./design-audits";
 import { nextFrames, settledScrollTop } from "./frames";
@@ -172,9 +175,7 @@ test("crossing the split width keeps the open item", async ({ browser }) => {
       await page.setViewportSize({ height: HEIGHT, width: wide });
       await page.goto("/?priority=P0,P1,P2,P3,none&type=question,decision,approval,reply");
       const box = page.getByRole("searchbox", { name: "Search asks" });
-      const chips = page.locator("[data-inbox-head] [data-chip-strip] > *");
-      const more = page.getByRole("button", { name: /\d+ more filters/ });
-      await expect(chips.first().or(more).first()).toBeVisible();
+      await expect(page.getByRole("button", { exact: true, name: "Filter · 9" })).toBeVisible();
       const query = "The mirror replays the ledger";
       await box.fill(query);
       await expect(box).toBeFocused();
@@ -427,55 +428,55 @@ async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
 // it - a swipe to the left the next, to the right the previous - as the strip's Previous and
 // Next do; one swipe is one navigation, to that item, and never the browser's own back gesture;
 // a scroll down opens no other item; and a pan inside a code block or a table scrolls that block.
-// SLOW(>=2s): eight items seeded, then three windows, each swiped, stepped, scrolled and panned.
-test("a swipe opens the next or the previous item @phone", async ({ baseURL }) => {
-  test.slow();
-  const names = ["eastern", "northern", "western", "southern", "coastal"];
-  const { asks, firstIssue } = await seedQuestions(names.length, (index) =>
-    wideQuestion(names[index] ?? "")
-  );
-  const replyIds: string[] = [];
-  const cards = new Map<string, { kind: "question" | "approval" | "thread"; card: string }>();
-  for (const ask of asks) {
-    cards.set(ask, {
-      card: `[data-ask-card="${ask}"] [data-ask-kind="question"]`,
-      kind: "question",
-    });
-  }
-  const moved = await createIssue({
-    project: "CORE",
-    spec: "# Ledger cluster move\n\nThe mirror moves first and the ledger one day later.\n",
-    title: "Ledger cluster move",
-  });
-  const approval = withOpenedAsk(
-    await requestApproval(
-      moved.primary_artifact_id,
-      { summary: "The mirror-first plan." },
-      asSession()
-    )
-  ).ask.id;
-  cards.set(approval, {
-    card: `[data-ask-card="${approval}"] [data-ask-kind="approval"]`,
-    kind: "approval",
-  });
-  for (const [index, root] of [
-    "The mirror's window moved an hour later last night, and nobody said why.",
-    "The replica waited three hours after the drain, against the two the cap allows.",
-  ].entries()) {
-    const thread = await seedCommentThread(
-      firstIssue,
-      `${root} (${index + 1})`,
-      "The window moves back tonight."
+for (const size of SWIPE_WINDOWS) {
+  const named = `${size.width}x${size.height}`;
+  const phone = size.width < 768 ? " @phone" : "";
+  // SLOW(>=2s): eight items seeded, then a window swiped, stepped, scrolled and panned.
+  test(`a swipe opens the next or the previous item at ${named}${phone}`, async ({ baseURL }) => {
+    const names = ["eastern", "northern", "western", "southern", "coastal"];
+    const { asks, firstIssue } = await seedQuestions(names.length, (index) =>
+      wideQuestion(names[index] ?? "")
     );
-    replyIds.push(replyRowId(thread));
-    cards.set(replyRowId(thread), {
-      card: `article[data-inbox-thread-card="${thread}"]`,
-      kind: "thread",
+    const replyIds: string[] = [];
+    const cards = new Map<string, { kind: "question" | "approval" | "thread"; card: string }>();
+    for (const ask of asks) {
+      cards.set(ask, {
+        card: `[data-ask-card="${ask}"] [data-ask-kind="question"]`,
+        kind: "question",
+      });
+    }
+    const moved = await createIssue({
+      project: "CORE",
+      spec: "# Ledger cluster move\n\nThe mirror moves first and the ledger one day later.\n",
+      title: "Ledger cluster move",
     });
-  }
-  const wide = asks[2] ?? "";
-  for (const size of SWIPE_WINDOWS) {
-    const named = `${size.width}x${size.height}`;
+    const approval = withOpenedAsk(
+      await requestApproval(
+        moved.primary_artifact_id,
+        { summary: "The mirror-first plan." },
+        asSession()
+      )
+    ).ask.id;
+    cards.set(approval, {
+      card: `[data-ask-card="${approval}"] [data-ask-kind="approval"]`,
+      kind: "approval",
+    });
+    for (const [index, root] of [
+      "The mirror's window moved an hour later last night, and nobody said why.",
+      "The replica waited three hours after the drain, against the two the cap allows.",
+    ].entries()) {
+      const thread = await seedCommentThread(
+        firstIssue,
+        `${root} (${index + 1})`,
+        "The window moves back tonight."
+      );
+      replyIds.push(replyRowId(thread));
+      cards.set(replyRowId(thread), {
+        card: `article[data-inbox-thread-card="${thread}"]`,
+        kind: "thread",
+      });
+    }
+    const wide = asks[2] ?? "";
     const own = await chromium.launch({ channel: "chromium" });
     const context = await own.newContext({
       baseURL,
@@ -657,8 +658,8 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       await context.close();
       await own.close();
     }
-  }
-});
+  });
+}
 
 // SLOW(>=2s): two threads seeded, then a browser of its own that opens the Inbox twice.
 test("a swipe that lands on a thread's loading rows opens the item beside it, though the thread's read ends under the finger", async ({
@@ -859,9 +860,7 @@ test.describe("the middle-width Inbox", () => {
       "The mirror's window moved an hour later last night, and nobody said why.",
       "The window moves back tonight."
     );
-    const buttons = ["panel-trigger", "bar-action", "display-menu", "more-menu"].map(
-      (control) => `[role="dialog"][aria-label="Inbox options"] [data-control="${control}"]`
-    );
+    const buttons = [`[role="dialog"][aria-label="Inbox options"] [data-control="bar-action"]`];
     for (const [width, high] of [
       [390, 36],
       [768, 28],
@@ -876,16 +875,24 @@ test.describe("the middle-width Inbox", () => {
         drawn.and(page.getByRole("button", { exact: true, name: "Mark all read" })),
         `${width}px: the unread reply offers Mark all read`
       ).toBeVisible();
-      await expect(drawn, `${width}px: Filter, Mark all read, View and More`).toHaveCount(4);
+      await expect(
+        page.getByRole("dialog", { name: "Inbox options" }).locator("[data-field-row]").first(),
+        `${width}px: the Filter and View rows`
+      ).toBeVisible();
       await nextFrames(page);
       const heights = await drawn.evaluateAll((faces) =>
         faces.map((face) => Math.round(face.getBoundingClientRect().height))
       );
-      expect(heights, `${width}px: the four heights`).toEqual([high, high, high, high]);
+      expect(heights, `${width}px: the heights of Mark all read and the rest`).toEqual(
+        heights.map(() => high)
+      );
       const findings: string[] = [];
-      for (const button of buttons)
+      for (const button of [
+        ...buttons,
+        '[role="dialog"][aria-label="Inbox options"] [data-field-row]',
+      ])
         findings.push(...(await designFindings(page, button, "presses")));
-      expect(findings, `${width}px: presses on each of the four`).toEqual([]);
+      expect(findings, `${width}px: presses on each button and row`).toEqual([]);
     }
   });
 
@@ -978,7 +985,12 @@ test.describe("the middle-width Inbox", () => {
         expect(events).toContain("native click Filter · 9");
         await expect(filter).toHaveAttribute("aria-expanded", "true");
         const panel = page.getByRole("dialog", { exact: true, name: "Filter" });
-        await expect(panel.getByRole("button", { name: /^Remove .* filter$/ })).toHaveCount(9);
+        for (const [name, value] of [
+          ["Filter by type", /^Type(?!Any$)./],
+          ["Filter by priority", /^Priority(?!Any$)./],
+        ] as const) {
+          await expect(panel.getByRole("button", { exact: true, name })).toHaveText(value);
+        }
         await expect(panel.getByRole("group", { name: "Inbox section" })).toBeVisible();
         await page.keyboard.press("Escape");
         await expect(panel).toHaveCount(0);

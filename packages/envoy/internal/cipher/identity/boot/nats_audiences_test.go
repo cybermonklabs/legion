@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -14,6 +15,7 @@ import (
 const (
 	natsDaemonAccount  = "system:serviceaccount:example-ns:example-daemon"
 	natsMeasureAccount = "example-measure@example-project.iam.gserviceaccount.com"
+	natsListenerRole   = "arn:aws:iam::111122223333:role/example-listener"
 )
 
 func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
@@ -30,6 +32,7 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 	}
 	daemon := identity.NATSService{Kind: kubernetes.Kind, Name: "daemon/" + natsDaemonAccount}
 	measure := identity.NATSService{Kind: google.Kind, Name: "measure/" + natsMeasureAccount}
+	listener := identity.NATSService{Kind: aws.Kind, Name: "listener/" + natsListenerRole}
 	edgeK8s := identity.NATSService{Kind: kubernetes.Kind, Name: "edge-listener/edge-a/PRIV=" + natsDaemonAccount}
 	edgeGoogle := identity.NATSService{Kind: google.Kind, Name: "edge-listener/edge-g/OTHER=google:" + natsMeasureAccount}
 
@@ -50,6 +53,8 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 			refusal: []string{"BROKER_NATS_GOOGLE_AUDIENCE", "BROKER_NATS_SERVICES", edgeGoogle.Name}},
 		{name: "both audiences, every service of both kinds", services: []identity.NATSService{daemon, measure, edgeK8s, edgeGoogle},
 			k8s: "envoy-nats", google: "envoy-nats-google"},
+		{name: "an AWS role with no AWS audience", services: []identity.NATSService{listener}, k8s: "envoy-nats", google: "envoy-nats-google",
+			refusal: []string{"BROKER_NATS_AWS_AUDIENCE", "BROKER_NATS_SERVICES", listener.Name}},
 		{name: "no service and no audience", services: nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {

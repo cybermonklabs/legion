@@ -3,7 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,11 +14,16 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // A native task whose standalone recovery process died, with launch three reserved and the exact
@@ -103,7 +111,14 @@ func (f *secondDeathRepair) stoppedBy() string {
 	return by
 }
 
-func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
+// newSecondLaunch is a task whose first process died in its turn, and whose second one works on the notice of that.
+func newSecondLaunch(t *testing.T, configure ...func(*issueRig, *specs)) *secondDeathRepair {
+	f := newFirstTaskProcess(t, secondDeathHead, configure...)
+	f.replaceFirstTaskProcess()
+	return f
+}
+
+func newFirstTaskProcess(t *testing.T, revision string, configure ...func(*issueRig, *specs)) *secondDeathRepair {
 	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
@@ -117,11 +132,15 @@ func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
 	writes := &stopAtLaunchWrite{Store: st}
 	r.sup.store, r.sup.deps.Store = st, writes
 	r.sup.deps.Clock, r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = clock, st.HasTaskClaim, st.TaskProcessHeld
-	r.sup.deps.Specs = specs{project: r.project, stateDir: t.TempDir(), prompts: composer}
+	builder := specs{project: r.project, stateDir: t.TempDir(), prompts: composer}
+	r.sup.deps.Specs = &builder
+	for _, set := range configure {
+		set(r, &builder)
+	}
 
 	workspace := "worktree"
 	placement := report.Placement{Workspace: workspace, PlaceKey: custodyTestIssue + "/" + secondDeathTask,
-		Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: secondDeathHead}
+		Repository: secondDeathRepo, PullRequest: secondDeathPull, Revision: revision}
 	client := &repairDispatch{
 		secondDeathDispatch: &secondDeathDispatch{store: st, placement: placement, confirmed: make(map[uint64]report.Binding)},
 		confirms:            map[uint64]int{},
@@ -132,7 +151,7 @@ func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
 	f := &secondDeathRepair{t: t, ctx: ctx, st: st, rig: r, w: w, client: client, clock: clock, writes: writes}
 	writes.f = f
 	f.snapshot = dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
-		PullRequests: []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: secondDeathPull, Head: secondDeathHead}}}
+		PullRequests: []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: secondDeathPull, Head: revision}}}
 	f.slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, Ready: true, ReadinessRevision: 5}
 
 	f.reconcile("take the selected task")
@@ -164,10 +183,6 @@ func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
 			t.Fatalf("handle %T: %v", event, err)
 		}
 	}
-	observe := func(loc runtime.Locator, at time.Time) {
-		t.Helper()
-		handle(supervise.RuntimeObservation{Observation: runtime.Observation{Locator: loc, Kind: runtime.Gone, At: at}})
-	}
 	r.conns.Register(first.Claim, fake.NewConn())
 	r.sayReady(first.Claim, m)
 	f.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1, Placement: &placement}}
@@ -178,15 +193,25 @@ func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
 		t.Fatalf("first process pending=%+v, want its bound native task", active)
 	}
 	handle(supervise.StreamTurnStart{Claim: first.Claim, DeliveryID: active.ID})
+	return f
+}
 
-	clock.advance(time.Second)
+func (f *secondDeathRepair) replaceFirstTaskProcess() {
+	t, ctx, r, m := f.t, f.ctx, f.rig, f.m
+	t.Helper()
+	first := f.second
+
+	f.clock.advance(time.Second)
 	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-	observe(*first.ProcessLocator, clock.Now())
+	if err := m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *first.ProcessLocator, Kind: runtime.Gone, At: f.clock.Now()}}); err != nil {
+		t.Fatal(err)
+	}
 	f.reconcile("retire the first process and start launch two")
 	second := f.latest()
 	if second.Launch != 2 || second.Claim != first.Claim || second.ProcessGeneration != first.ProcessGeneration+1 ||
-		second.ProcessLocator == nil || f.starts() != 2 || !slices.Equal(client.retired, []uint64{1}) {
-		t.Fatalf("first replacement=%+v starts=%d retired=%v, want launch two bound to a new incarnation", second, f.starts(), client.retired)
+		second.ProcessLocator == nil || f.starts() != 2 || !slices.Equal(f.client.retired, []uint64{1}) {
+		t.Fatalf("first replacement=%+v starts=%d retired=%v, want launch two bound to a new incarnation", second, f.starts(), f.client.retired)
 	}
 	f.second = second
 	r.conns.Register(second.Claim, fake.NewConn())
@@ -197,13 +222,150 @@ func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
 		t.Fatalf("second process pending=%+v, want a standalone recovery notice", notice)
 	}
 	f.notice = notice.ID
-	handle(supervise.StreamTurnStart{Claim: second.Claim, DeliveryID: notice.ID})
+	if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: second.Claim, DeliveryID: notice.ID}); err != nil {
+		t.Fatal(err)
+	}
 	f.snapshot.Attempts[0].Launches[0].Retired = true
-	f.snapshot.Attempts[0].Launches = append(f.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2, Placement: &placement})
+	f.snapshot.Attempts[0].Launches = append(f.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2, Placement: &f.client.placement})
+}
 
-	clock.advance(time.Second)
-	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-	observe(*second.ProcessLocator, clock.Now())
+type taskWorktreeUpgradeSpecs struct {
+	*specs
+	old bool
+}
+
+func (s *taskWorktreeUpgradeSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
+	got, err := s.specs.SpawnSpec(ctx, c)
+	if s.old {
+		got.TaskWorktree = nil
+	}
+	return got, err
+}
+
+func TestSandboxTaskAttemptKeepsItsWorkspaceAcrossAnUpgrade(t *testing.T) {
+	const nextAttempt = "3cc9d6fb-2f1e-4975-9359-b1075bc442d4"
+	for _, legacy := range []bool{true, false} {
+		name := "assigned"
+		if legacy {
+			name = "shared"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			layout := fixturegit.NewIssueLayout(t, claim.IssueBranch(custodyTestIssue), strings.ToLower(custodyTestIssue))
+			revision := layout.Head("main")
+			run := workspace.NewRunnerIn(procgroup.NoReaper, fixturegit.Isolated(t, filepath.Join(layout.Root, "home")).Env,
+				workspace.CommandTimeout, map[string]string{"git": fixturegit.CompiledGit(t), "jj": layout.JJ})
+			var started []string
+			var builder *taskWorktreeUpgradeSpecs
+			f := newFirstTaskProcess(t, revision, func(r *issueRig, s *specs) {
+				s.runtimeName = "kubernetes"
+				builder = &taskWorktreeUpgradeSpecs{specs: s, old: legacy}
+				r.sup.deps.Specs = builder
+				if !legacy {
+					r.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: r.rt}}
+				}
+				open := func(ctx context.Context, method string) error {
+					calls := r.rt.CallsOf(method)
+					spec := calls[len(calls)-1].Spec
+					const pod = "kept-pod"
+					loc := runtime.Locator{
+						Claim: spec.Claim, Runtime: runtime.RuntimeSandbox, Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
+						Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "issue-sandbox", PodUID: pod,
+							Container: runtime.IssuePodContainer, Generation: spec.Generation},
+					}
+					if spec.PrepareTaskPodStart != nil {
+						if err := spec.PrepareTaskPodStart(ctx, loc); err != nil {
+							return errors.Join(runtime.ErrTaskPreparation, err)
+						}
+					}
+					dir := layout.Issue
+					if task := spec.TaskWorktree; task != nil {
+						copy, err := workspace.ProvisionPodTaskAt(ctx, run, dir, "main", task.Name, task.Revision, workspace.GitOrigin{},
+							func(line string) { t.Log(line) })
+						if err != nil {
+							return err
+						}
+						dir = copy.Dir
+					}
+					started = append(started, dir)
+					result := fake.SpawnResult{Locator: loc}
+					if method == "Spawn" {
+						r.rt.ScriptSpawn(result)
+					} else {
+						r.rt.ScriptResume(result)
+					}
+					return nil
+				}
+				r.rt.OnSpawn = func(ctx context.Context) error { return open(ctx, "Spawn") }
+				r.rt.OnResume = func(ctx context.Context) error { return open(ctx, "Resume") }
+			})
+			if len(started) != 1 || (started[0] == layout.Issue) != legacy || f.second.ProcessLocator.Sandbox == nil ||
+				f.client.placement.Workspace != "worktree" || f.client.confirmed[1].Revision != revision {
+				t.Fatalf("initial Sandbox start: directories=%v, launch=%+v, placement=%+v", started, f.second, f.client.placement)
+			}
+			dir := started[0]
+			layout.Do(dir, "git", "switch", "-c", "local-work")
+			layout.Do(dir, "git", "commit", "--allow-empty", "-m", "Unpushed task work")
+			unpushed := layout.Do(dir, "git", "rev-parse", "HEAD")
+			const dirty = "unsaved task work\n"
+			if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte(dirty), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			builder.old = false
+			f.rig.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: f.rig.rt}}
+			f.replaceFirstTaskProcess()
+			if len(started) != 2 || started[1] != dir {
+				t.Fatalf("after the upgrade the same attempt started in %v, want it to stay in %s", started, dir)
+			}
+			data, err := os.ReadFile(filepath.Join(started[1], "base.txt"))
+			if head := layout.Do(started[1], "git", "rev-parse", "HEAD"); head != unpushed || err != nil || string(data) != dirty {
+				t.Fatalf("resumed checkout: commit=%s file=%q (%v), want commit=%s file=%q", head, data, err, unpushed, dirty)
+			}
+
+			if !legacy {
+				return
+			}
+			for _, event := range []supervise.Event{
+				supervise.StreamTurnEnd{Claim: f.second.Claim},
+				supervise.StreamPromptResult{Claim: f.second.Claim, DeliveryID: f.notice, AgentInvoked: true, Status: shimwire.PromptStatusCompleted},
+			} {
+				if err := f.m.Handle(f.ctx, event); err != nil {
+					t.Fatalf("settle the recovery notice with %T: %v", event, err)
+				}
+			}
+			f.m.Wait()
+			if c := f.persisted(); c.State != supervise.StateIdle || c.Pending != nil || !c.ProcessEndedAt().IsZero() {
+				t.Fatalf("before taking the new attempt, the old process is %s, end=%+v pending=%+v", c.State, c.ProcessEnded, c.Pending)
+			}
+			next := f.snapshot.Attempts[0]
+			next.ID, next.Launches = nextAttempt, nil
+			f.snapshot.Attempts[0].Current = false
+			f.snapshot.Attempts = append(f.snapshot.Attempts, next)
+			f.slot.Attempt = nextAttempt
+			f.w.dispatch = &nativeTaskPlacementClient{placements: map[string]report.Placement{nextAttempt: f.client.placement}}
+			f.reconcile("start the new attempt")
+			if len(started) != 3 || started[2] == dir {
+				l, found, err := f.st.LatestTaskLaunch(f.ctx, custodyTestIssue, secondDeathTask, nextAttempt)
+				t.Fatalf("the new attempt started in %v, want a separate worktree from %s (new launch=%+v, found=%t, err=%v)", started, dir, l, found, err)
+			}
+			if head := layout.Do(started[2], "git", "rev-parse", "HEAD"); head != revision {
+				t.Fatalf("the new attempt started at %s, want the confirmed %s", head, revision)
+			}
+		})
+	}
+}
+
+// newSecondDeathRepair is that task after its second process died in its turn, too.
+func newSecondDeathRepair(t *testing.T, configure ...func(*issueRig, *specs)) *secondDeathRepair {
+	t.Helper()
+	f := newSecondLaunch(t, configure...)
+	f.clock.advance(time.Second)
+	f.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := f.m.Handle(f.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *f.second.ProcessLocator, Kind: runtime.Gone, At: f.clock.Now()}}); err != nil {
+		t.Fatalf("observe the death of launch two: %v", err)
+	}
 	dead := f.persisted()
 	if dead.State != supervise.StateQueued || dead.ProcessEndedAt().IsZero() || dead.Pending == nil || dead.Pending.ID != f.notice {
 		t.Fatalf("launch two death: state=%s end=%+v pending=%+v, want the queued claim holding the same standalone notice %q",
@@ -293,6 +455,66 @@ func testNativeRecoveryAfterResumeFallback(t *testing.T, restart bool) {
 	}
 }
 
+// TestARecoveryNoticeForASessionOfAnotherRoleGoesBeforeTheTaskStarts: the worker of the dead recovery process ran the
+// task in a session of another role. The notice tells that session what its process lost, so it goes with it.
+func TestARecoveryNoticeForASessionOfAnotherRoleGoesBeforeTheTaskStarts(t *testing.T) {
+	t.Parallel()
+	f := newSecondDeathRepair(t)
+	task := &f.snapshot.Attempts[0].Definition
+	task.Agent, task.Role = task.Role, string(claim.RolePlanner)
+	spawns, resumes := f.spawns(), f.resumes()
+	for range 3 {
+		f.reconcile("start the third launch in the role of its task")
+	}
+	started := f.rig.rt.CallsOf("Spawn")[spawns:]
+	if len(started) != 1 || f.resumes() != resumes || started[0].Spec.Role != claim.RolePlanner {
+		t.Fatalf("three passes made %d spawns (%+v) and %d resumes, want one process in a new session as role %s",
+			len(started), started, f.resumes()-resumes, claim.RolePlanner)
+	}
+	conn := fake.NewConn()
+	f.rig.conns.Register(f.second.Claim, conn)
+	f.rig.sayReady(f.second.Claim, f.m)
+	f.m.Wait()
+	c := f.persisted()
+	for _, prompt := range conn.Prompts() {
+		if prompt.DeliveryID == f.notice || strings.Contains(prompt.Message, supervise.RelaunchSentence(f.dead.EndedWork)) {
+			t.Fatalf("the new session was sent the recovery notice of the session before it: %+v", prompt)
+		}
+	}
+	if c.Role != claim.RolePlanner || c.Abandoned.Session != f.dead.Session || c.Pending != nil && c.Pending.Relaunch() {
+		t.Fatalf("the worker runs as role %s, abandoned session %q and holds %+v; want role %s, session %q abandoned and no recovery notice",
+			c.Role, c.Abandoned.Session, c.Pending, claim.RolePlanner, f.dead.Session)
+	}
+}
+
+// TestARecoveryWithNoSessionStartsInTheRoleOfItsTask: a retry in a fresh session leaves the worker of the dead recovery
+// process with the notice, no session and the role of the work before. The task starts in its own role.
+func TestARecoveryWithNoSessionStartsInTheRoleOfItsTask(t *testing.T) {
+	t.Parallel()
+	f := newSecondDeathRepair(t)
+	task := &f.snapshot.Attempts[0].Definition
+	task.Agent, task.Role = task.Role, string(claim.RolePlanner)
+	if _, err := f.st.OpenTreeLifecycle(f.ctx, f.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	spawns, resumes := f.spawns(), f.resumes()
+	if err := f.m.Handle(f.ctx, supervise.RequestAskedRetry{Claim: f.second.Claim, FreshSession: true, By: supervise.AskedByOperator}); err != nil {
+		t.Fatal(err)
+	}
+	if c := f.persisted(); c.Session != "" || c.Role != claim.RoleImplementer || c.Pending == nil || c.Pending.ID != f.notice || f.starts() != spawns+resumes {
+		t.Fatalf("premise: the retry left the worker %s as role %s with session %q, process %+v and message %+v, after %d starts; want role %s, no session, the recovery notice and no start",
+			c.State, c.Role, c.Session, c.Locator, c.Pending, f.starts()-spawns-resumes, claim.RoleImplementer)
+	}
+	for range 3 {
+		f.reconcile("start the third launch in the role of its task")
+	}
+	started := f.rig.rt.CallsOf("Spawn")[spawns:]
+	if c := f.persisted(); len(started) != 1 || f.resumes() != resumes || started[0].Spec.Role != claim.RolePlanner || c.Role != claim.RolePlanner {
+		t.Fatalf("three passes made %d spawns (%+v) and %d resumes and left the worker %s as role %s with message %+v, want one process as role %s",
+			len(started), started, f.resumes()-resumes, c.State, c.Role, c.Pending, claim.RolePlanner)
+	}
+}
+
 type recoveryProcessLookup struct {
 	*fake.Runtime
 	calls      int
@@ -365,8 +587,8 @@ func TestANativeTaskRelaunchesAfterItsRecoveryReplacementIsStoppedBeforeItBinds(
 			"want the generation %d that write took, no process and no runtime call",
 			c.Generation, c.Locator, f.starts()-starts, f.writes.wrote)
 	}
-	if !errors.Is(err, runtime.ErrProjectReleased) {
-		t.Fatalf("launch three stopped while its launch write is in flight: %v, want %v", err, runtime.ErrProjectReleased)
+	if !errors.Is(err, errTaskLaunchHeld) || errors.Is(err, runtime.ErrProjectReleased) {
+		t.Fatalf("launch three stopped while its launch write is in flight: %v, want the issue stop's own error, not %v", err, runtime.ErrProjectReleased)
 	}
 	reserved := f.latest()
 	if reserved.Launch != 3 || reserved.ProcessGeneration != 0 || reserved.ProcessLocator != nil || reserved.Session != "" ||

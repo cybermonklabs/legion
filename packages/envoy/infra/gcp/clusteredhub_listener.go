@@ -93,8 +93,15 @@ func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 	return pod
 }
 
-func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, waits []pulumi.Resource, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
+func newClusteredHubListener(ctx *pulumi.Context, comp *ClusteredNatsHub, s clusteredHubSettings, waits []pulumi.Resource, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
 	name := clusteredHubListenerName(s.name)
+	labels := clusteredHubListenerSelector(s.name)
+	alarmWaits, err := newListenerAlarms(ctx, comp, s.listenerAlarms, listenerAlarmWorkload{
+		namespace: s.namespace, deployment: name, container: "listener", labels: labels,
+	})
+	if err != nil {
+		return nil, err
+	}
 	account, err := corev1.NewServiceAccount(ctx, name, &corev1.ServiceAccountArgs{
 		Metadata:                     objectMeta(name, s.namespace),
 		AutomountServiceAccountToken: pulumi.Bool(false),
@@ -102,7 +109,7 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, waits 
 	if err != nil {
 		return nil, err
 	}
-	pods := pulumi.ToStringMap(clusteredHubListenerSelector(s.name))
+	pods := pulumi.ToStringMap(labels)
 	meta := objectMeta(name, s.namespace)
 	strategy := dispatchStrategy{
 		strategyType:  dispatchStrategyRollingUpdate,
@@ -111,6 +118,8 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, waits 
 	if s.listener.replaceUnderHold {
 		strategy = heldReplacement(meta)
 	}
+	waits = append([]pulumi.Resource{account}, waits...)
+	waits = append(waits, alarmWaits...)
 	deployment, err := appsv1.NewDeployment(ctx, name, &appsv1.DeploymentArgs{
 		Metadata: meta,
 		Spec: appsv1.DeploymentSpecArgs{
@@ -122,7 +131,7 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, waits 
 				Spec:     clusteredHubListenerPod(s),
 			},
 		},
-	}, append(opts, pulumi.DependsOn(append([]pulumi.Resource{account}, waits...)))...)
+	}, append(opts, pulumi.DependsOn(waits))...)
 	if err != nil {
 		return nil, err
 	}

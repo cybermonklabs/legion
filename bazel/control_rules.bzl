@@ -110,7 +110,7 @@ def _control_inventory_test_impl(ctx):
         if path in covered and path in ctx.attr.excluded:
             problems.append("%s: a control test applies it, and excluded names it too" % path)
         elif path not in covered and path not in ctx.attr.excluded:
-            problems.append("%s: no control test applies it; add its control test (scripts/e2e/docs/control-patches.md), or name it in excluded with a reason" % path)
+            problems.append("%s: no control test applies it; add its control test, or name it in excluded with a reason" % path)
     for path in sorted(covered.keys()):
         if path not in held:
             problems.append("%s: a control test applies it, and the patches glob does not hold it" % path)
@@ -227,7 +227,7 @@ def _compare(ctx, test, field, declared, actual):
         fail("%s: %s differs from %s (repeat the test's %s)" % (ctx.label, field, test.label, field))
 
 def _placement_tags(tags):
-    return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control", _CASE_CAP_TAG) and not tag.startswith("deadline:")])
+    return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control", _CASE_CAP_TAG) and not tag.startswith(("deadline:", "part-of:"))])
 
 def _declared_env(env):
     return {key: value for key, value in env.items() if key != "GO_TEST_RUN_FROM_BAZEL" and not key.startswith(_CASE_CAP_ENV_PREFIXES)}

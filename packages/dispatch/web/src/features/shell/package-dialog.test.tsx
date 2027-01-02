@@ -5,10 +5,11 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
-import { closeUnderDialogs } from "../../components/panel-nesting";
-import { KeymapProvider } from "./KeymapProvider";
-import { DIALOG_SCOPE, useKeymap } from "./keymap";
-import { dialogOpen, dialogOpenWithin, useDialog, usePackageDialog } from "./useDialog";
+import { KeptPanel } from "../../components/KeptPanel";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { closeUnderDialogs, EnclosingPanel } from "../../components/panel-nesting";
+import { DIALOG_SCOPE, useKeymap } from "../../hooks/keymap";
+import { dialogOpen, dialogOpenWithin, useDialog, usePackageDialog } from "../../hooks/useDialog";
 
 function Rename({ children, onClose }: { children?: ReactNode; onClose: () => void }) {
   const name = useRef<HTMLInputElement>(null);
@@ -164,6 +165,57 @@ test("a package dialog without a text field gives its first control the focus wi
   view.unmount();
 });
 
+function Controlled({ open }: { open: boolean }) {
+  const dialog = usePackageDialog({ onClose: () => undefined, open });
+  return (
+    <Dialog {...dialog.root}>
+      <DialogPopup {...dialog.popup} aria-label="Held">
+        <button type="button">Inside</button>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+test("a package dialog leaves the register as soon as it is told to close, before its popup goes", async () => {
+  const view = render(
+    <KeymapProvider>
+      <Controlled open />
+    </KeymapProvider>
+  );
+  await act(afterFrameAndTasks);
+  expect(dialogOpen()).toBe(true);
+  view.rerender(
+    <KeymapProvider>
+      <Controlled open={false} />
+    </KeymapProvider>
+  );
+  expect(dialogOpen()).toBe(false);
+  await act(afterFrameAndTasks);
+  expect(view.queryByRole("dialog")).toBeNull();
+  view.unmount();
+});
+
+test("a package dialog stays in the page, hidden, while its tab is hidden, and goes as it is closed there", async () => {
+  const tab = (shown: boolean, open: boolean) => (
+    <KeymapProvider>
+      <KeptPanel shown={shown}>
+        <Controlled open={open} />
+      </KeptPanel>
+    </KeymapProvider>
+  );
+  const view = render(tab(true, true));
+  await act(afterFrameAndTasks);
+  const popup = view.getByRole("dialog");
+  view.rerender(tab(false, true));
+  await act(afterFrameAndTasks);
+  expect(view.queryByRole("dialog")).toBeNull();
+  expect(view.getByRole("dialog", { hidden: true })).toBe(popup);
+  view.rerender(tab(false, false));
+  await act(afterFrameAndTasks);
+  expect(view.queryByRole("dialog", { hidden: true })).toBeNull();
+  view.unmount();
+});
+
 test("opening a package dialog closes an open panel anchored outside it", async () => {
   const panel = document.createElement("div");
   const anchor = document.createElement("button");
@@ -181,6 +233,47 @@ test("opening a package dialog closes an open panel anchored outside it", async 
   view.unmount();
   panel.remove();
   anchor.remove();
+});
+
+test("opening a package dialog from inside a panel keeps that panel and its inner list open, and closes a panel beside it", async () => {
+  const panel = document.createElement("div");
+  const list = document.createElement("div");
+  const beside = document.createElement("div");
+  const anchor = document.createElement("button");
+  document.body.append(panel, list, beside, anchor);
+  const inner = new Set<HTMLElement>([list]);
+  const closed: string[] = [];
+  const stops = [
+    closeUnderDialogs(panel, { current: anchor }, inner, () => closed.push("panel")),
+    closeUnderDialogs(list, { current: anchor }, new Set(), () => closed.push("list")),
+    closeUnderDialogs(beside, { current: anchor }, new Set(), () => closed.push("beside")),
+  ];
+  const hold = (held: HTMLElement) => {
+    inner.add(held);
+    return () => {
+      inner.delete(held);
+    };
+  };
+  const view = render(
+    <KeymapProvider>
+      <EnclosingPanel.Provider value={hold}>
+        <Page />
+      </EnclosingPanel.Provider>
+    </KeymapProvider>
+  );
+  try {
+    const user = await openRename(view);
+    expect(closed).toEqual(["beside"]);
+    expect([...inner]).toEqual([list, view.getByRole("dialog", { name: "Rename" })]);
+    await user.keyboard("{Escape}");
+    await act(afterFrameAndTasks);
+    expect(view.queryByRole("dialog")).toBeNull();
+    expect([...inner]).toEqual([list]);
+  } finally {
+    view.unmount();
+    for (const stop of stops) stop();
+    for (const element of [panel, list, beside, anchor]) element.remove();
+  }
 });
 
 function BackKey({ onBack }: { onBack: () => void }) {

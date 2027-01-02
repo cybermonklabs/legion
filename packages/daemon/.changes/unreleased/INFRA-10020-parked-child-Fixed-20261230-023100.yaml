@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A child issue that a person parks and sets back to `todo` while the daemon is behind no longer
+  leaves the launch of its parked run behind. Before, the daemon's read of the project's list started
+  the new run without the park, so it asked Dispatch for the old launch again and again, and Dispatch
+  refused it each time. The daemon now takes the park and the move back to `todo` each in its order.
+time: 2026-12-30T02:31:00Z
+custom:
+  Issue: INFRA-10020

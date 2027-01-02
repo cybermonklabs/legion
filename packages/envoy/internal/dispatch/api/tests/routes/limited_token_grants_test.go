@@ -27,6 +27,7 @@ var limitedTokenGrantsV2 = map[string]limitedTokenGrant{
 	"DELETE /api/v2/machine-logins/{id}":                  {approveOnly: true},
 	"DELETE /api/v2/me/agent-tokens/{id}":                 {approveOnly: true},
 	"DELETE /api/v2/me/signins/{id}":                      {approveOnly: true},
+	"DELETE /api/v2/tokens/{id}":                          {approveOnly: true},
 	"GET /api/v2/_test/read-check/{kind}/{id}":            {approveOnly: true},
 	"POST /api/v2/artifacts/{id}/reviews":                 {approveOnly: true},
 	"POST /api/v2/machine-login-lookups":                  {approveOnly: true},
@@ -34,12 +35,13 @@ var limitedTokenGrantsV2 = map[string]limitedTokenGrant{
 	"PUT /api/v2/credential-requests/{id}/state":          {approveOnly: true, approveStates: "approved,denied"},
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": {approveOnly: true, approveStates: "kept"},
 
-	"POST /api/v2/artifacts/{id}/comments": {delegation: core.DelegationDocumentComment},
-	"POST /api/v2/comments/{id}/replies":   {delegation: core.DelegationCommentReply},
-	"POST /api/v2/issues/{key}/comments":   {delegation: core.DelegationIssueComment},
-	"POST /api/v2/issues/{key}/messages":   {delegation: core.DelegationIssueMessage},
-	"POST /api/v2/messages/{id}/replies":   {delegation: core.DelegationMessageReply},
-	"PUT /api/v2/comments/{id}/state":      {delegation: core.DelegationResolve, delegationState: "resolved"},
+	"POST /api/v2/artifacts/{id}/comments":      {delegation: core.DelegationDocumentComment},
+	"POST /api/v2/comments/{id}/direct-replies": {delegation: core.DelegationDirectReply},
+	"POST /api/v2/comments/{id}/replies":        {delegation: core.DelegationCommentReply},
+	"POST /api/v2/issues/{key}/comments":        {delegation: core.DelegationIssueComment},
+	"POST /api/v2/issues/{key}/messages":        {delegation: core.DelegationIssueMessage},
+	"POST /api/v2/messages/{id}/replies":        {delegation: core.DelegationMessageReply},
+	"PUT /api/v2/comments/{id}/state":           {delegation: core.DelegationResolve, delegationState: "resolved"},
 
 	"POST /api/v2/delivery-rank":                   {delegationRead: true},
 	"POST /api/v2/issues/{key}/results/dry-run":    {delegationRead: true},
@@ -78,7 +80,7 @@ func holdLimitedTokenGrantsV2(t *testing.T, table []core.ApiRouteForTest) {
 
 func TestTheV2RoutesThatAdmitALimitedToken(t *testing.T) {
 	t.Parallel()
-	holdLimitedTokenGrantsV2(t, apptest.Table(true))
+	holdLimitedTokenGrantsV2(t, core.RoutesAndEntries(apptest.Table(true)))
 }
 
 func TestAV2GrantStandsWithoutTheV1RouteFiles(t *testing.T) {
@@ -86,5 +88,5 @@ func TestAV2GrantStandsWithoutTheV1RouteFiles(t *testing.T) {
 	hooks := slices.DeleteFunc(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()), func(declaration core.RouteDeclForTest) bool { return !declaration.TestHook.Marked() })
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 	served.RouteRegistries = testserver.WithRouteRegistry(hooks)
-	holdLimitedTokenGrantsV2(t, api.ServerRoutesForTest(served))
+	holdLimitedTokenGrantsV2(t, core.RoutesAndEntries(api.ServerRoutesForTest(served)))
 }

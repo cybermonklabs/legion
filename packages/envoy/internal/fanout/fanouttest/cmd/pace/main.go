@@ -1,15 +1,19 @@
 // Command pace stages a past day of the notification log, and runs the replica that owns every
 // slice reading it (fanouttest's harness), which the pace test (fanouttest/pace) starts in a
 // container bounded to 2 CPUs and 8 GiB. `pace run` does the same where neither Bazel nor Docker runs:
-// it takes three servers from the `pace server` beside each, which can be on other machines, and gives the
-// replica's plan to a `pace replica -shared` that waits in a bounded container beside its own. Without
-// these it runs both itself, and the record then holds no bound and gives no result. `pace judge` judges a
-// run's record again by this build's rules.
+// it takes its servers, three or with -log-members six, from the `pace server` beside each, which can be on
+// other machines, and gives the replica's plan to a `pace replica -shared` that waits in a bounded container
+// beside its own. Without these it runs both itself, and the record then holds no bound and gives no result.
+// `pace play` starts neither servers nor a replica: it plays a window into the log of servers that run already,
+// with the real fan-out beside them, and judges the copies. It signs in there as Envoy's other programs do, by
+// what the environment names (bus.Dial), so no secret is in its arguments.
+// `pace judge` judges a run's or a play's record again by this build's rules.
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -23,13 +27,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest/pace"
+	"github.com/sjawhar/envoy/internal/fanout/records"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: pace stage|run|server|replica|judge [flags]")
+		fmt.Fprintln(os.Stderr, "usage: pace stage|run|play|server|replica|judge [flags]")
 		os.Exit(2)
 	}
 	ctx, stop := untilSignal(context.Background())
@@ -40,6 +48,8 @@ func main() {
 		code = stage(os.Args[2:], os.Stdout, os.Stderr)
 	case "run":
 		code = run(ctx, os.Args[2:], os.Stdout, os.Stderr)
+	case "play":
+		code = play(ctx, os.Args[2:], os.Stdout, os.Stderr)
 	case "server":
 		code = server(ctx, os.Args[2:], os.Stderr)
 	case "judge":
@@ -76,7 +86,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	var cfg pace.Config
 	var result pace.Result
-	var name, members, archiveSum, ends, shared string
+	var log fanouttest.RigConfig
+	var name, members, archiveSum, logMembers, logSum, slow, ends, shared string
 	var judgeQuiet bool
 	var short time.Duration
 	flags.StringVar(&members, "members", "", "the addresses of the three \"pace server\" that run the servers, with a comma between them; each wants to hear the word in "+wordVariable+"; without them this process runs the servers")
@@ -84,16 +95,38 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&cfg.Archive, "server-archive", "", "without -members, the release archive that holds the nats-server to run")
 	flags.StringVar(&archiveSum, "server-sha256", "", "the sha256 of -server-archive, which it needs")
 	flags.StringVar(&cfg.Commit, "server-commit", "", "the start of the source commit that the server must report")
+	flags.BoolVar(&cfg.Lacks.LeaderWait, "without-leader-wait", false, "allow a build of the servers that hold the mailboxes whose leaders do not wait between two entries of a stream; it is recorded, and a build that does wait is then refused")
+	flags.BoolVar(&cfg.Lacks.NewestNumbers, "without-newest-numbers", false, "record that the build of those servers keeps no newest number of a subject in memory, so that a write to a session that was quiet reads an old block; nothing checks this")
+	flags.Func("store-limit", "how much each of those servers may store, as a whole number of GiB such as 300GiB (1024GiB unless it is set); the log's own servers keep 1024GiB", func(text string) error {
+		number, _ := strings.CutSuffix(text, "GiB")
+		limit, err := strconv.ParseInt(number, 10, 32)
+		if number == text || err != nil {
+			return errors.New("want a whole number of GiB, such as 300GiB")
+		}
+		const least = pace.MailboxMaxBytes + fanouttest.FanoutMaxBytes
+		if cfg.StoreLimit = limit << 30; cfg.StoreLimit < least {
+			return fmt.Errorf("want at least %dGiB, for the %d bytes of the mailboxes and of fan-out's bucket", (least+1<<30-1)>>30, least)
+		}
+		return nil
+	})
+	flags.StringVar(&logMembers, "log-members", "", "as -members, for three more servers that hold the log alone; those of -members then hold the mailboxes and fan-out's bucket. Without this, -log-nats-server and -log-server-archive one set of three servers holds everything")
+	flags.StringVar(&log.Server, "log-nats-server", "", "without members, the nats-server binary to run as the log's own three servers")
+	flags.StringVar(&log.Archive.Path, "log-server-archive", "", "without members, the release archive that holds it")
+	flags.StringVar(&logSum, "log-server-sha256", "", "the sha256 of -log-server-archive, which it needs")
+	flags.StringVar(&cfg.LogCommit, "log-server-commit", "", "the start of the source commit that the log's own servers must report")
 	flags.StringVar(&cfg.Replay, "replay", "", "the staged replay (required)")
 	flags.StringVar(&cfg.Dir, "work", "", "without -members, a new directory for the servers' files (required)")
 	flags.DurationVar(&cfg.Steady.P99, "steady-p99", 0, "start no server before one whole window in which 99% of the synced writes of 4 KiB took at most this on each server's disk; without it the servers start at once")
 	flags.IntVar(&cfg.Steady.PerSecond, "steady-rate", 300, "how many such writes a second each disk gets")
-	flags.DurationVar(&cfg.Steady.Clocks, "steady-clocks", 20*time.Millisecond, "how far the clocks of two machines can differ after such a window")
+	flags.DurationVar(&cfg.Steady.Clocks, "steady-clocks", 20*time.Millisecond, "how far the clocks of two machines can differ after such a window, and just before the first message")
 	flags.DurationVar(&cfg.Steady.Window, "steady-window", time.Minute, "how long such a window is")
+	flags.DurationVar(&cfg.Steady.Median, "steady-median", 0, "and half of them at most this; 0 leaves that out")
+	flags.StringVar(&slow, "slow", "", "the servers among n1 to n3, with a comma between them, whose synced writes are made to wait before they start, from the end of the filling until the disks were timed once more after the window; it needs -slow-by and -steady-p99")
+	flags.DurationVar(&cfg.Slow.By, "slow-by", 0, "how long each of these writes waits; half of the timed writes on such a server's disk must take at least this before the first message, or nothing is played")
 	flags.DurationVar(&cfg.Steady.Within, "steady-within", 20*time.Minute, "how long to wait for such a window; without one nothing is played, and the exit code is 3")
 	flags.StringVar(&cfg.Out, "out", "", "the directory of the record, result.json, summary.txt, the tables of the times and the rig's logs (required)")
 	flags.StringVar(&name, "arrangement", fanouttest.Smoke, "the load to run, by its name in fanouttest.Arrangements")
-	flags.StringVar(&cfg.Lead, "lead", "", "the server, n1 to n3, that gets the lead of the log, the mailboxes and fan-out's bucket before anything is written; nothing is played where it lacks one, and a play in which one moved gives no result; without it the leads stay where the servers put them")
+	flags.StringVar(&cfg.Lead, "lead", "", "the server, n1 to n3, that gets the lead of the log, the mailboxes and fan-out's bucket before anything is written; nothing is played where it lacks one, and a play in which one moved gives no result; without it the leads stay where the servers put them. The lead of a log with its own servers stays where they put it")
 	flags.DurationVar(&cfg.Standing, "standing-within", pace.StandingWithin, "how long the replica may take to its start: its take of the slices, of the rows and of the lists in force")
 	flags.StringVar(&cfg.Mailboxes, "mailboxes", pace.EmptyMailboxes, "what the stores hold before the load: "+pace.EmptyMailboxes+", or "+pace.FilledMailboxes+" for old mail and a row for each session, on disk and out of the servers' machines' file caches")
 	flags.IntVar(&cfg.QuietOpen, "quiet-open", 1, "how many copies to quiet sessions the replica writes at a time")
@@ -125,6 +158,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "pace run: "+format+"\n", args...)
 		return 2
 	}
+	ofLog := logMembers+log.Server+log.Archive.Path != ""
 	switch {
 	case flags.NArg() > 0:
 		return refuse("%q is no argument of it", flags.Arg(0))
@@ -140,10 +174,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return refuse("one of -nats-server and -server-archive is required without -members")
 	case (cfg.Archive == "") != (archiveSum == ""):
 		return refuse("-server-archive and -server-sha256 go together")
+	case ofLog && (members == "") != (logMembers == ""):
+		return refuse("-members and -log-members go together: this process runs both sets of servers or none")
+	case logMembers != "" && log.Server+log.Archive.Path+logSum != "":
+		return refuse("-log-members run their own servers, so -log-nats-server, -log-server-archive and -log-server-sha256 do not go with them")
+	case log.Server != "" && log.Archive.Path != "":
+		return refuse("only one of -log-nats-server and -log-server-archive names the log's servers")
+	case (log.Archive.Path == "") != (logSum == ""):
+		return refuse("-log-server-archive and -log-server-sha256 go together")
+	case !ofLog && cfg.LogCommit != "":
+		return refuse("-log-server-commit is of the log's own servers, and none are named")
 	case (result.ServerCores == 0) != (result.ServerCoresHigh == 0):
 		return refuse("-server-cores and -server-cores-high go together")
 	case cfg.Lead != "" && !slices.Contains([]string{"n1", "n2", "n3"}, cfg.Lead):
 		return refuse("-lead names the server %q, want n1, n2 or n3", cfg.Lead)
+	case cfg.QuietOpen < 1:
+		return refuse("-quiet-open is %d, want at least 1", cfg.QuietOpen)
 	case cfg.Standing <= 0:
 		return refuse("-standing-within is %s, want a time above 0", cfg.Standing)
 	case cfg.Control && (name != controlLoad || cfg.Mailboxes != pace.FilledMailboxes || !judgeQuiet || cfg.Repeated):
@@ -159,14 +205,39 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if cfg.Arrangement, err = pace.Arrange(name, judgeQuiet, short); err != nil {
 		return refuse("%v", err)
 	}
-	if cfg.Steady.P99 != 0 {
+	if cfg.Steady.Clocks <= 0 {
+		return refuse("-steady-clocks is %s, want a time above 0", cfg.Steady.Clocks)
+	}
+	if slow != "" {
+		cfg.Slow.Servers = strings.Split(slow, ",")
+	}
+	for i, server := range cfg.Slow.Servers {
+		if !slices.Contains([]string{"n1", "n2", "n3"}, server) || slices.Contains(cfg.Slow.Servers[:i], server) {
+			return refuse("-slow names %q, want some of n1, n2 and n3, each once", slow)
+		}
+	}
+	if given := slow != ""; given != (cfg.Slow.By > 0) || given && cfg.Steady.P99 == 0 {
+		return refuse("-slow, a time above 0 for -slow-by and -steady-p99 go together")
+	}
+	if cfg.Steady.P99 != 0 || cfg.Steady.Median != 0 {
 		if _, err := cfg.Steady.Writers(); err != nil {
-			return refuse("-steady-p99, -steady-rate, -steady-clocks, -steady-window and -steady-within: %v", err)
+			return refuse("-steady-p99, -steady-median, -steady-rate, -steady-clocks, -steady-window and -steady-within: %v", err)
 		}
 	}
 	if members != "" {
 		if cfg.Members, cfg.Word = strings.Split(members, ","), os.Getenv(wordVariable); len(cfg.Members) != 3 {
 			return refuse("-members names %d addresses, want 3", len(cfg.Members))
+		}
+	}
+	if ofLog {
+		cfg.Log = &log
+		if log.Dir = cfg.Dir; logMembers != "" {
+			if log.Members, log.Word = strings.Split(logMembers, ","), cfg.Word; len(log.Members) != 3 {
+				return refuse("-log-members names %d addresses, want 3", len(log.Members))
+			}
+			if i := slices.IndexFunc(log.Members, func(at string) bool { return slices.Contains(cfg.Members, at) }); i >= 0 {
+				return refuse("%s is in both -members and -log-members", log.Members[i])
+			}
 		}
 	}
 	if ends != "" {
@@ -184,13 +255,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err := os.MkdirAll(cfg.Out, 0o755); err != nil {
 		return fail(err)
 	}
-	if cfg.Archive != "" {
+	for _, from := range []struct {
+		archive, sum string
+		into         *string
+	}{{cfg.Archive, archiveSum, &cfg.Server}, {log.Archive.Path, logSum, &log.Server}} {
+		if from.archive == "" {
+			continue
+		}
 		unpacked, err := os.MkdirTemp("", "pace-server")
 		if err != nil {
 			return fail(err)
 		}
 		defer os.RemoveAll(unpacked)
-		if cfg.Server, err = pace.UnpackServer(cfg.Archive, archiveSum, unpacked); err != nil {
+		if *from.into, err = pace.UnpackServer(from.archive, from.sum, unpacked); err != nil {
 			return fail(err)
 		}
 	}
@@ -224,6 +301,100 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			code = notPlayed
 		}
 		return code
+	}
+	return 0
+}
+
+func play(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("pace play", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	cfg := pace.PlayConfig{Lists: records.Decoder{}}
+	result := pace.Result{Args: args}
+	var servers, logServers, name, ends string
+	var given []string
+	var short time.Duration
+	var judgeQuiet bool
+	addresses := func(into *string) func(string) error {
+		return func(value string) error {
+			*into, given = value, append(given, value)
+			return nil
+		}
+	}
+	flags.Func("servers", "the addresses of the servers that hold the mailboxes, and the log too without -log-servers, with a comma between them (required)", addresses(&servers))
+	flags.Func("log-servers", "the addresses of the log's own servers, where it has some", addresses(&logServers))
+	flags.StringVar(&cfg.Replay, "replay", "", "the staged replay (required)")
+	flags.StringVar(&cfg.Out, "out", "", "the directory of the record, result.json, summary.txt and the tables of the times (required)")
+	flags.StringVar(&name, "arrangement", "", "the load to play, by its name in fanouttest.Arrangements (required)")
+	flags.StringVar(&ends, "job-ends", "", "the earliest time, RFC 3339, at which the play may be ended (required); no load starts that could last longer")
+	flags.BoolVar(&judgeQuiet, "judge-quiet", false, "hold the copies to quiet sessions to the same 2 seconds")
+	flags.DurationVar(&short, "short-play", 0, "play only this much of the window and of the time before it: never a pass")
+	flags.StringVar(&result.Commit, "commit", "", "the commit that this program was built from, for the record")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	refuse := func(format string, args ...any) int {
+		fmt.Fprintf(stderr, "pace play: "+format+"\n", args...)
+		return 2
+	}
+	switch {
+	case flags.NArg() > 0:
+		return refuse("%q is no argument of it", flags.Arg(0))
+	case servers == "" || cfg.Replay == "" || cfg.Out == "" || name == "" || ends == "":
+		return refuse("-servers, -replay, -out, -arrangement and -job-ends are required")
+	case strings.Contains(strings.Join(given, ","), "@"):
+		return refuse("an address in -servers or -log-servers holds a login: name its file in the environment")
+	}
+	var err error
+	if cfg.Arrangement, err = pace.Arrange(name, judgeQuiet, short); err != nil {
+		return refuse("%v", err)
+	}
+	if err := pace.RequirePlayable(cfg.Arrangement); err != nil {
+		return refuse("-arrangement=%v", err)
+	}
+	if cfg.Ends, err = time.Parse(time.RFC3339, ends); err != nil {
+		return refuse("-job-ends: %v", err)
+	}
+	ctx, stop := context.WithDeadline(ctx, cfg.Ends)
+	defer stop()
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "pace play: %v\n", err)
+		return 1
+	}
+	if err := os.MkdirAll(cfg.Out, 0o755); err != nil {
+		return fail(err)
+	}
+	for _, at := range []struct {
+		servers string
+		into    **nats.Conn
+	}{{servers, &cfg.Mailboxes}, {logServers, &cfg.Log}} {
+		if at.servers == "" {
+			cfg.Log = cfg.Mailboxes
+			continue
+		}
+		conn, err := bus.DialContext(ctx, "fanout-pace play", strings.Split(at.servers, ","), os.LookupEnv, bus.WithRemoteNATSAuthorization(true))
+		if err != nil {
+			return fail(fmt.Errorf("sign in at the servers: %w", err))
+		}
+		defer conn.Close()
+		*at.into = conn
+	}
+	rec := &pace.Record{Result: result}
+	pace.Play(ctx, cfg, rec)
+	if err := rec.Write(cfg.Out); err != nil {
+		return fail(err)
+	}
+	code := judged(rec, cfg.Out, stdout, fail)
+	if code != 0 && rec.Result.NotPlayed {
+		return notPlayed
+	}
+	return code
+}
+
+func judged(rec *pace.Record, out string, stdout io.Writer, fail func(error) int) int {
+	summary, err := rec.Judge(processes, out)
+	fmt.Fprint(stdout, summary)
+	if err != nil {
+		return fail(err)
 	}
 	return 0
 }
@@ -297,8 +468,10 @@ var processes = []string{"replica", "nats n1", "nats n2", "nats n3"}
 func judge(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("pace judge", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	var record, replay, out string
-	flags.StringVar(&record, "record", "", "the record.json.gz of a run (required)")
+	var record, replay, out, hosts, stop string
+	flags.StringVar(&record, "record", "", "the record.json.gz of a run or a play (required)")
+	flags.StringVar(&hosts, "driver-record", "", "the directories of the load driver's record of a play, one for each of its shares, with a comma between them, by which the sessions' rights, and what reached their hosts and when, are judged; the driver has to have run on the machine of the play, and to have ended")
+	flags.StringVar(&stop, "server-stop", "", "a server that was stopped during the load and started again, as <name>,<when it was stopped>,<when it was back>, both RFC 3339: the result then tells how many copies were late after it")
 	flags.StringVar(&replay, "replay", "", "the staged replay that the run read (required)")
 	flags.StringVar(&out, "out", "", "the directory of the new result.json, summary.txt and tables of the times (required)")
 	if err := flags.Parse(args); err != nil || record == "" || replay == "" || out == "" {
@@ -313,15 +486,23 @@ func judge(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	if err := rec.FindLists(records.Decoder{}); err != nil {
+		return fail(err)
+	}
+	if hosts != "" {
+		if err := rec.ReadHosts(strings.Split(hosts, ",")); err != nil {
+			return fail(err)
+		}
+	}
+	if stop != "" {
+		if err := rec.NoteStop(stop); err != nil {
+			return fail(err)
+		}
+	}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return fail(err)
 	}
-	summary, err := rec.Judge(processes, out)
-	fmt.Fprint(stdout, summary)
-	if err != nil {
-		return fail(err)
-	}
-	return 0
+	return judged(rec, out, stdout, fail)
 }
 
 func stage(args []string, stdout, stderr io.Writer) int {
@@ -447,7 +628,7 @@ func runReplica(ctx context.Context, plan, out, limitsOut string, stderr io.Writ
 	if err := writeJSON(limitsOut, limits); err != nil {
 		return fail(err)
 	}
-	if lacking := pace.JudgeLimits(limits, []string{"replica"}); len(lacking) > 0 {
+	if lacking := pace.JudgeStart(limits, []string{"replica"}); len(lacking) > 0 {
 		return fail(fmt.Errorf("not started without its bound: %s", strings.Join(lacking, "; ")))
 	}
 	stopWatch, err := fanouttest.WatchMachine(ctx, cgroup)

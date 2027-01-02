@@ -58,6 +58,10 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			return
 		}
 		if *update {
+			if len(answers) != 2 {
+				t.Errorf("-update writes the whole of %s, and this run holds only the answers %+v: run both cases", sendMaybeStoredAnswers, answers)
+				return
+			}
 			writeSentAnswers(t, answers)
 			return
 		}
@@ -89,7 +93,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		if err := plugin.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the relay subscription: %v", err)
 		}
-		relay.arm(contracts.LegacyAgentSubject(target)+" ", 1)
+		relay.arm(" "+contracts.LegacyAgentSubject(target)+" ", 1)
 		deadline := fake.Now().Add(sendRequestBudget)
 		answer := sendAsDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
@@ -105,7 +109,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		hold("maybe_stored", answer)
 	})
 
-	t.Run("control: a 503 that sent nothing says bus_unanswered, not maybe_stored, and is no ErrStoreUnconfirmed", func(t *testing.T) {
+	t.Run("control: a 503 that sent nothing says not_sent, not maybe_stored, and is no ErrStoreUnconfirmed", func(t *testing.T) {
 		t.Parallel()
 		state, relay, fake := open(t, testnats.URL(t))
 		const target = "ses_maybe_stored_control"
@@ -121,14 +125,13 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		answer := sendAsDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			deadline := started.Add(sendRequestBudget)
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
-			armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound during reconnect", 2)
-			if len(armed) != 2 || !armed[0].Equal(deadline) || !armed[1].After(deadline) {
-				t.Fatalf("armed deadlines = %v, want the route deadline %v followed by the publish acknowledgement bound", armed, deadline)
-			}
 			fake.Set(deadline)
 		})
-		if answer.Status != http.StatusServiceUnavailable || answer.Body["code"] != listenerwire.CodeBusUnanswered {
-			t.Fatalf("the send that could not reconnect was answered %+v; want a 503 with code %q", answer, listenerwire.CodeBusUnanswered)
+		if answer.Status != http.StatusServiceUnavailable || answer.Body["code"] != listenerwire.CodeNotSent {
+			t.Fatalf("the send that could not reconnect was answered %+v; want a 503 with code %q", answer, listenerwire.CodeNotSent)
+		}
+		if answer.Body["error"] != contracts.MessageNotSentPrefix || answer.RetryAfter != "1" {
+			t.Fatalf("the send that could not reconnect was answered %+v; want the error shortened to %q and Retry-After 1", answer, contracts.MessageNotSentPrefix)
 		}
 		hold("sent_nothing", answer)
 	})

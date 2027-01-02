@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:exclude slice_a_test.go
 exports_files(
@@ -9,12 +9,22 @@ exports_files(
 go_library(
     name = "credentialtest",
     testonly = True,
-    srcs = ["container.go"],
+    srcs = [
+        "container.go",
+        "guest_output.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/credentialtest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "@com_github_docker_docker//api/types/container",
+        "@com_github_moby_moby_api//types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//exec",
     ],
+)
+
+go_test(
+    name = "credentialtest_test",
+    size = "small",
+    srcs = ["guest_output_test.go"],
+    embed = [":credentialtest"],
 )

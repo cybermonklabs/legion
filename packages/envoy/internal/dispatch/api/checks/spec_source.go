@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,9 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type putSpecSourceInput struct {
@@ -34,12 +37,16 @@ func scanSpecSource(row pgx.Row) (model.SpecSource, error) {
 }
 
 func (s *Server) putSpecSource(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
 	var input putSpecSourceInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	s.putSpecSourceFrom(w, r, input, nil)
+}
+
+func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input putSpecSourceInput, unchanged func(stored model.SpecSource, input putSpecSourceInput) bool) {
+	key := r.PathValue("key")
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -49,8 +56,8 @@ func (s *Server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	branch := strings.TrimSpace(input.Branch)
-	if branch == "" {
+	input.Branch = strings.TrimSpace(input.Branch)
+	if input.Branch == "" {
 		core.WriteError(w, r, apicode.SourceInput, "branch is required")
 		return
 	}
@@ -59,11 +66,23 @@ func (s *Server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+	if err := access.RequireProject(r.Context(), pool, key); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if _, err := s.CheckSourceAccess(r.Context(), owner, name, branch); err != nil {
+	repo := owner + "/" + name
+	if unchanged != nil {
+		stored, err := querySpecSources(r.Context(), pool, `where project_key = $1 and repo = $2`, key, repo)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if len(stored) == 1 && unchanged(stored[0], input) {
+			routing.WriteJSON(w, http.StatusOK, stored[0])
+			return
+		}
+	}
+	if _, _, err := s.CheckSourceAccess(r, owner, name, input.Branch); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -72,8 +91,7 @@ func (s *Server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	repo := owner + "/" + name
-	tx, err := s.Begin(r.Context())
+	tx, err := s.BeginProjectWrite(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -83,7 +101,7 @@ func (s *Server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		insert into spec_sources (project_key, repo, branch, enabled, created_by)
 		values ($1, $2, $3, true, $4)
 		on conflict (project_key, repo) do update set branch = excluded.branch, enabled = true, updated_at = now()
-		returning `+specSourceColumns, key, repo, branch, actorJSON))
+		returning `+specSourceColumns, key, repo, input.Branch, actorJSON))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -101,7 +119,19 @@ func (s *Server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Publish(r.Context(), event)
 	source.CreatedBy = core.VisibleActor(r.Context(), source.Project, source.CreatedBy)
-	core.WriteJSON(w, http.StatusOK, source)
+	routing.WriteJSON(w, http.StatusOK, source)
+}
+
+func querySpecSources(ctx context.Context, q core.Queryer, clause string, args ...any) ([]model.SpecSource, error) {
+	rows, err := q.Query(ctx, `select `+specSourceColumns+` from spec_sources `+clause, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SpecSource, error) {
+		source, err := scanSpecSource(row)
+		source.CreatedBy = core.VisibleActor(ctx, source.Project, source.CreatedBy)
+		return source, err
+	})
 }
 
 func (s *Server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
@@ -111,27 +141,18 @@ func (s *Server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := pool.Query(r.Context(), `select `+specSourceColumns+` from spec_sources where project_key = $1 order by repo`, key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SpecSource, error) {
-		source, err := scanSpecSource(row)
-		source.CreatedBy = core.VisibleActor(r.Context(), source.Project, source.CreatedBy)
-		return source, err
-	})
+	sources, err := querySpecSources(r.Context(), pool, `where project_key = $1 order by repo`, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if len(sources) == 0 {
-		if err := pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+		if err := access.RequireProject(r.Context(), pool, key); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, sources)
+	routing.WriteJSON(w, http.StatusOK, sources)
 }
 
 func (s *Server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
@@ -146,7 +167,7 @@ func (s *Server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	repo := owner + "/" + name
-	tx, err := s.Begin(r.Context())
+	tx, err := s.BeginProjectWrite(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

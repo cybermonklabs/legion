@@ -161,12 +161,16 @@ case "$command" in
     stop_server
     # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
     . "$(dirname "$0")/lib/pg-url.sh"
+    text_store="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
+      "select (to_regclass('public.document_block_text_store') is not null)::text" 2>"${workdir}/text-store.err")" ||
+      { cat "${workdir}/text-store.err" >&2; unknown "the read of whether the database has the block text view failed"; }
     one_source="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
       "select t.name from unnest(array['refs_one_source_owed', 'refs_one_source_seed_owed', 'refs_one_source_seed_cursor']) as t(name)
        where to_regclass('public.' || t.name) is not null" 2>"${workdir}/one-source.err")" ||
       { cat "${workdir}/one-source.err" >&2; unknown "the read of which one-source tables the database has failed"; }
     # shellcheck disable=SC2086 # one_source is a list of table names, one argument each
-    python3 "$measure" load-plan --corpus "$corpus" --one-source-tables $one_source >"${workdir}/load-plan.jsonl"
+    python3 "$measure" load-plan --corpus "$corpus" --text-store "$text_store" \
+      --one-source-tables $one_source >"${workdir}/load-plan.jsonl"
     accessor="$(pg_url_run "$DATABASE_URL" psql -X -At -v ON_ERROR_STOP=1 -c \
       "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text" 2>"${workdir}/accessor.err")" ||
       { cat "${workdir}/accessor.err" >&2; unknown "the read of whether the database has the version accessor failed"; }
@@ -196,13 +200,8 @@ case "$command" in
     python3 "$measure" verify --corpus "$corpus" --base "$server"
     stop_server
     pg_url_run "$DATABASE_URL" psql -X -q -At -v ON_ERROR_STOP=1 \
-      -v view="${root}/packages/envoy/internal/dispatch/store/migrations/20261228084004_document_block_history.up.sql" \
       -f - >"${workdir}/blocks.json" 2>"${workdir}/blocks.err" <<'SQL' ||
 begin;
-select to_regclass('public.document_block_history') is null as no_view \gset
-\if :no_view
-  \i :view
-\endif
 select coalesce(json_agg(json_build_object('a', t.artifact_id, 'b', t.block_id, 't', t.text)), '[]')
 from (select distinct on (artifact_id, block_id) artifact_id, block_id, text from document_block_history
       order by artifact_id, block_id, version desc) t;

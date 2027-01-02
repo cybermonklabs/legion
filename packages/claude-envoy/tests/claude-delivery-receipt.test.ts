@@ -3,7 +3,6 @@ import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { ModContentBlock } from "../hooks/mod-protocol"
-import type { ModSession } from "../src/mod-session"
 import {
   claudeDeliveryReceipt,
   type DeliveryReceipt,
@@ -11,6 +10,7 @@ import {
   type TakenWithReceipt,
   terminalNotifier,
 } from "../src/envoy-channel-server"
+import type { ModSession } from "../src/mod-session"
 
 const TEXT = "Dispatch message from alice: the migration is approved."
 const BLOCKS: readonly ModContentBlock[] = [{ text: TEXT, type: "text" }]
@@ -55,13 +55,11 @@ async function withTranscript(
   }
 }
 
-
 test("without a receipt, terminalNotifier resolves immediately after show", async () => {
   const notifier = terminalNotifier(fakeShow({ as: "row", uuid: UUID }))
   const outcome = await notifier.notification({ content: TEXT, blocks: BLOCKS, eventId: EVENT })
   expect(outcome).toBe("taken")
 })
-
 
 test("with a receipt, terminalNotifier returns TakenWithReceipt immediately", async () => {
   const gate = Promise.withResolvers<void>()
@@ -78,7 +76,9 @@ test("with a receipt, terminalNotifier returns TakenWithReceipt immediately", as
   expect(calls).toEqual([[{ as: "row", uuid: UUID }, TEXT]])
 
   let receiptDone = false
-  taken.receipt.then(() => { receiptDone = true })
+  taken.receipt.then(() => {
+    receiptDone = true
+  })
   await Promise.resolve()
   expect(receiptDone).toBe(false)
 
@@ -89,14 +89,15 @@ test("with a receipt, terminalNotifier returns TakenWithReceipt immediately", as
 
 test("receipt receives content text, not eventId", async () => {
   const calls: [DeliveryReceiptAnswer, string][] = []
-  const receipt: DeliveryReceipt = async (answer, content) => { calls.push([answer, content]) }
+  const receipt: DeliveryReceipt = async (answer, content) => {
+    calls.push([answer, content])
+  }
   const notifier = terminalNotifier(fakeShow({ as: "prompt" }), receipt)
   const outcome = await notifier.notification({ content: TEXT, blocks: BLOCKS, eventId: EVENT })
   const taken = outcome as TakenWithReceipt
   await taken.receipt
   expect(calls).toEqual([[{ as: "prompt" }, TEXT]])
 })
-
 
 test("RED: row receipt rejects on abort when uuid not yet in transcript", async () => {
   await withTranscript(async (root, transcript) => {
@@ -129,7 +130,6 @@ test("GREEN: row receipt finds reconciliation hit from full scan, not just tail"
   })
 })
 
-
 test("RED: row with matching uuid but wrong content is not matched", async () => {
   await withTranscript(async (root, transcript) => {
     await writeFile(transcript, attachmentRow(UUID, "wrong content") + "\n")
@@ -139,7 +139,6 @@ test("RED: row with matching uuid but wrong content is not matched", async () =>
     await expect(confirm({ as: "row", uuid: UUID }, TEXT)).rejects.toThrow()
   })
 })
-
 
 test("RED: prompt receipt rejects on abort when content not in transcript", async () => {
   await withTranscript(async (root, transcript) => {
@@ -180,7 +179,6 @@ test("RED: prompt receipt does not match type=attachment row with same content",
   })
 })
 
-
 test("RED then GREEN: partial row does not match, complete row does", async () => {
   await withTranscript(async (root, transcript) => {
     const full = attachmentRow(UUID, TEXT)
@@ -193,7 +191,6 @@ test("RED then GREEN: partial row does not match, complete row does", async () =
     await pending
   })
 })
-
 
 test("GREEN: post-row/pre-ack: receipt finds existing row on restart", async () => {
   await withTranscript(async (root, transcript) => {
@@ -208,7 +205,6 @@ test("GREEN: post-row/pre-ack: receipt finds existing row on restart", async () 
     await secondReceipt({ as: "row", uuid: UUID }, TEXT)
   })
 })
-
 
 test("RED: malformed JSON does not match", async () => {
   await withTranscript(async (root, transcript) => {
@@ -284,7 +280,6 @@ test("RED: agentId row with matching uuid is excluded", async () => {
   })
 })
 
-
 test("RED: aborted receipt rejects even with matching row on disk", async () => {
   await withTranscript(async (root, transcript) => {
     await writeFile(transcript, attachmentRow(UUID, TEXT) + "\n")
@@ -294,7 +289,6 @@ test("RED: aborted receipt rejects even with matching row on disk", async () => 
     await expect(confirm({ as: "row", uuid: UUID }, TEXT)).rejects.toThrow()
   })
 })
-
 
 test("RED: session switch aborts pending receipt", async () => {
   await withTranscript(async (root, transcript) => {
@@ -308,7 +302,6 @@ test("RED: session switch aborts pending receipt", async () => {
   })
 })
 
-
 test("two deliveries each await their own receipt independently", async () => {
   const gate1 = Promise.withResolvers<void>()
   const gate2 = Promise.withResolvers<void>()
@@ -316,9 +309,10 @@ test("two deliveries each await their own receipt independently", async () => {
   let idx = 0
   const gates = [gate1, gate2]
   const receipt: DeliveryReceipt = async (answer) => {
-    const i = idx++
+    const gate = gates[idx++]
     calls.push(answer)
-    await gates[i]!.promise
+    if (gate === undefined) throw new Error("the delivery has no receipt gate")
+    await gate.promise
   }
   const notifier = terminalNotifier(fakeShow({ as: "row", uuid: "row-a" }), receipt)
 
@@ -332,8 +326,12 @@ test("two deliveries each await their own receipt independently", async () => {
   const r2 = (outcome2 as TakenWithReceipt).receipt
   let firstDone = false
   let secondDone = false
-  r1.then(() => { firstDone = true })
-  r2.then(() => { secondDone = true })
+  r1.then(() => {
+    firstDone = true
+  })
+  r2.then(() => {
+    secondDone = true
+  })
 
   gate2.resolve()
   await r2
@@ -345,7 +343,6 @@ test("two deliveries each await their own receipt independently", async () => {
   expect(firstDone).toBe(true)
 })
 
-
 test("GREEN: receipt waits for transcript to appear", async () => {
   await withTranscript(async (root, transcript) => {
     const controller = new AbortController()
@@ -355,7 +352,6 @@ test("GREEN: receipt waits for transcript to appear", async () => {
     await pending
   })
 })
-
 
 test("RED then GREEN: cached unwritten prompt — content absent then appears", async () => {
   await withTranscript(async (root, transcript) => {
@@ -368,10 +364,11 @@ test("RED then GREEN: cached unwritten prompt — content absent then appears", 
   })
 })
 
-
 test("GREEN: status kind resolves taken without receipt", async () => {
   const calls: [DeliveryReceiptAnswer, string][] = []
-  const receipt: DeliveryReceipt = async (answer, content) => { calls.push([answer, content]) }
+  const receipt: DeliveryReceipt = async (answer, content) => {
+    calls.push([answer, content])
+  }
   const showStatus = async (): Promise<void> => {}
   const notifier = terminalNotifier(
     { show: async () => ({ as: "row" as const, uuid: UUID }), showStatus },
@@ -381,7 +378,6 @@ test("GREEN: status kind resolves taken without receipt", async () => {
   expect(outcome).toBe("taken")
   expect(calls).toHaveLength(0)
 })
-
 
 test("GREEN: split UTF-8 — multi-byte chars across chunk boundary", async () => {
   await withTranscript(async (root, transcript) => {
@@ -399,7 +395,6 @@ test("GREEN: split UTF-8 — multi-byte chars across chunk boundary", async () =
   })
 })
 
-
 test("GREEN: file replacement — receipt re-scans new inode", async () => {
   await withTranscript(async (root, transcript) => {
     await writeFile(transcript, attachmentRow("old-uuid", "old content") + "\n")
@@ -412,7 +407,6 @@ test("GREEN: file replacement — receipt re-scans new inode", async () => {
     await pending
   })
 })
-
 
 test("RED: session switch aborts receipt even mid-scan", async () => {
   await withTranscript(async (root, transcript) => {

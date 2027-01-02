@@ -104,10 +104,12 @@ test("an Activity row for issue.pull_request_closed links the pull request and g
       WHERE key = ${sqlLiteral(issue.key)}
       RETURNING key, last_seq
     ), logged AS (
-      INSERT INTO events (issue_key, seq, type, actor, payload, notify, published_at)
+      INSERT INTO events (issue_key, seq, type, actor, payload, notify)
       SELECT key, last_seq, 'issue.pull_request_closed', ${sqlLiteral(JSON.stringify(actor))}::jsonb,
-             ${sqlLiteral(JSON.stringify(payload))}::jsonb, false, now() FROM bumped
-      RETURNING type
+             ${sqlLiteral(JSON.stringify(payload))}::jsonb, false FROM bumped
+      RETURNING id, type
+    ), delivered AS (
+      INSERT INTO event_delivery_state (id, published_at) SELECT id, now() FROM logged
     )
     SELECT type FROM logged
   `);
@@ -144,13 +146,13 @@ test("Activity breaks its rows by day and marks where the reader stopped", async
 
   const events = await getIssueEvents(issue.key, { limit: 100 });
   const first = events.find(
-    (event) => event.type === "message.created" && event.payload.body === "First yesterday"
+    (event) => event.type === "comment.created" && event.payload.body === "First yesterday"
   );
   const second = events.find(
-    (event) => event.type === "message.created" && event.payload.body === "Second yesterday"
+    (event) => event.type === "comment.created" && event.payload.body === "Second yesterday"
   );
   const third = events.find(
-    (event) => event.type === "message.created" && event.payload.body === "Third today"
+    (event) => event.type === "comment.created" && event.payload.body === "Third today"
   );
   const created = events.find((event) => event.type === "issue.created");
   if (first === undefined || second === undefined || third === undefined || created === undefined) {
@@ -529,16 +531,31 @@ test("a refused page of older events keeps the drawn events and offers Retry bes
     const refused = olderReads.length;
     expect(refused, "no older page was requested").toBeGreaterThan(0);
 
-    const oldest = list.locator(EVENT_ROWS.rows).last();
-    const placeBefore = Number(await oldest.getAttribute("aria-posinset"));
-    await createComment(issue.key, { body: "A live note." }, agent);
-    await expect
-      .poll(async () => Number(await oldest.getAttribute("aria-posinset")), { timeout: 15_000 })
-      .toBe(placeBefore + 1);
+    // A live event is drawn at once above the others, and then the page reads the newest events
+    // again; that read ends the list one event later, as any refreshed first page does. Wait for
+    // that read and its list, not for the moment between the two.
+    const oldestSeq = await list.locator(EVENT_ROWS.rows).last().getAttribute(EVENT_ROWS.key);
+    expect(oldestSeq).toMatch(/^\d+$/);
+    const note = "A live note.";
+    const newestRead = page.waitForResponse(async (response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === `/api/v1/issues/${issue.key}/events` &&
+        url.searchParams.get("order") === "desc" &&
+        (await response.text().catch(() => "")).includes(note)
+      );
+    });
+    await createComment(issue.key, { body: note }, agent);
+    await (await newestRead).finished();
+    await expect(list.locator(`[data-event-seq="${oldestSeq}"]`)).toHaveCount(0, {
+      timeout: 15_000,
+    });
+    await frameAndTask(page);
     await page.waitForTimeout(1_000);
     expect(olderReads, "a live event asked for the refused page again without Retry").toHaveLength(
       refused
     );
+    await expect(page.getByRole("alert")).toHaveText("Could not load older activity.");
 
     await page.unroute(olderPage);
     await page.getByRole("button", { name: "Retry" }).click();

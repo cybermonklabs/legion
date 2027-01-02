@@ -30,36 +30,63 @@ type viewer struct {
 	log  string
 	last int64
 	held []string
+	from string
+
+	commands []string
+	joined   json.RawMessage
 
 	mu      sync.Mutex
 	asked   int
 	answers map[string]json.RawMessage
+	refused map[string]*acp.RequestError
 	lines   []string
+	kinds   []string
+	states  []string
+	set     []string
+	cursors map[string]string
+	head    int64
 	closed  bool
 }
 
 func (r *rig) view(access string) *viewer {
 	r.t.Helper()
-	v := &viewer{r: r, conn: r.clients.dial(), answers: make(map[string]json.RawMessage)}
+	return r.viewAs("", access)
+}
+
+func (r *rig) viewAs(person, access string) *viewer {
+	r.t.Helper()
+	v := &viewer{r: r, conn: r.clients.dial(), answers: make(map[string]json.RawMessage), refused: make(map[string]*acp.RequestError), cursors: make(map[string]string)}
 	go v.listen()
 	var joined struct {
 		Meta struct {
-			Log  string `json:"dev.theorem.legion/log"`
-			Last int64  `json:"dev.theorem.legion/last"`
+			Log  string          `json:"dev.theorem.legion/log"`
+			Last int64           `json:"dev.theorem.legion/last"`
+			From json.RawMessage `json:"dev.theorem.legion/sources"`
 			Held []struct {
 				Update struct {
 					Options []struct {
 						Value string `json:"currentValue"`
 					} `json:"configOptions"`
+					Commands []struct {
+						Name string `json:"name"`
+					} `json:"availableCommands"`
 				} `json:"update"`
 			} `json:"dev.theorem.legion/state"`
 		} `json:"_meta"`
 	}
-	v.call(&joined, legionacp.MethodAttach, map[string]any{"_meta": map[string]any{legionacp.KeyAccess: access}})
-	v.log, v.last = joined.Meta.Log, joined.Meta.Last
+	meta := map[string]any{legionacp.KeyAccess: access}
+	if person != "" {
+		meta[legionacp.KeyActingFor] = person
+	}
+	v.call(&joined, legionacp.MethodAttach, map[string]any{"_meta": meta})
+	v.log, v.last, v.from = joined.Meta.Log, joined.Meta.Last, string(joined.Meta.From)
+	v.joined = r.stateAt(v)
 	for _, line := range joined.Meta.Held {
 		for _, option := range line.Update.Options {
 			v.held = append(v.held, option.Value)
+		}
+		for _, command := range line.Update.Commands {
+			v.commands = append(v.commands, command.Name)
 		}
 	}
 	return v
@@ -75,15 +102,29 @@ func (v *viewer) listen() {
 			Result json.RawMessage   `json:"result"`
 			Error  *acp.RequestError `json:"error"`
 		}
-		if err := json.Unmarshal(lines.Bytes(), &message); err != nil || message.Error != nil {
+		if err := json.Unmarshal(lines.Bytes(), &message); err != nil {
 			v.r.t.Errorf("the hub sent %s (%v)", lines.Text(), err)
 			continue
 		}
 		v.mu.Lock()
-		if message.ID != nil {
+		switch {
+		case message.Error != nil:
+			v.refused[string(message.ID)] = message.Error
+		case message.ID != nil:
 			v.answers[string(message.ID)] = message.Result
-		} else if text := told(v.r.t, message.Params); text != "" {
-			v.lines = append(v.lines, text)
+			v.states = append(v.states, "answer "+string(message.ID))
+		default:
+			v.kinds = append(v.kinds, kindOf(v.r.t, message.Params))
+			if text := told(v.r.t, message.Params); text != "" {
+				v.lines = append(v.lines, text)
+			}
+			if text := stateOf(v.r.t, message.Params); text != "" {
+				v.states = append(v.states, text)
+			}
+			if text := settingOf(message.Params); text != "" {
+				v.set = append(v.set, text)
+			}
+			v.reads(message.Params)
 		}
 		v.mu.Unlock()
 	}
@@ -92,38 +133,62 @@ func (v *viewer) listen() {
 	v.closed = true
 }
 
+func kindOf(t *testing.T, params json.RawMessage) string {
+	t.Helper()
+	var line struct {
+		Update struct {
+			Kind string `json:"sessionUpdate"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(params, &line); err != nil {
+		t.Error(err)
+	}
+	return line.Update.Kind
+}
+
 func told(t *testing.T, params json.RawMessage) string {
 	t.Helper()
 	var line struct {
 		Update struct {
-			Kind    string `json:"sessionUpdate"`
-			Turn    string `json:"turn"`
-			Message string `json:"messageId"`
-			Stop    string `json:"stopReason"`
-			Reason  string `json:"reason"`
-			State   string `json:"state"`
-			Status  string `json:"status"`
-			Since   string `json:"since"`
-			Content struct {
-				Text string `json:"text"`
-			} `json:"content"`
-			Meta struct {
+			Kind    string          `json:"sessionUpdate"`
+			Turn    string          `json:"turn"`
+			Message string          `json:"messageId"`
+			Stop    string          `json:"stopReason"`
+			Reason  string          `json:"reason"`
+			State   json.RawMessage `json:"state"`
+			Status  string          `json:"status"`
+			Since   string          `json:"since"`
+			Command string          `json:"command"`
+			Output  string          `json:"output"`
+			Exit    *int            `json:"exitCode"`
+			Ended   string          `json:"ended"`
+			Content json.RawMessage `json:"content"`
+			Meta    struct {
 				Turn  string `json:"dev.theorem.legion/turn"`
 				Actor string `json:"dev.theorem.legion/actingFor"`
+				From  int64  `json:"dev.theorem.legion/from"`
 			} `json:"_meta"`
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(params, &line); err != nil {
 		t.Errorf("the line %s: %v", params, err)
 	}
+	var content struct {
+		Text string `json:"text"`
+	}
+	if strings.HasSuffix(line.Update.Kind, "_message_chunk") {
+		if err := json.Unmarshal(line.Update.Content, &content); err != nil {
+			t.Errorf("the line %s: %v", params, err)
+		}
+	}
 	switch update := line.Update; update.Kind {
 	case "user_message_chunk":
 		if update.Meta.Actor != "" {
-			return "in from " + update.Meta.Actor + ": " + update.Content.Text
+			return "in from " + update.Meta.Actor + ": " + content.Text
 		}
-		return "in: " + update.Content.Text
+		return "in: " + content.Text
 	case "agent_message_chunk":
-		return "out: " + update.Content.Text
+		return "out: " + content.Text
 	case legionacp.UpdateTurnStarted:
 		return fmt.Sprintf("begins %s for %q", update.Turn, update.Message)
 	case legionacp.UpdateTurnComplete:
@@ -131,17 +196,29 @@ func told(t *testing.T, params json.RawMessage) string {
 	case legionacp.UpdateSessionEnded:
 		return "over: " + update.Reason
 	case legionacp.UpdateProgramState:
-		return "the program: " + update.State + " since " + update.Since
+		return "the program: " + strings.Trim(string(update.State), `"`) + " since " + update.Since
 	case "compaction_update":
 		return "compaction " + update.Status
-	case "usage_update":
+	case "usage_update", legionacp.UpdateMessageState, legionacp.UpdateCursor:
 		return ""
+	case legionacp.UpdateSessionRewound:
+		return fmt.Sprintf("%s took back all from line %d on", update.Meta.Actor, update.Meta.From)
+	case legionacp.UpdateShellStarted:
+		return fmt.Sprintf("%s runs %q by %s", update.Message, update.Command, update.Meta.Actor)
+	case legionacp.UpdateShellEnded:
+		return fmt.Sprintf("%s ran %q by %s: %s", update.Message, update.Command, update.Meta.Actor, shellText(update.Output, update.Exit, update.Ended))
 	default:
 		return update.Kind
 	}
 }
 
 func (v *viewer) send(request map[string]any) {
+	v.r.t.Helper()
+	v.write(request)
+	synctest.Wait()
+}
+
+func (v *viewer) write(request map[string]any) {
 	v.r.t.Helper()
 	request["jsonrpc"] = "2.0"
 	data, err := json.Marshal(request)
@@ -151,7 +228,6 @@ func (v *viewer) send(request map[string]any) {
 	if _, err := v.conn.Write(append(data, '\n')); err != nil {
 		v.r.t.Fatal(err)
 	}
-	synctest.Wait()
 }
 
 func (v *viewer) call(result any, method string, params map[string]any) {
@@ -162,7 +238,7 @@ func (v *viewer) call(result any, method string, params map[string]any) {
 	answer, given := v.answers[fmt.Sprint(v.asked)]
 	v.mu.Unlock()
 	if !given {
-		v.r.t.Fatalf("%s got no answer", method)
+		v.r.t.Fatalf("%s got no answer, or the error %v", method, v.refused[fmt.Sprint(v.asked)])
 	}
 	if err := json.Unmarshal(answer, result); err != nil {
 		v.r.t.Fatal(err)
@@ -181,6 +257,7 @@ func (v *viewer) earlier() (lines []string) {
 	var part legionacp.SessionHistoryResult[json.RawMessage]
 	v.call(&part, legionacp.MethodSessionHistory, map[string]any{"sessionId": v.r.opened, "from": 1, "to": v.last})
 	for _, line := range part.Updates {
+		v.reads(line)
 		if text := told(v.r.t, line); text != "" {
 			lines = append(lines, text)
 		}
@@ -285,7 +362,7 @@ func TestALaterMessageWithTheSameTextProvesNothing(t *testing.T) {
 				turn.Show()
 			}
 			time.Sleep(time.Second)
-			return agentruntest.Outcome{}
+			return agentruntest.Outcome{}.WithoutRow()
 		}
 		r.launch()
 		r.turn("m-1", "Do it.")
@@ -509,8 +586,8 @@ func TestTheClientsHaveTheEndAlsoWhenTheJournalCannotSave(t *testing.T) {
 				if err := r.over(); err == nil {
 					t.Fatal("the end was saved, so this shows nothing")
 				}
-				if took := time.Since(began); took > 10*time.Second {
-					t.Fatalf("the end took %v, want 10 s at most", took)
+				if took := time.Since(began); took < 9*time.Second || took > 10*time.Second {
+					t.Fatalf("the end took %v, want 10 s, in which the journal can come back", took)
 				}
 			})
 		})
@@ -531,6 +608,66 @@ func TestAClientThatReadsNothingDoesNotHoldTheEnd(t *testing.T) {
 		if took := time.Since(asked); took > 5*time.Second {
 			t.Errorf("the end of the agent took %v, want at most 5 seconds", took)
 		}
+	})
+}
+
+func TestAClientThatReadsNothingHasFiveSecondsAfterALateEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			return turn.Hold()
+		}
+		v := r.view("watch")
+		stuck := r.clients.dial()
+		if _, err := fmt.Fprintf(stuck, `{"jsonrpc":"2.0","id":1,"method":%q,"params":{}}`+"\n", legionacp.MethodAttach); err != nil {
+			t.Fatal(err)
+		}
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		back := r.journalAway()
+		r.stop()
+		pass(2 * time.Second)
+		back()
+		for told := false; !told; time.Sleep(time.Millisecond) {
+			v.mu.Lock()
+			told = v.closed
+			v.mu.Unlock()
+		}
+		told := time.Now()
+		if err := r.over(); err != nil {
+			t.Fatal(err)
+		}
+		if had := time.Since(told); had < 4900*time.Millisecond || had > 5*time.Second {
+			t.Errorf("a client that reads nothing had %v after the end, want 5 s", had)
+		}
+	})
+}
+
+func TestAJoinSaysHowTheConversationBegan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		wants := func(when, want string) {
+			t.Helper()
+			if got := r.view("watch").from; got != want {
+				t.Fatalf("%s: a join says %s, want %s", when, got, want)
+			}
+		}
+		wants("a new conversation", `{"kind":"none"}`)
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		r.dies()
+		wants("after the launcher died", `{"kind":"none"}`)
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(r.settings.Journal); err != nil {
+			t.Fatal(err)
+		}
+		r.launch()
+		wants("a conversation that the journal does not know", `{"kind":"incomplete","sessions":[]}`)
+		r.dies()
+		wants("the same conversation later", `{"kind":"incomplete","sessions":[]}`)
 	})
 }
 
@@ -665,7 +802,14 @@ type asks struct {
 func (a asks) Ask(context.Context, *acpclient.Conn, *acpclient.Session) error { return a.ask() }
 
 func answersAtOnce(program agentrun.Program) agentrun.Program {
-	return asks{program, func() error { return nil }}
+	asked := asks{program, func() error { return nil }}
+	if forker, forks := program.(agentrun.Forker); forks {
+		return struct {
+			asks
+			agentrun.Forker
+		}{asked, forker}
+	}
+	return asked
 }
 
 func TestEachAnswerShowsThatTheProgramAnswers(t *testing.T) {

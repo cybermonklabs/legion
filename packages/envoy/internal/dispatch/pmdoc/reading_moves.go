@@ -126,11 +126,7 @@ func (r *readings) moved(part *readingPart, left *int) (*readingSet, bool) {
 		}
 	}
 	if !chainChoice {
-		if r.dropsPreset() {
-			preset = nil
-		} else {
-			r.tracePreset(part, preset)
-		}
+		preset = r.afterPreset(part, preset)
 		*left = strict.left
 		set, ok := r.searchFrom(part, nil, r.scopeFor(part).candidates, preset, left)
 		if ok && set.found && len(caps) > 0 {

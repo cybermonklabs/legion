@@ -4,7 +4,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
+  DISPATCH_WEB_BROWSER_HEADER,
   DISPATCH_WEB_BUILD_HEADER,
+  DISPATCH_WEB_READ_HEADER,
+  DISPATCH_WEB_READS,
+  DISPATCH_WEB_TAB_HEADER,
   LIVE_SOCKET_WEB_BUILD_PARAM,
 } from "@legion/contracts/dispatch-api-limits";
 
@@ -52,7 +56,7 @@ import { refuseLabelSave } from "./refused-label-write";
 import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
-import { loadsDocument } from "./traffic";
+import { type ApiRequests, expectQueriesSettled, loadsDocument, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const agent: FakeSession = {
@@ -195,9 +199,14 @@ function trackIssueReads(page: Page, key: string): string[] {
   return reads;
 }
 
-async function untilIssueReadsSettle(reads: readonly string[], traffic: ApiTraffic): Promise<void> {
-  for (const read of FIRST_ISSUE_READS) await expect.poll(() => reads).toContain(read);
-  await waitForReads(traffic);
+async function untilIssueReadsSettle(
+  page: Page,
+  reads: readonly string[],
+  traffic: ApiRequests
+): Promise<void> {
+  await expectQueriesSettled(page, traffic, async () => {
+    for (const read of FIRST_ISSUE_READS) await expect.poll(() => reads).toContain(read);
+  });
 }
 
 function trackDocumentLoads(page: Page): string[] {
@@ -293,15 +302,14 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
 
   const alice = await asUser(browser, "alice");
   try {
-    await alice.clock.install();
     const control = await alice.newPage();
-    const controlTraffic = trackApiRequests(control);
+    const controlTraffic = watchApiRequests(control);
     const controlReads = trackIssueReads(control, baselineIssue.key);
-    const controlSocket = control.waitForEvent("websocket", isLiveSocket);
+    const controlSockets = watchLiveSockets(control);
     await control.goto(`/issues/${baselineIssue.key}/activity`);
     await expect(control.getByText("Comment request control", { exact: true })).toBeVisible();
-    await controlSocket;
-    await untilIssueReadsSettle(controlReads, controlTraffic);
+    await expect.poll(() => controlSockets.received).toContain("events_start");
+    await untilIssueReadsSettle(control, controlReads, controlTraffic);
 
     const controlWindow = controlReads.length;
     const controlComment = await createComment(
@@ -309,16 +317,17 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
       { body: "Control comment request count" },
       bob
     );
-    await expect(
-      control.locator(`a[href="/issues/${baselineIssue.key}/comments/${controlComment.id}"]`)
-    ).toBeVisible();
-    await untilReadsSettle([control], controlTraffic);
+    await expectQueriesSettled(control, controlTraffic, () =>
+      expect(
+        control.locator(`a[href="/issues/${baselineIssue.key}/comments/${controlComment.id}"]`)
+      ).toBeVisible()
+    );
     const expectedReads = controlReads.slice(controlWindow).sort();
     await control.close();
 
     const issue = await createIssue({ project: "CORE", title: "Rotation target" });
     const page = await alice.newPage();
-    const traffic = trackApiRequests(page);
+    const traffic = watchApiRequests(page);
     const reads = trackIssueReads(page, issue.key);
     const sockets = watchLiveSockets(page);
     let holdReconnect = false;
@@ -333,16 +342,14 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
       }
       connect(route);
     });
-    const first = page.waitForEvent("websocket", isLiveSocket);
     await page.goto(`/issues/${issue.key}/activity`);
     await expect(page.getByText("Rotation target", { exact: true })).toBeVisible();
     await expect(page.getByRole("tab", { name: "Activity" })).toHaveAttribute(
       "aria-selected",
       "true"
     );
-    await first;
-    await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
-    await untilIssueReadsSettle(reads, traffic);
+    await expect.poll(() => sockets.received).toContain("events_start");
+    await untilIssueReadsSettle(page, reads, traffic);
 
     expect(sockets.received).not.toContain("event");
     holdReconnect = true;
@@ -355,11 +362,10 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     const rotationWindow = reads.length;
     reconnectReleased.resolve();
     await expect.poll(() => sockets.received).toContain("event");
-    await expect(
-      page.locator(`a[href="/issues/${issue.key}/comments/${comment.id}"]`)
-    ).toBeVisible();
+    await expectQueriesSettled(page, traffic, () =>
+      expect(page.locator(`a[href="/issues/${issue.key}/comments/${comment.id}"]`)).toBeVisible()
+    );
     await expect(page.getByTestId("connection-pill")).toHaveCount(0);
-    await untilReadsSettle([page], traffic);
     expect(reads.slice(rotationWindow).sort()).toEqual(expectedReads);
   } finally {
     await alice.close();
@@ -655,14 +661,26 @@ test("an agent live view survives a rotation in place", async ({ browser }) => {
   }
 });
 
-function trackApiBuilds(page: Page): { readonly path: string; readonly webBuild: string | null }[] {
-  const builds: { readonly path: string; readonly webBuild: string | null }[] = [];
+interface NamedRequest {
+  readonly path: string;
+  readonly webBuild: string | null;
+  readonly browser: string | null;
+  readonly tab: string | null;
+  readonly read: string | null;
+}
+
+function trackApiBuilds(page: Page): NamedRequest[] {
+  const builds: NamedRequest[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (!url.pathname.startsWith("/api/")) return;
+    const named = (header: string) => request.headers()[header.toLowerCase()] ?? null;
     builds.push({
+      browser: named(DISPATCH_WEB_BROWSER_HEADER),
       path: `${request.method()} ${url.pathname}`,
-      webBuild: request.headers()[DISPATCH_WEB_BUILD_HEADER.toLowerCase()] ?? null,
+      read: named(DISPATCH_WEB_READ_HEADER),
+      tab: named(DISPATCH_WEB_TAB_HEADER),
+      webBuild: named(DISPATCH_WEB_BUILD_HEADER),
     });
   });
   return builds;
@@ -742,6 +760,28 @@ test.describe("page names its build", () => {
       expect(
         mismatched,
         `every /api/ request must carry ${DISPATCH_WEB_BUILD_HEADER}=${currentEntry}`
+      ).toEqual([]);
+
+      const second = await alice.newPage();
+      const secondTraffic = trackApiRequests(second);
+      const secondRequests = trackApiBuilds(second);
+      await second.goto(`/issues/${issue.key}/conversation`);
+      await expect(
+        second.getByText("Seeded comment for build header check", { exact: true })
+      ).toBeVisible();
+      await waitForReads(secondTraffic);
+      const named = (requests: readonly NamedRequest[], name: "browser" | "tab") => [
+        ...new Set(requests.map((request) => request[name])),
+      ];
+      const [browserId] = named(apiRequests, "browser");
+      expect(browserId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(named([...apiRequests, ...secondRequests], "browser")).toEqual([browserId]);
+      expect(named(apiRequests, "tab")).toHaveLength(1);
+      expect(named(secondRequests, "tab")).toHaveLength(1);
+      expect(named([...apiRequests, ...secondRequests], "tab")).toHaveLength(2);
+      const kinds: readonly (string | null)[] = DISPATCH_WEB_READS;
+      expect(
+        [...apiRequests, ...secondRequests].filter(({ read }) => !kinds.includes(read))
       ).toEqual([]);
     } finally {
       await alice.close();
@@ -947,7 +987,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
         .getByRole("form", { name: "Comment composer" })
         .getByRole("textbox", { name: "Comment" });
       await expect(composer).toBeVisible();
-      await expect(page.getByText("Initial comment citing", { exact: false })).toBeVisible();
+      await expect(page.getByRole("button", { name: /^Initial comment citing/ })).toBeVisible();
       await expect
         .poll(
           () => questionMapReads.length,

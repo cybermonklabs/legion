@@ -7,6 +7,7 @@ import {
   type HandledIdentity,
   namesOf,
 } from "@legion/envoy-client/host/identity";
+import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import { hostRecord, type RecordView } from "@legion/envoy-client/host/records";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { HANDLED_ATTEMPT_ENTRY, HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
@@ -26,7 +27,7 @@ import { shownByEarlierBuild } from "../test/recorded-rows";
 import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
 import type { RecordSlice } from "./host-records";
 import { CONSUMER_STATE_ENTRY, REPLAY_STATE_ENTRY } from "./missed-messages";
-import { createRecordRuntime, type RecordRuntime } from "./record-runtime";
+import { createEntryRuntime, type EntryRuntime } from "./record-runtime";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 
@@ -56,7 +57,7 @@ function runtimeOver(
   journal: ConfirmedJournal,
   header: SessionHeader = null,
   paced: Paced = {}
-): RecordRuntime {
+): EntryRuntime {
   const { endsAfter, session, leaf, ...options } = paced;
   let parts = 0;
   const manager = {
@@ -67,7 +68,7 @@ function runtimeOver(
     getLeafId: leaf ?? (() => journal.rows.at(-1)?.id ?? null),
     getSessionId: session ?? (() => journal.sessionId),
   } as unknown as SessionContext["sessionManager"];
-  const runtime = createRecordRuntime({
+  const runtime = createEntryRuntime({
     host: {
       appendEntry: (customType, data) => {
         if (customType === HOST_RECORD_ENTRY && endsAfter !== undefined) {
@@ -376,6 +377,24 @@ test("a start keeps the follows that changed since the upgrade, and takes those 
   expect(await topicsOf(forkAfterRollback)).toEqual(["notifications.team.gamma"]);
 });
 
+test("a follow keeps its saved time until the topic is left, and an earlier time saved late does not replace that of the next follow", async () => {
+  const topic = "notifications.team.alpha";
+  const runtime = await upgraded(new ConfirmedJournal());
+  const timeAfter = async (since: number) => {
+    await runtime.save("relay-position", {
+      consumer: "mail",
+      sequence: 1,
+      follows: { [topic]: since },
+    });
+    return savedFollows(await runtime.view()).position?.follows[topic];
+  };
+  await runtime.saveFollows({ topics: [topic] });
+  expect([await timeAfter(10), await timeAfter(30)]).toEqual([10, 10]);
+  await runtime.saveFollows({ topics: [], unfollowed: [topic] });
+  await runtime.saveFollows({ topics: [topic] });
+  expect([await timeAfter(50), await timeAfter(10)]).toEqual([50, 50]);
+});
+
 test("a fork of a conversation begun on this build inherits its latest follows and shown cards, and no other record", async () => {
   const journal = new ConfirmedJournal();
   const first = await upgraded(journal);
@@ -582,7 +601,10 @@ function olderSession(): ConfirmedJournal {
   return new ConfirmedJournal([
     acceptedByAnOlderPlugin(at),
     earlierRow("message", { message: typedWords }, at),
-    custom(HANDLED_ATTEMPT_ENTRY, { message_id: "66666666-6666-4666-8666-666666666666", attempt: 1 }),
+    custom(HANDLED_ATTEMPT_ENTRY, {
+      message_id: "66666666-6666-4666-8666-666666666666",
+      attempt: 1,
+    }),
     custom(COMMAND_RECEIPT_ENTRY, {
       session_id: RECORDED_SESSION,
       message_id: "77777777-7777-4777-8777-777777777777",
@@ -717,14 +739,15 @@ test.each(
   }
 );
 
-const always = (yielded: () => void = () => undefined): (() => RecordSlice) => () => ({
-  spent: true,
-  next: async () => yielded(),
-});
+const always =
+  (yielded: () => void = () => undefined): (() => RecordSlice) =>
+  () => ({
+    spent: true,
+    next: async () => yielded(),
+  });
 
 const initializations = (journal: ConfirmedJournal): number =>
-  hostRows(journal).filter((row) => JSON.stringify(row).includes('"kind":"initialization"'))
-    .length;
+  hostRows(journal).filter((row) => JSON.stringify(row).includes('"kind":"initialization"')).length;
 
 test("the open releases the start at its first yield, before the takeover writes its initialization", async () => {
   const journal = olderSession();

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -162,7 +163,7 @@ func blockTextsOf(t *testing.T, database *store.Store, document string) []string
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select format('%s at version %s: %s', block_id, version, coalesce(quote_literal(text), 'null'))
-		from document_block_texts where artifact_id = $1 order by block_id, version
+		from document_block_history where artifact_id = $1 order by block_id, version
 	`, document)
 	if err != nil {
 		t.Fatalf("read the block texts: %v", err)
@@ -409,13 +410,6 @@ func windowAfterARead(t *testing.T, olderText string, control bool) {
 			t.Errorf("window %s holds version 1's text %q", id, text)
 		}
 	}
-}
-
-func derefOrNil[T any](v *T) any {
-	if v == nil {
-		return nil
-	}
-	return *v
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1016,7 +1010,7 @@ func retireAsItStands(t *testing.T, database *store.Store, document, name string
 		t.Fatalf("begin the retirement of %s: %v", name, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, events.NewBroker(), document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", name, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1133,7 +1127,7 @@ func pinnedReads(t *testing.T, database *store.Store, document string, blocks ma
 func rowsHolding(t *testing.T, database *store.Store, document, text string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select 'block text ' || block_id || ' at version ' || version from document_block_texts
+		select 'block text ' || block_id || ' at version ' || version from document_block_history
 		where artifact_id = $1::uuid and strpos(text, $2) > 0
 		union all
 		select 'block row ' || block_id from document_blocks

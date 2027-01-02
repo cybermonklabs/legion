@@ -67,10 +67,10 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
 	}
-	return readElement(e, readLiveText, 1, false, &inexactNodes{})
+	return (&treeReader{text: readLiveText, inexact: &inexactNodes{}}).element(e, nil, 1)
 }
 
 func RefuseMisreadDocument(doc *Node) error {
-	_, misread, refused, err := documentMisread(doc)
+	_, misread, refused, err := documentMisread(doc, nil)
 	return refuseMisread(misread, refused, err)
 }

@@ -1,22 +1,48 @@
 import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
+import { KIND_SIGNS, type KindName } from "../ui/kind-signs";
 import { Kind } from "./Kind";
 
-// If this test fails because it is brittle, delete it.
-test("a kind draws its own mark beside the host's word without reading the mark twice", () => {
-  const { container } = render(<Kind value={{ kind: "question", word: "Question for review" }} />);
-  expect(screen.getByText("Question for review")).toBeDefined();
-  expect(container.querySelector("svg path")?.getAttribute("d")).toBe(
-    "M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12ZM6 6a2 2 0 0 1 4 0c0 1.5-2 1.5-2 3M8 11v.1"
+test("a kind stands in its own colour and its word is read once", () => {
+  const { container } = render(
+    <Kind value={{ kind: "question", word: "question", dataAttributes: { "data-word": "" } }} />
+  );
+  expect(container.textContent).toBe("question");
+  expect(container.querySelector("[data-word]")?.textContent).toBe("question");
+  expect(container.querySelector('svg[data-sign="question"]')?.getAttribute("aria-hidden")).toBe(
+    "true"
   );
   expect(screen.queryByRole("img")).toBeNull();
+  expect(container.querySelector(".text-page-question")).not.toBeNull();
 });
 
-// If this test fails because it is brittle, delete it.
-test("markOnly drops the word, not the mark", () => {
+test("a quiet kind keeps its sign and word and drops its colour", () => {
+  const { container } = render(<Kind quiet value={{ kind: "question", word: "question" }} />);
+  expect(container.textContent).toBe("question");
+  expect(container.querySelector(".text-page-question")).toBeNull();
+  expect(container.querySelector(".text-page-quiet")).not.toBeNull();
+});
+
+test("a sign without its word is an image with the word as its name", () => {
   const { container } = render(<Kind markOnly value={{ kind: "document", word: "Document" }} />);
-  expect(container.querySelector("svg path")?.getAttribute("d")).toBe(
-    "M4 1.5h5l3 3v10H4v-13ZM9 2v3h3M6 8h4M6 11h4"
-  );
+  expect(screen.getByRole("img", { name: "Document" }).getAttribute("data-sign")).toBe("document");
   expect(container.textContent).toBe("");
+});
+
+test.each([
+  ["question", "M8 1 L15 8 L8 15 L1 8 Z"],
+  ["requirement", "M3 1 h10 v14 l-5 -4 l-5 4 Z"],
+] as const)("the sign of a %s keeps its shape", (kind, shape) => {
+  const { container } = render(<Kind markOnly value={{ kind, word: kind }} />);
+  expect(container.querySelector("path")?.getAttribute("d")).toBe(shape);
+});
+
+test("each kind has a sign of its own", () => {
+  const kinds = Object.keys(KIND_SIGNS) as KindName[];
+  const drawn = kinds.map((kind) => {
+    const { container } = render(<Kind markOnly value={{ kind, word: kind }} />);
+    return container.querySelector("path")?.getAttribute("d");
+  });
+  expect(new Set(drawn).size).toBe(kinds.length);
+  expect(drawn).not.toContain(null);
 });

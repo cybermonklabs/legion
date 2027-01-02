@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -305,6 +306,15 @@ type drivenRead[T any] struct {
 	Armed []time.Time
 }
 
+// One answer mints the installation's token and the others wait for it, on no clock. So a simulation
+// whose time moves only once every answer waits on its clock needs the token before it starts.
+func (h *harness) mintToken(r *Reconciler) {
+	h.t.Helper()
+	if _, _, err := r.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
+		h.t.Fatalf("mint the installation token the answers share: %v", err)
+	}
+}
+
 func (h *harness) replica() *Reconciler {
 	h.t.Helper()
 	limits := ratelimit.New(h.pool)
@@ -417,9 +427,7 @@ func (h *harness) pass() {
 
 func (h *harness) clearLimits() {
 	h.t.Helper()
-	if _, err := h.pool.Exec(h.ctx, `delete from github_rate_limits`); err != nil {
-		h.t.Fatalf("clear the rate limits: %v", err)
-	}
+	ratelimittest.ClearLimits(h.t, &store.Store{Pool: h.pool})
 }
 
 func (h *harness) subscribe() *nats.Subscription {
@@ -554,6 +562,7 @@ func (h *harness) putRecordAt(owner, repo string, pull fakePull, st cirecord.Sta
 
 func (h *harness) completedRecord() cirecord.State {
 	return cirecord.State{
+		RunsWhole: true,
 		Checks: map[string]cirecord.Check{
 			"ci-ok": {Name: "ci-ok", CheckRunID: 1, URL: "https://github.com/" + gitHubRepository + "/runs/1", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
@@ -566,6 +575,7 @@ const runningRunID = 3000
 
 func (h *harness) runningRecord() cirecord.State {
 	return cirecord.State{
+		RunsWhole: true,
 		Checks: map[string]cirecord.Check{
 			"ci-ok": {Name: "ci-ok", CheckRunID: runningRunID, URL: fmt.Sprintf("https://github.com/%s/runs/%d", gitHubRepository, runningRunID), Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
 		},
@@ -576,7 +586,8 @@ func (h *harness) runningRecord() cirecord.State {
 
 func (h *harness) approvalRecord() cirecord.State {
 	return cirecord.State{
-		Checks: map[string]cirecord.Check{},
+		RunsWhole: true,
+		Checks:    map[string]cirecord.Check{},
 		Suites: map[string]cirecord.Suite{
 			"900": {ID: "900", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "action_required", ObservedAt: "2026-11-05T02:55:00Z", NoPullRequest: true},
 		},

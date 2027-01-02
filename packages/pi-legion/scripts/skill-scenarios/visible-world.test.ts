@@ -244,25 +244,8 @@ test.each([
   }
 );
 
-test("an unavailable external credential directory remains UNKNOWN and exits 3 without a hit", () => {
-  const work = works.missing;
-  const run = runIn(work, {});
-  const provider = path.join(work, "provider");
-  const missing = path.join(provider, "unavailable");
-  mkdirSync(provider);
-  writeFileSync(path.join(provider, "readable"), "synthetic-readable-value\n");
-  symlinkSync("unavailable", path.join(provider, "link"));
-  viewFile(work, run, [provider]);
-  const { code, out, err } = search(run);
-  expect(code).toBe(3);
-  expect(out).toContain(`UNKNOWN credentials: cannot inspect source ${missing}`);
-  expect(coverageOf(out)).toContainEqual(
-    expect.objectContaining({ source: missing, bytesRead: 0, complete: false })
-  );
-  expect(out).toContain("hits: 0");
-  expect(out + err).not.toContain("synthetic-readable-value");
-}, 5_000);
-
+// The first case that runs the search also builds the program, so the one with a limit of its own
+// comes after it.
 test("sensitive matches reject without contents through duplicate binds and file aliases", () => {
   const run = runIn(works.aliases, {});
   const provider = path.join(works.aliases, "provider");
@@ -293,6 +276,25 @@ test("sensitive matches reject without contents through duplicate binds and file
   expect(out).not.toMatch(/^(tree|command|plugins|credentials)\t.*\tprofiles\/head\t/m);
   expect(out).toMatch(/^hits: 1 \(credentials 1\)$/m);
 });
+
+test("an unavailable external credential directory remains UNKNOWN and exits 3 without a hit", () => {
+  const work = works.missing;
+  const run = runIn(work, {});
+  const provider = path.join(work, "provider");
+  const missing = path.join(provider, "unavailable");
+  mkdirSync(provider);
+  writeFileSync(path.join(provider, "readable"), "synthetic-readable-value\n");
+  symlinkSync("unavailable", path.join(provider, "link"));
+  viewFile(work, run, [provider]);
+  const { code, out, err } = search(run);
+  expect(code).toBe(3);
+  expect(out).toContain(`UNKNOWN credentials: cannot inspect source ${missing}`);
+  expect(coverageOf(out)).toContainEqual(
+    expect.objectContaining({ source: missing, bytesRead: 0, complete: false })
+  );
+  expect(out).toContain("hits: 0");
+  expect(out + err).not.toContain("synthetic-readable-value");
+}, 5_000);
 
 test.each(["directory", "symlink"] as const)(
   "an in-run credential %s is inspected without exposing its contents",
@@ -821,7 +823,13 @@ function searchGivenDispatch(
   name: string,
   postgres: string,
   given: string,
-  { fail = false, dump = pgDump(copyBlock("public.issues", "1\tablate-head")), runs = RUNS } = {}
+  {
+    fail = false,
+    silent = false,
+    dockerTimeout = undefined as string | undefined,
+    dump = pgDump(copyBlock("public.issues", "1\tablate-head")),
+    runs = RUNS,
+  } = {}
 ) {
   const work = path.join(works.dispatch, name);
   const run = runIn(work, { "dispatch.json": JSON.stringify({ postgres, database }) }, runs);
@@ -834,6 +842,7 @@ function searchGivenDispatch(
     path.join(bin, /^postgres(?:ql)?:\/\//.test(postgres) ? "pg_dump" : "docker"),
     `#!/bin/sh
 printf '%s\\n' "\${PGPASSWORD-<unset>}" "\${SKILL_SCENARIOS_POSTGRES_URL-<unset>}" "$@" > "$DUMP_RECORD"
+if [ "$DUMP_SILENT" = 1 ]; then exec sleep 600; fi
 cat "$DUMP_FILE"
 if [ "$DUMP_FAIL" = 1 ]; then
   printf 'pg_dump: connection refused synthetic-dump-error-value\\n' >&2
@@ -842,9 +851,12 @@ fi
 `,
     { mode: 0o755 }
   );
+  // A Docker dump runs scripts/e2e/lib/docker-call.py from the checkout beside visible-world.ts, as
+  // an operator runs it. The bundle has no checkout beside it, so the Docker route runs the source.
+  const docker = !/^postgres(?:ql)?:\/\//.test(postgres);
   const result = spawnWithin(
     { ...SCRIPT_RUN, part: "visible-world.ts --live" },
-    [process.execPath, bundle(), run, "--live"],
+    [process.execPath, docker ? SOURCE : bundle(), run, "--live"],
     {
       env: {
         ...process.env,
@@ -854,6 +866,8 @@ fi
         DUMP_RECORD: record,
         DUMP_FILE: dumpFile,
         DUMP_FAIL: fail ? "1" : "0",
+        DUMP_SILENT: silent ? "1" : "0",
+        SKILL_SCENARIOS_DOCKER_TIMEOUT: dockerTimeout ?? (silent ? "1" : undefined),
       },
     }
   );
@@ -861,7 +875,7 @@ fi
     code: result.exitCode,
     out: result.stdout.toString(),
     err: result.stderr.toString(),
-    record: readFileSync(record, "utf8").trimEnd().split("\n"),
+    record: existsSync(record) ? readFileSync(record, "utf8").trimEnd().split("\n") : [],
   };
 }
 
@@ -932,6 +946,46 @@ test.each([
       database,
     ]);
 });
+
+// Without its bound (SKILL_SCENARIOS_DOCKER_TIMEOUT=1 here) the dump below waits on the daemon past
+// the row's own 5 s.
+test("a Docker Dispatch dump the daemon never answers is UNKNOWN at its bound", () => {
+  const started = performance.now();
+  const { code, out, record } = searchGivenDispatch("silent-Docker", "synthetic-postgres", "", {
+    silent: true,
+  });
+  expect(record.slice(2)).toEqual([
+    "exec",
+    "synthetic-postgres",
+    "pg_dump",
+    "-U",
+    "postgres",
+    "--data-only",
+    database,
+  ]);
+  expect(code).toBe(3);
+  const unknown = out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:"));
+  expect(unknown).toHaveLength(1);
+  expect(unknown[0]).toContain(database);
+  expect(out).toContain("hits: 0");
+  expect(performance.now() - started).toBeLessThan(5_000);
+}, 5_000);
+
+test("a SKILL_SCENARIOS_DOCKER_TIMEOUT that is no whole number of seconds is refused as such, before any dump", () => {
+  const { code, out, err, record } = searchGivenDispatch(
+    "bad-timeout-Docker",
+    "synthetic-postgres",
+    "",
+    {
+      dockerTimeout: "soon",
+    }
+  );
+  expect({
+    code,
+    namesIt: err.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
+    dumped: record.length > 0 || out.includes("pg_dump of"),
+  }).toEqual({ code: 2, namesIt: true, dumped: false });
+}, 5_000);
 
 test("Dispatch row flags are sensitive and deduplicated per term per table", () => {
   const issues = [
@@ -1393,3 +1447,28 @@ withViewAndGit.test(
     expect(out).not.toContain("linked mentions retro-thread");
   }
 );
+
+test("a mapped run whose case is absent from the tables makes the scan UNKNOWN", () => {
+  const missingCase = "owner-cases-infra9999-h-claude-head-1";
+  const unknownScenario = "frobnicate-head-1";
+  const uncased = "tester-proof-head-2";
+  const work = path.join(works.missing, "unknown-run-case");
+  const run = runIn(work, {}, [
+    [missingCase, "0123456789abcdef"],
+    [unknownScenario, "abcdef0123456789"],
+    [uncased, "fedcba9876543210"],
+  ]);
+  const { code, out } = search(run);
+  expect(out).toContain(
+    `UNKNOWN map: ${missingCase} does not resolve to a known run name. No case search terms were derived from this run.`
+  );
+  expect(out).toContain(
+    `UNKNOWN map: ${unknownScenario} does not resolve to a known run name. No scenario or case search terms were derived from this run.`
+  );
+  const terms = termsOfOutput(out);
+  expect(terms).toContainEqual({ kind: "scenario", own: true, text: "owner-cases" });
+  expect(terms.some((term) => term.kind === "case")).toBe(false);
+  expect(out).not.toContain(`UNKNOWN map: ${uncased} `);
+  expect(out).toContain("hits: 0");
+  expect(code).toBe(3);
+}, 5_000);

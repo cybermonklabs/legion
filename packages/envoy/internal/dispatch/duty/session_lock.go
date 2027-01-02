@@ -28,8 +28,7 @@ func FreeSessionLockThenReset(conn *pgxpool.Conn, reset func(context.Context, *p
 	return freeSessionLock(clock.Real(), conn, reset, unlock, args...)
 }
 
-// FreeSessionUnlock is FreeSessionLock for the session lock of a registry take. It frees the lock
-// through unlock, so the take's hold timer stops at the unlock's answer.
+// FreeSessionUnlock frees a registry take's session lock and returns its connection to the pool.
 func FreeSessionUnlock(conn *pgxpool.Conn, unlock advisorystore.Unlock) error {
 	return FreeSessionUnlockOn(clock.Real(), conn, unlock)
 }
@@ -38,15 +37,27 @@ func FreeSessionUnlockOn(c clock.Clock, conn *pgxpool.Conn, unlock advisorystore
 	return freeSession(c, conn, nil, unlock.Try)
 }
 
-// CloseSession closes conn's session after err, the failure of a session-level take on conn, and
-// answers err joined with the close's own failure. The server can grant the lock as the take
-// fails, as when a cancel races the grant, and the pool keeps a connection whose request's client
-// ended its statement, so the connection must not go back to the pool: pgxpool destroys a closed
-// connection as its caller releases it, and the session's end frees the lock.
+// FreeSessionUnlockThenReset frees a registry take's session lock and resets its session before
+// release. It sends the unlock with pgx.QueryExecModeExec, since the reset drops any statement the
+// unlock would cache.
+func FreeSessionUnlockThenReset(conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock advisorystore.Unlock) error {
+	return freeSession(clock.Real(), conn, reset, func(ctx context.Context, _ advisorystore.RowQuerier) (bool, error) {
+		return unlock.TryInExecMode(ctx, conn.Conn())
+	})
+}
+
+// CloseSession closes conn's session after err, the failure of a session-level take on conn, ends
+// the holds the registry recorded on it (advisorystore.ReportClosed), and answers err joined with
+// the close's own failure. The server can grant the lock as the take fails, as when a cancel races
+// the grant, and the pool keeps a connection whose request's client ended its statement, so the
+// connection must not go back to the pool: pgxpool destroys a closed connection as its caller
+// releases it, and the session's end frees the lock.
 func CloseSession(conn *pgx.Conn, err error) error {
 	ctx, cancel := LeaseCall()
 	defer cancel()
-	return errors.Join(err, conn.Close(ctx))
+	closeErr := conn.Close(ctx)
+	advisorystore.ReportClosed(conn)
+	return errors.Join(err, closeErr)
 }
 
 func freeSessionLock(c clock.Clock, conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock string, args ...any) error {

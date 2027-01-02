@@ -73,8 +73,12 @@ func TestAnAskMovesToAnotherPlaceOfItsTreeAndBackUnderTheIssue(t *testing.T) {
 	rig.write("move the question first under the requirement", "alice", moveOp(question, requirement, "after", requirement))
 	rig.wantOrder("the question placed first", requirement, question, above)
 
-	rig.write("move the question under the message", "alice", moveOp(question, source))
+	rig.write("move the question under the message", "alice", moveOp(question, strings.Replace(source, "/comment/", "/message/", 1)))
 	rig.wantOrder("the question stands under the message", source, requirement, question)
+	if placed := currentPartOf(t, rig.database, graphstore.KindAsk, addressedNode(question).ID); !slices.Equal(
+		placed, []placedUnder{{Kind: graphstore.KindComment, ID: addressedNode(source).ID}}) {
+		t.Errorf("moved to a message's address the ask stands under %v, want the comment %s", placed, source)
+	}
 
 	rig.write("move the question back under the issue", "alice", moveOp(question, issue))
 	rig.wantOrder("the question is a root again", issue, source, question)
@@ -93,8 +97,7 @@ func TestAnAskMovesToAnotherPlaceOfItsTreeAndBackUnderTheIssue(t *testing.T) {
 
 // A root comment takes a new place by the same op, by any writer the route admits. Its replies
 // stand under it wherever it goes, and the move writes nothing to the columns that hold its
-// thread. Under a message it is refused. A root
-// written with no under already stands under the issue, so a move there without after keeps it.
+// thread. A root written with no under already stands under the issue, so a move there without after keeps it.
 func TestARootCommentMovesWithItsRepliesAndKeepsItsThread(t *testing.T) {
 	t.Parallel()
 	rig := newTreeOrderRig(t)
@@ -133,7 +136,6 @@ func TestARootCommentMovesWithItsRepliesAndKeepsItsThread(t *testing.T) {
 		t.Errorf("the move gave the root comment the thread columns %v, want none", got)
 	}
 	for _, under := range []struct{ name, under, code string }{
-		{"a message", rig.source(), "UNDER_INPUT"},
 		{"a comment of another issue", elsewhere, "UNDER_INPUT"},
 		{"a requirement of another issue", apitest.DecodeBody[nodeOperationsAnswer](t, otherRequirement).Nodes[0].Address, "UNDER_INPUT"},
 		{"no address", "dispatch://nowhere", "UNDER_INPUT"},
@@ -245,6 +247,29 @@ func TestAMoveOfAnAskWithARevisionThatIsNotItsCurrentOneIsRefused(t *testing.T) 
 	rig.write("move it back with the revision it answered", "alice",
 		moveOp(question, issue, "revision", moved[0].Revision))
 	rig.wantOrder("the question is a root again, after every root", issue, root, question)
+}
+
+func TestALinkToAFollowerChangesTheRevisionOfAQuestionAndNotOfAComment(t *testing.T) {
+	t.Parallel()
+	rig := newTreeOrderRig(t)
+	issue := "dispatch://" + rig.issue
+	question := rig.ask(issue, "")
+	comment := rig.post("A thought of its own.", "", "")
+	above := rig.post("The thought above.", "", "")
+	questionMoved := rig.write("move the question", "alice", moveOp(question, above))
+	commentMoved := rig.write("move the comment", "alice", moveOp(comment, above))
+	for _, followed := range []string{question, comment} {
+		apitest.SeedExec(t, rig.database, "link "+followed+" to its follower", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ($1, $2, $3, $4, 'session-follower', now(), '{"kind":"user","id":"alice"}', 0)`,
+			addressedNode(followed).Kind, addressedNode(followed).ID, graphstore.TupleFollowedBy, graphstore.KindSession)
+	}
+	rig.write("move the comment back with the revision from before the link", "alice",
+		moveOp(comment, issue, "revision", commentMoved[0].Revision))
+	rig.refused("move the comment again with the revision that its move back replaced",
+		rig.send("alice", moveOp(comment, above, "revision", commentMoved[0].Revision)), http.StatusConflict, "NODE_CHANGED")
+	rig.refused("move the question back with the revision from before the link",
+		rig.send("alice", moveOp(question, issue, "revision", questionMoved[0].Revision)), http.StatusConflict, "NODE_CHANGED")
 }
 
 // Only a move takes an ask or a comment: the ops that write a requirement's or a check's words or

@@ -23,6 +23,8 @@ func (outboxHooks) runBeforeStandbyWait() {}
 
 type depsHooks struct{}
 
+func (depsHooks) endSendsWithin(limit time.Duration) time.Duration { return limit }
+
 func (depsHooks) runAfterStoodBy() {}
 
 func (depsHooks) runAfterHoldRead() {}
@@ -30,6 +32,8 @@ func (depsHooks) runAfterHoldRead() {}
 func (depsHooks) runAfterHoldLocked() {}
 
 func (depsHooks) armAfterIntentSend(*model.Fence, model.DeliveryIntent) {}
+
+func (depsHooks) armAfterIntentHandOn(*model.Fence, model.DeliveryIntent) {}
 
 func (depsHooks) runAfterIntentSettle(bool, model.DeliveryIntent) {}
 

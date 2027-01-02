@@ -1,13 +1,16 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { captureUploadBase } from "./ArtifactUpload";
+import { watchPicturePath } from "../refs/reference-target";
+import { captureUploadBase, refreshOwnerArtifacts } from "./ArtifactUpload";
 import { renderHarness, UPLOADED } from "./artifact-upload-fixture";
 
 test("choosing a file stages it behind a summary field instead of uploading immediately", async () => {
@@ -112,6 +115,36 @@ test("while a staged file's upload is out, its Upload and Cancel are held and a 
   }
 });
 
+test("while the document a pressed file would replace is still read, its Upload and Cancel are held and the file goes", async () => {
+  const user = userEvent.setup();
+  const base = Promise.withResolvers<never>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(UPLOADED);
+  const ownerArtifactText = spyOn(api, "ownerArtifactText").mockReturnValue(base.promise);
+  const view = renderHarness();
+
+  try {
+    await uploadNotes(ownerArtifactText);
+    for (const name of ["Upload", "Cancel"]) {
+      const control = screen.getByRole("button", { name });
+      expect(control).toHaveAttribute("aria-disabled", "true");
+      await user.click(control);
+    }
+    expect(screen.getByText("notes.md")).toBeInTheDocument();
+    expect(uploadArtifact).not.toHaveBeenCalled();
+
+    await act(async () =>
+      base.reject(new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" }))
+    );
+    await waitFor(() => expect(screen.queryByText("notes.md")).not.toBeInTheDocument());
+    expect(uploadArtifact).toHaveBeenCalledTimes(1);
+  } finally {
+    base.reject(new Error("the row is over"));
+    view.unmount();
+    uploadArtifact.mockRestore();
+    ownerArtifactText.mockRestore();
+  }
+});
+
 test.each(["second.md", "first.md"])(
   "%s staged while first.md is uploading stays, with its own summary, when that upload succeeds",
   async (name) => {
@@ -168,6 +201,7 @@ test.each([
     lost: 1,
     said:
       "Dispatch has not confirmed the upload of first.md: it may have been stored. " +
+      'Dispatch\'s last answer: "This attempt was forbidden". ' +
       "Uploading the file again is a new upload, which Dispatch may store a second time.",
     what: "a refusal after a lost answer",
   },
@@ -727,5 +761,29 @@ test("an upload refused with an empty reason still says that it failed", async (
     view.unmount();
     uploadArtifact.mockRestore();
     ownerArtifactText.mockRestore();
+  }
+});
+
+test("a picture that names the file of an upload has its address once the upload answers, also where the page read the issue before", async () => {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
+  const reported: (string | undefined)[] = [];
+  const stop = watchPicturePath(
+    queryClient,
+    { key: "CORE-1", kind: "artifact", slug: "shot-png", version: 1 },
+    (path) => reported.push(path)
+  );
+  try {
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(reported.at(-1)).toBeUndefined();
+    getIssueSummary.mockResolvedValue(issueSummary([pictureDocument("shot-png")]));
+
+    await refreshOwnerArtifacts(queryClient, { issue: "CORE-1" });
+
+    expect(reported.at(-1)).toBe("/api/v2/artifacts/artifact-shot-png/versions/1");
+  } finally {
+    stop();
+    queryClient.clear();
+    getIssueSummary.mockRestore();
   }
 });

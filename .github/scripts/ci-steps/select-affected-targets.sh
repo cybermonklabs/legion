@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# At the build service, Build and test gives the tested checkout's Bazel server an 8 GiB heap (ci-build-and-test.sh).
+# It signs in when it has the BUILD_SERVICE secret (LEGION_TESTED_BUILD_SERVICE, the same switch) and the job may
+# request an OIDC token. The selector's queries in this checkout (ci-required.py's own, or Bazel-diff's here) then give
+# the same startup option, so Bazel keeps the server they start for the tests instead of restarting it.
+head_startup=''
+if [[ ${LEGION_TESTED_BUILD_SERVICE:-} == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} &&
+      -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]; then
+  head_startup=--host_jvm_args=-Xmx8g
+fi
 if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
   if [[ $LEGION_PACKAGE_TESTS == required && -z ${LEGION_PACKAGE_PARTS:-} && ${LEGION_ONE_JOB:-} != true ]]; then
     if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != skipped ]]; then
@@ -95,7 +104,7 @@ else
   if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
     ci_comparison_verify_bazel
   fi
-  bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
+  bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" ${head_startup:+"--bazelStartupOptions=$head_startup"} \
     "--fineGrainedHashExternalRepos=$fine_grained_repos" \
     --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
     --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
@@ -118,6 +127,16 @@ else
     printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
     printf '//...\n' > "$selected"
   fi
+  # A Go test with shards is the suite <test> beside <test>_shard_1. Each test in the suite affects it, and
+  # Bazel would expand it into all of them. The affected ones have lines of their own.
+  python3 -I - "$scratch/head.json" "$selected" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+labels, selected = json.loads(Path(sys.argv[1]).read_text())["hashes"], Path(sys.argv[2])
+selected.write_text("".join(f"{label}\n" for label in selected.read_text().split() if f"{label}_shard_1" not in labels))
+PY
 fi
 if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then ci_comparison_close; fi
 selected_count=$(wc -l < "$selected")

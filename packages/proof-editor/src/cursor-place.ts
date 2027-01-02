@@ -10,10 +10,12 @@ import { CellSelection, inSameTable } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import {
   absolutePositionToRelativePosition,
+  getRelativeSelection,
   relativePositionToAbsolutePosition,
   ySyncPluginKey,
 } from "y-prosemirror";
 import * as Y from "yjs";
+import { placeOfAnEnd } from "./caret-through-their-changes";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { bindingOfTheBuild, type TextBinding } from "./progressive-build";
 
@@ -22,6 +24,7 @@ export interface CursorPlace {
   readonly anchorBlock: string | null;
   readonly head: unknown;
   readonly headBlock: string | null;
+  readonly leaf?: string | undefined;
   readonly type: string;
 }
 
@@ -49,12 +52,9 @@ function blockAt($pos: ResolvedPos, type: string): string | null {
   return null;
 }
 
-function namingTheNode(before: Y.RelativePosition, doc: Y.Doc): Y.RelativePosition {
-  let at: unknown = Y.createAbsolutePositionFromRelativePosition(before, doc)?.type;
-  while (at instanceof Y.XmlText) at = at.nextSibling;
-  if (before.item !== null || !(at instanceof Y.XmlElement)) return before;
-  const around = at.parent as Y.XmlFragment;
-  return Y.createRelativePositionFromTypeIndex(around, around.toArray().indexOf(at));
+function leafOf(node: ProseMirrorNode | null): string | undefined {
+  if (node === null || blockIdOf(node) !== null) return undefined;
+  return JSON.stringify([node.type.name, node.attrs], (_, value) => (value === "" ? null : value));
 }
 
 function endsOf(
@@ -81,15 +81,21 @@ export function cursorPlace(view: EditorView): CursorPlace | undefined {
   const ends = endsOf(doc, selection);
   if (ends === undefined) return undefined;
   const { anchor, head, type } = ends;
-  const relative = (pos: number): unknown => {
+  const relative = (pos: number, other: number): unknown => {
+    if (type === "node") {
+      return Y.relativePositionToJSON(getRelativeSelection(binding, view.state).anchor);
+    }
     const at = absolutePositionToRelativePosition(pos, binding.type, binding.mapping);
-    return Y.relativePositionToJSON(type === "node" ? namingTheNode(at, binding.doc) : at);
+    return Y.relativePositionToJSON(
+      type === "text" ? placeOfAnEnd(at, pos, other, binding.doc) : at
+    );
   };
   return {
-    anchor: relative(anchor),
+    anchor: relative(anchor, head),
     anchorBlock: blockAt(doc.resolve(anchor), type),
-    head: relative(head),
+    head: relative(head, anchor),
     headBlock: blockAt(doc.resolve(head), type),
+    leaf: selection instanceof NodeSelection ? leafOf(selection.node) : undefined,
     type,
   };
 }
@@ -172,6 +178,7 @@ function selectionNow(view: EditorView, place: CursorPlace): Selection | "gone" 
   const $anchor = endNow(state, binding, anchor, place.anchorBlock, type);
   const $head = endNow(state, binding, head, place.headBlock, type);
   if ($anchor === undefined || $head === undefined) return "gone";
+  if (place.leaf !== undefined && leafOf($anchor.nodeAfter) !== place.leaf) return "gone";
   return selectionBetween(state, type, $anchor, $head) ?? "gone";
 }
 

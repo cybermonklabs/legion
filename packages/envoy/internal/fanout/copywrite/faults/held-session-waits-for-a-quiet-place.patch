@@ -1,6 +1,7 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -186,7 +186,7 @@
+@@ -305,7 +305,7 @@
  func (w *Writer) startLocked() {
  	kept := w.ready[:0]
  	for _, s := range w.ready {

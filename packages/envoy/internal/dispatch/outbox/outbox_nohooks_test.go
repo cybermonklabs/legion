@@ -64,6 +64,16 @@ func setAfterIntentSend(t testing.TB, _ *Deps, _ func(model.DeliveryIntent)) {
 	t.Fatal(needsHooks)
 }
 
+func setAfterIntentHandOn(t testing.TB, _ *Deps, _ func(model.DeliveryIntent)) {
+	t.Helper()
+	t.Fatal(needsHooks)
+}
+
+func setSendEndsTime(t testing.TB, _ *Deps, _ time.Duration) {
+	t.Helper()
+	t.Fatal(needsHooks)
+}
+
 func ExpiryNoticeRefusal(context.Context, KeptLaneReader, envoybustest.StoredMessage) (string, error) {
 	return "", errors.New(needsHooks)
 }

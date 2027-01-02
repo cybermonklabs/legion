@@ -134,6 +134,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 		confirmed: newConfirmedRecord(t),
 		clock:     settings.routeClock,
 	}
+	recordFreedRoles(rig.harness.registry, *cfg)
 	if settings.routeClock == nil {
 		holdRouteBounds(rig.deps)
 	} else {
@@ -149,7 +150,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	}
 	t.Cleanup(func() { relays.stop(rig.ctx) })
 	relays.clock = newRelayBounds()
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	roleLane, _, err := bus.ConnectRoleLane([]string{listenerURL}, cfg.machineID, coreNATSDeliveryHandler(*cfg), heldClient(t)...)
 	if err != nil {
 		t.Fatalf("open the role lane: %v", err)

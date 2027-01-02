@@ -68,7 +68,7 @@ type IssueResults struct {
 
 func ResultBody(check, verdict, commit string, fields map[string]any) map[string]any {
 	body := map[string]any{
-		"check": check, "role": "implementer", "verdict": verdict, "commit": commit,
+		"check": check, "verdict": verdict, "commit": commit,
 		"negative_control": "Broke what the check proves and the run failed.",
 	}
 	for name, value := range fields {
@@ -350,6 +350,7 @@ type CommitPullsFake struct {
 	Gone          map[string]bool
 	servesCommits bool
 	CommitReads   map[string]int
+	served        []string
 }
 
 func (f *CommitPullsFake) Fork(repo string) {
@@ -438,10 +439,18 @@ func (f *CommitPullsFake) Sent() int {
 	return f.requests
 }
 
-func (f *CommitPullsFake) Record(*http.Request) {
+func (f *CommitPullsFake) Record(r *http.Request) {
 	f.mu.Lock()
 	f.requests++
+	f.served = append(f.served, r.Method+" "+r.URL.Path)
 	f.mu.Unlock()
+}
+
+// SentSince is each request GitHub received after the first sent ones (Sent), as "METHOD path".
+func (f *CommitPullsFake) SentSince(sent int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.served[min(sent, len(f.served)):])
 }
 
 func (f *CommitPullsFake) ServeCommitList(w http.ResponseWriter, r *http.Request) {
@@ -572,7 +581,7 @@ func storeBlocksRespelled(t *testing.T, database *store.Store, artifactID string
 			t.Fatalf("index block %s as %q at version %d: %d rows (%v)", id, body, number, indexed.RowsAffected(), err)
 		}
 		recorded, err := database.Pool.Exec(ctx, `
-			update document_block_texts set text = $3 where artifact_id = $1 and block_id = $2 and version = $4
+			update document_block_texts set kept_text = $3 where artifact_id = $1 and block_id = $2 and version = $4
 		`, artifactID, id, body, number)
 		if err != nil || recorded.RowsAffected() != 1 {
 			t.Fatalf("record block %s as %q at version %d: %d rows (%v)", id, body, number, recorded.RowsAffected(), err)

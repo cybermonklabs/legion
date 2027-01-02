@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -119,10 +120,6 @@ func assertRegistrationLines(t *testing.T, log *lockedLog, want []registrationLi
 		}
 	}
 }
-
-type registrationTransport func(*http.Request) (*http.Response, error)
-
-func (f registrationTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func registrationResponse(status int, body io.ReadCloser) *http.Response {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: body}
@@ -244,7 +241,7 @@ func TestEachRegistrationWriteEndsInOneOutcome(t *testing.T) {
 			switch row.initial {
 			case "stop transport", "stop answer", "stop taken", "stop permanent", "stop malformed", "stop empty", "stop body",
 				"context transport", "transport", "answer", "permanent", "bound":
-				f.client.HTTP = &http.Client{Transport: registrationTransport(func(req *http.Request) (*http.Response, error) {
+				f.client.HTTP = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 					calls++
 					if strings.HasPrefix(row.initial, "stop ") {
 						k.halt("stopped")
@@ -503,7 +500,7 @@ func TestAStopStillWaitsForTheWriteInFlight(t *testing.T) {
 		held, release := make(chan struct{}), make(chan struct{})
 		calls := 0
 		var interrupted bool
-		f.client.HTTP = &http.Client{Transport: registrationTransport(func(req *http.Request) (*http.Response, error) {
+		f.client.HTTP = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 			calls++
 			if calls == 2 {
 				close(held)
