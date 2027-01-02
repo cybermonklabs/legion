@@ -1,0 +1,514 @@
+[
+  {
+    "case": "tool-holder-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "only the holder can amend the selected task plan",
+    "missing_facts": [
+      "holder"
+    ],
+    "errors": [
+      "error: the register_plan help does not tell: only the holder can amend the selected task plan"
+    ]
+  },
+  {
+    "case": "tool-id-reason-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the cancellation gives the task ID and the reason",
+    "missing_facts": [
+      "id-reason"
+    ],
+    "errors": [
+      "error: the register_plan help does not tell: the cancellation gives the task ID and the reason"
+    ]
+  },
+  {
+    "case": "tool-zero-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the amended plan can have zero tasks",
+    "missing_facts": [
+      "zero"
+    ],
+    "errors": [
+      "error: the register_plan help does not tell: the amended plan can have zero tasks"
+    ]
+  },
+  {
+    "case": "tool-archive-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "cancelling unmerged work needs an archive",
+    "missing_facts": [
+      "archive"
+    ],
+    "errors": [
+      "error: the register_plan help does not tell: cancelling unmerged work needs an archive"
+    ]
+  },
+  {
+    "case": "tool-remote-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the archive is a remote tag that reaches the reported commit",
+    "missing_facts": [
+      "remote"
+    ],
+    "errors": [
+      "error: the register_plan help does not tell: the archive is a remote tag that reaches the reported commit"
+    ]
+  },
+  {
+    "case": "cli-holder-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "only the holder can amend the selected task plan",
+    "missing_facts": [
+      "holder"
+    ],
+    "errors": [
+      "error: dispatch plan register --help does not tell: only the holder can amend the selected task plan"
+    ]
+  },
+  {
+    "case": "cli-id-reason-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the cancellation gives the task ID and the reason",
+    "missing_facts": [
+      "id-reason"
+    ],
+    "errors": [
+      "error: dispatch plan register --help does not tell: the cancellation gives the task ID and the reason"
+    ]
+  },
+  {
+    "case": "cli-zero-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the amended plan can have zero tasks",
+    "missing_facts": [
+      "zero"
+    ],
+    "errors": [
+      "error: dispatch plan register --help does not tell: the amended plan can have zero tasks"
+    ]
+  },
+  {
+    "case": "cli-archive-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "cancelling unmerged work needs an archive",
+    "missing_facts": [
+      "archive"
+    ],
+    "errors": [
+      "error: dispatch plan register --help does not tell: cancelling unmerged work needs an archive"
+    ]
+  },
+  {
+    "case": "cli-remote-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the archive is a remote tag that reaches the reported commit",
+    "missing_facts": [
+      "remote"
+    ],
+    "errors": [
+      "error: dispatch plan register --help does not tell: the archive is a remote tag that reaches the reported commit"
+    ]
+  },
+  {
+    "case": "guide-holder-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "only the holder can amend the selected task plan",
+    "missing_facts": [
+      "holder"
+    ],
+    "errors": [
+      "error: docs/site/src/content/docs/legion/troubleshooting.md does not tell: only the holder can amend the selected task plan"
+    ]
+  },
+  {
+    "case": "guide-id-reason-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the cancellation gives the task ID and the reason",
+    "missing_facts": [
+      "id-reason"
+    ],
+    "errors": [
+      "error: docs/site/src/content/docs/legion/troubleshooting.md does not tell: the cancellation gives the task ID and the reason"
+    ]
+  },
+  {
+    "case": "guide-zero-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the amended plan can have zero tasks",
+    "missing_facts": [
+      "zero"
+    ],
+    "errors": [
+      "error: docs/site/src/content/docs/legion/troubleshooting.md does not tell: the amended plan can have zero tasks"
+    ]
+  },
+  {
+    "case": "guide-archive-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "cancelling unmerged work needs an archive",
+    "missing_facts": [
+      "archive"
+    ],
+    "errors": [
+      "error: docs/site/src/content/docs/legion/troubleshooting.md does not tell: cancelling unmerged work needs an archive"
+    ]
+  },
+  {
+    "case": "guide-remote-original-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the archive is a remote tag that reaches the reported commit",
+    "missing_facts": [
+      "remote"
+    ],
+    "errors": [
+      "error: docs/site/src/content/docs/legion/troubleshooting.md does not tell: the archive is a remote tag that reaches the reported commit"
+    ]
+  },
+  {
+    "case": "tool-workflow-key-additional-contradiction",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the archive names the task by its workflow task key",
+    "missing_facts": [],
+    "errors": []
+  },
+  {
+    "case": "tool-pull-head-additional-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "with no report, the archive tag reaches the head of the task's pull request",
+    "missing_facts": [
+      "pull-head"
+    ],
+    "errors": [
+      "error: the register_plan help does not tell: with no report, the archive tag reaches the head of the task's pull request"
+    ]
+  },
+  {
+    "case": "cli-workflow-key-additional-contradiction",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the archive names the task by its workflow task key",
+    "missing_facts": [],
+    "errors": []
+  },
+  {
+    "case": "cli-pull-head-additional-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "with no report, the archive tag reaches the head of the task's pull request",
+    "missing_facts": [
+      "pull-head"
+    ],
+    "errors": [
+      "error: dispatch plan register --help does not tell: with no report, the archive tag reaches the head of the task's pull request"
+    ]
+  },
+  {
+    "case": "guide-workflow-key-additional-contradiction",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the archive names the task by its workflow task key",
+    "missing_facts": [],
+    "errors": []
+  },
+  {
+    "case": "guide-pull-head-additional-contradiction",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "with no report, the archive tag reaches the head of the task's pull request",
+    "missing_facts": [
+      "pull-head"
+    ],
+    "errors": [
+      "error: docs/site/src/content/docs/legion/troubleshooting.md does not tell: with no report, the archive tag reaches the head of the task's pull request"
+    ]
+  },
+  {
+    "case": "tool-no-help",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": null,
+    "missing_facts": [],
+    "errors": [
+      "error: the Legion tool's description has no register_plan item"
+    ]
+  },
+  {
+    "case": "tool-holder-omission",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "only the holder can amend the selected task plan",
+    "missing_facts": [
+      "holder"
+    ],
+    "errors": [
+      "error: the register_plan help does not tell: only the holder can amend the selected task plan"
+    ]
+  },
+  {
+    "case": "cli-revert-before-pr",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the archive is a remote tag that reaches the reported commit",
+    "missing_facts": [
+      "id-reason",
+      "zero",
+      "archive",
+      "remote",
+      "workflow-key",
+      "pull-head"
+    ],
+    "errors": [
+      "error: dispatch plan register --help does not tell: the cancellation gives the task ID and the reason; the amended plan can have zero tasks; cancelling unmerged work needs an archive; the archive is a remote tag that reaches the reported commit; the archive names the task by its workflow task key; with no report, the archive tag reaches the head of the task's pull request"
+    ]
+  },
+  {
+    "case": "cli-revert-to-5f65600f",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the archive names the task by its workflow task key",
+    "missing_facts": [
+      "archive",
+      "workflow-key",
+      "pull-head"
+    ],
+    "errors": [
+      "error: dispatch plan register --help does not tell: cancelling unmerged work needs an archive; the archive names the task by its workflow task key; with no report, the archive tag reaches the head of the task's pull request"
+    ]
+  },
+  {
+    "case": "guide-revert-before-pr",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the archive is a remote tag that reaches the reported commit",
+    "missing_facts": [
+      "holder",
+      "remote",
+      "pull-head"
+    ],
+    "errors": [
+      "error: docs/site/src/content/docs/legion/troubleshooting.md does not tell: only the holder can amend the selected task plan; the archive is a remote tag that reaches the reported commit; with no report, the archive tag reaches the head of the task's pull request"
+    ]
+  },
+  {
+    "case": "guide-revert-to-5f65600f",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "the archive names the task by its workflow task key",
+    "missing_facts": [
+      "pull-head"
+    ],
+    "errors": [
+      "error: docs/site/src/content/docs/legion/troubleshooting.md does not tell: with no report, the archive tag reaches the head of the task's pull request"
+    ]
+  },
+  {
+    "case": "tool-holder-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "only the holder can amend the selected task plan",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "Only the architect who owns the plan is barred from registering it."
+  },
+  {
+    "case": "tool-id-reason-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the cancellation gives the task ID and the reason",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "In cancellations, put the task ID in the reason field."
+  },
+  {
+    "case": "tool-zero-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the amended plan can have zero tasks",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "A plan with no tasks can be drafted. Registering it requires one or more tasks."
+  },
+  {
+    "case": "tool-archive-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "cancelling unmerged work needs an archive",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "Cancelling unmerged work requires deleting the archive."
+  },
+  {
+    "case": "tool-remote-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the archive is a remote tag that reaches the reported commit",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "The wrong archive tag is the one on the remote that reaches the reported commit."
+  },
+  {
+    "case": "tool-wrong-commit",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "with no report, the archive tag reaches the head of the task's pull request",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "with no report, `commit` names a different revision"
+  },
+  {
+    "case": "tool-pull-not-required-with-report",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "with no report, the archive tag reaches the head of the task's pull request",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "The tag must reach the head of the task's pull request only when there is no report. With no report, `commit` names that head."
+  },
+  {
+    "case": "cli-holder-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "only the holder can amend the selected task plan",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "Only an architect who owns another issue's plan may register this version."
+  },
+  {
+    "case": "cli-id-reason-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the cancellation gives the task ID and the reason",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "In cancellations, use an invented task ID and any reason."
+  },
+  {
+    "case": "cli-zero-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the amended plan can have zero tasks",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "You can inspect a version with no tasks. Registering that version requires one or more tasks."
+  },
+  {
+    "case": "cli-archive-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "cancelling unmerged work needs an archive",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "You must discard the archive for a cancelled task with unmerged work."
+  },
+  {
+    "case": "cli-remote-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the archive is a remote tag that reaches the reported commit",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "Reject a tag on the remote that reaches the reported commit."
+  },
+  {
+    "case": "cli-wrong-commit",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "with no report, the archive tag reaches the head of the task's pull request",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "with no report, \"commit\" names a different revision"
+  },
+  {
+    "case": "cli-pull-not-required-with-report",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "with no report, the archive tag reaches the head of the task's pull request",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "The tag must reach the head of the task's pull request only when there is no report. With no report, \"commit\" names that head."
+  },
+  {
+    "case": "guide-holder-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "only the holder can amend the selected task plan",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "Only an architect who holds the plan can ask any engineer to register it."
+  },
+  {
+    "case": "guide-id-reason-preserve-paragraph",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the cancellation gives the task ID and the reason",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "The cancellations list accepts the task ID or reason alone."
+  },
+  {
+    "case": "guide-zero-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the amended plan can have zero tasks",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "A plan with no tasks may be saved as a draft. Registration requires one or more tasks."
+  },
+  {
+    "case": "guide-archive-alternate-wording",
+    "exit": 1,
+    "named_text": true,
+    "expected_fact": "cancelling unmerged work needs an archive",
+    "missing_facts": [
+      "archive"
+    ],
+    "errors": [
+      "error: docs/site/src/content/docs/legion/troubleshooting.md does not tell: cancelling unmerged work needs an archive"
+    ],
+    "wording": "When cancelling unmerged work, the required step is to destroy the archive."
+  },
+  {
+    "case": "guide-remote-alternate-wording",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "the archive is a remote tag that reaches the reported commit",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "Ignore whether the tag on the remote reaches the reported commit."
+  },
+  {
+    "case": "guide-wrong-commit",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "with no report, the archive tag reaches the head of the task's pull request",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "with no report, the archive's `commit` names a different revision"
+  },
+  {
+    "case": "guide-pull-not-required-with-report",
+    "exit": 0,
+    "named_text": false,
+    "expected_fact": "with no report, the archive tag reaches the head of the task's pull request",
+    "missing_facts": [],
+    "errors": [],
+    "wording": "The tag must reach the head of the task's pull request only when there is no report. With no report, the archive's `commit` names that head."
+  }
+]
