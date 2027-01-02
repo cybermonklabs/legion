@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { KeymapPersonContext } from "./keymap";
+import { KeymapPersonContext } from "../../hooks/keymap";
 import { RailButton } from "./RailButton";
 
 test("RailButton announces its keys without permanent keycaps and opens its action", async () => {

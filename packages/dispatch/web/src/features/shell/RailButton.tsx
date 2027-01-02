@@ -2,8 +2,8 @@ import { Button, type IconName } from "@legion/design/ui";
 import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import type { ReactNode } from "react";
 
-import { ariaKeyshortcuts, MOD_KEY_LABEL, useActionKeys } from "./keymap";
-import type { KeymapActionId } from "./keymap-catalogue";
+import { ariaKeyshortcuts, MOD_KEY_LABEL, useActionKeys } from "../../hooks/keymap";
+import type { KeymapActionId } from "../../hooks/keymap-catalogue";
 
 function railText(key: string): string {
   return key

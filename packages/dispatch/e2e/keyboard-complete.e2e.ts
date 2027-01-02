@@ -1,6 +1,6 @@
 /** @stack real the lists the keys narrow are the server's rows and the listener's live sessions */
 
-import { type CatalogueEntry, KEYMAP_CATALOGUE } from "../web/src/features/shell/keymap-catalogue";
+import { type CatalogueEntry, KEYMAP_CATALOGUE } from "../web/src/hooks/keymap-catalogue";
 import { openAgents, shownAgentRows } from "./agents";
 import {
   createAsk,

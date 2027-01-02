@@ -4,8 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { KeymapPersonContext } from "../shell/keymap";
-import { NO_PERSON_KEYS, type PersonKeys } from "../shell/keymap-catalogue";
+import { KeymapPersonContext } from "../../hooks/keymap";
+import { NO_PERSON_KEYS, type PersonKeys } from "../../hooks/keymap-catalogue";
 import { KeyboardShortcutsSection } from "./KeyboardShortcutsSection";
 
 function Person({

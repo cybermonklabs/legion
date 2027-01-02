@@ -13,15 +13,7 @@ import { useLocation } from "react-router-dom";
 
 import { SearchBox } from "../../components/SearchBox";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { successText, textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
-import { KeyHints } from "../shell/KeyHints";
-import { CHORD_TIMEOUT_MS, comboOf, KeymapPersonContext, keyTokens } from "../shell/keymap";
+import { CHORD_TIMEOUT_MS, comboOf, KeymapPersonContext, keyTokens } from "../../hooks/keymap";
 import {
   type CatalogueEntry,
   catalogueEntry,
@@ -30,10 +22,18 @@ import {
   keepsOwnKeys,
   NO_PERSON_KEYS,
   type PersonKeys,
-} from "../shell/keymap-catalogue";
-import { changedActionKeys } from "../shell/keymap-keys";
-import { refusalOf } from "../shell/keymap-refusal";
-import { SCOPE_LABELS, SCOPE_ORDER, SHORTCUTS_SECTION_ID } from "../shell/ShortcutHelp";
+} from "../../hooks/keymap-catalogue";
+import { changedActionKeys } from "../../hooks/keymap-keys";
+import { refusalOf } from "../../hooks/keymap-refusal";
+import { SCOPE_LABELS, SCOPE_ORDER, SHORTCUTS_SECTION_ID } from "../../hooks/keymap-scopes";
+import { successText, textMutedOnCanvas } from "../../theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+} from "../../theme/shell-classes";
+import { KeyHints } from "../shell/KeyHints";
 
 interface ListedAction {
   readonly action: KeymapActionId;

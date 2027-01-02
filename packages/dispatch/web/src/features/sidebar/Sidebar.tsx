@@ -12,6 +12,7 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import { heldPress } from "../../components/held-press";
+import { useActionKeys } from "../../hooks/keymap";
 import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
@@ -30,7 +31,6 @@ import {
   routeIsInbox,
 } from "../refs/page-routes";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
-import { useActionKeys } from "../shell/keymap";
 import { NavCount } from "./NavCount";
 import { NavRow, NavSurface } from "./NavRow";
 import { NavSection } from "./NavSection";
