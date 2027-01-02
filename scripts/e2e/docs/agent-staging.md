@@ -58,19 +58,29 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
+- `do ISSUE replace-pod` orders the replacement of the issue's pod, as the project's controller does (`legion controller replace-pod`), and prints the daemon's answer.
+  Where the controller has a pod, the order comes from there, with the controller's own login.
+  A daemon without `controller: daemon` has no such pod, and gives its operator a login of a controller, which ends the login of the controller before it.
+  The tool asks for one only on a copy of the whole system, since a person can run the controller of another project.
+
 - `do ISSUE pause-pod` stops each process of the launcher's container with SIGSTOP, the first one too, and prints how many it stopped.
   It looks again until no process runs, and fails when one still runs after 5 seconds.
   The first process of a container can be stopped from inside in gVisor alone, so the order fails in a pod on the node's own kernel.
   Nothing lets the processes go on.
 
-- `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
+- `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report and each declared wait that has no answer, and prints their files.
   It fails when there is none.
 
 - `do ISSUE copy-saved agent|daemon` sends a copy of the oldest saved report through the door `dispatch`, for a control that needs a wrong sender.
+  It goes to the `dispatch_url` of the daemon's settings, by which the agents send their own reports, so the pass-through sees the pod that sends it.
   The copy has the key, the attempt and the launch of the report, and no report.
   `daemon` sends it from the pod of the daemon, and `agent` from the pod of the issue with the name of the key that the running agent of the implementer has.
   It has no valid login, so it cannot count.
   The order prints the status of the answer, or null without one.
+
+- `do ISSUE copy-notice WORDS` sends from the pod of the daemon, through the door `envoy`, a copy of the last message about the issue whose reason holds those words, with another key.
+  The copy has no login, so Envoy refuses it where it asks for one.
+  The order prints the status of the answer.
 
 - `do ISSUE say TEXT [ROLE]` writes a comment on the issue that names the session of the role's agent, so Dispatch sends the text to it through Envoy, without the daemon.
   The author of the comment is the account of the run.
@@ -119,6 +129,9 @@ Each `read ISSUE WHAT [ROLE]` prints what is there now.
 Times are in Unix seconds.
 
 - `work`: Dispatch's workflow of the issue.
+  The project's default steps can start an implementer before the architect has registered its plan, and the registration ends it.
+  The attempt of that implementer stands in `before_plan`, apart from the others, and `conversation` leaves out its sessions.
+  An implementer that starts without the plan after the plan's first one stands with the others.
 
 - `pod`: `name`, `uid`, `node`, `phase`, and `ready` and `restarts` of the launcher's container, or null without a pod.
 
@@ -146,6 +159,8 @@ Times are in Unix seconds.
   An answer that was cut off gives no line.
   Oh My Pi runs no call of an answer that failed or was cut off, so those calls and their results are left out.
   The conversations of other programs cannot be read.
+
+- `comments`: each comment on the issue, replies left out, that names the session of the role or was delivered to it, as `at`, `text`, and the `state` and the `error` of its last delivery.
 
 - `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
 
