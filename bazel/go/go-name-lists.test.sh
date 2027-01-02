@@ -1584,7 +1584,7 @@ timed_runner_src=//bazel/tools:with-tools.sh
 timed_runner_data="$pkg:daemon_timed_test_inner,$pkg:issue-create.sh"
 timed_public_data="$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner"
 timed_service_env='LEGION_WRAPPED_TEST=$(rlocationpath :issue-create.sh)'
-timed_inner=TestIssueCreateClientsLive
+timed_inner='$(rootpath :daemon_timed_test_inner)'
 run_check script_with_tools
 check "accepts a custom script with one directly held Go test" "$(is "$status:$out" '0:')"
 
