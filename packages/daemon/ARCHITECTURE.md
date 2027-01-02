@@ -717,6 +717,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
 
+- A declared wait does not end while a person's stop holds the worker that declared it: neither its time nor the end of its blockers starts a stopped worker.
+  `legion claims retry` queues a start of the worker behind the stop.
+  From then on the stop keeps no wait: the same transaction ends a wait whose time came or whose blockers are done, and the worker hears of it once.
+  So the issue gets back the admission slot that it gave up for the wait, and the start of the retry, which lifts the stop, can need that slot.
+  The word of a wait that ended just before the stop stays in the outbox until then.
+
 - A turn is no work of the agent when it is a compaction or when its program asks the model nothing in it, such as `/context`, which Claude Code answers itself.
   The agent hears nothing of such a turn, so a declared wait stands and still wakes the agent, and the time since which the issue is quiet goes on.
   The launcher says so with `unasked` in its state and in the end of the turn, and says the state again without it at the first request to the model.
