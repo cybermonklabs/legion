@@ -105,7 +105,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		hidden, marked, markedRuns          = "ses_priv_there", "ses_marked_there", "ses_marked_runs_there"
 		movedAlone                          = "ses_agent_known_by_its_move"
 		stays, staysOn, staysRuns           = "ses_moved_registered", "ses_after_moved_registered", "ses_moved_registered_runs"
-		movesLate                           = "ses_moves_while_held"
+		movesLate, hiddenBefore             = "ses_moves_while_held", "ses_priv_before"
 	)
 	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	records := followMoves(t, relay.sessionConsumerRig)
@@ -320,6 +320,24 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	for _, sessionID := range []string{began, agent} {
 		requireConnectedOnly("while the read service runs", sessionID, http.StatusConflict)
 	}
+	for parent, want := range map[string]struct {
+		status int
+		stored uint64
+	}{running: {http.StatusOK, 1}, began: {http.StatusConflict, 0}, unreadable: {http.StatusServiceUnavailable, 0}, noTarget: {http.StatusNotFound, 0}} {
+		child := taskSubagentOf(parent)
+		subject := contracts.LegacyAgentSubject(child)
+		answer := sendThroughRoutes(t, rig.mux, child, nil)
+		info, err := rig.harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+		if err != nil {
+			t.Fatalf("read the stream: %v", err)
+		}
+		if stored := info.State.Subjects[subject]; answer.status != want.status || stored != want.stored {
+			t.Errorf("a message to a subagent of %s is answered %d %s and stored %d times, want %d and %d", parent, answer.status, answer.raw, stored, want.status, want.stored)
+		}
+		if woken := wakesOf(child); woken != 0 {
+			t.Errorf("a message to a subagent of %s wakes it %d times, want none", parent, woken)
+		}
+	}
 	before, _ := handoffs(t, rig.harness.client, returned)
 	for parent, want := range map[string]int{running: http.StatusOK, "ses_never_there": http.StatusForbidden} {
 		answer := rig.call(t, http.MethodPost, rig.namedToken(parent, "INFRA"), sendRoute, fmt.Sprintf(
@@ -357,6 +375,16 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	for _, target := range []string{hidden, movedAlone} {
 		if status, answer := send(outsider, target); status != missingStatus || answer != missing {
 			t.Errorf("a message to %s, which its sender may not see or nobody can place, is answered %d %s, want the answer of an unknown one, %d %s", target, status, answer, missingStatus, missing)
+		}
+	}
+	rig.placeElsewhere(t, hiddenBefore, "PRIV")
+	for _, target := range []string{hidden, hiddenBefore, noTarget} {
+		if status, answer := send(outsider, taskSubagentOf(target)); status != missingStatus || answer != missing {
+			t.Errorf("a message to a subagent of %s is answered %d %s, want the answer of an unknown session, %d %s", target, status, answer, missingStatus, missing)
+		}
+		invented := sendThroughRoutes(t, rig.mux, running, map[string]any{"source_session": taskSubagentOf(target)})
+		if invented.status != http.StatusForbidden || !strings.Contains(invented.raw, "has not registered this task subagent address") {
+			t.Errorf("a caller without a token that sends as a subagent of %s is answered %d %s, want the 403 of an address that nobody registered", target, invented.status, invented.raw)
 		}
 	}
 	if handed, _ := handoffs(t, rig.harness.client, movedAlone); handed != 0 {
