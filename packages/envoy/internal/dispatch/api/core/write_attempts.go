@@ -64,15 +64,6 @@ func answeredConflictOf(r *http.Request) *AnsweredConflict {
 	return answered
 }
 
-func (a *KeyedAnswer) Reset() {
-	a.header, a.status, a.HeldRefusal, a.Recipients = nil, 0, HeldRefusal{}, nil
-	a.Body.Reset()
-}
-
-// ClientWriter is the writer of the request whose answer a holds, and whether the handler's failures are
-// that request's client leaving: a keyed write runs on past its client, so its handler's are not.
-func (a *KeyedAnswer) ClientWriter() (http.ResponseWriter, bool) { return a.W, a.Unkeyed }
-
 // ConflictCause says in the log how Postgres ended a write that met another.
 func ConflictCause(err error) string {
 	if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
@@ -96,9 +87,7 @@ func (s *Server) RepeatAfterConflict(ctx context.Context, limit time.Duration, w
 			return err
 		}
 		s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(err))
-		if s.WriteConflicted != nil {
-			s.WriteConflicted(route[1], err)
-		}
+		s.Hooks.RunAfterWriteConflict(route[1], attempt, err)
 		if number == MaxWriteAttempts || !s.AwaitNextWriteAttempt(ctx, ctx, until, attempt) {
 			s.WriteConflicts.Inc(route)
 			return err
@@ -116,10 +105,7 @@ func (s *Server) AwaitNextWriteAttempt(ctx, client context.Context, until time.T
 	if err := attempt.RoomsRecovered(ctx); err != nil {
 		return false
 	}
-	wait := rand.N(maxWriteAttemptWait + 1)
-	if s.WriteAttemptWait != nil {
-		wait = s.WriteAttemptWait()
-	}
+	wait := s.Hooks.WaitOfNextAttempt(rand.N(maxWriteAttemptWait + 1))
 	return s.Clock().Sleep(ctx, wait) == nil && ctx.Err() == nil && client.Err() == nil
 }
 

@@ -30,8 +30,8 @@ func CommentRowID() string {
 func ReadNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (core.CommentReads, error) {
 	var reads core.CommentReads
 	b := &pgx.Batch{}
-	b.Queue(`select clock_timestamp()`).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&reads.CreatedAt)
+	b.Queue(`select clock_timestamp(), now()`).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&reads.CreatedAt, &reads.Started)
 	})
 	graphstore.QueueScopeOf(b, comment.IssueKey, comment.ArtifactID, &reads.Project, &reads.Parties)
 	index, err := refs.QueueItemIndex(b, refs.ItemComment, comment.ID)
@@ -202,7 +202,8 @@ func (w CommentStoreWrite) RowNode() (nodeKind, nodeAddress *string) {
 		return nil, nil
 	}
 	node := w.Written.Nodes[0]
-	return &node.Kind, &node.ID
+	kind := node.Type.Kind()
+	return &kind, &node.ID
 }
 
 func artifactAddresses(ctx context.Context, q core.Queryer, ids []string) (map[string]string, error) {

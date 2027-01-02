@@ -643,8 +643,8 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	apitest.WindowOwedItems(t, database)
 	apitest.ProcessAllPending(t, database, embedder)
 
-	deleted := []string{"comment/" + deletedComment, "message/" + deletedMessage, "comment/" + deletedMessage}
-	kept := []string{"comment/" + keptComment, "message/" + keptMessage, "comment/" + keptMessage}
+	deleted := []string{"comment/" + deletedComment, "comment/" + deletedMessage}
+	kept := []string{"comment/" + keptComment, "comment/" + keptMessage}
 	for _, ownerKey := range deleted {
 		if windows := apitest.PostEmbeddingWindows(t, database, ownerKey); windows == 0 {
 			t.Fatalf("%s holds no window before its delete, so dropping them proves nothing", ownerKey)
@@ -679,7 +679,7 @@ func TestSearchFiltersNarrowEachLegRatherThanThePageOnTheOneKeywordList(t *testi
 	searchFiltersNarrowEachLegRatherThanThePage(t, oneList, searchkit.SearchKeywordListRows)
 }
 
-func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists searchkit.SearchKeywordListsForTest, depth int) {
+func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists searchkit.SearchKeywordLists, depth int) {
 	t.Helper()
 	handler, _, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Astrolabe survey", "")

@@ -11,10 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-var (
-	AgeFillBatch     = ageFillBatch
-	ReconcilePending = reconcilePending
-)
+var AgeFillBatch = ageFillBatch
 
 type TestWorker struct{ runner }
 
@@ -40,13 +37,27 @@ func (w *TestWorker) UnderHoldWithNoTick(ctx context.Context, hold *duty.Hold, w
 	return w.underHold(ctx, hold, nil)
 }
 
-func (w *TestWorker) ReconcileBatchSize(n int) { w.reconcileBatchSize = n }
-
 func (w *TestWorker) MarkBatchSize(n int) { w.markBatchSize = n }
 
 func (w *TestWorker) ReadActivityFrom(relation string) { w.activity = relation }
+
+func (w *TestWorker) ReadIssueText(ctx context.Context, tx pgx.Tx, key string) (*IssueTextState, error) {
+	states, err := w.readIssueTexts(ctx, tx, []string{key})
+	return states[key], err
+}
 
 func (w *TestWorker) ApplyIssue(ctx context.Context, tx pgx.Tx, key string) error {
 	_, err := w.applyIssues(ctx, tx, []string{key})
 	return err
 }
+
+func (w *TestWorker) ServeAs(commit string, embeds bool) { w.Commit, w.Embeds = commit, embeds }
+
+func (w *TestWorker) MessageBatchSize(n int) { w.messages.batchSize = n }
+
+func (w *TestWorker) DeleteMessageRows(ctx context.Context) (bool, error) {
+	err := w.deleteMessageRows(ctx)
+	return w.messages.done, err
+}
+
+func RunWithMessagesAtOnce(ctx context.Context, cfg Config) { newRunner(cfg, 0).run(ctx) }

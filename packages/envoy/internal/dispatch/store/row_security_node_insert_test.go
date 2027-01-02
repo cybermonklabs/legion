@@ -8,16 +8,16 @@ func TestANodeWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
 	t.Parallel()
 	const (
 		quoted       = "5e000000-0000-4000-8000-000000000001"
-		message      = "5e000000-0000-4000-8000-000000000002"
+		post         = "5e000000-0000-4000-8000-000000000002"
 		publicWriter = `{"kind":"user","id":"carol","project":"LOCK"}`
 		hiddenWriter = `{"kind":"user","id":"dave","project":"LATE"}`
 	)
 	for _, item := range []struct{ name, kind, id, writer, table, insert string }{
-		{"a direct message from a private project", "message", message, hiddenWriter, "messages",
-			`insert into messages (id, author, body, target) values ('` + message + `', '` + hiddenWriter + `', 'private words', 'person:erin')`},
-		{"a reply that quotes a hidden message", "message", message, publicWriter, "messages",
-			`insert into messages (id, target, author, body, in_reply_to, replies_to_quote)
-				values ('` + message + `', 'session:conversation', '` + publicWriter + `', 'An answer.', '` + quoted + `', 'private words')`},
+		{"a direct post from a private project", "comment", post, hiddenWriter, "comments",
+			`insert into comments (id, author, body, direct_session_id) values ('` + post + `', '` + hiddenWriter + `', 'private words', 'conversation')`},
+		{"a reply that quotes a hidden post", "comment", post, publicWriter, "comments",
+			`insert into comments (id, direct_session_id, author, body, answers, reply_to, replies_to_quote)
+				values ('` + post + `', 'conversation', '` + publicWriter + `', 'An answer.', '` + quoted + `', '` + quoted + `', 'private words')`},
 		{"a file of a conversation in a private project", "artifact", "agent/conversation/notes", hiddenWriter, "artifacts",
 			`insert into artifacts (session_id, slug, name, kind, created_by) values ('conversation', 'notes', 'Notes', 'file', '` + hiddenWriter + `')`},
 	} {
@@ -25,11 +25,10 @@ func TestANodeWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {
 			t.Run(item.name+map[bool]string{true: "/the insert passes its keys", false: "/the insert passes nothing"}[passes], func(t *testing.T) {
 				t.Parallel()
 				database := openTestStore(t)
-				messagesAlone(t, database)
 				installPropagation(t, database, graphPropagationClasses(), graphRowSecurityTables...)
 				changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
 					('LOCK', 'Lock', 'carol', 'public'), ('LATE', 'Late', 'dave', 'private')`)
-				changeRow(t, database, `insert into messages (id, target, author, body) values ($1, 'session:conversation', '`+hiddenWriter+`', 'private words')`, quoted)
+				changeRow(t, database, `insert into comments (id, direct_session_id, author, body) values ($1, 'conversation', '`+hiddenWriter+`', 'private words')`, quoted)
 				if !passes {
 					changeRow(t, database, WithoutInsertStepForTest(item.table))
 				}

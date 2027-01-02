@@ -1,46 +1,38 @@
-//go:build testhooks
-
 package store
 
 import "slices"
 
-const commentActKeysHead = `-- 20270101120021_comment_act_event_keys.up.sql: an event of a session that took a post, or gave it back, takes the keys of its post.
--- comment.accepted and comment.withdrawn name one comment and one delivery of it, as comment.delivery does, so they join the event
--- types that events_row_security_stamp judges, and take the second keys of that delivery.
--- An event of a type outside that list is for readers of every project. This replaces the function's body and locks no table.
-`
-
-const commentActKeysDownHead = `-- Puts back events_row_security_stamp as 20270101114857 made it: a comment.accepted or comment.withdrawn written after this
--- is for readers of every project alone. Run it only once no process serves a build that writes one.
-`
-
-const commentActKeysDownVersion = "delete from public.schema_migrations where version = 20270101120021;\n"
-
+// commentActTypes are the events of a session that took a post, or gave it back. Each names one comment and one delivery of
+// it, as comment.delivery does.
 var commentActTypes = []string{"comment.accepted", "comment.withdrawn"}
 
-func beforeCommentActs(classes RowSecurityList) RowSecurityList {
+// commentActTables hold what became of one comment: that somebody took it, the key that it was sent under, and who put its
+// thread away. They name nothing else.
+var commentActTables = []string{"comment_acceptances", "comment_send_request_keys", "user_agent_comment_thread_dismissed"}
+
+func judgedBeforeCommentActs() []string {
+	return slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool { return slices.Contains(commentActTypes, kind) })
+}
+
+// placeCommentActs gives commentActTables the keys of their comment, and the events commentActTypes those of their comment
+// and its delivery. A file older than 20270102002800_comment_act_tables renders contentBeforeCommentActs or an earlier
+// registry (beforeCommentActs), which has the tables without a class.
+func placeCommentActs(classes RowSecurityList) {
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(withoutCommentActs(judgedEventTypes), ownerlessEventTypes)
+	events.Targets = slices.Clone(events.Targets)
 	for index, target := range events.Targets {
 		if target.Table == "comment_deliveries" {
-			events.Targets[index].On = commentDeliveryOf("t.type = 'comment.delivery'").On
+			events.Targets[index].On = commentDeliveryOf("t.type in (" + QuoteLiterals(slices.Concat([]string{"comment.delivery"}, commentActTypes)) + ")").On
 		}
 	}
+	events.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, slices.Concat(ownerlessEventTypes, directPostEventTypes, commentActTypes))
 	classes["events"] = events
-	return classes
-}
-
-func withoutCommentActs(types []string) []string {
-	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(commentActTypes, kind) })
-}
-
-// RowSecurityCommentActsSQL replaces the stamp of events by one that judges comment.accepted and comment.withdrawn.
-func RowSecurityCommentActsSQL() (string, error) {
-	return eventsStampSQL(commentActKeysHead, RowSecurityClasses)
-}
-
-// RowSecurityCommentActsDownSQL puts back the stamp of events that stood before.
-func RowSecurityCommentActsDownSQL() (string, error) {
-	stamp, err := eventsStampSQL(commentActKeysDownHead, beforeCommentActs(cloneRowSecurityClasses(RowSecurityClasses)))
-	return stamp + commentActKeysDownVersion, err
+	for _, name := range commentActTables {
+		table := RowSecurityTable{Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, EachTarget: true, KeysOfParent: true, Surface: "content", Activated: true}
+		if name == "user_agent_comment_thread_dismissed" {
+			table.MeetsInOneRow = "the statement takes one person's threads, and a comment gives its keys to one row of each person"
+		}
+		table.giveTargets(name, secondProjectsOf(table.Parents))
+		classes[name] = table
+	}
 }

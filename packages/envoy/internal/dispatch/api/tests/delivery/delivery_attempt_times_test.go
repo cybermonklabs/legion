@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -681,7 +680,7 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		{
 			name: "a broadcast's copy", refused: refusedCopy, taken: takenCopy, retry: "/api/v1/messages/" + refusedCopy + "/deliveries",
 			retried: map[string]any{"delivery": "steer"},
-			reads:   []string{"/api/v1/broadcasts/" + sent.ID, "/api/v2/broadcasts/" + sent.ID},
+			reads:   []string{"/api/v2/broadcasts/" + sent.ID},
 		},
 	}
 
@@ -719,14 +718,17 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		const session, target = "s-of-the-message", "session:s-of-the-message"
 		var message string
 		if err := rig.Database.Pool.QueryRow(t.Context(), `
-			insert into messages (author, body, target) values ('{"kind": "user", "id": "alice"}', 'Can this ship?', $1) returning id::text
-		`, target).Scan(&message); err != nil {
+			insert into comments (direct_session_id, author, body, moved) values ($1, '{"kind": "user", "id": "alice"}', 'Can this ship?', true) returning id::text
+		`, session).Scan(&message); err != nil {
 			t.Fatalf("write the message: %v", err)
 		}
 		exec(t, `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, error)
-			values ($1, 1, 'steer', $2, 'failed', 'the listener did not answer'), ($1, 2, 'steer', $2, 'failed', 'the listener did not answer')
-		`, message, session)
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, $2, 'steer', $3)
+		`, message, target, session)
+		exec(t, `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, queues_unknown_session)
+			select $1, $2, attempt, 'steer', $3, 'failed', 'the listener did not answer', true from generate_series(1, 2) attempt
+		`, message, target, session)
 		exec(t, `
 			insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, state,
 				created_at, first_tried_at, settled_at)
@@ -883,9 +885,7 @@ func TestAStoredAnchorRefreshHoldsNoAttemptTimes(t *testing.T) {
 	documentService, handler, database, _ := testserver.BrowserDocumentServer(t)
 	const words = "zarquonrefresh"
 	issue := apitest.CreateInteractionIssue(t, handler, "RFR", "A refreshed anchor", "The "+words+" brown fox")
-	apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-		Kind: docs.MarkSuggestion, ID: "m-refresh", Attrs: apitest.BrowserSuggestionAttrs("m-refresh", "user:alice", "insert"),
-	}, words+" ")
+	apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-refresh", "user:alice", "insert"), words+" ")
 	suggestion := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body":       "Add this word.",
 		"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-refresh"},

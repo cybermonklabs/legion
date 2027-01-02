@@ -81,8 +81,8 @@ func assertCountsEqualAFullRebuild(t *testing.T, database *store.Store, project 
 		`update search_term_totals set snapshot = null where project_key = $1`, project); err != nil {
 		t.Fatalf("clear %s's snapshot: %v", project, err)
 	}
-	if rebuilt := testserver.RefreshTermStatsPass(t, database, project); rebuilt.Mode != search.SearchTermModeFullForTest {
-		t.Fatalf("the rebuild ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFullForTest)
+	if rebuilt := testserver.RefreshTermStatsPass(t, database, project); rebuilt.Mode != search.SearchTermModeFull {
+		t.Fatalf("the rebuild ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFull)
 	}
 	rebuilt := readStoredTermCounts(t, database, project)
 	if applied.items != rebuilt.items {
@@ -134,15 +134,15 @@ func newTermFixture(t *testing.T, project string) termFixture {
 			values ($1, '{"kind":"user","id":"alice"}', 'The rete needs cleaning.')`, fixture.issueKey},
 		{"the ask", `insert into asks (issue_key, author, question)
 			values ($1, '{"kind":"user","id":"alice"}', 'Which quadrant do we keep?')`, fixture.issueKey},
-		{"the message", `insert into messages (issue_key, author, body)
-			values ($1, '{"kind":"user","id":"alice"}', 'The survey is booked.')`, fixture.issueKey},
+		{"the message", `insert into comments (issue_key, author, body, moved)
+			values ($1, '{"kind":"user","id":"alice"}', 'The survey is booked.', true)`, fixture.issueKey},
 	} {
 		if _, err := database.Pool.Exec(ctx, seed.statement, seed.argument); err != nil {
 			t.Fatalf("seed %s: %v", seed.what, err)
 		}
 	}
-	if first := testserver.RefreshTermStatsPass(t, database, project); first.Mode != search.SearchTermModeFullForTest {
-		t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, search.SearchTermModeFullForTest)
+	if first := testserver.RefreshTermStatsPass(t, database, project); first.Mode != search.SearchTermModeFull {
+		t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, search.SearchTermModeFull)
 	}
 	if items := readStoredTermCounts(t, database, project).items; items != 5 {
 		t.Fatalf("the first pass counted %d items, want the issue, the document, the comment, the ask and the message, each once", items)
@@ -262,8 +262,8 @@ func TestRefreshRebuildsInFullAfterTheOldReleaseWroteTheRow(t *testing.T) {
 	fixture.addTermComment(t, "The alidade needs a new pin.")
 
 	next := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project)
-	if next.Mode != search.SearchTermModeFullForTest {
-		t.Fatalf("the pass after the old release's rebuild ran in mode %q, want %q", next.Mode, search.SearchTermModeFullForTest)
+	if next.Mode != search.SearchTermModeFull {
+		t.Fatalf("the pass after the old release's rebuild ran in mode %q, want %q", next.Mode, search.SearchTermModeFull)
 	}
 	if queued := queuedChanges(t, fixture.database); queued != 0 {
 		t.Fatalf("%d changes are still queued, want the full build to have dropped the ones it counted", queued)
@@ -290,8 +290,8 @@ func TestRefreshCountsAWriterThatCommitsAfterAPass(t *testing.T) {
 		`update search_term_totals set snapshot = null where project_key = $1`, fixture.project); err != nil {
 		t.Fatalf("clear the snapshot: %v", err)
 	}
-	if rebuilt := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); rebuilt.Mode != search.SearchTermModeFullForTest {
-		t.Fatalf("the pass ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFullForTest)
+	if rebuilt := testserver.RefreshTermStatsPass(t, fixture.database, fixture.project); rebuilt.Mode != search.SearchTermModeFull {
+		t.Fatalf("the pass ran in mode %q, want %q", rebuilt.Mode, search.SearchTermModeFull)
 	}
 	counted := readStoredTermCounts(t, fixture.database, fixture.project)
 	if counted.ndoc["vernier"] != 0 {
@@ -353,7 +353,6 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 	fixture := newTermFixture(t, "GONE")
 	ctx := context.Background()
 	for _, deleted := range []string{
-		`delete from messages where issue_key = $1`,
 		`delete from asks where issue_key = $1`,
 		`delete from comments where issue_key = $1`,
 		`delete from issues where key = $1`,
@@ -385,9 +384,9 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 
 const itemRowsReadSQL = `
 select coalesce((select sum(seq_tup_read + idx_tup_fetch) from pg_stat_user_tables
-                  where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks', 'messages')), 0)
+                  where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks')), 0)
      + coalesce((select sum(idx_tup_read) from pg_stat_user_indexes
-                  where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks', 'messages')), 0)`
+                  where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks')), 0)`
 
 func itemRowsRead(t *testing.T, pool *store.Pool) int64 {
 	t.Helper()
@@ -417,11 +416,11 @@ func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	testcleanup.Add(t, raw.Close)
 	alone := store.NewPool(raw)
 
-	if _, err := search.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project); err != nil {
+	if _, err := search.RefreshSearchTermStats(context.Background(), alone, fixture.project); err != nil {
 		t.Fatalf("refresh before the reading: %v", err)
 	}
 	before := itemRowsRead(t, alone)
-	measured, err := search.RefreshSearchTermStatsForTest(context.Background(), alone, fixture.project)
+	measured, err := search.RefreshSearchTermStats(context.Background(), alone, fixture.project)
 	if err != nil {
 		t.Fatalf("refresh with nothing queued: %v", err)
 	}
@@ -468,7 +467,6 @@ func TestADirectWriteOfTheSearchVectorQueuesTheChange(t *testing.T) {
 		{"issues", `update issues set search = to_tsvector('simple', 'quadrant') where key = $1`, fixture.issueKey},
 		{"comments", `update comments set search = to_tsvector('simple', 'rete') where issue_key = $1`, fixture.issueKey},
 		{"asks", `update asks set search = to_tsvector('simple', 'quadrant') where issue_key = $1`, fixture.issueKey},
-		{"messages", `update messages set search = to_tsvector('simple', 'plateau') where issue_key = $1`, fixture.issueKey},
 	} {
 		if _, err := fixture.database.Pool.Exec(ctx, `delete from search_term_queue`); err != nil {
 			t.Fatalf("empty the queue before the %s write: %v", item.table, err)

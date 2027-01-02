@@ -54,7 +54,6 @@ var unstoredItems = map[string]columnValues{
 	"artifact_versions":     {"id": unstoredID, "artifact_id": unstoredRowID(2), "number": 7, "markdown": "late"},
 	"comments":              {"id": unstoredID, "issue_key": "KXB-1", "body": "late"},
 	"asks":                  {"id": unstoredID, "issue_key": "KXB-1", "question": "late"},
-	"messages":              {"id": unstoredID, "issue_key": "KXB-1", "body": "late"},
 	"broadcasts":            {"id": unstoredID, "author": agentOf("sb"), "body": "late"},
 	"definitions":           {"id": unstoredID, "person": unstoredLogin, "artifact_id": unstoredRowID(2)},
 	"events":                {"id": 999, "issue_key": "KXB-1", "seq": 9, "type": "issue.updated", "payload": columnValues{}},
@@ -84,7 +83,6 @@ func storedBeforehand() []tableRow {
 		add("artifacts", columnValues{"id": unstoredRowID(1 + at), "project_key": project, "ref_key": project + "/doc", "slug": "doc", "name": "stored", "kind": "doc"})
 		add("comments", columnValues{"id": unstoredRowID(11 + at), "issue_key": issue, "body": "stored"})
 		add("asks", columnValues{"id": unstoredRowID(21 + at), "issue_key": issue, "question": "stored"})
-		add("messages", columnValues{"id": unstoredRowID(31 + at), "issue_key": issue, "body": "stored"})
 		add("going_runs", columnValues{"id": unstoredRowID(41 + at), "author_login": unstoredLogin, "words": "stored", "context": columnValues{"project": project}})
 		add("going_plans", columnValues{"run_id": unstoredRowID(41 + at), "plan": 1})
 		add("going_requests", columnValues{"id": unstoredRowID(51 + at), "project": project, "words": "stored"})
@@ -104,7 +102,6 @@ var homesOf = map[string]columnValues{
 	"going_run_events":           {"run_id": unstoredRowID(41)},
 	"going_request_posts":        {"request_id": unstoredRowID(51)},
 	"events":                     {"issue_key": "KXA-1", "seq": 5, "type": "issue.updated", "payload": columnValues{}},
-	"messages":                   {"body": "words"},
 }
 
 const (
@@ -137,16 +134,17 @@ func unstoredSources(tables []string) []unstoredSource {
 	event := func(name string, values columnValues, source string) *unstoredSource {
 		return add("events", name, with(columnValues{"seq": 5, "payload": columnValues{}}, values), source)
 	}
-	for _, post := range []struct{ kind, source string }{{"ask", "asks"}, {"comment", "comments"}, {"message", "messages"}} {
+	for _, post := range []struct{ kind, source string }{{"ask", "asks"}, {"comment", "comments"}, {"message", "comments"}} {
 		for _, field := range []string{post.kind + "_id", "id"} {
 			payload := columnValues{field: unstoredID}
 			excused(event(fmt.Sprintf("%s.created with the post as %s", post.kind, field), columnValues{"issue_key": "KXA-1", "type": post.kind + ".created", "payload": payload}, post.source), storedFirst)
 			excused(event(fmt.Sprintf("%s.created on no issue with the post as %s", post.kind, field), columnValues{"type": post.kind + ".created", "payload": payload}, post.source), storedFirst)
 		}
 	}
+	excused(event("a reply with the first words of its message", columnValues{"type": "message.answered", "payload": columnValues{"id": unstoredRowID(31), "in_reply_to": unstoredID, "reply_body": "words"}}, "comments"), storedFirst)
 	excused(event("child.added", columnValues{"issue_key": "KXA-1", "type": "child.added", "payload": columnValues{"child_key": unstoredIssue}}, "issues"), storedFirst)
 	event("child.added without its parent", columnValues{"issue_key": unstoredIssue, "type": "child.added", "payload": columnValues{"child_key": "KXA-1"}}, "issues")
-	for _, kind := range []string{"step.recorded", "plan.recorded", "check_in.reminded"} {
+	for _, kind := range []string{"step.recorded", "plan.recorded", "check_in.reminded", milestoneRecordType} {
 		excused(event(kind, columnValues{"type": kind, "payload": columnValues{"issue": unstoredIssue}}, "issues"), storedFirst)
 	}
 	for _, kind := range []string{"result.recorded", "result.retracted"} {
@@ -160,8 +158,9 @@ func unstoredSources(tables []string) []unstoredSource {
 	excused(event("a document", columnValues{"type": "artifact.updated", "artifact_id": unstoredID}, "artifacts"), heldByKey)
 	excused(event("references.published", columnValues{"type": "references.published", "payload": columnValues{"artifact_id": unstoredRowID(2), "version": 7}}, "artifact_versions"), storedFirst)
 	event("user_agent_state.updated", columnValues{"type": "user_agent_state.updated", "payload": columnValues{"session_id": unstoredAgent, "login": unstoredLogin}}, "agent_sessions")
-	missingMessageDelivery := excused(event("message.delivery without its delivery", columnValues{"type": "message.delivery", "payload": columnValues{"message_id": unstoredRowID(31), "attempt": 9}}, "messages"), storedFirst)
-	missingMessageDelivery.source = tableRow{"message_deliveries", columnValues{"message_id": unstoredRowID(31), "attempt": 9, "error": "words", "error_author": agentOf("sb")}}
+	missingMessageDelivery := excused(event("message.delivery without its delivery", columnValues{"type": "message.delivery", "payload": columnValues{"message_id": unstoredRowID(11), "attempt": 9}}, "comments"), storedFirst)
+	missingMessageDelivery.before = []tableRow{{"comment_mentions", columnValues{"comment_id": unstoredRowID(11), "target": "session:sb"}}}
+	missingMessageDelivery.source = tableRow{"comment_deliveries", columnValues{"comment_id": unstoredRowID(11), "target": "session:sb", "attempt": 9, "error": "words", "error_author": agentOf("sb")}}
 	missingCommentDelivery := excused(event("comment.delivery without its delivery", columnValues{"issue_key": "KXA-1", "type": "comment.delivery",
 		"payload": columnValues{"comment_id": unstoredRowID(11), "attempt": 9, "target": "session:sb"}}, "comments"), storedFirst)
 	missingCommentDelivery.source = tableRow{"comment_deliveries", columnValues{"comment_id": unstoredRowID(11), "target": "session:sb", "attempt": 9, "error": "words", "error_author": agentOf("sb")}}
@@ -169,26 +168,19 @@ func unstoredSources(tables []string) []unstoredSource {
 	event("the agent that a person acts through", columnValues{"type": "access_group.changed", "actor": personThroughAgent()}, "agent_sessions")
 
 	for name, values := range map[string]columnValues{
-		"its recipient":                            {"target": "session:" + unstoredAgent},
-		"its writer, to a known agent":             {"author": agentOf(unstoredAgent), "target": "session:sa"},
-		"the agent that a person acts through":     {"author": personThroughAgent(), "target": "session:sa"},
-		"the recipient of a known agent's message": {"author": agentOf("sa"), "target": "session:" + unstoredAgent},
-		"its writer, to a person":                  {"author": agentOf(unstoredAgent), "target": "person:bob@example.com"},
-		"its writer, to a role":                    {"author": agentOf(unstoredAgent), "target": "role:reviewer"},
+		"the agent of its conversation":              {"direct_session_id": unstoredAgent},
+		"its writer, to a known agent":               {"author": agentOf(unstoredAgent), "direct_session_id": "sa"},
+		"the agent that a person acts through":       {"author": personThroughAgent(), "direct_session_id": "sa"},
+		"the conversation of a known agent's answer": {"author": agentOf("sa"), "direct_session_id": unstoredAgent},
 	} {
-		add("messages", name, with(columnValues{"body": "words"}, values), "agent_sessions")
+		add("comments", name, with(columnValues{"body": "words"}, values), "agent_sessions")
 	}
-	add("messages", "the message that it answers", columnValues{"body": "words", "in_reply_to": unstoredID, "target": "session:sa"}, "messages")
-	excused(add("messages", "the message that it quotes", columnValues{"body": "words", "in_reply_to": unstoredID, "replies_to_quote": "words", "target": "session:sa"}, "messages"), heldByKey)
-	add("messages", "the question that it rewrites", columnValues{"author": columnValues{"kind": "system", "id": "dispatch-reviewer"}, "body": "Ask " + unstoredID + " again, so that", "target": "session:sa"}, "asks")
-	for table, values := range map[string]columnValues{
-		"message_deliveries": {"message_id": unstoredRowID(31), "attempt": 3},
-		"comment_deliveries": {"comment_id": unstoredRowID(11), "target": "session:sa", "attempt": 3},
-	} {
-		add(table, "the author of its error", with(values, columnValues{"error": "words", "error_author": agentOf(unstoredAgent)}), "agent_sessions")
-	}
-	recipient := columnValues{"id": unstoredID, "issue_key": "KXB-1", "body": "late", "broadcast_id": unstoredRowID(77)}
-	broadcast := add("broadcasts", "its messages", columnValues{"id": unstoredRowID(77), "body": "words"}, "messages")
+	add("comments", "the post that it answers", columnValues{"body": "words", "answers": unstoredID, "direct_session_id": "sa"}, "comments")
+	excused(add("comments", "the post that it quotes", columnValues{"body": "words", "answers": unstoredID, "replies_to_quote": "words", "direct_session_id": "sa"}, "comments"), heldByKey)
+	add("comments", "the question that it rewrites", columnValues{"author": columnValues{"kind": "system", "id": "dispatch-reviewer"}, "body": "Ask " + unstoredID + " again, so that", "direct_session_id": "sa"}, "asks")
+	add("comment_deliveries", "the author of its error", columnValues{"comment_id": unstoredRowID(11), "target": "session:sa", "attempt": 3, "error": "words", "error_author": agentOf(unstoredAgent)}, "agent_sessions")
+	recipient := columnValues{"id": unstoredID, "direct_session_id": "sb", "body": "late", "broadcast_id": unstoredRowID(77)}
+	broadcast := add("broadcasts", "its comments", columnValues{"id": unstoredRowID(77), "body": "words"}, "comments")
 	broadcast.source.values, broadcast.follows = recipient, true
 	add("broadcasts", "its writer", columnValues{"body": "words", "author": agentOf(unstoredAgent)}, "agent_sessions")
 
@@ -214,7 +206,7 @@ func unstoredSources(tables []string) []unstoredSource {
 	add("definitions", "the agent that answered", columnValues{"person": unstoredLogin, "agent_answer": "words", "writer": agentOf(unstoredAgent)}, "agent_sessions")
 	add("session_titles", "its agent", columnValues{"session_id": unstoredAgent, "title": "words", "writer_actor": agentOf(unstoredAgent)}, "agent_sessions")
 
-	for _, post := range []struct{ kind, source string }{{"ask", "asks"}, {"comment", "comments"}, {"message", "messages"}} {
+	for _, post := range []struct{ kind, source string }{{"ask", "asks"}, {"comment", "comments"}, {"message", "comments"}} {
 		for _, project := range []any{nil, "KXA"} {
 			excused(add("user_threads", fmt.Sprintf("a %s, with project %v", post.kind, project), columnValues{"login": unstoredLogin, "kind": post.kind, "thread_id": unstoredID, "project_key": project}, post.source), "the triggers of the three posts run after the insert, and RecordMentions is queued behind it")
 		}
@@ -241,8 +233,8 @@ func unstoredSources(tables []string) []unstoredSource {
 	suggestion := columnValues{"source_issue_key": "KXA-1"}
 	for _, item := range []struct{ kind, id, source string }{
 		{"issue", unstoredIssue, "issues"}, {"artifact", unstoredID, "artifacts"}, {"artifact", "KXB/late", "artifacts"}, {"document", unstoredID, "artifacts"},
-		{"ask", unstoredID, "asks"}, {"comment", unstoredID, "comments"}, {"message", unstoredID, "messages"}, {"block", "KXB/late#b1", "artifacts"},
-		{"comment_block", "comment/" + unstoredID + "#b1", "comments"}, {"ask_block", "ask/" + unstoredID + "#b1", "asks"}, {"message_block", "message/" + unstoredID + "#b1", "messages"},
+		{"ask", unstoredID, "asks"}, {"comment", unstoredID, "comments"}, {"message", unstoredID, "comments"}, {"block", "KXB/late#b1", "artifacts"},
+		{"comment_block", "comment/" + unstoredID + "#b1", "comments"}, {"ask_block", "ask/" + unstoredID + "#b1", "asks"}, {"message_block", "message/" + unstoredID + "#b1", "comments"},
 		{"result", unstoredID, "check_results"}, {"component", "KXB/comp9", "components"}, {"handoff", unstoredID, "handoffs"}, {"project", "KXC", "projects"}, {"session", unstoredAgent, "agent_sessions"}, {"lens", "late", "graph_nodes"},
 	} {
 		suggested := add("write_suggestions", "suggested "+item.kind+" "+item.id, with(suggestion, columnValues{"suggested_kind": item.kind, "suggested_id": item.id}), item.source)
@@ -252,7 +244,7 @@ func unstoredSources(tables []string) []unstoredSource {
 	}
 	add("write_suggestions", "the issue of a suggested comment", with(suggestion, columnValues{"suggested_kind": "comment", "suggested_id": unstoredRowID(11), "suggested_issue_key": unstoredIssue}), "issues")
 
-	for _, item := range []struct{ kind, id, source string }{{"issue", unstoredIssue, "issues"}, {"document", unstoredID, "artifacts"}, {"comment", unstoredID, "comments"}, {"ask", unstoredID, "asks"}, {"message", unstoredID, "messages"}} {
+	for _, item := range []struct{ kind, id, source string }{{"issue", unstoredIssue, "issues"}, {"document", unstoredID, "artifacts"}, {"comment", unstoredID, "comments"}, {"ask", unstoredID, "asks"}, {"message", unstoredID, "comments"}} {
 		add("search_items", "its "+item.kind, columnValues{"kind": item.kind, "id": item.id}, item.source)
 		add("going_request_sources", "its "+item.kind, columnValues{"request_id": unstoredRowID(51), "kind": item.kind, "item_id": item.id}, item.source)
 		add("going_events", "the "+item.kind+" that it shows", columnValues{"request_id": unstoredRowID(51), "name": "item", "data": columnValues{"kind": item.kind, "id": item.id}}, item.source)
@@ -261,14 +253,14 @@ func unstoredSources(tables []string) []unstoredSource {
 	add("going_request_sources", "its project", columnValues{"request_id": unstoredRowID(51), "kind": "project", "item_id": "KXC"}, "projects").closedBeforeSource = true
 	add("going_events", "the sources of an answer", columnValues{"request_id": unstoredRowID(51), "name": "delta", "data": columnValues{"text": "words"}}, "going_request_sources")
 	for _, window := range []struct{ kind, owner, source string }{
-		{"document_block", unstoredID, "artifacts"}, {"comment_block", "comment/" + unstoredID, "comments"}, {"message_block", "message/" + unstoredID, "messages"}, {"ask_part", "ask/" + unstoredID, "asks"},
+		{"document_block", unstoredID, "artifacts"}, {"comment_block", "comment/" + unstoredID, "comments"}, {"ask_part", "ask/" + unstoredID, "asks"},
 	} {
 		add("embeddings", "the item of a "+window.kind, columnValues{"kind": window.kind, "id": window.owner + "#b1"}, window.source)
 		add("embedding_window_states", "the item of a "+window.kind, columnValues{"kind": window.kind, "owner_key": window.owner}, window.source)
 	}
 	add("embeddings", "its issue", columnValues{"kind": "issue", "id": unstoredIssue}, "issues")
 	add("embedding_window_states", "its issue", columnValues{"kind": "issue", "owner_key": unstoredIssue}, "issues")
-	for _, post := range []struct{ kind, source string }{{"ask", "asks"}, {"comment", "comments"}, {"message", "messages"}} {
+	for _, post := range []struct{ kind, source string }{{"ask", "asks"}, {"comment", "comments"}, {"message", "comments"}} {
 		for _, project := range []any{nil, "KXA"} {
 			add("search_text_versions", fmt.Sprintf("a %s, with project %v", post.kind, project), columnValues{"kind": post.kind, "id": unstoredID, "project_key": project, "event_seq": 1, "body": "words"}, post.source)
 		}
@@ -276,8 +268,8 @@ func unstoredSources(tables []string) []unstoredSource {
 	add("search_text_versions", "its issue", columnValues{"kind": "issue", "id": unstoredIssue, "issue_key": unstoredIssue, "event_seq": 1, "body": "words"}, "issues")
 	add("search_text_versions_spec", "its version", columnValues{"id": "KXB-1", "event_seq": 9}, "search_text_versions")
 	for _, table := range []string{"kept_delivery_expiries", "delivery_intents"} {
-		for kind, source := range map[string]string{"comment": "comments", "message": "messages", "broadcast": "messages"} {
-			add(table, "a "+kind, columnValues{"post_kind": kind, "post_id": unstoredID}, source)
+		for _, kind := range []string{"comment", "message", "broadcast"} {
+			add(table, "a "+kind, columnValues{"post_kind": kind, "post_id": unstoredID}, "comments")
 		}
 	}
 
@@ -313,7 +305,7 @@ func unstoredSources(tables []string) []unstoredSource {
 		name, source string
 		recovery     columnValues
 	}{
-		{"a message", "messages", columnValues{"message_id": unstoredID}}, {"a comment", "comments", columnValues{"comment_id": unstoredID}},
+		{"a message", "comments", columnValues{"message_id": unstoredID}}, {"a comment", "comments", columnValues{"comment_id": unstoredID}},
 		{"a broadcast", "broadcasts", columnValues{"broadcast_id": unstoredID}}, {"a document", "artifacts", columnValues{"artifact_id": unstoredID}},
 		{"a definition", "definitions", columnValues{"definition_id": unstoredID}}, {"a changed issue", "issues", columnValues{"issue": columnValues{"key": unstoredIssue}}},
 		{"a written state", "issues", columnValues{"answer": columnValues{"issue": columnValues{"key": unstoredIssue}}}}, {"an admission", "issues", columnValues{"admission_issue": unstoredIssue}},
@@ -324,10 +316,10 @@ func unstoredSources(tables []string) []unstoredSource {
 		excused(add("request_keys", "bound to "+bound.name, with(key, columnValues{"recovery": bound.recovery}), bound.source), "the server binds the key after it has stored the item")
 	}
 	add("request_keys", "bound to a document's version", with(key, columnValues{"recovery": columnValues{"artifact_id": unstoredRowID(2), "version": 7}}), "artifact_versions")
-	sentLater := excused(add("request_keys", "bound to a broadcast before its messages", with(key, columnValues{"recovery": columnValues{"broadcast_id": unstoredRowID(77)}}), "messages"),
-		"the server binds the key after it has stored the messages; a key that an earlier build bound before them expires within 24 hours")
+	sentLater := excused(add("request_keys", "bound to a broadcast before its comments", with(key, columnValues{"recovery": columnValues{"broadcast_id": unstoredRowID(77)}}), "comments"),
+		"the server binds the key after it has stored the comments; a key that an earlier build bound before them expires within 24 hours")
 	sentLater.source.values, sentLater.before = recipient, []tableRow{{"broadcasts", columnValues{"id": unstoredRowID(77), "body": "words"}}}
-	for _, source := range []string{"messages", "comments", "asks", "broadcasts", "artifacts", "definitions", "issues", "projects", "check_results", "handoffs", "going_requests", "going_runs"} {
+	for _, source := range []string{"comments", "asks", "broadcasts", "artifacts", "definitions", "issues", "projects", "check_results", "handoffs", "going_requests", "going_runs"} {
 		item := unstoredItems[source]
 		named := item["id"]
 		if named == nil {
@@ -620,7 +612,9 @@ func requireRowsWithoutTheirSource(t *testing.T, part int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stamped = slices.DeleteFunc(stamped, func(table string) bool { return slices.Contains(linksWithTheirOwnRule, table) })
+	stamped = slices.DeleteFunc(stamped, func(table string) bool {
+		return slices.Contains(linksWithTheirOwnRule, table) || slices.Contains(messageTables, table)
+	})
 
 	found := map[string]bool{}
 	for _, source := range unstoredSources(stamped) {

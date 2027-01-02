@@ -335,7 +335,7 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
     await again.locator(`a[data-dispatch-ref="${ROLE_REFERENCE}"]`).click();
     await expect(page).toHaveURL(`/agents?role=${ROLE_TOKEN}`);
     await openAgentFilter(page, "role");
-    await expect(agentFilter(page, "role")).toHaveText("Role · 1");
+    await expect(agentFilter(page, "role")).toHaveText(`Role${ROLE_TOKEN}`);
     await expect(page.getByRole("option", { exact: true, name: ROLE_TOKEN })).toHaveAttribute(
       "aria-selected",
       "true"

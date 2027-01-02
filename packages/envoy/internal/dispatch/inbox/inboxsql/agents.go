@@ -86,9 +86,10 @@ func myAgentUnreadReplyTest(reply, mark string) string {
 // ReplyRead passes a reply of a person's conversation with an agent where viewer may read it. The one
 // that addressed wrote, the agent that the conversation is with, is read with the conversation, so a
 // statement asks access.ConversationClause or whether viewer may read that agent too. Any other is
-// judged as the direct post it is. reply names the row of the reply, with its id and author.
+// judged as the direct post it is. Both hold the reply back from a viewer who is not open where it stands in a project that they
+// do not see. reply names the row of the reply, with its id and author.
 func ReplyRead(reply, addressed, viewer string) string {
-	return `case when ` + reply + `.author->>'id' = ` + addressed + ` or ` + access.EveryRowSeen(viewer) + ` then true
+	return `case when ` + reply + `.author->>'id' = ` + addressed + ` or ` + access.EveryRowSeen(viewer) + ` then ` + access.DirectProjectClause(reply+`.id`, viewer) + `
 			else ` + access.DirectPostClause(reply+`.id`, viewer) + ` end`
 }
 

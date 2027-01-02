@@ -23,7 +23,8 @@ func TestAnInsertPassesKeysOnToABroadcastAlone(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	changeRow(t, database, `insert into broadcasts (id, author, body, delivery) values ($1, `+passingWriter+`, 'to all', 'btw')`, passingBroadcast)
-	for _, name := range insertPassTables {
+	tables := slices.DeleteFunc(slices.Clone(insertPassTables), func(name string) bool { return slices.Contains(messageTables, name) })
+	for _, name := range tables {
 		changeRow(t, database, `create or replace function public.`+name+`_row_security_propagate() returns trigger language plpgsql as
 			$$ begin raise exception 'the propagation was called'; end $$`)
 	}
@@ -40,9 +41,8 @@ func TestAnInsertPassesKeysOnToABroadcastAlone(t *testing.T) {
 		"comments":  `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', ` + passingWriter + `, 'a word')`,
 		"events": `insert into events (issue_key, seq, type, actor, payload, notify)
 			values ('KEYCASE-1', 1, 'comment.created', ` + passingWriter + `, jsonb_build_object('id', $1::text), false)`,
-		"messages": `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', ` + passingWriter + `, 'a word')`,
 	}
-	for _, name := range insertPassTables {
+	for _, name := range tables {
 		if called(inserts[name], passingItem) {
 			t.Errorf("an insert into %s calls the propagation", name)
 		}
@@ -51,8 +51,8 @@ func TestAnInsertPassesKeysOnToABroadcastAlone(t *testing.T) {
 			t.Errorf("control: an update of %s does not call the propagation", name)
 		}
 	}
-	if !called(`insert into messages (author, body, target, broadcast_id, broadcast_position) values (`+passingWriter+`, 'to all', 'session:dave', $1, 0)`, passingBroadcast) {
-		t.Error("the insert of a broadcast's message does not call the propagation, so the broadcast takes nobody's keys")
+	if !called(`insert into comments (author, body, direct_session_id, broadcast_id, broadcast_position) values (`+passingWriter+`, 'to all', 'reader', $1, 0)`, passingBroadcast) {
+		t.Error("the insert of a broadcast's post does not call the propagation, so the broadcast takes nobody's keys")
 	}
 }
 

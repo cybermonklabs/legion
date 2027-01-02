@@ -187,20 +187,21 @@ func TestAWrongFileNameIsToldARightOne(t *testing.T) {
 	}
 }
 
-// TestEachAddressBelongsToOneRoot gives addresses inside and outside /api/, where a name in braces
-// stands for any part, so it can be api.
+// TestEachAddressBelongsToOneRoot gives addresses inside and outside the versions. A name in braces
+// stands for any part, and /api/ for all below it, so each would be a new address of /api/v1.
 func TestEachAddressBelongsToOneRoot(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
 		"GET /api/v1":                   "/api/v1",
 		"/api/v2/widgets/{id}":          "/api/v2",
 		"POST /api/internal/widgets":    "/api/internal",
-		"GET /api/widgets":              "/api",
-		"GET /api/v10/widgets":          "/api",
-		"GET /api/{version}/widgets":    "/api",
-		"GET /{any}/widgets":            "/api",
+		"GET /api/widgets":              "",
+		"GET /api/v10/widgets":          "",
+		"GET /api/{version}/widgets":    "/api/v1",
+		"GET /{any}/widgets":            "/api/v1",
 		"GET api.example/api/v1/things": "/api/v1",
-		"/api/":                         "/api",
+		"/api/":                         "/api/v1",
+		"GET /api/{$}":                  "",
 		"/":                             "",
 		"GET /{$}":                      "",
 		"GET /ws/live":                  "",
@@ -379,11 +380,12 @@ func apiRoot(name string) string {
 	_, address, _ := strings.Cut(name, "/")
 	first, rest, _ := strings.Cut(address, "/")
 	second, _, _ := strings.Cut(rest, "/")
+	wild := func(part string) bool { return strings.HasPrefix(part, "{") && part != "{$}" }
 	switch {
 	case first == "api" && slices.Contains([]string{"v1", "v2", "internal"}, second):
 		return "/api/" + second
-	case first == "api" || strings.HasPrefix(first, "{") && first != "{$}":
-		return "/api"
+	case first == "api" && (second == "" || wild(second)) || wild(first):
+		return "/api/v1"
 	}
 	return ""
 }

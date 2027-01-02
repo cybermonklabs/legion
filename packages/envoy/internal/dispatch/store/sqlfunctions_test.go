@@ -41,12 +41,31 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 	}
 }
 
+const lastWithMessages = 20270102005539
+
+const messageTablesGone = 20270102021000
+
+func openTestStoreWithMessages(t *testing.T) *Store {
+	t.Helper()
+	return openMigratedTestStore(t, migrationBefore(t, messageTablesGone))
+}
+
+func openStoreThatServed(t *testing.T) *Store {
+	t.Helper()
+	database := openTestStoreWithMessages(t)
+	changeRow(t, database, `insert into server_build_announcements (commit) values ('a-build')`)
+	if err := database.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return database
+}
+
 func TestTheFunctionListIsTheMigratedDatabases(t *testing.T) {
 	t.Parallel()
 	var parserCompile errgroup.Group
 	parserCompile.Go(func() error { return eventidtest.Walk("select 1", eventidtest.Visitor{}) })
 	t.Cleanup(func() { _ = parserCompile.Wait() })
-	db := openMigratedTestStore(t, latestVersion)
+	db := openStoreThatServed(t)
 	list := migrationFunctions(t, "")
 	if err := parserCompile.Wait(); err != nil {
 		t.Fatal(err)

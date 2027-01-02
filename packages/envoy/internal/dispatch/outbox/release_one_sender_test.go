@@ -205,18 +205,13 @@ func TestReleaseOneSendsAtOnceWhatAnOlderProcessOpened(t *testing.T) {
 	if intent.PostKind != model.IntentPostMessage {
 		t.Fatalf("the older process committed a %s intent, want a message intent", intent.PostKind)
 	}
-	if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+	if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 		t.Fatalf("publish the message's event: %v", err)
 	}
-	var post string
-	if err := rig.database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A message with no intent.', 'session:'||$1)
-		returning id::text`, carried).Scan(&post); err != nil {
-		t.Fatalf("write a message: %v", err)
-	}
+	post := seedMovedMessage(t, rig.database, nil, "A message with no intent.", "session:"+carried)
 	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at, requested_by)
-		values ($1, 1, 'steer', '', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')`, post); err != nil {
+		insert into comment_deliveries (comment_id, target, attempt, delivery, state, created_at, requested_by, queues_unknown_session)
+		values ($1, $2, 1, 'steer', 'pending', now() - interval '5 minutes', '{"kind":"user","id":"alice"}', true)`, post, "session:"+carried); err != nil {
 		t.Fatalf("write its pending attempt: %v", err)
 	}
 	if _, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, true); failed || fenced {
@@ -227,8 +222,8 @@ func TestReleaseOneSendsAtOnceWhatAnOlderProcessOpened(t *testing.T) {
 			t.Errorf("the pass sent %v under %s's key %s, want one stored send", sends, post, key)
 		}
 		var state string
-		if err := rig.database.Pool.QueryRow(ctx, `select state from message_deliveries where message_id = $1`, post).Scan(&state); err != nil || state != "sent" {
-			t.Errorf("the message's own attempt reads %q (%v), want sent", state, err)
+		if err := rig.database.Pool.QueryRow(ctx, `select state from comment_deliveries where comment_id = $1`, post).Scan(&state); err != nil || state != "sent" {
+			t.Errorf("the message's attempt reads %q (%v), want sent", state, err)
 		}
 	}
 }
@@ -472,7 +467,7 @@ func TestAPassRelaysAPairsFirstIntentAloneAndSettlesTheOtherNext(t *testing.T) {
 	box := holding(t, rig.deps(t))
 	published := func(post string) model.DeliveryIntent {
 		intent := requireCommittedIntents(t, rig.database, post, 1)[0]
-		if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+		if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 			t.Fatalf("publish the event of %s: %v", post, err)
 		}
 		return intent
@@ -551,8 +546,8 @@ func TestAWaitingAttemptIsNotSentOnceALaterOneWasDelivered(t *testing.T) {
 	outbox := New(rig.deps(t))
 	for _, row := range []struct{ name, later string }{
 		{"the older build opened the later one", `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-			values ($1, 2, 'btw', $2, 'sent', '{"kind":"user","id":"alice"}')`},
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
+			values ($1, 'session:' || $2, 2, 'btw', $2, 'sent', '{"kind":"user","id":"alice"}', true)`},
 		{"release 1 opened the later one", `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by)
 			values ($1, 'session:' || $2, 2, 'btw', $2, 'sent', '{"kind":"user","id":"alice"}')`},
@@ -603,15 +598,14 @@ func TestACarriedPostsAttemptFrameIsBuiltFromItsRow(t *testing.T) {
 		{"a carried direct message", "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var carried string
-			if err := rig.database.Pool.QueryRow(ctx, `
-				insert into messages (issue_key, author, body, target) values (nullif($1, ''), '{"kind":"user","id":"alice"}', 'A carried post.', 'session:'||$2)
-				returning id::text`, row.issue, session).Scan(&carried); err != nil {
-				t.Fatalf("write a base message: %v", err)
+			var issue *string
+			if row.issue != "" {
+				issue = &row.issue
 			}
+			carried := seedMovedMessage(t, rig.database, issue, "A carried post.", "session:"+session)
 			if _, err := rig.database.Pool.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-				values ($1, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}')`, carried, session); err != nil {
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
+				values ($1, 'session:' || $2, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}', true)`, carried, session); err != nil {
 				t.Fatalf("write its sent attempt: %v", err)
 			}
 			retried := dispatchAs(t, rig.handler, "POST", "/api/v1/comments/"+carried+"/deliveries", map[string]any{"delivery": "steer"})

@@ -19,9 +19,9 @@ var viewBacklinkCountAtItsBlocks = map[string]func(view string) string{
 	where g.to_kind = 'comment_block' and part.comment_id::text = any($2)`
 	},
 	"message": func(view string) string {
-		return `select part.message_id::text from ` + view + ` g
-	join message_blocks part on part.node_id = g.to_id and part.position is not null
-	where g.to_kind = 'message_block' and part.message_id::text = any($2)`
+		return `select part.comment_id::text from ` + view + ` g
+	join comment_blocks part on 'message/' || substr(part.node_id, 9) = g.to_id and part.position is not null
+	where g.to_kind = 'message_block' and part.comment_id::text = any($2)`
 	},
 	"ask": func(view string) string {
 		return `select part.ask_id::text from ` + view + ` g
@@ -35,7 +35,6 @@ const viewBacklinkCountNarrow = `
   and not (g.kind = 'mentions' and (
     (g.from_kind = 'artifact' and exists (select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.artifact_id::text = g.from_id))
     or (g.from_kind = 'comment' and exists (select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.comment_id::text = g.from_id))
-    or (g.from_kind = 'message' and exists (select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.message_id::text = g.from_id))
     or (g.from_kind = 'ask' and exists (select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.ask_id::text = g.from_id))))`
 
 const viewBacklinkCountExcluded = `

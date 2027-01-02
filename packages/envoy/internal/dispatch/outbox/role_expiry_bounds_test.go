@@ -142,14 +142,14 @@ func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testi
 	}
 
 	for _, kind := range keptDeliveryKinds {
-		t.Run("a "+kind.post+" to a longer name", func(t *testing.T) {
+		t.Run("a "+kind+" to a longer name", func(t *testing.T) {
 			rig := newRoleRig(t)
 			role := incompressibleRole(t, 2640)
 			seedIssue(t, rig.database, "T-1", nil)
-			post := seedRolePost(t, rig.database, kind.post, role)
+			post := seedRolePost(t, rig.database, kind, role)
 			kept := keepDelivery(t, rig, role, post)
 			queued := roleAttempt{
-				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
+				attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
 				state: model.DeliveryStateQueued, failure: sqlNull,
 			}
 			seedRoleAttempts(t, rig.database, post, role, queued)
@@ -177,7 +177,7 @@ func requireNextNoticeHandled(t *testing.T, rig *roleRig, outbox *Outbox) {
 		ID: seedComment(t, rig.database, issue, model.Actor{Kind: "user", ID: "alice"}, "For the next role.", nil)}
 	kept := keepDelivery(t, rig, role, post)
 	seedRoleAttempts(t, rig.database, post, role, roleAttempt{
-		attempt: 1, delivery: "aside", session: keptDeliveryKinds[0].unpinned, envelope: envelopeOf(t, kept).EventID,
+		attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
 		state: model.DeliveryStateQueued, failure: sqlNull,
 	})
 	expire(t, rig.client, role, kept)

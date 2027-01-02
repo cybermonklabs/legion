@@ -6,7 +6,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -41,8 +39,8 @@ type oneSourceStored struct {
 	notes, ask, comment, plain string
 }
 
-// texts is the stored texts' ids, with message, a message the release before writes during the
-// roll.
+// texts is the stored texts' ids, with message, the comment of an issue message that a build before
+// release 1 wrote.
 func (stored oneSourceStored) texts(message string) oneSourceTexts {
 	return oneSourceTexts{notes: stored.notes, ask: stored.ask, comment: stored.comment, plain: stored.plain, message: message}
 }
@@ -133,9 +131,7 @@ func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 		"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed",
 		"refs_one_source_owed", "refs_decisions_forms_seed_owed", "refs_one_source_seed_owed",
 	} {
-		rows := owedRowsOf(t, database, queue)
-		maps.DeleteFunc(rows, func(row string, _ time.Time) bool { return strings.HasPrefix(row, "message ") })
-		if len(rows) != 0 {
+		if rows := owedRowsOf(t, database, queue); len(rows) != 0 {
 			owed[queue] = rows
 		}
 	}
@@ -155,45 +151,42 @@ func issueBacklinks(t *testing.T, database *store.Store, keys ...string) map[str
 	return counts
 }
 
-func writeMessageByTheRuleBefore(t *testing.T, database *store.Store, service *Service) string {
+func writeMessageByTheRuleBefore(t *testing.T, database *store.Store) string {
 	t.Helper()
 	ctx := context.Background()
 	const body = "Run `CORE-3` now."
-	bridge := func(state string) {
-		t.Helper()
-		if _, err := database.Pool.Exec(ctx, `alter table messages `+state+` trigger write_comment_of_message`); err != nil {
-			t.Fatalf("%s the bridge's trigger on messages: %v", state, err)
+	message := createRawMessage(t, database, body)
+	for _, write := range []struct {
+		what, statement string
+		args            []any
+	}{
+		{"edge", `insert into refs (from_kind, from_id, to_kind, to_id, created_at) values ('comment', $1, 'issue', 'CORE-3', $2)`,
+			[]any{message, refsGrammarWritten}},
+		{"block", `
+			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
+			values ($1::uuid, 'b1', 'comment/' || $1::uuid || '#b1', 0, 'paragraph', encode(sha256(convert_to($2, 'UTF8')), 'hex'), $2, $3, 1, $3)`,
+			[]any{message, body, refsGrammarWritten}},
+		{"block's edge", `
+			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, created_at)
+			values ($1::uuid, 'b1', 'comment/' || $1::uuid || '#b1', 'issue', 'CORE-3', $2)`,
+			[]any{message, refsGrammarWritten}},
+		{"block state", `
+			update comment_block_state set revision = 1, next_block = 2, owed_at = null,
+			       body_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex')
+			where comment_id = $1::uuid`,
+			[]any{message, body}},
+		{"settled grammar queue", `delete from refs_grammar_owed where kind = 'comment' and id = $1::uuid`, []any{message}},
+		{"settled forms queue", `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`, []any{message}},
+		{"settled queue of the Decisions page", `delete from refs_decisions_forms_owed where kind = 'comment' and id = $1::uuid`, []any{message}},
+		{"settled queue of the store's forms", `delete from refs_store_forms_owed where kind = 'comment' and id = $1::uuid`, []any{message}},
+		{"settled queue of the result forms", `delete from refs_result_forms_owed where kind = 'comment' and id = $1::uuid`, []any{message}},
+	} {
+		if _, err := database.Pool.Exec(ctx, write.statement, write.args...); err != nil {
+			t.Fatalf("write the message's %s as the rule before does: %v", write.what, err)
 		}
 	}
-	bridge("disable")
-	message := createRawMessage(t, database, body)
-	bridge("enable")
-	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, created_at) values ('message', $1, 'issue', 'CORE-3', $2)
-	`, message, refsGrammarWritten); err != nil {
-		t.Fatalf("write the message's edge as the rule before indexes it: %v", err)
-	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the message's block index: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := storetest.IndexBaseMessage(ctx, tx, message, refsGrammarWritten, service.origins,
-		storetest.BaseMessageMention{BlockID: "b1", Kind: "mentions", ToKind: "issue", ToID: "CORE-3"},
-	); err != nil {
-		t.Fatalf("index the message's blocks as the rule before does: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `select message_comments_make(array[$1::uuid])`, message); err != nil {
-		t.Fatalf("make the message's comment as the copy does: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the message's block index: %v", err)
-	}
 	citing := citingRows(t, database, "CORE-3")
-	for _, want := range []string{
-		"refs message " + message, "message_block_refs " + message,
-		"refs comment " + message, "comment_block_refs " + message,
-	} {
+	for _, want := range []string{"refs comment " + message, "comment_block_refs " + message} {
 		if !slices.Contains(citing, want) {
 			t.Fatalf("the rule before's index of the message left %v citing CORE-3, want %q", citing, want)
 		}
@@ -241,11 +234,11 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				}
 			}
 
-			message := writeMessageByTheRuleBefore(t, database, service)
+			message := writeMessageByTheRuleBefore(t, database)
 			relayed := oneSourceOwedRows(t, database)
 			wantRelayed := []string{}
 			if row.relay {
-				wantRelayed = []string{"comment " + message, "message " + message}
+				wantRelayed = []string{"comment " + message}
 			}
 			if got := slices.Sorted(maps.Keys(relayed)); !slices.Equal(got, wantRelayed) {
 				t.Fatalf("the one source queue holds %v after the release before settled its message, want %v", got, wantRelayed)
@@ -260,7 +253,7 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 			}
 
 			byRule := edgesByRule(stored.texts(message))
-			want := [][]string{byRule.head, byRule.message}
+			want := [][]string{byRule.head}
 			if !row.seed || !row.drain {
 				want = append(want, byRule.ask, byRule.code)
 			}
@@ -296,8 +289,8 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 			bootstrap := slices.Sorted(maps.Keys(oneSourceSeedOwedRows(t, database)))
 			wantBootstrap := []string{"artifact " + stored.notes, "ask " + stored.ask, "comment " + stored.comment}
 			slices.Sort(wantBootstrap)
-			if !slices.Equal(live, []string{"comment " + message, "message " + message}) || !slices.Equal(bootstrap, wantBootstrap) {
-				t.Fatalf("without the one source drain the live queue owes %v and the bootstrap queue %v, want the relayed message and its comment (%s) and the seeded texts (%v) still owed",
+			if !slices.Equal(live, []string{"comment " + message}) || !slices.Equal(bootstrap, wantBootstrap) {
+				t.Fatalf("without the one source drain the live queue owes %v and the bootstrap queue %v, want the relayed message (%s) and the seeded texts (%v) still owed",
 					live, bootstrap, message, wantBootstrap)
 			}
 		})
@@ -318,7 +311,7 @@ func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
 			stored := storeTextByTheRuleBefore(t)
 			database, service := stored.database, stored.service
 			ctx := context.Background()
-			message := writeMessageByTheRuleBefore(t, database, service)
+			message := writeMessageByTheRuleBefore(t, database)
 			if row.rebuild {
 				report, err := refs.RebuildAll(ctx, database.Pool, service.origins)
 				if err != nil {
@@ -338,9 +331,9 @@ func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
 				}
 			}
 			byRule := edgesByRule(stored.texts(message))
-			want := edgeSet(byRule.head, byRule.message)
+			want := edgeSet(byRule.head)
 			if !row.rebuild {
-				want = edgeSet(byRule.head, byRule.ask, byRule.code, byRule.moved, byRule.message)
+				want = edgeSet(byRule.head, byRule.ask, byRule.code, byRule.moved)
 			}
 			if got := citingEdges(t, database); !slices.Equal(got, want) {
 				t.Fatalf("after the block-index drain the keys are cited by\n%v\nwant\n%v", got, want)

@@ -50,7 +50,7 @@ import {
 } from "./dispatch-marks";
 import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
-import { sendStatusMarks, sendStatusTimes } from "./send-status";
+import { type SessionHeld, sendStatusMarks, sendStatusTimes } from "./send-status";
 import { type SendTake, sendTakes } from "./send-takes";
 import { acceptWindowEnd } from "./send-window";
 import { shellCommandContent } from "./shell-output-part";
@@ -226,6 +226,8 @@ function mergeTranscript(
   viewer: string | undefined,
   windowClock: number | undefined,
   sessionListed: boolean | undefined,
+  sessionHeld: SessionHeld | undefined,
+  turnRunning: boolean,
   rowsSince: number | undefined
 ) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
@@ -260,11 +262,13 @@ function mergeTranscript(
     const shown = !withdrawn && message.stream === undefined && !carried.has(source.id);
     const status = shown
       ? sendStatusMarks(source, {
+          held: sessionHeld,
           listed: sessionListed,
           now,
           rowsSince,
           sessionId,
           storedById,
+          turnRunning,
           watched: slot !== undefined,
         })
       : {};
@@ -397,6 +401,7 @@ function mergeTranscript(
     const outputs = shellReports.byCommand.get(source.id)?.outputs;
     if (
       slot === undefined &&
+      turn.via !== "event" &&
       source.author.kind === "user" &&
       shellCommandFrom(source.body) !== undefined
     ) {
@@ -446,7 +451,7 @@ function mergeTranscript(
         : localSendContent(
             message.content,
             source.body,
-            turn.via === "card" || turn.text === source.body,
+            turn.via !== "turn" || turn.text === source.body,
             report
           );
     addUser(
@@ -515,6 +520,7 @@ export function AgentRuntimeThread({
   rowsSince,
   sendAgain,
   sendDisabled,
+  sessionHeld,
   sessionId,
   sessionListed,
   stop,
@@ -545,6 +551,7 @@ export function AgentRuntimeThread({
   rowsSince: number | undefined;
   sendAgain: SendAgainControl;
   sendDisabled: boolean;
+  sessionHeld: SessionHeld | undefined;
   sessionId: string;
   sessionListed: boolean | undefined;
   stop: StopPresentation;
@@ -560,6 +567,7 @@ export function AgentRuntimeThread({
     [results, streamedMessages]
   );
   const turns = useMemo(() => dispatchTurns({ messages: streamedMessages }), [streamedMessages]);
+  const turnRunning = streamStatus === "live" && conversation.turn?.running === true;
   const previous = useRef<SendRowsCommit | null>(null);
   const rows = useSendRows(previous, sends.pending, storedRows, turns, sessionId, viewer);
   const shellReports = useMemo(
@@ -582,17 +590,21 @@ export function AgentRuntimeThread({
         viewer,
         windowClock,
         sessionListed,
+        sessionHeld,
+        turnRunning,
         rowsSince
       ),
     [
       rows,
       rowsSince,
+      sessionHeld,
       sessionId,
       sessionListed,
       shellReports,
       storedRows,
       stream,
       takes,
+      turnRunning,
       turns,
       viewer,
       windowClock,

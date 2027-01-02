@@ -25,7 +25,6 @@ func coverageKinds(report model.SearchCoverage) map[string]model.SearchCoverageC
 		"issue":          report.Kinds.Issue,
 		"document_block": report.Kinds.DocumentBlock,
 		"comment_block":  report.Kinds.CommentBlock,
-		"message_block":  report.Kinds.MessageBlock,
 		"ask_part":       report.Kinds.AskPart,
 	}
 }
@@ -120,7 +119,7 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 		args     []any
 	}{
 		{"dead-letter the comment's newer text", revisedText, []any{"comment/" + corpus.commentID, "comment_block", true}},
-		{"leave the older build's vector of the message at an older text", revisedText, []any{"message/" + corpus.messageID, "message_block", false}},
+		{"leave the older build's vector of the message at an older text", revisedText, []any{"comment/" + corpus.messageID, "comment_block", false}},
 		{"give the ask's parts another identity's vector", "update embeddings set model = 'azure:other.example/embed-v-4-0' where kind = 'ask_part' and split_part(id, '#', 1) = $1", []any{"ask/" + corpus.askID}},
 	} {
 		if tag, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil || tag.RowsAffected() != 1 {
@@ -129,13 +128,11 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	}
 
 	report := apitest.SearchCoverageResponse(t, handler)
-	if counts := report.Kinds.CommentBlock; counts.Failed != 1 || counts.Lacking != 0 || counts.Current != drained.Kinds.CommentBlock.Items-1 || counts.OldestLackingSeconds != nil {
-		t.Errorf("comment_block = %+v, want the dead row failed, not lacking, and every other comment's window current", counts)
+	if counts := report.Kinds.CommentBlock; counts.Failed != 1 || counts.Lacking != 1 || counts.Current != drained.Kinds.CommentBlock.Items-2 || counts.OldestLackingSeconds == nil {
+		t.Errorf("comment_block = %+v, want the dead row failed, the moved post's lacking with an oldest age, and every other comment's window current", counts)
 	}
-	for kind, counts := range map[string]model.SearchCoverageCounts{"message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart} {
-		if counts.Lacking != 1 || counts.Current != 0 || counts.Failed != 0 || counts.OldestLackingSeconds == nil {
-			t.Errorf("%s = %+v, want lacking 1 with an oldest age", kind, counts)
-		}
+	if counts := report.Kinds.AskPart; counts.Lacking != 1 || counts.Current != 0 || counts.Failed != 0 || counts.OldestLackingSeconds == nil {
+		t.Errorf("ask_part = %+v, want lacking 1 with an oldest age", counts)
 	}
 	if report.Total.Current != items-3 || report.Total.Failed != 1 || report.Total.Lacking != 2 || report.Total.OldestLackingSeconds == nil {
 		t.Errorf("total = %+v, want current %d, failed 1, lacking 2 and an oldest age", report.Total, items-3)

@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"testing"
 
@@ -17,39 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestRetainedDocumentRevisionMigrationMatchesCanonicalSources(t *testing.T) {
-	for _, direction := range []string{"up", "down"} {
-		t.Run(direction, func(t *testing.T) {
-			var rendered string
-			var err error
-			if direction == "up" {
-				rendered, err = RowSecurityDocumentRevisionsSQL()
-			} else {
-				rendered, err = RowSecurityDocumentRevisionsDownSQL()
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			path := "migrations/20261229080223_retained_document_revisions." + direction + ".sql"
-			var stored []byte
-			if *updateContentRowSecurity {
-				if err := os.WriteFile(path, []byte(rendered), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				stored, err = os.ReadFile(path)
-			} else {
-				stored, err = migrationFiles.ReadFile(path)
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(stored) != rendered {
-				t.Fatalf("%s differs from the canonical retained-document revision builder", path)
-			}
-		})
-	}
-}
 
 func TestRetainedDocumentRevisionsFollowLiveScopeAndActualRemoval(t *testing.T) {
 	database := openTestStore(t)
@@ -175,9 +141,8 @@ func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 	retainedRevisionKeys(t, database, document, "SEEDA", "")
 }
 
-// TestAnIssueIsDeletedInOneStatementWithWhatItHolds: the browser tests' reset deletes an issue and its document, question,
-// comment and message at once, so their triggers raise the revision of an issue whose row is gone. The control refuses
-// that.
+// TestAnIssueIsDeletedInOneStatementWithWhatItHolds: the browser tests' reset deletes an issue and its document, question
+// and comment at once, so their triggers raise the revision of an issue whose row is gone. The control refuses that.
 func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
@@ -191,7 +156,6 @@ func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 		contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) select id, 1, 'Words.' from artifacts where issue_key = 'SEEDA-7'`)
 		contentExec(t, database, `insert into asks (issue_key, author, question) values ('SEEDA-7', $1, 'Ready?')`, author)
 		contentExec(t, database, `insert into comments (issue_key, author, body) values ('SEEDA-7', $1, 'A comment.')`, author)
-		contentExec(t, database, `insert into messages (issue_key, author, body) values ('SEEDA-7', $1, 'A message.')`, author)
 	}
 	revision := func() (sum int64) {
 		t.Helper()
@@ -207,8 +171,7 @@ func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 				versions as (delete from artifact_versions where artifact_id in (select id from artifacts where issue_key = 'SEEDA-7')),
 				counts as (delete from artifact_version_counts where artifact_id in (select id from artifacts where issue_key = 'SEEDA-7')),
 				questions as (delete from asks where issue_key = 'SEEDA-7'),
-				posts as (delete from comments where issue_key = 'SEEDA-7'),
-				sent as (delete from messages where issue_key = 'SEEDA-7')
+				posts as (delete from comments where issue_key = 'SEEDA-7')
 			delete from issues where key = 'SEEDA-7'`)
 		return err
 	}
@@ -316,32 +279,6 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 		contentWant(t, database, `select count(*)::text from public.`+table+` t where weight = 8 and (`+metadata.Complete+`) is not true`, "1")
 	}
 	contentWant(t, database, `select count(*)::text from question_document_removals`, "0")
-}
-
-// A deletion before the release has left its event alone, and the payload of an event can hold any word.
-func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
-	t.Parallel()
-	const release = 20261229080024
-	const document = "a1000000-0000-4000-8000-000000000006"
-	database := openMigratedTestStore(t, release)
-	seedContentProjects(t, database)
-	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
-		values ($1, 'KEYCASE-1', 'SEEDA', 'removed-document', 'Removed document', 'doc', '{"kind":"user","id":"carol"}')`, document)
-	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
-	contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
-	contentExec(t, database, `delete from artifact_versions where artifact_id = $1`, document)
-	contentExec(t, database, `delete from artifacts where id = $1`, document)
-	contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
-		select 'KEYCASE-1', 100 + place, 'artifact.removed', '{"kind":"user","id":"carol"}', payload, false
-		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
-			with ordinality removed(payload, place)`, document)
-
-	migrateAbove(t, database, release, latestVersion)
-	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
-		t.Fatal(err)
-	}
-	retainedRevisionKeys(t, database, document, "", "deployment")
 }
 
 // TestTheKeyFillFinishesEveryDocumentRevision: a revision outlives its document. So an old row can name a document that is

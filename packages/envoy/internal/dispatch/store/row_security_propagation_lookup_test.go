@@ -18,7 +18,7 @@ import (
 )
 
 var graphRowSecurityTables = []string{
-	"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs",
+	"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples",
 	"priority_nodes", "priority_tuples", "refs", "workflow_nodes", "workflow_tuples",
 }
 
@@ -309,16 +309,17 @@ func TestAPropagationUpdatesEachChildTableOnce(t *testing.T) {
 	t.Parallel()
 	for _, registry := range []struct {
 		name    string
+		open    func(*testing.T) *Store
 		classes RowSecurityList
 		tables  []string
 	}{
-		{name: "content-stage0", classes: contentSQLRegistry()},
-		{name: "content", classes: contentNewestRegistry()},
-		{name: "graph", classes: graphPropagationClasses(), tables: graphRowSecurityTables},
+		{name: "content-final", open: openTestStoreWithMessages, classes: contentFinalRegistry()},
+		{name: "content", open: openTestStore, classes: contentNewestRegistry()},
+		{name: "graph", open: openTestStore, classes: graphPropagationClasses(), tables: graphRowSecurityTables},
 	} {
 		t.Run(registry.name, func(t *testing.T) {
 			t.Parallel()
-			database := openTestStore(t)
+			database := registry.open(t)
 			installPropagation(t, database, registry.classes, registry.tables...)
 			for _, repeated := range repeatedPropagationUpdates(installedPropagationLookups(t, database)) {
 				t.Error(repeated)
@@ -453,8 +454,7 @@ func TestTheLookupCheckRefusesAnUpdateThatLosesTheHintOfOneEdge(t *testing.T) {
 		hinted        int
 	}{
 		{"asks", "graph_tuples", 1},
-		{"comments", "graph_tuples", 1},
-		{"messages", "graph_tuples", 1},
+		{"comments", "graph_tuples", 2},
 		{"priority_nodes", "priority_tuples", 2},
 		{"workflow_nodes", "workflow_tuples", 2},
 	} {

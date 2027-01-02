@@ -115,16 +115,12 @@ export function matchesFilters(
   return words.every((word) => haystack.includes(word));
 }
 
-export function filterOptions(
-  agents: readonly Agent[],
-  machines: readonly string[],
-  roles: readonly string[]
-): {
+export function filterOptions(agents: readonly Agent[]): {
   machines: string[];
   roles: string[];
 } {
-  const named = new Set<string>(machines.filter((machine) => machine !== ""));
-  const held = new Set<string>(roles.filter((role) => role !== ""));
+  const named = new Set<string>();
+  const held = new Set<string>();
   for (const agent of agents) {
     const machine = sessionMachine(agent);
     if (machine !== "") named.add(machine);

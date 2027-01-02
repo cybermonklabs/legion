@@ -21,6 +21,7 @@ func TestALoginThatReadsTheDatabaseKeepsEveryRowWhileNothingIsPrivate(t *testing
 	database := openTestStore(t)
 	tables := readNames(t, database.Pool, `select relname::text from pg_class where relnamespace = 'public'::regnamespace
 		and relkind in ('r', 'p') and relrowsecurity order by 1`)
+	tables = slices.DeleteFunc(tables, func(table string) bool { return slices.Contains(messageTables, table) })
 	for _, asked := range []string{"projects", "project_privacy_preparations"} {
 		if !slices.Contains(tables, asked) {
 			t.Fatalf("%s has no row security, so this test does not show that a read login finds a private project past it", asked)

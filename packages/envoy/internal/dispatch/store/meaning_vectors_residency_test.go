@@ -77,13 +77,15 @@ func residencyRows(t *testing.T, db *Store, partition string) map[string][]uint3
 
 func residencyGraphs(t *testing.T, db *Store, project string) map[string]MeaningVectorIndex {
 	t.Helper()
-	indexes, err := ReadMeaningVectorIndexes(context.Background(), db.Pool, []string{project})
+	indexes, err := ReadMeaningVectorIndexes(context.Background(), db.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	byKind := map[string]MeaningVectorIndex{}
 	for _, index := range indexes {
-		byKind[index.Kind] = index
+		if index.Project == project {
+			byKind[index.Kind] = index
+		}
 	}
 	return byKind
 }
@@ -94,13 +96,13 @@ func residencyGraphs(t *testing.T, db *Store, project string) map[string]Meaning
 // record of the new graph removes the old one's row: the partition still has five rows, the
 // document kind's names the new OID, and every row names a graph that is valid, ready and live. A
 // plain REINDEX keeps the OID, so only a concurrent rebuild or a drop and a create can leave an old
-// row behind. Its controls: a record without its delete of the old row leaves six rows, and a key
-// by partition (the table before 20261223070100) leaves one row for five graphs.
+// row behind. Its controls: a record without its delete of the old row leaves five rows, and a
+// key by partition (the table before 20261223070100) leaves one row for four graphs.
 func TestARebuiltGraphsResidencyRowReplacesItsOldOne(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := context.Background()
-	partition := residencyPartition(t, db, "MVREB", map[string]int{"issue": 3, "ask_part": 3, "message_block": 3, "document_block": 3, "comment_block": 3})
+	partition := residencyPartition(t, db, "MVREB", map[string]int{"issue": 3, "ask_part": 3, "document_block": 3, "comment_block": 3})
 	for _, kind := range MeaningGraphKinds {
 		buildResidencyGraph(t, db, partition, kind)
 	}
@@ -118,7 +120,7 @@ func TestARebuiltGraphsResidencyRowReplacesItsOldOne(t *testing.T) {
 		}
 	}
 	if rows := residencyRows(t, db, partition); len(rows) != len(MeaningGraphKinds) {
-		t.Fatalf("five recorded graphs left the rows %v, want one for each graph", rows)
+		t.Fatalf("four recorded graphs left the rows %v, want one for each graph", rows)
 	}
 	old := graphs["document"].Graph.OID
 	if _, err := db.Pool.Exec(ctx, `reindex index concurrently `+MeaningGraphName(partition, "document")); err != nil {
@@ -137,7 +139,7 @@ func TestARebuiltGraphsResidencyRowReplacesItsOldOne(t *testing.T) {
 		count += len(oids)
 	}
 	if count != len(MeaningGraphKinds) || !slices.Equal(rows["document"], []uint32{rebuilt.Graph.OID}) || len(rows["(gone)"]) != 0 {
-		t.Errorf("after the rebuilt graph's record the rows are %v (%d in all), want five, the document kind's naming only the new OID %d, none naming the old %d",
+		t.Errorf("after the rebuilt graph's record the rows are %v (%d in all), want four, the document kind's naming only the new OID %d, none naming the old %d",
 			rows, count, rebuilt.Graph.OID, old)
 	}
 	var stale int
@@ -161,30 +163,31 @@ func reachKinds(bound map[string]int) []MeaningGraphKind {
 // slice at its bound (documents, 30 of 30) or below it (comments) is Exact; the issue slice, 30
 // copies at an issue bound of 30, is not below that prefix kind's bound, and its graph is recorded
 // warm, so it is Walked; the ask slice's graph is built and not recorded, so it is Cold, its count
-// 30 uncapped above its bound of 10; the message slice has no graph, so it is Missing. MVRC2 has a
-// graph whose build set its row estimate but no column statistics, so it counts its copies, capped
-// at its bound and one more (Missing, 11 of 30); MVRC3 has no partition, so its copies in the
-// default partition are counted and its large slice is Missing. Its control is the same reach of
-// the ask slice once its graph is recorded: Walked.
+// 30 uncapped above its bound of 10. MVRC4 is analyzed too and its ask slice has no graph, so it is
+// Missing. MVRC2 has a graph whose build set its row estimate but no column statistics, so it counts
+// its copies, capped at its bound and one more (Missing, 11 of 30); MVRC3 has no partition, so its
+// copies in the default partition are counted and its large slice is Missing. Its control is the
+// same reach of the ask slice once its graph is recorded: Walked.
 func TestTheReachAnswersEachSliceExactWalkedColdOrMissing(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := context.Background()
-	every := map[string]int{"issue": 30, "ask_part": 30, "message_block": 30, "document_block": 30, "comment_block": 30}
+	every := map[string]int{"issue": 30, "ask_part": 30, "document_block": 30, "comment_block": 30}
 	partition := residencyPartition(t, db, "MVRCH", every)
-	other := residencyPartition(t, db, "MVRC2", map[string]int{"message_block": 30})
+	other := residencyPartition(t, db, "MVRC2", map[string]int{"ask_part": 30})
+	graphless := residencyPartition(t, db, "MVRC4", map[string]int{"ask_part": 30})
 	issue, _ := MeaningGraphKindOf("issue")
 	ask, _ := MeaningGraphKindOf("ask")
 	buildResidencyGraph(t, db, partition, issue)
 	buildResidencyGraph(t, db, partition, ask)
 	buildResidencyGraph(t, db, other, issue)
-	if _, err := db.Pool.Exec(ctx, `analyze `+partition); err != nil {
+	if _, err := db.Pool.Exec(ctx, `analyze `+partition+`, `+graphless); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('MVRC3', 'MVRC3', 'alice@example.test')`); err != nil {
 		t.Fatal(err)
 	}
-	residencyCopies(t, db, "MVRC3", "message_block", 30)
+	residencyCopies(t, db, "MVRC3", "ask_part", 30)
 	epoch, err := db.MeaningVectorResidencyEpoch(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -193,8 +196,8 @@ func TestTheReachAnswersEachSliceExactWalkedColdOrMissing(t *testing.T) {
 	if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, graphs["issue"], epoch); err != nil || !recorded {
 		t.Fatalf("record MVRCH's issue graph: recorded %t, error %v", recorded, err)
 	}
-	kinds := reachKinds(map[string]int{"issue": 30, "ask": 10, "message": 10, "document": 30, "comment": 31})
-	reach, err := ReadMeaningReach(ctx, db.Pool, []string{"MVRCH", "MVRC2", "MVRC3"}, kinds)
+	kinds := reachKinds(map[string]int{"issue": 30, "ask": 10, "document": 30, "comment": 31})
+	reach, err := ReadMeaningReach(ctx, db.Pool, []string{"MVRCH", "MVRC2", "MVRC3", "MVRC4"}, kinds)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,13 +207,13 @@ func TestTheReachAnswersEachSliceExactWalkedColdOrMissing(t *testing.T) {
 	}{
 		{"issue", "MVRCH", MeaningReach{MeaningReachWalked, 30}},
 		{"ask", "MVRCH", MeaningReach{MeaningReachCold, 30}},
-		{"message", "MVRCH", MeaningReach{MeaningReachMissing, 30}},
+		{"ask", "MVRC4", MeaningReach{MeaningReachMissing, 30}},
 		{"document", "MVRCH", MeaningReach{MeaningReachExact, 30}},
 		{"comment", "MVRCH", MeaningReach{MeaningReachExact, 30}},
-		{"message", "MVRC2", MeaningReach{MeaningReachMissing, 11}},
+		{"ask", "MVRC2", MeaningReach{MeaningReachMissing, 11}},
 		{"issue", "MVRC2", MeaningReach{MeaningReachExact, 0}},
 		{"document", "MVRC2", MeaningReach{MeaningReachExact, 0}},
-		{"message", "MVRC3", MeaningReach{MeaningReachMissing, 11}},
+		{"ask", "MVRC3", MeaningReach{MeaningReachMissing, 11}},
 		{"comment", "MVRC3", MeaningReach{MeaningReachExact, 0}},
 	} {
 		if got := reach[want.kind][want.project]; got != want.reach {
@@ -218,8 +221,8 @@ func TestTheReachAnswersEachSliceExactWalkedColdOrMissing(t *testing.T) {
 		}
 	}
 	for _, kind := range kinds {
-		if len(reach[kind.Key]) != 3 {
-			t.Errorf("the reach of the %s slices names %d projects, want each of the 3 asked", kind.Key, len(reach[kind.Key]))
+		if len(reach[kind.Key]) != 4 {
+			t.Errorf("the reach of the %s slices names %d projects, want each of the 4 asked", kind.Key, len(reach[kind.Key]))
 		}
 	}
 	if recorded, err := RecordMeaningVectorResidency(ctx, db.Pool, graphs["ask"], epoch); err != nil || !recorded {

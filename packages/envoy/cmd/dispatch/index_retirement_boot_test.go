@@ -45,6 +45,7 @@ const bootServesWithin = 2 * time.Minute
 func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	activateUpkeep(t, database)
 	ctx := context.Background()
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -78,16 +79,17 @@ func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(
 			where datname = current_database() and query like 'drop index concurrently%embeddings_cosine%' and `+lockwaittest.Waiting).Scan(&pid)
 		return pid, err == nil
 	})
+	const written = "select (select count(*) from embeddings) + (select count(*) from embedding_queue)"
 	var before int
-	if err := database.Pool.QueryRow(ctx, "select count(*) from embeddings").Scan(&before); err != nil {
+	if err := database.Pool.QueryRow(ctx, written).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
 	project := uniqueProjectKey(t, "RET")
 	process.createProject(t, project, "Retirement")
-	process.createIssueIn(t, project, "An issue written while the drop waits", "Its windows go into embeddings.")
-	testwait.Until(t, "the issue's windows in embeddings while the drop waits", func() (int, bool) {
+	process.createIssueIn(t, project, "An issue written while the drop waits", "Its windows go to the embedding queue.")
+	testwait.Until(t, "the issue's windows written while the drop waits", func() (int, bool) {
 		var after int
-		err := database.Pool.QueryRow(ctx, "select count(*) from embeddings").Scan(&after)
+		err := database.Pool.QueryRow(ctx, written).Scan(&after)
 		return after, err == nil && after > before
 	})
 	process.waitHealthy(t)
@@ -101,8 +103,12 @@ func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(
 	if stands, _ := bootRetiredGraph(t, database); stands {
 		t.Fatal("after the removal's line embeddings_cosine stands; want it dropped")
 	}
-	if got, want := bootHNSWIndexes(t, database), []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}; !slices.Equal(got, want) {
+	if got, want := bootHNSWIndexes(t, database), []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue"}; !slices.Equal(got, want) {
 		t.Fatalf("after the retirement the HNSW indexes of embeddings are %q; want %q", got, want)
 	}
-	process.createIssueIn(t, project, "An issue written after the retirement", "Its windows go into embeddings too.")
+	process.waitForLoggedLine(t, time.Minute, logLine("dispatch: retired the older search upkeep"))
+	if standing, err := store.RetiredUpkeepStanding(ctx, database.Pool); err != nil || len(standing) != 0 {
+		t.Fatalf("after the removal's line %q of the older search upkeep stand (%v); want none", standing, err)
+	}
+	process.createIssueIn(t, project, "An issue written after the retirement", "Its windows go to the embedding queue too.")
 }

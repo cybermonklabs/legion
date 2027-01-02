@@ -145,7 +145,7 @@ func seedContentPolicyProbes(t *testing.T, database *Store, required map[string]
 	needed := map[string]*seedTable{}
 	var add func(string)
 	add = func(name string) {
-		if needed[name] != nil {
+		if needed[name] != nil || slices.Contains(messageTables, name) {
 			return
 		}
 		if tables[name] == nil {
@@ -164,7 +164,7 @@ func seedContentPolicyProbes(t *testing.T, database *Store, required map[string]
 			}
 		}
 	}
-	parents := []string{"projects", "issues", "agent_sessions", "artifacts", "artifact_versions", "asks", "comments", "messages", "broadcasts", "definitions", "events", "going_requests", "going_runs", "going_plans", "check_results", "search_records"}
+	parents := []string{"projects", "issues", "agent_sessions", "artifacts", "artifact_versions", "asks", "comments", "broadcasts", "definitions", "events", "going_requests", "going_runs", "going_plans", "check_results", "search_records"}
 	for _, name := range append(slices.Clone(allocated), parents...) {
 		add(name)
 	}
@@ -245,12 +245,11 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 	maps.Copy(row, contentSeedOverrides(table.name))
 	project, issue, person, session := []string{"SEEDA", "SEEDB"}[side], []string{"KEYCASE-1", "KEYCASE-2"}[side], []string{"carol", "dave"}[side], []string{"catalog-session", "policy-hidden-session"}[side]
 	artifact := "(select id from artifacts t where t.project_key = " + QuoteLiteral(project) + " order by id limit 1)"
-	message := "(select id from messages t where t.issue_key = " + QuoteLiteral(issue) + " order by id limit 1)"
+	comment := "(select id from comments t where t.issue_key = " + QuoteLiteral(issue) + " order by id limit 1)"
 	ask := "(select id from asks t where t.issue_key = " + QuoteLiteral(issue) + " order by id limit 1)"
 	replace := strings.NewReplacer("SEEDA", project, "KEYCASE-1", issue, "catalog-session", session, "carol", person,
 		"(select id from artifacts order by id limit 1)", artifact,
-		"(select id from messages order by id limit 1)", message,
-		"(select id from comments order by id limit 1)", "(select id from comments t where t.issue_key = "+QuoteLiteral(issue)+" order by id limit 1)",
+		"(select id from comments order by id limit 1)", comment,
 		"(select id from asks order by id limit 1)", ask,
 		"(select id from artifact_versions order by id limit 1)", "(select id from artifact_versions where artifact_id = "+artifact+" order by id limit 1)",
 		"(select id::text from definitions order by id limit 1)", "(select id::text from definitions where artifact_id = "+artifact+" order by id limit 1)",
@@ -283,19 +282,17 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["block_id"] = "'seed-1'"
 	case "document_blocks":
 		row["changed_version"] = "1"
-	case "comment_blocks", "message_blocks":
+	case "comment_blocks":
 		row["position"] = "1"
 	case "ask_rewrites":
 		row["finished_at"] = "'2026-01-02'"
 	case "comment_fallback_copies":
 		row["session_id"] = QuoteLiteral(session)
-	case "message_deliveries":
-		row["accepted_at"] = "'2026-01-02'"
-		row["command_outcome_at"] = "'2026-01-02'"
 	case "legion_reads":
 		row["ok"] = "true"
 		row["kind"] = "'read'"
 	case "outbox_role_copy_expiries":
+		row["event_id"] = "(select id from events t where " + contentPolicySeedWhere("events", side) + " order by id limit 1)"
 		row["settled_at"] = "'2026-01-02'"
 	case "document_edit_notices":
 		row["editors"], row["last_editor"], row["due_at"] = "'[]'", "null", "null"
@@ -305,7 +302,7 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["session_id"] = QuoteLiteral(session)
 		row["writer_actor"] = QuoteLiteral(`{"kind":"user","id":"` + person + `","project":"` + project + `"}`)
 	case "delivery_intents":
-		row["post_kind"], row["post_id"] = "'message'", message
+		row["post_kind"], row["post_id"] = "'comment'", comment
 	case "near_copy_checks":
 		row["issue_key"] = QuoteLiteral(issue)
 		row["read_ms"] = "1"
@@ -313,7 +310,7 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		row["id"] = QuoteLiteral([]string{seenResult, hiddenResult}[side])
 		row["check_version"] = "1"
 		row["check_artifact_id"] = artifact
-	case "user_issue_state", "user_ask_snooze", "user_document_reads", "user_threads", "user_agent_thread_dismissed":
+	case "user_issue_state", "user_ask_snooze", "user_document_reads", "user_threads", "user_agent_comment_thread_dismissed":
 		row["login"] = QuoteLiteral(person)
 	case "search_text_versions":
 		row["id"], row["issue_key"] = QuoteLiteral(issue), QuoteLiteral(issue)
@@ -359,6 +356,11 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 		t.Fatalf("prepare %s policy marker %d: %v", table.name, side, err)
 	}
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if event, owed := contentSeedEvents[table.name]; owed {
+			if _, err := tx.Exec(ctx, replace.Replace(event)); err != nil {
+				return fmt.Errorf("seed the event behind it: %w", err)
+			}
+		}
 		if _, err := tx.Exec(ctx, statement, args...); err != nil {
 			return err
 		}
@@ -371,7 +373,7 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 func TestContentPolicyProofDetectsHiddenRowsFromBroadenedPolicy(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	probes := seedContentPolicyProbes(t, database, map[string]bool{"messages": true})
+	probes := seedContentPolicyProbes(t, database, map[string]bool{"comments": true})
 	probe := probes[0]
 	ctx := t.Context()
 	tx, err := database.Pool.Begin(ctx)
@@ -391,7 +393,7 @@ func TestContentPolicyProofDetectsHiddenRowsFromBroadenedPolicy(t *testing.T) {
 	if _, err := readContentPolicyProbe(ctx, tx, probe, []string{"authorized"}); err != nil {
 		t.Fatalf("unmodified policy positive and hidden controls: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `reset role; alter policy dispatch_row_security on public.messages using (true); set local role dispatch_app`); err != nil {
+	if _, err := tx.Exec(ctx, `reset role; alter policy dispatch_row_security on public.comments using (true); set local role dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
 	got, err := readContentPolicyProbe(ctx, tx, probe, []string{"authorized"})

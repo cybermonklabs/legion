@@ -206,7 +206,7 @@ describe("a replaced session that runs again", () => {
     ]);
   });
 
-  test("hears maybe of each event that its reader can have finished in another mailbox, and never of mail to it alone", async () => {
+  test("hears maybe of each event that its reader can have finished in another mailbox, and never of mail to it alone, to a role or with a mention of it", async () => {
     const all = bench();
     const { program, service, another } = all;
     for (const session of [A, B]) service.predecessor(session, "gone", RIGHTS);
@@ -214,13 +214,17 @@ describe("a replaced session that runs again", () => {
       service.storeForAll([B, A], { id: digest(n), body: "{}", ...more });
     event(1);
     event(2, DIRECT);
-    event(3);
-    event(4);
+    event(3, { origin_subject: "notifications.role.ACME.reviewer" });
+    event(4, { origin_subject: `notifications.dispatch.agent.ACME.${A}` });
+    event(5, { mentions: [A] });
+    event(6, { mentions: [B], origin_subject: "notifications.envoy.github_rate.core" });
+    event(7);
+    event(8);
     await program.replaces([B, A]);
     const finished = (await program.page()).copies.find(
-      ({ message_id }) => message_id === digest(3)
+      ({ message_id }) => message_id === digest(7)
     );
-    if (finished === undefined) throw new Error("no third event");
+    if (finished === undefined) throw new Error("no seventh event");
     const { message_id, log_id, log_seq } = finished;
     await program.receipt({ handled: { message_id, log_id, log_seq } });
 
@@ -229,7 +233,46 @@ describe("a replaced session that runs again", () => {
     const page = await before.page();
     expect(
       page.copies.map((copy) => "handled_elsewhere" in copy && copy.handled_elsewhere)
-    ).toEqual(["maybe", "no", "maybe", "no"]);
+    ).toEqual(["maybe", "no", "no", "no", "no", "maybe", "maybe", "no"]);
+  });
+
+  test("keeps the higher number of two readers until its own place has reached it", async () => {
+    const all = bench();
+    const { program, service, another } = all;
+    for (const session of [A, B]) service.predecessor(session, "gone", RIGHTS);
+    for (const n of [1, 2, 3, 4]) service.storeForAll([A, B, D], { id: digest(n), body: "{}" });
+    const finishes = async (reader: Program, n: number) => {
+      const copy = (await reader.page()).copies.find(({ message_id }) => message_id === digest(n));
+      if (copy === undefined) throw new Error(`no event ${n}`);
+      const { message_id, log_id, log_seq } = copy;
+      await reader.receipt({ handled: { message_id, log_id, log_seq } });
+    };
+    const runsAgain = async () => {
+      const again = another(A);
+      await again.stored({ base: service.list(A) ?? null });
+      return again;
+    };
+    const words = async (reader: Program) =>
+      (await reader.page()).copies.map(
+        (copy) => "handled_elsewhere" in copy && copy.handled_elsewhere
+      );
+    await program.replaces([B, A]);
+    await finishes(program, 3);
+    expect(await words(await runsAgain())).toEqual(["maybe", "maybe", "maybe", "no"]);
+
+    service.predecessor(A, "gone", RIGHTS);
+    const second = another(D);
+    await second.replaces([A]);
+    await finishes(second, 1);
+    const last = await runsAgain();
+    expect(await words(last)).toEqual(["maybe", "maybe", "maybe", "no"]);
+    const noted = () => service.snapshot().records.sessions.get(A)?.former_handled;
+    expect(noted()).toBeDefined();
+    const third = (await last.page()).copies[2];
+    if (third === undefined) throw new Error("no third copy");
+    const { seq, log_id, log_seq } = third;
+    await last.receipt({ place: { seq, log_id, log_seq } });
+    expect([service.place(A).seq, noted()]).toEqual([seq, undefined]);
   });
 
   test("after its own end it hears no_list, and an end over the handover ends nothing", async () => {
@@ -315,9 +358,14 @@ describe("a page over several mailboxes", () => {
     store(4);
     await pass(0);
     expect(program.live().length).toBe(1);
-    const first = await program.page();
-    expect([through(first), first.retry_after_ms, first.copies]).toEqual([{ [A]: 0 }, 5_000, []]);
-    await pass(MINUTE);
+    for (const [wait, ms] of [
+      [1_000, 3_000],
+      [5_000, MINUTE - 3_000],
+    ] as const) {
+      const first = await program.page();
+      expect([through(first), first.retry_after_ms, first.copies]).toEqual([{ [A]: 0 }, wait, []]);
+      await pass(ms);
+    }
     expect(through(await program.page())).toEqual({ [A]: 0, [C]: 1 });
     service.holdFanout(false, A);
     expect(from(await program.page({ after: { [C]: 1 } }))).toEqual([
@@ -325,6 +373,42 @@ describe("a page over several mailboxes", () => {
       [A, 3],
       [A, 4],
     ]);
+  });
+
+  test("names the longer wait beside a young handover while fan-out is behind an older one too", async () => {
+    const { program, service, pass } = bench();
+    for (const earlier of [A, B]) {
+      service.predecessor(earlier, "live", RIGHTS);
+      service.holdFanout(true, earlier);
+      service.predecessor(earlier, "ended", RIGHTS);
+    }
+    const { list } = await program.replaces([A]);
+    await pass(MINUTE + 1_000);
+    await program.stored({
+      base: { log_id: list.log_id, list_seq: list.list_seq, write: list.write },
+      replaces: [B],
+    });
+    const page = await program.page();
+    expect([through(page), page.retry_after_ms]).toEqual([{ [A]: 0, [B]: 0 }, 5_000]);
+  });
+
+  test("names the short wait where the older handover is behind the 64 that it names", async () => {
+    const { program, service, pass } = bench();
+    const young = Array.from({ length: 64 }, (_, n) => sessionNo(n + 16));
+    for (const earlier of [A, ...young]) {
+      service.predecessor(earlier, "live", RIGHTS);
+      service.holdFanout(true, earlier);
+      service.predecessor(earlier, "ended", RIGHTS);
+    }
+    const { list } = await program.replaces([A]);
+    await pass(MINUTE + 1_000);
+    await program.stored({
+      base: { log_id: list.log_id, list_seq: list.list_seq, write: list.write },
+      replaces: young,
+    });
+    const page = await program.page();
+    expect([page.through.size, page.through.has(A), page.more_mailboxes]).toEqual([64, false, 1n]);
+    expect(page.retry_after_ms).toBe(1_000);
   });
 
   test("names 64 predecessors and says how many more there are", async () => {

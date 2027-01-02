@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -545,23 +546,21 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 
 	w.exec(t, `update event_delivery_state set published_at = now() where published_at is null`)
 	w.exec(t, `update delivery_intents set state = 'failed', settled_at = now() where state = 'pending'`)
-	w.exec(t, `delete from comment_thread_follows`)
 	// A comment also goes to each session that has written in its thread, so orders that shared one would each
 	// send to the sessions of all orders before them.
 	w.root = uuid.NewString()
 	w.exec(t, `insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'The thread.')`, w.root, relayIssue)
-	w.exec(t, `insert into comment_thread_follows (comment_id, session_id, follows) select $1, unnest($2::text[]), true`, w.root, func() []string {
-		if o.reader == aFollows {
-			return []string{w.a, w.f}
-		}
-		return []string{w.f}
-	}())
+	follows := []storetest.ThreadFollow{{Root: w.root, Session: w.f, Follows: true}}
+	if o.reader == aFollows {
+		follows = append(follows, storetest.ThreadFollow{Root: w.root, Session: w.a, Follows: true})
+	}
+	storetest.FollowThreads(t, w.database, follows...)
 	w.exec(t, `update issues set route = case when $1 then $2 end where key = $3`, o.reader == aHoldsRoute, "role:"+w.route, relayIssue)
 	var post string
 	created := "comment.created"
 	switch o.reader {
 	case carriedMessage:
-		post = w.baseMessageTo(t, "role:"+w.role, model.Message{IssueKey: new(relayIssue), Body: "For the role."}, nil)
+		post = w.baseMessageTo(t, "role:"+w.role, model.Message{IssueKey: new(relayIssue), Body: "For the role."})
 		created = "message.created"
 	case noCopies:
 		post = createdID(t, o.String(), dispatchAs(t, w.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",

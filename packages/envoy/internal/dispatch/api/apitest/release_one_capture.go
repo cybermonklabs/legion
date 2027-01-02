@@ -20,6 +20,8 @@ import (
 
 const ReleaseOneFramesFixture = "../../../../../cmd/listener/testdata/release_one_direct_post_frames.json"
 
+const DirectReplyAnswersFixture = "../../../../../../contracts/fixtures/no_route_answers.json"
+
 const (
 	FrameDirectPost        = "direct post"
 	FrameDirectReply       = "reply in a direct conversation"
@@ -44,8 +46,6 @@ const (
 	ReleaseOneProject     = "REL"
 	ReleaseOneDaemonToken = "release-one-daemon"
 )
-
-const BaseWriteMarker = "/* a base process's write */"
 
 type SendLog struct {
 	Url string
@@ -87,6 +87,11 @@ func NewSendLog(t *testing.T, upstream string) *SendLog {
 	return l
 }
 
+type FixtureFrame struct {
+	Kind  string          `json:"kind"`
+	Frame json.RawMessage `json:"frame"`
+}
+
 type CapturedFrame struct {
 	To    string          `json:"-"`
 	Raw   json.RawMessage `json:"-"`
@@ -111,21 +116,7 @@ func (frame CapturedFrame) Post() string {
 
 const ReleaseOneUUID = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
 
-const EmbedQueueColumns = `{embedding,model,embedded_hash,embedded_at,attempt_count,confirmed_failures,next_attempt_at,pending_since,dead,dead_model}`
-
 var AuditedRows = map[string]struct{ Post, Of string }{
-	"messages":                       {Post: `$1->>'id'`},
-	"message_deliveries":             {Post: `$1->>'message_id'`},
-	"message_blocks":                 {Post: `$1->>'message_id'`},
-	"message_block_state":            {Post: `$1->>'message_id'`},
-	"message_block_refs":             {Post: `$1->>'message_id'`},
-	"message_send_request_keys":      {Post: `$1->>'message_id'`},
-	"user_agent_thread_dismissed":    {Post: `$1->>'message_id'`},
-	"post_body_history":              {Post: `$1->>'message_id'`, Of: `$1->>'message_id' is not null`},
-	"going_request_posts":            {Post: `$1->>'message_id'`, Of: `$1->>'message_id' is not null`},
-	"item_person_mentions":           {Post: `$1->>'message_id'`, Of: `$1->>'message_id' is not null`},
-	"ask_rewrites":                   {Post: `$1->>'question_message'`, Of: `$1->>'question_message' is not null`},
-	"outbox_role_undelivered_notes":  {Post: `$1->>'message_id'`, Of: `$1->>'message_id' is not null`},
 	"request_keys":                   {Post: `$1->'recovery'->>'message_id'`, Of: `coalesce($1->'recovery' ? 'message_id', false)`},
 	"kept_delivery_expiries":         {Post: `$1->>'post_id'`, Of: `$1->>'post_kind' = 'message'`},
 	"embeddings":                     {Post: `$1->>'id'`, Of: `$1->>'kind' in ('message_block', 'message')`},

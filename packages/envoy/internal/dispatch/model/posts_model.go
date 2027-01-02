@@ -97,8 +97,8 @@ func MessageIdempotencyKey(messageID, mode string) string {
 	return messageID + ":" + mode
 }
 
-// DeliveryClaimLapse is the lease on a pending delivery attempt (a comment_deliveries or
-// message_deliveries row): a sender's claim older than this was left by a sender that never came
+// DeliveryClaimLapse is the lease on a pending delivery attempt (a
+// comment_deliveries row): a sender's claim older than this was left by a sender that never came
 // back, since a send is bounded by the listener client's own window and the short transaction that
 // records its outcome. The API's writers and claim transactions, its relay, and the outbox's
 // mention rule read it through the delivery predicates below, so they agree on it: each predicate
@@ -130,7 +130,7 @@ var DeliveryClaimLapseInterval = fmt.Sprintf(
 // (outbox.decidePostIntentCopy), a later attempt that took the comment supersedes an earlier one
 // (MentionAttemptDeliveredLaterSQL), the delivery sweep resumes neither and settles neither
 // failed, the session's answers list holds both (sessionanswers.query), and the session may
-// accept either as its own turn (api.acceptDelivery).
+// accept either as its own turn (conversations.acceptDelivery).
 const (
 	DeliveryStatePending = "pending"
 	DeliveryStateSent    = "sent"
@@ -171,7 +171,7 @@ var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + Deli
 // claim the row carried before it, param among them. A claim inside the lease after param is
 // therefore its holder's own, whether or not param is still live. The delivery sweep's settle of
 // a superseded attempt reads it beside DeliveryClaimFreeSQL (supersedeCommentDelivery in
-// internal/dispatch/api), with the claim it recorded as param.
+// internal/dispatch/api/conversations), with the claim it recorded as param.
 func DeliveryClaimSinceSQL(param string) string {
 	return `(claimed_at >= ` + param + ` and claimed_at < ` + param + ` + ` + DeliveryClaimLapseInterval + `)`
 }
@@ -191,7 +191,7 @@ func mentionLaterAttemptOfSQL(comment, target, attempt, condition string) string
 // retry from the card opens a later attempt beside this one, and a retry recorded failed is an
 // outcome unknown rather than one that delivered nothing: a receipt timeout says the message may
 // already have been delivered (contracts.ReceiptTimeoutCause), and a reply callback can fail an
-// attempt whose frame the session plainly received (replyComment in internal/dispatch/api). The
+// attempt whose frame the session plainly received (replyComment in internal/dispatch/api/conversations). The
 // mention is this attempt's to send again all the same - the sweep owes it
 // (OwedMentionAttemptSQL), a sender bound to it sends it, and the outbox waits on it as the
 // mention's (MentionAttemptIsTheMentionsSQL) - because the comment may have reached nobody.
@@ -199,7 +199,7 @@ func mentionLaterAttemptOfSQL(comment, target, attempt, condition string) string
 // later attempt that delivered the comment takes the send over for good
 // (MentionAttemptDeliveredLaterSQL); while a later attempt is still pending neither is settled,
 // and the attempt it overtook is left pending for whichever of the two outcomes follows
-// (claimCommentDeliveryAttempt in internal/dispatch/api).
+// (claimCommentDeliveryAttempt in internal/dispatch/api/conversations).
 func MentionAttemptStandsSQL(row string) string {
 	return `(not ` + mentionLaterAttemptSQL(row, `later.state <> 'failed'`) + `)`
 }
@@ -208,8 +208,8 @@ func MentionAttemptStandsSQL(row string) string {
 // listener took a later attempt of its (comment, target) - sent, or queued for a session that is
 // not running: that attempt handed the recipient the comment, so this one is superseded and
 // nothing may send it. Whichever of the two senders comes second settles it
-// (supersedeCommentDelivery in internal/dispatch/api), and the delivery sweep settles every such
-// attempt left pending and claim-free (settleSupersededMentions), so none stays pending for good.
+// (supersedeCommentDelivery in internal/dispatch/api/conversations), and the delivery sweep settles every such
+// attempt left pending and claim-free (SettleSupersededMentions), so none stays pending for good.
 func MentionAttemptDeliveredLaterSQL(row string) string {
 	return MentionDeliveredAfterSQL(row+`.comment_id`, row+`.target`, row+`.attempt`)
 }
@@ -264,12 +264,12 @@ func OwedMentionAttemptSQL(row string) string {
 // overtaken by a later attempt of the same target that did not fail (MentionAttemptStandsSQL), and claimed by
 // nobody within DeliveryClaimLapse. The delivery sweep sends no such attempt; it settles the overtaken
 // ones superseded once that later attempt has been sent (MentionAttemptDeliveredLaterSQL,
-// settleSupersededMentions in internal/dispatch/api), and leaves the ones past that limit. The
+// SettleSupersededMentions in internal/dispatch/api/conversations), and leaves the ones past that limit. The
 // outbox holds no copy of a comment's edit back for such an attempt (decideUndecidedCopy), and none
 // for one of a role whose holder it cannot read (copyWaitsForIntentAttempt).
 //
 // Reading abandoned is not final. The attempt a lane stood down from while a Retry of its mention
-// was in flight (claimCommentDeliveryAttempt in internal/dispatch/api) is claim-free and
+// was in flight (claimCommentDeliveryAttempt in internal/dispatch/api/conversations) is claim-free and
 // overtaken, so it reads abandoned for as long as that Retry stays pending; once the Retry fails
 // the attempt stands again and is the sweep's to send (OwedMentionAttemptSQL).
 func MentionAbandonedSQL(row string) string {
@@ -490,11 +490,11 @@ type MessageDelivery struct {
 
 const connectedOnlyMark = "connected_only"
 
-// ConnectedOnlySQL reads message_deliveries.connected_only as a bool, for a select list or a
+// ConnectedOnlySQL reads comment_deliveries.connected_only as a bool, for a select list or a
 // returning clause over that table.
 const ConnectedOnlySQL = "(connected_only is not null)"
 
-// ConnectedOnlyColumn is the message_deliveries.connected_only value a send that asked
+// ConnectedOnlyColumn is the comment_deliveries.connected_only value a send that asked
 // connectedOnly stores: connectedOnlyMark, or null.
 func ConnectedOnlyColumn(connectedOnly bool) *string {
 	if !connectedOnly {

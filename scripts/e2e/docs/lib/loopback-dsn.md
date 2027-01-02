@@ -7,7 +7,7 @@ The call sites are grouped by how they pass the DSN:
 
 - With the DSN itself, through `require_loopback_dsn` or `run_database_url`:
   [`plan-pointer-drive.sh`](../plan-pointer-drive.md#plan-pointer-drivesh), [`verification-results.sh`](../verification-results.md#verification-resultssh), [`typed-block-parity.sh`](../typed-block-parity.md#typed-block-paritysh), [`answers-cursor.sh`](../answers-cursor.md#answers-cursorsh), [`clean-session-stop-tmux.sh`](../clean-session-stop-tmux.md#clean-session-stop-tmuxsh), [`envoy-session-states.sh`](../envoy-session-states.md#envoy-session-statessh), [`dispatch-broker.sh`](../dispatch-broker.md#dispatch-brokersh), [`dispatch-unreadable-rows.sh`](../dispatch-unreadable-rows.md#dispatch-unreadable-rowssh), [`check-states-publish.sh`](../check-states-publish.md#check-states-publishsh), [`architecture-kinds.sh`](../architecture-kinds.md#architecture-kindssh) and [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh).
-  `lib/two-builds.sh` reads `DATABASE_URL` once for `dispatch-historical-search-two-builds.sh` and `dispatch-references-two-builds.sh`.
+  `lib/two-builds.sh` reads `DATABASE_URL` once for `dispatch-references-two-builds.sh`.
 
 - With the variable's name, through `require_loopback_env`:
   [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)'s `prerequisites` check reads `LEGION_TEST_PG_DSN` for every entry script that sources it.
@@ -44,7 +44,7 @@ require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the d
 
 A shared harness checks the DSN for every proof, even if the entry script already checked it.
 [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) checks `LEGION_TEST_PG_DSN` with `require_loopback_env` in `prerequisites`.
-[`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) checks `DATABASE_URL` once for each two-builds proof.
+[`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) checks `DATABASE_URL` once for its proof.
 An entry script must check the DSN before any build, extraction or installation that precedes the shared harness's run.
 [`approved-version-news.sh`](../approved-version-news.md#approved-version-newssh)'s `arguments` check and [`busy-relaunch-delivery.sh`](../busy-relaunch-delivery.md#busy-relaunch-deliverysh)'s negative control do this.
 Both use the same guard, so an invalid DSN fails before that work starts.
@@ -63,7 +63,7 @@ A caller clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` before its first c
 psql reads `PGHOSTADDR`, and `PGSERVICE` with `PGSERVICEFILE` name an entry of `~/.pg_service.conf` that can set `hostaddr`.
 Measured with an exported entry that sets `hostaddr=127.0.0.2`: psql connected to 127.0.0.2, and the helper printed `127.0.0.1` for the same DSN.
 Each call site drops the three before its first connection: in the sweep of the environment it does not inherit, or in an `unset` of its own.
-[`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) does it for `dispatch-historical-search-two-builds.sh` and `dispatch-references-two-builds.sh`, and [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) in `prerequisites`, before its own call.
+[`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) does it for `dispatch-references-two-builds.sh`, and [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh) in `prerequisites`, before its own call.
 [`lib/hnsw-freeze.sh`](./hnsw-freeze.md) also clears all three before its guard call.
 An entry script that checks the DSN before a shared harness must also unset them before that check.
 [`composed-workflows.sh`](../composed-workflows.md#composed-workflowssh) does this, and [`write-counts.sh`](../write-counts.md#write-countssh) and [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh) unset all three before their own calls.
@@ -171,9 +171,9 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
 - `empty_public_schema URL`
 
   drops every table, view, sequence, routine and type of the `public` schema of the database URL names, and keeps the extensions that schema holds.
-  A sequence no column owns, such as `merge_window_queue_requests` of `20261129073743_pull_request_window_facts.up.sql`, outlives the tables, and a migration that creates it again on a database emptied without it would fail on it.
+  A sequence no column owns, such as `merge_window_queue_requests`, outlives the tables, and a migration that creates it again on a database emptied without it would fail on it.
   It returns the status of its `psql`, so the caller ends the run in its own words (`|| fail "could not empty the database's public schema"`).
-  The cluster's master role installs `vector` (`0072_embeddings_core.up.sql` takes it as given with `create extension if not exists`), and the role a run connects as need not be that role.
+  The cluster's master role installs `vector` (the baseline takes it as given with `create extension if not exists`), and the role a run connects as need not be that role.
   A `drop schema public cascade` would remove `vector` with the schema and leave a database no build can migrate.
   A Legion pod's test server is one such case: every database made from its `template1` holds `vector`, and its login may not create it again.
   Its callers include [`verification-results.sh`](../verification-results.md#verification-resultssh), [`typed-block-parity.sh`](../typed-block-parity.md#typed-block-paritysh), [`answers-cursor.sh`](../answers-cursor.md#answers-cursorsh), [`check-states-publish.sh`](../check-states-publish.md#check-states-publishsh), [`architecture-kinds.sh`](../architecture-kinds.md#architecture-kindssh) and [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh)'s `two_builds_reset_database`.

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -51,26 +53,26 @@ func TestTheKeyFillPlacesASessionByItsEarliestNotedEntry(t *testing.T) {
 		want  map[string]string
 	}{
 		{"every step", func(fills []keyFill) []keyFill { return fills }, map[string]string{
-			"noted third":             "SEEDB broker - {SEEDB}",
-			"noted two":               "SEEDB broker - {SEEDA,SEEDB}",
-			"noted a gone one first":  "SEEDA broker - {GONE,SEEDA}",
-			"noted a gone one alone":  "- - - {GONE}",
-			"listed by other tokens":  "- - - {SEEDB}",
-			"placed by a later use":   "SEEDA broker - {SEEDA,SEEDB}",
-			"message of noted third":  "SEEDB",
-			"message of other tokens": "-",
+			"noted third":            "SEEDB broker - {SEEDB}",
+			"noted two":              "SEEDB broker - {SEEDA,SEEDB}",
+			"noted a gone one first": "SEEDA broker - {GONE,SEEDA}",
+			"noted a gone one alone": "- - - {GONE}",
+			"listed by other tokens": "- - - {SEEDB}",
+			"placed by a later use":  "SEEDA broker - {SEEDA,SEEDB}",
+			"post of noted third":    "SEEDB",
+			"post of other tokens":   "-",
 		}},
 		{"control: without the step", func(fills []keyFill) []keyFill {
 			return slices.DeleteFunc(fills, func(fill keyFill) bool { return fill.places != "" })
 		}, map[string]string{
-			"noted third":             "- - - {SEEDB}",
-			"noted two":               "- - - {SEEDA,SEEDB}",
-			"noted a gone one first":  "- - - {GONE,SEEDA}",
-			"noted a gone one alone":  "- - - {GONE}",
-			"listed by other tokens":  "- - - {SEEDB}",
-			"placed by a later use":   "SEEDA broker - {SEEDA,SEEDB}",
-			"message of noted third":  "-",
-			"message of other tokens": "-",
+			"noted third":            "- - - {SEEDB}",
+			"noted two":              "- - - {SEEDA,SEEDB}",
+			"noted a gone one first": "- - - {GONE,SEEDA}",
+			"noted a gone one alone": "- - - {GONE}",
+			"listed by other tokens": "- - - {SEEDB}",
+			"placed by a later use":  "SEEDA broker - {SEEDA,SEEDB}",
+			"post of noted third":    "-",
+			"post of other tokens":   "-",
 		}},
 	} {
 		t.Run(fill.name, func(t *testing.T) {
@@ -86,12 +88,12 @@ func TestTheKeyFillPlacesASessionByItsEarliestNotedEntry(t *testing.T) {
 			plantEntries(t, database, "placed by a later use", "SEEDB")
 			changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values
 				('listed by other tokens', null, null, '{SEEDB}'), ('placed by a later use', 'SEEDA', true, '{SEEDA}')`)
-			messages := map[string]string{
-				"message of noted third":  "9f000000-0000-4000-8000-000000000001",
-				"message of other tokens": "9f000000-0000-4000-8000-000000000002",
+			posts := map[string]string{
+				"post of noted third":  "9f000000-0000-4000-8000-000000000001",
+				"post of other tokens": "9f000000-0000-4000-8000-000000000002",
 			}
-			for name, session := range map[string]string{"message of noted third": "noted third", "message of other tokens": "listed by other tokens"} {
-				plant(t, database, "messages", map[string]any{"id": messages[name], "target": "session:s-reader", "body": "a direct message",
+			for name, session := range map[string]string{"post of noted third": "noted third", "post of other tokens": "listed by other tokens"} {
+				plant(t, database, "comments", map[string]any{"id": posts[name], "direct_session_id": "s-reader", "body": "a direct post",
 					"author": map[string]any{"kind": "session", "id": session}})
 			}
 
@@ -99,8 +101,8 @@ func TestTheKeyFillPlacesASessionByItsEarliestNotedEntry(t *testing.T) {
 				t.Fatalf("fill the keys: %v", err)
 			}
 			for name, want := range fill.want {
-				if id, message := messages[name]; message {
-					contentWant(t, database, `select coalesce(project_key, '-') from messages where id = '`+id+`'`, want)
+				if id, post := posts[name]; post {
+					contentWant(t, database, `select coalesce(project_key, '-') from comments where id = '`+id+`'`, want)
 				} else if held := readSessionRow(t, database, name); held != want {
 					t.Errorf("the session %q holds %q, want %q", name, held, want)
 				}
@@ -256,7 +258,7 @@ func TestTheKeyFillLogsHowManySessionsStayWithoutAProject(t *testing.T) {
 	}
 }
 
-// TestASourceIsFilledAfterTheOldSessionThatItsProjectComesFrom: the control fills the message alone. An address that no
+// TestASourceIsFilledAfterTheOldSessionThatItsProjectComesFrom: the control fills the post alone. An address that no
 // session wrote from gets no row, and a comment that its issue places looks for no session.
 func TestASourceIsFilledAfterTheOldSessionThatItsProjectComesFrom(t *testing.T) {
 	t.Parallel()
@@ -267,23 +269,23 @@ func TestASourceIsFilledAfterTheOldSessionThatItsProjectComesFrom(t *testing.T) 
 		plantEntries(t, database, session, "", "SEEDB")
 	}
 	for _, id := range []string{copied, alone} {
-		plant(t, database, "messages", map[string]any{"id": id, "target": "session:s-none", "body": "a direct message",
+		plant(t, database, "comments", map[string]any{"id": id, "direct_session_id": "s-none", "body": "a direct post",
 			"author": map[string]any{"kind": "session", "id": "old writer"}})
 	}
 	plant(t, database, "comments", map[string]any{"id": comment, "issue_key": "KEYCASE-1", "body": "on an issue",
 		"author": map[string]any{"kind": "session", "id": "old commenter"}})
-	if err := database.fillSource(t.Context(), sourceRow{table: "messages", id: alone}); err != nil {
+	if err := database.fillSource(t.Context(), sourceRow{table: "comments", id: alone}); err != nil {
 		t.Fatal(err)
 	}
-	contentWant(t, database, `select coalesce(project_key, '-') || ' ' || owner from messages where id = '`+alone+`'`, "- session:old writer")
+	contentWant(t, database, `select coalesce(project_key, '-') || ' ' || owner from comments where id = '`+alone+`'`, "- session:old writer")
 
-	got, err := database.FillSources(t.Context(), []displaymodel.SearchProtection{oldSource("messages", copied), oldSource("comments", comment)})
+	got, err := database.FillSources(t.Context(), []displaymodel.SearchProtection{oldSource("comments", copied), oldSource("comments", comment)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for index, want := range []string{"SEEDB", "SEEDA"} {
 		if got[index].Unfilled || got[index].Project == nil || *got[index].Project != want {
-			t.Errorf("the source in %s = %+v, want the project %s", got[index].Table, got[index], want)
+			t.Errorf("the source %d in %s = %+v, want the project %s", index, got[index].Table, got[index], want)
 		}
 	}
 	contentWant(t, database, `select string_agg(id || ' ' || coalesce(project_key, '-'), ', ') from agent_sessions`, "old writer SEEDB")

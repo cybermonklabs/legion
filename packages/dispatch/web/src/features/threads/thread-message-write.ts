@@ -1,6 +1,6 @@
 import { myRepliesKey } from "../../api/queries";
 import { type Shape, shape } from "../writes/tab-storage";
-import { defineWriteKind } from "../writes/write-store";
+import { defineWriteKind } from "../writes/write-kind";
 
 export interface ThreadMessage {
   readonly issueKey: string;

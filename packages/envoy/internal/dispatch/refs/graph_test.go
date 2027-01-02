@@ -30,8 +30,9 @@ import (
 // code by a throwaway test that called the function through a Queryer recording the text it sent
 // and the arguments it bound, and each is held here letter for letter as b459fa923705 wrote it, as
 // mainClosureQuery is: a text built from the package's own fragments would move with them, and main
-// and the head would then agree however the head's statement changed. The ids a capture bound are
-// not in any text: every statement binds them.
+// and the head would then agree however the head's statement changed. Each text leaves out what main
+// read of a message's own tables, its block links and its replies, since a message is a comment and no
+// such row is stored. The ids a capture bound are not in any text: every statement binds them.
 
 // mainEdgesInDocument is readEdgeRows' in read of a document by its ref_key, Query{Direction:
 // "in", Kind: "artifact", WholeDocuments: false, ExcludeKinds: ["part_of"]}: the Query
@@ -43,9 +44,7 @@ const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, sour
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
-		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id))))
 			union all
@@ -54,9 +53,7 @@ const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, sour
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
-		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($3)) order by created_at desc, kind, other_kind, other_id, at_block`
@@ -90,27 +87,23 @@ const mainEdgesInWholeDocument = `select kind, other_kind, other_id, created_at,
 // Kind: "message", ExcludeKinds: ["part_of"]}: the Query GET /api/v1/references?to=<message>
 // sends with no ?kind=, which the issue page's Referenced by panel and `dispatch read` read. It
 // binds $1 the kind "message", $2 the message's id, $3 the same id, which the statement casts to
-// the uuid the message's blocks are keyed by, and $4 the excluded kinds.
+// the uuid the blocks of its comment are keyed by, each read under the message's name, and $4 the
+// excluded kinds.
 const mainEdgesInMessage = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
-		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'message' and g.from_id in (
-		select r.id::text from messages r where r.replies_to_block in (select b.node_id from message_blocks b where b.message_id = $3::uuid and b.position is not null)))
+		and b.ask_id::text = g.from_id))))
 			union all
 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
-			from graph_edges g where g.to_kind = 'message_block' and g.to_id in (select b.node_id from message_blocks b where b.message_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = 'message_block' and g.to_id in (select 'message/' || substr(b.node_id, 9) from comment_blocks b where b.comment_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
-		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) order by created_at desc, kind, other_kind, other_id, at_block`
@@ -126,9 +119,7 @@ const mainEdgesInComment = `select kind, other_kind, other_id, created_at, sourc
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
-		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'comment' and g.from_id in (
 		select r.id::text from comments r where r.replies_to_block in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null)))
@@ -138,9 +129,7 @@ const mainEdgesInComment = `select kind, other_kind, other_id, created_at, sourc
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
-		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) and not (kind = 'answers' and exists (select 1 from comments c where c.id::text = other_id and (c.reply_to::text = $2 or c.replies_to_block in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null)))) order by created_at desc, kind, other_kind, other_id, at_block`
@@ -156,9 +145,7 @@ const mainEdgesInAsk = `select kind, other_kind, other_id, created_at, source_se
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
-		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'comment' and g.from_id in (
 		select r.id::text from comments r where r.replies_to_block in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null)))
@@ -168,9 +155,7 @@ const mainEdgesInAsk = `select kind, other_kind, other_id, created_at, source_se
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
-		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true order by created_at desc, kind, other_kind, other_id, at_block`
@@ -186,9 +171,7 @@ const mainEdgesInAskPanel = `select kind, other_kind, other_id, created_at, sour
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
-		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))) and not (g.kind = 'replies_to' and g.from_kind = 'comment' and g.from_id in (
 		select r.id::text from comments r where r.replies_to_block in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null)))
@@ -198,9 +181,7 @@ const mainEdgesInAskPanel = `select kind, other_kind, other_id, created_at, sour
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
-		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true and not (kind = any($4)) order by created_at desc, kind, other_kind, other_id, at_block`
@@ -219,9 +200,7 @@ const mainEdgesInIssue = `select kind, other_kind, other_id, created_at, source_
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.comment_id::text = g.from_id)) or (g.from_kind = 'message' and exists (
-		select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
-		and b.message_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
+		and b.comment_id::text = g.from_id)) or (g.from_kind = 'ask' and exists (
 		select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true order by created_at desc, kind, other_kind, other_id, at_block`
@@ -465,12 +444,12 @@ var edgesPlanSettings = [2]struct {
 // edgesLinkTables are the tables that store a link, and edgesBlockTables the tables of the blocks
 // a link starts or ends at: the list "The link tables the plan rule and the count judge" of the
 // plan of this change, with edgesReplyTables, the table of the replies that can name a block of
-// each kind: a comment answers a comment's block and an ask's part, a message a message's block,
-// and nothing answers a document's block.
+// each kind: a comment answers a comment's block and an ask's part, and nothing answers a
+// document's block or names a message's.
 var (
-	edgesLinkTables  = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs"}
-	edgesBlockTables = []string{"document_blocks", "ask_blocks", "comment_blocks", "message_blocks"}
-	edgesReplyTables = map[string]string{"ask_block": "comments", "comment_block": "comments", "message_block": "messages"}
+	edgesLinkTables  = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs"}
+	edgesBlockTables = []string{"document_blocks", "ask_blocks", "comment_blocks"}
+	edgesReplyTables = map[string]string{"ask_block": "comments", "comment_block": "comments"}
 )
 
 // edgesSourceColumns names, for each link table, the column that keys the item its links start
@@ -481,13 +460,12 @@ var edgesSourceColumns = map[string]*regexp.Regexp{
 	"block_refs":         namesSourceDocument,
 	"ask_block_refs":     regexp.MustCompile(`\bask_id\b`),
 	"comment_block_refs": regexp.MustCompile(`\bcomment_id\b`),
-	"message_block_refs": regexp.MustCompile(`\bmessage_id\b`),
 }
 
-// edgesReplyIndexes are the indexes that key comments and messages by the block a reply names
-// (migration 0142). Each is partial on replies_to_block is not null, so a scan through one tests
-// replies_to_block though it may print no condition: the index's predicate holds it.
-var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_to_block"}
+// edgesReplyIndexes are the indexes that key comments by the block a reply names (migration 0142).
+// Each is partial on replies_to_block is not null, so a scan through one tests replies_to_block
+// though it may print no condition: the index's predicate holds it.
+var edgesReplyIndexes = []string{"comments_replies_to_block"}
 
 // An Index Cond keys a column when one of its comparisons has that column on the left, which is
 // where the plan writes an index's column, alone or under the scan's alias, each comparison in
@@ -630,29 +608,31 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
 	want, _ := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
-	answered := map[edgeKey]bool{}
-	for _, key := range want {
-		answered[key] = true
-	}
-	for _, key := range read.listed {
-		if !answered[key] {
-			t.Errorf("main's statement does not list %s, which the fixture wrote for it to list, so the fixture decides nothing of that row", key)
-		}
-	}
-	for _, key := range read.hidden {
-		if answered[key] {
-			t.Errorf("main's statement lists %s, which the fixture wrote as a row no read lists", key)
-		}
-	}
-	want = releaseOneRows(want)
 	if twin, args, ok := commentTwinRead(read); ok {
 		for index := range want {
 			want[index].atBlock = commentSpelling(want[index].atBlock)
 		}
 		twinRows, _ := edgeStatementRows(t, q, recordedStatement{sql: twin, args: args})
-		want = append(want, releaseOneRows(twinRows)...)
+		want = append(want, twinRows...)
 		slices.SortFunc(want, inStatementOrder)
 	}
+	answered := map[edgeKey]bool{}
+	for _, key := range want {
+		answered[key] = true
+	}
+	for _, key := range read.listed {
+		key.atBlock = commentSpelling(key.atBlock)
+		if !answered[key] {
+			t.Errorf("main's statement does not list %s, which the fixture wrote for it to list, so the fixture decides nothing of that row", key)
+		}
+	}
+	for _, key := range read.hidden {
+		key.atBlock = commentSpelling(key.atBlock)
+		if answered[key] {
+			t.Errorf("main's statement lists %s, which the fixture wrote as a row no read lists", key)
+		}
+	}
+	want = releaseOneRows(want)
 	got, kinds := edgeStatementRows(t, q, read.statement)
 	if !slices.Equal(got, want) {
 		t.Errorf("the in statement answered %d rows that are not main's %d, in order: %s", len(got), len(want), edgeRowsDifference(got, want))
@@ -743,10 +723,10 @@ func edgeRowsDifference(got, want []edgeKey) string {
 // or a scan with no Index Cond, the two forms a read of the whole table takes; a read of a
 // source's block by its item and its block id is keyed. No read of a blocks table is an input of
 // a hash join unless it is an index probe (isIndexProbe): a hash join reads each of its inputs
-// whole, once. And every scan of comments or messages that tests replies_to_block, in a condition
-// or through an index whose predicate holds it, reads by replies_to_block in its Index Cond (D11 of
-// the plan of this change): the reply arms read the replies to the node's blocks through
-// comments_replies_to_block and messages_replies_to_block.
+// whole, once. And every scan of comments that tests replies_to_block, in a condition or through an
+// index whose predicate holds it, reads by replies_to_block in its Index Cond (D11 of the plan of
+// this change): the reply arms read the replies to the node's blocks through
+// comments_replies_to_block.
 func requireKeyedReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawMessage) {
 	t.Helper()
 	failed := false
@@ -818,22 +798,20 @@ func requireKeyedReads(t *testing.T, keys *explaintest.IndexKeys, plan json.RawM
 		}
 	}
 	for _, node := range nodes {
-		if (node.Relation != "comments" && node.Relation != "messages") || node.Type == "Bitmap Heap Scan" || node.Loops == 0 {
+		if node.Relation != "comments" || node.Type == "Bitmap Heap Scan" || node.Loops == 0 {
 			continue
 		}
 		repliesKeyed(node.String(), node.Loops, node.Rows, []string{node.Index}, node.IndexCond, node.Filter, node.RecheckCond)
 	}
-	for _, relation := range []string{"comments", "messages"} {
-		for _, scan := range explaintest.BitmapHeapScans(t, plan, relation) {
-			if scan.Scan.Loops == 0 {
-				continue
-			}
-			indexes, conds := make([]string, 0, len(scan.BitmapIndexScans)), make([]string, 0, len(scan.BitmapIndexScans))
-			for _, index := range scan.BitmapIndexScans {
-				indexes, conds = append(indexes, index.Index), append(conds, index.IndexCond)
-			}
-			repliesKeyed(scan.Scan.String(), scan.Scan.Loops, scan.Scan.Rows, indexes, strings.Join(conds, " AND "), scan.Scan.Filter, scan.Scan.RecheckCond)
+	for _, scan := range explaintest.BitmapHeapScans(t, plan, "comments") {
+		if scan.Scan.Loops == 0 {
+			continue
 		}
+		indexes, conds := make([]string, 0, len(scan.BitmapIndexScans)), make([]string, 0, len(scan.BitmapIndexScans))
+		for _, index := range scan.BitmapIndexScans {
+			indexes, conds = append(indexes, index.Index), append(conds, index.IndexCond)
+		}
+		repliesKeyed(scan.Scan.String(), scan.Scan.Loops, scan.Scan.Rows, indexes, strings.Join(conds, " AND "), scan.Scan.Filter, scan.Scan.RecheckCond)
 	}
 	if failed {
 		t.Logf("the plan's scans:%s", planScans(t, plan))
@@ -1002,7 +980,11 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 		item := ItemKind(query.Kind)
 		tables := testTables(t, item)
 		blockKind = item.BlockKind()
-		blocks = `select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = $4::uuid and b.position is not null`
+		node := "b.node_id"
+		if item == ItemMessage {
+			node = "'message/' || substr(b.node_id, 9)"
+		}
+		blocks = `select ` + node + ` from ` + tables.blocks + ` b where b.` + tables.item + ` = $4::uuid and b.position is not null`
 	}
 	counts := make(map[string]int, len(edgesLinkTables))
 	for _, table := range edgesLinkTables {
@@ -1163,9 +1145,8 @@ func requireBlockRefsTargetIndex(t *testing.T, q store.Queryer) {
 }
 
 // blockLinkCounts is, for each table that stores a link that can end at a block (each link table,
-// and comments and messages, whose replies_to_block names a block), how many links of it the
-// fixture holds into the blocks of subject, current or not, and how many into other blocks of the
-// same kind.
+// and comments, whose replies_to_block names a block), how many links of it the fixture holds into
+// the blocks of subject, current or not, and how many into other blocks of the same kind.
 func blockLinkCounts(t *testing.T, q store.Queryer, subject edgesSubject) map[string][2]int {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
@@ -1175,11 +1156,9 @@ func blockLinkCounts(t *testing.T, q store.Queryer, subject edgesSubject) map[st
 			union all select 'block_refs', to_id from block_refs where to_kind = $1
 			union all select 'ask_block_refs', to_id from ask_block_refs where to_kind = $1
 			union all select 'comment_block_refs', to_id from comment_block_refs where to_kind = $1
-			union all select 'message_block_refs', to_id from message_block_refs where to_kind = $1
 			union all select 'comments', replies_to_block from comments
 			where replies_to_block is not null
 			and $1 = case when replies_to_block like 'ask/%' then 'ask_block' else 'comment_block' end
-			union all select 'messages', replies_to_block from messages where replies_to_block is not null and $1 = 'message_block'
 		) links (link, to_id)
 		group by link`, subject.blockKind, []string{subject.blocks[0], subject.blocks[1], subject.gone})
 	if err != nil {
@@ -1235,19 +1214,16 @@ var edgesFixtureTables = []copyTable{
 	{name: "artifacts", columns: []string{"id", "issue_key", "project_key", "slug", "name", "kind", "ref_key", "created_by", "created_at"}},
 	{name: "asks", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "question", "created_at"}},
 	{name: "ask_followers", columns: []string{"ask_id", "session_id", "since"}},
-	{name: "comments", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "body", "reply_to", "answers", "ask_id", "replies_to_block", "created_at"}},
-	{name: "messages", columns: []string{"id", "issue_key", "author", "body", "in_reply_to", "replies_to_block", "created_at"}},
+	{name: "comments", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "body", "reply_to", "answers", "ask_id", "replies_to_block", "created_at", "moved"}},
 	{name: "document_blocks", columns: []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at", "created_at"}},
 	{name: "ask_blocks", columns: []string{"ask_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_revision", "changed_at", "removed_at", "created_at"}},
 	{name: "comment_blocks", columns: []string{"comment_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_revision", "changed_at", "removed_at", "created_at"}},
-	{name: "message_blocks", columns: []string{"message_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_at", "removed_at", "created_at"}},
 	{name: "refs", columns: []string{"from_kind", "from_id", "to_kind", "to_id", "kind", "created_at"}},
 	{name: "graph_nodes", columns: []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event"}},
 	{name: "block_refs", columns: []string{"artifact_id", "block_id", "from_node", "to_kind", "to_id", "kind", "to_types", "created_version", "created_at", "node_kind", "node_address"}},
 	{name: "graph_tuples", columns: []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event", "legacy_source_seq", "asserted"}},
 	{name: "ask_block_refs", columns: []string{"ask_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at"}},
 	{name: "comment_block_refs", columns: []string{"comment_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at"}},
-	{name: "message_block_refs", columns: []string{"message_id", "block_id", "from_node", "to_kind", "to_id", "kind", "created_at"}},
 }
 
 // newEdgesFixture writes the fixture in bulk (loadFixture), a COPY for each table.
@@ -1352,8 +1328,8 @@ func (w *edgesFixtureWriter) documentBlock(document edgesDocument, blockID, bloc
 // time: its owner, an issue or (an ask's, a comment's) a document; the document it is anchored
 // to; and, for a reply, what it answers.
 type edgesItem struct {
-	issue, artifact, anchor                          *string
-	replyTo, answers, ask, inReplyTo, repliesToBlock *string
+	issue, artifact, anchor               *string
+	replyTo, answers, ask, repliesToBlock *string
 }
 
 func (w *edgesFixtureWriter) item(kind ItemKind, item edgesItem) (string, time.Time) {
@@ -1361,29 +1337,24 @@ func (w *edgesFixtureWriter) item(kind ItemKind, item edgesItem) (string, time.T
 	switch kind {
 	case ItemAsk:
 		w.add("asks", id, item.issue, item.artifact, item.anchor, edgesFixtureActor, "Which?", at)
-	case ItemComment:
-		w.add("comments", id, item.issue, item.artifact, item.anchor, edgesFixtureActor, "A comment.", item.replyTo, item.answers, item.ask, item.repliesToBlock, at)
-	case ItemMessage:
-		w.add("messages", id, item.issue, edgesFixtureActor, "A message.", item.inReplyTo, item.repliesToBlock, at)
+	case ItemComment, ItemMessage:
+		w.add("comments", id, item.issue, item.artifact, item.anchor, edgesFixtureActor, "A "+string(kind)+".", item.replyTo, item.answers, item.ask, item.repliesToBlock, at,
+			strconv.FormatBool(kind == ItemMessage))
 	}
 	return id, at
 }
 
 // itemBlock writes a block of an item, current at position, or removed by a later revision when
-// position is nil, and answers its node id and the time of its part_of edge.
+// position is nil, and answers its address under kind, a message's being its comment's block's in the
+// message's name, and the time of its part_of edge.
 func (w *edgesFixtureWriter) itemBlock(kind ItemKind, itemID, blockID string, position *int) (string, time.Time) {
-	node, at := string(kind)+"/"+itemID+"#"+blockID, w.at()
+	at := w.at()
 	var removedAt any
 	if position == nil {
 		removedAt = at
 	}
-	tables := fixtureTables(kind)
-	if kind == ItemMessage {
-		w.add(tables.blocks, itemID, blockID, node, position, "paragraph", "sha", "excerpt", at, at, removedAt, at)
-	} else {
-		w.add(tables.blocks, itemID, blockID, node, position, "paragraph", "sha", "excerpt", at, 1, at, removedAt, at)
-	}
-	return node, at
+	w.add(fixtureTables(kind).blocks, itemID, blockID, itemBlockNodeID(storedKind(kind), itemID, blockID), position, "paragraph", "sha", "excerpt", at, 1, at, removedAt, at)
+	return itemBlockNodeID(kind, itemID, blockID), at
 }
 
 // ref writes a mention in the text of the item fromKind fromID, and answers its time.
@@ -1442,8 +1413,8 @@ func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, t
 	ask := w.uuid()
 	w.storeNode(graphstore.KindAsk, ask, graphstore.KindAsk, graphstore.StateLive)
 	at := w.at()
-	w.add("block_refs", document.id, blockID, document.refKey+"#"+blockID, to.Kind, to.ID, TupleShaped, nil, 1, at, graphstore.KindAsk, ask)
-	w.storeTuple(graphstore.KindAsk, ask, TupleShaped, to, at, true)
+	w.add("block_refs", document.id, blockID, document.refKey+"#"+blockID, to.Kind, to.ID, graphstore.TupleShaped, nil, 1, at, graphstore.KindAsk, ask)
+	w.storeTuple(graphstore.KindAsk, ask, graphstore.TupleShaped, to, at, true)
 	return ask, at
 }
 
@@ -1451,7 +1422,7 @@ func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, t
 // and its time.
 func (w *edgesFixtureWriter) itemBlockRef(kind ItemKind, itemID, blockID string, to Target) (string, time.Time) {
 	tables := fixtureTables(kind)
-	node, at := string(kind)+"/"+itemID+"#"+blockID, w.at()
+	node, at := itemBlockNodeID(storedKind(kind), itemID, blockID), w.at()
 	w.add(tables.refs, itemID, blockID, node, to.Kind, to.ID, "mentions", at)
 	return node, at
 }
@@ -1459,16 +1430,18 @@ func (w *edgesFixtureWriter) itemBlockRef(kind ItemKind, itemID, blockID string,
 // outsideGraph writes edgesOutsideNodes issues of OUT, and under them as many documents, asks,
 // comments and messages, each with one current block, b1, whose links no read of the test
 // lists: a mention in the text of one item for each issue, and one from each block, each to a
-// block of another of them or to an issue. The targets turn through the block kinds, so every
-// link table holds thousands of links into blocks of each kind, as Dispatch's database does, and
-// a read of a link table by to_kind alone reads all of them. Replies name blocks too: a third of
-// the comments reply to a block of the comment before them, a third answer a part of an ask in its
-// thread, and every other message replies to a block of the message before it. Each issue is also
-// blocked by the next, has a component that is part of the one before and depends on the next,
-// and a session follows each ask, so the arms an issue's, a component's and a session's in read
-// reads hold as many rows. A document's block's link is one this build's block index writes, its
-// row naming the block's node beside the node and its tuple (tupleLink), so graph_nodes and
-// graph_tuples, which the reads' predicates and graph_edges' tuple arm read, hold as many rows.
+// block of another of them, to a document, comment, message or ask whole, or to an issue. The
+// targets turn through these kinds, so every link table holds about a thousand links into nodes
+// of each, and a read of a link table by to_kind alone reads all of them. Replies name blocks
+// too: a third of the comments reply to a block of the comment before them, a third answer a
+// part of an ask in its thread, and every other message replies to a block of the message
+// before it. A message is the comment it became, beside which the mention in its text is also
+// stored from the message. Each issue is also blocked by the next, has a component that is part of the one
+// before and depends on the next, and a session follows each ask, so the arms an issue's, a
+// component's and a session's in read reads hold as many rows. A document's block's link is one
+// this build's block index writes, its row naming the block's node beside the node and its
+// tuple (tupleLink), so graph_nodes and graph_tuples, which the reads' predicates and
+// graph_edges' tuple arm read, hold as many rows.
 func (w *edgesFixtureWriter) outsideGraph() {
 	const n = edgesOutsideNodes
 	documents := make([]edgesDocument, n)
@@ -1491,7 +1464,8 @@ func (w *edgesFixtureWriter) outsideGraph() {
 		w.itemBlock(ItemComment, comments[index], "b1", new(0))
 		message := edgesItem{issue: new(key)}
 		if index%2 == 1 {
-			message.inReplyTo, message.repliesToBlock = new(messages[index-1]), new("message/"+messages[index-1]+"#b1")
+			message.replyTo, message.answers = new(messages[index-1]), new(messages[index-1])
+			message.repliesToBlock = new("comment/" + messages[index-1] + "#b1")
 		}
 		messages[index], _ = w.item(ItemMessage, message)
 		w.itemBlock(ItemMessage, messages[index], "b1", new(0))
@@ -1514,7 +1488,7 @@ func (w *edgesFixtureWriter) outsideGraph() {
 	}
 	target := func(index int) Target {
 		other := (index*7 + 3) % n
-		switch index % 5 {
+		switch index % 9 {
 		case 0:
 			return Target{Kind: "block", ID: documents[other].refKey + "#b1"}
 		case 1:
@@ -1523,6 +1497,14 @@ func (w *edgesFixtureWriter) outsideGraph() {
 			return Target{Kind: ItemMessage.BlockKind(), ID: "message/" + messages[other] + "#b1"}
 		case 3:
 			return Target{Kind: ItemAsk.BlockKind(), ID: "ask/" + asks[other] + "#b1"}
+		case 4:
+			return Target{Kind: "artifact", ID: documents[other].refKey}
+		case 5:
+			return Target{Kind: string(ItemComment), ID: comments[other]}
+		case 6:
+			return Target{Kind: string(ItemMessage), ID: messages[other]}
+		case 7:
+			return Target{Kind: string(ItemAsk), ID: asks[other]}
 		}
 		return Target{Kind: "issue", ID: "OUT-" + strconv.Itoa(other+1)}
 	}
@@ -1534,6 +1516,7 @@ func (w *edgesFixtureWriter) outsideGraph() {
 			w.ref("comment", comments[index], target(index))
 		case 2:
 			w.ref("message", messages[index], target(index))
+			w.ref("comment", messages[index], target(index))
 		case 3:
 			w.ref("ask", asks[index], target(index))
 		}
@@ -1616,7 +1599,9 @@ func (w *edgesFixtureWriter) blockLink(citer edgesCiter, blockID string, to Targ
 // its text and from its block b2, which no read lists. The second
 // citer mentions the node in its text and from its block b1, so its own mention is hidden behind
 // the block's. A whole-document read lists each citer by its own mentions, held or not, and an
-// ask by the mentions of its current parts (asksCitingTheDocument), and no block.
+// ask by the mentions of its current parts (asksCitingTheDocument), and no block. A message has one
+// citer, whose mentions of the node and of its first current block are stored from the message, which
+// has no blocks: main lists both, and this build neither (releaseOneRows).
 func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 	gone := Target{Kind: subject.blockKind, ID: subject.gone}
 	for _, kind := range []string{"artifact", "comment", "message", "ask"} {
@@ -1626,8 +1611,12 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 		whole.listed = append(whole.listed, alone)
 
 		held := edgeAt("mentions", citer.kind, citer.id, subject.blocks[0], w.ref(citer.kind, citer.id, subject.block(0)))
-		subject.hidden = append(subject.hidden, held)
 		whole.listed = append(whole.listed, held)
+		if kind == "message" {
+			subject.listed = append(subject.listed, held)
+			continue
+		}
+		subject.hidden = append(subject.hidden, held)
 		node, at := w.blockLink(citer, "b1", subject.block(0))
 		subject.listed = append(subject.listed, edgeAt("mentions", citer.blockKind, node, subject.blocks[0], at))
 		whole.hidden = append(whole.hidden, edgeAt("mentions", citer.blockKind, node, subject.blocks[0], at))
@@ -1739,8 +1728,8 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 
 	decisions := w.document(new("CORE-2"), "CORE", w.slug("decisions"))
 	ask, at := w.shapedTie(decisions, "q1", subject.block(0))
-	subject.listed = append(subject.listed, edgeAt(TupleShaped, "ask", ask, subject.blocks[0], at))
-	whole.listed = append(whole.listed, edgeAt(TupleShaped, "ask", ask, subject.blocks[0], at))
+	subject.listed = append(subject.listed, edgeAt(graphstore.TupleShaped, "ask", ask, subject.blocks[0], at))
+	whole.listed = append(whole.listed, edgeAt(graphstore.TupleShaped, "ask", ask, subject.blocks[0], at))
 
 	anchor := new(`{"artifact_id":"` + document.id + `","version":1}`)
 	for _, item := range []struct {
@@ -1764,55 +1753,52 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 // block a later revision removed and the links of cite into them. Beside them it writes three
 // replies: one to its first block, which is listed under that block and not by its replies_to
 // edge to the item; one to the item alone; and one to the removed block, which is listed by its
-// edge to the item alone. A comment's replies also name it as the comment they answer, which the
-// read folds into their replies_to edges (foldsAnswers). It writes a typed pointer into its second
-// block too, which is listed: block_ref_listed reads document_blocks alone, so it hides no pointer
-// into an item's block.
+// edge to the item alone. The replies to a comment, or to the comment a message became, also name it
+// as the comment they answer, which the read folds into their replies_to edges (foldsAnswers). It
+// writes a typed pointer into its second block too, which is listed: block_ref_listed reads
+// document_blocks alone, so it hides no pointer into an item's block.
 func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
+	stored := storedKind(kind)
 	id, _ := w.item(kind, edgesItem{issue: new("CORE-1")})
 	subject := edgesSubject{node: Target{Kind: string(kind), ID: id}, blockKind: kind.BlockKind()}
 	for index := range subject.blocks {
 		node, at := w.itemBlock(kind, id, "b"+strconv.Itoa(index+1), new(index))
 		subject.blocks[index] = node
-		subject.listed = append(subject.listed, edgeAt("part_of", subject.blockKind, node, "", at))
+		subject.listed = append(subject.listed, edgeAt("part_of", stored.BlockKind(), commentSpelling(node), "", at))
 	}
 	gone, at := w.itemBlock(kind, id, "b3", nil)
 	subject.gone = gone
-	subject.hidden = append(subject.hidden, edgeAt("part_of", subject.blockKind, gone, "", at))
+	subject.hidden = append(subject.hidden, edgeAt("part_of", stored.BlockKind(), commentSpelling(gone), "", at))
 	w.cite(&subject, &edgesSubject{})
 
-	replies := ItemComment
-	if kind == ItemMessage {
-		replies = ItemMessage
-	}
 	for _, block := range []string{subject.blocks[0], "", subject.gone} {
 		row := edgesItem{issue: new("CORE-1")}
 		var named *string
 		if block != "" {
-			named = new(block)
+			named = new(commentSpelling(block))
 		}
+		replies := ItemComment
 		switch kind {
-		case ItemComment:
+		case ItemComment, ItemMessage:
+			replies = kind
 			row.replyTo, row.answers, row.repliesToBlock = new(id), new(id), named
-		case ItemMessage:
-			row.inReplyTo, row.repliesToBlock = new(id), named
 		case ItemAsk:
 			row.ask, row.repliesToBlock = new(id), named
 		}
 		reply, at := w.item(replies, row)
-		toItem := edgeAt("replies_to", string(replies), reply, "", at)
+		toItem := edgeAt("replies_to", "comment", reply, "", at)
 		switch block {
 		case subject.blocks[0]:
 			subject.hidden = append(subject.hidden, toItem)
-			subject.listed = append(subject.listed, edgeAt("replies_to", string(replies), reply, block, at))
+			subject.listed = append(subject.listed, edgeAt("replies_to", "comment", reply, block, at))
 		case "":
 			subject.listed = append(subject.listed, toItem)
 		default:
 			subject.listed = append(subject.listed, toItem)
-			subject.hidden = append(subject.hidden, edgeAt("replies_to", string(replies), reply, block, at))
+			subject.hidden = append(subject.hidden, edgeAt("replies_to", "comment", reply, block, at))
 		}
-		if kind == ItemComment {
-			subject.hidden = append(subject.hidden, edgeAt("answers", string(replies), reply, "", at))
+		if stored == ItemComment {
+			subject.hidden = append(subject.hidden, edgeAt("answers", "comment", reply, "", at))
 		}
 	}
 

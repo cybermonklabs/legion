@@ -169,7 +169,7 @@ func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
-	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, database)
 	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatalf("build the partitions' graphs: %v", err)
 	}
@@ -228,7 +228,7 @@ const (
 	walkTwinMergeDepth = 20
 )
 
-var walkTwinWalkLowered = []core.MeaningSettingForTest{*core.NewMeaningSettingForTest(core.MeaningSettingFieldsForTest{Name: "hnsw.ef_search", Value: "1", Restore: "400"}), *core.NewMeaningSettingForTest(core.MeaningSettingFieldsForTest{Name: "hnsw.max_scan_tuples", Value: "20", Restore: "20000"})}
+var walkTwinWalkLowered = []core.MeaningSetting{*core.NewMeaningSettingForTest(core.MeaningSettingFieldsForTest{Name: "hnsw.ef_search", Value: "1", Restore: "400"}), *core.NewMeaningSettingForTest(core.MeaningSettingFieldsForTest{Name: "hnsw.max_scan_tuples", Value: "20", Restore: "20000"})}
 
 func walkTwinTuning(kind store.MeaningGraphKind) store.MeaningGraphKind {
 	kind.L, kind.D, kind.OneProjectDepth = walkTwinWalkDepth, walkTwinMergeDepth, walkTwinWalkDepth
@@ -257,9 +257,9 @@ func walkTwinServersOn(t *testing.T, side string, database *store.Store) *walkTw
 	lowered, _, _, loweredServer := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
 	exact, _, _, _ := testserver.NewRegisteredTestServer(t, exactOptions)
 	unmerged, _, _, unmergedServer := testserver.NewRegisteredTestServer(t, walkTwinServerOptions(t, database, nil))
-	served.MeaningGraphTuning, loweredServer.MeaningGraphTuning = walkTwinTuning, walkTwinTuning
-	loweredServer.MeaningWalkSettings, unmergedServer.MeaningWalkSettings = walkTwinWalkLowered, walkTwinWalkLowered
-	unmergedServer.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+	served.Hooks.MeaningGraphTuning, loweredServer.Hooks.MeaningGraphTuning = walkTwinTuning, walkTwinTuning
+	loweredServer.Hooks.MeaningWalkSettings, unmergedServer.Hooks.MeaningWalkSettings = walkTwinWalkLowered, walkTwinWalkLowered
+	unmergedServer.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 		kind = walkTwinTuning(kind)
 		kind.D = 2 * walkTwinWalkDepth
 		return kind
@@ -372,7 +372,7 @@ func walkTwinHiddenFilled(t testing.TB, base storetest.Filled) storetest.Filled 
 				stop()
 				(*api.ServerReadWorkersForTest(served)).Wait()
 			}()
-			served.MeaningGraphTuning = walkTwinTuning
+			served.Hooks.MeaningGraphTuning = walkTwinTuning
 			testserver.SeedMember(t, database, deps, walkTwinCarol, "restricted", "HOME")
 			hidden := writeWalkTwinHiddenRows(t, handler, database, deps, served)
 			walkTwinHiddenItems.Store(&hidden)
@@ -588,7 +588,7 @@ type walkTwinFiltered struct {
 	passRows     int64
 	exactWindows int64
 	allowance    time.Duration
-	events       []core.MeaningFilteredEventForTest
+	events       []core.MeaningFilteredEvent
 }
 
 func (f *walkTwinFiltered) setExactWindows(windows int64) {
@@ -617,7 +617,7 @@ func newWalkTwinFiltered(t *testing.T, w *walkTwinWorld) *walkTwinFiltered {
 	bound := apitest.SharedWaitBound(t)
 	(*api.ServerSearchBoundForTest(f.served)) = bound
 	f.allowance = bound
-	f.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	f.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)) = f.allowance, f.passRows
@@ -626,7 +626,7 @@ func newWalkTwinFiltered(t *testing.T, w *walkTwinWorld) *walkTwinFiltered {
 		}
 		return budget
 	}
-	f.served.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
+	f.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEvent) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.events = append(f.events, event)
@@ -650,9 +650,9 @@ func (f *walkTwinFiltered) listAs(t *testing.T, target, graph string, rows int64
 	f.passRows, f.events = rows, nil
 	walked := f.exactWindows > 0
 	f.mu.Unlock()
-	f.served.MeaningWalkSettings = nil
+	f.served.Hooks.MeaningWalkSettings = nil
 	if lowered {
-		f.served.MeaningWalkSettings = walkTwinWalkLowered
+		f.served.Hooks.MeaningWalkSettings = walkTwinWalkLowered
 	}
 	var answer walkTwinAnswer
 	if walked {
@@ -684,7 +684,7 @@ func (f *walkTwinFiltered) listAs(t *testing.T, target, graph string, rows int64
 func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	t.Parallel()
 	compare, wait := walkTwinsSideBySide(t)
-	for _, kind := range walkTwinSearchedKinds() {
+	for _, kind := range store.MeaningGraphKinds {
 		if !slices.Contains(filteredKinds, kind.Key) {
 			compare("present search of "+kind.Key, comparePresentWalkTwins(kind))
 		}
@@ -719,17 +719,13 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	wait()
 }
 
-func walkTwinSearchedKinds() []store.MeaningGraphKind {
-	return slices.DeleteFunc(slices.Clone(store.MeaningGraphKinds), func(kind store.MeaningGraphKind) bool { return kind.Key == "message" })
-}
-
 // TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk holds what
 // TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk does, for documents and comments, in a
 // search of the present and in filtered slices.
 func TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk(t *testing.T) {
 	t.Parallel()
 	compare, wait := walkTwinsSideBySide(t)
-	for _, kind := range walkTwinSearchedKinds() {
+	for _, kind := range store.MeaningGraphKinds {
 		if slices.Contains(filteredKinds, kind.Key) {
 			compare("present search of "+kind.Key, comparePresentWalkTwins(kind))
 		}
@@ -918,7 +914,7 @@ func TestHiddenVectorsMadeReadableAppearInEachMeaningResult(t *testing.T) {
 	holdsHidden := func(answer walkTwinAnswer) bool {
 		return slices.ContainsFunc(answer.named, func(item string) bool { return slices.Contains(fixture.hidden, item) })
 	}
-	for _, kind := range walkTwinSearchedKinds() {
+	for _, kind := range store.MeaningGraphKinds {
 		target := walkTwinPresentForms(kind.Key)[0].target
 		if answer := fixture.meaningList(t, target, false); !holdsHidden(answer) {
 			t.Errorf("the %s arm answers %v once PRIV is public, want a row of PRIV among them", kind.Key, answer.named)
@@ -1011,7 +1007,7 @@ func testHiddenVectorsChangeNoFilteredMeaningResult(t *testing.T, kind string) {
 	fixture, twin := newWalkTwinPair(t)
 	fixtureReads, twinReads := newWalkTwinFiltered(t, fixture), newWalkTwinFiltered(t, twin)
 	pairWalkTwinFilteredBounds(t, fixtureReads, twinReads)
-	fixtureReads.served.MeaningGraphTuning, twinReads.served.MeaningGraphTuning = walkTwinTuning, walkTwinTuning
+	fixtureReads.served.Hooks.MeaningGraphTuning, twinReads.served.Hooks.MeaningGraphTuning = walkTwinTuning, walkTwinTuning
 	approximate := false
 	for _, reader := range []string{walkTwinReader, walkTwinCarol} {
 		for _, form := range walkTwinFilteredForms(kind, reader) {

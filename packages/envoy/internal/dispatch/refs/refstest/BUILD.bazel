@@ -10,6 +10,7 @@ go_library(
         "main_16d6d3e2_backlink_count.go",
         "main_1c54deae_backlink_count.go",
         "main_c38ec898_loaders.go",
+        "message_tables.go",
     ],
     embedsrcs = [
         "main-16d6d3e2-backlink-count/ask-many.sql",
@@ -31,7 +32,6 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/versions/versionstest",
         "//packages/envoy/internal/explaintest",
         "@com_github_google_uuid//:uuid",

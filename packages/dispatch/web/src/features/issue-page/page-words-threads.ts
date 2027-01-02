@@ -14,6 +14,7 @@ export const THREADS_WORDS = freeze({
   close_record: "Close the thread and return to the list",
   kinds: {
     ask: "Question",
+    check_in: "Check-in",
     comment: MESSAGE_WORDS.comment,
     text: "Comment on text",
   },

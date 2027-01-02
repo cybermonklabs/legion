@@ -443,7 +443,6 @@ var lineOwnFields = []string{"time", "path", "message_id", "dispatch_message_id"
 
 const seededLineTexts = `
 	select id::text from comments union all select body from comments
-	union all select id::text from messages union all select body from messages
 	union all select id::text from asks union all select question from asks`
 
 func requireLineCarriesNoSeededText(t *testing.T, database *store.Store, line string, also ...string) {
@@ -1293,7 +1292,7 @@ func unkeyedHashes(t *testing.T, query url.Values) []string {
 	}
 	q := strings.TrimSpace(query.Get("q"))
 	normalized, _ := json.Marshal([]any{q, query.Get("project"), query.Get("number_project"), query.Get("status"),
-		query.Get("author"), "", 0, searchkit.SearchDefaultLimitForTest, 0, query.Get("keywords_only") == "true", false, asOf})
+		query.Get("author"), "", 0, searchkit.SearchDefaultLimit, 0, query.Get("keywords_only") == "true", false, asOf})
 	textSum := sha256.Sum256([]byte(q))
 	requestSum := sha256.Sum256(normalized)
 	emptyKey := hmac.New(sha256.New, nil)
@@ -1531,13 +1530,13 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 			url.Values{"q": {"lighthouse"}, "kind": {"document", "issue", "issue"}}},
 		{"every kind named explicitly",
 			base(),
-			url.Values{"q": {"lighthouse"}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {"lighthouse"}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"every kind named for a number of nine digits",
 			url.Values{"q": {nineDigitNumber}},
-			url.Values{"q": {nineDigitNumber}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {nineDigitNumber}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"every kind named for a run ID at a cut",
 			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}},
-			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": searchkit.SearchIndexedKindsForTest[:]}},
+			url.Values{"q": {searchedRunID}, core.AsOfParameterForTest: {later.String()}, "kind": searchkit.SearchIndexedKinds[:]}},
 		{"as_of sent twice",
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}},
 			url.Values{"q": {"lighthouse"}, core.AsOfParameterForTest: {later.String()}}},
@@ -1554,7 +1553,7 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 
 	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
 		_, unnamed := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}}, false)
-		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": searchkit.SearchIndexedKindsForTest[:]}, false)
+		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": searchkit.SearchIndexedKinds[:]}, false)
 		if unnamed == named {
 			t.Errorf("%s named a run ID's search %s both with no kind and with every kind, which list its results in different orders; want two keys", path, named)
 		}

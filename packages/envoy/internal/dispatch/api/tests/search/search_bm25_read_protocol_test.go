@@ -56,7 +56,7 @@ func TestTheBM25ReadGoesByTheExtendedProtocolWithTheViewerSentOnce(t *testing.T)
 	served := testserver.DirectServer(deps)
 	at := searchkit.SearchBM25ReadParamsForTest(searchkit.SearchSinceForTest)
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimitForTest, Who: alice, Viewer: apitest.EveryProjectViewer})
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimit, Who: alice, Viewer: apitest.EveryProjectViewer})
 	read, _ := testserver.Bm25ReadOf(t, database, parameters)
 	const runs = 2
 	for _, reader := range []struct {
@@ -172,7 +172,7 @@ func TestTheBM25ReadIsPlannedForItsValuesOnEveryRun(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
 	apitest.CreateInteractionIssue(t, handler, "RPLAN", "orrery survey", "")
 	apitest.DrainSearchItems(t, ctx, database)
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "orrery", Limit: searchkit.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	read, path := testserver.Bm25ReadOf(t, database, parameters)
 	builtin := parameters
 	*searchkit.SearchParametersBuiltinForTest(&builtin) = true
@@ -230,7 +230,7 @@ func TestTheBM25ReadIsPlannedForItsValuesOnEveryRun(t *testing.T) {
 			t.Fatalf("set the control's %s: %v", searchkit.SearchBM25PlanSettingsNameForTest(&setting), err)
 		}
 	}
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, parameters.Text)
+	engine, err := searchkit.ReadSearchEngine(ctx, tx, parameters.Text)
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.Text, err)
 	}
@@ -319,7 +319,7 @@ func TestASearchAnswersAsWhenItsReadWentByTheSimpleProtocol(t *testing.T) {
 	}
 	var searches []search
 	add := func(name, text string, viewer model.Viewer, set func(*searchkit.SearchParameters), meaning bool) {
-		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: viewer})
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: text, Limit: searchkit.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: viewer})
 		set(&parameters)
 		searches = append(searches, search{name: text + ", " + name, parameters: parameters, meaning: meaning})
 	}
@@ -433,8 +433,8 @@ func seedSimpleProtocolCorpus(t *testing.T, database *store.Store) {
 			select key, created_by, ` + text("number + 1") + `, updated_at from issues`},
 		{"the asks", `insert into asks (issue_key, author, question, created_at)
 			select key, created_by, ` + text("number + 2") + `, updated_at from issues`},
-		{"the messages", `insert into messages (issue_key, author, body, created_at)
-			select key, created_by, ` + text("number + 3") + `, updated_at from issues`},
+		{"the messages", `insert into comments (issue_key, author, body, created_at, moved)
+			select key, created_by, ` + text("number + 3") + `, updated_at, true from issues`},
 		{"the documents", `insert into artifacts (project_key, slug, name, kind, created_by, created_at)
 			select p.key, 'sheet-' || n, initcap(` + text("n + 4") + `) || '.md', 'doc', ` + author + `, now() - (n || ' days')::interval from ` + sized},
 		{"the documents' text", `insert into artifact_versions (artifact_id, number, markdown, authors)

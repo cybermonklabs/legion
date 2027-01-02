@@ -1,10 +1,16 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  Comment,
+  CommentRead,
+  IssueDetails,
+  MyReplyThreadRow,
+} from "@legion/contracts";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { documentRow } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onFakeClock } from "../../__tests__/fake-clock";
@@ -13,13 +19,6 @@ import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { issueDocumentAsksQuery, myRepliesOwnerQuery } from "../../api/queries";
-import type {
-  Artifact,
-  Comment,
-  CommentRead,
-  IssueDetails,
-  MyReplyThreadRow,
-} from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -505,7 +504,8 @@ test("a reply that is being written keeps its box, its text and the cursor while
     await user.keyboard("!");
     expect(box).toHaveValue("Three i!s");
     await returnsAs(2);
-    expect(within(screen.getByTestId("anchored-slot")).getByText(ANCHORED_REPLY)).toBeVisible();
+    expect(within(screen.getByTestId("anchored-slot")).getByText("The retry budget")).toBeVisible();
+    expect(document.querySelector("[data-foot-line-text]")).toHaveTextContent(ANCHORED_REPLY);
     expect(screen.getAllByRole("textbox", { name: "Reply" })).toEqual([box]);
     expect(document.activeElement).toBe(box);
     await user.keyboard("?");
@@ -572,9 +572,12 @@ test("a reply that arrives while the document is away is read once its thread is
       });
     });
     await returnsAs(2);
-    const newest = screen
-      .getByTestId("anchored-slot")
-      .querySelector('[data-inbox-thread-turn="comment-3"]');
+    const line = document.querySelector<HTMLElement>("[data-foot-line]");
+    if (line === null) throw new Error("the conversation's line is not drawn");
+    await act(async () => line.click());
+    const newest = document.querySelector(
+      '[data-foot-conversation] [data-inbox-thread-turn="comment-3"]'
+    );
     const watched = newest?.parentElement;
     if (watched == null) throw new Error("the late reply is not drawn");
     await onFakeClock(() => dwellOn(viewport, watched));

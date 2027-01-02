@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/messagedrop"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/poolguard"
@@ -101,15 +102,21 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobIndexRetirement, func() {
 		indexretirement.Run(ctx, database, indexretirement.RetryInterval, startup.serving)
 	})
+	runner.startJob(jobMessageDrop, func() {
+		messagedrop.Run(ctx, database, buildCommit, messagedrop.RetryInterval, wakes.messageDropMembership)
+	})
 	if !boot.skipsOwedIndexBuild() {
 		runner.startJob(jobOwedIndexBuild, func() {
 			platform.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, platform.OwedIndexBuildRetry), startup.serving)
 		})
 	}
-	runner.startJob(jobSearchIndexCompaction, func() { search.RunSearchIndexCompaction(ctx, database, boot.SearchOneKeywordList) })
+	upkeep := search.SearchIndexUpkeep{OneList: boot.SearchOneKeywordList, JoinsInSteps: boot.SearchIndexJoinsInSteps}
+	runner.startJob(jobSearchIndexCompaction, func() { search.RunSearchIndexCompaction(ctx, database, upkeep) })
+	runner.startJob(jobSearchIndexWriteOut, func() { search.RunSearchIndexWriteOut(ctx, database, upkeep) })
 	if boot.SearchOneKeywordList {
-		runner.startJob(jobSearchPagesWarm, func() { search.RunSearchPagesWarm(ctx, database) })
+		runner.startJob(jobSearchPagesWarm, func() { search.RunSearchPagesWarm(ctx, database, boot.SearchPagesWarmBytes) })
 	}
+	runner.startJob(jobSearchIndexReport, func() { search.RunSearchIndexReport(ctx, database, upkeep, startup.log) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
 		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
@@ -154,6 +161,9 @@ func (startup *startupState) startStoreLoops() {
 		if !wakes.blockIndexTest.run(ctx, documentService, leases.jobs[jobBlockIndexReconciliation]) {
 			documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], wakes.leftBlockIndexes, boot.LeaseInterval)
 		}
+	})
+	runner.startJob(jobObjectNodes, func() {
+		documentService.RunObjectNodes(ctx, leases.jobs[jobObjectNodes], boot.LeaseInterval)
 	})
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)

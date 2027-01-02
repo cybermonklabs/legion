@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -19,17 +21,13 @@ var textSearchTables = []textSearchTable{
 		insert: `insert into asks (id, issue_key, author, question, search)
 			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A question?', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
-	{name: "comments", function: "dispatch_comment_search_keys", key: "id", index: "comments_search",
+	{name: "comments", function: "dispatch_comment_search_keys", key: "id", index: "comments_search", owners: true, targets: true,
 		insert: `insert into comments (id, issue_key, author, body, search)
 			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A comment', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
 	{name: "document_search", function: "dispatch_document_search_keys", key: "artifact_id", index: "document_search_vector", owners: true,
 		insert: `insert into document_search (artifact_id, number, created_at, search)
 			select md5($1::text || n)::uuid, 1, now(), to_tsvector('english', $2::text) from generate_series(1, $3::int) n`},
-	{name: "messages", function: "dispatch_message_search_keys", key: "id", index: "messages_search", owners: true, targets: true,
-		insert: `insert into messages (id, issue_key, author, body, search)
-			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A message', to_tsvector('english', $2::text)
-			from generate_series(1, $3::int) n`},
 	{name: "search_text_versions", function: "dispatch_text_version_search_keys", key: "id", index: "search_text_versions_search", targets: true,
 		insert: `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 			select 'comment', md5($1::text || n)::uuid::text, 'SEEDA', 1, 1, now(), 'A version', 'row', to_tsvector('english', $2::text)
@@ -128,8 +126,8 @@ func openTextSearchStore(t *testing.T) *Store {
 				continue
 			}
 			home := protection.home
-			if protection.conversation && table.name == "messages" {
-				home += ", issue_key = null, target = 'session:conversation'"
+			if protection.conversation && table.name == "comments" {
+				home += ", issue_key = null, direct_session_id = 'conversation'"
 			}
 			table.write(t, database, protection.label, "astrolabium notes", home, protection.targets, 1)
 		}
@@ -378,30 +376,6 @@ func TestEverySearchItemIsReadableWhileNothingIsHidden(t *testing.T) {
 	require("a project being made private", false)
 	changeRow(t, database, `update project_privacy_preparations set state = 'cancelled'`)
 	require("a cancelled preparation", true)
-}
-
-func TestTheKeptCoverageIsGivenOnlyWhileNothingIsPrivateOrBeingMadePrivate(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	viewer := Viewer{Person: "dave", Open: true, Sees: []string{"ALPHA", "BETA", "GAMMA", "SEEDA", "SEEDB"}}
-	require := func(state string, given bool) {
-		t.Helper()
-		readAsTextSearcher(t, database, viewer, func(tx pgx.Tx) {
-			var rows int
-			if err := tx.QueryRow(t.Context(), `select count(*) from public.dispatch_search_coverage('model')`).Scan(&rows); err != nil || (rows != 0) != given {
-				t.Errorf("%s: a reader of every project gets %d kept counts (%v), want some: %t", state, rows, err, given)
-			}
-		})
-	}
-	require("public projects alone", true)
-	changeRow(t, database, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
-		values ('SEEDB', 1, 'preparing', 'alice', now())`)
-	require("a project being made private", false)
-	changeRow(t, database, `update project_privacy_preparations set state = 'cancelled'`)
-	require("a cancelled preparation", true)
-	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
-	require("a private project", false)
 }
 
 func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {

@@ -106,7 +106,7 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Reach = &reach
 	}
 	if wants("legion") {
-		state, err := s.ReadLegionIssue(r.Context(), key, &parts.Issue)
+		state, err := s.ReadLegionIssue(r.Context(), s.Deps.Store.Pool, key, &parts.Issue)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -121,6 +121,21 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+	}
+	if wants("check_in") || wants("check_in_reminders") {
+		answer.CheckIn, answer.CheckInReminders, err = (&apiissues.Server{Server: s.Server}).IssueCheckInParts(r.Context(), key, wants("check_in"), wants("check_in_reminders"))
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	if wants("milestones") {
+		milestones, err := (&apiissues.Server{Server: s.Server}).IssueMilestoneMembers(r.Context(), key)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		answer.Milestones = &milestones
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	if wants("approval_gate") {
@@ -138,6 +153,13 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reader.Resolve()
+	if wants("timeline") {
+		httpanswer.DeclareReadBound(w, apiissues.IssueTimelineReadBound)
+		if err := (&apiissues.Server{Server: s.Server}).ReadIssueTimeline(r, &answer); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
 

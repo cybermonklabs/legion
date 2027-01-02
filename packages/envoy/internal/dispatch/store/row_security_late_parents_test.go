@@ -27,6 +27,11 @@ var judgedEdges = []judgedEdge{
 		why:      "the comment that the row belongs to names the same document or issue by a foreign key",
 	},
 	{
+		children: []string{"comments"},
+		parents:  []string{"comments"},
+		why:      "a direct post names the post that it answers in one of two columns, and each has a foreign key",
+	},
+	{
 		children: []string{"event_write_ids"},
 		parents:  []string{"issues"},
 		why:      "the event that the row names holds the same issue by a foreign key",
@@ -50,7 +55,7 @@ var judgedEdges = []judgedEdge{
 	},
 	{
 		children: []string{"going_events", "going_request_sources", "search_items", "write_suggestions"},
-		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages", "projects"},
+		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "projects"},
 		why:      "the server makes the row from an item that it has read, and the item gives the row the keys that its node holds",
 	},
 	{
@@ -60,7 +65,7 @@ var judgedEdges = []judgedEdge{
 	},
 	{
 		children: []string{"outbox_role_copy_expiries", "user_threads", "word_questions"},
-		parents:  []string{"asks", "comments", "definitions", "events", "messages", "projects"},
+		parents:  []string{"asks", "comments", "definitions", "events", "projects"},
 		why:      "the server reads or writes the post, event or definition first, and takes the project from an item that it has read",
 	},
 	{
@@ -71,14 +76,14 @@ var judgedEdges = []judgedEdge{
 	},
 	{
 		children: []string{"embedding_window_states", "embeddings"},
-		parents:  []string{"artifacts", "comments", "messages"},
+		parents:  []string{"artifacts", "comments"},
 		why:      "a block's vector and its state are made from the blocks of an item that the server has stored",
 	},
 	{
-		children: []string{"comment_fallback_copies", "going_request_posts", "kept_delivery_expiries", "message_send_request_keys",
-			"search_text_versions", "user_agent_thread_dismissed"},
-		parents: []string{"comments", "messages"},
-		why:     "a copy, a post of a Going request, an expiry, a request key, a version and a dismissal name a comment or a message that the server has stored",
+		children: []string{"comment_fallback_copies", "going_request_posts", "kept_delivery_expiries",
+			"search_text_versions", "user_agent_comment_thread_dismissed"},
+		parents: []string{"comments"},
+		why:     "a copy, a post of a Going request, an expiry, a version and a dismissal name a comment that the server has stored",
 	},
 	{
 		children: []string{"search_text_versions"},
@@ -99,7 +104,7 @@ var judgedEdges = []judgedEdge{
 	},
 	{
 		children: []string{"graph_nodes"},
-		parents:  []string{"artifacts", "asks", "comments", "messages"},
+		parents:  []string{"artifacts", "asks", "comments"},
 		on:       "split_part(",
 		why:      "the node of a block follows the item that holds the block",
 	},
@@ -109,7 +114,7 @@ var judgedEdges = []judgedEdge{
 		why:      "nothing writes a node of a result, a component or a handoff",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs", "refs", "workflow_tuples"},
+		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "refs", "workflow_tuples"},
 		parents:  []string{"projects"},
 		on:       "kind = 'project'",
 		why:      "nothing writes a node of a project, and no reference or tuple can name one",
@@ -122,19 +127,19 @@ var judgedEdges = []judgedEdge{
 	},
 	{
 		children: []string{"graph_tuples", "refs"},
-		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages"},
+		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues"},
 		on:       "t.from_id",
 		why: "the server reads or writes the source of a link before the link: only the tuples of a delivery do not look for a comment's node, which the " +
 			"transaction of the comment wrote. A session without a node gives a tuple the keys that the node takes",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs", "workflow_tuples"},
-		parents:  []string{"asks", "check_results", "comments", "handoffs", "messages"},
+		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "refs", "workflow_tuples"},
+		parents:  []string{"asks", "check_results", "comments", "handoffs"},
 		on:       "t.to_id",
 		why:      "the server draws the id of such an item in the transaction that writes it, so nothing earlier can name it",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs"},
+		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "refs"},
 		parents:  []string{"graph_nodes"},
 		on:       "case t.to_kind",
 		why: "a link to an item takes its target from the item; of the nodes without an item, an interaction, a lens, a risk and a constraint " +
@@ -199,6 +204,7 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	classes := graphPropagationClasses()
+	maps.DeleteFunc(classes, func(name string, _ RowSecurityTable) bool { return slices.Contains(messageTables, name) })
 	for name, table := range classes {
 		table.FixedKeys = ""
 		classes[name] = table
@@ -241,13 +247,13 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 		}
 	}
 
-	messages := classes["messages"]
-	messages.Changes = slices.Clone(messages.Changes)
-	for index := range messages.Changes {
-		messages.Changes[index].Late = false
+	comments := classes["comments"]
+	comments.Changes = slices.Clone(comments.Changes)
+	for index := range comments.Changes {
+		comments.Changes[index].Late = false
 	}
-	classes["messages"] = messages
-	if got, want := unexplained(), []string{"broadcasts -> messages: t.id = p.broadcast_id"}; !slices.Equal(got, want) {
+	classes["comments"] = comments
+	if got, want := unexplained(), []string{"broadcasts -> comments: t.id = p.broadcast_id"}; !slices.Equal(got, want) {
 		t.Errorf("control: with the Late of a broadcast forgotten the edges without a reason are %q, want %q", got, want)
 	}
 }

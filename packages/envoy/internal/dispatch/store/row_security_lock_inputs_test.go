@@ -26,7 +26,7 @@ const (
 
 func lockBodyClasses() RowSecurityList {
 	classes := cloneRowSecurityClasses(RowSecurityClasses)
-	for _, name := range []string{"graph_nodes", "graph_tuples", "refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs"} {
+	for _, name := range []string{"graph_nodes", "graph_tuples", "refs", "block_refs", "ask_block_refs", "comment_block_refs"} {
 		table := classes[name]
 		table.Unkeyed, table.Activated = false, true
 		classes[name] = table
@@ -93,8 +93,8 @@ func TestRowSecurityLockBodyRefusesIncompleteSpecifications(t *testing.T) {
 	}
 }
 
-// TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder: a comment's native order is its id, and the
-// later comment has the lower one, so it is taken first.
+// TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder: a comment's native order is the time when it
+// was written, and then its id. The older comment has the higher id here, and it is taken first.
 func TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder(t *testing.T) {
 	for _, reversed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reversed_inputs_%t", reversed), func(t *testing.T) {
@@ -106,7 +106,7 @@ func TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder(t *t
 			}
 			installLockBodyInputs(t, database, inputs)
 			holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-			if _, err := holder.Exec(ctx, `select from public.comments where id = $1 for update`, lockBodyOlder); err != nil {
+			if _, err := holder.Exec(ctx, `select from public.comments where id = $1 for update`, lockBodyLater); err != nil {
 				t.Fatal(err)
 			}
 			request, requestPID := beginLockBodyRequest(t, ctx, database)
@@ -121,19 +121,19 @@ func TestRowSecurityLockBodyMergesHiddenSourcesBeforeTakingTheirNativeOrder(t *t
 			answered := startRowSecurityStatement(t, ctx, request, lockBodyCall,
 				[]string{lockBodyOlder, lockBodyOlder}, []string{lockBodyLater, lockBodyLater}, []string{lockBodyAsk}, []string{})
 			if err, early := awaitBlockedBy(t, database, holderPID, requestPID, answered); early {
-				t.Fatalf("lock body did not reach the held older comment: %v", err)
+				t.Fatalf("lock body did not reach the held later comment: %v", err)
 			}
 			requireLockBodyRowLock(t, ctx, database, `select from public.asks where id = $1 for update nowait`, true, lockBodyAsk)
-			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, true, lockBodyLater)
+			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, true, lockBodyOlder)
 			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, false, lockBodyUnused)
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := testwait.Receive(t, "the lock body after the older comment is released", answered); err != nil {
+			if err := testwait.Receive(t, "the lock body after the later comment is released", answered); err != nil {
 				t.Fatal(err)
 			}
-			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, true, lockBodyOlder)
-			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for no key update nowait`, false, lockBodyLater)
+			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for update nowait`, true, lockBodyLater)
+			requireLockBodyRowLock(t, ctx, database, `select from public.comments where id = $1 for no key update nowait`, false, lockBodyOlder)
 			if after := lockBodyViewer(t, ctx, request); after != before {
 				t.Fatalf("lock body changed request role/viewer from %q to %q", before, after)
 			}
@@ -564,10 +564,6 @@ from unnest(ask_ids, ask_to_kinds, ask_to_ids) as input(ask_id, to_kind, to_id)`
   nullif(input.to_id, '') as to_id
 from unnest(comment_ids, comment_to_kinds, comment_to_ids)
   as input(comment_id, to_kind, to_id)`},
-		{Table: "message_block_refs", Rows: `select input.message_id, nullif(input.to_kind, '') as to_kind,
-  nullif(input.to_id, '') as to_id
-from unnest(message_ids, message_to_kinds, message_to_ids)
-  as input(message_id, to_kind, to_id)`},
 	}
 	body, err := RowSecurityLockBodySQL(lockBodyClasses(), inputs)
 	if err != nil {
@@ -579,16 +575,15 @@ from unnest(message_ids, message_to_kinds, message_to_ids)
   ref_from_kinds text[], ref_from_ids text[], ref_to_kinds text[], ref_to_ids text[],
   document_ids uuid[], document_to_kinds text[], document_to_ids text[],
   ask_ids uuid[], ask_to_kinds text[], ask_to_ids text[],
-  comment_ids uuid[], comment_to_kinds text[], comment_to_ids text[],
-  message_ids uuid[], message_to_kinds text[], message_to_ids text[])`
+  comment_ids uuid[], comment_to_kinds text[], comment_to_ids text[])`
 	const identity = `public.lock_body_graph(
   text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],text[],
-  uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[])`
+  uuid[],text[],text[],uuid[],text[],text[],uuid[],text[],text[])`
 	installLockBodyFunction(t, database, signature, identity, body)
 	request, _ := beginLockBodyRequest(t, ctx, database)
 	const call = `select public.lock_body_graph(
   '{}','{}','{}','{}','{}','{}','{}','{}','{}','{}','{}','{}',
-  '{}','{}','{}','{}','{}','{}',array[$1::uuid],'{}','{}','{}','{}','{}')`
+  '{}','{}','{}','{}','{}','{}',array[$1::uuid],'{}','{}')`
 	if _, err := request.Exec(ctx, call, lockBodyOlder); err != nil {
 		t.Fatal(err)
 	}

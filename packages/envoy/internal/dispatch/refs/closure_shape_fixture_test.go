@@ -175,7 +175,7 @@ func seedReferencesShape(t *testing.T, pool *store.Pool, key string, number int,
 		"{citeblocks}", strconv.Itoa(shape.citingDocumentBlocks),
 	).Replace(referencesShapeSQL)
 	steps := scriptSteps("seed "+shape.name, sql)
-	off, on := afterRowTriggerSteps(t, ctx, pool, insertedTables(sql))
+	off, on := afterRowTriggerSteps(t, ctx, pool, append(insertedTables(sql), "graph_tuples"))
 	seedInOneTransaction(t, ctx, pool, "seed of "+shape.name, slices.Concat(off, steps, on))
 	if _, err := pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze the seed of %s: %v", shape.name, err)
@@ -250,7 +250,6 @@ func linksIntoOwnContent(t *testing.T, pool *store.Pool, key string) int {
 			select to_kind, to_id from refs
 			union all select to_kind, to_id from block_refs
 			union all select to_kind, to_id from comment_block_refs
-			union all select to_kind, to_id from message_block_refs
 			union all select to_kind, to_id from ask_block_refs
 		)
 		select count(*) from links l

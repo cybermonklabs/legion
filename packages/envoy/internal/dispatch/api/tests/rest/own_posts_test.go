@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
@@ -95,7 +96,7 @@ func TestADirectPostFrameCarriesOnlyItsKeys(t *testing.T) {
 	rig.Sent(t, root)
 	reply := rig.DirectPost(t, "s-alpha", &root)
 	rig.Sent(t, reply)
-	copies := rig.BroadcastTo(t, "v1")
+	copies := rig.BroadcastTo(t)
 	rig.Sent(t, copies...)
 	for _, post := range []struct {
 		name, id string
@@ -134,7 +135,7 @@ func TestABroadcastCopyIsADirectPost(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReleaseOneRig(t)
 	rig.StartRelay(t)
-	copies := rig.BroadcastTo(t, "v1")
+	copies := rig.BroadcastTo(t)
 	rig.Sent(t, copies...)
 	var broadcast string
 	if err := rig.Database.Pool.QueryRow(context.Background(), `select broadcast_id::text from comments where id = $1`, copies[0]).Scan(&broadcast); err != nil {
@@ -160,9 +161,6 @@ func TestABroadcastCopyIsADirectPost(t *testing.T) {
 			t.Errorf("copy %s is owned by %s at %d (only its session's %v), mentions %q, requested by %q, with intents %q; want %s's at %d, its steer mention, alice's attempt and a comment's intent",
 				copied, owner, at, owned, mention, requester, intent, session, position)
 		}
-		if messages := apitest.CountRows(t, rig.Database, `select count(*) from messages where id = $1::uuid or broadcast_id = $2::uuid`, copied, broadcast); messages != 0 {
-			t.Errorf("%d message rows hold copy %s or name its broadcast, want none", messages, copied)
-		}
 		frame := testwait.Until(t, "the frame of copy "+copied, func() (apitest.FramedPost, bool) {
 			frames := rig.FramesOf(t, copied)
 			if len(frames) == 0 {
@@ -178,22 +176,20 @@ func TestABroadcastCopyIsADirectPost(t *testing.T) {
 	if events := apitest.CountRows(t, rig.Database, `select count(*) from events where type = 'message.created' and payload->>'id' = any($1)`, copies); events != 0 {
 		t.Errorf("the copies appended %d message.created events, want none", events)
 	}
-	for _, version := range []string{"v1", "v2"} {
-		read := apitest.DecodeBody[apitest.BroadcastResponse](t, rig.Answered(t, "alice's read of the broadcast at "+version,
-			rig.Alice(t, http.MethodGet, "/api/"+version+"/broadcasts/"+broadcast, nil)))
-		if len(read.Recipients) != 2 {
-			t.Fatalf("the broadcast's read at %s answers %d recipients, want 2", version, len(read.Recipients))
-		}
-		for position, recipient := range read.Recipients {
-			message := recipient.Message
-			if recipient.SessionID != []string{"s-alpha", "s-beta"}[position] || message.ID != copies[position] ||
-				message.Target == nil || *message.Target != "session:"+recipient.SessionID || message.BroadcastID == nil || *message.BroadcastID != broadcast ||
-				len(message.Deliveries) != 1 || message.Deliveries[0].MessageID != copies[position] || message.Deliveries[0].SessionID != recipient.SessionID {
-				t.Errorf("the broadcast's read at %s answers recipient %+v, want copy %s of session %s in the message shape", version, recipient, copies[position], recipient.SessionID)
-			}
+	read := apitest.DecodeBody[apitest.BroadcastResponse](t, rig.Answered(t, "alice's read of the broadcast",
+		rig.Alice(t, http.MethodGet, "/api/v2/broadcasts/"+broadcast, nil)))
+	if len(read.Recipients) != 2 {
+		t.Fatalf("the broadcast's read answers %d recipients, want 2", len(read.Recipients))
+	}
+	for position, recipient := range read.Recipients {
+		message := recipient.Message
+		if recipient.SessionID != []string{"s-alpha", "s-beta"}[position] || message.ID != copies[position] ||
+			message.Target == nil || *message.Target != "session:"+recipient.SessionID || message.BroadcastID == nil || *message.BroadcastID != broadcast ||
+			len(message.Deliveries) != 1 || message.Deliveries[0].MessageID != copies[position] || message.Deliveries[0].SessionID != recipient.SessionID {
+			t.Errorf("the broadcast's read answers recipient %+v, want copy %s of session %s in the message shape", recipient, copies[position], recipient.SessionID)
 		}
 	}
-	summaries := apitest.DecodeBody[[]conversations.BroadcastSummaryForTest](t, rig.Answered(t, "alice's broadcast list", rig.Alice(t, http.MethodGet, "/api/v1/broadcasts", nil)))
+	summaries := apitest.DecodeBody[core.PageForTest[conversations.BroadcastSummaryForTest]](t, rig.Answered(t, "alice's broadcast list", rig.Alice(t, http.MethodGet, "/api/v2/broadcasts", nil))).Items
 	listed := slices.IndexFunc(summaries, func(summary conversations.BroadcastSummaryForTest) bool { return summary.ID == broadcast })
 	if listed < 0 || summaries[listed].Recipients != 2 {
 		t.Errorf("the broadcast list answers %+v, want the broadcast with its two copies", summaries)
@@ -202,10 +198,9 @@ func TestABroadcastCopyIsADirectPost(t *testing.T) {
 
 // TestTheAskRewriteSideQuestionIsADirectPostAndItsAnswerIsRead: a Rewrite's side question is
 // Dispatch's reviewer's direct post to the asking session, sent btw, which the run names in
-// ask_rewrites.question_comment and no message row holds; its frame is a direct post's frame; and
-// the session's answer at the route that frame names is read into the refine, which names the
-// post. Production change that fails it: a side question written as a message, a run that names it
-// in question_message, or an answer read from the message tables.
+// ask_rewrites.question_comment; its frame is a direct post's frame; and the session's answer at the
+// route that frame names is read into the refine, which names the post. Production change that fails
+// it: a side question that is no direct post, or a run that does not name it.
 func TestTheAskRewriteSideQuestionIsADirectPostAndItsAnswerIsRead(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"}, apitest.RefineRule(t))
@@ -215,22 +210,19 @@ func TestTheAskRewriteSideQuestionIsADirectPostAndItsAnswerIsRead(t *testing.T) 
 	question := rig.SideQuestionOf(id)
 	var (
 		owner, author, mention string
-		named, unnamed         bool
+		named                  bool
 	)
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		select c.direct_session_id, c.author->>'kind' || ':' || (c.author->>'id'),
 		       (select string_agg(m.target || ' ' || m.delivery, ',') from comment_mentions m where m.comment_id = c.id),
-		       r.question_comment = c.id, r.question_message is null
+		       r.question_comment = c.id
 		from comments c join ask_rewrites r on r.ask_id = $2::uuid
-		where c.id = $1 and c.issue_key is null and c.artifact_id is null`, question, id).Scan(&owner, &author, &mention, &named, &unnamed); err != nil {
+		where c.id = $1 and c.issue_key is null and c.artifact_id is null`, question, id).Scan(&owner, &author, &mention, &named); err != nil {
 		t.Fatalf("read the side question %s: %v", question, err)
 	}
-	if owner != apitest.AskWriter || author != "system:dispatch-reviewer" || mention != "session:"+apitest.AskWriter+" btw" || !named || !unnamed {
-		t.Errorf("the side question is %s's post by %s mentioning %q, named in question_comment %v and not in question_message %v",
-			owner, author, mention, named, unnamed)
-	}
-	if messages := apitest.CountRows(t, rig.Database, `select count(*) from messages where id = $1::uuid`, question); messages != 0 {
-		t.Errorf("%d message rows hold the side question, want none", messages)
+	if owner != apitest.AskWriter || author != "system:dispatch-reviewer" || mention != "session:"+apitest.AskWriter+" btw" || !named {
+		t.Errorf("the side question is %s's post by %s mentioning %q, named in question_comment %v",
+			owner, author, mention, named)
 	}
 	rig.Listener.Mu.Lock()
 	sends := slices.Clone(rig.Listener.Sends)
@@ -288,7 +280,7 @@ func TestTheAskRewriteSideQuestionNamesTheHiddenProjectOfItsAsk(t *testing.T) {
 // TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer: a Define's side question is a
 // direct post's frame from Dispatch's reviewer to the writer whose post id and delivery comment_id
 // are the definition's id, whose attempts are none and whose header is a frame no stored event
-// heads, and it writes no comment, no message and no event; the writer's answer, at each route a
+// heads, and it writes no comment and no event; the writer's answer, at each route a
 // direct post takes an answer at - direct-replies, the comment reply route and the message reply
 // route - is kept with the definition (202) and writes nothing else. Production change that fails
 // it: a side question sent as a message frame, or an answer route that answers a definition's id
@@ -335,8 +327,8 @@ func TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer(t *testing.
 				t.Errorf("the definition keeps %+v, want the writer's answer", kept.Agent)
 			}
 			if rows := apitest.CountRows(t, rig.Database, `
-				select (select count(*) from comments where id = $1::uuid) + (select count(*) from messages where id = $1::uuid)`, defined.ID); rows != 0 {
-				t.Errorf("%d comment or message rows hold the definition's id, want none", rows)
+				select count(*) from comments where id = $1::uuid`, defined.ID); rows != 0 {
+				t.Errorf("%d comments hold the definition's id, want none", rows)
 			}
 			if appended := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1`, eventsBefore); appended != 0 {
 				t.Errorf("the side question and its answer appended %d events, want none", appended)

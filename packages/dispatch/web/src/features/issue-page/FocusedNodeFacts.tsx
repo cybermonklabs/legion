@@ -16,7 +16,7 @@ import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { MessageDeliveryMode } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { StatusWord } from "../../components/list/status";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
@@ -58,7 +58,7 @@ import { addressNames, useAgentStates } from "../refs/agent-registry";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, retryRead } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { LineAct } from "./LineAct";
 import { useMarginDrawer } from "./margin-slot";

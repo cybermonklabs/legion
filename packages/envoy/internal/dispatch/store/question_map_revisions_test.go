@@ -39,10 +39,6 @@ var questionMapAccessOnlyTables = []string{
 	"projects",
 }
 
-var questionMapBaseOnlyTables = []string{
-	"messages",
-}
-
 type revQueryer interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
@@ -486,16 +482,16 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 
 	t.Run("graph_nodes: comment and message nodes reserved for author, and delete of author node", func(t *testing.T) {
 		facts.LetRowsDiffer(t, pool)
-		var commentID, msgID string
+		var commentID, movedID string
 		if err := pool.QueryRow(ctx, `
 			insert into comments (issue_key, author, body) values ('ACME-1', '{"kind":"user","id":"alice"}', 'hi') returning id::text
 		`).Scan(&commentID); err != nil {
 			t.Fatalf("insert comment: %v", err)
 		}
 		if err := pool.QueryRow(ctx, `
-			insert into messages (issue_key, author, body) values ('ACME-1', '{"kind":"user","id":"alice"}', 'hi') returning id::text
-		`).Scan(&msgID); err != nil {
-			t.Fatalf("insert message: %v", err)
+			insert into comments (issue_key, author, body) values ('ACME-1', '{"kind":"user","id":"alice"}', 'hi') returning id::text
+		`).Scan(&movedID); err != nil {
+			t.Fatalf("insert the comment of an old message: %v", err)
 		}
 		assertDelta(t, ctx, pool, []watchedKey{ownerIssueKey("ACME-1", "ACME-1")}, unrelated, func() {
 			seedGraphNode(t, ctx, pool, graphstore.KindComment, commentID, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
@@ -504,7 +500,7 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			execSQL(t, ctx, pool, "delete author comment node", `delete from graph_nodes where kind = 'comment' and id = $1`, commentID)
 		})
 		assertDelta(t, ctx, pool, []watchedKey{ownerIssueKey("ACME-1", "ACME-1")}, unrelated, func() {
-			seedGraphNode(t, ctx, pool, graphstore.KindMessage, msgID, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
+			seedGraphNode(t, ctx, pool, graphstore.KindMessage, movedID, graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
 		})
 	})
 
@@ -863,34 +859,6 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 		})
 	})
 
-	t.Run("messages: delete-mark moves nothing; move between issues moves both owners; delete moves owner", func(t *testing.T) {
-		var mID string
-		if err := pool.QueryRow(ctx, `
-			insert into messages (issue_key, author, body) values ('ACME-1', '{"kind":"user","id":"alice"}', 'hello') returning id::text
-		`).Scan(&mID); err != nil {
-			t.Fatalf("insert message: %v", err)
-		}
-		assertDelta(t, ctx, pool, nil,
-			append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1"), docKey("spec1", spec1)}, unrelated...),
-			func() {
-				execSQL(t, ctx, pool, "delete mark message", `
-					update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}'::jsonb where id = $1::uuid
-				`, mID)
-			})
-		assertDelta(t, ctx, pool,
-			[]watchedKey{ownerIssueKey("ACME-1", "ACME-1"), ownerIssueKey("ACME-2", "ACME-2")},
-			unrelated,
-			func() {
-				execSQL(t, ctx, pool, "move message ACME-1->ACME-2", `update messages set issue_key = 'ACME-2' where id = $1::uuid`, mID)
-			})
-		assertDelta(t, ctx, pool,
-			[]watchedKey{ownerIssueKey("ACME-2", "ACME-2")},
-			append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1")}, unrelated...),
-			func() {
-				execSQL(t, ctx, pool, "delete message", `delete from messages where id = $1::uuid`, mID)
-			})
-	})
-
 	t.Run("projects and project_access: visibility/owner/access writes move project; name and added_at alone move nothing", func(t *testing.T) {
 		assertDelta(t, ctx, pool, []watchedKey{projectKey("ACME", "ACME")}, unrelated, func() {
 			execSQL(t, ctx, pool, "change project visibility", `update projects set visibility = 'private' where key = 'ACME'`)
@@ -994,7 +962,7 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 	copyAddr := "INV-1/spec#q2"
 	seedDocumentBlock(t, ctx, pool, specID, "q2", "ask", "block", copyAddr)
 	seedCopiedFromTuple(t, ctx, pool, "block", copyAddr, graphstore.KindAsk, srcAskID, true)
-	var rootCommentID, replyCommentID, msgID string
+	var rootCommentID, replyCommentID string
 	if err := pool.QueryRow(ctx, `
 		insert into comments (issue_key, author, body, ask_id)
 		values ('INV-1', '{"kind":"user","id":"alice"}', 'root', $1::uuid) returning id::text
@@ -1007,12 +975,6 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 	`, rootCommentID).Scan(&replyCommentID); err != nil {
 		t.Fatalf("insert reply comment: %v", err)
 	}
-	if err := pool.QueryRow(ctx, `
-		insert into messages (issue_key, author, body)
-		values ('INV-1', '{"kind":"user","id":"alice"}', 'msg') returning id::text
-	`).Scan(&msgID); err != nil {
-		t.Fatalf("insert message: %v", err)
-	}
 
 	var sent storetest.SentStatements
 	watched := storetest.SentStore(t, db, &sent)
@@ -1022,7 +984,6 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 		{"artifact", specID},
 		{"ask", ownAskID},
 		{"comment", replyCommentID},
-		{"message", msgID},
 	} {
 		scope, err := refs.ScopeOf(ctx, watched.Pool, who, tc.kind, tc.id)
 		if err != nil {
@@ -1069,6 +1030,7 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 		join pg_proc p on p.oid = t.tgfoid
 		where not t.tgisinternal
 		  and t.tgenabled <> 'D'
+		  and c.relname <> 'messages'
 		  and p.prosrc ~ 'question_(document|owner|project|version)_bump\('
 		order by 1
 	`)
@@ -1096,10 +1058,6 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 	for _, name := range questionMapAccessOnlyTables {
 		accessOnly[name] = true
 	}
-	baseOnly := map[string]bool{}
-	for _, name := range questionMapBaseOnlyTables {
-		baseOnly[name] = true
-	}
 
 	for _, tbl := range slices.Sorted(maps.Keys(readTables)) {
 		if revSet[tbl] {
@@ -1110,18 +1068,13 @@ func TestTheTablesTheQuestionMapReadsAreTheTablesItsTriggersWatch(t *testing.T) 
 		}
 	}
 	for _, tbl := range slices.Sorted(maps.Keys(watchedTables)) {
-		if !readTables[tbl] && !accessOnly[tbl] && !baseOnly[tbl] {
-			t.Errorf("a trigger that moves a question-map revision watches %q, which no map/scope statement reads and is not in %v or %v", tbl, questionMapAccessOnlyTables, questionMapBaseOnlyTables)
+		if !readTables[tbl] && !accessOnly[tbl] {
+			t.Errorf("a trigger that moves a question-map revision watches %q, which no map/scope statement reads and is not in %v", tbl, questionMapAccessOnlyTables)
 		}
 	}
 	for _, tbl := range questionMapAccessOnlyTables {
 		if !watchedTables[tbl] {
 			t.Errorf("access-rule table %q carries no trigger that moves a question-map revision", tbl)
-		}
-	}
-	for _, tbl := range questionMapBaseOnlyTables {
-		if !watchedTables[tbl] {
-			t.Errorf("table %q, which a base build's map statements read, carries no trigger that moves a question-map revision", tbl)
 		}
 	}
 }

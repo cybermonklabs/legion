@@ -227,27 +227,30 @@ new.parties := k.key_parties;`
 
 func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, values string) {
 	t.Helper()
-	stamp, err := RowSecurityClasses.stampSQL(name)
+	// 20261231231143_primary_key_stamp_read renders these classes: a table of one comment has copied its keys only since the
+	// direct posts.
+	classes := beforeDirectPosts(RowSecurityClasses)
+	stamp, err := classes.stampSQL(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cache, err := newStampSourceCache(RowSecurityClasses, name)
+	cache, err := newStampSourceCache(classes, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := RowSecurityClasses.keysOfRowFrom(name, false, true, false, false, cache)
+	keys, err := classes.keysOfRowFrom(name, afreshWithCopies{afresh{cache}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cache.sources) != 1 || len(cache.sources[0].facts) != 1 || cache.sources[0].facts[0].kind != stampHome {
 		t.Fatal("expected exactly one parent home for a direct project assignment")
 	}
-	table, fact := RowSecurityClasses[name], cache.sources[0].facts[0]
+	table, fact := classes[name], cache.sources[0].facts[0]
 	project := stampFactName(fact, "project")
 	onlyParent := "select 0 as place, (" + project + ")::text as project, (" +
 		stampFactName(fact, "owner") + ")::text as owner, (" + stampFactName(fact, "parties") +
 		")::text[] as parties where " + stampFactName(fact, "present")
-	if missing := RowSecurityClasses.missingSource(table.Parents, cache); missing != "" {
+	if missing := classes.missingSource(table.Parents, cache); missing != "" {
 		onlyParent += " union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where " + missing
 		project = "case when " + missing + " then '!' else " + project + " end"
 	}
@@ -279,15 +282,9 @@ func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, value
 
 func generatedStatements(t *testing.T) []string {
 	t.Helper()
-	migrations, err := RowSecurityContentMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
 	var texts []string
-	for _, migration := range migrations {
-		texts = append(texts, migration.Up)
-	}
 	for _, render := range []func() (string, error){
+		RowSecurityContentSQL,
 		RowSecurityDocumentRevisionsSQL,
 		RowSecurityErrorAuthorMarkSQL,
 		func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) },
@@ -301,15 +298,21 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_launch_seals") },
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_launches") },
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_reports") },
-		RowSecurityNodeChangedSQL,
 		RowSecurityLeftToFillSQL,
 		RowSecurityRoleFailedSQL,
 		RowSecurityPrimaryKeyReadSQL,
 		RowSecurityUnseenReadersSQL,
 		checkInRowSecuritySQL,
 		RowSecurityCheckInEventsSQL,
-		RowSecurityCommentActsSQL,
 		RowSecurityInsertPassSQL,
+		RowSecurityDirectPostStampsSQL,
+		RowSecurityDirectPostLookupsSQL,
+		RowSecurityClosedRowsSQL,
+		RowSecurityReplyPreviewsSQL,
+		RowSecurityMilestoneEventsSQL,
+		RowSecurityCommentActTablesSQL,
+		RowSecurityMessagesLeftSQL,
+		RowSecurityMessagesLeftTriggersSQL,
 	} {
 		text, err := render()
 		if err != nil {
@@ -326,10 +329,22 @@ func generatedStatements(t *testing.T) []string {
 			}
 		}
 	}
-	for _, function := range onePlanFunctions {
+	for _, function := range onePlanFunctionsThatStand() {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
-	return statements
+	return slices.DeleteFunc(statements, ofMessages)
+}
+
+func ofMessages(statement string) bool {
+	if trigger := installedTrigger.FindStringSubmatch(statement); trigger != nil {
+		return slices.Contains(messageTables, trigger[1]) || strings.Contains(statement, `"message_id"`)
+	}
+	function := statedFunction.FindStringSubmatch(statement)
+	if function == nil {
+		return false
+	}
+	kept := keptFunction.FindStringSubmatch(function[1])
+	return kept != nil && slices.Contains(messageTables, kept[1])
 }
 
 func definitions(t *testing.T, tx pgx.Tx) map[string]string {
@@ -366,6 +381,9 @@ func unlikeGenerated(t *testing.T, database *Store, statements []string, change 
 		change(tx)
 	}
 	stood := definitions(t, tx)
+	if _, err := tx.Exec(t.Context(), `set local check_function_bodies = off`); err != nil {
+		t.Fatal(err)
+	}
 	for _, statement := range statements {
 		if _, err := tx.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("run a generated statement again: %v\n%.300s", err, statement)
@@ -417,7 +435,7 @@ func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"dispatch_lock_going_inputs", "messages_row_security_stamp", "artifacts_row_security_propagate"} {
+	for _, name := range []string{"dispatch_lock_going_inputs", "comments_row_security_stamp", "artifacts_row_security_propagate"} {
 		emptied := unlikeGenerated(t, database, statements, func(tx pgx.Tx) {
 			var definition string
 			if err := tx.QueryRow(t.Context(), `select pg_get_functiondef($1::regprocedure)`, signatures[name]).Scan(&definition); err != nil {

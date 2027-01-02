@@ -1,16 +1,13 @@
 import { afterAll, beforeAll, describe, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { until } from "@legion/test-fixtures/wait";
-import type { Cleanup } from "../../../../pi-shared/test/omp-harness";
 import {
   listenerGet,
   sessionStartList,
   startClaudeSession,
-  startRecordingProxy,
   timesIn,
 } from "../../../test/release-one-stack";
 import {
-  ANSWERS_ROUTE,
   answerOf,
   createStackHarness,
   LEGION_TEST_CLAUDE,
@@ -25,22 +22,16 @@ const harness = createStackHarness("claude");
 describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () => {
   const {
     answerOfAttempt,
-    answersOf,
-    baseBinary,
     expectTaken,
     attemptsOf,
     claude,
     cleanup,
     directPost,
     expectNoMessageRoute,
-    heldFrames,
     live,
     mentionOf,
-    phase,
     recordedSince,
     row,
-    sessionStackAt,
-    signedInAt,
     stand,
     turnsOf,
     wrote,
@@ -70,7 +61,7 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
 
       const broadcast = await live.asPerson<{
         recipients: { session_id: string; message: { id: string } }[] | null;
-      }>("POST", "/api/v1/broadcasts", {
+      }>("POST", "/api/v2/broadcasts", {
         body: `Freeze merges for the release ${randomUUID()}`,
         delivery: "steer",
         session_ids: [s2.sid],
@@ -150,85 +141,6 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
         `the issue post S2 showed as a card, in its session-start list:\n${list}`
       ).toBe(1);
       expectNoMessageRoute(mark, "S2's takes");
-    },
-    CLAUDE_ROW_BUDGET_MS
-  );
-
-  row(
-    "c-rollout: S2's session-start list, read on a base process, shows a post whose delivery S2 has not received as a mention",
-    async () => {
-      const s2 = running(claude.get("S2"), "Claude Code session S2");
-      const dispatch = running(harness.stack, "the Dispatch stack");
-      const listening = running(sessionStack, "the session stack");
-      const local: Cleanup = [];
-      const marker = randomUUID();
-      try {
-        const serving = await phase("a base Dispatch process beside release 1", () =>
-          dispatch.startProcess({ binary: baseBinary() })
-        );
-        local.push(() => serving.stop());
-        const atBase = signedInAt(serving.url);
-
-        const unreceivedBody = `The canary alert fired again ${marker}`;
-        heldFrames.add(marker);
-        const unreceived = await mentionOf(`session:${s2.sid}`, unreceivedBody);
-        await until("the base's listing of the post S2 has not received", async () =>
-          (await answersOf(atBase, s2.sid, "command_outcomes=true&targeted_comments=true")).some(
-            (item) => item.id === unreceived.id
-          )
-        );
-        await s2.end();
-        await until("S2 to leave the listener", async () => {
-          const answer = await listenerGet(listening, `/v1/registry/${encodeURIComponent(s2.sid)}`);
-          return answer.status === 404;
-        });
-
-        const reads = await phase("S2's recording proxy, its answers reads to the base", () =>
-          startRecordingProxy(({ method, path: route }) =>
-            method === "GET" && ANSWERS_ROUTE.test(route)
-              ? serving.url
-              : running(harness.proxy, "the recording proxy").url
-          )
-        );
-        local.push(() => reads.stop());
-        const startMark = stand().turns.length;
-        claude.set(
-          "S2",
-          await startClaudeSession(
-            running(LEGION_TEST_CLAUDE, "LEGION_TEST_CLAUDE"),
-            plugin,
-            "S2",
-            s2.sid,
-            sessionStackAt(reads.url, dispatch.token),
-            cleanup,
-            s2
-          )
-        );
-        const list = await until(
-          "S2's session-start list in its first request after the start",
-          () =>
-            turnsOf("S2", startMark)
-              .map(sessionStartList)
-              .find((found) => found !== undefined)
-        );
-        expect(
-          reads.requests.filter(
-            (request) =>
-              request.method === "GET" && ANSWERS_ROUTE.test(request.path) && request.status === 200
-          ).length,
-          "S2's answers reads the base process answered"
-        ).toBeGreaterThan(0);
-        expect(
-          list
-            .split("\n\n")
-            .filter((block) => block.includes(unreceivedBody))
-            .map((block) => block.includes("mentioned you")),
-          `the post whose delivery S2 has not received, shown as a mention in its session-start list:\n${list}`
-        ).toEqual([true]);
-      } finally {
-        heldFrames.delete(marker);
-        for (const step of local.splice(0).reverse()) await step();
-      }
     },
     CLAUDE_ROW_BUDGET_MS
   );

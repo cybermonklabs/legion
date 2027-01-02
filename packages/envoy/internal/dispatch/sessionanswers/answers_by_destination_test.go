@@ -238,7 +238,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 // under no project beside the agent subject, so those events name each session twice.
 func recordOnDispatchsForm(f *answersFixture) {
 	f.exec(`
-		update events e set published_destinations = array(
+		update event_delivery_state e set published_destinations = array(
 			select recorded
 			from unnest(e.published_destinations) with ordinality d (subject, place)
 			cross join lateral unnest(case
@@ -419,10 +419,10 @@ func messageShapes(database *store.Store, rows ...answerRows) (map[string]messag
 		}
 	}
 	found, err := database.Pool.Query(context.Background(), `
-		select m.id::text, m.in_reply_to is not null, array(
-			select distinct coalesce(receipt.payload->>'session_id', '') from `+postReceipts("receipt", "m.id::text")+`
+		select c.id::text, c.answers is not null, array(
+			select distinct coalesce(receipt.payload->>'session_id', '') from `+postReceipts("receipt", "c.id::text")+`
 			  and receipt.type = 'message.delivery' and receipt.payload->>'state' in `+model.DeliveryTakenStatesSQL+`
-		) from messages m where m.id::text = any($1::text[])
+		) from comments c where c.moved and c.id::text = any($1::text[])
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the shapes of the messages: %w", err)
@@ -537,8 +537,7 @@ func queryAnswerRows(database *store.Store, statement, session string, arguments
 // Only the reads with command outcomes read the session's failed attempts: each plan must scan that
 // window once (failedAttemptScans); the others must not.
 //
-// The control is main's text, which reads the window's person's events through
-// events_person_words_destinations or events_person_words_with_declines and tests the session's
+// The control is main's text, which reads the window's person's events and tests the session's
 // topic on their published_destinations: the check of the read, run on it, must fail under each
 // plan, and the test fails when it passes, since the check would then be one that cannot fail.
 // That check reads each node's type, relation, index and index condition, never what a run
@@ -628,12 +627,13 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	}
 }
 
-// requireKeyedAnswersPlan holds plan to reading every table under an index condition, but the two that the rule of a direct
-// message asks whole: projects, with a row for each project, and session_projects_filled, with one at most.
+// requireKeyedAnswersPlan holds plan to reading every table under an index condition, but three that a rule asks whole: of a
+// direct message projects, with a row for each project, and session_projects_filled, with one at most, and of what a limited
+// member wrote people, with a row for each person.
 func requireKeyedAnswersPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	unkeyed := slices.DeleteFunc(explaintest.ScansWithoutIndexCond(t, plan), func(scan string) bool {
-		return scan == "Seq Scan on projects" || scan == "Seq Scan on session_projects_filled"
+		return scan == "Seq Scan on projects" || scan == "Seq Scan on session_projects_filled" || scan == "Seq Scan on people"
 	})
 	if len(unkeyed) > 0 {
 		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)

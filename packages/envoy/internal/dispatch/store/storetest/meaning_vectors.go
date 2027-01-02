@@ -20,8 +20,6 @@ var meaningVectorWriteTriggers = []struct{ table, trigger string }{
 	{"artifacts", "meaning_vectors_artifact_insert"},
 	{"comments", "meaning_vectors_comment_changed"},
 	{"comments", "meaning_vectors_comment_insert"},
-	{"messages", "meaning_vectors_message_changed"},
-	{"messages", "meaning_vectors_message_insert"},
 	{"asks", "meaning_vectors_ask_changed"},
 	{"asks", "meaning_vectors_ask_insert"},
 	{"artifact_deletions", "meaning_vectors_document_unmarked"},

@@ -179,7 +179,6 @@ func stepsToBeginAgain(t *testing.T) string {
 func TestTheGuidesStatementCorrectsWhatAnOlderServerLeft(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	fill := func() {
@@ -189,17 +188,18 @@ func TestTheGuidesStatementCorrectsWhatAnOlderServerLeft(t *testing.T) {
 		}
 	}
 	fill()
+	placeSession(t, database, "the reader", "SEEDA")
 	const id = "9f000000-0000-4000-8000-000000000003"
 	for _, statement := range []string{
-		`insert into messages (id, author, body, target) values ($1, '{"kind":"user","id":"carol"}', 'Can this ship?', 'person:dave')`,
-		`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values ($1, 1, 'steer', 'the addressee', 'failed', 'Words of the agent')`,
+		`insert into comments (id, direct_session_id, author, body) values (md5('asked' || $1)::uuid, 'the reader', '{"kind":"user","id":"carol"}', 'Can this ship?')`,
+		`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error) values (md5('asked' || $1)::uuid, 'session:the reader', 1, 'steer', 'the addressee', 'failed', 'Words of the agent')`,
 		`insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"session","id":"late"}', 'A note of the agent')`,
-		`insert into messages (id, author, body, target) values (md5($1)::uuid, '{"kind":"session","id":"late"}', 'An answer of the agent', 'person:carol')`,
+		`insert into comments (id, direct_session_id, author, body) values (md5('answered' || $1)::uuid, 'late', '{"kind":"session","id":"late"}', 'An answer of the agent')`,
 		`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error) values ($1, 'role:tester', 1, 'steer', 'the addressee', 'failed', 'Words of the agent')`,
 		`insert into events (type, issue_key, seq, actor, payload, notify)
 			select kind || '.delivery', case kind when 'comment' then 'KEYCASE-1' end, 1000 + row_number() over (), '{"kind":"session","id":"late"}',
-				jsonb_build_object(kind || '_id', $1::text, 'target', 'role:tester', 'attempt', 1, 'state', 'failed', 'error', 'Words of the agent'), false
-			from unnest(array['message', 'comment']) kind`,
+				jsonb_build_object(kind || '_id', post, 'target', target, 'attempt', 1, 'state', 'failed', 'error', 'Words of the agent'), false
+			from (values ('message', md5('asked' || $1)::uuid::text, 'session:the reader'), ('comment', $1::text, 'role:tester')) receipt(kind, post, target)`,
 		`insert into asks (id, issue_key, author, question) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Which store?')`,
 		`insert into definitions (id, person, ask_id, words, writer, agent_question, agent_answer, agent_answered_at)
 			values ($1, 'carol', $1, '{store}', 'late', 'What is the store?', 'Words of the agent', now())`,
@@ -210,9 +210,9 @@ func TestTheGuidesStatementCorrectsWhatAnOlderServerLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	const (
-		words = `select concat_ws(' ', (select target_project_keys @> '{SEEDB}' from message_deliveries), (select target_project_keys @> '{SEEDB}' from comment_deliveries),
+		words = `select concat_ws(' ', (select string_agg(left((target_project_keys @> '{SEEDB}')::text, 1), ' ' order by target) from comment_deliveries),
 			(select bool_and(target_project_keys @> '{SEEDB}') from events where type like '%.delivery'), (select target_project_keys @> '{SEEDB}' from definitions))`
-		own = `select concat_ws(' ', (select owner || coalesce(project_key, ' alone') from messages where author ->> 'kind' = 'session'))`
+		own = `select concat_ws(' ', (select owner || coalesce(project_key, ' alone') from comments where direct_session_id = 'late'))`
 	)
 	contentWant(t, database, words, "f f f f")
 	contentWant(t, database, own, "session:late alone")
@@ -261,20 +261,19 @@ func keysOwed(t *testing.T, database *Store, table string) (owed int) {
 func TestKeysOwedCountsWhatTheFillWouldChange(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	const id = "9f000000-0000-4000-8000-000000000004"
-	contentExec(t, database, `insert into messages (id, author, body, target) values ($1, '{"kind":"session","id":"late"}', 'An answer of the agent', 'person:carol')`, id)
+	contentExec(t, database, `insert into comments (id, direct_session_id, author, body) values (md5($1)::uuid, 'late', '{"kind":"session","id":"late"}', 'An answer of the agent')`, id)
 	contentExec(t, database, `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A note')`, id)
 	if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: "late", Person: "carol", Project: "SEEDB", Projects: []string{"SEEDB"}, Broker: true}); err != nil {
 		t.Fatal(err)
 	}
-	found, err := database.MisKeyedRowsForTest(t.Context(), "messages")
+	found, err := database.MisKeyedRowsForTest(t.Context(), "comments")
 	if err != nil || len(found) != 1 {
-		t.Fatalf("control: the comparison with today's sources finds %q (%v), want the agent's message", found, err)
+		t.Fatalf("control: the comparison with today's sources finds %q (%v), want the agent's post", found, err)
 	}
 	requireNoKeysOwed(t, database)
 	for _, change := range []struct{ name, sql string }{
@@ -322,12 +321,12 @@ func TestTheGuideBeginsTheListedStepsAgain(t *testing.T) {
 func TestAnUnrecordedAgentsWordsTakeTheProjectOfItsCredential(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	fillClock(t, database)
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
+	placeSession(t, database, "the reader", "SEEDA")
 	for index, writer := range []struct {
 		name, author, want string
 		viewer             *Viewer
@@ -345,9 +344,9 @@ func TestAnUnrecordedAgentsWordsTakeTheProjectOfItsCredential(t *testing.T) {
 					}
 				}
 				for _, statement := range []string{
-					`insert into messages (id, author, body, target) values ($1, '{"kind":"user","id":"carol"}', 'Can this ship?', 'person:dave')`,
-					`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', 'unrecorded', 'sent')`,
-					`update message_deliveries set state = 'failed', error = 'Words of the agent', error_author = '` + writer.author + `' where message_id = $1`,
+					`insert into comments (id, direct_session_id, author, body) values ($1, 'the reader', '{"kind":"user","id":"carol"}', 'Can this ship?')`,
+					`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ($1, 'session:the reader', 1, 'steer', 'unrecorded', 'sent')`,
+					`update comment_deliveries set state = 'failed', error = 'Words of the agent', error_author = '` + writer.author + `' where comment_id = $1`,
 					`insert into asks (id, issue_key, author, question) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Which store?')`,
 					`insert into definitions (id, person, ask_id, words, writer, agent_question) values ($1, 'carol', $1, '{store}', 'unrecorded', 'What is the store?')`,
 					`update definitions set agent_answer = 'Words of the agent', agent_answered_at = now() where id = $1`,
@@ -360,7 +359,7 @@ func TestAnUnrecordedAgentsWordsTakeTheProjectOfItsCredential(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			contentWant(t, database, `select concat_ws(' ', (select target_project_keys @> '{SEEDB}' from message_deliveries where message_id = '`+id+`'),
+			contentWant(t, database, `select concat_ws(' ', (select target_project_keys @> '{SEEDB}' from comment_deliveries where comment_id = '`+id+`'),
 				(select target_project_keys @> '{SEEDB}' from definitions where id = '`+id+`'), (select 'recorded' from agent_sessions where id = 'unrecorded'))`, writer.want)
 		})
 	}

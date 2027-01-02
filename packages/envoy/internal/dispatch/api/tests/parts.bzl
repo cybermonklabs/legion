@@ -9,8 +9,8 @@ A part runs the binary of its package's go_test, which the race detector instrum
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
 package, which they share. So does each part that _PARTS lists after the package's first plain part: a
 part whose tests need the race detector comes before it. The parts caller_writes_N,
-document_refusals_N, held_refusals_N and sight_walk_N run plain because the race detector makes them
-too slow, and no other target runs their tests.
+document_refusals_N, held_refusals_N, keyed_writes_N, sight_walk_N and limited_walk_N run plain
+because the race detector makes them too slow, and no other target runs their tests.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -40,7 +40,9 @@ API_DATA = [
     "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/pmdoc:testdata/ask-block-scanner.json",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
     "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",
 ]
@@ -147,9 +149,8 @@ _NO_DATABASE = {
     "tags": ["resources:memory:4000"],
 }
 
-# The tests of release 1 of the move of the messages to the comments. //packages/envoy/internal/dispatch/api/tests:api_release_one_test
-# runs them all, and release 2 deletes them by these groups.
-_RELEASE_ONE_GROUPS = [
+# The tests of the comments that were messages. //packages/envoy/internal/dispatch/api/tests:api_release_one_test runs them all.
+_MOVED_POST_GROUPS = [
     "release_one_acceptances_and_answer_routes",
     "release_one_agent_lists",
     "release_one_answer_gate",
@@ -184,7 +185,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + ["second_addresses_%d" % part for part in range(1, 7)] + [
+    for group in ["answers_at_a_cut_%d" % part for part in range(1, 5)] + ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + ["second_addresses_%d" % part for part in range(1, 7)] + [
         "other_project_walk_%d" % part
         for part in range(1, 5)
     ] + [
@@ -193,8 +194,10 @@ _PARTS = {
         "defined_terms",
         "gate_answers",
         "listener_results",
+        "longer_logs",
         "open_head_states",
         "published_states",
+        "read_class_drive",
         "read_only_results",
         "settle_stops",
         "settler_ci_record",
@@ -219,8 +222,6 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
-        "cut_few_items",
-        "cut_nearest_items",
         "cut_task_comments",
         "hidden_direct_messages",
         "hidden_keyword_answers",
@@ -248,7 +249,6 @@ _PARTS = {
         "one_list_main_documents",
         "one_list_main_issues",
         "one_list_main_keywords",
-        "one_list_main_messages",
         "one_list_order",
         "one_list_pages",
         "one_list_private_full",
@@ -323,6 +323,22 @@ _PARTS = {
         ["cut_bounds"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
+    ),
+    "cut_copies_test": _part(
+        ["cut_copies"],
+        check = _SKIPS_CHECK,
+        parallel = 2,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_few_items_test": _part(
+        ["cut_few_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_nearest_items_test": _part(
+        ["cut_nearest_items"],
+        check = _SKIPS_CHECK,
+        services = ["postgres_dispatch_large"],
     ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
@@ -423,6 +439,14 @@ _PARTS = {
     ),
     "independent_attestation_test": _part(
         ["independent_attestation"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_document_test": _part(
+        ["kept_document"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_documents_stop_test": _part(
+        ["kept_documents_stop"],
         check = _SKIPS_CHECK,
     ),
     "kept_items_test": _part(
@@ -792,12 +816,6 @@ _PARTS = {
             "manual",
         ],
     ),
-    "pg_stat_test": _part(
-        ["pg_stat"],
-        check = _SKIPS_CHECK,
-        plain = True,
-        services = ["postgres_pg_stat"],
-    ),
     "round_trips_at_a_cut_test": _part(
         ["round_trips_at_a_cut"],
         check = _SKIPS_CHECK,
@@ -841,7 +859,7 @@ _PARTS = {
         check = _SKIPS_CHECK,
         env = {"DISPATCH_TEST_TEMPLATES_ON_DEMAND": "1"},
     )
-    for group in _RELEASE_ONE_GROUPS
+    for group in _MOVED_POST_GROUPS
 } | {
     group + "_test": _part(
         [group],
@@ -849,7 +867,18 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)]
+    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)] + ["limited_walk_%d" % part for part in range(1, 13)]
+} | {
+    # Each test keeps three servers and their databases until it ends, so two run at one time: four
+    # fill the room that a small test's PostgreSQL has in /dev/shm.
+    "keyed_writes_%d_test" % part: _part(
+        ["keyed_writes_%d" % part],
+        check = _SKIPS_CHECK,
+        parallel = 2,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 25)
 }
 
 # These parts add a build, a server or a setting to a test, hold one that the race build leaves
@@ -866,7 +895,6 @@ _KEPT_BY_THE_GO_TEST = [
     "either_ranker",
     "issue_key_census",
     "norace",
-    "pg_stat",
     "project_access",
     "snapshot_grants",
     "source_guards",

@@ -146,14 +146,58 @@ var AttributedPullRequestMergeTargetJoin = `join lateral ` + mergeTargetsStartFr
 ) landed on h.state = 'merged' and h.attribution_complete and h.pull_repository_id > 0 and h.pull_request_id > 0
 	and landed.merge_commit_sha <> '' and landed.attribution_complete and landed.issue_key is not null`
 
+// AttributedPullRequestMergeSourcesJoin joins h, each merged pull request whose walk by
+// AttributedPullRequestMergeTargetJoin can end at the pull request that the SQL expressions repository
+// and number name. It follows the merges backward from that one, over as many steps as that walk takes
+// forward (mergeTargetsBound), so a read of what one pull request delivered costs what merged through it
+// and not every merge of its repository. Where several pull requests have the head that h merged as, it
+// does not choose between them: the caller joins AttributedPullRequestMergeTargetJoin to h and compares
+// landed.
+func AttributedPullRequestMergeSourcesJoin(repository, number string) string {
+	return `cross join lateral (
+	with recursive merge_sources as (
+		select 0 as depth, target.repo, target.number, target.base_ref, target.head_sha, target.pull_repository_id
+		from pull_request_heads target
+		where lower(target.repo) = lower(` + repository + `) and target.number = ` + number + `
+		union
+		select target.depth + 1, other.repo, other.number, other.base_ref, other.head_sha, other.pull_repository_id
+		from merge_sources target
+		join pull_request_heads other on other.state = 'merged' and other.pull_repository_id = target.pull_repository_id
+			and other.merge_commit_sha = target.head_sha and other.base_ref = target.base_ref and other.number <> target.number
+		where target.depth < 8 and target.pull_repository_id > 0 and target.head_sha <> ''
+	)
+	select h.* from (select distinct repo, number from merge_sources where depth > 0) source
+	join pull_request_heads h on h.repo = source.repo and h.number = source.number
+) h`
+}
+
 const PullRequestDefaultBranchJoins = `left join merge_window_repositories r on r.repo = lower(h.repo)
 	left join repository_default_branches b on b.repo = lower(h.repo)`
 
 const RepositoryDefaultBranch = `case when r.read_at is null or b.read_at >= r.read_at
 	then b.default_branch else r.default_branch end`
 
+// RecordedDefaultBranchTip is the head of h's default branch that Dispatch recorded last, with the
+// joins of PullRequestDefaultBranchJoins (RecordedDefaultBranchTipOf).
+var RecordedDefaultBranchTip = RecordedDefaultBranchTipOf("r", "b")
+
+// RecordedDefaultBranchTipOf is the head of a repository's default branch that Dispatch recorded
+// last, where window names the repository's row of merge_window_repositories and branches its row
+// of repository_default_branches: the window's base_sha where the window reads the repository, and
+// otherwise the newest commit of the default branch that Dispatch knows
+// (workflow_task_readiness_base_tips), which the settle of a joined delivery reads from GitHub. With
+// neither row it is null, and no carry matches it.
+func RecordedDefaultBranchTipOf(window, branches string) string {
+	return `case when ` + window + `.repo is not null then ` + window + `.base_sha else (select t.sha from workflow_task_readiness_base_tips t
+	where t.repo = ` + branches + `.repo and t.base_ref = ` + branches + `.default_branch) end`
+}
+
 var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough
+
+// BoundPullObservationOrder chooses the latest spelling for a pull's recorded GitHub IDs.
+const BoundPullObservationOrder = `p.event_at desc nulls last, p.checked_at desc nulls last,
+	(p.base_ref <> '') desc, p.repo collate "C"`
 
 // PullRequestRepositoryProof describes whether the observation at h belongs
 // to its own repository. A false value records a negative observation, and

@@ -31,28 +31,35 @@ const (
 var carolSeesAll = &Viewer{Person: "carol", Open: true, Sees: []string{"SEEDA", "SEEDB"}}
 
 var sessionEntries = []sessionEntry{
-	{name: "a message to the agent", table: "messages",
-		inserts: []string{`insert into messages (id, author, body, target) values ('{id}', '` + carolWrites + `', 'A question.', 'session:{session}')`}},
-	{name: "a message to the agent by a recorded writer", table: "messages", viewer: carolSeesAll,
-		inserts: []string{`insert into messages (id, author, body, target) values ('{id}', '` + carolWrites + `', 'A question.', 'session:{session}')`}},
-	{name: "a message of the agent", table: "messages",
-		inserts: []string{`insert into messages (id, author, body, target) values ('{id}', '` + agentWrites + `', 'An answer.', 'person:carol')`}},
-	{name: "a message that a person sends through the agent", table: "messages",
-		inserts: []string{`insert into messages (id, author, body, target) values ('{id}', '{"kind":"user","id":"carol","act":{"session":"{session}"}}', 'Words.', 'person:dave')`}},
 	{name: "the event of a message to the agent", table: "events", where: "t.payload ->> 'id' = '{id}'",
 		inserts: []string{
-			`insert into messages (id, author, body, target) values ('{id}', '` + carolWrites + `', 'A question.', 'session:{session}')`,
+			`insert into comments (id, author, body, direct_session_id) values ('{id}', '` + carolWrites + `', 'A question.', '{session}')`,
 			`insert into events (seq, notify, type, actor, payload) values (1, false, 'message.created', '` + carolWrites + `', '{"id":"{id}"}')`,
 		}},
 	{name: "the event of a message of the agent", table: "events", where: "t.payload ->> 'id' = '{id}'",
 		inserts: []string{
-			`insert into messages (id, author, body, target) values ('{id}', '` + agentWrites + `', 'An answer.', 'person:carol')`,
+			`insert into comments (id, author, body, direct_session_id) values ('{id}', '` + agentWrites + `', 'An answer.', '{session}')`,
 			`insert into events (seq, notify, type, actor, payload) values (1, false, 'message.created', '` + agentWrites + `', '{"id":"{id}"}')`,
 		}},
-	{name: "a broadcast that goes to the agent", table: "broadcasts",
+	{name: "a direct post to the agent", table: "comments",
+		inserts: []string{`insert into comments (id, author, body, direct_session_id) values ('{id}', '` + carolWrites + `', 'A question.', '{session}')`}},
+	{name: "a direct post to the agent by a recorded writer", table: "comments", viewer: carolSeesAll,
+		inserts: []string{`insert into comments (id, author, body, direct_session_id) values ('{id}', '` + carolWrites + `', 'A question.', '{session}')`}},
+	{name: "a direct post of the agent", table: "comments",
+		inserts: []string{`insert into comments (id, author, body, direct_session_id) values ('{id}', '` + agentWrites + `', 'An answer.', '{session}')`}},
+	{name: "a direct post of the agent to one with a project", table: "comments",
+		inserts: []string{knownAgent, `insert into comments (id, author, body, direct_session_id) values ('{id}', '` + agentWrites + `', 'An answer.', 'known')`}},
+	{name: "a direct post that a person sends through the agent to one with a project", table: "comments",
+		inserts: []string{knownAgent, `insert into comments (id, author, body, direct_session_id) values ('{id}', '{"kind":"user","id":"carol","act":{"session":"{session}"}}', 'Words.', 'known')`}},
+	{name: "the event of a direct post to the agent", table: "events", where: "t.payload ->> 'id' = '{id}'",
+		inserts: []string{
+			`insert into comments (id, author, body, direct_session_id) values ('{id}', '` + carolWrites + `', 'A question.', '{session}')`,
+			`insert into events (seq, notify, type, actor, payload) values (1, false, 'comment.created', '` + carolWrites + `', '{"id":"{id}"}')`,
+		}},
+	{name: "a broadcast that goes to the agent as a direct post", table: "broadcasts",
 		inserts: []string{
 			`insert into broadcasts (id, author, body, delivery) values ('{id}', '` + carolWrites + `', 'For all.', 'btw')`,
-			`insert into messages (author, body, target, broadcast_id, broadcast_position) values ('` + carolWrites + `', 'For all.', 'session:{session}', '{id}', 0)`,
+			`insert into comments (author, body, direct_session_id, broadcast_id, broadcast_position) values ('` + carolWrites + `', 'For all.', '{session}', '{id}', 0)`,
 		}},
 	{name: "a file in the agent's conversation", table: "artifacts",
 		inserts: []string{`insert into artifacts (id, session_id, slug, name, kind, created_by) values ('{id}', '{session}', 'notes-{id}', 'Notes', 'file', '` + carolWrites + `')`}},
@@ -63,10 +70,6 @@ var sessionEntries = []sessionEntry{
 			`insert into artifacts (id, session_id, slug, name, kind, created_by) values (md5('{id}')::uuid, '{session}', 'notes-{id}', 'Notes', 'file', '` + carolWrites + `')`,
 			`insert into artifact_versions (id, artifact_id, number, content, authors) values ('{id}', md5('{id}')::uuid, 1, 'words', '[` + carolWrites + `]')`,
 		}},
-	{name: "a message of the agent to one with a project", table: "messages",
-		inserts: []string{knownAgent, `insert into messages (id, author, body, target) values ('{id}', '` + agentWrites + `', 'An answer.', 'session:known')`}},
-	{name: "a message that a person sends through the agent to one with a project", table: "messages",
-		inserts: []string{knownAgent, `insert into messages (id, author, body, target) values ('{id}', '{"kind":"user","id":"carol","act":{"session":"{session}"}}', 'Words.', 'session:known')`}},
 	{name: "a file of the agent in the conversation of one with a project", table: "artifacts",
 		inserts: []string{knownAgent, `insert into artifacts (id, session_id, slug, name, kind, created_by) values ('{id}', 'known', 'notes-{id}', 'Notes', 'file', '` + agentWrites + `')`}},
 	{name: "a version by the agent of a file in the conversation of one with a project", table: "artifact_versions",
@@ -76,12 +79,6 @@ var sessionEntries = []sessionEntry{
 		}},
 	{name: "the agent's title", table: "session_titles", where: "t.session_id = '{session}'",
 		inserts: []string{`insert into session_titles (session_id, title, titled_at, writer_actor) values ('{session}', 'A title', now(), '` + agentWrites + `')`}},
-	{name: "the agent's error text on a message", table: "message_deliveries", where: "t.message_id = '{id}'",
-		inserts: []string{
-			`insert into messages (id, issue_key, author, body) values ('{id}', 'KEYCASE-2', '` + carolWrites + `', 'Words.')`,
-			`insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ('{id}', 1, 'btw', '{session}', 'sent')`,
-			`update message_deliveries set state = 'failed', error = 'Words of the agent.', error_author = '` + agentWrites + `' where message_id = '{id}'`,
-		}},
 	{name: "the agent's error text on a comment", table: "comment_deliveries", where: "t.comment_id = '{id}'",
 		inserts: []string{
 			`insert into comments (id, issue_key, author, body) values ('{id}', 'KEYCASE-2', '` + carolWrites + `', 'Words.')`,
@@ -119,7 +116,7 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"dispatch_session_last_event_keys":         "it answers what a reader sees and stores nothing",
 	"dispatch_session_write_event_keys":        "it answers what a reader sees and stores nothing",
 	"dispatch_lock_going_inputs":               "it takes a lock",
-	"dispatch_recipient_keys":                  "the entries of messages reach it",
+	"dispatch_recipient_keys":                  "the entries of direct posts reach it",
 	"dispatch_title_writer_keys":               "the agent's title reaches it",
 	"dispatch_writer_keys":                     "each entry with a writer reaches it",
 	"dispatch_stamp_search_record":             "TestASearchOfAnAgentWaitsForItsProject holds its own wait",
@@ -160,17 +157,10 @@ func (e sessionEntry) write(t *testing.T, database *Store, id, session string) {
 	}
 }
 
-func placeSession(t *testing.T, database *Store, session string, project any) {
-	t.Helper()
-	contentExec(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys, used_without_list_by)
-		values ($1, $2, case when $2::text is not null then true end, '{}', '{}')
-		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, session, project)
-}
-
 func fillEntries(t *testing.T, database *Store) {
 	t.Helper()
 	for range 2 {
-		for _, table := range []string{"artifact_versions", "artifacts", "messages", "broadcasts", "session_titles", "events", "message_deliveries", "comment_deliveries", "definitions"} {
+		for _, table := range []string{"artifact_versions", "artifacts", "comments", "broadcasts", "session_titles", "events", "comment_deliveries", "definitions"} {
 			statement, err := RowSecurityClasses.fillStatement(table)
 			if err != nil {
 				t.Fatal(err)
@@ -200,7 +190,6 @@ func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
-	messagesAlone(t, database)
 
 	const early = "placed-first"
 	placeSession(t, database, early, "SEEDA")
@@ -275,9 +264,9 @@ func TestASessionThatNobodyKnowsLeavesAnEntryToItsWriter(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	messagesAlone(t, database)
 	const waits, carols = "- - - {}", "- person:carol {person:carol} {}"
-	entries := sessionEntries[:3]
+	first := slices.IndexFunc(sessionEntries, func(entry sessionEntry) bool { return entry.table == "comments" })
+	entries := sessionEntries[first : first+3]
 	expect := func(when string, side int, want [3]string) {
 		t.Helper()
 		for at, entry := range entries {
@@ -286,18 +275,18 @@ func TestASessionThatNobodyKnowsLeavesAnEntryToItsWriter(t *testing.T) {
 			if held := storedKeys(t, database, entry.table, entry.row(id, "unknown")); held != want[at] {
 				t.Errorf("%s, %s holds %q, want %q", when, entry.name, held, want[at])
 			}
-			contentExec(t, database, `update messages set edited_at = now() where id = $1`, id)
+			contentExec(t, database, `update comments set edited_at = now() where id = $1`, id)
 			if held := storedKeys(t, database, entry.table, entry.row(id, "unknown")); held != want[at] {
 				t.Errorf("%s, %s holds %q after a later save, want %q", when, entry.name, held, want[at])
 			}
 		}
 	}
 	expect("before the fill", 1, [3]string{waits, waits, waits})
-	contentExec(t, database, `insert into key_fills (table_name, started_at) values ('comments', now())`)
+	contentExec(t, database, `insert into key_fills (table_name, started_at) values ('broadcasts', now())`)
 	expect("once the fill has begun another table", 2, [3]string{waits, waits, waits})
-	contentExec(t, database, `insert into key_fills (table_name, started_at) values ('messages', now())`)
-	expect("once the fill has begun the table", 3, [3]string{carols, carols, "- session:unknown {person:carol} {}"})
-	contentWant(t, database, `select string_agg(recipient_decided, ' ' order by id) from messages where id::text like 'c3%'`, "seen "+RecipientAbsent+" seen")
+	contentExec(t, database, `insert into key_fills (table_name, started_at) values ('comments', now())`)
+	expect("once the fill has begun the table", 3, [3]string{carols, carols, "- session:unknown {} {}"})
+	contentWant(t, database, `select string_agg(recipient_decided, ' ' order by id) from comments where id::text like 'c3%'`, "seen "+RecipientAbsent+" seen")
 }
 
 // TestEachReadOfASessionsRowIsJudged: a function that takes the lack of a session's row for an answer needs an entry above,
@@ -307,7 +296,11 @@ func TestEachReadOfASessionsRowIsJudged(t *testing.T) {
 	database := openTestStore(t)
 	judged := maps.Clone(sessionReadsWithoutAnEntry)
 	for _, entry := range sessionEntries {
-		judged[entry.table+"_row_security_stamp"] = entry.name
+		stamp := entry.table
+		if RowSecurityClasses[entry.table].WriterWhen != "" {
+			stamp += "_" + directStamp
+		}
+		judged[stamp+"_row_security_stamp"] = entry.name
 	}
 	rows, err := database.Pool.Query(t.Context(), `select distinct proname::text from pg_proc
 		where pronamespace = 'public'::regnamespace and prosrc ~ '\m(agent_sessions|dispatch_(title_)?writer_keys)\M' order by 1`)

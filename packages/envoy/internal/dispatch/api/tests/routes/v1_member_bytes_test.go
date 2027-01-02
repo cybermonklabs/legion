@@ -299,7 +299,6 @@ func v1MemberReadOperations() []string {
 		"GET /api/v1/artifacts/{id}/events",
 		"GET /api/v1/asks/{id}",
 		"GET /api/v1/block-links",
-		"GET /api/v1/broadcasts/{id}",
 		"GET /api/v1/comments/{id}",
 		"GET /api/v1/comments/{id}/blocks",
 		"GET /api/v1/inbox",
@@ -334,7 +333,6 @@ func v1MemberWriteOperations() []string {
 		"POST /api/v1/asks/{id}/answer",
 		"POST /api/v1/asks/{id}/decline",
 		"POST /api/v1/asks/{id}/resolve",
-		"POST /api/v1/broadcasts",
 		"POST /api/v1/comments/{id}/accept",
 		"POST /api/v1/comments/{id}/direct-replies",
 		"POST /api/v1/comments/{id}/reject",
@@ -351,8 +349,8 @@ func v1MemberWriteOperations() []string {
 
 func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string) {
 	t.Helper()
-	if len(reads) != 27 || len(writes) != 21 {
-		t.Fatalf("proof inventory has %d reads and %d writes; want 27 and 21", len(reads), len(writes))
+	if len(reads) != 26 || len(writes) != 20 {
+		t.Fatalf("proof inventory has %d reads and %d writes; want 26 and 20", len(reads), len(writes))
 	}
 	var document struct {
 		Paths      map[string]map[string]any `json:"paths"`
@@ -475,7 +473,7 @@ type v1MemberFixture struct {
 	database                                                               *store.Store
 	documents                                                              *docs.Service
 	issue, spec, projectDocument, graphDocument, graphSlug, movedReference string
-	ask, blockAsk, comment, commentReply, message, broadcast               string
+	ask, blockAsk, comment, commentReply, message                          string
 	sessionFile                                                            string
 	fixed                                                                  [][2]string
 	writes                                                                 []v1MemberCapture
@@ -582,12 +580,12 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	direct := f.Write(t, "POST /api/v1/agents/{session_id}/messages", "agent-message", http.MethodPost,
 		"/api/v1/agents/"+v1MemberSession+"/messages", map[string]any{"body": "The direct conversation.", "delivery": "btw"}, false, http.StatusCreated)
 	f.bind(apitest.DecodeBody[model.Message](t, direct).ID, "DIRECT_MESSAGE")
-	broadcast := f.Write(t, "POST /api/v1/broadcasts", "broadcast", http.MethodPost, "/api/v1/broadcasts",
-		map[string]any{"body": "The broadcast conversation.", "delivery": "btw", "session_ids": []string{v1MemberSession}}, false, http.StatusCreated)
-	f.broadcast = f.bind(apitest.DecodeBody[struct {
+	broadcast := apitest.PostBroadcast(t, handler,
+		map[string]any{"body": "The broadcast conversation.", "delivery": "btw", "session_ids": []string{v1MemberSession}}, "alice")
+	broadcastID := f.bind(apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, broadcast).ID, "BROADCAST")
-	testserver.AwaitBroadcastDeliveries(t, handler, f.broadcast)
+	testserver.AwaitBroadcastDeliveries(t, handler, broadcastID)
 
 	openAsk := func(name, question string) string {
 		t.Helper()
@@ -684,8 +682,8 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 		"/api/v1/comments/"+directComment+"/direct-replies", map[string]any{"actor": callback["actor"], "attempt": 1, "body": "The direct answer."},
 		true, http.StatusCreated)
 	f.bind(apitest.DecodeBody[model.Comment](t, answeredDirect).ID, "DIRECT_COMMENT_REPLY")
-	if len(f.writeCases) != 21 {
-		t.Fatalf("seed exercised %d distinct write operations, want 21", len(f.writeCases))
+	if len(f.writeCases) != 20 {
+		t.Fatalf("seed exercised %d distinct write operations, want 20", len(f.writeCases))
 	}
 	for _, operation := range v1MemberWriteOperations() {
 		if !f.writeCases[operation] {
@@ -761,8 +759,8 @@ func v1MemberSeedPrefixes(t *testing.T, f *v1MemberFixture) {
 		apitest.SeedAskOpenedEvent(t, f.database, f.issue, ask)
 		message := f.bind(apitest.ChosenID("d7292001", nth), fmt.Sprintf("PREFIX_MESSAGE_%d", nth))
 		apitest.SeedExec(t, f.database, "an ambiguous message", `
-			insert into messages (id, issue_key, author, body)
-			values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3)
+			insert into comments (id, issue_key, author, body, moved)
+			values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3, true)
 		`, message, f.issue, fmt.Sprintf("Message candidate %d.", nth))
 		document := f.bind(apitest.ChosenID("f7292002", nth), fmt.Sprintf("PREFIX_DOCUMENT_%d", nth))
 		apitest.SeedExec(t, f.database, "an ambiguous document", `
@@ -804,7 +802,6 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 		{name: "ask", operation: "GET /api/v1/asks/{id}", target: "/api/v1/asks/" + f.ask},
 		{name: "block-links", operation: "GET /api/v1/block-links",
 			target: "/api/v1/block-links?" + url.Values{"from": {graphRef}, "to": {specRef}}.Encode()},
-		{name: "broadcast", operation: "GET /api/v1/broadcasts/{id}", target: "/api/v1/broadcasts/" + f.broadcast},
 		{name: "comment", operation: "GET /api/v1/comments/{id}", target: "/api/v1/comments/" + f.comment},
 		{name: "comment-blocks", operation: "GET /api/v1/comments/{id}/blocks", target: "/api/v1/comments/" + f.comment + "/blocks"},
 		{name: "inbox", operation: "GET /api/v1/inbox", target: "/api/v1/inbox?project=" + v1MemberProject},
@@ -885,8 +882,8 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 			driven[read.operation] = true
 		}
 	}
-	if len(driven) != 27 || conflicts != 6 {
-		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 27 and 6", len(driven), conflicts)
+	if len(driven) != 26 || conflicts != 6 {
+		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 26 and 6", len(driven), conflicts)
 	}
 	for _, operation := range v1MemberReadOperations() {
 		if !driven[operation] {

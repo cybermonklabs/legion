@@ -17,31 +17,30 @@ import (
 )
 
 var statementOrders = map[string][]string{
-	"artifact_version_forms":      {"artifact_id, number"},
-	"ask_followers":               {"ask_id, session_id"},
-	"asks":                        {"id", "created_at, id"},
-	"block_refs":                  {"artifact_id, block_id, to_kind, to_id, kind"},
-	"ci_check_runs":               {"check_run_id"},
-	"ci_check_suites":             {"check_suite_id"},
-	"ci_commit_statuses":          {"lower(repo), head_sha, context"},
-	"ci_workflow_jobs":            {"job_id"},
-	"ci_workflow_runs":            {"run_id, run_attempt"},
-	"comments":                    {"id", "created_at, id"},
-	"delivery_pull_requests":      {`repo collate "c", number`},
-	"document_block_versions":     {"artifact_id"},
-	"document_blocks":             {"artifact_id, block_id"},
-	"embeddings":                  {"kind, id"},
-	"events":                      {"id"},
-	"going_runs":                  {"id"},
-	"graph_nodes":                 {"kind, id", "id"},
-	"messages":                    {"created_at, id"},
-	"pull_request_heads":          {`repo collate "c", number`, `repo collate "c"`},
-	"pull_request_link_reads":     {"number"},
-	"pull_request_window_facts":   {"number"},
-	"refs":                        {"to_kind, to_id"},
-	"user_agent_reply_read":       {"reply_id"},
-	"user_agent_thread_dismissed": {"message_id"},
-	"user_threads":                {"thread_id"},
+	"artifact_version_forms":              {"artifact_id, number"},
+	"ask_followers":                       {"ask_id, session_id"},
+	"asks":                                {"id", "created_at, id"},
+	"block_refs":                          {"artifact_id, block_id, to_kind, to_id, kind"},
+	"ci_check_runs":                       {"check_run_id"},
+	"ci_check_suites":                     {"check_suite_id"},
+	"ci_commit_statuses":                  {"lower(repo), head_sha, context"},
+	"ci_workflow_jobs":                    {"job_id"},
+	"ci_workflow_runs":                    {"run_id, run_attempt"},
+	"comments":                            {"id", "created_at, id"},
+	"delivery_pull_requests":              {`repo collate "c", number`},
+	"document_block_versions":             {"artifact_id"},
+	"document_blocks":                     {"artifact_id, block_id"},
+	"embeddings":                          {"kind, id"},
+	"events":                              {"id"},
+	"going_runs":                          {"id"},
+	"graph_nodes":                         {"kind, id", "id"},
+	"pull_request_heads":                  {`repo collate "c", number`, `repo collate "c"`},
+	"pull_request_link_reads":             {"number"},
+	"pull_request_window_facts":           {"number"},
+	"refs":                                {"to_kind, to_id"},
+	"user_agent_reply_read":               {"reply_id"},
+	"user_threads":                        {"thread_id"},
+	"user_agent_comment_thread_dismissed": {"comment_id"},
 }
 
 // TestARestampTakesRowsInTheOrderOfTheServersStatements: a table whose rows a statement of the server locks in an order,
@@ -52,7 +51,7 @@ func TestARestampTakesRowsInTheOrderOfTheServersStatements(t *testing.T) {
 	passes := func(parent, child string) bool {
 		return RowSecurityClasses[parent].installed() && RowSecurityClasses[child].installed() && len(RowSecurityClasses.passesTo(parent, child)) != 0
 	}
-	names := slices.Sorted(maps.Keys(RowSecurityClasses))
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(RowSecurityClasses)), func(name string) bool { return slices.Contains(messageTables, name) })
 	for table, orders := range statementOrders {
 		class := RowSecurityClasses[table]
 		if !class.installed() || !slices.ContainsFunc(names, func(parent string) bool { return passes(parent, table) }) {
@@ -117,7 +116,7 @@ func proveRestampOrder(t *testing.T, rows restampedRows, ordered bool) {
 		carol   = `{"kind":"user","id":"carol"}`
 	)
 	ctx := testwait.Context(t)
-	database, classes := openTestStore(t), contentSQLRegistry()
+	database, classes := openTestStoreWithMessages(t), contentFinalRegistry()
 	facts.LoadHandWrittenRows(t, database.Pool)
 	if !ordered {
 		class := classes[rows.table]

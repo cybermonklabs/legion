@@ -312,72 +312,51 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
-	plant(t, database, "messages", map[string]any{"id": quoted, "target": "session:other", "author": map[string]any{"kind": "session", "id": "ses", "project": "ALPHA"}, "project_key": "ALPHA"})
-	plant(t, database, "messages", map[string]any{"id": quoting, "target": "session:ses", "author": map[string]any{"kind": "session", "id": "ses", "project": "BETA"}, "in_reply_to": quoted,
-		"replies_to_quote": "the quoted words", "project_key": "BETA"})
-	plant(t, database, "messages", map[string]any{"id": other, "target": "session:other", "author": map[string]any{"kind": "session", "id": "ses", "project": "GAMMA"}, "project_key": "GAMMA"})
-	plant(t, database, "refs", map[string]any{"from_kind": "message", "from_id": quoting, "to_kind": "message", "to_id": quoted})
-	keyRows(t, database, classes, "messages", "refs")
-	plant(t, database, "message_deliveries", map[string]any{"message_id": quoting, "attempt": 1, "delivery": "btw", "state": "sent"})
-	plant(t, database, "events", map[string]any{"type": "message.created", "payload": map[string]any{"id": quoting}, "actor": author})
-	keyRows(t, database, classes, "message_deliveries", "events")
+	plant(t, database, "comments", map[string]any{"id": quoted, "direct_session_id": "other", "author": map[string]any{"kind": "session", "id": "ses", "project": "ALPHA"}, "project_key": "ALPHA"})
+	plant(t, database, "comments", map[string]any{"id": quoting, "direct_session_id": "ses", "author": map[string]any{"kind": "session", "id": "ses", "project": "BETA"}, "reply_to": quoted,
+		"replies_to_quote": "the quoted words"})
+	plant(t, database, "comments", map[string]any{"id": other, "direct_session_id": "other", "author": map[string]any{"kind": "session", "id": "ses", "project": "GAMMA"}, "project_key": "GAMMA"})
+	plant(t, database, "refs", map[string]any{"from_kind": "comment", "from_id": quoting, "to_kind": "comment", "to_id": quoted})
+	keyRows(t, database, classes, "comments", "refs")
+	plant(t, database, "comment_deliveries", map[string]any{"comment_id": quoting, "target": "session:ses", "attempt": 1, "delivery": "btw", "state": "sent"})
+	plant(t, database, "events", map[string]any{"type": "comment.created", "payload": map[string]any{"id": quoting}, "actor": author})
+	keyRows(t, database, classes, "comment_deliveries", "events")
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
-		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
-		"refs where from_kind = 'message'":      "BETA - - {ALPHA} false {}",
+		"comments where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
+		"comment_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
+		"events where type = 'comment.created'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'comment'":      "BETA - - {ALPHA} false {}",
 	})
 
-	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoted)
-	if err := classes.copyKeys(ctx, database.Pool, "messages", map[string]string{"id": quoted}); err != nil {
-		t.Fatalf("copy the quoted message's new key: %v", err)
+	changeRow(t, database, `update comments set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoted)
+	if err := classes.copyKeys(ctx, database.Pool, "comments", map[string]string{"id": quoted}); err != nil {
+		t.Fatalf("copy the quoted post's new key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
-		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
-		"refs where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
+		"comments where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
+		"comment_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
+		"events where type = 'comment.created'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'comment'":      "BETA - - {ALPHA,GAMMA} false {}",
 	})
 
-	changeRow(t, database, `update refs set to_id = $1 where from_kind = 'message'`, other)
-	changeRow(t, database, `update messages set body = 'elsewhere', author = '{"kind":"session","id":"other"}' where id = $1`, quoted)
-	if err := classes.copyKeys(ctx, database.Pool, "messages", map[string]string{"id": quoted}); err != nil {
-		t.Fatalf("copy the quoted message's owner: %v", err)
+	changeRow(t, database, `update refs set to_id = $1 where from_kind = 'comment'`, other)
+	changeRow(t, database, `update comments set body = 'elsewhere', author = '{"kind":"session","id":"other"}' where id = $1`, quoted)
+	if err := classes.copyKeys(ctx, database.Pool, "comments", map[string]string{"id": quoted}); err != nil {
+		t.Fatalf("copy the quoted post's owner: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
-		"refs where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
+		"comments where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'comment'":      "BETA - - {ALPHA,GAMMA} false {}",
 	})
 
-	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoting)
-	if err := classes.copyKeys(ctx, database.Pool, "messages", map[string]string{"id": quoting}); err != nil {
-		t.Fatalf("copy the quoting message's writer key: %v", err)
+	changeRow(t, database, `update comments set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoting)
+	if err := classes.copyKeys(ctx, database.Pool, "comments", map[string]string{"id": quoting}); err != nil {
+		t.Fatalf("copy the quoting post's writer key: %v", err)
 	}
 	wantBelongings(t, database, classes, map[string]string{
-		"messages where id = '" + quoting + "'": "GAMMA - - {ALPHA} false {}",
-		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
-		"refs where from_kind = 'message'":      "GAMMA - - {ALPHA,GAMMA} false {}",
+		"comments where id = '" + quoting + "'": "GAMMA - - {ALPHA} false {}",
+		"comment_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
+		"events where type = 'comment.created'": "BETA - - {ALPHA} false {}",
+		"refs where from_kind = 'comment'":      "GAMMA - - {ALPHA,GAMMA} false {}",
 	})
-}
-
-func TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow(t *testing.T) {
-	t.Parallel()
-	for _, input := range []struct {
-		parent string
-		row    map[string]string
-	}{
-		{parent: `repo_projects; drop table projects`, row: map[string]string{"repo": "org/repo"}},
-		{parent: "absent_relation", row: map[string]string{"id": "missing"}},
-		{parent: "key_fills", row: map[string]string{"table_name": "issues"}},
-		{parent: "people", row: map[string]string{"login": "carol"}},
-		{parent: "graph_edges", row: map[string]string{"from_id": "x"}},
-		{parent: "meaning_vectors_default", row: map[string]string{"project_key": "ALPHA"}},
-		{parent: "request_keys"},
-		{parent: "repo_projects"},
-	} {
-		if err := RowSecurityClasses.copyKeys(context.Background(), nil, input.parent, input.row); err == nil {
-			t.Errorf("copy keys from %q with identity %v: want a refusal", input.parent, input.row)
-		}
-	}
 }

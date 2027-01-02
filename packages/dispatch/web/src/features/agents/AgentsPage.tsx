@@ -3,9 +3,9 @@ import {
   Button,
   Checkbox,
   Chip,
-  CLEARANCE_FOR_32,
   CopyWordsButton,
   DisclosureButton,
+  XL_CLEARANCE_FOR_28,
 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -34,7 +34,7 @@ import type {
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
-import type { FilterChip } from "../../components/filter-chips";
+import type { MenuField } from "../../components/field-menu";
 import {
   ARM_ON_PRESS,
   controlsLikeRow,
@@ -49,14 +49,13 @@ import { KeptSelection } from "../../components/KeptSelection";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
-import { MultiSelect } from "../../components/MultiSelect";
 import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
-import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
+import { AnchoringHold } from "../../lib/native-anchoring";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -109,13 +108,7 @@ import { QuotableText } from "../threads/SelectedWordsBar";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentMessageComposer, type AgentReply, agentSendKey } from "./AgentMessageComposer";
 import { AgentPodLine } from "./AgentPodLine";
-import {
-  AGENT_GROUP_LABELS,
-  AGENT_GROUPS,
-  type AgentGroup,
-  GROUP_FILTER_LABELS,
-  groupAgents,
-} from "./agent-groups";
+import { AGENT_GROUPS, type AgentGroup, GROUP_FILTER_LABELS, groupAgents } from "./agent-groups";
 import {
   AGENT_GROUPING_LABELS,
   AGENT_GROUPINGS,
@@ -767,7 +760,7 @@ function AgentRow({
     >
       <div
         // biome-ignore lint/plugin/literal-style: the row keeps the 6 px over and under its line that it has with a mouse; the added class only sets its lines apart by touch.
-        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${CLEARANCE_FOR_32}`}
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 ${XL_CLEARANCE_FOR_28}`}
       >
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
           <span className="flex shrink-0 items-center max-md:any-pointer-coarse:me-2 max-md:any-pointer-coarse:h-[min(44px,2.75rem)]">
@@ -1035,24 +1028,17 @@ function AgentRowDetails({
   );
 }
 
-/** Which of the three narrowings has its popover open, so the panel keeps one at a time rather
- *  than a row of them; each is portalled over the page, and two would cover each other. */
-type OpenFilter = "group" | "machine" | "role";
-
 /** The two lists whose picks can take the address past what it keeps: a machine's name and a
  *  role are any length, while the four groups are short words of the page's own. */
-type BoundedFilter = Exclude<OpenFilter, "group">;
+type BoundedFilter = "machine" | "role";
 
 /**
  * The control bar the page's controls sit in (`ControlRow`), handed each control as its props:
  * the search box, **Filter** over the three narrowings that are no column of a table here -
- * group, machine and role - and the chips of the values that are on, which the trigger's panel
- * lists at its top too - and **View**, which picks what the list is grouped by. Each narrowing is
- * still a multi-select whose panel holds a text box that narrows its own options, because forty
- * machines cannot be read in a list that does not search; all three sit behind one trigger rather
- * than three of their own. The page has no **Clear filters**: each chip takes its own value off.
- * A pick that would take the machine or the role list past what the address keeps is refused, in
- * words under that list (`boundedList`).
+ * group, machine and role, one row each whose choices hold a text box that narrows them - and
+ * **View**, which picks what the list is grouped by. The page has no **Clear filters**: each row
+ * clears its own. A pick that would take the machine or the role list past what the address keeps
+ * is refused, in words under that list (`boundedField`).
  *
  * Use the short placeholder `Search agents` so it stays legible in the phone bar.
  */
@@ -1068,75 +1054,72 @@ function AgentFilterBar({
   onFilters: (changed: Partial<AgentFilters>) => void;
   searchInputRef: RefObject<HTMLInputElement | null>;
 }): ReactNode {
-  // The options carry every machine and every role the filter names even when no live session
-  // reports them, so the control shows the filter in force and its row can be unticked
-  // (`filterOptions`).
-  const { machines, roles } = filterOptions(agents, filters.machines, filters.roles);
-  /** Whether the one **Filter** panel stands open. */
+  const { machines, roles } = filterOptions(agents);
   const [filterOpen, setFilterOpen] = useState(false);
   const [viewOpen, setViewOpen] = useState(false);
-  /** Which of its three controls has its popover open: one at a time, and none once it shuts. */
-  const filterPanel = useNestedPanels<OpenFilter>(filterOpen);
   /** The page's refusal of the reader's last pick in the machine or the role list, in words, and
    *  the list it was in; null while it refused none. */
   const [refusal, setRefusal] = useState<{ list: BoundedFilter; words: string } | null>(null);
-  /** The machine or the role list's props beyond its own words: the panel it opens in and its
-   *  pick. The address writes a list whole (`commaListParam`), so a pick that would take the
-   *  list's text there (`commaListText`) past `SEARCH_QUERY_MAX` characters is refused, in words
-   *  under the list, and the address keeps the list it had; any other change is written, an
-   *  untick or a Clear of a longer list a link carried among them. The refusal goes with the
-   *  next change written, a search typed in the list, or the list opened again. */
-  const boundedList = (list: BoundedFilter, current: readonly string[]) => {
-    const panel = filterPanel(list);
-    return {
-      error: refusal?.list === list ? refusal.words : null,
-      onChange: (next: string[]) => {
-        const length = commaListText(next).length;
-        if (next.length > current.length && length > SEARCH_QUERY_MAX) {
-          const count = (value: number) => value.toLocaleString("en-US");
-          setRefusal({
-            list,
-            words: `Not added: the address keeps at most ${count(SEARCH_QUERY_MAX)} characters of ${list}s, and this pick would make ${count(length)}.`,
-          });
-          return;
-        }
-        setRefusal(null);
-        onFilters(list === "machine" ? { machines: next } : { roles: next });
-      },
-      onOpenChange: (open: boolean) => {
-        if (open) setRefusal(null);
-        panel.onOpenChange(open);
-      },
-      onQueryChange: () => setRefusal(null),
-      open: panel.open,
-      selected: current,
-    };
+  const write = (changed: Partial<AgentFilters>) => {
+    setRefusal(null);
+    onFilters(changed);
   };
-  // One chip per value the reader has ticked, in the order the panel lists the three controls;
-  // a press takes that one value off and leaves the rest of the narrowing alone.
-  const chosen: FilterChip[] = [
-    ...filters.groups.map((value) => ({
-      key: `group:${value}`,
-      label: `Group: ${AGENT_GROUP_LABELS[value]}`,
-      remove: () => onFilters({ groups: filters.groups.filter((one) => one !== value) }),
-    })),
-    ...filters.machines.map((value) => ({
-      key: `machine:${value}`,
-      label: `Machine: ${value}`,
-      remove: () => onFilters({ machines: filters.machines.filter((one) => one !== value) }),
-    })),
-    ...filters.roles.map((value) => ({
-      key: `role:${value}`,
-      label: `Role: ${value}`,
-      remove: () => onFilters({ roles: filters.roles.filter((one) => one !== value) }),
-    })),
+  /** The machine or the role row. The address writes a list whole (`commaListParam`), so a pick
+   *  that would take the list's text there (`commaListText`) past `SEARCH_QUERY_MAX` characters is
+   *  refused, in words under the list, and the address keeps the list it had; any other change is
+   *  written. The refusal goes with the next change written, a search typed in the list, or the
+   *  Filter panel opened again. */
+  const boundedField = (
+    list: BoundedFilter,
+    label: string,
+    options: readonly string[],
+    current: readonly string[]
+  ): MenuField => ({
+    emptyMessage: `No ${list} matches that.`,
+    error: refusal?.list === list ? refusal.words : null,
+    id: list,
+    kind: "many",
+    label,
+    name: `Filter by ${list}`,
+    onChange: (next) => {
+      const length = commaListText(next).length;
+      if (next.length > current.length && length > SEARCH_QUERY_MAX) {
+        const count = (value: number) => value.toLocaleString("en-US");
+        setRefusal({
+          list,
+          words: `Not added: the address keeps at most ${count(SEARCH_QUERY_MAX)} characters of ${list}s, and this pick would make ${count(length)}.`,
+        });
+        return;
+      }
+      write(list === "machine" ? { machines: [...next] } : { roles: [...next] });
+    },
+    onQueryChange: () => setRefusal(null),
+    options,
+    searchLabel: `Search ${list}s`,
+    selected: current,
+  });
+  const fields = (): MenuField[] => [
+    {
+      emptyMessage: "No group matches that.",
+      id: "group",
+      kind: "many",
+      label: "Group",
+      name: "Filter by group",
+      onChange: (next) => write({ groups: AGENT_GROUPS.filter((group) => next.includes(group)) }),
+      optionLabel: (value) => GROUP_FILTER_LABELS.get(value) ?? value,
+      options: AGENT_GROUPS,
+      searchLabel: "Search groups",
+      selected: filters.groups,
+    },
+    boundedField("machine", "Machine", machines, filters.machines),
+    boundedField("role", "Role", roles, filters.roles),
   ];
   return (
     <ControlRow
-      chips={chosen}
       className="mb-3"
       display={{
         label: "View",
+        layout: "fields",
         onOpenChange: setViewOpen,
         open: viewOpen,
         sections: [
@@ -1144,7 +1127,7 @@ function AgentFilterBar({
             id: "group",
             label: "Group by",
             onChange: (next) =>
-              onFilters({ grouping: AGENT_GROUPINGS.find((grouping) => grouping === next) }),
+              write({ grouping: AGENT_GROUPINGS.find((grouping) => grouping === next) }),
             options: AGENT_GROUPINGS.map((grouping) => ({
               label: AGENT_GROUPING_LABELS[grouping],
               value: grouping,
@@ -1153,55 +1136,23 @@ function AgentFilterBar({
           },
         ],
       }}
+      filter={{
+        count: filters.groups.length + filters.machines.length + filters.roles.length,
+        fields,
+        onOpenChange: (open) => {
+          if (open) setRefusal(null);
+          setFilterOpen(open);
+        },
+        open: filterOpen,
+      }}
       keyScope="agents"
       search={{
         "data-testid": "agents-filter-search",
         label: "Search agents",
-        onChange: (value) => onFilters({ search: value }),
+        onChange: (value) => write({ search: value }),
         placeholder: "Search agents",
         ref: searchInputRef,
         value: filters.search,
-      }}
-      trigger={{
-        children: () => (
-          <>
-            <MultiSelect
-              {...filterPanel("group")}
-              emptyMessage="No group matches that."
-              label="Group"
-              // The control picks strings; these are the four group keys, read back in the one
-              // order the page draws them in, whatever order they were ticked in.
-              onChange={(next) =>
-                onFilters({ groups: AGENT_GROUPS.filter((group) => next.includes(group)) })
-              }
-              optionLabel={(value) => GROUP_FILTER_LABELS.get(value)}
-              options={AGENT_GROUPS}
-              searchLabel="Search groups"
-              selected={filters.groups}
-              triggerAriaLabel="Filter by group"
-            />
-            <MultiSelect
-              {...boundedList("machine", filters.machines)}
-              emptyMessage="No machine matches that."
-              label="Machine"
-              options={machines}
-              searchLabel="Search machines"
-              triggerAriaLabel="Filter by machine"
-            />
-            <MultiSelect
-              {...boundedList("role", filters.roles)}
-              emptyMessage="No role matches that."
-              label="Role"
-              options={roles}
-              searchLabel="Search roles"
-              triggerAriaLabel="Filter by role"
-            />
-          </>
-        ),
-        count: chosen.length,
-        onOpenChange: setFilterOpen,
-        open: filterOpen,
-        stacked: true,
       }}
     />
   );
@@ -1317,6 +1268,19 @@ interface ListWindow {
   height: number;
 }
 
+function useWindowPlaceAfterShrink(height: number): void {
+  const [anchoring] = useState(() => new AnchoringHold());
+  const heightBefore = useRef(height);
+  useLayoutEffect(() => {
+    if (height < heightBefore.current) {
+      anchoring.hold(document.documentElement);
+      anchoring.releaseAfterRendering();
+    }
+    heightBefore.current = height;
+  }, [anchoring, height]);
+  useEffect(() => () => anchoring.release(), [anchoring]);
+}
+
 /**
  * The window over `keys` (`features/delivery/lib/rowWindow.ts`), measured as it is drawn, with
  * `kept` the items drawn wherever they have scrolled to.
@@ -1400,6 +1364,7 @@ function useListWindow(keys: readonly string[], kept: ReadonlySet<string>): List
     scrollTop: view.scrollTop,
     viewportHeight: view.viewportHeight,
   });
+  useWindowPlaceAfterShrink(list.height);
   return { containerRef, drawn: list.drawn, height: list.height, tops: list.tops };
 }
 

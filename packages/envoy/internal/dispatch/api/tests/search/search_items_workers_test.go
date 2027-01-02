@@ -145,7 +145,7 @@ func twoSearchItemsOfEachKind() []queuedSearchItem {
 		slug := fmt.Sprintf("queued-%d", i)
 		comment := searchItemKey{"comment", uuid.NewString()}
 		ask := searchItemKey{"ask", uuid.NewString()}
-		message := searchItemKey{"message", uuid.NewString()}
+		message := searchItemKey{"comment", uuid.NewString()}
 		items = append(items,
 			queuedSearchItem{issue, []searchItemsStatement{insertSearchIssue(issue.id, 100+i, "A queued issue")}},
 			queuedSearchItem{document, insertSearchDocument(document.id, "", slug, slug+".md", "Queued notes.")},
@@ -282,7 +282,7 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 	run.Next(t, "the worker's wait before its boot pass")
 	for pass := int64(1); pass <= 3; pass++ {
 		wait := run.Next(t, "the worker's wait after a refused pass")
-		if want := fake.Now().Add(searchkit.SearchItemsWorkerRetryForTest); !wait.OK || !wait.At.Equal(want) || wait.Passes != pass {
+		if want := fake.Now().Add(searchkit.SearchItemsWorkerRetry); !wait.OK || !wait.At.Equal(want) || wait.Passes != pass {
 			t.Fatalf("after refused pass %d the worker waits %+v, want a timer at %v", pass, wait, want)
 		}
 		if pass == 3 {
@@ -290,7 +290,7 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 				t.Fatalf("let the worker's lease go: %v", err)
 			}
 		}
-		fake.Advance(searchkit.SearchItemsWorkerRetryForTest)
+		fake.Advance(searchkit.SearchItemsWorkerRetry)
 	}
 	if rest := run.Next(t, "the worker's wait after the lease went"); rest.OK || rest.Passes != 4 {
 		t.Fatalf("after the lease went the worker waits %+v, want a rest after its fourth pass", rest)
@@ -326,7 +326,7 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 			t.Fatalf("after %s the worker waits %+v at %v, want %v", after, wait, fake.Now(), want)
 		}
 	}
-	requireWait("a failed pass", searchkit.SearchItemsWorkerRetryForTest)
+	requireWait("a failed pass", searchkit.SearchItemsWorkerRetry)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -335,13 +335,13 @@ func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {
 	if took, err := duty.TryTransactionLease(ctx, holder, "search-items-worker"); err != nil || !took {
 		t.Fatalf("take the worker's lease: took %v, %v", took, err)
 	}
-	fake.Advance(searchkit.SearchItemsWorkerRetryForTest)
-	requireWait("a refused pass", searchkit.SearchItemsWorkerRetryForTest)
+	fake.Advance(searchkit.SearchItemsWorkerRetry)
+	requireWait("a refused pass", searchkit.SearchItemsWorkerRetry)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	fake.Advance(searchkit.SearchItemsWorkerRetryForTest)
-	requireWait("a second failed pass", 2*searchkit.SearchItemsWorkerRetryForTest)
+	fake.Advance(searchkit.SearchItemsWorkerRetry)
+	requireWait("a second failed pass", 2*searchkit.SearchItemsWorkerRetry)
 }
 
 func TestASearchItemsWorkerThatKeepsFailingWaitsASecondDoubledUpToAMinute(t *testing.T) {
@@ -601,7 +601,7 @@ func TestASearchWorkerBatchErrorRollsBackWithoutClosingItsSession(t *testing.T) 
 				})
 			} else {
 				failCtx = store.WithBeforeCommit(ctx, func(_ context.Context, tx pgx.Tx) error {
-					pid = store.BackendPID(tx)
+					pid = store.ConnForTest(tx).PgConn().PID()
 					return failure
 				})
 			}
@@ -832,7 +832,7 @@ func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(sql stri
 		ids = append(ids, key.id)
 	}
 
-	bound := idle + searchkit.SearchItemsWorkerRetryForTest + time.Second
+	bound := idle + searchkit.SearchItemsWorkerRetry + time.Second
 	type reading struct {
 		complete bool
 		missing  []string

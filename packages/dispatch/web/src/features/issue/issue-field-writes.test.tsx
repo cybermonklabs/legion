@@ -63,8 +63,10 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { plainWrite, type Writes, writesOf } from "../writes/write-store";
+import type { Writes } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
 import { cachedLook } from "./issue-field-looks";
 import { pickLabel } from "./issue-field-writes";
@@ -2913,7 +2915,7 @@ test("only a pick of the priority puts a card into the board lane of its priorit
     boardPageQuery(issue.project, {}, { lane, status: "todo" }).queryKey;
   const lane = (items: IssueSummary[]): BoardPages => ({
     pageParams: [0],
-    pages: [{ items, limit: 50, offset: 0, total: items.length }],
+    pages: [{ items, limit: 50, offset: 0, total: items.length, next: null }],
   });
   const client = signedInHolding(
     [laneKey(0), lane([])],

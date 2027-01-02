@@ -2,9 +2,12 @@
 
 package store
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-// TestAFinishedKeyFillPassesOverADroppedMessageTable starts the fill again after a later release dropped the message tables.
+// TestAFinishedKeyFillPassesOverADroppedMessageTable starts the fill again after the next release dropped the message tables.
 func TestAFinishedKeyFillPassesOverADroppedMessageTable(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -14,7 +17,7 @@ func TestAFinishedKeyFillPassesOverADroppedMessageTable(t *testing.T) {
 	if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
 		t.Fatalf("KeyFillsDone answers %t (%v) before the drop, want true", done, err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `drop table message_deliveries, message_blocks, message_block_state, message_block_refs, messages cascade`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `drop table if exists `+strings.Join(messageTables, ", ")+` cascade`); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {

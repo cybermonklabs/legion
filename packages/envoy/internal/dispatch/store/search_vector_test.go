@@ -35,9 +35,6 @@ func TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening(t *testin
 		{"asks",
 			`insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', $1)`,
 			`select search from asks`},
-		{"messages",
-			`insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', $1)`,
-			`select search from messages`},
 	} {
 		if _, err := store.Pool.Exec(ctx, row.insert, text); err != nil {
 			t.Errorf("%s: write text past the search vector limit: %v", row.table, err)

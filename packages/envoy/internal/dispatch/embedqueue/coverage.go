@@ -34,38 +34,15 @@ func contentHash(expr string) string {
 
 var windowCoverageKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
 
+var reportedWindowKinds = []string{"document_block", "comment_block", "ask_part"}
+
 var (
 	windowItems      = "kind ~ '^(" + strings.Join(windowCoverageKinds, "|") + ")$' and " + somethingToEmbed("text_snapshot")
 	windowEmbedded   = windowItems + " and embedding is not null and embedded_hash = content_hash"
 	windowUnembedded = windowItems + " and (embedding is null or embedded_hash is distinct from content_hash)"
 )
 
-var windowKindArray = "'{" + strings.Join(windowCoverageKinds, ",") + "}'::text[]"
-
-const issueSourceFrom = `issues i
-	left join lateral (
-		select v.id, v.xmin
-		from artifact_versions v
-		where v.artifact_id = (select a.id from artifacts a where a.issue_key = i.key and a.is_primary)
-		order by v.number desc
-		limit 1
-	) spec on true
-	left join embeddings e on e.kind = '` + issueKind + `' and e.id = i.key
-	left join embedding_issue_sources r on r.key = i.key`
-
-const issueSource = `coalesce(spec.id::text, '-') || ':' || coalesce(spec.xmin::text, '-') || ':' || coalesce(e.content_hash, '-') || ':' || i.title`
-
 var issueTextHash = contentHash(issueText)
-
-var recordIssueSources = `
-	insert into embedding_issue_sources (key, source)
-	select i.key, ` + issueSource + `
-	from ` + issueSourceFrom + `
-	where e.content_hash is not null
-	  and case when r.source is distinct from (` + issueSource + `) then e.content_hash = ` + issueTextHash + ` else false end
-	limit $1
-	on conflict (key) do update set source = excluded.source
-	where embedding_issue_sources.source is distinct from excluded.source`
 
 var foreignRows = func() string {
 	probe := func(table, rows, test, order string) string {
@@ -86,14 +63,13 @@ const foreignRowsLeft = `
 	select (select count(*) from embeddings where kind = any($1) and embedding is not null and model is distinct from $2),
 	       (select count(*) from embedding_queue where kind = any($1) and dead and dead_model is distinct from $2)`
 
-var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
+var coverageKinds = append([]string{issueKind}, reportedWindowKinds...)
 
 func countsByKind(kinds *model.SearchCoverageKinds) map[string]*model.SearchCoverageCounts {
 	return map[string]*model.SearchCoverageCounts{
 		issueKind:        &kinds.Issue,
 		"document_block": &kinds.DocumentBlock,
 		"comment_block":  &kinds.CommentBlock,
-		"message_block":  &kinds.MessageBlock,
 		"ask_part":       &kinds.AskPart,
 	}
 }
@@ -184,10 +160,6 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	if err != nil {
 		return identityRun{}, err
 	}
-	recorded, err := recordKeptSources(ctx, deps)
-	if err != nil {
-		return identityRun{}, err
-	}
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {
 		return identityRun{}, err
@@ -195,7 +167,7 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	steps.held = blankHeld || issuesHeld
 	changed := []any{
 		"identity", identity, "activeIdentity", steps.active, "repaired", repaired,
-		"issueSourcesRecorded", recorded, "foreignVectorsDropped", steps.dropped, "deadNothingToEmbedSettled", settled,
+		"foreignVectorsDropped", steps.dropped, "deadNothingToEmbedSettled", settled,
 		"foreignDeadReadmitted", steps.readmitted, "identityStepsSkipped", steps.skipped, "heldOwnersSkipped", steps.held,
 	}
 	report, err := Coverage(ctx, deps.Store, identity)
@@ -226,14 +198,9 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	if err != nil {
 		return steps, err
 	}
-	recorded, err := recordKeptSources(ctx, deps)
-	if err != nil {
-		return steps, err
-	}
-	if steps.dropped > 0 || steps.readmitted > 0 || recorded > 0 {
+	if steps.dropped > 0 || steps.readmitted > 0 {
 		slog.Info("dispatch embedqueue: coverage identity recheck",
-			"identity", identity, "foreignVectorsDropped", steps.dropped, "foreignDeadReadmitted", steps.readmitted,
-			"issueSourcesRecorded", recorded)
+			"identity", identity, "foreignVectorsDropped", steps.dropped, "foreignDeadReadmitted", steps.readmitted)
 	}
 	return steps, nil
 }
@@ -315,7 +282,7 @@ func makeCoverageRead(useUpkeep bool) string {
 			(` + issueWait + `not matched order by waited_since limit 1),
 			` + otherModels(issueKind, issueWait+`matched and model = c.model order by waited_since limit 1`) + `,
 			(select min(waited_since) from current_issues where has_text and not dead and not (` + current + `)))`
-		for _, kind := range windowCoverageKinds {
+		for _, kind := range reportedWindowKinds {
 			age := `select written_at from search_upkeep_window_ages where kind = '` + kind + `' and model `
 			oldest[kind] = `least(
 				(select pending_since from embedding_queue where kind = '` + kind + `' and not dead
@@ -327,7 +294,7 @@ func makeCoverageRead(useUpkeep bool) string {
 		oldest[issueKind] = `least(
 			(select waited_since from search_coverage_issues where not dead and has_text and not matched order by waited_since limit 1),
 			` + otherModels(issueKind, `select waited_since from search_coverage_issues where not dead and model = c.model and has_text and matched order by waited_since limit 1`) + `)`
-		for _, kind := range windowCoverageKinds {
+		for _, kind := range reportedWindowKinds {
 			window := "select pending_since from embeddings where kind = '" + kind + "' and not dead and "
 			oldest[kind] = `least(
 				(` + window + `(` + windowUnembedded + `) order by pending_since limit 1),
@@ -474,7 +441,8 @@ func planUpkeepCoverage(ctx context.Context, tx pgx.Tx) error {
 }
 
 // Coverage counts the searchable items of every project and how many hold a current vector of identity, in one snapshot.
-// With an empty identity no item counts as current.
+// With an empty identity no item counts as current. It reads as the tables' owner, so a route that calls it declares
+// store.OwnerReadsSearchCoverage.
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
 	return readCoverage(ctx, database, identity, nil)
 }
@@ -488,6 +456,18 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
 	}
+	var report model.SearchCoverage
+	if err := store.AsOwner(ctx, tx, store.OwnerReadsSearchCoverage, func(tx pgx.Tx) error {
+		var err error
+		report, err = readCoverageAsOwner(ctx, tx, identity, checkKept)
+		return err
+	}); err != nil {
+		return model.SearchCoverage{}, err
+	}
+	return report, nil
+}
+
+func readCoverageAsOwner(ctx context.Context, tx pgx.Tx, identity string, checkKept func(context.Context, pgx.Tx) error) (model.SearchCoverage, error) {
 	if err := upkeep.HoldUpkeepSwitch(ctx, tx); err != nil {
 		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}

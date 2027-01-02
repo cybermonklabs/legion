@@ -66,8 +66,8 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	}{
 		{refs.ItemComment, `insert into comments (issue_key, author, body)
 			values ($1, '{"kind":"user","id":"alice"}', 'A comment.') returning id::text`},
-		{refs.ItemMessage, `insert into messages (issue_key, author, body)
-			values ($1, '{"kind":"user","id":"alice"}', 'A message.') returning id::text`},
+		{refs.ItemMessage, `insert into comments (issue_key, author, body, moved)
+			values ($1, '{"kind":"user","id":"alice"}', 'A message.', true) returning id::text`},
 		{refs.ItemAsk, `insert into asks (issue_key, author, question, options)
 			values ($1, '{"kind":"user","id":"alice"}', 'Which transport?', '[{"label":"REST"}]') returning id::text`},
 	} {
@@ -254,14 +254,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			clear: `update comment_block_state set owed_at = null where comment_id = $1::uuid`,
 		},
 		{
-			name:      "message_block_index",
-			id:        items[refs.ItemMessage],
-			probe:     "item_block_index_owed_empty",
-			owe:       `update message_block_state set owed_at = now() where message_id = $1::uuid`,
-			clear:     `update message_block_state set owed_at = null where message_id = $1::uuid`,
-			wantReady: true,
-		},
-		{
 			name:  "ask_block_index",
 			id:    items[refs.ItemAsk],
 			probe: "item_block_index_owed_empty",
@@ -295,14 +287,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			probe: "ask_windows_empty",
 			owe:   `update ask_block_state set windows_owed_at = now() where ask_id = $1::uuid`,
 			clear: `update ask_block_state set windows_owed_at = null where ask_id = $1::uuid`,
-		},
-		{
-			name:      "coverage_deltas_after_the_switch",
-			id:        issue,
-			probe:     "refs_and_search_queues_empty",
-			owe:       oweCoverageDelta,
-			clear:     clearCoverageDelta,
-			wantReady: true,
 		},
 	} {
 		if !t.Run(row.name, func(t *testing.T) { requireFreezeWarmDebt(t, ctx, h, p, row) }) {

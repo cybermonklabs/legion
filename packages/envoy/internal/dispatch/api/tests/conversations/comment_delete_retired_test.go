@@ -9,9 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestTheAuthorDeletesACommentHoldingAPendingSuggestionOnARetiredDocument(t *testing.T) {
@@ -36,11 +34,7 @@ func TestTheAuthorDeletesACommentHoldingAPendingSuggestionOnARetiredDocument(t *
 					"suggestion": map[string]string{"replace_with": "slow"},
 				}
 				if test.insert {
-					apitest.WriteBrowserMark(t, database, documentService, notes.ID, docs.MarkSpec{
-						Kind:  docs.MarkSuggestion,
-						ID:    "m-insert",
-						Attrs: &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: pmdoc.Some("m-insert"), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some("insert")}},
-					}, "quick ")
+					apitest.WriteCraftedMark(t, database, documentService, notes.ID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), "quick ")
 					input["anchor"] = map[string]any{"artifact": notes.ID, "mark_id": "m-insert"}
 					input["suggestion"] = map[string]string{"replace_with": "quick "}
 				}

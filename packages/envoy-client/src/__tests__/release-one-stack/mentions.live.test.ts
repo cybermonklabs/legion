@@ -80,7 +80,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
           (db) => db`
             select e.notify, e.actor, e.published_destinations, e.refused_destinations,
                    i.claimed_by
-            from events e join issues i on i.key = e.issue_key
+            from event_delivery e join issues i on i.key = e.issue_key
             where e.type = 'comment.created' and e.payload->>'id' = ${id}`
         );
         throw new Error(

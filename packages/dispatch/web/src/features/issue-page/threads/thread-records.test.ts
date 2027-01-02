@@ -1,14 +1,15 @@
 import { expect, test } from "bun:test";
 import type {
+  AskRead,
   AskThreadPage,
   AskThreadRow,
+  CommentRead,
   CommentThreadPage,
   CommentThreadRow,
   MessageThreadPage,
 } from "@legion/contracts";
 
 import { movedThreadPage } from "../../../__tests__/comment-fixture";
-import type { AskRead, CommentRead } from "../../../api/types";
 import askBody from "./fixtures/ask.json";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentReplyToBody from "./fixtures/comment-reply-to.json";

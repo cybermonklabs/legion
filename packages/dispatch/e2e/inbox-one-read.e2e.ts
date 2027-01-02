@@ -382,7 +382,8 @@ test("opening an ask draws its whole thread from the list's answer and reads not
   try {
     const page = await context.newPage();
     await holdReadMarks(page);
-    const subscribers = `/api/v1/issues/${seeded.questionIssue}/subscribers`;
+    const subscribers = `/api/v2/issues/${seeded.questionIssue}/subscribers`;
+    const subscribersRead = `${subscribers}?limit=200&offset=0&sort=session_id`;
     const subscribersHeld = Promise.withResolvers<void>();
     const subscriberReads: (string | null)[] = [];
     await page.route(
@@ -464,11 +465,11 @@ test("opening an ask draws its whole thread from the list's answer and reads not
     await expectLoadSettled(traffic);
     const reads = traffic.gets.filter((path) => !SHELL_POLLS.some((poll) => poll.test(path)));
     expect(
-      reads.filter((path) => path !== subscribers),
+      reads.filter((path) => path !== subscribersRead),
       "the opening's reads but its issue's subscribers"
     ).toEqual([]);
     expect(
-      reads.filter((path) => path === subscribers).length,
+      reads.filter((path) => path === subscribersRead).length,
       "the opening's reads of its issue's subscribers"
     ).toBeLessThanOrEqual(1);
 

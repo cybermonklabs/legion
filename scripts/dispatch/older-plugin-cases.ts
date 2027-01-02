@@ -1,11 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { SQL } from "bun";
+import { countBefore } from "./older-plugin-cases/count-before.ts";
 import { countDirectPosts } from "./older-plugin-cases/direct-posts.ts";
 import {
   DATABASE_VARIABLE,
   readComments,
   readDirectPosts,
+  readEvents,
 } from "./older-plugin-cases/dispatch-records.ts";
 import { grouped } from "./older-plugin-cases/grouped.ts";
 import { type Report, renderReport, windowReport } from "./older-plugin-cases/report.ts";
@@ -25,13 +27,13 @@ import {
   transcriptStore,
 } from "./older-plugin-cases/transcripts.ts";
 import type { TurnAfter } from "./older-plugin-cases/turns.ts";
-import { dayWindow, lastWorkingDayBefore, type TimeWindow } from "./older-plugin-cases/windows.ts";
+import { dayWindow, type TimeWindow } from "./older-plugin-cases/windows.ts";
 
 export interface Options {
   readonly releaseAt: string;
   readonly countedAt: string;
-  readonly after: TimeWindow | null;
-  readonly before: TimeWindow;
+  readonly after: TimeWindow;
+  readonly before: string;
   readonly attached: readonly string[];
   readonly now: readonly string[];
   readonly saved: readonly string[];
@@ -53,7 +55,7 @@ function parseArguments(argv: readonly string[]): Options {
       day: { type: "string" },
       from: { type: "string" },
       to: { type: "string" },
-      "before-day": { type: "string" },
+      before: { type: "string" },
       "sessions-attached": { type: "string", multiple: true },
       "sessions-now": { type: "string", multiple: true },
       "sessions-saved": { type: "string", multiple: true },
@@ -71,25 +73,23 @@ function parseArguments(argv: readonly string[]): Options {
       ? { from: instant(values.from, "from"), to: instant(values.to, "to") }
       : dayWindow(values.day);
   if (window.from >= window.to) throw new Error("the window ends before it starts");
-  const isBefore = window.to <= releaseAt;
-  if (isBefore && values["before-day"] !== undefined) {
-    throw new Error("--before-day is for a window after the release, and this one is before it");
+  if (window.to <= releaseAt) {
+    throw new Error(
+      "the window ends before the release: only a file of --before counts such a day"
+    );
   }
   const attached = values["sessions-attached"] ?? [];
-  if (!isBefore && attached.length === 0) {
-    throw new Error("a count after the release needs --sessions-attached, one for each hub");
+  if (attached.length === 0) {
+    throw new Error("a count needs --sessions-attached, one for each hub");
   }
-  const beforeDay = values["before-day"];
-  const before = isBefore
-    ? window
-    : beforeDay === undefined
-      ? lastWorkingDayBefore(releaseAt)
-      : dayWindow(beforeDay);
-  if (before.to > releaseAt) throw new Error("--before-day is not before the release");
+  const { before } = values;
+  if (before === undefined) {
+    throw new Error("a count needs --before, the JSON of a count of a day before the release");
+  }
   return {
     releaseAt,
     countedAt: instant(values["counted-at"] ?? new Date().toISOString(), "counted-at"),
-    after: isBefore ? null : { from: max(window.from, releaseAt), to: window.to },
+    after: { from: max(window.from, releaseAt), to: window.to },
     before,
     attached,
     now: values["sessions-now"] ?? [],
@@ -130,34 +130,30 @@ export async function countWindow(
 export async function count(
   options: Options,
   connect: () => SQL,
-  source: TranscriptSource
+  source: TranscriptSource,
+  pause: () => Promise<void> = () => Bun.sleep(1000)
 ): Promise<Report> {
   const lists = sessionLists(
     await readLists(options.attached),
     await readLists(options.now),
     await readLists(options.saved)
   );
-  const read = async (window: TimeWindow, after: boolean) => ({
-    window,
-    after,
-    comments: await readComments(connect, window, after),
-    posts: await readDirectPosts(connect, window, after),
-  });
-  type Read = Awaited<ReturnType<typeof read>>;
-  const readAfter = options.after === null ? null : await read(options.after, true);
-  const readBefore = await read(options.before, false);
-  const reportOf = async ({ window, after, comments, posts }: Read) =>
-    windowReport(
-      window,
-      await countWindow(source, window.from, { comments, lists, after }),
-      await countDirectPosts(source, window, { posts, lists, after })
-    );
+  const before = countBefore(await readFile(options.before, "utf8"), options.releaseAt);
+  const { after: window } = options;
+  const until = max(options.countedAt, window.to);
+  const events = await readEvents(connect, window.from, until, pause);
+  const comments = await readComments(connect, window, events);
+  const posts = await readDirectPosts(connect, window, events);
   return {
     releaseAt: options.releaseAt,
     countedAt: options.countedAt,
     listsReadAtCount: options.now.length > 0,
-    after: readAfter && (await reportOf(readAfter)),
-    before: await reportOf(readBefore),
+    after: windowReport(
+      window,
+      await countWindow(source, window.from, { comments, lists }),
+      await countDirectPosts(source, window, { posts, lists })
+    ),
+    before,
   };
 }
 

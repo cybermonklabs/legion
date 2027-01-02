@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
@@ -23,26 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func baseStoreThenReleaseOne(t *testing.T, base func(*store.Store)) *store.Store {
-	t.Helper()
-	database := apitest.OpenMovedPostsBase(t)
-	base(database)
-	if err := database.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the base's writes through release one's migrations: %v", err)
-	}
-	storetest.CopyMovedPosts(t, database)
-	return database
-}
-
-func execAll(t *testing.T, database *store.Store, what string, statements ...[]any) {
-	t.Helper()
-	for _, statement := range statements {
-		if _, err := database.Pool.Exec(context.Background(), statement[0].(string), statement[1:]...); err != nil {
-			t.Fatalf("%s: %s: %v", what, statement[0], err)
-		}
-	}
-}
 
 func appendBaseEvent(t *testing.T, database *store.Store, issue, project, kind string, payload any) {
 	t.Helper()
@@ -87,13 +68,15 @@ const (
 func TestTheAgentInboxCountsWhatTheConversationShows(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	execAll(t, database, "write the base's message to a session, its attempt and the session's answer",
-		[]any{`insert into messages (id, author, body, target, created_at)
-		       values ($1, '{"kind":"user","id":"alice"}', 'A question for the planner.', 'session:s-planner', now() - interval '2 minutes')`, movedDirectRoot},
-		[]any{`insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		       values ($1, 1, 'btw', 's-planner', 'sent')`, movedDirectRoot},
-		[]any{`insert into messages (id, author, body, in_reply_to, target, created_at)
-		       values ($1, '{"kind":"session","id":"s-planner"}', 'The planner answers.', $2, 'session:s-planner', now() - interval '1 minute')`,
+	resttest.ExecAll(t, database, "write the base's message to a session, its attempt and the session's answer",
+		[]any{`insert into comments (id, direct_session_id, author, body, created_at, moved)
+		       values ($1, 's-planner', '{"kind":"user","id":"alice"}', 'A question for the planner.', now() - interval '2 minutes', true)`, movedDirectRoot},
+		[]any{`insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		       values ($1, 'session:s-planner', 'btw', 's-planner')`, movedDirectRoot},
+		[]any{`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+		       values ($1, 'session:s-planner', 1, 'btw', 's-planner', 'sent', true)`, movedDirectRoot},
+		[]any{`insert into comments (id, direct_session_id, author, body, reply_to, answers, answer_target, created_at, moved)
+		       values ($1, 's-planner', '{"kind":"session","id":"s-planner"}', 'The planner answers.', $2, $2, 'session:s-planner', now() - interval '1 minute', true)`,
 			movedDirectReply, movedDirectRoot},
 	)
 	read := func(path string) *httptest.ResponseRecorder {
@@ -135,21 +118,19 @@ func TestTheAgentInboxCountsWhatTheConversationShows(t *testing.T) {
 // comment.
 func TestTheInboxReadTypeMessageReadsAsComment(t *testing.T) {
 	t.Parallel()
-	database := baseStoreThenReleaseOne(t, func(database *store.Store) {
-		execAll(t, database, "write the base's message thread",
-			[]any{`insert into projects (key, name, default_assignee) values ('INBX', 'An Inbox', 'alice')`},
-			[]any{`insert into issues (key, project_key, number, title, created_by, rank)
-			       values ('INBX-1', 'INBX', 1, 'A message thread', '{"kind":"user","id":"alice"}', 'U0001')`},
-			[]any{`insert into messages (id, issue_key, author, body, created_at)
-			       values ($1, 'INBX-1', '{"kind":"user","id":"alice"}', 'The thread''s root.', now() - interval '2 minutes')`, movedIssueRoot},
-			[]any{`insert into messages (id, issue_key, author, body, in_reply_to, created_at)
-			       values ($1, 'INBX-1', '{"kind":"user","id":"bob"}', 'Bob''s reply.', $2, now() - interval '1 minute')`, movedIssueReply, movedIssueRoot},
-		)
-	})
-	var kind string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select kind from user_threads where login = 'alice' and thread_id = $1`, movedIssueRoot).Scan(&kind); err != nil || kind != "message" {
-		t.Fatalf("alice's Inbox row of the base's thread is kind %q (%v), want message, as the release before stored it", kind, err)
+	database := storetest.Open(t)
+	resttest.ExecAll(t, database, "write the base's message thread",
+		[]any{`insert into projects (key, name, default_assignee) values ('INBX', 'An Inbox', 'alice')`},
+		[]any{`insert into issues (key, project_key, number, title, created_by, rank)
+		       values ('INBX-1', 'INBX', 1, 'A message thread', '{"kind":"user","id":"alice"}', 'U0001')`},
+		[]any{`insert into comments (id, issue_key, author, body, created_at, moved)
+		       values ($1, 'INBX-1', '{"kind":"user","id":"alice"}', 'The thread''s root.', now() - interval '2 minutes', true)`, movedIssueRoot},
+		[]any{`insert into comments (id, issue_key, author, body, reply_to, answers, created_at, moved)
+		       values ($1, 'INBX-1', '{"kind":"user","id":"bob"}', 'Bob''s reply.', $2, $2, now() - interval '1 minute', true)`, movedIssueReply, movedIssueRoot},
+	)
+	if keyed, err := database.Pool.Exec(context.Background(),
+		`update user_threads set kind = 'message' where login = 'alice' and thread_id = $1`, movedIssueRoot); err != nil || keyed.RowsAffected() != 1 {
+		t.Fatalf("key alice's Inbox row of the base's thread as the release before did: %d rows, %v, want 1", keyed.RowsAffected(), err)
 	}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 	unread := func() *displaymodel.MyReplyRow {
@@ -192,23 +173,20 @@ func TestTheInboxReadTypeMessageReadsAsComment(t *testing.T) {
 }
 
 // The mark of kind message on a direct conversation, GET /api/v2/me/marks/message/{id}, reads the
-// conversation's dismissal on the comment side (user_agent_comment_thread_dismissed): a
-// conversation the release before this one wrote and alice dismissed there, which the copy
-// carried, and one this release began and alice dismissed, which has no message side, each read
-// as dismissed, by id and in the list of her message marks. Production change that fails it: the
-// marks of kind message read from user_agent_thread_dismissed (messageMarksQuery), which holds no
-// row of the second.
+// conversation's dismissal (user_agent_comment_thread_dismissed): a conversation the release before
+// this one wrote and one this release began, each of which alice dismissed, read as dismissed, by id
+// and in the list of her message marks. Production change that fails it: the marks of kind message
+// (messageMarksQuery) leaving out a conversation that moved, or one that did not.
 func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 	t.Parallel()
-	database := baseStoreThenReleaseOne(t, func(database *store.Store) {
-		execAll(t, database, "write the base's direct conversation and alice's dismissal of it",
-			[]any{`insert into messages (id, author, body, target, created_at)
-			       values ($1, '{"kind":"user","id":"alice"}', 'A one-off question.', 'session:s1', now() - interval '2 minutes')`, movedDirectRoot},
-			[]any{`insert into messages (id, author, body, in_reply_to, target, created_at)
-			       values ($1, '{"kind":"session","id":"s1"}', 'An answer.', $2, 'session:s1', now() - interval '1 minute')`, movedDirectReply, movedDirectRoot},
-			[]any{`insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', $1, now())`, movedDirectRoot},
-		)
-	})
+	database := storetest.Open(t)
+	resttest.ExecAll(t, database, "write the base's direct conversation and alice's dismissal of it",
+		[]any{`insert into comments (id, direct_session_id, author, body, created_at, moved)
+		       values ($1, 's1', '{"kind":"user","id":"alice"}', 'A one-off question.', now() - interval '2 minutes', true)`, movedDirectRoot},
+		[]any{`insert into comments (id, direct_session_id, author, body, reply_to, answers, answer_target, created_at, moved)
+		       values ($1, 's1', '{"kind":"session","id":"s1"}', 'An answer.', $2, $2, 'session:s1', now() - interval '1 minute', true)`, movedDirectReply, movedDirectRoot},
+		[]any{`insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1, 'alice', now())`, movedDirectRoot},
+	)
 	var begun string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into comments (direct_session_id, author, body, created_at)
@@ -216,7 +194,7 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 		returning id::text`).Scan(&begun); err != nil {
 		t.Fatalf("write this release's direct post: %v", err)
 	}
-	execAll(t, database, "answer and dismiss this release's conversation",
+	resttest.ExecAll(t, database, "answer and dismiss this release's conversation",
 		[]any{`insert into comments (direct_session_id, reply_to, author, body)
 		       values ('s1', $1, '{"kind":"session","id":"s1"}', 'Its answer.')`, begun},
 		[]any{`insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1, 'alice', now())`, begun},
@@ -231,7 +209,7 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 		listed[mark.ID] = mark.Dismissed != nil && *mark.Dismissed
 	}
 	for _, conversation := range []struct{ what, root string }{
-		{"the conversation the base wrote and alice dismissed there", movedDirectRoot},
+		{"the conversation the base wrote and alice dismissed", movedDirectRoot},
 		{"the conversation this release began and alice dismissed", begun},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/marks/message/"+conversation.root, nil, "alice")
@@ -260,7 +238,7 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	const key = "AGNT-1"
-	execAll(t, database, "write the issue and its threads",
+	resttest.ExecAll(t, database, "write the issue and its threads",
 		[]any{`insert into projects (key, name, default_assignee) values ('AGNT', 'The agents', 'alice')`},
 		[]any{`insert into issues (key, project_key, number, title, created_by, rank)
 		       values ('AGNT-1', 'AGNT', 1, 'Agents talk', '{"kind":"user","id":"alice"}', 'U0001')`},
@@ -280,7 +258,7 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 			key, encode(rootAuthor)).Scan(&root); err != nil {
 			t.Fatalf("write a root by %+v: %v", rootAuthor, err)
 		}
-		execAll(t, database, "write a reply", []any{`insert into comments (issue_key, reply_to, author, body)
+		resttest.ExecAll(t, database, "write a reply", []any{`insert into comments (issue_key, reply_to, author, body)
 			values ($1, $2, $3::jsonb, 'A reply.')`, key, root, encode(replyAuthor)})
 		return root
 	}
@@ -289,25 +267,26 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	people := thread(session("s-alpha"), model.Actor{Kind: "user", ID: "alice"})
 	daemon := thread(session(core.LegionDaemonSessionOfForTest(key)), session("s-alpha"))
 	answeredDaemon := thread(session(core.LegionDaemonSessionOfForTest(key)), model.Actor{Kind: "user", ID: "alice"})
-	execAll(t, database, "write the base's thread of agents' messages",
-		[]any{`insert into messages (id, issue_key, author, body, created_at)
-		       values ($1, $2, '{"kind":"session","id":"s-alpha"}', 'The base''s root.', now() - interval '2 minutes')`, movedIssueRoot, key},
-		[]any{`insert into messages (id, issue_key, author, body, in_reply_to, created_at)
-		       values ($1, $2, '{"kind":"session","id":"s-beta"}', 'The base''s reply.', $3, now() - interval '1 minute')`, movedIssueReply, key, movedIssueRoot},
+	resttest.ExecAll(t, database, "write the base's thread of agents' messages",
+		[]any{`insert into comments (id, issue_key, author, body, created_at, moved)
+		       values ($1, $2, '{"kind":"session","id":"s-alpha"}', 'The base''s root.', now() - interval '2 minutes', true)`, movedIssueRoot, key},
+		[]any{`insert into comments (id, issue_key, author, body, reply_to, answers, created_at, moved)
+		       values ($1, $2, '{"kind":"session","id":"s-beta"}', 'The base''s reply.', $3, $3, now() - interval '1 minute', true)`, movedIssueReply, key, movedIssueRoot},
 	)
 	const (
 		addressed  = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a05"
 		editedNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a06"
 		daemonNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a07"
 	)
-	execAll(t, database, "write the base's message to an agent, a note that an edit mentions an agent in, and the daemon's",
-		[]any{`insert into messages (id, issue_key, author, body, target) values
-		       ($1, $4, '{"kind":"session","id":"s-alpha"}', 'To an agent.', 'role:reviewer'),
-		       ($2, $4, '{"kind":"session","id":"s-alpha"}', 'To nobody.', null),
-		       ($3, $4, jsonb_build_object('kind', 'session', 'id', $5::text), 'Planning started.', null)`,
+	resttest.ExecAll(t, database, "write the base's message to an agent, a note that an edit mentions an agent in, and the daemon's",
+		[]any{`insert into comments (id, issue_key, author, body, moved) values
+		       ($1, $4, '{"kind":"session","id":"s-alpha"}', 'To an agent.', true),
+		       ($2, $4, '{"kind":"session","id":"s-alpha"}', 'To nobody.', true),
+		       ($3, $4, jsonb_build_object('kind', 'session', 'id', $5::text), 'Planning started.', true)`,
 			addressed, editedNote, daemonNote, key, core.LegionDaemonSessionOfForTest(key)},
-		[]any{`insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		       values ($1, 1, 'btw', '', 'sent')`, addressed},
+		[]any{`insert into comment_mentions (comment_id, target, delivery) values ($1, 'role:reviewer', 'btw')`, addressed},
+		[]any{`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		       values ($1, 'role:reviewer', 1, 'btw', '', 'sent')`, addressed},
 		[]any{`insert into comment_mentions (comment_id, target, delivery, added_at)
 		       values ($1, 'role:reviewer', 'steer', now())`, editedNote},
 	)
@@ -405,44 +384,40 @@ func TestAnAgentsPostForTheIssuesPeopleStandsWithTheirThreads(t *testing.T) {
 // A moved post's reference, dispatch://<key>/message/<id>, and its web address,
 // <origin>/issues/<key>/messages/<id>, each written before release 1, open the comment with its
 // id: the reference reads answer that comment's node and its words, and the post read at a cut
-// before release 1's migrations answers it as the message stood then. Production change that
-// fails it: the reference reads resolving kind message to the message tables, which release 1 does
-// not read, or the post read at a cut reading the moved post's comment from its comment.* events
-// alone, of which it has none.
+// answers it as it stood then. Production change that fails it: the reference reads resolving kind
+// message to no comment, or the post read at a cut reading the moved post's comment from its
+// comment.* events alone, of which it has none.
 func TestAMovedPostsReferenceAndWebAddressOpenItsComment(t *testing.T) {
 	t.Parallel()
 	const key, words = "REFS-1", "The moved post's words."
-	var cutBefore string
-	database := baseStoreThenReleaseOne(t, func(database *store.Store) {
-		execAll(t, database, "write the base's project, issue and message",
-			[]any{`insert into projects (key, name, default_assignee) values ('REFS', 'References', 'alice')`},
-			[]any{`insert into issues (key, project_key, number, title, created_by, rank)
-			       values ('REFS-1', 'REFS', 1, 'A cited message', '{"kind":"user","id":"alice"}', 'U0001')`},
-		)
-		appendBaseEvent(t, database, "", "REFS", "project.created",
-			map[string]any{"key": "REFS", "name": "References", "open_asks": 0, "gated_steps": []string{}})
-		var issue model.Issue
-		if err := database.Pool.QueryRow(context.Background(), `
-			select key, project_key, number, title, status, rank, created_at, updated_at from issues where key = $1`, key,
-		).Scan(&issue.Key, &issue.Project, &issue.Number, &issue.Title, &issue.Status, &issue.Rank, &issue.CreatedAt, &issue.UpdatedAt); err != nil {
-			t.Fatalf("read the base's issue: %v", err)
-		}
-		alice := model.Actor{Kind: "user", ID: "alice"}
-		issue.CreatedBy, issue.Labels, issue.BlockedBy, issue.Advances = &alice, []string{}, []string{}, []model.IssueAdvance{}
-		issue.Components = model.IssueComponents{Mode: "inherit", IDs: []string{}, Unknown: []string{}}
-		issue.ExternalLinks = []model.ExternalLink{}
-		appendBaseEvent(t, database, key, "", "issue.created", model.NewIssueEventPayload(issue, model.ReferenceChanges{}))
-		message := model.Message{ID: movedIssueRoot, IssueKey: new(key), Author: alice, Body: words, Deliveries: []model.MessageDelivery{}}
-		if err := database.Pool.QueryRow(context.Background(), `
-			insert into messages (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', $3)
-			returning created_at`, movedIssueRoot, key, words).Scan(&message.CreatedAt); err != nil {
-			t.Fatalf("write the base's message: %v", err)
-		}
-		appendBaseEvent(t, database, key, "", "message.created", model.MessageEventPayload{Message: message})
-		cut := apitest.DatabaseCut(t, database)
-		apitest.AwaitDatabasePast(t, database, cut.Time())
-		cutBefore = cut.String()
-	})
+	database := storetest.Open(t)
+	resttest.ExecAll(t, database, "write the base's project, issue and message",
+		[]any{`insert into projects (key, name, default_assignee) values ('REFS', 'References', 'alice')`},
+		[]any{`insert into issues (key, project_key, number, title, created_by, rank)
+		       values ('REFS-1', 'REFS', 1, 'A cited message', '{"kind":"user","id":"alice"}', 'U0001')`},
+	)
+	appendBaseEvent(t, database, "", "REFS", "project.created",
+		map[string]any{"key": "REFS", "name": "References", "open_asks": 0, "gated_steps": []string{}})
+	var issue model.Issue
+	if err := database.Pool.QueryRow(context.Background(), `
+		select key, project_key, number, title, status, rank, created_at, updated_at from issues where key = $1`, key,
+	).Scan(&issue.Key, &issue.Project, &issue.Number, &issue.Title, &issue.Status, &issue.Rank, &issue.CreatedAt, &issue.UpdatedAt); err != nil {
+		t.Fatalf("read the base's issue: %v", err)
+	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	issue.CreatedBy, issue.Labels, issue.BlockedBy, issue.Advances = &alice, []string{}, []string{}, []model.IssueAdvance{}
+	issue.Components = model.IssueComponents{Mode: "inherit", IDs: []string{}, Unknown: []string{}}
+	issue.ExternalLinks = []model.ExternalLink{}
+	appendBaseEvent(t, database, key, "", "issue.created", model.NewIssueEventPayload(issue, model.ReferenceChanges{}))
+	message := model.Message{ID: movedIssueRoot, IssueKey: new(key), Author: alice, Body: words, Deliveries: []model.MessageDelivery{}}
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into comments (id, issue_key, author, body, moved) values ($1, $2, '{"kind":"user","id":"alice"}', $3, true)
+		returning created_at`, movedIssueRoot, key, words).Scan(&message.CreatedAt); err != nil {
+		t.Fatalf("write the base's message: %v", err)
+	}
+	appendBaseEvent(t, database, key, "", "message.created", model.MessageEventPayload{Message: message})
+	cut := apitest.DatabaseCut(t, database)
+	apitest.AwaitDatabasePast(t, database, cut.Time())
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 	for _, reference := range []string{
 		"dispatch://" + key + "/message/" + movedIssueRoot,
@@ -467,9 +442,9 @@ func TestAMovedPostsReferenceAndWebAddressOpenItsComment(t *testing.T) {
 		})
 	}
 	for _, read := range []string{"/api/v1/comments/" + movedIssueRoot, "/api/v1/issues/" + key + "/messages/" + movedIssueRoot} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOfValue(t, read, cutBefore), nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOfValue(t, read, cut.String()), nil, "alice")
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), words) || !strings.Contains(response.Body.String(), movedIssueRoot) {
-			t.Errorf("%s at a cut before the migration: status=%d body=%s, want the post as it stood", read, response.Code, response.Body.String())
+			t.Errorf("%s at a cut: status=%d body=%s, want the post as it stood", read, response.Code, response.Body.String())
 		}
 	}
 }

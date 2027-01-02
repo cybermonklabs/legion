@@ -41,8 +41,8 @@ func TestTheStatusCommentFunctionGivesTheRowsItsPolicyAdmits(t *testing.T) {
 		viewer Viewer
 		want   []string
 	}{
-		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []string{"hidden", "open", "unfilled"}},
-		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "unfilled"}},
+		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []string{"copied", "hidden", "open", "owned", "unfilled"}},
+		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "owned", "unfilled"}},
 		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}},
 		{"a session of the private project", Viewer{Sees: []string{"SEEDB"}, Session: "status-comment-session"}, []string{"hidden"}},
 		{"no viewer", Viewer{}, nil},
@@ -145,7 +145,7 @@ func TestOnlyARequestAndTheOwnerRunTheStatusCommentFunction(t *testing.T) {
 }
 
 func TestStatusCommentMigrationMatchesItsGenerator(t *testing.T) {
-	up, err := RowSecurityStatusCommentsSQL(RowSecurityClasses)
+	up, err := RowSecurityStatusCommentsSQL(beforeDirectPosts(RowSecurityClasses))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  A role that a plan or a repository defines follows `acp_roles` too. Its type says which built-in role decides: planning, implementation, testing or review.
+  Where that role is in `acp_roles`, the role's agent runs the same program, has the same skills, and reads and reports its task with `dispatch` commands. Otherwise it runs on Oh My Pi as before.
+  The retro that Dispatch adds follows the implementer. The report of each retro holds the rating of the plan.
+time: 2027-01-01T08:40:10Z
+custom:
+  Issue: INFRA-8609

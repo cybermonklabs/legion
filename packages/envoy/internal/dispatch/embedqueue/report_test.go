@@ -74,7 +74,7 @@ func TestTheReportFindsTheKindsThatWaitTooLongAndTheFailedOnes(t *testing.T) {
 		{name: "no items take the floor", items: 0, seconds: "43200"},
 		{name: "fewer than no items take the floor", items: -1, seconds: "43200"},
 		{name: "a large report whose longest wait is between the floor and the window", items: 2411228, seconds: "121780",
-			kinds: map[string]counts{"document_block": {49, 0, new(int64(100000))}, "comment_block": {11, 0, new(int64(4))}, "message_block": {1, 0, new(int64(4))}}},
+			kinds: map[string]counts{"document_block": {49, 0, new(int64(100000))}, "comment_block": {11, 0, new(int64(4))}, "ask_part": {1, 0, new(int64(4))}}},
 		{name: "a large report with nothing waiting", items: 2395191, seconds: "120970"},
 		{name: "one second over the floor", items: 40000, seconds: "43200",
 			kinds: map[string]counts{"comment_block": {2, 0, new(int64(43201))}}, over: []string{"comment_block"}},
@@ -85,17 +85,17 @@ func TestTheReportFindsTheKindsThatWaitTooLongAndTheFailedOnes(t *testing.T) {
 		{name: "over the window and failed", items: 948, seconds: "43200",
 			kinds: map[string]counts{"ask_part": {48, 7, new(int64(90000))}}, over: []string{"ask_part"}, failed: []string{"ask_part"}},
 		{name: "a failed item and nothing waiting", items: 37000, seconds: "43200",
-			kinds: map[string]counts{"message_block": {0, 1, nil}}, failed: []string{"message_block"}},
+			kinds: map[string]counts{"document_block": {0, 1, nil}}, failed: []string{"document_block"}},
 		{name: "three kinds over the window", items: 6, seconds: "43200",
-			kinds: map[string]counts{"message_block": {2, 0, new(int64(51600))}, "ask_part": {2, 0, new(int64(51600))}, "issue": {2, 0, new(int64(51600))}},
-			over:  []string{"ask_part", "issue", "message_block"}},
+			kinds: map[string]counts{"document_block": {2, 0, new(int64(51600))}, "ask_part": {2, 0, new(int64(51600))}, "issue": {2, 0, new(int64(51600))}},
+			over:  []string{"ask_part", "document_block", "issue"}},
 		{name: "a kind that lacks items and has no age", items: 948, seconds: "43200",
 			kinds: map[string]counts{"ask_part": {5, 0, nil}}, withoutAge: true},
 		{name: "a kind without an age keeps its failed items", items: 4000, seconds: "43200",
 			kinds: map[string]counts{"issue": {3, 2, nil}}, failed: []string{"issue"}, withoutAge: true},
 		{name: "a kind without an age beside one over the window and a failed one", items: 41948, seconds: "43200",
-			kinds: map[string]counts{"ask_part": {0, 2, nil}, "issue": {1, 0, nil}, "message_block": {2, 0, new(int64(50000))}},
-			over:  []string{"message_block"}, failed: []string{"ask_part"}, withoutAge: true},
+			kinds: map[string]counts{"ask_part": {0, 2, nil}, "issue": {1, 0, nil}, "document_block": {2, 0, new(int64(50000))}},
+			over:  []string{"document_block"}, failed: []string{"ask_part"}, withoutAge: true},
 		{name: "another rate and floor", window: small, items: 10000, seconds: "900",
 			kinds: map[string]counts{"issue": {1, 0, new(int64(900))}, "ask_part": {1, 0, new(int64(901))}}, over: []string{"ask_part"}},
 		{name: "another floor", window: small, items: -1, seconds: "100",
@@ -244,8 +244,8 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 		seedEveryKind(t, database.Pool, project)
 	}
 	mustExec(t, database.Pool, `update projects set name = 'Marrowglass' where key = 'QUILLPUB'`)
-	rows, err := database.Pool.Query(t.Context(), `select id::text from comments union all select id::text from messages
-		union all select id::text from asks union all select id::text from artifacts`)
+	rows, err := database.Pool.Query(t.Context(), `select id::text from comments union all select id::text from asks
+		union all select id::text from artifacts`)
 	if err != nil {
 		t.Fatalf("read the seeded ids: %v", err)
 	}
@@ -258,8 +258,8 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 		where kind in ('document_block', 'ask_part')`, embed.Literal(oneVector()), configuredIdentity)
 	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '13 hours' where kind = 'comment_block'`)
 	mustExec(t, database.Pool, `update embeddings set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1
-		where kind = 'message_block'`, configuredIdentity)
-	recountCounts(t, database)
+		where kind = 'comment_block' and text_snapshot like '%Message — ✉'`, configuredIdentity)
+	keepReleasedRecount(t, database)
 
 	ticks := clocktest.New(reportStart)
 	worker := startReport(t, ticks, database, database)
@@ -271,8 +271,7 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 	got = regexp.MustCompile(`"oldest_lacking_seconds":\d+`).ReplaceAllString(got, `"oldest_lacking_seconds":AGE`)
 	want := `{"severity":"INFO","message":"dispatch embedqueue: search coverage of a kind","kind":"issue","items":2,"current":0,"lacking":2,"failed":0,"oldest_lacking_seconds":AGE,"window_seconds":43200,"over_window":false}
 {"severity":"INFO","message":"dispatch embedqueue: search coverage of a kind","kind":"document_block","items":2,"current":2,"lacking":0,"failed":0,"window_seconds":43200,"over_window":false}
-{"severity":"ERROR","message":"dispatch embedqueue: search coverage of a kind","kind":"comment_block","items":2,"current":0,"lacking":2,"failed":0,"oldest_lacking_seconds":AGE,"window_seconds":43200,"over_window":true}
-{"severity":"ERROR","message":"dispatch embedqueue: search coverage of a kind","kind":"message_block","items":2,"current":0,"lacking":0,"failed":2,"window_seconds":43200,"over_window":false}
+{"severity":"ERROR","message":"dispatch embedqueue: search coverage of a kind","kind":"comment_block","items":4,"current":0,"lacking":2,"failed":2,"oldest_lacking_seconds":AGE,"window_seconds":43200,"over_window":true}
 {"severity":"INFO","message":"dispatch embedqueue: search coverage of a kind","kind":"ask_part","items":4,"current":4,"lacking":0,"failed":0,"window_seconds":43200,"over_window":false}
 {"severity":"INFO","message":"dispatch embedqueue: search coverage reported","items":12,"current":6,"lacking":4,"failed":2,"window_seconds":43200}
 `
@@ -378,10 +377,15 @@ func TestARoundChoosesAndReadsItsCountsInOneSnapshot(t *testing.T) {
 	}
 }
 
+func keepReleasedRecount(t *testing.T, database *store.Store) {
+	t.Helper()
+	mustExec(t, database.Pool, `insert into search_coverage_counts (kind, model, matched, dead, items) values ($1, '', false, false, 0)`, recountedKind)
+}
+
 func TestTwoWorkersWriteEachRoundOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	recountCounts(t, database)
+	keepReleasedRecount(t, database)
 	ticks := clocktest.New(reportStart)
 	const later = 5 * time.Minute
 	first := startReport(t, ticks, database, database)
@@ -407,7 +411,7 @@ func TestTwoWorkersWriteEachRoundOnce(t *testing.T) {
 func TestARoundWhoseWorkerStopsWhileItReadsIsLeftToTheNextWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	recountCounts(t, database)
+	keepReleasedRecount(t, database)
 	ticks := clocktest.New(reportStart)
 	stalled, release := holdOnlyConnection(t, database)
 	defer release()

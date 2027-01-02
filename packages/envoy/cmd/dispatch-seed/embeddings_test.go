@@ -94,7 +94,6 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 				}
 			}
 			for _, row := range []struct{ kind, query string }{
-				{"message_block", `select count(*) from message_blocks`},
 				{"component", `select count(*) from components`},
 				{"session", `select coalesce((select jsonb_array_length(sessions) from route_roster), 0)`},
 				{"document_version", `select count(*) from artifact_versions`},
@@ -115,7 +114,6 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			actual := map[string]model.SearchCoverageCounts{
 				"issue": report.Kinds.Issue, "document_block": report.Kinds.DocumentBlock,
 				"ask_part": report.Kinds.AskPart, "comment_block": report.Kinds.CommentBlock,
-				"message_block": report.Kinds.MessageBlock,
 			}
 			var total model.SearchCoverageCounts
 			for kind := range actual {

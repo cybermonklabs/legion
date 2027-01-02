@@ -55,6 +55,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/legion-wake-report/delivery-ready.json",
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
+    "fixtures/own-repo-label.json",
     "fixtures/project-tokens.json",
     "fixtures/references-sections.json",
 ]
@@ -84,7 +85,6 @@ bun_test(
         "//packages/daemon/internal/intake:reads_contracts",
         "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
         "//packages/envoy/internal/contracts:reads_contracts",
-        "//packages/envoy/internal/dispatch/model:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
         "//packages/envoy/internal/dispatch/text:reads_contracts",
         "//packages/test-fixtures:srcs",
@@ -571,6 +571,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/notify:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
         "//packages/envoy/internal/store:__pkg__",
     ],
 )
@@ -752,12 +753,9 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/base-dispatch-frame-schema.json",
+        "fixtures/base-dispatch-frame-schema.json.txt",
     ],
-    visibility = [
-        "//packages/envoy/internal/contracts:__pkg__",
-        "//packages/envoy/internal/dispatch/releaseonepin:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/contracts:__pkg__"],
 )
 
 # keep
@@ -769,7 +767,7 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/answerloop:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api/tests/delivery:__pkg__",
     ],
 )
 
@@ -815,6 +813,7 @@ exports_files(
         "fixtures/ask-reply-recipients.json",
         "fixtures/dispatch-openapi-v2-cli-members.json",
         "fixtures/live/event.json",
+        "fixtures/own-repo-label.json",
         "fixtures/priority-ids.json",
         "fixtures/references-sections.json",
         "fixtures/session-delivery-modes.json",

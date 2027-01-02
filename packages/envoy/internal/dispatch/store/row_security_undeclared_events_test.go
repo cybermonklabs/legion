@@ -18,7 +18,7 @@ func seedOwnerlessEventItems(t *testing.T, database *Store) {
 	t.Helper()
 	seedContentProjects(t, database)
 	for _, statement := range []string{
-		`insert into messages (id, issue_key, author, body) values
+		`insert into comments (id, issue_key, author, body) values
 			('7a000000-0000-4000-8000-000000000001', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word'),
 			('7a000000-0000-4000-8000-000000000002', 'KEYCASE-2', '{"kind":"user","id":"dave"}', 'a word')`,
 		`insert into agent_sessions (id, person, project_key, placed_by_broker) values ('side-1', 'carol', 'SEEDA', true), ('side-2', 'dave', 'SEEDB', true)`,
@@ -86,7 +86,7 @@ func TestAnEventWithoutAnOwnerIsReadWithItsItem(t *testing.T) {
 		switch {
 		case strings.HasPrefix(eventType, "message."):
 			about = fmt.Sprintf(`, "message_id": "7a000000-0000-4000-8000-00000000000%d"`, side)
-		case eventType == "step.recorded" || eventType == "plan.recorded" || eventType == "check_in.reminded":
+		case slices.Contains(recordEventTypes, eventType):
 			about = fmt.Sprintf(`, "issue": "KEYCASE-%d"`, side)
 		case eventType == "references.published":
 			about = fmt.Sprintf(`, "artifact_id": "7b000000-0000-4000-8000-00000000000%d", "version": 1`, side)

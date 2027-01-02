@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
@@ -23,67 +23,40 @@ const movedIssue = "MOVED-1"
 
 const twoSections = "# One\n\nThe first section.\n\n# Two\n\nThe second section."
 
-func openMovedPostsBase(t *testing.T) *store.Store {
+func openMovedPosts(t *testing.T) *store.Store {
 	t.Helper()
-	base := storetest.MovedPostsBaseMigration
-	database := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (docs' openMovedPostsBase)", base), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return fmt.Errorf("open the database: %w", err)
-		}
-		defer database.Pool.Close()
-		return storetest.MigrateThrough(ctx, database, base)
-	})
-	movedExec(t, database.Pool, `
+	database := storetest.Open(t)
+	movedExec(t, database, `
 		insert into projects (key, name, default_assignee) values ('MOVED', 'Moved posts', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('MOVED-1', 'MOVED', 1, 'Moved posts', '{"kind":"user","id":"alice"}', 'U0001')`)
 	return database
 }
 
-func migrateMovedPosts(t *testing.T, database *store.Store) {
+func movedExec(t *testing.T, database *store.Store, sql string, args ...any) {
 	t.Helper()
-	if err := database.Migrate(context.Background()); err != nil {
-		t.Fatalf("apply this release's migrations over the base's rows: %v", err)
-	}
-	storetest.CopyMovedPosts(t, database)
-}
-
-type movedExecer interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
-
-func movedExec(t *testing.T, q movedExecer, sql string, args ...any) {
-	t.Helper()
-	if _, err := q.Exec(context.Background(), sql, args...); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), sql, args...); err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
 }
 
 func movedID(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
 
-func writeBaseMessage(t *testing.T, database *store.Store, id, body string) {
+func writeMovedPost(t *testing.T, database *store.Store, id, issue, body string) {
 	t.Helper()
-	movedExec(t, database.Pool, `
-		insert into messages (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', $3)`,
-		id, movedIssue, body)
+	movedExec(t, database, `
+		insert into comments (id, issue_key, author, body, moved) values ($1, $2, '{"kind":"user","id":"alice"}', $3, true)`,
+		id, issue, body)
+	indexMovedPost(t, database, id)
+	movedExec(t, database, `update comment_block_state set windows_owed_at = null where comment_id = $1`, id)
 }
 
-func writeIndexedBaseMessage(t *testing.T, database *store.Store, id, body string) {
+func indexMovedPost(t *testing.T, database *store.Store, id string) {
 	t.Helper()
-	writeBaseMessage(t, database, id, body)
-	indexBaseMessage(t, database, id, true)
-	embedBaseWindows(t, database, id)
-}
-
-func embedBaseWindows(t *testing.T, database *store.Store, id string) {
-	t.Helper()
-	movedExec(t, database.Pool, `
-		update embeddings set embedding = array_fill(0.5::real, array[1536])::vector, model = 'base-model',
-		       embedded_hash = content_hash, embedded_at = clock_timestamp()
-		where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, id)
-	movedExec(t, database.Pool, `delete from embedding_queue where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, id)
+	post := refs.OwedItemBlock{Kind: refs.ItemComment, ID: id}
+	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool.Begin, post, testOrigins); err != nil || !indexed {
+		t.Fatalf("index the moved post %s: indexed %t, %v", id, indexed, err)
+	}
 }
 
 func inMovedTransaction(t *testing.T, database *store.Store, write func(ctx context.Context, tx pgx.Tx) error) {
@@ -102,29 +75,19 @@ func inMovedTransaction(t *testing.T, database *store.Store, write func(ctx cont
 	}
 }
 
-func indexBaseMessage(t *testing.T, database *store.Store, id string, windows bool) {
-	t.Helper()
-	inMovedTransaction(t, database, func(ctx context.Context, tx pgx.Tx) error {
-		if err := storetest.IndexBaseMessage(ctx, tx, id, time.Now(), testOrigins); err != nil || !windows {
-			return err
-		}
-		return storetest.WindowBaseMessage(ctx, tx, id)
-	})
-}
-
 type postWindow struct {
 	Suffix, Text string
 	Embedded     bool
 }
 
-func postWindowsOf(t *testing.T, q store.Queryer, kind, id string) []postWindow {
+func postWindowsOf(t *testing.T, database *store.Store, id string) []postWindow {
 	t.Helper()
-	rows, err := q.Query(context.Background(), `
+	rows, err := database.Pool.Query(context.Background(), `
 		select split_part(id, '#', 2), text_snapshot, embedding is not null and embedded_hash is not distinct from content_hash
-		from embeddings where kind = $1 || '_block' and split_part(id, '#', 1) = $1 || '/' || $2
-		order by id`, kind, id)
+		from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1
+		order by id`, id)
 	if err != nil {
-		t.Fatalf("read the %s windows of %s: %v", kind, id, err)
+		t.Fatalf("read the windows of %s: %v", id, err)
 	}
 	windows, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (postWindow, error) {
 		var window postWindow
@@ -132,7 +95,7 @@ func postWindowsOf(t *testing.T, q store.Queryer, kind, id string) []postWindow 
 		return window, err
 	})
 	if err != nil {
-		t.Fatalf("read the %s windows of %s: %v", kind, id, err)
+		t.Fatalf("read the windows of %s: %v", id, err)
 	}
 	return windows
 }

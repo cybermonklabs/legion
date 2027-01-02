@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"cmp"
 	"maps"
 	"net/http"
 	"reflect"
@@ -15,14 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction is the inventory of the writes
 // that make a delivery (dispatch://INFRA-7343, R1; plan v9, W1 and W3). Its predicate
-// (deliveryWriteRoutes) walks every route the table mounts and selects each write route whose
+// (makesADelivery) selects, of every route the table mounts, each write route whose
 // request type declares a member named mentions, target or session_ids, whose path names a
 // session's messages, or whose request is a comment's create or edit (a comment's body names
-// parties, text.ExtractAt), and the four Retry routes by their patterns. Each route it selects is
+// parties, text.ExtractAt), and the four Retry routes by their patterns. It skips the second address
+// of a row, which second_addresses_test.go compares with the public one. Each route it selects is
 // a row of this test or an exemption with its reason, and one that is neither fails by name, as
 // does a row or an exemption of a route it does not select.
 //
@@ -43,31 +46,17 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 	rig := newInventoryRig(t)
 	rows := apitest.JoinRows("deliveryIntentRows", func(row apitest.InventoryRow) string { return row.Name },
 		rig.VersionRows("v1"), apitest.RowsFor(&deliveryIntentRowsByModule, rig)...)
-
-	selected := deliveryWriteRoutes()
-	covered := map[string][]string{}
-	for _, row := range rows {
-		for _, route := range row.Routes {
-			covered[route] = append(covered[route], row.Name)
-		}
-	}
-	for _, route := range slices.Sorted(maps.Keys(selected)) {
-		if _, exempted := deliveryExemptions[route]; len(covered[route]) == 0 && !exempted {
-			t.Errorf("%s makes a delivery (%s) and is neither a row of this test nor an exemption with its reason", route, selected[route])
-		}
-	}
-	for _, route := range slices.Sorted(maps.Keys(covered)) {
-		if _, ok := selected[route]; !ok {
-			t.Errorf("the rows %q name %s, which the predicate does not select as a write that makes a delivery", covered[route], route)
-		}
-	}
-	for _, route := range slices.Sorted(maps.Keys(deliveryExemptions)) {
-		if _, ok := selected[route]; !ok {
-			t.Errorf("%s is exempt (%s), and the predicate does not select it", route, deliveryExemptions[route])
-		}
+	visits := apptest.VisitsOfEntries(t, false, makesADelivery)
+	for exempt := range deliveryExemptions {
+		visits.AddNamed(exempt)
 	}
 	for _, row := range rows {
-		t.Run(row.Name, func(t *testing.T) { rig.Check(t, row) })
+		t.Run(row.Name, func(t *testing.T) {
+			rig.Check(t, row)
+			for _, route := range row.Routes {
+				visits.AddNamed(route)
+			}
+		})
 	}
 	for _, keyed := range rig.KeyedRows() {
 		t.Run(keyed.Name, func(t *testing.T) { rig.CheckRepeat(t, keyed) })
@@ -88,33 +77,18 @@ var deliveryRetryRoutes = []string{
 
 var deliveryIntentRowsByModule apitest.ModuleRows[func(rig *testserver.InventoryRig) []apitest.InventoryRow]
 
-func deliveryWriteRoutes() map[string]string {
-	selected := map[string]string{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if route.Method == http.MethodGet {
-			continue
-		}
-		name := route.Method + " " + route.Pattern
-		var why []string
-		for _, request := range routeRequestTypes(route) {
-			if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[conversations.EditCommentInputForTest]() {
-				why = append(why, "its request is "+request.Name())
-			}
-			for _, member := range deliveryMembersOf(request) {
-				why = append(why, "its request "+request.Name()+" declares "+member)
-			}
-		}
-		if strings.Contains(route.Pattern, "{session_id}") && strings.HasSuffix(route.Pattern, "/messages") {
-			why = append(why, "its path names a session's messages")
-		}
-		if slices.Contains(deliveryRetryRoutes, name) {
-			why = append(why, "it is a Retry")
-		}
-		if len(why) > 0 {
-			selected[name] = strings.Join(why, "; ")
+func makesADelivery(route core.ApiRouteForTest) bool {
+	if route.Method == http.MethodGet || route.AtSecondAddress() {
+		return false
+	}
+	for _, request := range routeRequestTypes(route) {
+		if request == reflect.TypeFor[core.CommentInputForTest]() || request == reflect.TypeFor[conversations.EditCommentInputForTest]() ||
+			declaresADeliveryMember(request) {
+			return true
 		}
 	}
-	return selected
+	return strings.Contains(route.Pattern, "{session_id}") && strings.HasSuffix(route.Pattern, "/messages") ||
+		slices.Contains(deliveryRetryRoutes, apptest.RouteName(route))
 }
 
 func routeRequestTypes(route core.ApiRouteForTest) []reflect.Type {
@@ -132,32 +106,27 @@ func routeRequestTypes(route core.ApiRouteForTest) []reflect.Type {
 	return types
 }
 
-func deliveryMembersOf(request reflect.Type) []string {
+func declaresADeliveryMember(request reflect.Type) bool {
 	for request.Kind() == reflect.Pointer {
 		request = request.Elem()
 	}
 	if request.Kind() != reflect.Struct {
-		return nil
+		return false
 	}
-	var members []string
 	for index := range request.NumField() {
 		field := request.Field(index)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "-" {
-			continue
-		}
 		if field.Anonymous && name == "" {
-			members = append(members, deliveryMembersOf(field.Type)...)
+			if declaresADeliveryMember(field.Type) {
+				return true
+			}
 			continue
 		}
-		if name == "" {
-			name = field.Name
-		}
-		if name == "mentions" || name == "target" || name == "session_ids" {
-			members = append(members, name)
+		if name = cmp.Or(name, field.Name); name == "mentions" || name == "target" || name == "session_ids" {
+			return true
 		}
 	}
-	return members
+	return false
 }
 
 func newInventoryRig(t *testing.T) *testserver.InventoryRig {
@@ -167,7 +136,7 @@ func newInventoryRig(t *testing.T) *testserver.InventoryRig {
 		"s-alpha": {Title: "alpha", Capabilities: steer},
 		"s-beta":  {Title: "beta", Capabilities: steer},
 	}, map[string]string{"r-alpha": "s-alpha"})
-	rig := &testserver.InventoryRig{IntentRig: testserver.NewIntentRig(t, "INV", listener, nil, testserver.TestServerOptions{})}
+	rig := &testserver.InventoryRig{IntentRig: testserver.NewIntentRig(t, "INV", listener, nil, testserver.TestServerOptions{Register: apptest.RegisterModules})}
 	rig.Document = testserver.CreateProjectDocument(t, rig.Handler, "INV", "Inventory notes", "# Inventory notes\n").ID
 	rig.Commits = &testserver.DeliveryCommits{Database: rig.Database}
 	(*api.ServerBeforeDeliveryCommitForTest(rig.Served)) = rig.Commits.BeforeCommit

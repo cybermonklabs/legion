@@ -62,8 +62,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	const closedAnchorRefreshStatement = 1
 	const coldLoadStatements = 2
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             19 + timeoutBookkeepingStatements,
-		"bearer-get-ask":             17 + timeoutBookkeepingStatements,
+		"cookie-get-ask":             20 + timeoutBookkeepingStatements,
+		"bearer-get-ask":             18 + timeoutBookkeepingStatements,
 		expertPressColdComments:      6,
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         36 + 4*timeoutBookkeepingStatements,
@@ -285,7 +285,7 @@ func seedSmallExpertPress(t *testing.T, rig *expertPressRig, commentBody string)
 func forgetExpertPressCommentTree(t *testing.T, database *store.Store, body string) {
 	t.Helper()
 	testserver.AwaitQuietDatabase(t, database, false)
-	sum := pmdoc.TextSum(body)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 	if _, err := database.Pool.Exec(t.Context(), `delete from text_trees where sum = $1`, sum[:]); err != nil {
 		t.Fatalf("forget the comment's stored tree: %v", err)
 	}

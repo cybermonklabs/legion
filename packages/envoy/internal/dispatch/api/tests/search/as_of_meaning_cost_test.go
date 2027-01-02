@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -141,7 +140,7 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 }
 
 var asOfSyntheticVectorIndexes = []string{
-	"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
+	"embeddings_cosine_issue", "embeddings_cosine_ask_part",
 }
 
 func dropAsOfSyntheticVectorIndexes(t testing.TB, database *store.Store) {
@@ -217,9 +216,6 @@ var asOfMigrationBodies = sync.OnceValues(func() ([][]byte, error) {
 		body, err := os.ReadFile(file)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", file, err)
-		}
-		if pgmigrate.IsBaselineText(string(body)) {
-			continue
 		}
 		bodies = append(bodies, comment.ReplaceAll(body, nil))
 	}

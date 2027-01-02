@@ -191,15 +191,28 @@ func (rig *relayRig) directMessage(t *testing.T, session, body string) string {
 
 func (rig *relayRig) baseDirectMessage(t *testing.T, session, body string) string {
 	t.Helper()
-	return rig.baseMessage(t, session, model.Message{Body: body}, nil)
+	return rig.baseMessageTo(t, "session:"+session, model.Message{Body: body})
 }
 
-func (rig *relayRig) baseMessage(t *testing.T, session string, message model.Message, quote *string) string {
+func seedMovedMessage(t *testing.T, database *store.Store, issueKey *string, body, target string) string {
 	t.Helper()
-	return rig.baseMessageTo(t, "session:"+session, message, quote)
+	id := uuid.NewString()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into comments (id, issue_key, direct_session_id, author, body, moved)
+		values ($1, $2, case when $2::text is null then substring($4::text from 9) end, '{"kind":"user","id":"alice"}', $3, true)
+	`, id, issueKey, body, target); err != nil {
+		t.Fatalf("seed the moved message: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1, $2, 'steer', case when $2::text like 'session:%' then substring($2::text from 9) end)
+	`, id, target); err != nil {
+		t.Fatalf("seed the moved message's mention of %s: %v", target, err)
+	}
+	return id
 }
 
-func (rig *relayRig) baseMessageTo(t *testing.T, target string, message model.Message, quote *string) string {
+func (rig *relayRig) baseMessageTo(t *testing.T, target string, message model.Message) string {
 	t.Helper()
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -221,9 +234,13 @@ func (rig *relayRig) baseMessageTo(t *testing.T, target string, message model.Me
 	var created model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote)
-			values ($1, $2, $3, $4, $5, $6, $7, $8)
-		`, id, message.IssueKey, author, message.Body, target, message.InReplyTo, message.RepliesToBlock, quote)
+			insert into comments (id, issue_key, direct_session_id, author, body, moved)
+			values ($1, $2, case when $2::text is null then $3::text end, $4, $5, true)
+		`, id, message.IssueKey, addressee, author, message.Body)
+		b.Queue("", `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+			values ($1, $2, 'steer', case when $2::text like 'session:%' then $3::text end)
+		`, id, target, addressee)
 		return rig.broker.QueueAppend(b, model.Event{
 			IssueKey: message.IssueKey, Type: "message.created", Actor: alice,
 			Payload: model.MessageEventPayload{Message: message},
@@ -233,8 +250,8 @@ func (rig *relayRig) baseMessageTo(t *testing.T, target string, message model.Me
 	}
 	if _, err := tx.Exec(ctx, `
 		with attempt as (
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
-			values ($1, 1, 'steer', '', 'pending', now(), $2)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, requested_by, queues_unknown_session)
+			values ($1, $3, 1, 'steer', 'pending', now(), $2, true)
 			returning claimed_at
 		)
 		insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
@@ -506,17 +523,15 @@ func commentAttempt(t *testing.T, database *store.Store, comment, target string,
 	return row
 }
 
-// messageAttempt is attempt of message.
+// messageAttempt is attempt of the moved message, which has one target.
 func messageAttempt(t *testing.T, database *store.Store, message string, attempt int) deliveryAttempt {
 	t.Helper()
 	var row deliveryAttempt
-	var session string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select state, session_id, error, duplicate, claimed_at from message_deliveries where message_id = $1 and attempt = $2
-	`, message, attempt).Scan(&row.state, &session, &row.failure, &row.duplicate, &row.claimedAt); err != nil {
+		select state, session_id, error, duplicate, claimed_at from comment_deliveries where comment_id = $1 and attempt = $2
+	`, message, attempt).Scan(&row.state, &row.sessionID, &row.failure, &row.duplicate, &row.claimedAt); err != nil {
 		t.Fatalf("read attempt %d of message %s: %v", attempt, message, err)
 	}
-	row.sessionID = &session
 	return row
 }
 

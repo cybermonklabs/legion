@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -381,6 +382,44 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 			}
 		})
 	}
+	t.Run("snapshot orders a missed Todo before the later ancestor stop", func(t *testing.T) {
+		t.Parallel()
+		const child, parent = "LEGION-342", "LEGION-341"
+		ctx := t.Context()
+		pool, records := isolatedOutboxPool(t), record.NewStore()
+		putOutboxIssue(t, pool, records, record.Issue{Key: parent, Project: "LEGION", Tree: parent, Title: parent,
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Rank: "U",
+			Phase: phase.Implementing, Status: "in_progress", DispatchStatus: "in_progress", Generation: 1, HandedOver: true})
+		putOutboxIssue(t, pool, records, record.Issue{Key: child, Project: "LEGION", Tree: parent, Parent: new(parent), Title: child,
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Rank: "V",
+			Phase: phase.Done, Status: "backlog", DispatchStatus: "backlog", Generation: 1, HandedOver: true,
+			LastDispatchSeq: 2})
+		if _, err := pool.Exec(ctx, `update issues set stopped_by = key, stop_seq = 2, stop_actor = 'user:person' where key = $1`, child); err != nil {
+			t.Fatal(err)
+		}
+		last := &report.TaskLifecycleEvent{ID: 1004, Seq: 4, Cause: "backlog", By: parent, BySeq: 14}
+		todo := &report.TaskLifecycleEvent{ID: 1003, Seq: 3, By: child, BySeq: 2, ClearsSeq: 2, Status: "todo",
+			Actor: report.TaskLifecycleActor{Kind: "user", ID: "person"}, Parent: parent, Labeled: true}
+		snapshot := dispatch.WorkflowSnapshot{Issue: child, Project: "LEGION", Open: true, Labeled: true, Status: "todo", Revision: 4,
+			Parent:    &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "delegate"},
+			Lifecycle: &report.TaskLifecycle{Last: last, Holding: last, HoldSeq: 4, Resumed: todo}}
+		board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{}, snapshot: &snapshot, pageErr: errors.New("event pages are unavailable")}
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+		queue := nativeStopQueue(t, pool, records, board, engine)
+		queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+		if err := queue.reconcile(ctx, intake.IssueHint{Issue: child, Revision: snapshot.Revision, Reload: true}); err != nil {
+			t.Fatal(err)
+		}
+		got := readIssue(t, pool, child)
+		if got.StoppedBy != parent || got.StopSeq != 4 {
+			t.Fatalf("child is held by %q at %d, want %s at 4", got.StoppedBy, got.StopSeq, parent)
+		}
+		ids := []string{intake.DispatchEventID(1003), intake.DispatchEventID(1004)}
+		applied, err := intake.Applied(ctx, pool, "dispatch", ids)
+		if err != nil || !applied[ids[0]] || !applied[ids[1]] {
+			t.Fatalf("the Todo and later ancestor stop receipts are %v, error %v", applied, err)
+		}
+	})
 }
 
 // TestANativeRecoveryReadThatFailsIsRetriedNotTakenAsEmpty fails the native issue worker's read of
@@ -1872,14 +1911,21 @@ func TestAChildReopensOnTheTodoAfterReturningToItsParent(t *testing.T) {
 		foldEffectsMove(9, "in_progress", nil),
 	}
 	for _, tc := range []struct {
-		name   string
-		notice int64
-		listed int64
+		name     string
+		notice   int64
+		listed   int64
+		withFact bool
+		held     bool
 	}{
 		{name: "the Todo notice", notice: 8},
 		{name: "the listing after the Todo", listed: 9},
 		{name: "the Todo listing reads a later workflow", listed: 8},
 		{name: "returning to the parent alone leaves the earlier Todo superseded", notice: 4},
+		{name: "the Todo notice with ranges unavailable", notice: 8, withFact: true},
+		{name: "the listing after the Todo with ranges unavailable", listed: 9, withFact: true},
+		{name: "the Todo listing reads a later workflow with ranges unavailable", listed: 8, withFact: true},
+		{name: "the earlier Todo is superseded with ranges unavailable", notice: 4, withFact: true},
+		{name: "the earlier Todo leaves its hold when the snapshot names that resume", notice: 4, withFact: true, held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1888,6 +1934,32 @@ func TestAChildReopensOnTheTodoAfterReturningToItsParent(t *testing.T) {
 				through = 7
 			}
 			r := newFoldEffectsRig(t, through, "in_progress", true, history...)
+			if tc.withFact {
+				board := r.queue.work.dispatch.(*nativeRecoveryBoard)
+				board.pageErr = errors.New("issue event ranges unavailable")
+				todoSeq := int64(8)
+				if through == 7 {
+					todoSeq = 4
+				}
+				r.snapshot.Lifecycle = &report.TaskLifecycle{CloseSeq: 2, Readmission: &report.TaskReadmission{
+					Close: &report.TaskLifecycleEventRef{ID: 1002, Seq: 2}, CloseClear: &report.TaskLifecycleEventRef{ID: 1004, Seq: 4},
+					Todo: &report.TaskLifecycleEventRef{ID: 1000 + todoSeq, Seq: todoSeq}, ParentChangeSeq: 7,
+					Failures: []report.TaskLifecycleEventRef{{ID: 1003, Seq: 3}},
+				}}
+			}
+			if tc.held {
+				if _, err := r.pool.Exec(t.Context(), `update issues set stopped_by = key, stop_seq = 1 where key = $1`, foldEffectsChild); err != nil {
+					t.Fatal(err)
+				}
+				actor := report.TaskLifecycleActor{Kind: foldEffectsPerson().Kind, ID: foldEffectsPerson().ID}
+				board := r.queue.work.dispatch.(*nativeRecoveryBoard)
+				park := foldEffectsMove(1, "backlog", nil)
+				board.events[1001], board.log[foldEffectsChild][0] = park, park
+				r.snapshot.Lifecycle.Last = &report.TaskLifecycleEvent{ID: 1001, Seq: 1, By: foldEffectsChild, BySeq: 1,
+					Status: "backlog", Cause: "backlog", Parent: foldEffectsRoot, Labeled: true, Actor: actor}
+				r.snapshot.Lifecycle.Resumed = &report.TaskLifecycleEvent{ID: 1004, Seq: 4, By: foldEffectsChild, BySeq: 1,
+					Status: "todo", Parent: foldEffectsRoot, Labeled: true, Actor: actor, ClearsSeq: 1}
+			}
 			if tc.listed != 0 {
 				w := r.queue.work
 				w.taskIssues = r.queue
@@ -1909,6 +1981,9 @@ func TestAChildReopensOnTheTodoAfterReturningToItsParent(t *testing.T) {
 			if tc.notice == 4 {
 				if got.Generation != 1 || got.ReadmittedSeq != 0 || childTodoResumesAt(commits, 4, 2) != 0 {
 					t.Fatalf("returning to the parent makes no new run before an authorized Todo: issue=%+v commits=%+v", got, commits)
+				}
+				if tc.held && (got.StoppedBy != foldEffectsChild || got.StopSeq != 1 || got.LastDispatchSeq != 2 || r.applied(t, 4)) {
+					t.Fatalf("the earlier Todo changed the closed child's hold or cursor: %+v", got)
 				}
 				return
 			}

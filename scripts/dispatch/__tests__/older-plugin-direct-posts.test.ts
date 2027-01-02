@@ -30,6 +30,7 @@ import type { ConversationRow } from "../older-plugin-cases/turns.ts";
 import { count as countAll } from "../older-plugin-cases.ts";
 
 const scratch = temporaryDirectory("older-plugin-direct-posts");
+const COUNT_BEFORE = join(import.meta.dir, "../__fixtures__/older-plugin-cases/count-before.json");
 const POST = "40000000-0000-4000-8000-000000000001";
 const OTHER = "40000000-0000-4000-8000-000000000002";
 const SESSION = "s-one";
@@ -153,13 +154,11 @@ const listed = (minutes: number, version: string, plugin = "@sjawhar/pi-envoy") 
 const count = (
   posts: readonly DirectPost[],
   transcripts: readonly Transcript[],
-  saved: readonly ListedSession[] = [],
-  after = true
+  saved: readonly ListedSession[] = []
 ): Promise<DirectCount> =>
   countDirectPosts(sourceOf(transcripts), WINDOW, {
     posts,
     lists: sessionLists([], [], saved),
-    after,
   });
 
 const NOTHING_LEFT_OUT = {
@@ -490,7 +489,6 @@ describe("a direct post", () => {
     ]);
     const leftOut = { ...NOTHING_LEFT_OUT, btwNotAnswered: 1 };
     expect((await count(btw, transcripts, [listed(-9, "33.6.0")])).leftOut).toEqual(leftOut);
-    expect((await count(btw, transcripts, [], false)).leftOut).toEqual(leftOut);
   });
 });
 
@@ -653,12 +651,9 @@ test("the direct posts of a window are those with an attempt in it, without thei
     return sql as unknown as SQL;
   };
   const window = { from: SENT, to: at(60) };
-  const [read] = await readDirectPosts(connect, window, true);
+  const [read] = await readDirectPosts(connect, window, new Map());
   expect(read?.attempts.map((one) => one.attempt)).toEqual([2]);
   expect(queries).toHaveLength(1);
-  expect(await readDirectPosts(connect, window, false)).toHaveLength(1);
-  expect(queries[1]).toContain("from messages");
-  expect(queries[1]).toContain("i.post_kind in ('message', 'broadcast')");
 });
 
 test("the words of a post with many spaces are read at once", () => {
@@ -680,13 +675,12 @@ test("only the turns of a session's own posts are kept", async () => {
 
 test("the whole count reads the database first, and prints no words and no digest of them", async () => {
   const steps: string[] = [];
-  const queries: string[] = [];
   const connect = () => {
     steps.push("database");
     const transaction = {
       unsafe: async (query: string) => {
-        queries.push(query);
-        return [{ records: JSON.stringify([direct({ createdAt: at(-60) })]) }];
+        const posts = query.includes("from event_delivery") ? [] : [direct({ createdAt: at(-60) })];
+        return [{ records: JSON.stringify(posts) }];
       },
     };
     const sql = {
@@ -708,20 +702,19 @@ test("the whole count reads the database first, and prints no words and no diges
   writeFileSync(saved, JSON.stringify([listed(-9, "33.7.0")]));
   const options = { releaseAt: SENT, countedAt: at(90), attached: [], now: [], saved: [saved] };
   const report = await countAll(
-    { ...options, json: true, after: window, before: { from: at(-120), to: SENT } },
+    { ...options, json: true, after: window, before: COUNT_BEFORE },
     connect,
-    source
+    source,
+    async () => {}
   );
   expect(steps.lastIndexOf("database")).toBeLessThan(steps.indexOf("transcripts"));
   expect(report.after?.directPosts.posts).toMatchObject([
     { outcome: "shown_once", plugin: "@sjawhar/pi-envoy 33.7.0", readsComments: "yes" },
   ]);
-  expect(queries.filter((query) => query.includes("from messages m"))).toHaveLength(2);
-  expect(report.before.directPosts.posts).toEqual([]);
   for (const printed of [JSON.stringify(report), renderReport(report)]) {
     expect(printed).not.toContain(WORDS);
     expect(printed).not.toContain(digest(WORDS));
   }
   expect(renderReport(report)).toContain("## Direct posts and broadcast copies");
-  expect(renderReport(report)).toContain("Posts sent to a session: 1 / 0.");
+  expect(renderReport(report)).toContain("Posts sent to a session: 1 / 1.");
 });

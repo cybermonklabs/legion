@@ -153,8 +153,8 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	if err != nil {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
-	search := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: textsWords, Limit: searchkit.SearchDefaultLimitForTest, Who: caller.Recorded(), Viewer: viewer})
-	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0))
+	search := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: textsWords, Limit: searchkit.SearchDefaultLimit, Who: caller.Recorded(), Viewer: viewer})
+	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))
 	hit := func(row map[string]any) string {
 		if fmt.Sprint(row["id"]) != document.ID {
 			return ""
@@ -299,10 +299,10 @@ func placeSeededBlocks(t *testing.T, database *store.Store, document *refstest.S
 	who := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	node := graphstore.Node{Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "BHP", MadeAt: at, MadeBy: who, SourceEvent: graphstore.NoEvent}
 	askNode, readingNode := node, node
-	askNode.Kind, askNode.ID, askNode.Supertag = graphstore.KindAsk, ask, graphstore.KindAsk
-	readingNode.Kind, readingNode.ID, readingNode.Supertag = refs.BlockNodeKind, reading, refs.ReadingSupertag
+	askNode.Type, askNode.ID = graphstore.TypeAsk, ask
+	readingNode.Type, readingNode.ID = graphstore.TypeReading, reading
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{askNode, readingNode}, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: reading, Kind: graphstore.TuplePartOf, ToKind: graphstore.KindAsk, ToID: ask,
+		FromKind: refs.BlockNodeKind, FromID: reading, Kind: graphstore.LinkPartOf, ToKind: graphstore.KindAsk, ToID: ask,
 		At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
 		t.Fatalf("state the reading's node: %v", err)

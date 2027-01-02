@@ -177,7 +177,7 @@ func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 			comment := retriedPosts[0].write(t, rig)
 			awaitFailedTry(t, rig.database, requireCommittedIntents(t, rig.database, comment, 1)[0].ID, 1)
 			if _, err := rig.database.Pool.Exec(context.Background(), `
-				update events set published_at = now(), next_attempt_at = null where id = $1
+				update event_delivery_state set published_at = now(), next_attempt_at = null where id = $1
 			`, eventOfPost(t, rig.database, "comment.created", comment)); err != nil {
 				t.Fatalf("publish the comment's event as an older build's outbox records it: %v", err)
 			}
@@ -263,7 +263,7 @@ func TestADeliveredRetryLeavesTheLaterPostsFree(t *testing.T) {
 					with held as (
 						update delivery_intents set next_attempt_at = now() + interval '1 hour' where id = $1 returning event_id
 					)
-					update events set next_attempt_at = now() + interval '1 hour'
+					update event_delivery_state set next_attempt_at = now() + interval '1 hour'
 					where id = (select event_id from held) and published_at is null
 				`, first.ID); err != nil {
 					t.Fatalf("back attempt 1 and its event off for an hour: %v", err)
@@ -317,7 +317,8 @@ func TestAnAttemptWaitsBehindALaterOneThatWaitsToo(t *testing.T) {
 				atRest("the holder resting with both attempts backed off")
 
 				if _, err := rig.database.Pool.Exec(context.Background(), `
-					update events set published_at = coalesce(published_at, now()), next_attempt_at = null where payload ->> 'id' = $1
+					update event_delivery_state set published_at = coalesce(published_at, now()), next_attempt_at = null
+					where id in (select id from events where payload ->> 'id' = $1)
 				`, post); err != nil {
 					t.Fatalf("publish the post's event: %v", err)
 				}

@@ -181,7 +181,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 				} `json:"message"`
 			} `json:"recipients"`
 		}
-		answer := pair.a.call(t, http.MethodPost, "/api/v1/broadcasts", fmt.Sprintf(
+		answer := pair.a.call(t, http.MethodPost, "/api/v2/broadcasts", fmt.Sprintf(
 			`{"body":"A broadcast","delivery":"steer","session_ids":[%q]}`,
 			resumeSession.SessionID), http.StatusCreated)
 		if err := json.Unmarshal(answer, &broadcast); err != nil || len(broadcast.Recipients) != 1 || broadcast.Recipients[0].Message.ID == "" {

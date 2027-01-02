@@ -15,51 +15,46 @@ import (
 func TestTheMentionQueryReadsItsOwnersOwedEventsHoweverManyOtherOwnersOwe(t *testing.T) {
 	t.Parallel()
 	const own, most = 10, 60
-	for _, mode := range deliveryWriteModes() {
-		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
-			fewest := map[string]float64{}
-			for _, others := range []int{1000, 10000} {
-				database, mention := seedMentionAmongOwed(t, mode, own, others)
-				trace := &storetest.StatementArgsRecorder{}
-				holder, err := copyrule.Holder(t.Context(), tracedStore(t, database, trace).Pool, mention, "notifications.agent.mentioned", nil)
-				if err != nil || holder != nil {
-					t.Fatalf("beside %d events of other owners the mention waits behind %+v, want nothing: %v", others, holder, err)
-				}
-				queries := trace.Matching("event_delivery_outstanding")
-				if len(queries) != 1 {
-					t.Fatalf("the read of what the mention waits behind ran %d statements, want one", len(queries))
-				}
-				for _, planMode := range explaintest.PlanCacheModes {
-					plan := explaintest.ExplainBuffered(t, t.Context(), database.Pool,
-						explaintest.Statement{SQL: queries[0].SQL, Args: queries[0].Args}, planMode, "json")
-					read := map[string]float64{}
-					for _, scan := range explaintest.ScanReads(t, plan) {
-						read[scan.Relation] += scan.RowsRead
-					}
-					for _, relation := range []string{"events", "event_delivery_state", "event_delivery_queue"} {
-						if read[relation] < own || read[relation] > most {
-							t.Errorf("under %s, beside %d events of other owners, the query reads %.0f rows of %s, want from the %d that its owner owes to %d:\n%s",
-								planMode, others, read[relation], relation, own, most, plan)
-						}
-					}
-					root := explaintest.Nodes(t, plan)[0]
-					buffers := root.SharedHitBlocks + root.SharedReadBlocks
-					if before, ok := fewest[planMode]; ok && buffers > 2*before {
-						t.Errorf("under %s the query reads %.0f buffers beside %d events of other owners and %.0f beside a tenth of them, want at most twice as many:\n%s",
-							planMode, buffers, others, before, plan)
-					}
-					fewest[planMode] = buffers
+	fewest := map[string]float64{}
+	for _, others := range []int{1000, 10000} {
+		database, mention := seedMentionAmongOwed(t, own, others)
+		trace := &storetest.StatementArgsRecorder{}
+		holder, err := copyrule.Holder(t.Context(), tracedStore(t, database, trace).Pool, mention, "notifications.agent.mentioned", nil)
+		if err != nil || holder != nil {
+			t.Fatalf("beside %d events of other owners the mention waits behind %+v, want nothing: %v", others, holder, err)
+		}
+		queries := trace.Matching("event_delivery_outstanding")
+		if len(queries) != 1 {
+			t.Fatalf("the read of what the mention waits behind ran %d statements, want one", len(queries))
+		}
+		for _, planMode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, t.Context(), database.Pool,
+				explaintest.Statement{SQL: queries[0].SQL, Args: queries[0].Args}, planMode, "json")
+			read := map[string]float64{}
+			for _, scan := range explaintest.ScanReads(t, plan) {
+				read[scan.Relation] += scan.RowsRead
+			}
+			for _, relation := range []string{"events", "event_delivery_state", "event_delivery_queue"} {
+				if read[relation] < own || read[relation] > most {
+					t.Errorf("under %s, beside %d events of other owners, the query reads %.0f rows of %s, want from the %d that its owner owes to %d:\n%s",
+						planMode, others, read[relation], relation, own, most, plan)
 				}
 			}
-		})
+			root := explaintest.Nodes(t, plan)[0]
+			buffers := root.SharedHitBlocks + root.SharedReadBlocks
+			if before, ok := fewest[planMode]; ok && buffers > 2*before {
+				t.Errorf("under %s the query reads %.0f buffers beside %d events of other owners and %.0f beside a tenth of them, want at most twice as many:\n%s",
+					planMode, buffers, others, before, plan)
+			}
+			fewest[planMode] = buffers
+		}
 	}
 }
 
-func seedMentionAmongOwed(t *testing.T, mode string, own, others int) (database *store.Store, mention int64) {
+func seedMentionAmongOwed(t *testing.T, own, others int) (database *store.Store, mention int64) {
 	t.Helper()
 	const history, perOwner = 5000, 10
-	database = seedOwedAmongHistory(t, mode, history, own)
+	database = seedOwedAmongHistory(t, history, own)
 	newest := history + own + 2
 	for _, step := range []struct {
 		sql  string

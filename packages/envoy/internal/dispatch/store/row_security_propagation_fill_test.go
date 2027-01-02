@@ -393,9 +393,9 @@ func TestAChildThatNamesOneSourceTwiceIsWrittenOnce(t *testing.T) {
 func TestASessionsFirstRowReachesOlderAndLaterTiesBeforeTheirFillStarts(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	database := openTestStore(t)
+	database := openTestStoreWithMessages(t)
 	changeRow(t, database, `alter table key_fills add column if not exists started_at timestamptz`)
-	installPropagation(t, database, contentSQLRegistry())
+	installPropagation(t, database, contentFinalRegistry())
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	changeRow(t, database, `insert into session_owners (session_id, login) values ('late', 'carol')`)
 	use := SessionUse{Session: "late", Person: "carol", Project: "ALPHA", Projects: []string{"ALPHA"}, Broker: true}

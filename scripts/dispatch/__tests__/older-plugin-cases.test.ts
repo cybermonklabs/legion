@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import {
@@ -14,6 +14,7 @@ import {
   type CommentRecord,
   DATABASE_VARIABLE,
   readComments,
+  readEvents,
   sessionsOf,
 } from "../older-plugin-cases/dispatch-records.ts";
 import { renderReport, windowReport } from "../older-plugin-cases/report.ts";
@@ -33,8 +34,7 @@ import {
   transcriptStore,
 } from "../older-plugin-cases/transcripts.ts";
 import { type ConversationRow, turnAfter } from "../older-plugin-cases/turns.ts";
-import { lastWorkingDayBefore } from "../older-plugin-cases/windows.ts";
-import { countWindow } from "../older-plugin-cases.ts";
+import { count, countWindow } from "../older-plugin-cases.ts";
 import { censusChildEnvironment } from "./census-child-environment.ts";
 
 const COMMENT = "10000000-0000-4000-8000-000000000001";
@@ -43,6 +43,13 @@ const ASK = "20000000-0000-4000-8000-000000000001";
 const RELEASE = "2026-12-28T10:00:00.000Z";
 const SENT = "2026-12-28T11:00:00.000Z";
 const at = (minutes: number): string => new Date(Date.parse(SENT) + minutes * 60_000).toISOString();
+const COUNT_BEFORE = join(import.meta.dir, "../__fixtures__/older-plugin-cases/count-before.json");
+const noTranscripts: TranscriptSource = {
+  heads: async () => [],
+  async *deliveries() {},
+  async *prompts() {},
+  conversations: async () => new Map(),
+};
 
 function card(fields: {
   readonly comment: string;
@@ -302,13 +309,6 @@ describe("the session lists", () => {
   });
 });
 
-test("the last full working day before a Monday is the Friday", () => {
-  expect(lastWorkingDayBefore(RELEASE)).toEqual({
-    from: "2026-12-25T00:00:00.000Z",
-    to: "2026-12-26T00:00:00.000Z",
-  });
-});
-
 describe("a pair of a comment and a session", () => {
   const SESSION = "s-one";
   const attempt = (fields: Partial<Attempt> = {}): Attempt => ({
@@ -375,12 +375,11 @@ describe("a pair of a comment and a session", () => {
   const judgedAll = (
     comments: readonly CommentRecord[],
     sessions: readonly Stored[],
-    now = "[]",
-    after = true
+    now = "[]"
   ): WindowCount => {
     const stored = new Map(sessions.map((one) => [one.id, one]));
     const lists = sessionLists([], parseSessionList(now));
-    const window = pairsOf({ comments, stored, lists, after });
+    const window = pairsOf({ comments, stored, lists });
     return {
       ...window,
       pairs: window.pairs.map((pair) =>
@@ -391,10 +390,9 @@ describe("a pair of a comment and a session", () => {
   const judged = (
     record: CommentRecord,
     stored: Stored,
-    now = "[]",
-    after = true
+    now = "[]"
   ): { pair: Judged | undefined; count: WindowCount } => {
-    const count = judgedAll([record], [stored], now, after);
+    const count = judgedAll([record], [stored], now);
     return { count, pair: count.pairs[0] };
   };
   const WITH_RULES = `[{"session_id":"${SESSION}","plugin":"@sjawhar/pi-envoy","state":"live","host_rules":["comment-once"]}]`;
@@ -599,13 +597,12 @@ describe("a pair of a comment and a session", () => {
     expect(judged(answered, session()).count.leftOut.btw).toBe(1);
   });
 
-  test("leaves out a btw before the release, a btw Retry, and a btw to a session with the rules", () => {
+  test("leaves out a btw Retry, and a btw to a session with the rules", () => {
     const btw = comment({ events: noCopy, attempts: [attempt({ delivery: "btw" })] });
     const retried = comment({
       events: noCopy,
       attempts: [attempt({ delivery: "btw", attempt: 2, requestedByKind: "user" })],
     });
-    expect(judged(btw, session(), "[]", false).count.leftOut.btw).toBe(1);
     expect(judged(retried, session()).count.leftOut.btw).toBe(1);
     expect(judged(btw, session(), WITH_RULES).count.leftOut.btw).toBe(1);
     expect(judged(btw, session()).pair?.outcome).toBe("loss");
@@ -639,12 +636,12 @@ describe("a pair of a comment and a session", () => {
   test("is shown by the card of a message, of a reply to one and of its edit", () => {
     for (const type of ["message.created", "message.answered"]) {
       const cards = shown(1, "dispatch-7", type);
-      expect(judged(comment(), session({ cards }), "[]", false).pair?.outcome).toBe("shown_once");
+      expect(judged(comment(), session({ cards })).pair?.outcome).toBe("shown_once");
       const edited = session({ cards: [...cards, ...shown(2, "dispatch-8", "message.edited")] });
-      expect(judged(comment(), edited, "[]", false).pair?.outcome).toBe("edit");
+      expect(judged(comment(), edited).pair?.outcome).toBe("edit");
     }
     const deleted = session({ cards: shown(1, "dispatch-9", "message.deleted") });
-    expect(judged(comment(), deleted, "[]", false).pair?.outcome).toBe("other_id");
+    expect(judged(comment(), deleted).pair?.outcome).toBe("other_id");
   });
 
   test("does not take another reply on the same ask for the lost one", () => {
@@ -701,11 +698,6 @@ describe("a pair of a comment and a session", () => {
     expect(judged(comment(), once, WITH_RULES).pair?.outcome).toBe("shown_once");
   });
 
-  test("before the release breaks no rules, whatever the session has loaded since", () => {
-    const twice = session({ cards: [...shown(1, "dispatch-7"), ...shown(2, "dispatch-7")] });
-    expect(judged(comment(), twice, WITH_RULES, false).pair?.outcome).toBe("other_repeat");
-  });
-
   test("does not take two edits that the records do not name for one shown twice", () => {
     const cards = [
       ...shown(1, "dispatch-7"),
@@ -749,7 +741,7 @@ describe("a pair of a comment and a session", () => {
   test("is judged only after the turns of its stored session were read", () => {
     const stored = new Map([[SESSION, session()]]);
     const lists = sessionLists([], []);
-    const { pairs } = pairsOf({ comments: [comment()], stored, lists, after: true });
+    const { pairs } = pairsOf({ comments: [comment()], stored, lists });
     expect(() => pairs[0]?.judged(undefined)).toThrow("were not read");
   });
 
@@ -778,7 +770,7 @@ describe("a pair of a comment and a session", () => {
     role: "custom:envoy-message",
     text,
   });
-  const afterTheRelease = { lists: sessionLists([], []), after: true };
+  const lists = sessionLists([], []);
 
   test("reads the cards again after the turns, before a comment counts as lost", async () => {
     let imported = false;
@@ -790,7 +782,7 @@ describe("a pair of a comment and a session", () => {
       }
     );
     const { pairs } = await countWindow(source, at(-60), {
-      ...afterTheRelease,
+      lists,
       comments: [comment()],
     });
     expect(pairs).toMatchObject([{ outcome: "shown_once", cards: 1 }]);
@@ -816,7 +808,7 @@ describe("a pair of a comment and a session", () => {
       }
     );
     const { pairs } = await countWindow(source, at(-60), {
-      ...afterTheRelease,
+      lists,
       comments: [comment({ events })],
     });
     expect(pairs.find((pair) => pair.sessionId === SESSION)?.outcome).toBe("case_6");
@@ -841,7 +833,7 @@ describe("a pair of a comment and a session", () => {
       }
     );
     const { pairs } = await countWindow(source, at(-60), {
-      ...afterTheRelease,
+      lists,
       comments: [comment({ events })],
     });
     expect(pairs.find((pair) => pair.sessionId === SESSION)?.outcome).toBe("case_3");
@@ -860,7 +852,7 @@ describe("a pair of a comment and a session", () => {
       (asked) => read.push(asked.length)
     );
     const { pairs } = await countWindow(source, at(-60), {
-      ...afterTheRelease,
+      lists,
       comments: [comment({ events })],
     });
     expect(read).toEqual([20, 20, 5]);
@@ -892,7 +884,6 @@ describe("the comments of a window", () => {
     authorId: "alice@example.com",
     createdAt: SENT,
     askId: null,
-    events: [],
     attempts: [],
     ...fields,
   });
@@ -906,7 +897,7 @@ describe("the comments of a window", () => {
       refusedDestinations: {},
     },
   ];
-  const sent = record(COMMENT, { events: copy });
+  const sent = record(COMMENT, {});
 
   const connectTo = (records: readonly object[], steps: string[]) => () => {
     steps.push("connect");
@@ -930,18 +921,18 @@ describe("the comments of a window", () => {
       ...{ state: "sent", error: null, resolveError: null, replyId: null, requestedByKind: null },
       ...{ settledAt: null, withdrawnAt: null, mentionAddedAt: null },
     };
+    const events = [
+      {
+        ...event,
+        id: "7",
+        type: "comment.created",
+        createdAt: "2026-12-28T10:01:00.000Z",
+        publishedDestinations: ["notifications.agent.s-copy"],
+      },
+      { ...event, id: "8", type: "comment.edited", createdAt: "2026-12-28T11:06:00.000Z" },
+    ];
     const older = record(COMMENT, {
       createdAt: "2026-12-28T10:01:00.000Z",
-      events: [
-        {
-          ...event,
-          id: "7",
-          type: "comment.created",
-          createdAt: "2026-12-28T10:01:00.000Z",
-          publishedDestinations: ["notifications.agent.s-copy"],
-        },
-        { ...event, id: "8", type: "comment.edited", createdAt: "2026-12-28T11:06:00.000Z" },
-      ],
       attempts: [
         {
           ...attempt,
@@ -958,20 +949,19 @@ describe("the comments of a window", () => {
       ],
     });
     const window = { from: "2026-12-28T11:00:00.000Z", to: "2026-12-28T12:00:00.000Z" };
-    const [read] = await readComments(connectTo([older], []), window, true);
+    const found = new Map([[COMMENT, events]]);
+    const [read] = await readComments(connectTo([older], []), window, found);
     if (read === undefined) throw new Error("the older message was not read");
     expect(sessionsOf(read)).toEqual(["s-two"]);
     expect(read.events.map(({ id }) => id)).toEqual(["8"]);
   });
 
   test("keep the copy of a new comment whose event was stamped just before the window", async () => {
-    const [event] = copy;
-    const early = record(COMMENT, {
-      createdAt: "2026-12-28T11:00:00.004Z",
-      events: [{ ...event, createdAt: "2026-12-28T10:59:59.998Z" }],
-    });
+    const early = record(COMMENT, { createdAt: "2026-12-28T11:00:00.004Z" });
+    const events = copy.map((event) => ({ ...event, createdAt: "2026-12-28T10:59:59.998Z" }));
     const window = { from: "2026-12-28T11:00:00.000Z", to: "2026-12-28T12:00:00.000Z" };
-    const comments = await readComments(connectTo([early], []), window, false);
+    const found = new Map([[COMMENT, events]]);
+    const comments = await readComments(connectTo([early], []), window, found);
     expect(comments.map(sessionsOf)).toEqual([["s-one"]]);
   });
 
@@ -981,14 +971,134 @@ describe("the comments of a window", () => {
     const steps: string[] = [];
     const connect = connectTo([sent, reply, unsent], steps);
     const window = { from: "2026-12-28T10:00:00.000Z", to: "2026-12-28T20:00:00.000Z" };
-    const comments = await readComments(connect, window, false);
+    const comments = await readComments(connect, window, new Map([[COMMENT, copy]]));
     expect(comments.map(({ id }) => id)).toEqual([COMMENT, OTHER]);
     const first = "2026-12-28T10:00:00.000Z to 2026-12-28T16:00:00.000Z";
     const second = "2026-12-28T16:00:00.000Z to 2026-12-28T20:00:00.000Z";
-    expect(steps).toEqual([
-      ...["connect", first, first, "close"],
-      ...["connect", second, second, "close"],
+    expect(steps).toEqual([...["connect", first, "close"], ...["connect", second, "close"]]);
+  });
+
+  test("find their events by time, from an hour before the window until the count", async () => {
+    const [event] = copy;
+    const slices = [
+      [
+        { ...event, post: COMMENT, id: "10" },
+        { ...event, post: OTHER, id: "8" },
+      ],
+      [{ ...event, post: COMMENT, id: "9", type: "comment.edited" }],
+    ];
+    const steps: string[] = [];
+    const connect = () => connectTo(slices.shift() ?? [], steps)();
+    const pause = async () => {
+      steps.push("pause");
+    };
+    const from = "2026-12-28T10:00:00.000Z";
+    const events = await readEvents(connect, from, "2026-12-28T12:30:00.000Z", pause);
+    expect([...events].map(([post, of]) => [post, of.map(({ id }) => id)])).toEqual([
+      [COMMENT, ["9", "10"]],
+      [OTHER, ["8"]],
     ]);
+    expect(steps).toEqual([
+      ...["connect", "2026-12-28T09:00:00.000Z to 2026-12-28T11:00:00.000Z", "close", "pause"],
+      ...["connect", "2026-12-28T11:00:00.000Z to 2026-12-28T12:30:00.000Z", "close"],
+    ]);
+  });
+
+  test("keep their copies where the window ends after the time of the count", async () => {
+    const createdAt = "2026-12-28T15:30:00.000Z";
+    const rowsOf = (query: string) => {
+      if (query.includes("from event_delivery")) return [{ ...copy[0], post: COMMENT, createdAt }];
+      return query.includes("'broadcast'") ? [] : [record(COMMENT, { createdAt })];
+    };
+    const connect = () => {
+      const transaction = {
+        unsafe: async (query: string, [from = "", to = ""]: readonly string[] = []) => {
+          const rows = rowsOf(query).filter(() => createdAt >= from && createdAt < to);
+          return [{ records: JSON.stringify(rows) }];
+        },
+      };
+      const sql = {
+        begin: (_mode: string, read: (reads: typeof transaction) => unknown) => read(transaction),
+        close: async () => {},
+      };
+      return sql as unknown as SQL;
+    };
+    const report = await count(
+      {
+        ...{ before: COUNT_BEFORE, attached: [], now: [], saved: [], json: true },
+        releaseAt: RELEASE,
+        countedAt: "2026-12-28T12:00:00.000Z",
+        after: { from: RELEASE, to: "2026-12-28T16:00:00.000Z" },
+      },
+      connect,
+      noTranscripts,
+      async () => {}
+    );
+    expect(report.after.comments).toBe(1);
+  });
+
+  test("find their events with a rest only after a read that found some", async () => {
+    const slices = [[], [{ ...copy[0], post: COMMENT }], [], []];
+    const steps: string[] = [];
+    const connect = () => connectTo(slices.shift() ?? [], steps)();
+    const pause = async () => {
+      steps.push("pause");
+    };
+    await readEvents(connect, "2026-12-28T10:00:00.000Z", "2026-12-28T17:00:00.000Z", pause);
+    const order = steps.filter((step) => step === "connect" || step === "pause");
+    expect(order).toEqual(["connect", "connect", "pause", "connect", "connect"]);
+  });
+});
+
+describe("the numbers from before the release", () => {
+  const directories = temporaryDirectories("older-plugin-cases-before");
+  const withoutMessageTables = () => {
+    const transaction = {
+      unsafe: async (query: string) => {
+        const table = /\b(?:messages|message_deliveries)\b/.exec(query)?.[0];
+        if (table !== undefined) throw new Error(`relation "${table}" does not exist`);
+        return [{ records: "[]" }];
+      },
+    };
+    const sql = {
+      begin: (_mode: string, read: (reads: typeof transaction) => unknown) => read(transaction),
+      close: async () => {},
+    };
+    return sql as unknown as SQL;
+  };
+  const countBeside = (before: string, releaseAt = RELEASE) =>
+    count(
+      {
+        ...{ releaseAt, before, attached: [], now: [], saved: [], json: true },
+        countedAt: "2026-12-29T01:00:00.000Z",
+        after: { from: RELEASE, to: "2026-12-29T00:00:00.000Z" },
+      },
+      withoutMessageTables,
+      noTranscripts
+    );
+  const saved = (text: string): string => {
+    const file = join(directories(), "count.json");
+    writeFileSync(file, text);
+    return file;
+  };
+
+  test("are those of the file, on a database without message tables", async () => {
+    const report = await countBeside(COUNT_BEFORE);
+    const { before } = JSON.parse(readFileSync(COUNT_BEFORE, "utf8"));
+    expect(JSON.parse(JSON.stringify(report.before))).toEqual(before);
+    const printed = renderReport(report);
+    expect(printed).toContain(
+      "Before the release: 2026-12-25T00:00:00.000Z to 2026-12-26T00:00:00.000Z, 3 comments"
+    );
+    expect(printed).toContain("| Shown once | 0 / 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 2 |");
+    expect(printed).toContain("Posts sent to a session: 0 / 1.");
+  });
+
+  test("are refused from a file that holds no count, and from a day after the release", async () => {
+    await expect(countBeside(saved("[]"))).rejects.toThrow("no count");
+    await expect(countBeside(COUNT_BEFORE, "2026-12-25T10:00:00.000Z")).rejects.toThrow(
+      "not before the release"
+    );
   });
 });
 
@@ -1087,7 +1197,10 @@ describe("the script", () => {
   };
 
   test("takes the database from its environment variable alone", async () => {
-    const day = ["--release-at", RELEASE, "--day", "2026-12-25"];
+    const day = [
+      ...["--release-at", RELEASE, "--day", "2026-12-28"],
+      ...["--sessions-attached", "attached.json", "--before", COUNT_BEFORE],
+    ];
     expect(await refusal(day)).toContain(DATABASE_VARIABLE);
     expect(await refusal([...day, "postgres://example/db"])).toContain("postgres://example/db");
   });
@@ -1096,5 +1209,11 @@ describe("the script", () => {
     expect(await refusal(["--release-at", RELEASE, "--day", "2026-12-28"])).toContain(
       "--sessions-attached"
     );
+  });
+
+  test("names the file of the count before the release, where it lacks one or cannot count", async () => {
+    const attached = ["--release-at", RELEASE, "--sessions-attached", "attached.json"];
+    expect(await refusal([...attached, "--day", "2026-12-28"])).toContain("--before");
+    expect(await refusal([...attached, "--day", "2026-12-25"])).toContain("--before");
   });
 });

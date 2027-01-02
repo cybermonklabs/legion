@@ -32,26 +32,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type searchRecordAnswer struct {
-	ID             string                        `json:"id"`
-	SearchedAt     time.Time                     `json:"searched_at"`
-	Source         string                        `json:"source"`
-	CallerKind     string                        `json:"caller_kind"`
-	CallerID       string                        `json:"caller_id"`
-	Client         string                        `json:"client"`
-	Words          string                        `json:"words"`
-	KeywordsOnly   bool                          `json:"keywords_only"`
-	FallbackReason *string                       `json:"fallback_reason"`
-	TotalUS        int64                         `json:"total_us"`
-	EmbedUS        *int64                        `json:"embed_us"`
-	LessEmbedUS    int64                         `json:"less_embed_us"`
-	Status         string                        `json:"status"`
-	RealCaller     bool                          `json:"real_caller"`
-	Results        []map[string]json.RawMessage  `json:"results"`
-	OpenedHits     []map[string]json.RawMessage  `json:"opened_hits"`
-	Steps          []searchkit.SearchStepForTest `json:"steps"`
+	ID             string                       `json:"id"`
+	SearchedAt     time.Time                    `json:"searched_at"`
+	Source         string                       `json:"source"`
+	CallerKind     string                       `json:"caller_kind"`
+	CallerID       string                       `json:"caller_id"`
+	Client         string                       `json:"client"`
+	Words          string                       `json:"words"`
+	KeywordsOnly   bool                         `json:"keywords_only"`
+	FallbackReason *string                      `json:"fallback_reason"`
+	TotalUS        int64                        `json:"total_us"`
+	EmbedUS        *int64                       `json:"embed_us"`
+	LessEmbedUS    int64                        `json:"less_embed_us"`
+	Status         string                       `json:"status"`
+	RealCaller     bool                         `json:"real_caller"`
+	Results        []map[string]json.RawMessage `json:"results"`
+	OpenedHits     []map[string]json.RawMessage `json:"opened_hits"`
+	Steps          []searchkit.SearchStep       `json:"steps"`
 }
 
 type searchRecordsAnswer struct {
@@ -372,7 +373,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			return err
 		}
 		if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-			Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
+			Type: graphstore.TypeComment, ID: private.ID,
 			State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
 		}); err != nil {
 			return err
@@ -1169,25 +1170,25 @@ func TestAPersonsRecordOfAKeySearchIsListedToTheirCredentialsThatSeeTheKeysProje
 func TestASearchRecordsRuleReadsTheProjectsOfAKeyAsTheSearchDoes(t *testing.T) {
 	t.Parallel()
 	_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	for _, text := range []string{
+	for _, words := range []string{
 		"SECRET-999", "secret-999", "SECRET 999", "SECRET - 9", "SECRET\t-9", "SECRET999", "SECRET2999", "SECRET20", "AB12", "A12",
 		"INFRA-0042", "INFRA-0", "ABCDEFGHIJ-1", "ABCDEFGHIJ123456789", "ABCDEFGHIJK-1", "INFRA-1234567890", "INFRA-1042.",
 		"999", "A-1", "utf-8", "words of INFRA-1", `"INFRA-1"`,
 	} {
 		want := []string{}
-		keys, _ := searchkit.SearchKeyFormsForTest(text)
+		keys, _ := searchkit.SearchKeyFormsForTest(words)
 		for _, key := range keys {
 			project, _, _ := strings.Cut(key, "-")
 			want = append(want, project)
 		}
 		var got []string
-		if err := database.Pool.QueryRow(t.Context(), `select array(`+apisearch.SearchKeyProjectsSQL("$1::text")+`)`, text).Scan(&got); err != nil {
-			t.Fatalf("read the projects of %q: %v", text, err)
+		if err := database.Pool.QueryRow(t.Context(), `select array`+text.WrittenKeyProjectsSQL("$1::text"), words).Scan(&got); err != nil {
+			t.Fatalf("read the projects of %q: %v", words, err)
 		}
 		slices.Sort(want)
 		slices.Sort(got)
 		if !slices.Equal(got, want) {
-			t.Errorf("the records' rule reads the projects %q in %q, want the search's %q", got, text, want)
+			t.Errorf("the records' rule reads the projects %q in %q, want the search's %q", got, words, want)
 		}
 	}
 }

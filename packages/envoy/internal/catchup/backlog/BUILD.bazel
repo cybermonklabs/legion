@@ -46,6 +46,7 @@ go_test(
         anchored(_PLAY_PARTS.values()),
     ],  # keep
     embed = [":backlog"],
+    shards = 1,  # keep
 )
 
 # keep

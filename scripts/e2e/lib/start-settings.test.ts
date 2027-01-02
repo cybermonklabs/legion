@@ -2529,12 +2529,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "psql_env in dispatch-historical-search-two-builds.sh reads DATABASE_URL through database_url, then pg_url_run removes its password from psql's arguments. pg_url_split_into in pg-url.sh calls pg_url_decode with only pg_url_split_password or key as its output variable. pg_url_decode's printf -v fills that shell variable, never a process argument. The reader merges positional taints and cannot resolve the output-variable name through these calls.",
-        refused: [
-          'packages/envoy/scripts/lib/pg-url.sh:199: printf -v "$1": a write whose target name this reader cannot read, of a tainted value',
-        ],
-      },
-      {
         why: "in_workspace's literal sh -c program in issue-pod-start-kind.sh changes to the workspace, shifts its path, then execs the caller's command. The readiness call supplies true. Its read_in_workspace caller receives jj/git metadata queries and sh -c programs counting tracked and present files. Those calls supply metadata commands and paths, not secret-named settings. The reader combines argument taints rather than reconstructing the command forwarded through $@.",
         refused: [
           'scripts/e2e/issue-pod-start-kind.sh:160: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',

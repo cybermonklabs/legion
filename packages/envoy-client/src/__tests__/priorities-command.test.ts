@@ -221,8 +221,17 @@ const server = Bun.serve({
       if (body.advances !== undefined) ownAdvances = body.advances as string[];
       return Response.json(issueBody());
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json({ ...issueBody(), ...readFields });
+    }
+    if (pathname === "/api/v2/agents/states") {
+      const items = searchParams.getAll("id").map((id) => ({
+        session_id: id,
+        title: `Running ${id}`,
+        state: "live",
+        last_seen: null,
+      }));
+      return Response.json({ items, total: items.length, limit: 100, offset: 0 });
     }
     if (pathname === "/api/v1/issues/DSP-1/events") return Response.json([]);
     if (pathname === "/api/v1/issues/DSP-1/coverage") return Response.json({ gaps: [] });
@@ -361,7 +370,7 @@ describe("the priorities an issue advances", () => {
       `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as comment comment-1 `
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v2/issues/DSP-1",
       "PATCH /api/v2/issues/DSP-1",
       "POST /api/v1/issues/DSP-1/comments",
       "PATCH /api/v2/issues/DSP-1",
@@ -475,6 +484,49 @@ describe("dispatch priorities", () => {
       ].join("\n")
     );
     expect(stdout.split("\n").filter((line) => /(?<![sS])p[a]rk/i.test(line))).toEqual([]);
+  });
+
+  test("a fault names the running sessions that hold an issue and moved one, from one read of both", async () => {
+    const at = "2026-10-05T00:00:00Z";
+    const [fault, ...rest] = recorded.priority_work_parked.issues ?? [];
+    if (fault === undefined) throw new Error("the recorded answer has no issue under a priority");
+    priorities = {
+      ...recorded,
+      priority_work_parked: {
+        ...recorded.priority_work_parked,
+        issues: [
+          {
+            ...fault,
+            claim: { actor: { kind: "session", id: "ses-holder" }, at },
+            moved_by: { kind: "session", id: "ses-mover" },
+          },
+          ...rest,
+        ],
+      },
+    };
+
+    const { stdout } = await run(["priorities"]);
+
+    expect(sent("GET", "/api/v2/agents/states").search).toBe("?id=ses-holder&id=ses-mover");
+    const line = stdout.split("\n").find((each) => each.startsWith("- DSP-9 "));
+    expect(line).toContain(` · claimed by Running ses-holder since ${at} · `);
+    expect(line).toContain(" · moved to backlog 2026-10-01T00:00:00Z by Running ses-mover · ");
+  });
+
+  test("a fault that no session holds names the session that moved it by the start of its id, and asks for no session", async () => {
+    const issues = (recorded.priority_work_parked.issues ?? []).map((issue) => ({
+      ...issue,
+      moved_by: { kind: "session", id: "ses-mover" },
+    }));
+    priorities = {
+      ...recorded,
+      priority_work_parked: { ...recorded.priority_work_parked, issues },
+    };
+
+    const { stdout } = await run(["priorities"]);
+
+    expect(requests.map(({ path }) => path)).toEqual(["/api/v2/priorities"]);
+    expect(stdout).toContain(" · moved to backlog 2026-10-01T00:00:00Z by session:ses-move… · ");
   });
 
   test("--project is repeated on the query, once per key", async () => {

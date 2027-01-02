@@ -9,53 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const (
-	beforeRefsForms      = 20261115182525
-	lastRefsFormsTrigger = 20261117025904
-)
-
-func TestTheRefsFormsSeedOwesTextStoredBeforeIt(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, beforeRefsForms)
-	seedCoreWithADefaultAssignee(t, store)
-	fixture := writeRefsGrammarFixture(t, store)
-
-	migrateAndCopy(t, store)
-
-	assertOwedIn(t, store, "refs_forms_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message},
-		fixture.twin(),
-		fixture.directTwin())
-}
-
-func TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, lastRefsFormsTrigger)
-	seedCoreWithADefaultAssignee(t, store)
-	fixture := writeRefsGrammarFixture(t, store)
-	owed := readOwedIn(t, store, "refs_forms_owed")
-	enqueued, ok := owed[owedSource{"comment", fixture.comment}]
-	if !ok {
-		t.Fatalf("the triggers owed %v, want the comment among them", owed)
-	}
-
-	migrateAndCopy(t, store)
-
-	after := assertOwedIn(t, store, "refs_forms_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message},
-		fixture.twin(),
-		fixture.directTwin())
-	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
-		t.Fatalf("the seed moved the comment's enqueued_at to %v, want the trigger's %v", at, enqueued)
-	}
-}
-
 func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -75,19 +28,17 @@ func TestTheRefsFormsTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	document := owedSource{"artifact", fixture.document}
 	comment := owedSource{"comment", fixture.comment}
 	ask := owedSource{"ask", fixture.ask}
-	message := owedSource{"message", fixture.message}
-	twin, directTwin := fixture.twin(), fixture.directTwin()
-	assertOwedIn(t, store, queue, document, comment, ask, message, twin, directTwin)
+	direct := owedSource{"comment", fixture.direct}
+	assertOwedIn(t, store, queue, document, comment, ask, direct)
 
 	drain()
 	write("resolve the comment", `update comments set resolved = true where id = $1`, fixture.comment)
 	write("raise the ask's urgency", `update asks set urgency = 'high' where id = $1`, fixture.ask)
 	assertOwedIn(t, store, queue)
 	write("edit the comment", `update comments set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.comment)
-	write("edit the message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.message)
-	write("edit the direct message", `update messages set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.direct)
+	write("edit the direct post", `update comments set body = body || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.direct)
 	write("edit the ask's question", `update asks set question = question || ' See dispatch://CORE-1/plan.' where id = $1`, fixture.ask)
-	assertOwedIn(t, store, queue, comment, message, twin, directTwin, ask)
+	assertOwedIn(t, store, queue, comment, direct, ask)
 
 	past := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	write("age the owed comment", `update refs_forms_owed set enqueued_at = $2 where kind = 'comment' and id = $1`, fixture.comment, past)
@@ -179,14 +130,14 @@ func TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches(t *testing.T) {
 		}
 	}
 	const queue = "refs_forms_owed"
-	upper := strings.ToUpper(fixture.message)
+	upper := strings.ToUpper(fixture.direct)
 	write("write edges", `
 		insert into refs (from_kind, from_id, to_kind, to_id) values
 			('comment', $1, 'issue', 'CORE-1'), ('comment', $1, 'issue', 'CORE-2'),
 			('artifact', $2, 'issue', 'CORE-1'),
 			('ask', $3, 'issue', 'CORE-1'),
 			('comment', 'not-a-uuid', 'issue', 'CORE-1'),
-			('message', $4, 'issue', 'CORE-1'),
+			('comment', $4, 'issue', 'CORE-1'),
 			('project', $1, 'issue', 'CORE-1')
 	`, fixture.comment, fixture.document, fixture.ask, upper)
 	write("drain the queue", `delete from refs_forms_owed`)

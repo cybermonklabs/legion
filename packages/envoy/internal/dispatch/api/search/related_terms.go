@@ -26,7 +26,7 @@ const searchTermQueueSweep = `delete from search_term_queue q where ` + SearchTe
 const searchTermStatsInputsGone = `
 select coalesce(string_agg(input.rel || '.' || input.col, ', ' order by input.rel), '')
   from (values ('issues', 'search'), ('document_search', 'search'), ('comments', 'search'),
-               ('asks', 'search'), ('messages', 'search'), ('search_term_queue', 'old_search'),
+               ('asks', 'search'), ('search_term_queue', 'old_search'),
                ('search_term_stats', 'ndoc'), ('search_term_totals', 'snapshot')) as input(rel, col)
  where not exists (select 1 from pg_attribute a
                     where a.attrelid = to_regclass(input.rel) and a.attname = input.col and not a.attisdropped)`

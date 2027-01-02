@@ -27,7 +27,7 @@ export interface Report {
   readonly releaseAt: string;
   readonly countedAt: string;
   readonly listsReadAtCount: boolean;
-  readonly after: WindowReport | null;
+  readonly after: WindowReport;
   readonly before: WindowReport;
 }
 
@@ -55,7 +55,7 @@ const LABELS: Readonly<Record<Outcome, string>> = {
   in_claude_turn: "Not seen: sent while a turn of Claude Code ran",
   no_later_turn: "Not seen: not live, and no later turn",
 };
-const OUTCOMES = Object.keys(LABELS).filter((name): name is Outcome => name in LABELS);
+export const OUTCOMES = Object.keys(LABELS).filter((name): name is Outcome => name in LABELS);
 const LIST_NAMES: Readonly<Record<List, string>> = {
   attached: "On the attached list",
   without: "Listed without comment-once",
@@ -140,7 +140,7 @@ function pairTable(pairs: readonly Judged[]): string {
 }
 
 function unseen(report: Report): string[] {
-  const window = report.after ?? report.before;
+  const window = report.after;
   const byProgram = (outcome: Outcome): string => {
     const parts = PROGRAMS.map((program) => {
       const sessions = sum(window, "sessions", { outcome, program });
@@ -156,10 +156,7 @@ function unseen(report: Report): string[] {
     `Sessions with no card that are not live and had no later turn: ${byProgram("no_later_turn")}. Each can be case 7, or can have ended before its copy came.`,
     "Case 6 where the frame was the topic's, or one that a role's hand-over brought. Dispatch records no session for either, so there is no number.",
   ];
-  if (
-    report.after !== null &&
-    Date.parse(report.countedAt) - Date.parse(report.releaseAt) <= DELIVERY_DUPLICATE_WINDOW_MS
-  ) {
+  if (Date.parse(report.countedAt) - Date.parse(report.releaseAt) <= DELIVERY_DUPLICATE_WINDOW_MS) {
     limits.push(`Case 2, which needs ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours after the release.`);
   }
   if (!report.listsReadAtCount) {
@@ -181,19 +178,17 @@ function unseen(report: Report): string[] {
 export function renderReport(report: Report): string {
   const { after, before } = report;
   const both = (number: (window: WindowReport) => number): string =>
-    after === null ? `${number(before)}` : `${number(after)} / ${number(before)}`;
+    `${number(after)} / ${number(before)}`;
   const span = ({ window, comments }: WindowReport): string =>
     `${window.from} to ${window.to}, ${comments} comments sent to a session`;
   const lines = [
     "# Cases of an older plugin",
     "",
     `- Release: ${report.releaseAt}. Counted: ${report.countedAt}.`,
-    ...(after === null ? [] : [`- After the release: ${span(after)}.`]),
+    `- After the release: ${span(after)}.`,
     `- Before the release: ${span(before)}.`,
     "",
-    after === null
-      ? "Each number is a pair of a comment and a session."
-      : "Each number is a pair of a comment and a session: after the release / before it.",
+    "Each number is a pair of a comment and a session: after the release / before it.",
     "",
     table(
       ["Finding", ...PROGRAMS.map((program) => PROGRAM_NAMES[program]), "All"],
@@ -217,36 +212,29 @@ export function renderReport(report: Report): string {
     ),
     "",
     `Left out: the session's own comment ${both((window) => window.leftOut.ownComment)}, pending or queued ${both((window) => window.leftOut.pendingOrQueued)}, a \`btw\` with no card ${both((window) => window.leftOut.btw)}.`,
+    "",
+    "## By plugin list, after the release",
+    "",
+    table(
+      ["Finding", ...LISTS.map((list) => LIST_NAMES[list])],
+      OUTCOMES.map((outcome) => [
+        LABELS[outcome],
+        ...LISTS.map((list) => sum(after, "pairs", { outcome, list })),
+      ])
+    ),
   ];
-  if (after !== null) {
-    lines.push(
-      "",
-      "## By plugin list, after the release",
-      "",
-      table(
-        ["Finding", ...LISTS.map((list) => LIST_NAMES[list])],
-        OUTCOMES.map((outcome) => [
-          LABELS[outcome],
-          ...LISTS.map((list) => sum(after, "pairs", { outcome, list })),
-        ])
-      )
-    );
-    for (const [title, pairs] of [
-      ["Report at once", after.pairs.filter(isForNow)],
-      ["Read again when the turn ends", after.pairs.filter((pair) => pair.outcome === "in_turn")],
-      [
-        "Read by hand: a card under another id",
-        after.pairs.filter((pair) => pair.outcome === "other_id"),
-      ],
-    ] as const) {
-      if (pairs.length > 0) lines.push("", `## ${title}`, "", pairTable(pairs));
-    }
+  for (const [title, pairs] of [
+    ["Report at once", after.pairs.filter(isForNow)],
+    ["Read again when the turn ends", after.pairs.filter((pair) => pair.outcome === "in_turn")],
+    [
+      "Read by hand: a card under another id",
+      after.pairs.filter((pair) => pair.outcome === "other_id"),
+    ],
+  ] as const) {
+    if (pairs.length > 0) lines.push("", `## ${title}`, "", pairTable(pairs));
   }
   lines.push(
-    ...directPostsReport({
-      after: after === null ? null : after.directPosts,
-      before: before.directPosts,
-    }),
+    ...directPostsReport({ after: after.directPosts, before: before.directPosts }),
     "",
     "## What this report cannot see",
     "",

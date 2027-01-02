@@ -19,9 +19,10 @@ func (t RowSecurityTable) unseenRecipientStep() string {
 // writer alone.
 func beforeUnseenReaders(source RowSecurityList) RowSecurityList {
 	classes := maps.Clone(source)
-	messages := classes["messages"]
-	messages.reachesUnseen = false
-	classes["messages"] = messages
+	if messages, found := classes["messages"]; found {
+		messages.reachesUnseen = false
+		classes["messages"] = messages
+	}
 	return classes
 }
 
@@ -50,7 +51,7 @@ func (l RowSecurityList) messagesStampSQL() (string, error) {
 // RowSecurityUnseenReadersSQL renders the stamp that names the readers of an agent's conversation on a message whose
 // writer may not see the agent, and the parties that a reader brings.
 func RowSecurityUnseenReadersSQL() (string, error) {
-	stamp, err := RowSecurityClasses.messagesStampSQL()
+	stamp, err := withMessages(RowSecurityClasses).messagesStampSQL()
 	if err != nil {
 		return "", err
 	}
@@ -73,7 +74,7 @@ const unseenReadersDownTail = "delete from public.schema_migrations where versio
 
 // RowSecurityUnseenReadersDownSQL renders both as they were before.
 func RowSecurityUnseenReadersDownSQL() (string, error) {
-	stamp, err := beforeUnseenReaders(RowSecurityClasses).messagesStampSQL()
+	stamp, err := beforeUnseenReaders(withMessages(RowSecurityClasses)).messagesStampSQL()
 	if err != nil {
 		return "", err
 	}

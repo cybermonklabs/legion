@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ func doubleCounts(baseline refs.CountStatement) refs.CountStatement {
 func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	refstest.EmptyMessageTables(t, database)
 	ctx := context.Background()
 
 	apitest.CreateReferenceAPIProject(t, handler, "SEED")
@@ -115,10 +117,14 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	}
 }
 
+// A read at a past time sends no count, so the test reads each such form once and checks that no
+// count statement ran; each live read that asks for the count runs one, which shows that the check
+// can see it.
 // If this test fails because it is brittle, delete it.
 func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	refstest.EmptyMessageTables(t, database)
 	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "PARITY")
 	apitest.SeedPeople(t, database, "carol")
@@ -252,6 +258,11 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 	cut := asof.CutAt(now)
 	before := refstest.Main1c54deaeStatement(t)
 	twice := doubleCounts(before)
+	var counted atomic.Bool
+	noticed := func(statement, toKind string, excludeKinds []string, one bool) string {
+		counted.Store(true)
+		return before(statement, toKind, excludeKinds, one)
+	}
 	for _, issue := range issues {
 		for _, who := range viewers {
 			for _, noCount := range []bool{false, true} {
@@ -264,7 +275,20 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 						if past {
 							target = testserver.WithAsOf(t, target, cut)
 						}
-						oracle := read(who, target, trees, before)
+						counted.Store(false)
+						oracle := read(who, target, trees, noticed)
+						if past {
+							if counted.Load() {
+								t.Errorf("GET %s as %s (trees %v): a read at a past time sent a count, so its answer can change with the count's statement", target, who.name, trees)
+							}
+							if noCount && count(oracle) != nil {
+								t.Errorf("GET %s as %s: no-count answer has a count: %s", target, who.name, oracle)
+							}
+							continue
+						}
+						if !noCount && !counted.Load() {
+							t.Errorf("GET %s as %s (trees %v): the live read sent no count through the test's statement, so the check of reads at a past time cannot see one", target, who.name, trees)
+						}
 						got := read(who, target, trees, nil)
 						if got != oracle {
 							t.Errorf("GET %s as %s (trees %v): current answer\n%s\npre-change answer\n%s", target, who.name, trees, got, oracle)
@@ -273,11 +297,8 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 							t.Errorf("GET %s as %s: no-count answer has a count: %s", target, who.name, got)
 						}
 						control := read(who, target, trees, twice)
-						if issue.seeded && !past && control == oracle {
+						if issue.seeded && control == oracle {
 							t.Errorf("GET %s as %s (trees %v): doubled counts did not change the answer: %s", target, who.name, trees, control)
-						}
-						if past && control != oracle {
-							t.Errorf("GET %s as %s (trees %v): past read changed under doubled counts", target, who.name, trees)
 						}
 					}
 				}

@@ -463,12 +463,6 @@ select pg_try_advisory_lock(0x4348534348454D41) \g /dev/null
 select 'clickhouse-migration', 'tried', 'session', '', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
--- eebcf0e7 internal/dispatch/store/store.go:374,1087, the try of the optional index builds' key
-select pg_try_advisory_lock(0x494e424f58494458) \g /dev/null
-\echo '# captured at eebcf0e7 (internal/dispatch/store/store.go:1087)'
-select 'deferred-index-build', 'tried', 'session', '', * from fixture_advisory_locks;
-select pg_advisory_unlock_all() \g /dev/null
-
 -- 5318b926 internal/dispatch/store/migration_run_key.go, the shared key of a migration run
 select pg_advisory_lock_shared(0x4d49475241544553) \g /dev/null
 \echo '# captured at 5318b926 (internal/dispatch/store/migration_run_key.go)'
@@ -745,5 +739,24 @@ begin;
 select pg_advisory_xact_lock(hashtextextended('interaction:' || :'item', 0)) \g /dev/null
 \echo '# captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)'
 select 'command-bar-item', 'exclusive', 'transaction', 'item=' || :'item', * from fixture_advisory_locks;
+rollback;
+
+-- 30e0e88c9ed, the lock of the drop of the message tables, which that commit's code does not take
+select pg_try_advisory_lock(0x4D53475442445250) \g /dev/null
+\echo '# captured at 30e0e88c9ed (standalone SQL capture on an isolated database)'
+select 'message-drop', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
+
+-- c67bbc91ab6a, the lock of one session and of one person that person_nodes_lock takes
+-- (internal/dispatch/store/migrations/20261231213000_person_nodes.up.sql), which that commit's code
+-- does not take
+begin;
+select pg_advisory_xact_lock(hashtext('person-nodes-session'), hashtext(:'session') & 255) \g /dev/null
+\echo '# captured at c67bbc91ab6a (standalone SQL capture on an isolated database)'
+select 'person-nodes-session', 'exclusive', 'transaction', 'value=' || :'session', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
+select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
 rollback;
 \endif

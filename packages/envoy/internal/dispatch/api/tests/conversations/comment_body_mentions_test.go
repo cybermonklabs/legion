@@ -206,7 +206,7 @@ func TestCommentPartySetRefusals(t *testing.T) {
 func TestCommentBodyRoleTokensAreTheRouteRoleTokens(t *testing.T) {
 	t.Parallel()
 	for _, token := range []string{"reviewer", "rev-2", "r", "9", "Reviewer", "sre_oncall", "rev.2", ""} {
-		found := text.Extract("Waiting on dispatch://role/"+token+" today.", text.Origins{})
+		found := text.Refs(text.ExtractAt("Waiting on dispatch://role/"+token+" today.", text.Origins{}))
 		named := len(found) == 1 && found[0].Kind == "role" && found[0].ID == token
 		_, err := model.ParseRoute("role:" + token)
 		if named != (err == nil) {

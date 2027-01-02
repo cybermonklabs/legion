@@ -100,8 +100,11 @@ func plainRule(t *testing.T, rule string, columns []RowSecurityColumn) string {
 		plain = strings.ReplaceAll(plain, requestRowViewer.seesProject(name), name+" = any("+list+")")
 		plain = strings.ReplaceAll(plain, requestRowViewer.seesProjects(name), name+" <@ "+list)
 	}
-	// A row with unfinished keys is judged alike in both forms.
+	// A row with unfinished keys, and whether nothing is private where the rule of a search asks it, are judged alike in both forms.
 	compared := strings.ReplaceAll(plain, ReadsUnfinished("public.dispatch_viewer_open()", "public.dispatch_viewer_projects()"), "")
+	if slices.ContainsFunc(columns, func(column RowSecurityColumn) bool { return column.Name == "names_project" }) {
+		compared = strings.ReplaceAll(compared, searchNothingPrivate, "")
+	}
 	if plain == rule || strings.Contains(compared, "dispatch_privacy_active") || strings.Contains(compared, "unnest(") {
 		t.Fatalf("the rule is not made of the known comparisons:\n%s\nis left as\n%s", rule, plain)
 	}
@@ -553,9 +556,9 @@ func TestPostgresExpectsAReaderToSeeRowsOfEveryTable(t *testing.T) {
 			t.Errorf("PostgreSQL expects %s to see %.2f%% of the rows under the rule of %v, want at least %.0f%%", reader.name, 100*share, rule.policies, 100*least)
 		}
 	}
-	control, projects := RowSecurityClasses["messages"], requestRowViewer.Projects+"::text[]"
+	control, projects := RowSecurityClasses["comments"], requestRowViewer.Projects+"::text[]"
 	contained := fmt.Sprintf("%q = any (%s) and %q <@ %s", control.KeyColumn(), projects, control.TargetColumn(), projects)
-	if share := expectedShare(t, database, reader, "messages", []string{contained}); share >= least {
-		t.Errorf("control: under a rule that only compares lists of projects PostgreSQL expects %.2f%% of the messages, so this test would miss it", 100*share)
+	if share := expectedShare(t, database, reader, "comments", []string{contained}); share >= least {
+		t.Errorf("control: under a rule that only compares lists of projects PostgreSQL expects %.2f%% of the comments, so this test would miss it", 100*share)
 	}
 }

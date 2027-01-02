@@ -16,7 +16,7 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	build := openPreviousBuild(t)
 	b := &twoBuilds{dispatchPair: newPair(t), build: build}
 	facts.DropHandWrittenRows(t, b.database.Pool)
-	previous := b.startPrevious(t, nil)
+	previous := b.startPrevious(t, startSeedListener(t))
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the previous release's output:\n%s", previous.Output.String())
@@ -29,7 +29,7 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 	for _, page := range []string{
 		"/",
 		"/api/v1/inbox",
-		"/api/v1/broadcasts",
+		"/api/v2/broadcasts",
 		"/api/v1/priorities",
 		"/api/v1/projects",
 		"/api/v1/projects/" + seedProject + "/artifacts",

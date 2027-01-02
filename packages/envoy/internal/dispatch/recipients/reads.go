@@ -10,10 +10,9 @@ const MaxDepth = 32
 var maxDepthSQL = strconv.Itoa(MaxDepth)
 
 const (
-	// HowExplicit is a session whose recorded follow of the thread names it
-	// (comment_thread_follows.follows, the PUT of /api/v1/comments/{id}/followers/{session_id}),
-	// whether or not it also wrote there, the thread's document credits it or the issue's spec
-	// credits it.
+	// HowExplicit is a session that follows the thread by its own link (ThreadFollows, the PUT of
+	// /api/v1/comments/{id}/followers/{session_id}), whether or not it also wrote there, the
+	// thread's document credits it or the issue's spec credits it.
 	HowExplicit = "explicit"
 	// HowWriter is a session that wrote a comment in the thread and recorded no follow of it.
 	HowWriter = "writer"
@@ -50,6 +49,21 @@ const DocumentCreditsSQL = `
 // SessionCreditSQL keeps the credits that name a session by its id. A person has no Envoy topic,
 // so people are left out, and so is a session credit with no id, which has no topic either.
 const SessionCreditSQL = `author->>'kind' = 'session' and coalesce(author->>'id', '') <> ''`
+
+// ThreadFollows reads the sessions that follow the thread of the root comment root (a text
+// expression of its id) or left it: each row is a session's id (session_id), whether it follows
+// (follows) and since when (since). That is the session's newest followed_by link from the
+// comment, and a leave is such a link taken back, which a read of the links that stand
+// (graphstore.CurrentOut) leaves out. A session that only wrote in the thread has no link.
+// Without the offset, the planner can use a caller's condition on the session and read every link
+// to that session instead of the few links from the comment.
+func ThreadFollows(root string) string {
+	return `select distinct on (link.to_id) link.to_id as session_id, link.asserted as follows, link.at as since
+		from graph_tuples link
+		where link.from_kind = 'comment' and link.from_id = ` + root + `
+		  and link.kind = 'followed_by' and link.to_kind = 'session'
+		order by link.to_id, link.seq desc offset 0`
+}
 
 // threadUp is the CTE up: each comment of comments (a uuid[] expression), as key, with itself and
 // the comments above it in its thread, to MaxDepth.
@@ -133,7 +147,8 @@ func Recipients(comments string) string {
 	followed as (
 		select r.key, f.session_id, f.since
 		from roots r
-		join comment_thread_follows f on f.comment_id = r.id and f.follows
+		cross join lateral (` + ThreadFollows("r.id::text") + `) f
+		where f.follows
 	)
 	select coalesce(found.key, followed.key)::text,
 		coalesce(found.session_id, followed.session_id),
@@ -151,7 +166,7 @@ func Recipients(comments string) string {
 // Leaves reads, for each comment of comments (a uuid[] expression), the sessions whose leave of
 // its thread stands, to MaxDepth; each row is the comment's id and a session's id. The
 // walk up (up) finds each comment's thread root, as Recipients' does, and a leave is a session's
-// choice recorded on that root (comment_thread_follows, the DELETE of
+// link from that root (ThreadFollows, the DELETE of
 // /api/v1/comments/{id}/followers/{session_id}) that no comment of the session in the thread, read
 // down from the root to the same depth, is later than: such a comment rejoins the thread, as a
 // reply to an ask follows the ask. The walk down (below) and the read of its comments (written)
@@ -168,8 +183,8 @@ func Leaves(comments string) string {
 	left_thread as (
 		select u.key, u.id as root, f.session_id, f.since
 		from up u
-		join comment_thread_follows f on f.comment_id = u.id and not f.follows
-		where u.reply_to is null
+		cross join lateral (` + ThreadFollows("u.id::text") + `) f
+		where u.reply_to is null and not f.follows
 	),
 	below as (
 		select l.root, l.root as id, 0 as depth

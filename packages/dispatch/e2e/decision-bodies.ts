@@ -51,8 +51,8 @@ export async function seedDecisionMessage({
 }): Promise<string> {
   const seeded = await sql(`
     with seeded as (
-      insert into messages (issue_key, author, body)
-      values (${sqlLiteral(issueKey)}, ${authorLiteral(author)}, ${sqlLiteral(body)})
+      insert into comments (issue_key, author, body, moved)
+      values (${sqlLiteral(issueKey)}, ${authorLiteral(author)}, ${sqlLiteral(body)}, true)
       returning id
     )
     select id from seeded

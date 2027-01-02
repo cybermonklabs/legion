@@ -57,18 +57,14 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the message's author: %v", err)
 	}
-	message := uuid.NewString()
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, target) values ($1, $2, $3, $4, $5)
-	`, message, relayIssue, author, messageBody, target); err != nil {
-		t.Fatalf("seed the message: %v", err)
-	}
+	message := seedMovedMessage(t, rig.database, new(relayIssue), messageBody, target)
 	// Attempt 1 as the old build's create committed it, unclaimed (api/core/messages.go), and its sender
 	// then claimed it and died before its settle, more than a lapse ago.
 	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
-		values ($1, 1, 'steer', $2, 'pending', $3, now() - $4::interval, now() - $4::interval)
-	`, message, session, author, model.DeliveryClaimLapse+model.DeliveryClaimLapse/2); err != nil {
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, created_at, claimed_at,
+		                                queues_unknown_session)
+		values ($1, $2, 1, 'steer', $3, 'pending', $4, now() - $5::interval, now() - $5::interval, true)
+	`, message, target, session, author, model.DeliveryClaimLapse+model.DeliveryClaimLapse/2); err != nil {
 		t.Fatalf("seed the message's pending attempt: %v", err)
 	}
 	messageEvent := appendEvent(t, rig.database, rig.broker, model.Event{
@@ -179,16 +175,12 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the message's author: %v", err)
 	}
-	message := uuid.NewString()
+	message := seedMovedMessage(t, rig.database, new(relayIssue), messageBody, target)
 	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, target) values ($1, $2, $3, $4, $5)
-	`, message, relayIssue, author, messageBody, target); err != nil {
-		t.Fatalf("seed the message: %v", err)
-	}
-	if _, err := rig.database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
-		values ($1, 1, 'steer', $2, 'pending', $3, now() - $4::interval, now() - $5::interval)
-	`, message, session, author, model.DeliveryClaimLapse+model.DeliveryClaimLapse/2,
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, created_at, claimed_at,
+		                                queues_unknown_session)
+		values ($1, $2, 1, 'steer', $3, 'pending', $4, now() - $5::interval, now() - $6::interval, true)
+	`, message, target, session, author, model.DeliveryClaimLapse+model.DeliveryClaimLapse/2,
 		model.DeliveryClaimLapse-claimLeft); err != nil {
 		t.Fatalf("seed the message's pending attempt under its sender's live claim: %v", err)
 	}
@@ -232,11 +224,11 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 		)`, comment, target)
 	leftAlone("the message's attempt", `
 		select exists (
-			select 1 from message_deliveries d
-			where d.message_id = $1 and not `+model.DeliveryClaimFreeSQL+`
+			select 1 from comment_deliveries d
+			where d.comment_id = $1 and not `+model.DeliveryClaimFreeSQL+`
 			  and exists (
 			      select 1 from delivery_intents i
-			      where i.post_kind in ('message', 'broadcast') and i.post_id = d.message_id
+			      where i.post_kind in ('message', 'broadcast') and i.post_id = d.comment_id
 			        and i.attempt = d.attempt
 			  )
 		)`, message)
@@ -249,10 +241,7 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 		if err := rig.database.Pool.QueryRow(ctx, `
 			select exists (
 				select 1 from comment_deliveries d
-				where d.comment_id = $1 and d.state = 'pending' and not `+model.DeliveryClaimFreeSQL+`
-				union all
-				select 1 from message_deliveries d
-				where d.message_id = $2 and d.state = 'pending' and not `+model.DeliveryClaimFreeSQL+`
+				where d.comment_id in ($1, $2) and d.state = 'pending' and not `+model.DeliveryClaimFreeSQL+`
 			)
 		`, comment, message).Scan(&held); err != nil {
 			t.Fatalf("read whether either sender still holds its attempt: %v", err)
@@ -306,13 +295,11 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 			const target = "session:" + session
 			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 			rig := newRelayRig(t, listener)
-			var post, table, postColumn string
+			var post string
 			if kind == "comment" {
 				post = rig.mention(t, "A mention claimed by the old sweep.", nil, target)
-				table, postColumn = "comment_deliveries", "comment_id"
 			} else {
 				post = rig.baseDirectMessage(t, session, "A message claimed by the old sweep.")
-				table, postColumn = "message_deliveries", "message_id"
 			}
 			intent := requireCommittedIntents(t, rig.database, post, 1)[0]
 			if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
@@ -324,7 +311,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 				t.Fatalf("age the intent's old claim: %v", err)
 			}
 			if _, err := rig.database.Pool.Exec(ctx,
-				`update `+table+` set claimed_at = now() - interval '52 seconds' where `+postColumn+` = $1 and attempt = 1`, post); err != nil {
+				`update comment_deliveries set claimed_at = now() - interval '52 seconds' where comment_id = $1 and attempt = 1`, post); err != nil {
 				t.Fatalf("give the old sender a live claim: %v", err)
 			}
 			box := holding(t, rig.deps(t))
@@ -341,7 +328,7 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 			waitFor(t, "the old sender's claim to lapse", func() bool {
 				var free bool
 				if err := rig.database.Pool.QueryRow(ctx,
-					`select `+model.DeliveryClaimFreeSQL+` from `+table+` where `+postColumn+` = $1 and attempt = 1`, post).Scan(&free); err != nil {
+					`select `+model.DeliveryClaimFreeSQL+` from comment_deliveries where comment_id = $1 and attempt = 1`, post).Scan(&free); err != nil {
 					t.Fatalf("read the old sender's claim: %v", err)
 				}
 				return free
@@ -363,24 +350,17 @@ func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
 	}
 }
 
-// seedMessageAttempt writes a message to session and the pending first attempt that a build before
-// the delivery intents leaves: claimed age ago, with no intent. It returns the message's id.
+// seedMessageAttempt writes a moved message to session and the pending first attempt that a build
+// before the delivery intents leaves: claimed age ago, with no intent. It returns the message's id.
 func seedMessageAttempt(t *testing.T, database *store.Store, session string, age time.Duration) string {
 	t.Helper()
-	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
-	if err != nil {
-		t.Fatalf("encode the message's author: %v", err)
-	}
-	message := uuid.NewString()
+	target := "session:" + session
+	message := seedMovedMessage(t, database, new(relayIssue), "A message.", target)
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into messages (id, issue_key, author, body, target) values ($1, $2, $3, 'A message.', $4)
-	`, message, relayIssue, author, "session:"+session); err != nil {
-		t.Fatalf("seed a message: %v", err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at, claimed_at)
-		values ($1, 1, 'steer', $2, 'pending', $3, now() - $4::interval, now() - $4::interval)
-	`, message, session, author, age); err != nil {
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, created_at, claimed_at,
+		                                queues_unknown_session)
+		values ($1, $2, 1, 'steer', $3, 'pending', '{"kind":"user","id":"alice"}', now() - $4::interval, now() - $4::interval, true)
+	`, message, target, session, age); err != nil {
 		t.Fatalf("seed the message's pending attempt: %v", err)
 	}
 	return message

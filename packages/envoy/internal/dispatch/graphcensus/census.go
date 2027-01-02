@@ -113,8 +113,10 @@ type projection struct {
 	// lens - so a census that checked zero rows of it proves nothing of it and refuses nothing for
 	// it either (Unpopulated leaves it out). The run and frame kinds, the visibility and state
 	// kinds of a run, a lens, a finding, a risk, a constraint and a lens kind, and the visibility
-	// and project kind of a document's blocks are such kinds.
+	// and project kind of a document's blocks are such kinds. Where the last read zero rows and
+	// leftOut finds a node, blocks stand and none found its document, so the census refuses it.
 	mayBeEmpty bool
+	leftOut    string
 }
 
 // KindReport is one kind's census: how many rows and how many present nodes it read, and what
@@ -145,7 +147,8 @@ type KindReport struct {
 	// EmptyAgrees says a kind that read no row, no present node and no unmarked row is no refusal
 	// (projection.emptyAgrees).
 	EmptyAgrees bool
-	// MayBeEmpty is the kind's projection.mayBeEmpty: zero rows of it refuse nothing.
+	// MayBeEmpty is the kind's projection.mayBeEmpty, unless its rows left every node of it out
+	// (projection.leftOut): zero rows of it refuse nothing.
 	MayBeEmpty bool
 }
 
@@ -261,7 +264,8 @@ func (r *StoreReport) Unpopulated() []string {
 // lens, a finding, a risk, a constraint and a lens kind, and the visibility and project of a
 // document's blocks - is the other: it
 // refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
-// them still reads the count.
+// them still reads the count. Of a document's blocks it does refuse where blocks stand and none
+// finds its document (projection.leftOut).
 //
 // A database whose store this build cannot census (Absent) has no kind to read, so a census of it
 // refuses, since it read nothing.
@@ -310,7 +314,7 @@ func StoreCensus(ctx context.Context, databaseURL string) (*StoreReport, error) 
 		// The highest seq is one probe of graph_tuples' primary key from its end, and reading it
 		// in this transaction is what makes it the sequence of the snapshot the kinds are read in
 		// (ReadSeq).
-		if report.ReadSeq, err = highestSeq(ctx, tx); err != nil {
+		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence: %w", err)
 		}
 		if report.Kinds, err = censusOfKinds(ctx, tx); err != nil {
@@ -335,7 +339,7 @@ func StoreCensus(ctx context.Context, databaseURL string) (*StoreReport, error) 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is
 // one. Every read of a kind is written against the schema this build's migrations leave, so the
 // census reads the store only over a database that records every migration this binary
-// embeds (store.UnappliedMigrations): an earlier build may hold a store of
+// embeds or its baseline covers (store.UnappliedMigrations): an earlier build may hold a store of
 // its own - graph_nodes and the rest - without the tables and columns a later migration adds, and
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.
@@ -578,6 +582,13 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (
 	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked, &kind.Moved); err != nil {
 		return KindReport{}, fmt.Errorf("census of %s: %w", held.name, err)
 	}
+	if kind.Rows == 0 && held.leftOut != "" {
+		var missed bool
+		if err := tx.QueryRow(ctx, `select exists (`+held.leftOut+`)`).Scan(&missed); err != nil {
+			return KindReport{}, fmt.Errorf("census of %s: look for the nodes its rows leave out: %w", held.name, err)
+		}
+		kind.MayBeEmpty = !missed
+	}
 	var err error
 	if kind.RowDifferences > 0 {
 		kind.ReportedRows, err = readDifferences(ctx, tx, held.name, read.rowsFound, args)
@@ -818,7 +829,7 @@ func (r *StoreReport) Write(w io.Writer) {
 		fmt.Fprintf(w, "census: store REFUSED (%s row(s) whose node names no project or the wrong one, or node(s) no row stands behind;"+
 			" run envoy-dispatch backfill-graph-store for the missing, gone and unscoped ones but those naming a party the store"+
 			" refuses, and compare each differs row with its node; an orphaned node has no in-band cure, unless an older build's removal made it during a two-build roll,"+
-			" which this build's block-index tick then states gone)\n",
+			" which this build's object pass then states gone)\n",
 			pgmigrate.Thousands(r.ProjectFindings()))
 	case r.Unresolved() > 0:
 		fmt.Fprintf(w, "census: store REFUSED (%s far end(s) of a kind no table projects do not resolve)\n",

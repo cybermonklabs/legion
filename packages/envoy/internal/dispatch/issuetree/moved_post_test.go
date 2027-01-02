@@ -8,13 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheIssueTreeListsAMovedPostAsItsComment: a message the base writes on the issue, and its
-// reply, are moved posts, each the comment of the same id the bridge writes. The issue's tree
-// lists the post once, as that comment, the reply once, as the post's child comment, and a branch
-// read of the post resolves it as a comment. A lens an older build placed on the message, and one
-// placed on its comment, each stand once under the post. Production change that fails it: a tree
-// source that reads the messages table beside the comments, which lists each moved post twice, or
-// one that reads what is placed on a comment by that name alone, which loses the older lens.
+// TestTheIssueTreeListsAMovedPostAsItsComment: a message of an older build on the issue, and its
+// reply, are moved posts, each the comment of the same id. The issue's tree lists the post once, as
+// that comment, the reply once, as the post's child comment, and a branch read of the post resolves
+// it as a comment. A lens an older build placed on the message, and one placed on its comment, each
+// stand once under the post. Production change that fails it: a tree source that reads what is
+// placed on a comment by that name alone, which loses the older lens.
 func TestTheIssueTreeListsAMovedPostAsItsComment(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -29,13 +28,13 @@ func TestTheIssueTreeListsAMovedPostAsItsComment(t *testing.T) {
 		}
 	}
 	var post, reply string
-	if err := db.Pool.QueryRow(ctx, `insert into messages (issue_key, author, body)
-		values ('MOVE-1', '{"kind":"user","id":"alice"}', 'A base post.') returning id::text`).Scan(&post); err != nil {
-		t.Fatalf("write the base's post: %v", err)
+	if err := db.Pool.QueryRow(ctx, `insert into comments (issue_key, author, body, moved)
+		values ('MOVE-1', '{"kind":"user","id":"alice"}', 'A moved post.', true) returning id::text`).Scan(&post); err != nil {
+		t.Fatalf("write the moved post: %v", err)
 	}
-	if err := db.Pool.QueryRow(ctx, `insert into messages (issue_key, author, body, in_reply_to)
-		values ('MOVE-1', '{"kind":"user","id":"alice"}', 'A base reply.', $1) returning id::text`, post).Scan(&reply); err != nil {
-		t.Fatalf("write the base's reply: %v", err)
+	if err := db.Pool.QueryRow(ctx, `insert into comments (issue_key, author, body, reply_to, answers, moved)
+		values ('MOVE-1', '{"kind":"user","id":"alice"}', 'A moved reply.', $1, $1, true) returning id::text`, post).Scan(&reply); err != nil {
+		t.Fatalf("write the moved reply: %v", err)
 	}
 	const older, newer = "2c1f4a5e-52a7-4f39-9d0b-0a4a3f2f7c11", "8f0f7f0c-4d1c-4b0e-8b57-5f6c8b1d9e22"
 	for hour, lens := range []struct{ id, on string }{{older, "message"}, {newer, "comment"}} {

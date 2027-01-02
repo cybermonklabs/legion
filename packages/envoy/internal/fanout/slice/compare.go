@@ -73,6 +73,9 @@ func (s *Start) begin(ctx context.Context, cfg Config, d Takeover, judge Look) e
 		Began: &native.FanoutBegan{LogID: s.Stores.Log.ID()},
 	}
 	if began.Lost {
+		if !s.lost {
+			d.finds(PlaceLost)
+		}
 		s.lost = true
 		slog.ErrorContext(ctx, "fanout: a slice's place was lost, so it starts at the log's first message", "slice", cfg.Slice, "log_seq", at.Seq, "log_last", began.LogLast)
 		return nil
@@ -180,7 +183,7 @@ func (s *Start) named() []readMessage {
 	above := start.Seq
 	of := make(map[look.Known]readMessage)
 	add := func(m readMessage) {
-		if known, stands := of[m.Known]; m.LogID == id && m.Seq > 0 && (!stands || known.digest == "" && known.write == "") {
+		if known, stands := of[m.Known]; m.LogID == id && m.Seq > 0 && (!stands || known.digest == "") {
 			of[m.Known] = m
 		}
 	}
@@ -208,18 +211,22 @@ func (s *Start) named() []readMessage {
 		addAbove(readMessage{Known: look.Known{LogID: row.Row.LogID, Seq: row.Row.LogSeq, StoredAt: row.Row.LogTime}, gapAt: row.Row.GapAt})
 		for _, list := range []*native.FanoutListEntry{row.Row.List, row.Row.PreviousList} {
 			if list != nil {
-				addAbove(readMessage{Known: look.Known{LogID: list.LogID, Seq: list.LogSeq, StoredAt: list.StoredAt}, write: list.WriteID})
+				addAbove(readMessage{Known: knownList(*list)})
 			}
 		}
 	}
 	for _, mark := range s.Behind {
 		if mark.LogAt > 0 {
-			addAbove(readMessage{Known: look.Known{LogID: mark.LogID, Seq: mark.LogSeq, StoredAt: mark.LogAt}})
+			known := look.Known{LogID: mark.LogID, Seq: mark.LogSeq, StoredAt: mark.LogAt}
+			if mark.LogSeq == mark.ListLogSeq && mark.LogID == mark.ListLogID {
+				known.Write = mark.ListWriteID
+			}
+			addAbove(readMessage{Known: known})
 		}
 	}
 	for _, list := range s.Lists {
 		if list.Entry.StoredAt > 0 {
-			addAbove(readMessage{Known: look.Known{LogID: id, Seq: list.Entry.Seq, StoredAt: list.Entry.StoredAt}, write: list.Entry.WriteID})
+			addAbove(readMessage{Known: look.Known{LogID: id, Seq: list.ownSeq(), StoredAt: list.Entry.StoredAt, Write: list.Entry.WriteID}})
 		}
 	}
 	return slices.Collect(maps.Values(of))

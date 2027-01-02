@@ -23,12 +23,12 @@ func TestMigratedContentStampsOldWritersAndRefusesMissingParents(t *testing.T) {
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	changeRow(t, database, `insert into messages (issue_key, author, body) values ('ALPHA-1', '{"kind":"user","id":"carol"}', 'old writer')`)
+	changeRow(t, database, `insert into comments (issue_key, author, body) values ('ALPHA-1', '{"kind":"user","id":"carol"}', 'old writer')`)
 	var project string
-	if err := database.Pool.QueryRow(ctx, `select project_key from messages where body = 'old writer'`).Scan(&project); err != nil || project != "ALPHA" {
+	if err := database.Pool.QueryRow(ctx, `select project_key from comments where body = 'old writer'`).Scan(&project); err != nil || project != "ALPHA" {
 		t.Fatalf("old writer project = %q (%v), want ALPHA", project, err)
 	}
-	if _, err := database.Pool.Exec(ctx, `insert into messages (issue_key, author, body) values ('MISSING-1', '{"kind":"user","id":"carol"}', 'missing parent')`); err == nil {
+	if _, err := database.Pool.Exec(ctx, `insert into comments (issue_key, author, body) values ('MISSING-1', '{"kind":"user","id":"carol"}', 'missing parent')`); err == nil {
 		t.Fatal("a writer naming a missing issue was accepted")
 	}
 }
@@ -57,14 +57,14 @@ func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
 	}
 	const source = "11111111-1111-4111-8111-111111111111"
 	const reply = "22222222-2222-4222-8222-222222222222"
-	changeRow(t, database, `insert into messages (id, author, target, body) values ($1, '{"kind":"session","id":"writer","project":"ALPHA"}', 'session:recipient', 'source')`, source)
-	changeRow(t, database, `insert into messages (id, author, target, body, in_reply_to, replies_to_quote) values ($1, '{"kind":"session","id":"writer","project":"BETA"}', 'session:recipient', 'reply', $2, 'source')`, reply, source)
-	changeRow(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', 'recipient', 'sent')`, reply)
-	changeRow(t, database, `insert into events (type, actor, payload, notify, seq) values ('message.created', '{"kind":"session","id":"writer","project":"BETA"}', jsonb_build_object('id', $1::text), false, 1)`, reply)
+	changeRow(t, database, `insert into comments (id, author, direct_session_id, body) values ($1, '{"kind":"session","id":"writer","project":"ALPHA"}', 'recipient', 'source')`, source)
+	changeRow(t, database, `insert into comments (id, author, direct_session_id, body, reply_to, replies_to_quote) values ($1, '{"kind":"session","id":"writer","project":"BETA"}', 'recipient', 'reply', $2, 'source')`, reply, source)
+	changeRow(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ($1, 'session:recipient', 1, 'btw', 'recipient', 'sent')`, reply)
+	changeRow(t, database, `insert into events (type, actor, payload, notify, seq) values ('comment.created', '{"kind":"session","id":"writer","project":"BETA"}', jsonb_build_object('id', $1::text), false, 1)`, reply)
 	for _, statement := range []string{
-		`select target_project_keys from messages where id = '` + reply + `'`,
-		`select target_project_keys from message_deliveries where message_id = '` + reply + `'`,
-		`select target_project_keys from events where type = 'message.created'`,
+		`select target_project_keys from comments where id = '` + reply + `'`,
+		`select target_project_keys from comment_deliveries where comment_id = '` + reply + `'`,
+		`select target_project_keys from events where type = 'comment.created'`,
 	} {
 		var targets []string
 		if err := database.Pool.QueryRow(ctx, statement).Scan(&targets); err != nil || !slices.Equal(targets, []string{"ALPHA"}) {
@@ -77,8 +77,9 @@ func TestMigratedContentRawRequestRoleFailsClosedAndUsesPersonParties(t *testing
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()
-	messagesAlone(t, database)
-	changeRow(t, database, `insert into messages (author, target, body) values ('{"kind":"user","id":"carol"}', 'person:dave', 'party words')`)
+	beginKeyFills(t, database)
+	changeRow(t, database, `insert into agent_sessions (id, person) values ('reader', 'dave')`)
+	changeRow(t, database, `insert into comments (author, direct_session_id, body) values ('{"kind":"user","id":"carol"}', 'reader', 'party words')`)
 	read := func(person string, open bool) int {
 		t.Helper()
 		var count int
@@ -89,7 +90,7 @@ func TestMigratedContentRawRequestRoleFailsClosedAndUsesPersonParties(t *testing
 			if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_person', $1, true), set_config('dispatch.viewer_open', $2, true)`, person, map[bool]string{true: "true", false: "false"}[open]); err != nil {
 				return err
 			}
-			return tx.QueryRow(ctx, `select count(*) from messages where body = 'party words'`).Scan(&count)
+			return tx.QueryRow(ctx, `select count(*) from comments where body = 'party words'`).Scan(&count)
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -131,7 +132,7 @@ func TestContentRevocationHidesOnlyTheRevokedProject(t *testing.T) {
 	for _, key := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": key})
 		plant(t, database, "issues", map[string]any{"key": key + "-1", "project_key": key})
-		changeRow(t, database, `insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"carol"}', $1)`, key+"-1")
+		changeRow(t, database, `insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"carol"}', $1)`, key+"-1")
 	}
 	read := func(projects string) []string {
 		t.Helper()
@@ -143,7 +144,7 @@ func TestContentRevocationHidesOnlyTheRevokedProject(t *testing.T) {
 			if _, err := tx.Exec(ctx, `select set_config('dispatch.viewer_sees', $1, true), set_config('dispatch.viewer_open', 'false', true), set_config('dispatch.viewer_person', 'carol', true)`, projects); err != nil {
 				return err
 			}
-			return tx.QueryRow(ctx, `select coalesce(array_agg(body order by body), '{}') from messages`).Scan(&held)
+			return tx.QueryRow(ctx, `select coalesce(array_agg(body order by body), '{}') from comments`).Scan(&held)
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -173,21 +174,21 @@ func TestACopyOfARowWithoutKeysIsServedOnlyOnceItsSourceHasThem(t *testing.T) {
 	insider := Viewer{Person: "dave", Sees: []string{"SEEDA", "SEEDB"}}
 	quote := func(quoted, reply string) {
 		t.Helper()
-		plant(t, database, "messages", map[string]any{"id": quoted, "target": "session:conversation",
+		plant(t, database, "comments", map[string]any{"id": quoted, "direct_session_id": "conversation",
 			"author": map[string]any{"kind": "user", "id": "carol", "project": "SEEDB"}, "body": "hidden words"})
-		changeRow(t, database, `insert into messages (id, target, author, body, in_reply_to, replies_to_quote)
-			values ($1, 'session:conversation', '{"kind":"user","id":"carol","project":"SEEDA"}', 'a reply', $2, 'hidden words')`, reply, quoted)
+		changeRow(t, database, `insert into comments (id, direct_session_id, author, body, reply_to, replies_to_quote)
+			values ($1, 'conversation', '{"kind":"user","id":"carol","project":"SEEDA"}', 'a reply', $2, 'hidden words')`, reply, quoted)
 	}
 	const reply = "96000000-0000-4000-8000-000000000002"
 	quote("96000000-0000-4000-8000-000000000001", reply)
 	var event string
 	if err := database.Pool.QueryRow(t.Context(), `insert into events (type, actor, payload, notify, seq)
-		values ('message.created', '{"kind":"user","id":"carol","project":"SEEDA"}', jsonb_build_object('id', $1::text), false, 1) returning id::text`, reply).Scan(&event); err != nil {
+		values ('comment.created', '{"kind":"user","id":"carol","project":"SEEDA"}', jsonb_build_object('id', $1::text), false, 1) returning id::text`, reply).Scan(&event); err != nil {
 		t.Fatal(err)
 	}
 	want := func(copied, target string, outside, inside bool) {
 		t.Helper()
-		for table, id := range map[string]string{"messages": reply, "events": event} {
+		for table, id := range map[string]string{"comments": reply, "events": event} {
 			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from `+table+` t where id::text = $1`, id),
 				`{"copied_project_keys":`+copied+`,"target_project_keys":`+target+`}`)
 			requireRecipientReads(t, request, outsider, table, id, outside)
@@ -195,14 +196,14 @@ func TestACopyOfARowWithoutKeysIsServedOnlyOnceItsSourceHasThem(t *testing.T) {
 		}
 	}
 	want(`[null]`, `null`, false, false)
-	keyRows(t, database, RowSecurityClasses, "messages", "events")
+	keyRows(t, database, RowSecurityClasses, "comments", "events")
 	want(`["SEEDB"]`, `["SEEDB"]`, false, true)
 
-	editStoredFunction(t, database, "a stamp that leaves out the mark", functionEdit{"public.messages_row_security_stamp()",
+	editStoredFunction(t, database, "a stamp that leaves out the mark", functionEdit{"public.comments_direct_row_security_stamp()",
 		`array_append(new.copied_project_keys, null::text)`, `new.copied_project_keys`})
 	const unmarked = "96000000-0000-4000-8000-000000000004"
 	quote("96000000-0000-4000-8000-000000000003", unmarked)
-	requireRecipientReads(t, request, outsider, "messages", unmarked, true)
+	requireRecipientReads(t, request, outsider, "comments", unmarked, true)
 }
 
 func TestCopiedOwnerProtectionIsConjoinedWithDestinationProject(t *testing.T) {
@@ -255,22 +256,12 @@ func TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range []string{
-			`set local session_replication_role = replica`,
-			`insert into agent_sessions (id, project_key, placed_by_broker, person, owner, parties) values
+	withoutTriggers(t, t.Context(), database,
+		`insert into agent_sessions (id, project_key, placed_by_broker, person, owner, parties) values
 				('carols', null, null, 'carol', 'session:carols', '{person:carol}'), ('hidden', 'SEEDB', true, 'erin', null, null), ('open', 'SEEDA', true, 'erin', null, null)`,
-			`insert into session_titles (session_id, title, titled_at, project_key, owner, parties) values
-				('carols', 'Her own', now(), null, 'session:carols', '{person:carol}'), ('hidden', 'A secret', now(), 'SEEDB', null, null), ('open', 'A plan', now(), 'SEEDA', null, null)`,
-		} {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+		`insert into session_owners (session_id, login) values ('carols', 'carol')`,
+		`insert into session_titles (session_id, title, titled_at, project_key, owner, parties) values
+				('carols', 'Her own', now(), null, 'session:carols', '{person:carol}'), ('hidden', 'A secret', now(), 'SEEDB', null, null), ('open', 'A plan', now(), 'SEEDA', null, null)`)
 	for _, reader := range []struct {
 		name                        string
 		viewer                      Viewer
@@ -345,9 +336,7 @@ func TestSessionPolicyFunctionsUseCanonicalMetadataAndKeepNamedCompatibility(t *
 				function, definer, config, open, RequestRole, app, RequestRole)
 		}
 	}
-	for _, trigger := range []string{
-		"projects_made_private_reached", "route_roster_session_projects_sync", "projects_session_projects_swept",
-	} {
+	for _, trigger := range []string{"projects_made_private_reached", "projects_session_projects_swept"} {
 		var exists bool
 		if err := database.Pool.QueryRow(ctx, `select exists(select from pg_trigger where tgname = $1 and not tgisinternal)`, trigger).Scan(&exists); err != nil || !exists {
 			t.Errorf("rolling compatibility trigger %s exists=%t (%v)", trigger, exists, err)
@@ -361,7 +350,7 @@ func TestContentMaintenanceFunctionsRunAsOwnerAndStayPrivate(t *testing.T) {
 	ctx := context.Background()
 	for _, name := range []string{
 		"block_grammar_owe", "item_blocks_owe", "search_items_queue_by_id",
-		"issues_search_items_queue", "messages_search_items_queue", "document_search_items_queue",
+		"issues_search_items_queue", "document_search_items_queue",
 		"meaning_vectors_owner_changed", "search_coverage_count_embeddings", "search_coverage_count_rows",
 		"search_coverage_artifact_versions_refresh", "search_coverage_artifacts_refresh", "search_coverage_issue_classes",
 		"search_coverage_issues_refresh", "comments_watermark", "comment_side_table_watermark",
@@ -570,7 +559,9 @@ func TestEveryContentRelationHasItsRequiredPolicy(t *testing.T) {
 	catalog := readCatalogRelations(t, database)
 	required, infrastructure := contentPolicyProofManifest(t)
 	for _, name := range contentRelations {
-		required[name] = true
+		if _, stands := RowSecurityClasses[name]; stands {
+			required[name] = true
+		}
 	}
 	for name, table := range RowSecurityClasses {
 		if table.Surface == "content" {
@@ -661,6 +652,7 @@ func TestEveryContentRelationHasItsRequiredPolicy(t *testing.T) {
 		})
 	}
 	requireContentCatalogConsumers(t, database, required)
+	maps.DeleteFunc(required, func(name string, _ bool) bool { return slices.Contains(messageTables, name) })
 	requireContentPolicyRows(t, database, required)
 }
 
@@ -675,9 +667,9 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"legion_current legion_event_cursors legion_event_parts legion_fences legion_observations legion_reads legion_settings",
 		"design_gates design_gate_changes design_gate_publications",
 		"core_outage_items core_outage_effects user_issue_state",
-		"comments comment_block_state comment_block_texts comment_blocks comment_fallback_copies comment_list_marks comment_mentions comment_thread_follows comment_watermarks messages message_block_state message_blocks message_send_request_keys broadcasts post_body_history write_suggestions",
-		"comment_deliveries message_deliveries delivery_intents",
-		"agent_sessions session_owners session_titles issue_sessions user_agent_pin user_agent_read user_agent_reply_read user_agent_state user_agent_thread_dismissed",
+		"comments comment_acceptances comment_block_state comment_block_texts comment_blocks comment_fallback_copies comment_list_marks comment_mentions comment_parties_cursor comment_send_request_keys comment_thread_follows comment_watermarks moved_posts_copy broadcasts post_body_history write_suggestions",
+		"comment_deliveries delivery_intents",
+		"agent_sessions session_owners session_titles issue_sessions user_agent_pin user_agent_read user_agent_reply_read user_agent_state user_agent_comment_thread_dismissed",
 		"events event_write_ids going_requests going_events going_request_posts going_request_sources going_runs going_run_events going_run_steps going_plans going_plan_rows going_plan_landings",
 		"check_results check_result_retractions check_result_supersessions check_states check_state_sets check_state_serials spec_check_results spec_check_run_reads handoffs",
 		"architecture_sources architecture_snapshots components component_facts component_depends issue_components issue_component_members spec_sources",
@@ -802,9 +794,8 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 	}
 	siblings := map[string]string{
 		"ask_block_refs": "relationships", "block_refs": "relationships",
-		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
+		"comment_block_refs": "relationships", "workflow_run_reports": "relationships",
 		"request_invocation_steps": "ids alone", "document_version_totals": "counts and the hash of a text alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
-		"comment_acceptances": "the part for direct posts gives it a rule, and the switch refuses until then", "comment_block_texts_owed": "the part for direct posts gives it a rule, and the switch refuses until then", "comment_send_request_keys": "the part for direct posts gives it a rule, and the switch refuses until then",
 		"person_answers": "a later part gives it the keys of its question, and the switch refuses until then",
 	}
 	for _, child := range children {
@@ -882,7 +873,7 @@ func TestContentServerRowsExposeNoUnauthorizedData(t *testing.T) {
 	database := openTestStore(t)
 	closeTheLaterTables(t, database)
 	ctx := context.Background()
-	plant(t, database, "search_items", map[string]any{"kind": "message", "id": "private-index-item", "name": "secret name", "text": "secret indexed words", "search": ""})
+	plant(t, database, "search_items", map[string]any{"kind": "comment", "id": "private-index-item", "name": "secret name", "text": "secret indexed words", "search": ""})
 	plant(t, database, "going_run_grants", map[string]any{"kind": "header", "login": "carol"})
 	plant(t, database, "doc_settlements_pending", map[string]any{})
 	plant(t, database, "podview_metric_cache", map[string]any{"metric": "spend", "session_id": "server-cache-session", "asked_at": "2026-12-26T00:00:00Z", "spend_usd": 19.5})

@@ -409,40 +409,21 @@ const (
 	slotColumns = `{"slot integer not null","touched bigint not null"}`
 )
 
-// eventsUnhashed are the columns of events that the publisher writes after a request: the
-// fingerprint leaves them out.
-var eventsUnhashed = []string{"published_at", "published_destinations", "refused_destinations",
-	"attempt_count", "next_attempt_at", "publish_error", "owed_keys", "owed_seq"}
-
 func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
-	// Each row names a table. The row of events also names every column of events but
-	// eventsUnhashed, in order, as e.<column>.
 	rows, err := database.Pool.Query(ctx, `
-		select t.tablename, case when t.tablename = 'events' then (
-			select string_agg('e.' || quote_ident(a.attname), ', ' order by a.attnum) from pg_attribute a
-			where a.attrelid = pg_catalog.to_regclass('public.events') and a.attnum > 0 and not a.attisdropped
-			  and a.attname <> all($1::text[])) end
+		select t.tablename
 		from pg_tables t
 		where t.schemaname = 'public'
 		  and t.tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up',
 		    'event_delivery_state', 'event_delivery_queue', 'event_delivery_publications', 'event_delivery_rollout')
-	`, eventsUnhashed)
+	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
-	var tables []string
-	var eventColumns *string
-	var name string
-	var columns *string
-	if _, err := pgx.ForEachRow(rows, []any{&name, &columns}, func() error {
-		tables = append(tables, name)
-		if name == "events" {
-			eventColumns = columns
-		}
-		return nil
-	}); err != nil {
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		t.Fatalf("read table names: %v", err)
 	}
 	if len(tables) == 0 {
@@ -451,24 +432,8 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	digests := make([]string, len(tables), len(tables)+1)
 	slots := false
 	for index, table := range tables {
-		rows := pgx.Identifier{"public", table}.Sanitize() + " t"
+		rows := DatabaseFingerprintRows(table)
 		switch table {
-		case "events":
-			// Each row's digest is the hash of the text of its columns but eventsUnhashed. That
-			// text tells two rows apart as the text of the same columns made into jsonb does, and
-			// it costs about a third as much on events of the size these tests write.
-			if eventColumns == nil {
-				t.Fatal("events has no column outside the publisher's; a fingerprint of it proves nothing")
-			}
-			digests[index] = `(select count(*) || ':' || coalesce(sum(hashtextextended(row(` + *eventColumns + `)::text, 0)), 0)
-				from public.events e)`
-			continue
-		case "comment_deliveries", "message_deliveries":
-			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
-				from ` + pgx.Identifier{"public", table}.Sanitize() + ` d) t`
-		case "delivery_intents":
-			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error', 'holder_at_send',
-				'holder_epoch_at_send', 'next_attempt_at'] else to_jsonb(i) end as written from public.delivery_intents i) t`
 		case slotTable:
 			// Its 65,536 seeded rows make it the dearest table to hash as text. A hash of each row's
 			// slot keyed by its touch count is a 64-bit hash of the whole row, as the hash of its text
@@ -498,6 +463,25 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		fingerprint[table] = values[index]
 	}
 	return fingerprint
+}
+
+// DatabaseFingerprintRows is the FROM item, named t, of the rows of table without what the background
+// senders write in them after a request.
+func DatabaseFingerprintRows(table string) string {
+	stored := pgx.Identifier{"public", table}.Sanitize()
+	switch table {
+	case "event_delivery_state":
+		return `(select to_jsonb(s) - array['published_at', 'published_destinations', 'refused_destinations', 'attempt_count', 'next_attempt_at',
+				'publish_error', 'owed_keys', 'owed_seq'] as written from ` + stored + ` s) t`
+	case "comment_deliveries":
+		return `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
+				from ` + stored + ` d) t`
+	case "delivery_intents":
+		return `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error', 'holder_at_send',
+				'holder_epoch_at_send', 'next_attempt_at'] else to_jsonb(i) end as written from ` + stored + ` i) t`
+	default:
+		return stored + " t"
+	}
 }
 
 func AssertUnchanged(t *testing.T, request string, before, after map[string]string) {

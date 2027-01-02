@@ -14,7 +14,6 @@ import (
 const (
 	linkingDocument = "6e000000-0000-4000-8000-000000000001"
 	linkingPost     = "6e000000-0000-4000-8000-000000000002"
-	linkingMessage  = "6e000000-0000-4000-8000-000000000003"
 	linkingAsk      = "6e000000-0000-4000-8000-000000000004"
 
 	insertHiddenIssue = `insert into issues (key, project_key, number, title, rank, created_by)
@@ -30,8 +29,6 @@ var lateLinks = []struct{ table, insert string }{
 		values ('` + linkingPost + `', 'b1', 'comment/` + linkingPost + `#b1', $1, $2)`},
 	{"graph_tuples", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		values ('comment', '` + linkingPost + `', 'mentions', $1, $2, now(), '{"kind":"user","id":"carol"}', 0)`},
-	{"message_block_refs", `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
-		values ('` + linkingMessage + `', 'b1', 'message/` + linkingMessage + `#b1', $1, $2)`},
 	{"refs", `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', '` + linkingPost + `', $1, $2)`},
 }
 
@@ -46,7 +43,6 @@ func openLateLinkStore(t *testing.T) (*Store, RowSecurityList) {
 	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('OPEN-1', 'OPEN', 1, 'Visible', 'U', $1)`, writer)
 	changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1, 'OPEN', 'text', 'Text', 'doc', $2)`, linkingDocument, writer)
 	changeRow(t, database, `insert into comments (id, issue_key, author, body) values ($1, 'OPEN-1', $2, 'A comment.')`, linkingPost, writer)
-	changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'OPEN-1', $2, 'A message.')`, linkingMessage, writer)
 	changeRow(t, database, `insert into asks (id, issue_key, author, question, options, urgency) values ($1, 'OPEN-1', $2, 'A question?', '[]', 'med')`, linkingAsk, writer)
 	return database, classes
 }

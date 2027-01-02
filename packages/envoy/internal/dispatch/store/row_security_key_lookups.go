@@ -59,7 +59,12 @@ const keyLookupHeader = `-- Each function here serves one index over an expressi
 func RowSecurityKeyLookupSQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	sql.WriteString(keyLookupHeader)
+	postsAlone := classes["comments"].FactsKeptWhen != ""
 	for _, lookup := range keyLookups {
+		postsToo := lookup.function == "dispatch_direct_message_keys" && classes.holdDirectPosts()
+		if postsToo && postsAlone {
+			lookup.table, lookup.condition = "comments", directRootOfPerson
+		}
 		predicate, err := RowSecurityPredicate(classes, lookup.table, "t", requestRowViewer.forFewRows())
 		if err != nil {
 			return "", err
@@ -68,15 +73,26 @@ func RowSecurityKeyLookupSQL(classes RowSecurityList) (string, error) {
 		for i, key := range lookup.keys {
 			columns[i], returned[i] = "t."+key.Name, key.Name+" "+key.Type
 		}
+		search := func(table, condition, predicate string) string {
+			return fmt.Sprintf(`  select %s
+    from public.%s t
+   where %s
+     and (not (select public.dispatch_request_role()) or (%s))`, strings.Join(columns, ", "), table, condition, predicate)
+		}
+		body := search(lookup.table, lookup.condition, predicate)
+		if postsToo && !postsAlone {
+			posts, err := RowSecurityPredicate(classes, "comments", "t", requestRowViewer.forFewRows())
+			if err != nil {
+				return "", err
+			}
+			body += "\n  union\n" + search("comments", directRootOfPerson, posts)
+		}
 		settings := ""
 		if lookup.function == keyLookupOfEachItem {
 			settings = "\nset plan_cache_mode = force_generic_plan"
 		}
 		sql.WriteString(requestReadSQL(lookup.function, lookup.parameters, lookup.arguments,
-			"table ("+strings.Join(returned, ", ")+")", settings, fmt.Sprintf(`  select %s
-    from public.%s t
-   where %s
-     and (not (select public.dispatch_request_role()) or (%s))`, strings.Join(columns, ", "), lookup.table, lookup.condition, predicate)))
+			"table ("+strings.Join(returned, ", ")+")", settings, body))
 	}
 	return sql.String(), nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -313,11 +314,14 @@ func (f *answersFixture) writeEarlierNoise() {
 				       $2::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
 				from generate_series($1::int, $10::int) n
 			), written as (
-				insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-				select $3, n, type, $4::jsonb, jsonb_build_object('id', gen_random_uuid()::text), true, at, at,
-				       array[$5 || type, $6 || session]
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select $3, n, type, $4::jsonb, jsonb_build_object('id', gen_random_uuid()::text), true, at
 				from noise
 				returning id, seq, created_at
+			), delivered as (
+				insert into event_delivery_state (id, published_at, published_destinations)
+				select written.id, noise.at, array[$5 || noise.type, $6 || noise.session]
+				from written join noise on noise.n = written.seq
 			)
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 			select written.id, $7, noise.session, $8, 1, true, false, written.created_at
@@ -326,16 +330,20 @@ func (f *answersFixture) writeEarlierNoise() {
 			model.RecipientKindSession, model.RecipientReasonPublished, earlierNoiseSessions, first+earlierNoiseBatch-1)
 	}
 	f.exec(`
-		insert into events (seq, type, actor, payload, notify, created_at, published_at)
-		select 0, 'comment.delivery', $1::jsonb,
-		       jsonb_build_object('comment_id', gen_random_uuid()::text, 'target', 'session:' || session, 'attempt', 1,
-		                          'delivery', 'steer', 'session_id', session, 'state', 'sent'),
-		       false, at, at
-		from generate_series(1, $2::int) n
-		cross join lateral (
-			select 'session-earlier-' || lpad((n % $3::int)::text, 4, '0') as session,
-			       $4::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
-		) old
+		with written as (
+			insert into events (seq, type, actor, payload, notify, created_at)
+			select 0, 'comment.delivery', $1::jsonb,
+			       jsonb_build_object('comment_id', gen_random_uuid()::text, 'target', 'session:' || session, 'attempt', 1,
+			                          'delivery', 'steer', 'session_id', session, 'state', 'sent'),
+			       false, at
+			from generate_series(1, $2::int) n
+			cross join lateral (
+				select 'session-earlier-' || lpad((n % $3::int)::text, 4, '0') as session,
+				       $4::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
+			) old
+			returning id, created_at
+		)
+		insert into event_delivery_state (id, published_at) select id, created_at from written
 	`, f.encode(bob), earlierNoiseReceipts, earlierNoiseSessions, f.now)
 }
 
@@ -413,8 +421,12 @@ func (f *answersFixture) event(owner eventOwner, eventType string, actor model.A
 	}
 	destinations = append(destinations, topics...)
 	f.exec(`
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		with written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at, published_destinations) select id, $9::timestamptz, $10::text[] from written
 	`, owner.issueKey, owner.artifactID, seq, eventType, f.encode(actor), f.encode(payload), actor.Kind == "user", at, publishedAt, destinations)
 	if sessions := publishedSessions(destinations); !f.rowless && len(sessions) > 0 && actor.Kind == "user" && slices.Contains(personWordTypes, eventType) {
 		f.exec(`
@@ -565,6 +577,8 @@ type writtenMessage struct {
 	model.Message
 	owner     eventOwner
 	replyBody string
+	head      string
+	session   *string
 }
 
 func (f *answersFixture) broadcast(author model.Actor, body, delivery string) string {
@@ -578,21 +592,31 @@ func (f *answersFixture) message(m fixtureMessage) *writtenMessage {
 		ID: uuid.NewString(), Author: m.author, Body: m.body, Target: m.target, CreatedAt: m.at,
 		Deliveries: []model.MessageDelivery{},
 	}}
+	written.head = written.ID
 	if m.issue != "" {
 		written.owner = issueOwner(m.issue)
 		written.IssueKey = &m.issue
+	} else if session, ok := strings.CutPrefix(*m.target, "session:"); ok {
+		written.session = &session
 	}
+	var answerTarget *string
 	if m.inReplyTo != nil {
 		written.InReplyTo = &m.inReplyTo.ID
 		written.replyBody = m.inReplyTo.Body
+		written.head, written.session = m.inReplyTo.head, m.inReplyTo.session
+		if m.author.Kind == "session" {
+			answerTarget = m.target
+		}
 	}
 	if m.broadcast != "" {
 		written.BroadcastID = &m.broadcast
 	}
 	f.exec(`
-		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at, broadcast_id, broadcast_position)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, case when $8::uuid is not null then $9::integer end)
-	`, written.ID, written.IssueKey, f.encode(m.author), m.body, m.target, written.InReplyTo, m.at, written.BroadcastID, m.position)
+		insert into comments (id, issue_key, direct_session_id, author, body, answer_target, answers, reply_to, created_at,
+		                      broadcast_id, broadcast_position, moved)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8::uuid, $1::uuid), $9, $10, case when $10::uuid is not null then $11::integer end, true)
+	`, written.ID, written.IssueKey, written.session, f.encode(m.author), m.body, answerTarget, written.InReplyTo, written.head,
+		m.at, written.BroadcastID, m.position)
 	return written
 }
 
@@ -622,11 +646,20 @@ func (f *answersFixture) commentReceipt(c *writtenComment, session, state string
 	}, at)
 }
 
-func (f *answersFixture) messageAttempt(m *writtenMessage, session, delivery, state string, at time.Time) {
+func (f *answersFixture) mentionTarget(m *writtenMessage, delivery string) {
 	f.exec(`
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
-		values ($1, 1, $2, $3, $4, $5)
-	`, m.ID, delivery, session, state, at)
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1, $2, $3, case when $2::text like 'session:%' then substring($2::text from 9) end)
+		on conflict (comment_id, target) do nothing
+	`, m.ID, m.Target, delivery)
+}
+
+func (f *answersFixture) messageAttempt(m *writtenMessage, session, delivery, state string, at time.Time) {
+	f.mentionTarget(m, delivery)
+	f.exec(`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+		values ($1, $2, 1, $3, $4, $5, $6)
+	`, m.ID, m.Target, delivery, session, state, at)
 }
 
 func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
@@ -663,12 +696,13 @@ func (f *answersFixture) commandDelivery(m *writtenMessage, attempt int, a comma
 	if a.reply != nil {
 		replyID = &a.reply.ID
 	}
+	f.mentionTarget(m, a.mode)
 	f.exec(`
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state,
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state,
 		                                error, reply_id, accepted_at, accepted_as, requested_by, created_at)
-		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8,
-		        case when $8::timestamptz is not null then 'user_turn' end, $9, $10)
-	`, m.ID, attempt, a.mode, answersReader, a.state, a.failure, replyID, a.acceptedAt,
+		values ($1, $2, $3, $4, $5, $6, nullif($7, ''), $8, $9,
+		        case when $9::timestamptz is not null then 'user_turn' end, $10, $11)
+	`, m.ID, m.Target, attempt, a.mode, answersReader, a.state, a.failure, replyID, a.acceptedAt,
 		f.encode(m.Author), m.CreatedAt)
 	actor := m.Author
 	if a.failure != "" {
@@ -694,19 +728,23 @@ func (f *answersFixture) deleteComment(c *writtenComment, at time.Time, topics .
 
 func (f *answersFixture) editMessage(m *writtenMessage, body string, at time.Time, topics ...string) {
 	m.Body, m.EditedAt = body, &at
-	f.exec(`update messages set body = $2, edited_at = $3 where id = $1`, m.ID, body, at)
+	f.exec(`update comments set body = $2, edited_at = $3 where id = $1`, m.ID, body, at)
 	f.event(m.owner, "message.edited", m.Author, model.MessageEventPayload{Message: m.Message, ReplyBody: m.replyBody}, at, topics...)
 }
 
 func (f *answersFixture) deleteMessage(m *writtenMessage, at time.Time, topics ...string) {
 	m.Body, m.DeletedAt, m.DeletedBy = "", &at, &m.Author
-	f.exec(`update messages set body = '', deleted_at = $2, deleted_by = $3 where id = $1`, m.ID, at, f.encode(m.Author))
+	f.exec(`update comments set body = '', deleted_at = $2, deleted_by = $3 where id = $1`, m.ID, at, f.encode(m.Author))
 	f.event(m.owner, "message.deleted", m.Author, model.MessageEventPayload{Message: m.Message}, at, topics...)
 }
 
 func (f *answersFixture) rewordAsk(ask *fixtureAsk, question string, at time.Time, topics ...string) {
+	f.rewordAskBy(ask.Author, ask, question, at, topics...)
+}
+
+func (f *answersFixture) rewordAskBy(editor model.Actor, ask *fixtureAsk, question string, at time.Time, topics ...string) {
 	ask.Question = question
 	ask.EditedAt = new(at.Format(time.RFC3339Nano))
 	f.exec(`update asks set question = $2, edited_at = $3 where id = $1`, ask.ID, question, at)
-	f.event(ask.owner, "ask.edited", ask.Author, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
+	f.event(ask.owner, "ask.edited", editor, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }

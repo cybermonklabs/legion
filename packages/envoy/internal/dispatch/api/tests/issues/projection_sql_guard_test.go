@@ -36,16 +36,9 @@ type sqlProjectionFinding struct {
 	held   bool
 }
 
-type sqlDynamicAccount struct {
-	kind    string
-	command string
-	operand string
-}
-
 type sqlProjectionReport struct {
-	writes          []sqlProjectionFinding
-	dynamicResolved []sqlDynamicAccount
-	unresolved      []string
+	writes     []sqlProjectionFinding
+	unresolved []string
 }
 
 func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
@@ -132,10 +125,6 @@ func inspectSQLForProjectionWrites(sql string) (sqlProjectionReport, error) {
 			return nil
 		},
 		DynamicSQL: func(event eventidtest.DynamicEvent) error {
-			if account, ok := matchVerifiedTextTreeDDL(event); ok {
-				out.dynamicResolved = append(out.dynamicResolved, account)
-				return nil
-			}
 			detail := event.Reason
 			if event.Query != "" {
 				detail += ": " + compactSQL(event.Query)
@@ -360,258 +349,6 @@ func funcNameMatches(raw json.RawMessage, want string) bool {
 	}
 }
 
-func matchVerifiedTextTreeDDL(event eventidtest.DynamicEvent) (sqlDynamicAccount, bool) {
-	if event.Reason != "execute" || !event.Execute || len(event.Expr) == 0 || len(event.PLpgSQLTree) == 0 {
-		return sqlDynamicAccount{}, false
-	}
-	template, args, ok := eventidtest.FormatCall(event.Expr)
-	if !ok || len(args) != 1 {
-		return sqlDynamicAccount{}, false
-	}
-	varName, ok := singleUnqualifiedColumnRef(args[0])
-	if !ok {
-		return sqlDynamicAccount{}, false
-	}
-	switch template {
-	case "drop table public.%I":
-		if !hasVerifiedLeftoverTableOperand(event.PLpgSQLTree, varName) {
-			return sqlDynamicAccount{}, false
-		}
-		return sqlDynamicAccount{
-			kind:    "ddl_drop_text_trees_leftover",
-			command: compactSQL(template),
-			operand: varName + " from pg_class where relname = 'text_trees_legacy' or relname ~ '^text_trees_v[0-9]+$'",
-		}, true
-	case "alter table public.text_trees add constraint text_trees_legacy_versions %s not valid",
-		"alter table public.text_trees add constraint text_trees_legacy_versions %s":
-		if !hasVerifiedConstraintDefOperand(event.PLpgSQLTree, varName) {
-			return sqlDynamicAccount{}, false
-		}
-		return sqlDynamicAccount{
-			kind:    "ddl_alter_text_trees_constraint",
-			command: compactSQL(template),
-			operand: varName + " from pg_get_constraintdef on text_trees[_legacy] or integer format('CHECK (version < %s)', ...)",
-		}, true
-	default:
-		return sqlDynamicAccount{}, false
-	}
-}
-
-func singleUnqualifiedColumnRef(raw json.RawMessage) (string, bool) {
-	ref, ok := eventidtest.NamedNode(raw, "ColumnRef")
-	if !ok {
-		return "", false
-	}
-	fields, ok := eventidtest.ObjectFields(ref)
-	if !ok {
-		return "", false
-	}
-	parts, ok := eventidtest.RawList(fields["fields"])
-	if !ok || len(parts) != 1 {
-		return "", false
-	}
-	name := eventidtest.RawStringValue(parts[0])
-	if name == "" {
-		return "", false
-	}
-	return name, true
-}
-
-var textTreeOperandQueries = map[string][]string{
-	"leftover": {`select c.relname from pg_class c
-		where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
-		and (c.relname = 'text_trees_legacy' or c.relname ~ '^text_trees_v[0-9]+$')
-		and not exists (select from pg_inherits i where i.inhrelid = c.oid)`},
-	"checked": {`select pg_get_constraintdef(oid) from pg_constraint
-		where conrelid = 'public.text_trees'::regclass and conname = 'text_trees_legacy_versions' and convalidated`},
-	"bound": {
-		`select pg_get_constraintdef(c.oid) from pg_constraint c
-			where c.conrelid = to_regclass('public.text_trees_legacy') and c.conname = 'text_trees_legacy_versions'`,
-		`select format('CHECK (version < %s)', coalesce(greatest(
-			(select max(version) from public.text_trees),
-			(select max(version) from public.text_tree_builds)), 0) + 1)`,
-	},
-}
-
-func hasVerifiedLeftoverTableOperand(tree json.RawMessage, name string) bool {
-	return name == "leftover" && verifiedTextTreeOperand(tree, name)
-}
-
-func hasVerifiedConstraintDefOperand(tree json.RawMessage, name string) bool {
-	return (name == "checked" || name == "bound") && verifiedTextTreeOperand(tree, name)
-}
-
-func verifiedTextTreeOperand(tree json.RawMessage, name string) bool {
-	var functions []struct {
-		Function struct {
-			Datums []map[string]json.RawMessage `json:"datums"`
-			Action json.RawMessage              `json:"action"`
-		} `json:"PLpgSQL_function"`
-	}
-	if err := json.Unmarshal(tree, &functions); err != nil || len(functions) != 1 {
-		return false
-	}
-	dno := -1
-	for index, datum := range functions[0].Function.Datums {
-		for kind, raw := range datum {
-			fields, _ := eventidtest.ObjectFields(raw)
-			if eventidtest.RawString(fields["refname"]) != name {
-				continue
-			}
-			typ, _ := eventidtest.ObjectFields(fields["datatype"])
-			declared, _ := eventidtest.ObjectFields(typ["PLpgSQL_type"])
-			if dno != -1 || kind != "PLpgSQL_var" ||
-				eventidtest.RawString(declared["typname"]) != "text" ||
-				rawIntField(fields["lineno"]) <= 0 ||
-				(len(fields["default_val"]) != 0 && string(fields["default_val"]) != "null") {
-				return false
-			}
-			dno = index
-		}
-	}
-	if dno < 0 {
-		return false
-	}
-	want := textTreeOperandQueries[name]
-	seen := make([]bool, len(want))
-	valid := true
-	walkPLNodes(functions[0].Function.Action, func(kind string, body json.RawMessage) {
-		if !strings.HasPrefix(kind, "PLpgSQL_stmt_") {
-			return
-		}
-		fields, _ := eventidtest.ObjectFields(body)
-		query := ""
-		switch kind {
-		case "PLpgSQL_stmt_block", "PLpgSQL_stmt_if", "PLpgSQL_stmt_return":
-		case "PLpgSQL_stmt_execsql":
-			if targetVarMatches(fields["target"], dno, name) {
-				query = plExprQuery(fields["sqlstmt"])
-			}
-		case "PLpgSQL_stmt_fors":
-			if targetVarMatches(fields["var"], dno, name) {
-				query = plExprQuery(fields["query"])
-			}
-		case "PLpgSQL_stmt_dynexecute":
-			if string(fields["into"]) == "true" || len(fields["target"]) != 0 {
-				valid = false
-			}
-		default:
-			valid = false
-		}
-		if query == "" {
-			return
-		}
-		matched := false
-		for index, expected := range want {
-			if sameSQLTree(query, expected) && !seen[index] {
-				seen[index], matched = true, true
-				break
-			}
-		}
-		if !matched {
-			valid = false
-		}
-	})
-	return valid && !slices.Contains(seen, false)
-}
-
-func sameSQLTree(left, right string) bool {
-	tree := func(sql string) (string, bool) {
-		var roots []json.RawMessage
-		current := ""
-		err := walkProjectionSQL(sql, eventidtest.Visitor{
-			SQLNode: func(kind string, body json.RawMessage, statement string) error {
-				if current != statement {
-					current = statement
-					root, _ := json.Marshal(map[string]json.RawMessage{kind: body})
-					roots = append(roots, root)
-				}
-				return nil
-			},
-		})
-		var value any
-		if err != nil || len(roots) != 1 || json.Unmarshal(roots[0], &value) != nil {
-			return "", false
-		}
-		var strip func(any)
-		strip = func(value any) {
-			switch value := value.(type) {
-			case map[string]any:
-				delete(value, "location")
-				for _, child := range value {
-					strip(child)
-				}
-			case []any:
-				for _, child := range value {
-					strip(child)
-				}
-			}
-		}
-		strip(value)
-		canonical, err := json.Marshal(value)
-		return string(canonical), err == nil
-	}
-	a, okA := tree(left)
-	b, okB := tree(right)
-	return okA && okB && a == b
-}
-
-func targetVarMatches(raw json.RawMessage, dno int, varName string) bool {
-	if len(raw) == 0 || string(raw) == "null" {
-		return false
-	}
-	if v, ok := eventidtest.NamedNode(raw, "PLpgSQL_var"); ok {
-		vf, ok := eventidtest.ObjectFields(v)
-		return ok && eventidtest.RawString(vf["refname"]) == varName
-	}
-	if row, ok := eventidtest.NamedNode(raw, "PLpgSQL_row"); ok {
-		rf, ok := eventidtest.ObjectFields(row)
-		if !ok {
-			return false
-		}
-		fields, _ := eventidtest.RawList(rf["fields"])
-		for _, f := range fields {
-			if ff, ok := eventidtest.ObjectFields(f); ok && rawIntField(ff["varno"]) == dno {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func plExprQuery(raw json.RawMessage) string {
-	expr, ok := eventidtest.NamedNode(raw, "PLpgSQL_expr")
-	if !ok {
-		return ""
-	}
-	ef, ok := eventidtest.ObjectFields(expr)
-	if !ok {
-		return ""
-	}
-	return eventidtest.RawString(ef["query"])
-}
-
-func rawIntField(raw json.RawMessage) int {
-	var n int
-	_ = json.Unmarshal(raw, &n)
-	return n
-}
-
-func walkPLNodes(raw json.RawMessage, fn func(kind string, body json.RawMessage)) {
-	if obj, ok := eventidtest.ObjectFields(raw); ok {
-		for kind, body := range obj {
-			fn(kind, body)
-			walkPLNodes(body, fn)
-		}
-		return
-	}
-	if list, ok := eventidtest.RawList(raw); ok {
-		for _, item := range list {
-			walkPLNodes(item, fn)
-		}
-	}
-}
-
 func compactSQL(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
@@ -685,15 +422,13 @@ type migrationReadByHand struct {
 }
 
 var migrationsReadByHand = map[string]migrationReadByHand{
-	"20261230134816_delivery_freshness_error_text.down.sql": {"daa0dbd41f8c520e3b9e5183c256734920733da3a4e4f1c76786a39b07dbc6b2", 1},
-	"20261230134816_delivery_freshness_error_text.up.sql":   {"079a78b33f7a18ecc487371c3a029d916da28edcb154aaaca128f1b1eb85781a", 1},
-	"20270101053000_meaning_vectors_item_vector.down.sql":   {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
-	"20270101053000_meaning_vectors_item_vector.up.sql":     {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
+	"20270101053000_meaning_vectors_item_vector.down.sql": {"59f47be893d4afc1387827b7a0225df7aa9d3a9dbc525ae39dac762bbdeb036e", 1},
+	"20270101053000_meaning_vectors_item_vector.up.sql":   {"ce5fe5f49e6d392eec06cc0dac6d521df9f01919705239361de865d6acbf4e44", 1},
 }
 
-func unresolvedDynamicSQL(name, sql string, report sqlProjectionReport) []string {
+func unresolvedDynamicSQL(byHand migrationReadByHand, sql string, report sqlProjectionReport) []string {
 	sum := sha256.Sum256([]byte(sql))
-	if migrationsReadByHand[name].text == hex.EncodeToString(sum[:]) {
+	if byHand.text == hex.EncodeToString(sum[:]) {
 		return nil
 	}
 	return report.unresolved
@@ -702,9 +437,6 @@ func unresolvedDynamicSQL(name, sql string, report sqlProjectionReport) []string
 var bridgeProjectionWrites = map[string][]string{
 	"migration": {
 		"20261230200104_message_bridge.up.sql: insert into comments",
-	},
-	"stored function": {
-		"message_comments_make(uuid[]): insert into comments",
 	},
 }
 
@@ -826,10 +558,6 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 					continue
 				}
 				t.Errorf("%s %s writes %s: %s", kind, r.label, write.table, write.clause)
-			}
-			for _, dyn := range report.dynamicResolved {
-				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s %s: %s (%s)", kind, r.label, dyn.kind, dyn.command))
-				t.Errorf("%s %s unexpectedly holds dynamic DDL: %s", kind, r.label, dyn.command)
 			}
 			for _, unresolved := range report.unresolved {
 				if r.label == "dispatch_equal_request_roles()" && changesOnlyRequestRoles(r.defSQL) {
@@ -1181,9 +909,8 @@ create index issues_title on issues (title);`) {
 	}
 
 	allowed := []struct {
-		name        string
-		sql         string
-		wantDynamic int
+		name string
+		sql  string
 	}{
 		{
 			name: "nonprojected_table_write",
@@ -1209,22 +936,6 @@ create index issues_title on issues (title);`) {
 			name: "safe_anchor_on_target_alias",
 			sql:  `update comments c set anchor = jsonb_set(c.anchor, '{quote}', '"q"'::jsonb);`,
 		},
-		{
-			name: "verified_text_trees_leftover_drop_ddl",
-			sql: `do $$
-declare leftover text;
-begin
-  for leftover in
-    select c.relname from pg_class c
-     where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
-       and (c.relname = 'text_trees_legacy' or c.relname ~ '^text_trees_v[0-9]+$')
-       and not exists (select from pg_inherits i where i.inhrelid = c.oid)
-  loop
-    execute format('drop table public.%I', leftover);
-  end loop;
-end $$;`,
-			wantDynamic: 1,
-		},
 	}
 	for _, tc := range allowed {
 		t.Run("allow/"+tc.name, func(t *testing.T) {
@@ -1240,9 +951,6 @@ end $$;`,
 			}
 			if len(report.unresolved) != 0 {
 				t.Errorf("unexpected unresolved dynamic SQL: %v", report.unresolved)
-			}
-			if len(report.dynamicResolved) != tc.wantDynamic {
-				t.Errorf("dynamicResolved = %d, want %d (%+v)", len(report.dynamicResolved), tc.wantDynamic, report.dynamicResolved)
 			}
 		})
 	}
@@ -1303,18 +1011,31 @@ func TestSQLProjectionGuardKnowsTheTextsOfTheRequestRoles(t *testing.T) {
 }
 
 const (
+	messageTablesGoneFile = "20270102021000_message_tables_gone.up.sql"
+	judgedMessageDrop     = "8f6ce1d19f1fe1ac667d295b381ed6a1438c922fb267b3f77d2ffa9f63a8cb09"
+)
+
+func dropsMessageTables(migration, unresolved string) bool {
+	_, block, _ := strings.Cut(migration, "do $gone$")
+	return unresolved == "execute: statement" && fmt.Sprintf("%x", sha256.Sum256([]byte(block))) == judgedMessageDrop
+}
+
+const (
 	searchCandidatesFile        = "20261229080406_search_items_candidates.up.sql"
 	searchBuiltinCandidatesFile = "20261229080520_search_builtin_candidates.up.sql"
 )
 
 var (
 	searchReadFiles   = []string{searchCandidatesFile, searchBuiltinCandidatesFile}
-	judgedSearchReads = map[string]string{
-		"dispatch_search_items_policy":       "3f3976911aa2100b0059e66e7ecbcc57ea64ae030e699045d9c90a0df4135363",
-		"dispatch_search_items_statement":    "daa33ac191f3b2b8cab9c78ec6482238c834ba587fceef4cb2da5f306c7b3f6d",
-		"dispatch_search_items":              "5cd3a082650a0029717ecbe1bac543a40fac792021bca1185e58d2fe7048996e",
-		"dispatch_search_condition_words":    "daf8cb44ab1f6e52213872de601e33518c0f7705451a838d1edba1ee2670f86a",
-		"dispatch_search_builtin_candidates": "276c19fec8569d7a97286b67a89f44e358452428144b1a40666164b0d129e520",
+	judgedSearchReads = map[string][]string{
+		"dispatch_search_items_policy": {"3f3976911aa2100b0059e66e7ecbcc57ea64ae030e699045d9c90a0df4135363"},
+		"dispatch_search_items_statement": {
+			"daa33ac191f3b2b8cab9c78ec6482238c834ba587fceef4cb2da5f306c7b3f6d",
+			"57a74c8ea5c9ef6ab850dab25287352837cfc1a243d3b13394cb41bb962271b4",
+		},
+		"dispatch_search_items":              {"5cd3a082650a0029717ecbe1bac543a40fac792021bca1185e58d2fe7048996e"},
+		"dispatch_search_condition_words":    {"daf8cb44ab1f6e52213872de601e33518c0f7705451a838d1edba1ee2670f86a"},
+		"dispatch_search_builtin_candidates": {"276c19fec8569d7a97286b67a89f44e358452428144b1a40666164b0d129e520"},
 	}
 	functionStart = regexp.MustCompile(`(?s)create function public\.(\w+)\(.*?\bas (\$\w*\$)`)
 )
@@ -1330,9 +1051,9 @@ func functionBodies(sql string) map[string]string {
 func runsJudgedSearchRead(unresolved string, bodies map[string]string) bool {
 	statement, executed := strings.CutPrefix(unresolved, "execute: ")
 	judged := false
-	for function, digest := range judgedSearchReads {
+	for function, digests := range judgedSearchReads {
 		body := bodies[function]
-		if fmt.Sprintf("%x", sha256.Sum256([]byte(body))) != digest {
+		if !slices.Contains(digests, fmt.Sprintf("%x", sha256.Sum256([]byte(body)))) {
 			return false
 		}
 		judged = judged || strings.Contains(compactSQL(body), "execute "+statement)
@@ -1400,82 +1121,32 @@ func TestSQLProjectionGuardKnowsTheReadsOfKeywordSearch(t *testing.T) {
 	}
 }
 
-func TestSQLProjectionGuardAccountsForDynamicOperands(t *testing.T) {
-	t.Parallel()
-	migrations := store.Migrations()
-	for _, file := range []string{
-		"20261221081301_text_trees_legacy_validate.down.sql",
-		"20261221081302_text_trees_partitioned.down.sql",
-	} {
-		t.Run(file, func(t *testing.T) {
-			t.Parallel()
-			body, err := fs.ReadFile(migrations, "migrations/"+file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			original := string(body)
-			wantCommands := 1
-			if strings.Contains(file, "20261221081302") {
-				wantCommands = 2
-			}
-			report, err := inspectSQLForProjectionWrites(original)
-			if err != nil || len(report.unresolved) != 0 || len(report.dynamicResolved) != wantCommands {
-				t.Fatalf("original DDL commands: %v, unresolved %v, accounted %v", err, report.unresolved, report.dynamicResolved)
-			}
-			mutations := []struct{ name, old, replacement string }{
-				{"constraint operand changed", "pg_get_constraintdef(", "'CHECK (version < 1); delete from comments;' || pg_get_constraintdef("},
-				{"constraint predicate widened", "conname = 'text_trees_legacy_versions'", "conname = 'text_trees_legacy_versions' or true"},
-			}
-			if wantCommands == 2 {
-				mutations = append(mutations,
-					struct{ name, old, replacement string }{
-						"projected table added to loop", "c.relname = 'text_trees_legacy'", "c.relname = 'text_trees_legacy' or c.relname = 'comments'",
-					},
-					struct{ name, old, replacement string }{
-						"loop target changed", "select c.relname from pg_class c", "select 'comments' from pg_class c",
-					},
-					struct{ name, old, replacement string }{
-						"dynamic reassignment", "loop\n    execute format", "loop\n    execute 'select ''comments''' into leftover;\n    execute format",
-					},
-					struct{ name, old, replacement string }{
-						"direct reassignment", "loop\n    execute format", "loop\n    leftover := 'comments';\n    execute format",
-					},
-				)
-			}
-			for _, mutation := range mutations {
-				t.Run(mutation.name, func(t *testing.T) {
-					if strings.Count(original, mutation.old) != 1 {
-						t.Fatal("the mutation does not select exactly one operand")
-					}
-					changed := strings.Replace(original, mutation.old, mutation.replacement, 1)
-					report, err := inspectSQLForProjectionWrites(changed)
-					if err != nil {
-						t.Fatalf("the control failed to parse instead of detecting its operand: %v", err)
-					}
-					if len(report.unresolved) == 0 {
-						t.Fatalf("changed operand was admitted: %+v", report.dynamicResolved)
-					}
-				})
-			}
-		})
-	}
-}
-
-// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the delivery freshness run the
-// definition that delivery_settings_changed() has in the catalog, with a body that stands in the file, and that body
-// writes no projected table. Both files of the item vector alter each table that the catalog names
-// meaning_vectors_p_ and a project's key, and no tuple projects such a table. The guard can't read the catalog, so it
-// holds each file to the text that was read.
+// TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone: both files of the item vector alter each table that
+// the catalog names meaning_vectors_p_ and a project's key, and no tuple projects such a table. The guard can't read the
+// catalog, so it holds each file to the text that was read. One more text stands here, since a baseline takes each file away.
 func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testing.T) {
 	t.Parallel()
-	for name, byHand := range migrationsReadByHand {
+	const standing, fromTheCatalog = "a text that stands here", `do $$
+declare definition text;
+begin
+  select pg_get_functiondef('public.delivery_settings_changed()'::regprocedure) into definition;
+  execute definition;
+end $$;
+`
+	sum := sha256.Sum256([]byte(fromTheCatalog))
+	readByHand := maps.Clone(migrationsReadByHand)
+	readByHand[standing] = migrationReadByHand{hex.EncodeToString(sum[:]), 1}
+	for name, byHand := range readByHand {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
-			if err != nil {
-				t.Fatal(err)
+			read := fromTheCatalog
+			if name != standing {
+				body, err := fs.ReadFile(store.Migrations(), "migrations/"+name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read = string(body)
 			}
-			read := string(body)
 			changed := read + "delete from comments;\n"
 			for _, text := range []struct {
 				sql        string
@@ -1485,7 +1156,7 @@ func TestSQLProjectionGuardTakesAMigrationReadByHandInItsExactTextAlone(t *testi
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := unresolvedDynamicSQL(name, text.sql, report); len(got) != text.unresolved {
+				if got := unresolvedDynamicSQL(byHand, text.sql, report); len(got) != text.unresolved {
 					t.Errorf("unresolved dynamic SQL %v, want %d for\n%s", got, text.unresolved, text.sql)
 				}
 			}

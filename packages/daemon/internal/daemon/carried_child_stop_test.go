@@ -181,7 +181,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 	w, board := nativeTaskRuntime(t, trees, records, sup)
 	read := takeFromTheTaskRead(t, ctx, w, board, *carried, dispatch.WorkflowTask{ID: "implement", Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer)})
-	if launch, launched := read.launch(); launched || len(rt.CallsOf("Resume")) != 0 {
+	if launch, launched := read.held(read.launch); launched || len(rt.CallsOf("Resume")) != 0 {
 		t.Fatalf("the task launch while the implementer's turn runs in tree %s = %+v (found %t) with resumes %+v; want no launch reserved and no process started",
 			rootKey, launch, launched, rt.CallsOf("Resume"))
 	}
@@ -234,7 +234,7 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the implementer after its turn = %+v; want its turn ended and its process and session kept until a row ends it", got)
 	}
-	if launch, launched := read.reload(); launched || len(launchesOf("Resume", implementer)) != 0 {
+	if launch, launched := read.held(read.reload); launched || len(launchesOf("Resume", implementer)) != 0 {
 		t.Fatalf("the owed read once the turn ended, while the implementer's process still runs in tree %s, launched %+v (found %t) with resumes %+v; want no launch reserved and nothing started",
 			rootKey, launch, launched, launchesOf("Resume", implementer))
 	}
@@ -373,7 +373,7 @@ func nativeTaskRuntime(t *testing.T, st *store.Store, records record.Store, sup 
 	t.Helper()
 	board := &nativeTaskBoard{}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, dispatch: board, dispatchProject: "LEGION", projectID: "legion",
-		outbox: &outbox{supervisor: sup}, log: quietLogger()}
+		outbox: &outbox{supervisor: sup, pool: st.Pool(), records: records, log: quietLogger(), now: time.Now}, log: quietLogger()}
 	queue, err := newTaskIssueQueue(w, nil, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatalf("make the task issue queue: %v", err)
@@ -401,6 +401,7 @@ type taskRead struct {
 	snapshot dispatch.WorkflowSnapshot
 	task     dispatch.WorkflowTask
 	grant    dispatch.TaskGrant
+	mayWait  bool
 }
 
 func takeFromTheTaskRead(t *testing.T, ctx context.Context, w *workflowRuntime, board *nativeTaskBoard, issue record.Issue, task dispatch.WorkflowTask) *taskRead {
@@ -421,6 +422,18 @@ func takeFromTheTaskRead(t *testing.T, ctx context.Context, w *workflowRuntime, 
 	return &taskRead{t: t, ctx: ctx, w: w, snapshot: snapshot, task: task, grant: grants[granted]}
 }
 
+func (r *taskRead) held(read func() (store.SavedTaskLaunch, bool)) (store.SavedTaskLaunch, bool) {
+	r.t.Helper()
+	soon := &r.w.taskIssues.soon
+	soon.Store(r.snapshot.Issue, true)
+	r.mayWait = true
+	defer func() {
+		r.mayWait = false
+		soon.Delete(r.snapshot.Issue)
+	}()
+	return read()
+}
+
 func (r *taskRead) launch() (store.SavedTaskLaunch, bool) {
 	r.t.Helper()
 	r.snapshot.Revision++
@@ -435,7 +448,7 @@ func (r *taskRead) reload() (store.SavedTaskLaunch, bool) {
 	if err := r.w.applyTaskSnapshot(r.ctx, r.snapshot, nil, nil); err != nil {
 		r.t.Fatalf("apply the read of %s's tasks at revision %d with attempt %s of task %s ready to launch: %v", r.snapshot.Issue, r.snapshot.Revision, r.grant.Attempt, r.task.ID, err)
 	}
-	if _, soon := r.w.taskIssues.soon.Load(r.snapshot.Issue); soon {
+	if _, soon := r.w.taskIssues.soon.Load(r.snapshot.Issue); soon && !r.mayWait {
 		r.t.Fatalf("the read of %s's tasks at revision %d asked for a read of the issue after %s, which the fixture's task issue queue cannot run",
 			r.snapshot.Issue, r.snapshot.Revision, formerAgentRetry)
 	}

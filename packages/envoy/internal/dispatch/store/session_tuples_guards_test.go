@@ -10,7 +10,7 @@ import (
 
 func TestSessionTuplesAbsentTargetsAgreeInCachedAndPlainGuards(t *testing.T) {
 	database, classes := openSessionTuplesStore(t)
-	for index, source := range []string{"graph_tuples", "refs", "ask_block_refs", "block_refs", "comment_block_refs", "message_block_refs", "workflow_tuples", "write_suggestions", "events"} {
+	for index, source := range []string{"graph_tuples", "refs", "ask_block_refs", "block_refs", "comment_block_refs", "workflow_tuples", "write_suggestions", "events"} {
 		t.Run(source, func(t *testing.T) {
 			name := fmt.Sprintf("session_guard_probe_%d", index)
 			probe := cloneRowSecurityClasses(classes)
@@ -32,7 +32,7 @@ func TestSessionTuplesAbsentTargetsAgreeInCachedAndPlainGuards(t *testing.T) {
 				values(1,'session','no-row','session','no-row','user_agent_state.updated','{"session_id":"no-row"}')`)
 			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), "select to_jsonb(t) from "+name+" t"),
 				`{"target_owner_required":true,"target_parties":[]}`)
-			required, parties, err := probe.ownerGuard(name, false, nil)
+			required, parties, err := probe.ownerGuard(name, inPlace{})
 			if err != nil {
 				t.Fatal(err)
 			}

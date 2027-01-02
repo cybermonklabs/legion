@@ -11,18 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
-// Response is the status and body returned by the write route. It is not a
-// request to execute a change.
-type Response struct {
-	Status int
-	Body   json.RawMessage
-}
-
 // These projections describe the fields consumed from Dispatch route JSON.
 // The tests encode the server's actual response types rather than these projections.
 type issueSnapshot struct {
 	Key              string          `json:"key"`
-	Project          string          `json:"project"`
 	Title            string          `json:"title"`
 	Status           string          `json:"status"`
 	Priority         *int            `json:"priority"`
@@ -63,16 +55,11 @@ type askFollower struct {
 	SessionID string `json:"session_id"`
 }
 
-// Observe reads the proposed change through the person's lookups when answer is
-// nil. Otherwise it takes the actual after value from the write's response and
-// retains the preflight observation; it never reads another writer's later state.
-func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (Observation, error) {
+// Observe reads the proposed change through the person's lookups.
+func Observe(ctx context.Context, lookups Lookups, row Row) (Observation, error) {
 	tool, args, err := fieldArguments(row)
 	if err != nil {
 		return Observation{}, err
-	}
-	if answer != nil {
-		return observeResponse(lookups, row, tool.Class, args, answer)
 	}
 	change, err := prepareFieldChange(ctx, lookups, row, tool, args, true)
 	if err != nil {
@@ -134,7 +121,11 @@ func Observe(ctx context.Context, lookups Lookups, row Row, answer *Response) (O
 	if err != nil {
 		return Observation{}, err
 	}
-	return observationAfter(shown, after)
+	shown.After, err = json.Marshal(after)
+	if err != nil {
+		return Observation{}, err
+	}
+	return shown, nil
 }
 
 // FilterRelationships limits displayed values, never the arguments used by Translate.
@@ -281,71 +272,6 @@ func (shown *Observation) WithholdAdvances() error {
 		*value = emptied
 	}
 	return nil
-}
-
-func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args goingtools.Arguments, answer *Response) (Observation, error) {
-	shown := row.Observation
-	if shown.Item == "" {
-		return Observation{}, refusal("observe the change before reading its response")
-	}
-	shown.Fields, shown.Before = observedFields(row.Tool, class, args), inIssueFields(shown.Before)
-	status := http.StatusOK
-	switch {
-	case class == goingtools.CreatePlain:
-		status = http.StatusCreated // An existing issue is not a created dependency.
-	case row.Tool == "dispatch_unfollow":
-		status = http.StatusNoContent
-	}
-	if answer.Status != status {
-		return Observation{}, fmt.Errorf("%s returned HTTP %d; expected %d", row.Tool, answer.Status, status)
-	}
-	if class == goingtools.Link {
-		if status == http.StatusOK {
-			var follower askFollower
-			if err := json.Unmarshal(answer.Body, &follower); err != nil {
-				return Observation{}, fmt.Errorf("decode ask follower: %w", err)
-			}
-			if follower.SessionID == "" || follower.SessionID != lookups.SessionID {
-				return Observation{}, fmt.Errorf("follow response did not identify the bound session")
-			}
-		}
-		return observationAfter(shown, followingValue(status == http.StatusOK))
-	}
-	// The v2 PATCH and claim answers embed Issue, as does the create's
-	// response. The PATCH has no previous snapshot; Before stays the read.
-	var issue issueSnapshot
-	if err := json.Unmarshal(answer.Body, &issue); err != nil {
-		return Observation{}, fmt.Errorf("decode %s response: %w", row.Tool, err)
-	}
-	if issue.Key == "" {
-		return Observation{}, fmt.Errorf("%s response did not identify the issue", row.Tool)
-	}
-	if class == goingtools.CreatePlain {
-		if issue.Project != shown.Item {
-			return Observation{}, fmt.Errorf("create response project %q does not match %q", issue.Project, shown.Item)
-		}
-		shown.Item, shown.Issue, shown.Claim = issue.Key, issue.Key, issueHolder(&issue)
-		values := issueValues(&issue, observedFields(issueUpdate, goingtools.Field, args))
-		values.Key, values.Title, values.Status, values.Assignee = &issue.Key, &issue.Title, &issue.Status, &issue.Assignee
-		return observationAfter(shown, values)
-	}
-	if issue.Key != shown.Item || issue.Key != shown.Issue {
-		return Observation{}, fmt.Errorf("%s response issue %q does not match %q", row.Tool, issue.Key, shown.Item)
-	}
-	shown.Claim = issueHolder(&issue)
-	if class == goingtools.Claim {
-		return observationAfter(shown, shown.Claim)
-	}
-	return observationAfter(shown, issueValues(&issue, shown.Fields))
-}
-
-func observationAfter(shown Observation, value any) (Observation, error) {
-	after, err := json.Marshal(value)
-	if err != nil {
-		return Observation{}, err
-	}
-	shown.After = after
-	return shown, nil
 }
 
 func issueHolder(issue *issueSnapshot) *Holder {

@@ -195,10 +195,10 @@ func searchItemsLatencyItems(n int) []searchItemsLatencyItem {
 			item.change = []searchItemsStatement{settleSearchAsk(item.key.id, "An answer, "+item.changed+".")}
 			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from asks where id = $1`, item.key.id)}
 		case 4:
-			item.kind, item.key = "a message", searchItemKey{"message", uuid.NewString()}
+			item.kind, item.key = "a message", searchItemKey{"comment", uuid.NewString()}
 			item.insert = []searchItemsStatement{insertSearchMessage(item.key.id, "A message, "+item.inserted+".")}
-			item.change = []searchItemsStatement{searchItemsSQL(`update messages set body = $2, edited_at = now() where id = $1`, item.key.id, "A message, "+item.changed+".")}
-			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from messages where id = $1`, item.key.id)}
+			item.change = []searchItemsStatement{searchItemsSQL(`update comments set body = $2, edited_at = now() where id = $1`, item.key.id, "A message, "+item.changed+".")}
+			item.deletion = []searchItemsStatement{searchItemsSQL(`delete from comments where id = $1`, item.key.id)}
 		case 5:
 			item.kind, item.key = "an upload", searchItemKey{kind: "document"}
 			item.upload = fmt.Sprintf("latency-upload-%03d.log", i)

@@ -194,25 +194,33 @@ func (s *UnreadableRowSeeds) RouteWrites() []UnreadableRowWrite {
 
 var unreadableRowWritesByModule apitest.ModuleRows[func(s *UnreadableRowSeeds) []UnreadableRowWrite]
 
-// CheckInWrites are the writes of an issue's check-in, which hide a row as the other routes that
-// declare HidesRow do and are named by the issue's key.
+// CheckInWrites are the writes of an issue's check-in, a part of the issue that its key names,
+// which hide the issue as the routes that declare HidesRow hide their row.
 func (s *UnreadableRowSeeds) CheckInWrites() []UnreadableRowWrite {
 	return []UnreadableRowWrite{
-		{Route: "PUT /api/v2/issues/{key}/check-in", Method: http.MethodPut, Path: "/api/v2/issues/{key}/check-in",
-			Body: map[string]any{"interval_hours": 4}, PersonScope: true, Missing: apicode.IssueNotFound, Seed: s.CheckIn("The changed check-in's issue")},
-		{Route: "DELETE /api/v2/issues/{key}/check-in", Method: http.MethodDelete, Path: "/api/v2/issues/{key}/check-in",
-			PersonScope: true, Missing: apicode.IssueNotFound, Seed: s.CheckIn("The removed check-in's issue")},
+		{Route: "PATCH /api/v2/issues/{key} check_in", Method: http.MethodPatch, Path: "/api/v2/issues/{key}",
+			Body: map[string]any{"check_in": map[string]any{"interval_hours": 4}}, PersonScope: true, Missing: apicode.IssueNotFound,
+			Seed: s.CheckIn("The changed check-in's issue")},
+		{Route: "PATCH /api/v2/issues/{key} check_in null", Method: http.MethodPatch, Path: "/api/v2/issues/{key}",
+			Body: map[string]any{"check_in": nil}, PersonScope: true, Missing: apicode.IssueNotFound,
+			Seed: s.CheckIn("The removed check-in's issue")},
 	}
 }
 
 // CheckIn seeds an issue of its own, since an issue holds one check-in, with a check-in that the
-// person turns on, and names that issue.
+// person turns on for a session that has worked on the issue, and names that issue.
 func (s *UnreadableRowSeeds) CheckIn(title string) apitest.UnreadableRowSeed {
 	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
 		issue := s.Rig.Issue(t, place.Project, title+" in "+place.Project, map[string]any{"spec": "# Spec\n\nAn issue with a check-in.\n"})
+		edit := apitest.SessionRequest(t, s.Rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts/spec/edits", map[string]any{
+			"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line the session wrote."}},
+			"summary": "The session's line",
+			"actor":   map[string]any{"kind": "session", "id": apitest.BrokerTestSession},
+		})
+		apitest.RequireTaken(t, "the session writes a line of the spec of "+issue, edit, http.StatusOK)
 		thread := SeededID(t, s.Rig.BrokerTokenRig, "comment", "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Report here."})
-		apitest.RequireTaken(t, "turn on the check-in of "+issue, s.Rig.AsPerson(t, http.MethodPut, "/api/v2/issues/"+issue+"/check-in",
-			map[string]any{"thread_id": thread, "session_id": apitest.BrokerTestSession}), http.StatusCreated)
+		apitest.RequireTaken(t, "turn on the check-in of "+issue, s.Rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+issue,
+			map[string]any{"check_in": map[string]any{"thread_id": thread, "session_id": apitest.BrokerTestSession}}), http.StatusOK)
 		return issue, ""
 	}
 }
@@ -406,8 +414,8 @@ func (s *UnreadableRowSeeds) DirectMessage(t *testing.T, _ apitest.UnreadableRow
 
 func (s *UnreadableRowSeeds) olderDirectMessage(t *testing.T, _ apitest.UnreadableRowPlace) (string, string) {
 	id := uuid.NewString()
-	apitest.SeedExec(t, s.Rig.Database, "a direct message an older build wrote", `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
-		id, nil, apitest.UnreadableRowOwnerAuthor, "A direct message an older build wrote.", "session:"+apitest.UnreadableRowRecipient)
+	apitest.SeedExec(t, s.Rig.Database, "a direct message an older build wrote", `insert into comments (id, direct_session_id, author, body, moved) values ($1::uuid, $2, $3::jsonb, $4, true)`,
+		id, apitest.UnreadableRowRecipient, apitest.UnreadableRowOwnerAuthor, "A direct message an older build wrote.")
 	return id, ""
 }
 

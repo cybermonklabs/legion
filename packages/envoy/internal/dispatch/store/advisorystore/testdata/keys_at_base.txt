@@ -82,8 +82,6 @@ hnsw-freeze-work|exclusive|session||advisory|1179802181|0|2|ExclusiveLock
 issue-rank|tried|transaction|project=ACME|advisory|4294967295|4189522129|1|ExclusiveLock
 # captured at 055ea888 (internal/dispatch/store/store.go:611)
 clickhouse-migration|tried|session||advisory|1128813379|1212501313|1|ExclusiveLock
-# captured at eebcf0e7 (internal/dispatch/store/store.go:1087)
-deferred-index-build|tried|session||advisory|1229865551|1481196632|1|ExclusiveLock
 # captured at 5318b926 (internal/dispatch/store/migration_run_key.go)
 migration-run|shared|session||advisory|1296648018|1096041811|1|ShareLock
 # captured at c610ad92 (internal/dispatch/store/search_indexes.go:258)
@@ -159,3 +157,8 @@ dependency-tree|shared|transaction|root=ACME-2|advisory|1414677829|4070100349|2|
 workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|ExclusiveLock
 # captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)
 command-bar-item|exclusive|transaction|item=30000000-0000-4000-8000-000000000001|advisory|3560464359|1275709232|1|ExclusiveLock
+# captured at 30e0e88c9ed (standalone SQL capture on an isolated database)
+message-drop|tried|session||advisory|1297303380|1111773776|1|ExclusiveLock
+# captured at c67bbc91ab6a (standalone SQL capture on an isolated database)
+person-nodes-session|exclusive|transaction|value=fixture-session|advisory|2788006724|43|2|ExclusiveLock
+person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|ExclusiveLock

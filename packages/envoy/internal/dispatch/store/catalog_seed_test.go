@@ -113,22 +113,12 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"item_person_mentions": {
 		rows: []map[string]string{
 			{"ask_id": "null", "message_id": "null"},
-			{"message_id": "(select id from messages order by id limit 1)"},
+			{"comment_id": "null", "message_id": "null"},
 		},
 	},
 	"legion_reads": {
 		rows: []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"message_blocks": {
-		rows: []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
-	},
-	"message_deliveries": {
-		rows: []map[string]string{
-			{"accepted_as": "'user_turn'", "urgency": "'med'", "connected_only": "'connected_only'", "command_outcome": "'ran'"},
-			{},
-		},
-	},
-	"message_deliveries.state": {literal: "'sent'"},
 	"near_copy_checks": {
 		rows: []map[string]string{{"outcome": "'passed'", "reason": "null", "spec": "null", "read_stage": "'connect'"}},
 	},
@@ -136,10 +126,7 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 		rows: []map[string]string{{"outcome": "'kept'"}, {}},
 	},
 	"post_body_history": {
-		rows: []map[string]string{
-			{"message_id": "null"},
-			{"message_id": "(select id from messages order by id limit 1)"},
-		},
+		rows: []map[string]string{{"message_id": "null"}},
 	},
 	"project_privacy_preparations.revision": {literal: "1"},
 	"project_rank_orders.rank_order":        {literal: "'priority_first'"},
@@ -152,6 +139,7 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"route_roster": {
 		rows: []map[string]string{{"sessions": "'[]'"}},
 	},
+	"search_term_totals.snapshot":      {literal: "pg_current_snapshot()"},
 	"search_text_versions.body_from":   {literal: "'row'"},
 	"search_upkeep_enqueues.write_xid": {literal: "pg_current_xact_id()"},
 	"spec_check_results.commit_sha":    {literal: seedCommitSHA},

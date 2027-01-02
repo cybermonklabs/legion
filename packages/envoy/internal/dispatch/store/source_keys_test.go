@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -28,12 +30,11 @@ const oldSources = `
 	insert into asks (id, issue_key, artifact_id, author, question) values
 		('9d000000-0000-4000-8000-000000000021', 'KEYCASE-1', null, '{"kind":"user","id":"carol"}', 'on an issue'),
 		('9d000000-0000-4000-8000-000000000022', null, '9d000000-0000-4000-8000-000000000002', '{"kind":"user","id":"carol"}', 'on a document');
-	insert into comments (id, issue_key, artifact_id, author, body) values
-		('9d000000-0000-4000-8000-000000000031', 'KEYCASE-2', null, '{"kind":"user","id":"carol"}', 'on an issue'),
-		('9d000000-0000-4000-8000-000000000032', null, '9d000000-0000-4000-8000-000000000002', '{"kind":"user","id":"carol"}', 'on a document');
-	insert into messages (id, issue_key, target, author, body) values
-		('9d000000-0000-4000-8000-000000000041', 'KEYCASE-1', null, '{"kind":"user","id":"carol"}', 'on an issue'),
-		('9d000000-0000-4000-8000-000000000042', null, 'session:s-reader', '{"kind":"session","id":"s-old","project":"SEEDB"}', 'a direct message');
+	insert into comments (id, issue_key, artifact_id, direct_session_id, author, body) values
+		('9d000000-0000-4000-8000-000000000031', 'KEYCASE-2', null, null, '{"kind":"user","id":"carol"}', 'on an issue'),
+		('9d000000-0000-4000-8000-000000000032', null, '9d000000-0000-4000-8000-000000000002', null, '{"kind":"user","id":"carol"}', 'on a document'),
+		('9d000000-0000-4000-8000-000000000041', 'KEYCASE-1', null, null, '{"kind":"user","id":"carol"}', 'on another issue'),
+		('9d000000-0000-4000-8000-000000000042', null, null, 's-reader', '{"kind":"session","id":"s-old","project":"SEEDB"}', 'a direct post');
 	insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor) values
 		('9d000000-0000-4000-8000-000000000051', 'KEYCASE-1', 'KEYCASE-1', '9d000000-0000-4000-8000-000000000001', 'c-one', 1, 'sha', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"carol"}');
 	insert into events (seq, type, actor, payload, notify, created_at) values
@@ -80,8 +81,8 @@ func TestASourceGetsTheKeysThatTheKeyFillGivesIt(t *testing.T) {
 		{"a question on a document", "asks", "9d000000-0000-4000-8000-000000000022", []string{"SEEDB"}, true},
 		{"a comment on an issue", "comments", "9d000000-0000-4000-8000-000000000031", []string{"SEEDB"}, false},
 		{"a comment on a document", "comments", "9d000000-0000-4000-8000-000000000032", []string{"SEEDB"}, true},
-		{"a message on an issue", "messages", "9d000000-0000-4000-8000-000000000041", []string{"SEEDA"}, false},
-		{"a direct message", "messages", "9d000000-0000-4000-8000-000000000042", []string{"SEEDB"}, false},
+		{"a comment on another issue", "comments", "9d000000-0000-4000-8000-000000000041", []string{"SEEDA"}, false},
+		{"a direct post", "comments", "9d000000-0000-4000-8000-000000000042", []string{"SEEDB"}, false},
 		{"a document", "artifacts", "9d000000-0000-4000-8000-000000000001", []string{"SEEDA"}, false},
 		{"a version of a document", "artifact_versions", "9d000000-0000-4000-8000-000000000012", []string{"SEEDB"}, true},
 		{"a file of a conversation", "artifacts", "9d000000-0000-4000-8000-000000000003", []string{"SEEDB"}, true},
@@ -148,7 +149,7 @@ func TestASourceGetsTheKeysThatTheKeyFillGivesIt(t *testing.T) {
 func TestASourceAtTheEndOfAChainIsFilledFromTheFirstOn(t *testing.T) {
 	t.Parallel()
 	const length, held = 100, 50
-	for _, table := range []string{"messages", "check_results"} {
+	for _, table := range []string{"comments", "check_results"} {
 		t.Run(table, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
@@ -288,7 +289,7 @@ func TestAHeldSourceKeepsNoOtherFromItsKeys(t *testing.T) {
 	if _, err := holder.Exec(t.Context(), `select from comments where id = $1 for update`, held); err != nil {
 		t.Fatal(err)
 	}
-	got, _, err := fillSourcesThroughPauses(t, database, oldSource("comments", held), oldSource("messages", "9d000000-0000-4000-8000-000000000041"),
+	got, _, err := fillSourcesThroughPauses(t, database, oldSource("comments", held), oldSource("comments", "9d000000-0000-4000-8000-000000000041"),
 		oldSource("asks", "9d000000-0000-4000-8000-000000000021"))
 	if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Errorf("beside a held source the fill answers %v, want the held row", err)
@@ -305,9 +306,9 @@ func TestASourceOfAnUnrecordedSessionIsFilledBeforeItsTable(t *testing.T) {
 	database := openOldSources(t)
 	changeRow(t, database, `delete from key_fills`)
 	const direct = "9d000000-0000-4000-8000-000000000043"
-	changeRow(t, database, `insert into messages (id, target, author, body) values ($1, 'session:s-reader', '{"kind":"session","id":"s-none"}', 'a direct message')`, direct)
-	contentWant(t, database, `select (project_key is null and owner is null)::text from messages where id = '`+direct+`'`, "true")
-	got, err := database.FillSources(t.Context(), []displaymodel.SearchProtection{oldSource("messages", direct)})
+	changeRow(t, database, `insert into comments (id, direct_session_id, author, body) values ($1, 's-reader', '{"kind":"session","id":"s-none"}', 'a direct post')`, direct)
+	contentWant(t, database, `select (project_key is null and owner is null)::text from comments where id = '`+direct+`'`, "true")
+	got, err := database.FillSources(t.Context(), []displaymodel.SearchProtection{oldSource("comments", direct)})
 	if err != nil || got[0].Unfilled || got[0].Project != nil || got[0].Owner == nil || *got[0].Owner != "session:s-none" {
 		t.Errorf("the source is %+v (%v), want it with its session as the owner and no project", got, err)
 	}

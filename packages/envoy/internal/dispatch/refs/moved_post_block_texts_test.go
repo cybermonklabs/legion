@@ -10,19 +10,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-type basePost struct {
+type movedPost struct {
 	t        *testing.T
 	database *store.Store
 	id       string
 }
 
-func (p *basePost) commit(what string, write func(ctx context.Context, tx pgx.Tx) error) {
+func (p *movedPost) commit(what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	p.t.Helper()
 	ctx := context.Background()
 	tx, err := p.database.Pool.Begin(ctx)
@@ -38,92 +37,34 @@ func (p *basePost) commit(what string, write func(ctx context.Context, tx pgx.Tx
 	}
 }
 
-func newBasePost(t *testing.T, database *store.Store, issueKey, body string) *basePost {
+func newMovedPost(t *testing.T, database *store.Store, issueKey, body string) *movedPost {
 	t.Helper()
-	p := &basePost{t: t, database: database}
-	p.commit("write the base's message", func(ctx context.Context, tx pgx.Tx) error {
-		if err := p.insertMessage(ctx, tx, issueKey, body); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into message_block_state (message_id, body_sha256) values ($1::uuid, $2)
-			on conflict (message_id) do update set body_sha256 = excluded.body_sha256, owed_at = null`, p.id, itemblocks.BodySHA256(body)); err != nil {
-			return err
-		}
-		ids := make([]string, len(itemblocks.Split(body)))
-		for index := range ids {
-			ids[index] = fmt.Sprintf("b%d", index+1)
-		}
-		return p.writeBlocks(ctx, tx, body, ids)
+	p := &movedPost{t: t, database: database}
+	p.commit("write the moved post", func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', $2, true)
+			returning id::text`, issueKey, body).Scan(&p.id)
 	})
 	return p
 }
 
-func newBaseMessage(t *testing.T, database *store.Store, issueKey, body string) *basePost {
-	t.Helper()
-	p := &basePost{t: t, database: database}
-	p.commit("write the base's message", func(ctx context.Context, tx pgx.Tx) error {
-		return p.insertMessage(ctx, tx, issueKey, body)
-	})
-	return p
-}
-
-func (p *basePost) insertMessage(ctx context.Context, tx pgx.Tx, issueKey, body string) error {
-	return tx.QueryRow(ctx, `insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text`,
-		issueKey, body).Scan(&p.id)
-}
-
-func (p *basePost) copy() {
+func (p *movedPost) cite(from ItemKind, toKind, toID string) {
 	p.t.Helper()
-	p.commit("copy the message", func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `delete from comments where id = $1::uuid`, p.id); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `select message_comments_make(array[$1::uuid])`, p.id)
+	p.commit("write the mention from the "+string(from), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, $3, $4)`, string(from), p.id, toKind, toID)
 		return err
 	})
 }
 
-func (p *basePost) cite(block, toKind, toID string) {
+func (p *movedPost) edit(body string) {
 	p.t.Helper()
-	p.commit("write the base's mention", func(ctx context.Context, tx pgx.Tx) error {
-		if block != "" {
-			if _, err := tx.Exec(ctx, `
-				insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
-				values ($1::uuid, $2, 'message/' || $1 || '#' || $2, $3, $4)`, p.id, block, toKind, toID); err != nil {
-				return err
-			}
-		}
-		_, err := tx.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, $2, $3)`, p.id, toKind, toID)
+	p.commit("edit the moved post", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update comments set body = $2, edited_at = now() where id = $1::uuid`, p.id, body)
 		return err
 	})
 }
 
-func (p *basePost) writeBlocks(ctx context.Context, tx pgx.Tx, body string, ids []string) error {
-	for index, block := range itemblocks.Split(body) {
-		if _, err := tx.Exec(ctx, `
-			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-			values ($1::uuid, $2, 'message/' || $1 || '#' || $2, $3, $4, $5, $6, now(), now())
-			on conflict (message_id, block_id) do update set
-				position = excluded.position, type = excluded.type, text_sha256 = excluded.text_sha256, excerpt = excluded.excerpt,
-				changed_at = case when message_blocks.text_sha256 is distinct from excluded.text_sha256 then excluded.changed_at else message_blocks.changed_at end,
-				removed_at = null`,
-			p.id, ids[index], index, block.Type, block.Hash, BlockExcerpt(block.Text, testOrigins)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (p *basePost) edit(body string) {
-	p.t.Helper()
-	p.commit("edit the base's message", func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update messages set body = $2, edited_at = now() where id = $1::uuid`, p.id, body)
-		return err
-	})
-}
-
-func (p *basePost) index(body string) {
+func (p *movedPost) index(body string) {
 	p.t.Helper()
 	p.commit("index the comment", func(ctx context.Context, tx pgx.Tx) error {
 		_, err := IndexItem(ctx, tx, ItemComment, p.id, body, testOrigins, time.Now(), nil, nil)
@@ -137,7 +78,7 @@ type blockReads struct {
 	batched *string
 }
 
-func (p *basePost) read(kind ItemKind, block string, revision int) blockReads {
+func (p *movedPost) read(kind ItemKind, block string, revision int) blockReads {
 	p.t.Helper()
 	ctx := context.Background()
 	node := itemBlockNodeID(kind, p.id, block)
@@ -162,7 +103,7 @@ func (p *basePost) read(kind ItemKind, block string, revision int) blockReads {
 	return reads
 }
 
-func (p *basePost) revision() int {
+func (p *movedPost) revision() int {
 	p.t.Helper()
 	at, err := ItemBlockAt(context.Background(), p.database.Pool, ItemComment, p.id, "b1", 0)
 	if err != nil {
@@ -178,7 +119,7 @@ func textOrNone(text *string) string {
 	return fmt.Sprintf("%q", *text)
 }
 
-func (p *basePost) requireTexts(step string, revision int, want map[string]string) {
+func (p *movedPost) requireTexts(step string, revision int, want map[string]string) {
 	p.t.Helper()
 	if got := p.revision(); got != revision {
 		p.t.Fatalf("%s: the comment stands at revision %d, want %d", step, got, revision)
@@ -199,10 +140,10 @@ func (p *basePost) requireTexts(step string, revision int, want map[string]strin
 }
 
 // A block of a moved post reads its comment's recorded text, by the comment's address and by the
-// message's, through CurrentItemBlockText, ItemBlockAt and BlockTexts alike. The base's own blocks
-// of the message reach none of them, a base edit reads once the comment is indexed again, and a
-// read pinned to an older revision keeps the text recorded there. A deleted post gives no text at
-// any revision, before the comment's index of the empty text and after it.
+// message's, through CurrentItemBlockText, ItemBlockAt and BlockTexts alike. An edit reads once the
+// comment is indexed again, and a read pinned to an older revision keeps the text recorded there. A
+// deleted post gives no text at any revision, before the comment's index of the empty text and
+// after it.
 func TestABlockOfAMovedPostReadsItsCommentsText(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -210,7 +151,7 @@ func TestABlockOfAMovedPostReadsItsCommentsText(t *testing.T) {
 		createReferenceProject(t, tx, "CORE")
 		createReferenceIssue(t, tx, "CORE-1", "CORE")
 	})
-	post := newBasePost(t, database, "CORE-1", "Alpha.\n\nBravo.\n\nCharlie.")
+	post := newMovedPost(t, database, "CORE-1", "Alpha.\n\nBravo.\n\nCharlie.")
 	post.requireTexts("before the comment's index", 0, map[string]string{"b1": "", "b2": "", "b3": ""})
 	post.index("Alpha.\n\nBravo.\n\nCharlie.")
 	post.requireTexts("once the comment is indexed", 1, map[string]string{"b1": "Alpha.", "b2": "Bravo.", "b3": "Charlie."})
@@ -218,14 +159,16 @@ func TestABlockOfAMovedPostReadsItsCommentsText(t *testing.T) {
 	const edited = "Alpha, again.\n\nBravo."
 	post.edit(edited)
 	post.index(edited)
-	post.requireTexts("after the base's edit", 2, map[string]string{"b1": "Alpha, again.", "b2": "Bravo.", "b3": ""})
+	post.requireTexts("after the edit", 2, map[string]string{"b1": "Alpha, again.", "b2": "Bravo.", "b3": ""})
 	if text := textOrNone(post.read(ItemMessage, "b1", 1).pinned); text != `"Alpha."` {
-		t.Errorf("b1 pinned at revision 1 reads %s after the base's edit, want the text it had there", text)
+		t.Errorf("b1 pinned at revision 1 reads %s after the edit, want the text it had there", text)
 	}
 
-	post.commit("delete the base's message", func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update messages set body = '', deleted_at = now(), deleted_by = author where id = $1::uuid`, post.id)
-		return err
+	post.commit("delete the moved post", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update comments set body = '', deleted_at = now(), deleted_by = author where id = $1::uuid`, post.id); err != nil {
+			return err
+		}
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error { return TombstoneItem(b, ItemComment, post.id) })
 	})
 	requireNone := func(step string) {
 		t.Helper()
@@ -237,7 +180,7 @@ func TestABlockOfAMovedPostReadsItsCommentsText(t *testing.T) {
 			}
 		}
 	}
-	requireNone("after the base's delete")
+	requireNone("after the delete")
 	post.index("")
 	requireNone("after the index of the deleted post")
 }

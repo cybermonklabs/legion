@@ -78,7 +78,7 @@ func TestMeaningVectorUnkeyedRepairBesideProductDeletesLeavesNoCopy(t *testing.T
 					return pid
 				}
 				atBarrier := func() (int, bool) {
-					pid := waitingFor(int(store.BackendPID(barrier)))
+					pid := waitingFor(int(store.ConnForTest(barrier).PgConn().PID()))
 					return pid, pid != 0
 				}
 				if first == "repair" {

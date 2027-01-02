@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -122,7 +123,11 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 	t.Parallel()
 	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
-	for _, route := range api.ServerRoutesForTest(s) {
+	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool {
+		resolve, _ := api.ServerSeenTargetOfForTest(s, route, func(http.ResponseWriter, *http.Request) {})
+		return resolve != nil && strings.Contains(route.Pattern, "{id}")
+	})
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		ran := 0
 		resolve, hidden := api.ServerSeenTargetOfForTest(s, route, func(w http.ResponseWriter, _ *http.Request) {
 			ran++
@@ -147,6 +152,7 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 			request.SetPathValue("kind", kind)
 			response := httptest.NewRecorder()
 			api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, hidden)(response, request)
+			visits.Add(route)
 			if ran != 0 || response.Code != want {
 				t.Errorf("%s %s (kind %q): an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and %d",
 					route.Method, route.Pattern, kind, ran, response.Code, strings.TrimSpace(response.Body.String()), want)
@@ -253,17 +259,20 @@ func TestEveryRouteThatCreatesACommentOnAnIssueChecksWhoSeesIt(t *testing.T) {
 	t.Parallel()
 	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
-	for _, route := range api.ServerRoutesForTest(s) {
-		if route.Method != http.MethodPost || !strings.Contains(route.Pattern, "/issues/{key}/") {
-			continue
-		}
-		if _, comment := route.Shape.Response.(core.CommentWriteResponseForTest); !comment {
+	createsIssueComment := func(route core.ApiRouteForTest) bool {
+		_, comment := route.Shape.Response.(core.CommentWriteResponseForTest)
+		return route.Method == http.MethodPost && strings.Contains(route.Pattern, "/issues/{key}/") && comment
+	}
+	visits := apptest.VisitsOfEntries(t, false, createsIssueComment)
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
+		if !createsIssueComment(route) {
 			continue
 		}
 		walked++
 		if !api.ServerHeldByTheHiddenTargetCheckForTest(s, route) {
 			t.Errorf("%s %s creates an issue comment without the hidden-target check", route.Method, route.Pattern)
 		}
+		visits.Add(route)
 	}
 	if walked < 3 {
 		t.Fatalf("walked %d issue comment create routes, want at least the three existing routes", walked)

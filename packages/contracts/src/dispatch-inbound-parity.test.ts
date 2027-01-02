@@ -1252,6 +1252,7 @@ interface DirectPost {
     readonly createdAt: string;
   };
   readonly root?: string;
+  readonly quoted?: string;
   readonly broadcastId?: string;
   readonly attempted: boolean;
   readonly requestedBy?: Frame;
@@ -1306,7 +1307,15 @@ function directPostFrame(post: DirectPost): Frame {
               },
             ]
           : [],
-        reply_block: null,
+        reply_block:
+          post.root === undefined || post.quoted === undefined
+            ? null
+            : {
+                node: `message/${post.root}#b1`,
+                block_id: "b1",
+                text: post.quoted,
+                removed: false,
+              },
         ...(post.attempted
           ? { reply_with: { command: `dispatch message --in-reply-to ${post.id} --body '…'` } }
           : {}),
@@ -1337,6 +1346,7 @@ const DIRECT_POST_BASES: Readonly<Record<string, Frame>> = {
     createdAt: "2026-12-21T00:01:00Z",
     header: { id: 62, seq: 3, notify: false, createdAt: "2026-12-21T00:01:01Z" },
     root: DIRECT_POST_ROOT,
+    quoted: "Look at the build.",
     attempted: true,
     requestedBy: PERSON,
   }),

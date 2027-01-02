@@ -81,6 +81,9 @@ func everySearchItemReadableSQL() string {
 func RowSecurityTextSearchSQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	for _, search := range textSearches {
+		if _, stands := classes[search.table]; !stands {
+			continue
+		}
 		function, err := textSearchSQL(classes, search)
 		if err != nil {
 			return "", err

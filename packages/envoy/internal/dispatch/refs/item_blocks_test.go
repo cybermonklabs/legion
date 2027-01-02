@@ -3,14 +3,12 @@ package refs
 import (
 	"context"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -30,14 +28,23 @@ func indexItemAsAWriteDoes(t *testing.T, tx pgx.Tx, kind ItemKind, itemID, body 
 	}
 }
 
-var baseMessageTables = itemTables{items: "messages", blocks: "message_blocks", item: "message_id", state: "message_block_state", refs: "message_block_refs"}
+func storedKind(kind ItemKind) ItemKind {
+	if kind == ItemMessage {
+		return ItemComment
+	}
+	return kind
+}
+
+func movedColumn(kind ItemKind) (column, value string) {
+	if kind == ItemMessage {
+		return ", moved", ", true"
+	}
+	return "", ""
+}
 
 func testTables(t testing.TB, kind ItemKind) itemTables {
 	t.Helper()
-	if kind == ItemMessage {
-		return baseMessageTables
-	}
-	tables, err := kind.tables()
+	tables, err := storedKind(kind).tables()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,33 +52,19 @@ func testTables(t testing.TB, kind ItemKind) itemTables {
 }
 
 func fixtureTables(kind ItemKind) itemTables {
-	if kind == ItemMessage {
-		return baseMessageTables
-	}
-	tables, _ := kind.tables()
+	tables, _ := storedKind(kind).tables()
 	return tables
 }
 
-func indexBaseMessageAsAWriteDid(t *testing.T, tx pgx.Tx, itemID, body string, origins text.Origins, at time.Time) {
+func writeReferencesFromAMessage(t *testing.T, tx pgx.Tx, itemID, body string, origins text.Origins) {
 	t.Helper()
 	ctx := context.Background()
 	located := NewReader(ctx, tx, prefixAuthor, string(ItemMessage), itemID, origins).Mentions(body)
-	next := itemblocks.Split(body)
-	ids := make([]string, len(next))
-	for index := range next {
-		ids[index] = "b" + strconv.Itoa(index+1)
-	}
-	var mentions []storetest.BaseMessageMention
-	for _, pair := range itemBlockPairs(next, ids, located) {
-		mentions = append(mentions, storetest.BaseMessageMention{BlockID: pair.blockID, Kind: pair.kind, ToKind: pair.target.Kind, ToID: pair.target.ID})
-	}
-	if err := storetest.IndexBaseMessage(ctx, tx, itemID, at, origins, mentions...); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := replaceRefs(ctx, tx, string(ItemMessage), itemID, text.Refs(located), nil, true); err != nil {
-		t.Fatalf("index the references of message %s: %v", itemID, err)
+		t.Fatalf("write the references from message %s: %v", itemID, err)
 	}
 }
+
 func TestItemBlockPairsStartAtTheBlockHoldingEachMention(t *testing.T) {
 	t.Parallel()
 	body := "Intro cites dispatch://CORE-1 and dispatch://CORE-1 again.\n\n" +

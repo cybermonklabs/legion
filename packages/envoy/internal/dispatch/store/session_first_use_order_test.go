@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -13,9 +15,9 @@ import (
 )
 
 const (
-	messageInAlpha          = `{"project_key":"ALPHA", "owner":null, "parties":null}`
-	messageOfFrankAlone     = `{"project_key":null, "owner":"person:frank", "parties":["person:frank"]}`
-	messageOfFrankAndCarol  = `{"project_key":null, "owner":"person:frank", "parties":["person:carol","person:frank"]}`
+	postInAlpha             = `{"project_key":"ALPHA", "owner":null, "parties":null}`
+	postOfFrankAlone        = `{"project_key":null, "owner":"person:frank", "parties":["person:frank"]}`
+	postOfFrankAndCarol     = `{"project_key":null, "owner":"person:frank", "parties":["person:carol","person:frank"]}`
 	suggestionOfAlpha       = "BETA {ALPHA} false {}"
 	suggestionOfErinSession = "BETA {} true {person:erin}"
 )
@@ -141,46 +143,46 @@ func TestASecondPersonTiedBesideAFirstUseHoldsTheSessionsKeys(t *testing.T) {
 		use      func(string) SessionUse
 		tieFirst bool
 		want     sessionRecord
-		message  string
+		post     string
 	}{
 		{
 			name:     "a broker token, the tie first",
 			use:      brokerUseOf,
 			tieFirst: true,
 			want:     sessionRecord{row: "ALPHA broker - {ALPHA}", ties: "dave ALPHA - -", suggestions: "none"},
-			message:  messageInAlpha,
+			post:     postInAlpha,
 		},
 		{
-			name:    "a broker token, the use first",
-			use:     brokerUseOf,
-			want:    sessionRecord{row: "ALPHA broker carol {ALPHA}", ties: "dave ALPHA - -", suggestions: "none"},
-			message: messageInAlpha,
+			name: "a broker token, the use first",
+			use:  brokerUseOf,
+			want: sessionRecord{row: "ALPHA broker carol {ALPHA}", ties: "dave ALPHA - -", suggestions: "none"},
+			post: postInAlpha,
 		},
 		{
 			name:     "a limited member's token, the tie first",
 			use:      personalUseOf,
 			tieFirst: true,
 			want:     sessionRecord{row: "- - - {ALPHA}", ties: "dave - session:a limited member's token, the tie first {}", suggestions: "none"},
-			message:  messageOfFrankAlone,
+			post:     postOfFrankAlone,
 		},
 		{
-			name:    "a limited member's token, the use first",
-			use:     personalUseOf,
-			want:    sessionRecord{row: "ALPHA personal carol {ALPHA}", ties: "dave ALPHA - -", suggestions: "none"},
-			message: messageInAlpha,
+			name: "a limited member's token, the use first",
+			use:  personalUseOf,
+			want: sessionRecord{row: "ALPHA personal carol {ALPHA}", ties: "dave ALPHA - -", suggestions: "none"},
+			post: postInAlpha,
 		},
 		{
 			name:     "a token of no project, the tie first",
 			use:      unplacedUseOf,
 			tieFirst: true,
 			want:     sessionRecord{row: "- - - {}", ties: "dave - session:a token of no project, the tie first {}", suggestions: "none"},
-			message:  messageOfFrankAlone,
+			post:     postOfFrankAlone,
 		},
 		{
-			name:    "a token of no project, the use first",
-			use:     unplacedUseOf,
-			want:    sessionRecord{row: "- - carol {}", ties: "dave - session:a token of no project, the use first {person:carol}", suggestions: "none"},
-			message: messageOfFrankAndCarol,
+			name: "a token of no project, the use first",
+			use:  unplacedUseOf,
+			want: sessionRecord{row: "- - carol {}", ties: "dave - session:a token of no project, the use first {person:carol}", suggestions: "none"},
+			post: postOfFrankAndCarol,
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -197,7 +199,7 @@ func TestASecondPersonTiedBesideAFirstUseHoldsTheSessionsKeys(t *testing.T) {
 			second.commit(t, ctx)
 
 			requireSession(t, ctx, database, row.name, row.want)
-			requireMessageTo(t, ctx, database, row.name, row.message)
+			requirePostTo(t, ctx, database, row.name, row.post)
 		})
 	}
 	requireOtherSessionsUnchanged(t, ctx, database)
@@ -441,12 +443,10 @@ func rowsNamingSession(t *testing.T, ctx context.Context, q Queryer, session str
 	return ties, suggestions
 }
 
-func requireMessageTo(t *testing.T, ctx context.Context, database *Store, session, want string) {
+func requirePostTo(t *testing.T, ctx context.Context, database *Store, session, want string) {
 	t.Helper()
-	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `insert into messages
-		(id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
-		values (gen_random_uuid(), null, '{"kind":"user","id":"frank"}', 'Is this still running?', 'session:' || $1::text, null, null, null, null, now())
-		returning to_jsonb(messages)`, session), want)
+	requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `insert into comments (author, body, direct_session_id)
+		values ('{"kind":"user","id":"frank"}', 'Is this still running?', $1) returning to_jsonb(comments)`, session), want)
 }
 
 func brokerUseOf(session string) SessionUse {

@@ -228,7 +228,7 @@ func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore
 	people := map[[2]string]struct{}{}
 	addPeople := func(made []graphstore.Node) {
 		for _, node := range made {
-			key := [2]string{node.Kind, node.ID}
+			key := [2]string{node.Type.Kind(), node.ID}
 			if _, held := people[key]; held {
 				continue
 			}
@@ -248,7 +248,7 @@ func (r *seedRun) askStoreWrite(batch []askRow) ([]graphstore.Node, []graphstore
 		if !fits || ask.State == asks.StateOpen {
 			continue
 		}
-		change := asks.Recorded(ask.State, row.answer, row.resolution)
+		change := asks.Change{State: ask.State, Answer: row.answer, Resolution: row.resolution}
 		change.Who, change.At, change.Event = seedAuthor, ask.CreatedAt, r.askOpenedEventID(row.index)
 		answerers, answerFacts, err := asks.AnswerFacts(ask.ID, change, nil, nil)
 		if err != nil {
@@ -380,21 +380,9 @@ func (r *seedRun) drawComment(comment commentPlan) (body, beforeEdit string, anc
 }
 
 func (r *seedRun) writeComments(ctx context.Context) error {
-	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
-	if err != nil {
-		return err
-	}
-	columns := "id, issue_key, artifact_id, author, body, anchor, reply_to, resolved, created_at, ask_id, replies_to_block, edited_at"
-	parameters := "$1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, $10, $11, $12"
-	next := 13
-	if hasAnswers {
-		columns += ", answers"
-		parameters += fmt.Sprintf(", $%d", next)
-		next++
-	}
-	columns += ", node_kind, node_address"
-	parameters += fmt.Sprintf(", $%d, $%d", next, next+1)
-	insert := "insert into comments (" + columns + ") values (" + parameters + ")"
+	const insert = `insert into comments (id, issue_key, artifact_id, author, body, anchor, reply_to, resolved, created_at, ask_id,
+			replies_to_block, edited_at, answers, node_kind, node_address)
+		values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15)`
 	author, err := json.Marshal(seedAuthor)
 	if err != nil {
 		return fmt.Errorf("encode the comments' author: %w", err)
@@ -456,13 +444,8 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if comment.Edited {
 				editedAt = new(comment.CreatedAt.Add(time.Hour))
 			}
-			arguments := []any{comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
-				comment.CreatedAt, askID, repliesTo, editedAt}
-			if hasAnswers {
-				arguments = append(arguments, answers)
-			}
-			arguments = append(arguments, graphstore.KindComment, comment.ID)
-			batch.Queue("comment "+comment.ID, insert, arguments...)
+			batch.Queue("comment "+comment.ID, insert, comment.ID, issueKey, artifactID, author, body, anchor, replyTo, index%5 == 0,
+				comment.CreatedAt, askID, repliesTo, editedAt, answers, graphstore.KindComment, comment.ID)
 			located := text.ExtractAt(body, seedOrigins)
 			if comment.Edited {
 				if err := flush(index); err != nil {
@@ -550,17 +533,8 @@ func (r *seedRun) drawMessage(message messagePlan) (body, beforeReindex string) 
 }
 
 func (r *seedRun) writeMessages(ctx context.Context) error {
-	hasAnswers, err := r.hasColumn(ctx, "comments", "answers")
-	if err != nil {
-		return err
-	}
-	columns := "id, issue_key, author, body, reply_to, replies_to_block, created_at, node_kind, node_address"
-	parameters := "$1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9"
-	if hasAnswers {
-		columns += ", answers"
-		parameters += ", $10"
-	}
-	insert := "insert into comments (" + columns + ") values (" + parameters + ")"
+	const insert = `insert into comments (id, issue_key, author, body, reply_to, replies_to_block, created_at, node_kind, node_address, answers)
+		values ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10)`
 	author, err := json.Marshal(seedAuthor)
 	if err != nil {
 		return fmt.Errorf("encode the thread posts' author: %w", err)
@@ -593,12 +567,8 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 				node := "comment/" + r.plan.messages[post.RepliesTo].ID + "#b1"
 				repliesTo = &node
 			}
-			arguments := []any{post.ID, r.plan.issues[post.Issue].Key, author, body, replyTo, repliesTo, post.CreatedAt,
-				graphstore.KindComment, post.ID}
-			if hasAnswers {
-				arguments = append(arguments, replyTo)
-			}
-			batch.Queue("thread post "+post.ID, insert, arguments...)
+			batch.Queue("thread post "+post.ID, insert, post.ID, r.plan.issues[post.Issue].Key, author, body, replyTo, repliesTo,
+				post.CreatedAt, graphstore.KindComment, post.ID, replyTo)
 			located := text.ExtractAt(body, seedOrigins)
 			indexedBody, indexedLocated := body, located
 			if post.Reindexed {

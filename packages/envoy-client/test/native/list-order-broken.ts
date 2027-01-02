@@ -117,7 +117,7 @@ export const BROKEN: readonly BrokenList[] = [
       "the list is judged",
       "the records of the session are restored",
       ...BEAT,
-      "five seconds pass",
+      "ten seconds pass",
       "the list is asked once more",
       "the list is answered",
     ],

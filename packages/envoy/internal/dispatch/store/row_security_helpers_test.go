@@ -63,6 +63,11 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 		}
 	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if event, owed := contentSeedEvents[table.name]; owed {
+			if _, err := tx.Exec(ctx, event); err != nil {
+				return fmt.Errorf("seed the event behind %s: %w", table.name, err)
+			}
+		}
 		for i, values := range rows {
 			row := maps.Clone(values)
 			if row == nil {
@@ -86,8 +91,14 @@ func seedContentTable(t *testing.T, ctx context.Context, conn *pgx.Conn, table *
 	})
 }
 
+var contentSeedEvents = map[string]string{
+	"comment_thread_follows": `insert into events (issue_key, type, actor, payload, notify, seq)
+		select issue_key, 'thread.follower_added', '{"kind":"user","id":"carol"}', jsonb_build_object('comment_id', id, 'session_id', 'catalog-session'), false,
+			(select max(seq) + 1 from events) from comments where id = (select id from comments order by id limit 1)`,
+}
+
 func (l RowSecurityList) fillStatement(name string) (string, error) {
-	return l.keyStatement(name, l.fillRows(name), false)
+	return l.keyStatement(name, l.fillRows(name))
 }
 
 func openKeyedStore(t *testing.T, materialized ...string) (*Store, RowSecurityList) {
@@ -216,26 +227,11 @@ func changeRow(t *testing.T, database *Store, statement string, args ...any) {
 	}
 }
 
-// messagesAlone stops what the bridge and the search do with a message, for a test of the keys of the message tables
-// themselves: some name a person or a role on no issue, of which no server makes a message and no comment can be made.
-func messagesAlone(t *testing.T, database *Store) {
-	t.Helper()
-	changeRow(t, database, `alter table messages disable trigger write_comment_of_message;
-		alter table post_body_history disable trigger write_comment_history_of_message;
-		alter table item_person_mentions disable trigger write_comment_person_of_message;
-		alter table message_deliveries disable trigger write_comment_attempt_of_message;
-		alter table user_agent_thread_dismissed disable trigger write_comment_dismissal_of_message;
-		alter table message_send_request_keys disable trigger write_comment_send_key_of_message;
-		alter table going_request_posts disable trigger write_comment_source_of_message;
-		alter table ask_rewrites disable trigger name_question_comment_of_message;
-		alter table search_items disable trigger search_items_no_message`)
-}
-
 func beginKeyFills(t *testing.T, database *Store) {
 	t.Helper()
-	tables := []string{"message_deliveries", "comment_deliveries"}
+	tables := []string{"comment_deliveries"}
 	for name, class := range RowSecurityClasses {
-		if class.Writer {
+		if class.Writer && !slices.Contains(messageTables, name) {
 			tables = append(tables, name)
 		}
 	}
@@ -268,15 +264,23 @@ func requireFilled(t *testing.T, database *Store, table string, want int) {
 	}
 }
 
-func plantReplyToAnOldMessage(t *testing.T, database *Store, beside func()) {
+func placeSession(t *testing.T, database *Store, session string, project any) {
 	t.Helper()
-	plant(t, database, "messages", map[string]any{"id": firstKeysOne, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "an old question",
+	contentExec(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys, used_without_list_by)
+		values ($1, $2, case when $2::text is not null then true end, '{}', '{}')
+		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, session, project)
+}
+
+func plantReplyToAnOldPost(t *testing.T, database *Store, beside func()) {
+	t.Helper()
+	placeSession(t, database, "reader", "SEEDA")
+	plant(t, database, "comments", map[string]any{"id": firstKeysOne, "direct_session_id": "reader", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "an old question",
 		"created_at": "2026-01-01T00:01:00Z"})
-	changeRow(t, database, `insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_quote)
-		values ($1, 'KEYCASE-1', $2::jsonb, 'a reply', 'session:reader', $3, 'old question')`, firstKeysTwo, firstKeysCarol, firstKeysOne)
+	changeRow(t, database, `insert into comments (id, direct_session_id, author, body, reply_to, replies_to_quote)
+		values ($1, 'reader', $2::jsonb, 'a reply', $3, 'old question')`, firstKeysTwo, firstKeysCarol, firstKeysOne)
 	beside()
-	changeRow(t, database, `update messages set body = 'an old question, edited', edited_at = now() where id = $1`, firstKeysOne)
-	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from messages t where id = $1`, firstKeysTwo),
+	changeRow(t, database, `update comments set body = 'an old question, edited', edited_at = now() where id = $1`, firstKeysOne)
+	requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from comments t where id = $1`, firstKeysTwo),
 		`{"project_key":"SEEDA", "target_project_keys":null}`)
 }
 
@@ -330,30 +334,30 @@ func firstKeysPairs() []firstKeysPair {
 			changeNext: question(firstKeysTwo),
 		},
 		{
-			name: replyDeletionPair, table: "messages", filled: 1, rows: 2,
+			name: replyDeletionPair, table: "comments", filled: 1, rows: 2,
 			plant: func(t *testing.T, database *Store) {
-				plantReplyToAnOldMessage(t, database, func() {
-					changeRow(t, database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', 'reader', 'pending')`, firstKeysTwo)
+				plantReplyToAnOldPost(t, database, func() {
+					changeRow(t, database, `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ($1, 'session:reader', 1, 'steer', 'reader', 'pending')`, firstKeysTwo)
 				})
 			},
-			otherHolds: firstKeysStatement{`select 1 from message_deliveries where message_id = $1 and attempt = 1 for update`, []any{firstKeysTwo}},
-			change: firstKeysStatement{`update messages set body = '', deleted_at = now(), deleted_by = $2 where id = $1`,
+			otherHolds: firstKeysStatement{`select 1 from comment_deliveries where comment_id = $1 and attempt = 1 for update`, []any{firstKeysTwo}},
+			change: firstKeysStatement{`update comments set body = '', deleted_at = now(), deleted_by = $2 where id = $1`,
 				[]any{firstKeysTwo, firstKeysCarol}},
-			otherWrites: firstKeysStatement{`update message_deliveries set claimed_at = now() where message_id = $1 and attempt = 1`, []any{firstKeysTwo}},
-			changeNext:  firstKeysStatement{`update message_deliveries set state = 'failed', error = 'deleted', claimed_at = now() where message_id = $1 and state = 'pending'`, []any{firstKeysTwo}},
+			otherWrites: firstKeysStatement{`update comment_deliveries set claimed_at = now() where comment_id = $1 and attempt = 1`, []any{firstKeysTwo}},
+			changeNext:  firstKeysStatement{`update comment_deliveries set state = 'failed', error = 'deleted', claimed_at = now() where comment_id = $1 and state = 'pending'`, []any{firstKeysTwo}},
 		},
 		{
-			name: replyFramePair, table: "messages", onTheWay: []string{"going_request_posts", "going_request_sources"}, filled: 1, rows: 2,
+			name: replyFramePair, table: "comments", onTheWay: []string{"going_request_posts", "going_request_sources"}, filled: 1, rows: 2,
 			plant: func(t *testing.T, database *Store) {
-				plantReplyToAnOldMessage(t, database, func() {
+				plantReplyToAnOldPost(t, database, func() {
 					facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1, $2::jsonb, 'SEEDA', 'question', now() + interval '1 hour')`, firstKeysThree, firstKeysCarol)
-					changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'message', $2)`, firstKeysThree, firstKeysTwo)
-					changeRow(t, database, `insert into going_request_posts (request_id, message_id) values ($1, $2)`, firstKeysThree, firstKeysTwo)
+					changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'comment', $2)`, firstKeysThree, firstKeysTwo)
+					changeRow(t, database, `insert into going_request_posts (request_id, comment_id) values ($1, $2)`, firstKeysThree, firstKeysTwo)
 				})
 			},
 			change:      firstKeysStatement{`select 1 from going_requests where id = $1 for key share`, []any{firstKeysThree}},
-			otherWrites: firstKeysStatement{`update messages set body = 'a reply, edited', edited_at = now() where id = $1`, []any{firstKeysTwo}},
-			changeNext: firstKeysStatement{`insert into going_events (request_id, sequence, name, data) values ($1, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`,
+			otherWrites: firstKeysStatement{`update comments set body = 'a reply, edited', edited_at = now() where id = $1`, []any{firstKeysTwo}},
+			changeNext: firstKeysStatement{`insert into going_events (request_id, sequence, name, data) values ($1, 1, 'item', jsonb_build_object('kind', 'comment', 'id', $2::text))`,
 				[]any{firstKeysThree, firstKeysTwo}},
 		},
 	}

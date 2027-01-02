@@ -24,30 +24,27 @@ type manyChildren struct {
 }
 
 var manyChildrenCases = []manyChildren{
-	{"replies on an issue", "messages", 1000,
-		`insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'words')`,
-		`insert into messages (issue_key, author, body, in_reply_to) select 'KEYCASE-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid`,
-		[]string{"messages"}},
-	{"replies that quote", "messages", 1000,
-		`insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'words')`,
-		`insert into messages (issue_key, author, body, in_reply_to, replies_to_quote) select 'KEYCASE-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid, 'words'`,
-		[]string{"messages"}},
-	{"replies in a direct thread", "messages", 1000,
-		`insert into messages (id, target, author, body) values ($1, 'person:dave', '{"kind":"user","id":"carol"}', 'words')`,
-		`insert into messages (target, author, body, in_reply_to) select 'person:carol', '{"kind":"user","id":"erin"}', 'reply', $1::uuid`,
-		[]string{"messages"}},
 	{"replies to a comment", "comments", 1500,
 		`insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'words')`,
 		`insert into comments (issue_key, author, body, reply_to) select 'KEYCASE-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid`,
+		[]string{"comments"}},
+	{"replies that quote", "comments", 1000,
+		`with reader as (insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('reader', 'SEEDA', true, '{}'))
+			insert into comments (id, direct_session_id, author, body) values ($1, 'reader', '{"kind":"user","id":"carol"}', 'words')`,
+		`insert into comments (direct_session_id, author, body, reply_to, replies_to_quote) select 'reader', '{"kind":"user","id":"dave"}', 'reply', $1::uuid, 'words'`,
+		[]string{"comments"}},
+	{"replies in a direct thread", "comments", 1000,
+		`insert into comments (id, direct_session_id, author, body) values ($1, 'reader', '{"kind":"user","id":"carol"}', 'words')`,
+		`insert into comments (direct_session_id, author, body, reply_to) select 'reader', '{"kind":"user","id":"erin"}', 'reply', $1::uuid`,
 		[]string{"comments"}},
 	{"comments under a question", "asks", 1000,
 		`insert into asks (id, issue_key, author, question) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'words')`,
 		`insert into comments (issue_key, author, body, ask_id) select 'KEYCASE-1', '{"kind":"user","id":"dave"}', 'reply', $1::uuid`,
 		[]string{"asks", "comments"}},
-	{"messages of a broadcast", "broadcasts", 200,
+	{"posts of a broadcast", "broadcasts", 200,
 		`insert into broadcasts (id, author, body, delivery) values ($1, '{"kind":"user","id":"carol"}', 'words', 'queue')`,
-		`insert into messages (target, author, body, broadcast_id) select 'session:reader-' || n, '{"kind":"user","id":"carol"}', 'words', $1::uuid`,
-		[]string{"messages", "broadcasts"}},
+		`insert into comments (direct_session_id, author, body, broadcast_id, broadcast_position) select 'reader-' || n, '{"kind":"user","id":"carol"}', 'words', $1::uuid, n`,
+		[]string{"comments", "broadcasts"}},
 	{"posts of a Going request", "going_requests", 200,
 		`insert into going_requests (id, author, project, words, ends_at) values ($1, '{"kind":"user","id":"carol"}', 'SEEDA', 'words', now())`,
 		`with post as (insert into comments (issue_key, author, body) select 'KEYCASE-1', '{"kind":"user","id":"dave"}', 'words' from generate_series(1, 200) returning id)
@@ -150,13 +147,13 @@ func TestTheKeyFillCarriesKeysInPagesThatFitItsLimit(t *testing.T) {
 	fillClock(t, database)
 	seedContentProjects(t, database)
 	quoting.store(t, database, true)
-	changeRow(t, database, `update messages set project_key = project_key where in_reply_to is not null`)
+	changeRow(t, database, `update comments set project_key = project_key where reply_to is not null`)
 	changeRow(t, database, fmt.Sprintf(`create function slow_reply() returns trigger language plpgsql as $$
 		begin
 			perform pg_sleep(%f);
 			return new;
 		end $$;
-		create trigger slow_reply before update on messages for each row when (old.in_reply_to is not null) execute function slow_reply()`, limit.Seconds()/share))
+		create trigger slow_reply before update on comments for each row when (old.reply_to is not null) execute function slow_reply()`, limit.Seconds()/share))
 	if err := database.fillKeys(t.Context(), discardLog, classes, quoting.fills()); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +187,7 @@ func TestTheKeyFillWaitsForARowThatAnotherTransactionHolds(t *testing.T) {
 		filled     bool
 	}{
 		{"where the walk reaches it", `id = $1`, false},
-		{"where the fill carries keys to it", `in_reply_to = $1`, true},
+		{"where the fill carries keys to it", `reply_to = $1`, true},
 	} {
 		t.Run(each.name, func(t *testing.T) {
 			t.Parallel()
@@ -207,7 +204,7 @@ func TestTheKeyFillWaitsForARowThatAnotherTransactionHolds(t *testing.T) {
 			fills := replies.fills()
 			fills[0].around = func(ctx context.Context, batch func() (bool, error)) (bool, error) {
 				if waited && held == 0 {
-					tag, err := holder.Exec(ctx, `select from messages where `+each.held+` and (owner is not null) = $2 for update`, manySource, each.filled)
+					tag, err := holder.Exec(ctx, `select from comments where `+each.held+` and (owner is not null) = $2 for update`, manySource, each.filled)
 					if err != nil {
 						return false, err
 					}
@@ -240,9 +237,9 @@ func TestTheKeyFillWaitsForARowThatAnotherTransactionHolds(t *testing.T) {
 	}
 }
 
-// Without the two conditions on the rows that a message passes its keys on to, one message carries all of its replies. Each
-// change of a message waits, so that together they outlast the fill's transaction however fast the stamps are.
-func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
+// Without the two conditions on the rows that a post passes its keys on to, one post carries all of its replies. Each
+// change of a post waits, so that together they outlast the fill's transaction however fast the stamps are.
+func TestTheKeyFillStopsAtAPostThatCarriesItsReplies(t *testing.T) {
 	t.Parallel()
 	replies := manyChildrenCases[2]
 	for _, childrenFirst := range []bool{false, true} {
@@ -254,12 +251,12 @@ func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 				fillClock(t, database)
 				seedContentProjects(t, database)
 				replies.store(t, database, childrenFirst)
-				changeRow(t, database, fmt.Sprintf(`create function slow_message() returns trigger language plpgsql as $$
+				changeRow(t, database, fmt.Sprintf(`create function slow_post() returns trigger language plpgsql as $$
 					begin
 						perform pg_sleep(%f);
 						return null;
 					end $$;
-					create trigger slow_message after update on messages for each row execute function slow_message()`,
+					create trigger slow_post after update on comments for each row execute function slow_post()`,
 					2*limit.Seconds()/float64(replies.children)))
 				if carries {
 					carryReplies(t, database)
@@ -267,13 +264,13 @@ func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 				err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, replies.fills())
 				if !carries {
 					if err != nil {
-						t.Fatalf("the fill of messages that each change alone: %v", err)
+						t.Fatalf("the fill of posts that each change alone: %v", err)
 					}
 					requireRowSecurityExpectedKeys(t, database, replies.tables)
 					return
 				}
-				if err == nil || !strings.Contains(err.Error(), "fill the keys of messages: one row of messages") || !strings.Contains(err.Error(), manySource) {
-					t.Errorf("the fill answers %v, want an error that names the message", err)
+				if err == nil || !strings.Contains(err.Error(), "fill the keys of comments: one row of comments") || !strings.Contains(err.Error(), manySource) {
+					t.Errorf("the fill answers %v, want an error that names the post", err)
 				}
 			})
 		}
@@ -283,15 +280,15 @@ func TestTheKeyFillStopsAtAMessageThatCarriesItsReplies(t *testing.T) {
 func carryReplies(t *testing.T, database *Store) {
 	t.Helper()
 	var installed string
-	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.messages_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.comments_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
 		t.Fatal(err)
 	}
 	for _, condition := range []struct{ held, without string }{
-		{" and not (" + RowSecurityClasses.unfilledRow("messages", "p") + ")", ""},
-		{"current_setting('" + keyFillTable + "', true) is distinct from 'messages'", "true"},
+		{" and not (" + RowSecurityClasses.unfilledRow("comments", "p") + ")", ""},
+		{"current_setting('" + keyFillTable + "', true) is distinct from 'comments'", "true"},
 	} {
 		if !strings.Contains(installed, condition.held) {
-			t.Fatalf("the installed propagation of messages holds no %q to remove", condition.held)
+			t.Fatalf("the installed propagation of comments holds no %q to remove", condition.held)
 		}
 		installed = strings.ReplaceAll(installed, condition.held, condition.without)
 	}
@@ -354,7 +351,7 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 
 var oneRowAtMost = map[string]string{
 	"artifact_versions to artifacts":          "a version belongs to one document",
-	"messages to broadcasts":                  "a message belongs to one broadcast",
+	"comments to broadcasts":                  "a post belongs to one broadcast",
 	"going_request_posts to going_requests":   "a post belongs to one request",
 	"going_request_sources to going_requests": "a source belongs to one request",
 	"request_key_steps to request_keys":       "a step belongs to one keyed request",
@@ -367,9 +364,11 @@ func TestNoRowOfTheKeyFillCarriesManyOthers(t *testing.T) {
 	classes := RowSecurityClasses
 	place := map[string]int{}
 	for index, fill := range classes.keyFills() {
-		place[fill.table] = index
+		if fill.walksItsTable() {
+			place[fill.table] = index
+		}
 	}
-	installed := activePropagationTables(classes)
+	installed := slices.DeleteFunc(activePropagationTables(classes), func(table string) bool { return slices.Contains(messageTables, table) })
 	used := map[string]bool{}
 	for _, parent := range installed {
 		if !classes[parent].passesKeys() {

@@ -167,7 +167,7 @@ var sweepRoutes = map[string]sweepRoute{
 		body: map[string]any{"body": "Status?", "target": "session:s1", "delivery": "steer"},
 	},
 	"a broadcast's recipient": {
-		path:     func(string, string) string { return "/api/v1/broadcasts" },
+		path:     func(string, string) string { return "/api/v2/broadcasts" },
 		body:     map[string]any{"body": "Status?", "delivery": "steer", "session_ids": []string{"s1"}},
 		atCommit: true,
 	},
@@ -435,21 +435,26 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 		defer func() { _ = tx.Rollback(ctx) }()
 		var id string
 		if err := tx.QueryRow(ctx, `
-			insert into messages (author, body, target) values ($1, 'Status?', 'session:s1') returning id::text
+			insert into comments (direct_session_id, author, body, moved) values ('s1', $1, 'Status?', true) returning id::text
 		`, author).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s1', 'steer', 's1')
+		`, id); err != nil {
 			t.Fatal(err)
 		}
 		for number, shape := range attempts {
 			var err error
 			if shape == "-" {
 				_, err = tx.Exec(ctx, `
-					insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-					values ($1, $2, 'steer', 's1', 'pending', $3)
+					insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
+					values ($1, 'session:s1', $2, 'steer', 's1', 'pending', $3, true)
 				`, id, number+1, author)
 			} else {
 				_, err = tx.Exec(ctx, `
-					insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-					values ($1, $2, 'steer', 's1', 'pending', now() - $3::interval, now() - $4::interval, $5)
+					insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at, requested_by, queues_unknown_session)
+					values ($1, 'session:s1', $2, 'steer', 's1', 'pending', now() - $3::interval, now() - $4::interval, $5, true)
 				`, id, number+1, strings.Split(shape, "/")[0], strings.Split(shape, "/")[1], author)
 			}
 			if err != nil {
@@ -613,8 +618,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 				select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state <> 'pending'`,
 				documentMentions),
 			"attempts left pending": rig.Count(`
-				select count(*) from comment_deliveries where state = 'pending'`) + rig.Count(`
-				select count(*) from message_deliveries where state = 'pending'`),
+				select count(*) from comment_deliveries where state = 'pending'`),
 		}
 	}
 	wantSettled := map[string]int{

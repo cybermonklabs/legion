@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -82,20 +80,32 @@ func TestARoleIsProvenByAReaderAlone(t *testing.T) {
 	}
 }
 
+// keysBeforeRowSecurity are the columns with the name of a stored key that stood in the schema before row security, as
+// the migrations of commit a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7 made it. No later migration changes what stood then.
+var keysBeforeRowSecurity = strings.Fields(`
+	access_groups.owner agent_read_tokens.owner agent_tokens.owner agent_tokens.projects
+	architecture_snapshots.project_key architecture_sources.project_key artifacts.project_key
+	component_depends.project_key component_facts.project_key components.project_key core_outage_effects.project
+	core_outage_items.project definitions.project delivery_rank_project_revisions.project_key
+	embeddings.project_key events.project_key going_requests.project graph_nodes.parties graph_nodes.project_key
+	issue_component_members.project_key issue_facts.project_key issue_facts_computed.project_key
+	issue_filings.project_key issues.project_key legion_current.project legion_event_cursors.project
+	legion_event_parts.project legion_observations.project legion_reads.project legion_settings.project
+	meaning_vectors.project_key near_copy_checks.project_key priority_members.project_key
+	project_access.project_key project_access_changes.owner project_controllers.project_key
+	project_privacy_acks.project_key project_privacy_preparations.project_key project_rank_orders.project_key
+	project_role_holder_marks.project_key projects.owner question_project_revisions.project_key
+	related_checks.project_key repo_projects.project route_roster_session_projects.projects
+	search_items.project_key search_term_stats.project_key search_term_totals.project_key
+	search_text_versions.project_key session_projects.project_key session_reached_projects.project_key
+	spec_check_results.project_key spec_check_run_reads.project_key spec_sources.project_key
+	user_threads.project_key word_questions.project writing_check_events.project`)
+
 // TestTheKeysTakenAwayAreThoseThatTheReleaseAdds holds TakeKeysAway to columns that the schema before row security
 // lacks. A column that it has holds what the release before wrote, and an emptied one would be no state of production.
 func TestTheKeysTakenAwayAreThoseThatTheReleaseAdds(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	rows, err := OpenBeforeVersionForm(t).Pool.Query(ctx, `select table_name || '.' || column_name from information_schema.columns where table_schema = 'public'`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	tables, err := emptiedKeys(ctx, Open(t).Pool)
+	tables, err := emptiedKeys(context.Background(), Open(t).Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,16 +116,16 @@ func TestTheKeysTakenAwayAreThoseThatTheReleaseAdds(t *testing.T) {
 		}
 	}
 	for _, column := range emptied {
-		if slices.Contains(before, column) {
+		if slices.Contains(keysBeforeRowSecurity, column) {
 			t.Errorf("%s stands in the schema before row security, so TakeKeysAway may not empty it (keysHeldBefore)", column)
 		}
 	}
 	for table, column := range keysHeldBefore {
-		if !slices.Contains(before, table+"."+column) {
+		if !slices.Contains(keysBeforeRowSecurity, table+"."+column) {
 			t.Errorf("keysHeldBefore names %s.%s, which the schema before row security lacks", table, column)
 		}
 	}
-	for _, column := range []string{"comments.project_key", "messages.writer_project", "messages.recipient_decided", "search_records.maker_key"} {
+	for _, column := range []string{"comments.project_key", "comments.writer_project", "comments.recipient_decided", "search_records.maker_key"} {
 		if !slices.Contains(emptied, column) {
 			t.Errorf("TakeKeysAway leaves %s, a key of this release", column)
 		}

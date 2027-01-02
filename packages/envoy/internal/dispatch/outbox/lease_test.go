@@ -1801,7 +1801,7 @@ func TestAConnectionChangeBeforeTheWatchersFirstWaitWakesTheOutbox(t *testing.T)
 	t.Parallel()
 	publisher := &lateWatcher{first: make(chan struct{}), next: make(chan struct{})}
 	change := sync.OnceFunc(func() { close(publisher.first) })
-	outbox := New(Deps{Publisher: publisher, Broker: events.NewBroker(), Listen: func(ctx context.Context) (*pgx.Conn, error) {
+	outbox := New(Deps{Store: storetest.Open(t), Publisher: publisher, Broker: events.NewBroker(), Listen: func(ctx context.Context) (*pgx.Conn, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}})

@@ -365,7 +365,7 @@ var scopeSourcesQuery = `
 		select k.id from asks k ` + askScopeJoin + `
 		where (coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = $1
 		       or k.artifact_id = $1
-		       or k.issue_key in (select issue_key from spec))
+		       or k.issue_key = (select issue_key from spec))
 		  and ` + askScope + ` = $1
 	),
 	scoped_comments(id) as (

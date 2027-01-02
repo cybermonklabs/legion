@@ -249,6 +249,62 @@ export type Ask = Omit<
   readonly rewrite?: TextRewrite;
 };
 
+export type AskComparisonReason =
+  | "time"
+  | "unread"
+  | "search"
+  | "model"
+  | "private"
+  | "off"
+  | "unrecorded";
+
+export const AskComparisonMatchSchema = /* @__PURE__ */ lazySchema("AskComparisonMatchSchema", () =>
+  z.object({
+    ask: z.string(),
+    issue_key: z.string().nullable(),
+    href: z.string(),
+    question: z.string(),
+    chosen: z.array(z.string()),
+    written: z.string().nullable(),
+    answered_at: z.string(),
+    answered_by: z.object({
+      user: z.string(),
+      act: z
+        .object({
+          session: z.string().optional(),
+          token_name: z.string().optional(),
+          agent: z.string().optional(),
+        })
+        .optional(),
+    }),
+    other_person: z.boolean(),
+  })
+);
+
+export type AskComparisonMatch = z.output<typeof AskComparisonMatchSchema>;
+
+export const AskVerdictSchema = /* @__PURE__ */ lazySchema("AskVerdictSchema", () =>
+  z.union([
+    z.object({ id: z.string(), outcome: z.literal("passed") }),
+    z.object({ id: z.string(), outcome: z.literal("not_made"), reason: z.string() }),
+    z.object({
+      id: z.string(),
+      outcome: z.literal("refused"),
+      would_go_to: z.string().optional(),
+      matches: z.array(AskComparisonMatchSchema).min(1),
+    }),
+  ])
+);
+
+export type AskVerdict = z.output<typeof AskVerdictSchema>;
+
+export interface ComparedAsk {
+  readonly comparison?:
+    | { readonly id: string; readonly outcome: "passed" }
+    | { readonly id: string; readonly outcome: "not_made"; readonly reason: string }
+    | { readonly id: string; readonly outcome: "forced"; readonly refusal_unknown?: true };
+}
+
 export interface AskReach extends IssueRouteReach {
   readonly claimant: string | null;
   readonly route: string | null;

@@ -1,4 +1,24 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  Anchor,
+  ApprovalGateLine,
+  Artifact,
+  ArtifactVersionText,
+  Ask,
+  AskAnchorArtifact,
+  AskRead,
+  Comment,
+  DisplayTree,
+  InboxRow,
+  IssueDetails,
+  Message,
+  MessageRead,
+  MyReplyRow,
+  MyReplyThreadRow,
+  Version,
+} from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -7,7 +27,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import {
   agentRow as agentCommentRow,
@@ -41,26 +60,6 @@ import {
   myInboxKey,
 } from "../../api/queries";
 import { APP_QUERY_DEFAULTS } from "../../api/query-client";
-import type {
-  Agent,
-  Anchor,
-  ApprovalGateLine,
-  Artifact,
-  ArtifactV2,
-  ArtifactVersionText,
-  Ask,
-  AskAnchorArtifact,
-  AskRead,
-  Comment,
-  DisplayTree,
-  InboxRow,
-  IssueDetails,
-  Message,
-  MessageRead,
-  MyReplyRow,
-  MyReplyThreadRow,
-  Version,
-} from "../../api/types";
 import { FRAME_WAIT_MS } from "../../components/after-components";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
@@ -995,10 +994,9 @@ function expectNoApprovalState(container: HTMLElement): void {
 }
 
 function expectWaitingState(item: HTMLElement, label: string, readOut = label): void {
-  const pill = within(item).getByText(label);
-  expect(pill).toHaveAttribute("data-request-awaits");
-  expect(pill).toHaveAttribute("title", readOut);
-  expect(pill.textContent).toBe(readOut);
+  const state = within(item).getByText(label).closest("[data-request-awaits]");
+  expect(state).toHaveAttribute("title", readOut);
+  expect(state?.textContent).toBe(readOut);
   expect(item.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 }
 
@@ -1266,7 +1264,7 @@ test("an approval of one document no gate line names keeps its state's room on t
     expect(line.querySelector("[data-inbox-approval-state]")).toBeNull();
     const room = line.querySelector<HTMLElement>(':scope > [aria-hidden="true"]');
     if (room === null) throw new Error("the line keeps no room for the state");
-    expect(room.className).toContain("rounded-full");
+    expect(room.textContent).toBe("Awaiting approval");
     expect(room.className).toContain("invisible");
     expect<HTMLElement | null>(requestDocumentsHost()).toBe(line);
 
@@ -2159,7 +2157,7 @@ function approvalReply(id: string, author: InboxRow["author"], body: string, at:
 const PERSON_REPLY = "Does the canary hold the old flag for a day?";
 const AGENT_REPLY = "It does: the flag stays on until the canary has run a full day.";
 
-test("an approval draws the replies on its ask from the row's own thread, with its reply box and no read of its own", async () => {
+test("an approval draws the replies on its ask from the row's own thread in its foot, above its reply box, with no read of its own", async () => {
   await warmMarkdownRenderer();
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
   const getAsk = spyOn(api, "getAsk").mockRejectedValue(new Error("the column read the thread"));
@@ -2202,23 +2200,25 @@ test("an approval draws the replies on its ask from the row's own thread, with i
     const question = scroller.querySelector("[data-ask-question]");
     expect(question).toHaveTextContent("Approve spec.md at version 4?");
     if (question === null) throw new Error("the card drew no question");
-    expect(await within(thread).findByText(PERSON_REPLY)).toBeDefined();
-    expect(await within(thread).findByText(AGENT_REPLY)).toBeDefined();
     const card = scroller.closest<HTMLElement>("[data-ask-card]");
     const foot = card?.querySelector<HTMLElement>(
       ":scope > [data-held-foot-slot] > [data-held-foot]"
     );
     if (foot == null) throw new Error("the card holds no foot under its scroller");
-    expect(within(foot).getByRole("textbox", { name: "Note (optional)" })).toBeDefined();
+    expect(foot.contains(thread)).toBe(true);
+    expect(scroller.contains(thread)).toBe(false);
+    const line = await within(thread).findByRole("button", { expanded: false });
+    expect(line).toHaveTextContent(AGENT_REPLY.slice(0, 20));
+    expect(within(thread).queryByText(PERSON_REPLY)).toBeNull();
+    await userEvent.setup().click(line);
+    expect(await within(thread).findByText(PERSON_REPLY)).toBeDefined();
+    expect(await within(thread).findByText(AGENT_REPLY)).toBeDefined();
+    const box = within(foot).getByRole("textbox", { name: "Note (optional)" });
     expect(within(foot).getByRole("button", { name: "Reply" })).toBeDefined();
-    expect(
-      question.compareDocumentPosition(thread) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeGreaterThan(0);
-    const drawn = await screen.findByLabelText("Document version 4");
-    expect(
-      thread.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeGreaterThan(0);
-    expect(screen.getByTestId("inbox-pane-scroller").contains(thread)).toBe(true);
+    expect(thread.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(
+      0
+    );
+    expect(await screen.findByLabelText("Document version 4")).toBeDefined();
     expect(screen.getAllByText("Approve spec.md at version 4?")).toHaveLength(1);
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
@@ -4726,7 +4726,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
   try {
     const user = userEvent.setup();
     const pane = await screen.findByTestId("inbox-pane");
-    await user.click(await within(pane).findByRole("textbox", { name: "Comment" }));
+    await user.click(await within(pane).findByRole("textbox", { name: "Reply" }));
     await user.paste("Reply meant for the first");
     await user.click(within(pane).getByRole("button", { name: "Send" }));
     await within(pane).findByText("Couldn't send — Dispatch refused the message");
@@ -4740,7 +4740,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
       })
     );
     expect(pane.querySelector('[data-inbox-thread="message-2"]')).not.toBeNull();
-    const next = within(pane).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    const next = within(pane).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     expect(next.value).toBe("");
     expect(within(pane).queryByRole("alert")).toBeNull();
     expect(within(pane).queryByTestId("agent-send-held")).toBeNull();

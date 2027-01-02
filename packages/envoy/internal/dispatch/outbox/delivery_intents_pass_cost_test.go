@@ -2,7 +2,6 @@ package outbox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -10,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -259,23 +257,13 @@ func TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce(t *testing.T
 			const session = "s-held-attempt"
 			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 			rig := newRelayRig(t, listener)
-			alice := model.Actor{Kind: "user", ID: "alice"}
 			target := "session:" + session
-			author, err := json.Marshal(alice)
-			if err != nil {
-				t.Fatalf("encode the message's author: %v", err)
-			}
-
-			message := uuid.NewString()
+			message := seedMovedMessage(t, rig.database, new(relayIssue), "A message another sender holds.", target)
 			if _, err := rig.database.Pool.Exec(ctx, `
-				insert into messages (id, issue_key, author, body, target) values ($1, $2, $3, $4, $5)
-			`, message, relayIssue, author, "A message another sender holds.", target); err != nil {
-				t.Fatalf("seed the message: %v", err)
-			}
-			if _, err := rig.database.Pool.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, claimed_at)
-				values ($1, 1, 'steer', $2, 'pending', $3, now())
-			`, message, session, author); err != nil {
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, claimed_at,
+				                                queues_unknown_session)
+				values ($1, $2, 1, 'steer', $3, 'pending', '{"kind":"user","id":"alice"}', now(), true)
+			`, message, target, session); err != nil {
 				t.Fatalf("seed the attempt the other sender holds: %v", err)
 			}
 			if _, err := rig.database.Pool.Exec(ctx, `
@@ -329,9 +317,9 @@ func TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce(t *testing.T
 			var next, lapse time.Time
 			if err := rig.database.Pool.QueryRow(ctx, `
 				select (select next_attempt_at from delivery_intents where post_id = $1),
-				       (select claimed_at + `+model.DeliveryClaimLapseInterval+` from message_deliveries
-				        where message_id = $2 and attempt = 1)
-			`, message, message).Scan(&next, &lapse); err != nil {
+				       (select claimed_at + `+model.DeliveryClaimLapseInterval+` from comment_deliveries
+				        where comment_id = $1 and attempt = 1)
+			`, message).Scan(&next, &lapse); err != nil {
 				t.Fatalf("read the intent's next try and the other sender's claim lapse: %v", err)
 			}
 			if !next.Equal(lapse) {

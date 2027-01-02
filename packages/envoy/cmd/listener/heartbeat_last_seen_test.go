@@ -209,8 +209,8 @@ func lastSeenRowReaped(t *testing.T) {
 	requireLastSeen(t, c.a, s, last, "while the session is gone and its entry stands")
 	c.reap(t, s)
 	requireLastSeen(t, c.cold(t), s, last, "after the reap, on a listener opened after it")
-	c.clock.Advance(max(session.LastSeenMemory, c.a.harness.sessions.TTL()) + time.Millisecond)
-	if remembered := c.a.harness.sessions.LastSeen(t.Context(), s.id); remembered != 0 {
+	c.clock.Set(last.Add(c.a.harness.sessions.LastSeenWindow() + time.Millisecond))
+	if remembered := c.a.harness.sessions.LastSeenEntry(t.Context(), s.id).UpdatedAt; remembered != 0 {
 		t.Fatalf("the first listener still remembers the heartbeat of %s at %d past its memory of it; the row needs the memory lapsed", s.id, remembered)
 	}
 	requireLastSeen(t, c.a, s, last, "after the reap, on the first listener once its memory of the heartbeat lapsed")
@@ -227,7 +227,7 @@ func lastSeenRowCleanStop(t *testing.T) {
 	if !c.a.deps.consumers.deletes.wait(testwait.Context(t)) {
 		t.Fatalf("the consumer delete after the clean stop of %s did not end", s.id)
 	}
-	if remembered := c.a.harness.sessions.LastSeen(t.Context(), s.id); remembered != last.UnixMilli() {
+	if remembered := c.a.harness.sessions.LastSeenEntry(t.Context(), s.id).UpdatedAt; remembered != last.UnixMilli() {
 		t.Fatalf("after the stop the listener remembers the heartbeat of %s at %d, want its last heartbeat %d", s.id, remembered, last.UnixMilli())
 	}
 	requireLastSeen(t, c.a, s, stopped, "after a clean stop later than the last heartbeat")
@@ -306,7 +306,7 @@ func TestUnchangedHeartbeatsRecordTheLastSeenTimeOfTheirWrite(t *testing.T) {
 		got := logs.String()
 		return strings.Contains(got, "session last-seen not recorded") && strings.Contains(got, context.DeadlineExceeded.Error())
 	}
-	seen, sessionRows := openLastSeenBucket(t)
+	seen, sessionRows := openLastSeenBucket(t, testnats.URL(t))
 	c.a.harness.sessions.SetLastSeenBucket(seen)
 	s := newCauseSession(t, "last_seen_unchanged", "notifications.team.last-seen")
 	written := func() int64 {

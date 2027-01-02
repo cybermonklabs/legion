@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -204,7 +205,7 @@ func TestTheCheckRowsAgreeWithTheirGoCode(t *testing.T) {
 		{"deploys_commit_sha_check", commitIDRows("commit_sha")},
 		{"github_read_attempts_cause_fits", causeLengthRows()},
 		{"handoffs_phase_check", handoffPhaseRows()},
-		{"message_deliveries_command_outcome_check", commandOutcomeRows()},
+		{"comment_deliveries_command_outcome_check", commandOutcomeRows()},
 		{"projects_key_check", projectKeyRows()},
 		{"spec_check_results_commit_sha_check", commitIDRows("commit_sha")},
 		{"spec_check_results_attempt_check", ciRunNumberRows("attempt")},
@@ -217,6 +218,7 @@ func TestTheCheckRowsAgreeWithTheirGoCode(t *testing.T) {
 		{"browser_principals_issuer_check", principalIssuerRows()},
 		{"browser_principals_subject_check", principalSubjectRows()},
 		{"github_connections_check1", principalRows()},
+		{"writing_check_events_outcome_check", storetest.StringCheckRows("outcome", func(outcome string) bool { return outcome != "unknown" }, "findings", store.WritingCheckRewriteRequested, "unknown")},
 	} {
 		t.Run(check.constraint, func(t *testing.T) {
 			storetest.HoldCheckRows(t, db, check.constraint, check.rows)

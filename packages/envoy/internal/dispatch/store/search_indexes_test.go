@@ -295,12 +295,17 @@ func TestFilteredPassIndexesCurrentSQLHoldsOnlyWhileEachPassIndexIsBuilt(t *test
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { builder.Close(context.Background()) })
-	if _, err := builder.Exec(ctx, "set statement_timeout = '200ms'"); err != nil {
-		t.Fatal(err)
+	stopped := make(chan error, 1)
+	go func() {
+		_, err := builder.Exec(ctx, "create index concurrently "+invalid+" on search_items (project_key, kind, written_at)")
+		stopped <- err
+	}()
+	waiting := awaitIndexBuildPhase(t, store, invalid, "waiting for writers before build")
+	if _, err := store.Pool.Exec(ctx, "select pg_cancel_backend($1)", waiting); err != nil {
+		t.Fatalf("cancel the build that waits for the writer: %v", err)
 	}
-	_, err = builder.Exec(ctx, "create index concurrently "+invalid+" on search_items (project_key, kind, written_at)")
-	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		t.Fatalf("the build while a writer holds search_items answered %v; want a statement timeout (57014)", err)
+	if err := testwait.Receive(t, "the cancelled build", stopped); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the build that was cancelled behind the writer answered %v; want 57014", err)
 	}
 	if err := holding.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -432,7 +437,7 @@ func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
 		t.Fatalf("the build over a search_items that holds a row: %v", err)
 	}
 	bm25 := []string{"search_items_name_bm25_issue", "search_items_name_bm25_document", "search_items_name_bm25",
-		"search_items_bm25_ask", "search_items_bm25_message", "search_items_bm25_issue", "search_items_bm25_comment",
+		"search_items_bm25_ask", "search_items_bm25_issue", "search_items_bm25_comment",
 		"search_items_bm25_document", "search_items_bm25"}
 	lines := loggedLines(after, searchIndexBM25RepackLine)
 	var named []string
@@ -726,7 +731,14 @@ func TestASearchIndexBuildKeepsItsWatchOnTheStoresOwnBounds(t *testing.T) {
 
 func TestABoundedSearchIndexBuildUnlockEndsOnItsClock(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	built, err := boundedUnlockAnswer(t, openTestStore(t), "build", (*Store).BuildSearchIndexes)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "was not freed") {
+		t.Fatalf("the build answered %+v, %v; want the returned unlock deadline and the key not freed", built, err)
+	}
+}
+
+func boundedUnlockAnswer[T any](t *testing.T, database *Store, what string, run func(*Store, context.Context) (T, error)) (T, error) {
+	t.Helper()
 	gate := &holdSearchIndexUnlock{started: make(chan context.Context, 1), release: make(chan struct{})}
 	traced := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = gate
@@ -734,34 +746,32 @@ func TestABoundedSearchIndexBuildUnlockEndsOnItsClock(t *testing.T) {
 	defer close(gate.release)
 	fake := clocktest.New(time.Unix(0, 0))
 	type answer struct {
-		built []SearchIndexBuildResult
+		value T
 		err   error
 	}
 	done := make(chan answer, 1)
 	go func() {
-		built, err := boundedCopy(traced, fake, time.Minute, 2*time.Minute).BuildSearchIndexes(testwait.Context(t))
-		done <- answer{built, err}
+		value, err := run(boundedCopy(traced, fake, time.Minute, 2*time.Minute), testwait.Context(t))
+		done <- answer{value, err}
 	}()
-	unlock := testwait.Receive(t, "the build to send its advisory unlock", gate.started)
+	unlock := testwait.Receive(t, "the "+what+" to send its advisory unlock", gate.started)
 	armed := fake.Armed()
 	if len(armed) != 1 {
-		t.Fatalf("the unlock has no single timeout on the build's clock: %v", armed)
+		t.Fatalf("the %s unlock has no single timeout on its clock: %v", what, armed)
 	}
 	cut := armed[0]
 	fake.Set(cut.Add(-time.Nanosecond))
 	if err := unlock.Err(); err != nil {
-		t.Fatalf("the unlock ended before its clock reached the cut: %v", err)
+		t.Fatalf("the %s unlock ended before its clock reached the cut: %v", what, err)
 	}
 	select {
 	case got := <-done:
-		t.Fatalf("the build returned before its unlock's cut: %+v, %v", got.built, got.err)
+		t.Fatalf("the %s returned before its unlock's cut: %+v, %v", what, got.value, got.err)
 	default:
 	}
 	fake.Set(cut)
-	got := testwait.Receive(t, "the build to return its timed-out unlock", done)
-	if !errors.Is(got.err, context.DeadlineExceeded) || !strings.Contains(got.err.Error(), "was not freed") {
-		t.Fatalf("the build answered %+v, %v; want the returned unlock deadline and the key not freed", got.built, got.err)
-	}
+	got := testwait.Receive(t, "the "+what+" to return its timed-out unlock", done)
+	return got.value, got.err
 }
 
 type holdSearchIndexUnlock struct {

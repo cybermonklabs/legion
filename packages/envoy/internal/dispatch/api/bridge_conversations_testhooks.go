@@ -22,10 +22,6 @@ var ServerCommentListAnswerForTest = func(s *server, ctx context.Context, who mo
 	return conversationkit.Of(s.Server).CommentListAnswer(ctx, who, owner, filter, name, trees, basis)
 }
 
-var ServerCreateBroadcastForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 core.RecoveryHandle[core.BroadcastRecovery]) {
-	(&conversations.Server{Server: s.Server}).CreateBroadcast(arg0, arg1, arg2)
-}
-
 func ServerEscapeNoticePartiesForTest(v *server) *func(string) string { return &v.EscapeNoticeParties }
 
 var ServerKeyedRunLimitForTest = func(s *server) time.Duration {

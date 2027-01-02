@@ -4,7 +4,18 @@ package store
 
 import "fmt"
 
-func rowSecurityGoingLocks(classes RowSecurityList) (string, error) {
+func rowSecurityGoingLocksSQL(classes RowSecurityList) (string, error) {
+	return rowSecurityGoingLocks(classes, true)
+}
+
+func rowSecurityGoingLocks(classes RowSecurityList, guarded bool) (string, error) {
+	posts := `select input_request_id as request_id, post.id as comment_id from unnest(comment_ids || message_ids) as post(id)`
+	if classes["going_request_posts"].readsMessage() {
+		posts = `select input_request_id as request_id, post.id as comment_id, null::uuid as message_id
+from unnest(comment_ids) as post(id)
+union all
+select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)`
+	}
 	body, err := rowSecurityLockBody(classes, []RowSecurityLockInput{
 		{
 			Table: "going_request_sources",
@@ -13,12 +24,9 @@ from unnest(source_kinds, source_ids) as source(kind, item_id)`,
 		},
 		{
 			Table: "going_request_posts",
-			Rows: `select input_request_id as request_id, post.id as comment_id, null::uuid as message_id
-from unnest(comment_ids) as post(id)
-union all
-select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)`,
+			Rows:  posts,
 		},
-	}, false)
+	}, guarded)
 	if err != nil {
 		return "", err
 	}

@@ -129,11 +129,11 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 		returning id::text
 	`)
 	issueMessage := insertScopeRow(t, tx, "issue message", `
-		insert into messages (issue_key, author, body) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello')
+		insert into comments (issue_key, author, body, moved) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello', true)
 		returning id::text
 	`)
 	directMessage := insertScopeRow(t, tx, "direct message", `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'hello', 'session:s1')
+		insert into comments (author, body, direct_session_id, moved) values ('{"kind":"user","id":"alice"}', 'hello', 's1', true)
 		returning id::text
 	`)
 
@@ -216,8 +216,8 @@ func insertScopeComment(t *testing.T, tx pgx.Tx, comment scopeComment) string {
 func insertScopeMessage(t *testing.T, tx pgx.Tx, issueKey string) string {
 	t.Helper()
 	return insertScopeRow(t, tx, "message", `
-		insert into messages (issue_key, author, body, target)
-		values (nullif($1, ''), '{"kind":"user","id":"alice"}', 'hello', case when $1 = '' then 'session:s1' end)
+		insert into comments (issue_key, author, body, direct_session_id, moved)
+		values (nullif($1, ''), '{"kind":"user","id":"alice"}', 'hello', case when $1 = '' then 's1' end, true)
 		returning id::text
 	`, issueKey)
 }
@@ -885,7 +885,9 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 		"```\n"+copiedFrom("unclosed", source))
 	insertScopeVersion(t, tx, handbook, 1, ":::ask{#rule}\nWhich?\n:::\n")
 
-	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
+	issueAsk := func(id string) text.Ref {
+		return text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+id, text.Origins{}))[0]
+	}
 	for doc, want := range map[string]map[string]text.Ref{
 		spec: {
 			"q1":        issueAsk(q1),
@@ -896,7 +898,7 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 			"noteblock": issueAsk(source),
 		},
 		record:   nil,
-		handbook: {"rule": text.Extract("dispatch://ACME/artifact/handbook/ask/"+projectQuestion, text.Origins{})[0]},
+		handbook: {"rule": text.Refs(text.ExtractAt("dispatch://ACME/artifact/handbook/ask/"+projectQuestion, text.Origins{}))[0]},
 	} {
 		got := readQuestionMap(t, ctx, tx, model.Actor{}, doc)
 		if len(got) != len(want) || (len(want) > 0 && !reflect.DeepEqual(got, want)) {
@@ -924,8 +926,8 @@ func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
 
 	got := readQuestionMap(t, ctx, tx, model.Actor{}, spec)
 	want := map[string]text.Ref{
-		"q1":  text.Extract("dispatch://ACME-1/ask/"+shortcut, text.Origins{})[0],
-		"q 2": text.Extract("dispatch://ACME-1/ask/"+quoted, text.Origins{})[0],
+		"q1":  text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+shortcut, text.Origins{}))[0],
+		"q 2": text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+quoted, text.Origins{}))[0],
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("question map of the spec = %#v; want %#v", got, want)
@@ -992,7 +994,9 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 		newDocument = "00000000-0000-4000-8000-0000000000d1"
 	)
 	issueKey := "ACME-1"
-	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
+	issueAsk := func(id string) text.Ref {
+		return text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+id, text.Origins{}))[0]
+	}
 	for _, row := range []struct {
 		name       string
 		queued     queuedDocument
@@ -1067,7 +1071,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 		_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 1, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, TypedFacts{})
 		for _, block := range []string{"c", "d"} {
 			write.Tuples = append(write.Tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.TupleCopiedFrom,
+				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.LinkCopiedFrom,
 				ToKind: graphstore.KindAsk, ToID: first, At: record.at, Who: alice, Asserted: true,
 			}})
 		}
@@ -1075,7 +1079,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 	}, record.event)
 
 	ref := func(ask string) text.Ref {
-		return text.Extract("dispatch://"+document.issue+"/ask/"+ask, text.Origins{})[0]
+		return text.Refs(text.ExtractAt("dispatch://"+document.issue+"/ask/"+ask, text.Origins{}))[0]
 	}
 	for _, read := range []struct {
 		name string

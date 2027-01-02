@@ -140,7 +140,7 @@ func TestAnOlderBuildsNotePostedAgainAfterACrashIsOneMessage(t *testing.T) {
 		t.Fatalf("T-1 holds the system messages %+v once the note's hour ended, want one", posted)
 	}
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update outbox_role_undelivered_notes set posted_at = null, message_id = null, comment_id = null where role = $1
+		update outbox_role_undelivered_notes set posted_at = null, comment_id = null where role = $1
 	`, role); err != nil {
 		t.Fatalf("undo the note's mark, as a crash before it would leave it: %v", err)
 	}
@@ -243,19 +243,15 @@ func TestTheRoleUndeliveredNoteIsOneCommentUnderItsWindowsID(t *testing.T) {
 	if len(posted) != 1 || posted[0].id != window.messageID() {
 		t.Fatalf("T-1 holds the system comments %+v, want one under the window's id %s", posted, window.messageID())
 	}
-	var comment, message string
+	var comment string
 	if err := rig.database.Pool.QueryRow(ctx, `
-		select coalesce(comment_id::text, ''), coalesce(message_id::text, '')
+		select coalesce(comment_id::text, '')
 		from outbox_role_undelivered_notes where event_id = $1 and role = $2 and posted_at is not null
-	`, event.ID, role).Scan(&comment, &message); err != nil {
+	`, event.ID, role).Scan(&comment); err != nil {
 		t.Fatalf("read the posted note of event %d: %v", event.ID, err)
 	}
-	if comment != posted[0].id || message != "" {
-		t.Fatalf("the note is marked posted by comment %q and message %q, want comment %s alone", comment, message, posted[0].id)
-	}
-	var messages int
-	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from messages where id = $1::uuid`, posted[0].id).Scan(&messages); err != nil || messages != 0 {
-		t.Fatalf("%d message rows hold the note (%v), want none", messages, err)
+	if comment != posted[0].id {
+		t.Fatalf("the note is marked posted by comment %q, want comment %s", comment, posted[0].id)
 	}
 
 	const subject = "notifications.dispatch.issue.TT.T-1.comment.created"

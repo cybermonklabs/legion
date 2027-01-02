@@ -300,7 +300,7 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 			message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
 			fake.Set(apitest.DatabaseClock(t, database))
 			if row.conflict {
-				(*api.ServerWriteAttemptWaitForTest(served)) = func() time.Duration { return 0 }
+				api.SetServerWriteAttemptWaitForTest(served, func() time.Duration { return 0 })
 				plantWithdrawalConflicts(t, database, 1)
 			}
 			input := conversations.AgentInterruptInputForTest{TurnID: turn}
@@ -562,6 +562,93 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			}
 			if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want {
 				t.Fatalf("withdrawal events = %+v, want exactly one naming attempt 1: %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestTwoStopsAtOnceWithdrawTheAttemptOfEachPress(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		late bool
+	}{
+		{name: "the second in time"},
+		{name: "the second late", late: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			uri, conn, seeds := agentstreamtest.Hub(t, apitest.InterruptTestSession)
+			control := stopControlSubscription(t, uri, seeds[apitest.InterruptTestSession])
+			fake := clocktest.New(time.Now())
+			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				AgentStream: agentstream.NewNATS(conn), Clock: fake, EnvoyURL: apitest.WithdrawalListenerURL(t), Relay: true,
+			})
+			message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+			defer func() {
+				fake.Set(fake.Now().Add(conversations.StopAnswerWaitForTest + conversations.LateStopAnswerWindowForTest))
+			}()
+			type pressedStop struct {
+				deadline time.Time
+				asked    *natsgo.Msg
+				response *httptest.ResponseRecorder
+				returned chan struct{}
+			}
+			press := func(turn string) pressedStop {
+				fake.Set(fake.Now().Add(time.Millisecond))
+				stop := pressedStop{
+					deadline: fake.Now().Add(conversations.StopAnswerWaitForTest),
+					response: httptest.NewRecorder(), returned: make(chan struct{}),
+				}
+				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: turn}, "alice")
+				go func() {
+					defer close(stop.returned)
+					handler.ServeHTTP(stop.response, request)
+				}()
+				var err error
+				if stop.asked, err = control.NextMsgWithContext(testwait.Context(t)); err != nil {
+					t.Fatalf("the session did not receive the Stop of %s: %v", turn, err)
+				}
+				awaitStopPressRead(t, fake, stop.deadline)
+				return stop
+			}
+			withdrew := []byte(`{"v":1,"outcome":"stopped","withdrawn":["` + message.ID + `"]}`)
+
+			first := press("first-turn")
+			if retry := apitest.RetryDelivery(t, handler, message.ID, "steer", "alice"); retry.Code != http.StatusCreated {
+				t.Fatalf("retry between the presses = %d %s, want 201", retry.Code, retry.Body)
+			}
+			second := press("second-turn")
+
+			if err := first.asked.Respond(withdrew); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Receive(t, "the first Stop's answer", first.returned)
+			testserver.ExpectInterrupt(t, first.response, "first-turn", agentstream.Stopped, []string{message.ID}, "")
+			if row.late {
+				fake.Set(second.deadline)
+				testwait.Receive(t, "the second Stop's refusal before its answer", second.returned)
+				expectStopRefusal(t, second.response, apicode.AgentNoAnswer, "The turn may still stop.")
+			}
+			if err := second.asked.Respond(withdrew); err != nil {
+				t.Fatal(err)
+			}
+			if !row.late {
+				testwait.Receive(t, "the second Stop's answer", second.returned)
+				testserver.ExpectInterrupt(t, second.response, "second-turn", agentstream.Stopped, []string{message.ID}, "")
+			}
+			awaitStopWork(t, served)
+
+			for _, attempt := range readWithdrawnMessage(t, handler, message.ID).Deliveries {
+				if attempt.WithdrawnAt == nil {
+					t.Errorf("attempt %d after both Stops = %+v, want it withdrawn", attempt.Attempt, attempt)
+				}
+			}
+			var withdrawn []string
+			for _, event := range withdrawalEvents(t, database) {
+				withdrawn = append(withdrawn, fmt.Sprintf("attempt %d by %s", event.Payload.Attempt, event.Payload.TurnID))
+			}
+			if want := []string{"attempt 1 by first-turn", "attempt 2 by second-turn"}; !slices.Equal(withdrawn, want) {
+				t.Errorf("the two Stops recorded %q, want %q", withdrawn, want)
 			}
 		})
 	}
@@ -1170,6 +1257,132 @@ func TestAReadAtACutCarriesAWithdrawalOnlyFromItsTime(t *testing.T) {
 	}
 }
 
+func TestAKeyedStopRecoversWithdrawalsAfterItsCommitFails(t *testing.T) {
+	t.Parallel()
+	for name, invocation := range map[string]string{"under a plain key": "", "as a step of an invocation": "recover-withdrawal"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			keyedStopRecoversWithdrawals(t, invocation)
+		})
+	}
+}
+
+func keyedStopRecoversWithdrawals(t *testing.T, invocation string) {
+	t.Helper()
+	stream := agentstream.NewMemory()
+	var stops atomic.Int32
+	source := apitest.InterruptSource{Source: stream, Answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
+		if stops.Add(1) > 1 {
+			return agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`), nil
+		}
+		return stream.Interrupt(ctx, reply, session, turn)
+	}}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID, "\x00", "not-a-message-id", message.ID)
+	key := uuid.NewString()
+	token := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
+	send := func(step store.BeforeCommit) *httptest.ResponseRecorder {
+		body := conversations.AgentInterruptInputForTest{TurnID: "recover-withdrawal"}
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, body, "alice")
+		if step != nil {
+			request = apitest.BrokerRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, body, "Bearer "+token, "")
+		}
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		if invocation != "" {
+			request.Header.Set(contracts.DispatchInvocationIDHeader, invocation)
+			request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+		}
+		if step != nil {
+			request = request.WithContext(store.WithBeforeRequestWriteCommit(request.Context(), step))
+		}
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		return answer
+	}
+	refusedCommit := false
+	first := send(func(ctx context.Context, tx pgx.Tx) error {
+		if refusedCommit {
+			return nil
+		}
+		var writesWithdrawal bool
+		if err := tx.QueryRow(ctx, `
+			select exists (
+				select 1 from pg_locks
+				where pid = pg_backend_pid() and relation = 'comment_deliveries'::regclass
+				  and mode = 'RowExclusiveLock'
+			)`).Scan(&writesWithdrawal); err != nil {
+			return err
+		}
+		if !writesWithdrawal {
+			return nil
+		}
+		refusedCommit = true
+		return errors.New("refuse the withdrawal commit once")
+	})
+	if first.Code < http.StatusInternalServerError || !refusedCommit {
+		t.Fatalf("failed withdrawal commit answered %d %s, commit refused %t", first.Code, first.Body, refusedCommit)
+	}
+	if got := withdrawalEvents(t, database); len(got) != 0 {
+		t.Fatalf("failed withdrawal commit left events %+v", got)
+	}
+	if got := readWithdrawnMessage(t, handler, message.ID).Deliveries; len(got) != 1 || got[0].WithdrawnAt != nil {
+		t.Fatalf("failed withdrawal commit left attempts %+v", got)
+	}
+	testserver.ExpectInterrupt(t, send(nil), "recover-withdrawal", agentstream.Stopped, []string{message.ID}, "")
+	want := model.CommentWithdrawnEventPayload{CommentID: message.ID, Attempt: 1, SessionID: apitest.InterruptTestSession, Target: "session:" + apitest.InterruptTestSession, TurnID: "recover-withdrawal", DirectSessionID: apitest.InterruptTestSession}
+	if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want || got[0].Actor.Kind != "user" || got[0].Actor.ID != "alice" {
+		t.Fatalf("recovered withdrawal events %+v, want one quiet withdrawal %+v by alice", got, want)
+	} else if act := got[0].Actor.Act; act == nil || act.TokenID == "" {
+		t.Errorf("the recovered withdrawal is by %+v, want alice's token, which pressed the stop", got[0].Actor)
+	}
+	testserver.ExpectInterrupt(t, send(nil), "recover-withdrawal", agentstream.Stopped, []string{message.ID}, "")
+	if got := withdrawalEvents(t, database); len(got) != 1 {
+		t.Fatalf("replayed stop left %d withdrawal events, want one", len(got))
+	}
+	var stored string
+	if err := database.Pool.QueryRow(t.Context(), `select idempotency_key from request_keys where recovery ? 'withdrawn'`).Scan(&stored); err != nil {
+		t.Fatalf("read the key that keeps the withdrawals: %v", err)
+	}
+	apitest.LoseAnswer(t, database, stored)
+	apitest.SeedExec(t, database, "a later attempt that the same session took", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+		select comment_id, target, 2, delivery, session_id, 'queued', created_at from comment_deliveries where comment_id = $1 and attempt = 1
+	`, message.ID)
+	testserver.ExpectInterrupt(t, send(nil), "recover-withdrawal", agentstream.Stopped, []string{message.ID}, "")
+	for _, attempt := range readWithdrawnMessage(t, handler, message.ID).Deliveries {
+		if (attempt.WithdrawnAt != nil) != (attempt.Attempt == 1) {
+			t.Errorf("the replay of a saved stop left the attempt %+v, want the first withdrawn and no other", attempt)
+		}
+	}
+	stopsBeforeInvalid := stops.Load()
+	invalid := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{}, "alice")
+	refused := httptest.NewRecorder()
+	handler.ServeHTTP(refused, invalid)
+	if refused.Code < http.StatusBadRequest || stops.Load() != stopsBeforeInvalid {
+		t.Fatalf("invalid turn answered %d and made %d stop calls", refused.Code, stops.Load()-stopsBeforeInvalid)
+	}
+	awaitStopWork(t, served)
+}
+
+func TestAKeyedStopRecordsItsWithdrawalsWhereItsKeyCannotKeepThem(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t)})
+	message := testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)
+	apitest.SetStopped(t, stream, apitest.InterruptTestSession, message.ID)
+	apitest.RefuseKeptWithdrawals(t, database)
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "turn"}, "alice")
+	request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	answer := httptest.NewRecorder()
+	handler.ServeHTTP(answer, request)
+	testserver.ExpectInterrupt(t, answer, "turn", agentstream.Stopped, []string{message.ID}, "")
+	if got := withdrawalEvents(t, database); len(got) != 1 {
+		t.Errorf("the stop left %d withdrawal events, want one", len(got))
+	}
+	awaitStopWork(t, served)
+}
+
 func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	t.Parallel()
 	client, disconnect := context.WithCancel(t.Context())
@@ -1448,11 +1661,10 @@ func TestAStopThatWasSentIsNotSentAgain(t *testing.T) {
 	for _, form := range []struct {
 		name, version string
 		headers       map[string]string
-		keepsPoint    int64
 	}{
-		{"without a key", "v1", nil, 0},
-		{"with a key", "v2", map[string]string{contracts.IdempotencyKeyHeader: "stop"}, 0},
-		{"under an invocation", "v2", stopUnderAnInvocation, 1},
+		{"without a key", "v1", nil},
+		{"with a key", "v2", map[string]string{contracts.IdempotencyKeyHeader: "stop"}},
+		{"under an invocation", "v2", stopUnderAnInvocation},
 	} {
 		for _, record := range []struct {
 			name                             string
@@ -1501,20 +1713,15 @@ func TestAStopThatWasSentIsNotSentAgain(t *testing.T) {
 				if form.headers == nil {
 					return
 				}
-				refused := record.status != http.StatusOK
-				keeps, sent := int64(0), []string{"turn"}
-				if refused {
-					keeps, sent = form.keepsPoint, []string{"turn", "turn"}
-				}
-				if kept := apitest.CountRows(t, database, `select count(*) from request_keys where recovery ? 'outside'`); kept != keeps {
-					t.Errorf("%d keys keep the point outside the database, want %d", kept, keeps)
+				if kept := apitest.CountRows(t, database, `select count(*) from request_keys where recovery ? 'withdrawn' and not recovery ? 'outside'`); kept != 1 {
+					t.Errorf("%d keys keep what the stop withdrew, want 1", kept)
 				}
 				repeat := stopWith(t, handler, form.version, form.headers)
-				if repeat.Code != http.StatusOK || apitest.Replayed(repeat) == refused {
-					t.Errorf("the repeat answered %d %s, replayed %t, want 200, replayed %t", repeat.Code, repeat.Body.String(), apitest.Replayed(repeat), !refused)
+				if repeat.Code != http.StatusOK || !apitest.Replayed(repeat) {
+					t.Errorf("the repeat answered %d %s, replayed %t, want 200, replayed", repeat.Code, repeat.Body.String(), apitest.Replayed(repeat))
 				}
-				if again := stream.Interrupts(apitest.InterruptTestSession); !slices.Equal(again, sent) {
-					t.Errorf("after the repeat the session was asked to stop %v, want %v", again, sent)
+				if sent := stream.Interrupts(apitest.InterruptTestSession); !slices.Equal(sent, []string{"turn"}) {
+					t.Errorf("after the repeat the session was asked to stop %v, want once", sent)
 				}
 				requireRecorded("after the repeat", 1)
 			})

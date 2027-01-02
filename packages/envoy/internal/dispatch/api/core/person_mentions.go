@@ -14,13 +14,6 @@ type IssueMessageResponse struct {
 	People        []string `json:"people,omitempty"`
 }
 
-func PersonMentionRefusal(unknown *string) error {
-	if unknown != nil {
-		return Errorf(apicode.MentionInput, "person %q has not signed in", *unknown)
-	}
-	return nil
-}
-
 func VisiblePersonMentions(ctx context.Context, q Queryer, write threads.Write, people, explicit []string) ([]string, error) {
 	viewer, restricted := RestrictedPersonViewer(ctx)
 	if !restricted || len(people) == 0 {

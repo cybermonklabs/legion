@@ -283,7 +283,11 @@ function waitingOf(
     replies: undefined,
     viewer,
   })
-    .map((item) => `${item.kind}:${item.id}`)
+    .map((item) =>
+      item.kind === "decision"
+        ? `decision:${item.decision.document?.block_id}`
+        : `${item.kind}:${item.id}`
+    )
     .sort();
 }
 

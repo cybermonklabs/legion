@@ -15,35 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestExpertPressSeedOnTheSchemaBeforeTheBlockTextViews(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `drop view document_block_history, document_block_text_store`); err != nil {
-		t.Fatalf("drop the views that 20261228084004 and 20261229010500 make: %v", err)
-	}
-	var stdout, stderr bytes.Buffer
-	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database),
-		"--profile", "expert-press", "--scale", "0.001", "--no-migrate"}, &stdout, &stderr); code != 0 {
-		t.Fatalf("expert-press seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
-	}
-	var texts int
-	var views []string
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from document_block_texts),
-		       (select coalesce(array_agg(table_name::text order by table_name), '{}') from information_schema.views
-		         where table_name in ('document_block_history', 'document_block_text_store'))
-	`).Scan(&texts, &views); err != nil {
-		t.Fatalf("read what the seed left: %v", err)
-	}
-	if texts == 0 {
-		t.Error("the seed wrote no block text")
-	}
-	if len(views) != 0 {
-		t.Errorf("the seed left %v, so the migration that makes each would fail on this database", views)
-	}
-}
-
 func TestExpertPressSeedProfile(t *testing.T) {
 	t.Parallel()
 	const scale = 0.001
@@ -78,19 +49,15 @@ func TestExpertPressSeedProfile(t *testing.T) {
 		}
 		ids, issueKeys, threads = append(ids, post.ID), append(issueKeys, plan.issues[post.Issue].Key), append(threads, thread)
 	}
-	var messages, threadPosts int
+	var threadPosts int
 	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from messages),
-		       (select count(*) from comments c
-		          join unnest($1::uuid[], $2::text[], $3::uuid[]) as p (id, issue_key, thread) on p.id = c.id
-		         where c.issue_key = p.issue_key and c.artifact_id is null and c.ask_id is null
-		           and c.reply_to is not distinct from p.thread
-		           and exists (select 1 from graph_nodes n where n.kind = 'comment' and n.id = c.id::text))
-	`, ids, issueKeys, threads).Scan(&messages, &threadPosts); err != nil {
+		select count(*) from comments c
+		  join unnest($1::uuid[], $2::text[], $3::uuid[]) as p (id, issue_key, thread) on p.id = c.id
+		 where c.issue_key = p.issue_key and c.artifact_id is null and c.ask_id is null
+		   and c.reply_to is not distinct from p.thread
+		   and exists (select 1 from graph_nodes n where n.kind = 'comment' and n.id = c.id::text)
+	`, ids, issueKeys, threads).Scan(&threadPosts); err != nil {
 		t.Fatal(err)
-	}
-	if messages != 0 {
-		t.Errorf("the seed wrote %d messages rows, want none: it writes every post of an issue thread as an issue comment", messages)
 	}
 	if len(plan.messages) != 35 || threadPosts != len(plan.messages) {
 		t.Errorf("%d of the plan's %d thread posts are issue comments in their threads with their nodes, want all of 35",

@@ -1,4 +1,4 @@
-import type { Actor } from "../../../api/types";
+import type { Actor } from "@legion/contracts";
 import { isDaemon } from "../../dashboard/unread-replies";
 import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";

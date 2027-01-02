@@ -94,9 +94,12 @@ func (f *answersFixture) writeEvent(e recipientsEvent) {
 		refused = f.encode(e.refused)
 	}
 	f.exec(`
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at, published_at,
-		                    published_destinations, refused_destinations)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		with written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8)
+			returning id
+		)
+		insert into event_delivery_state (id, published_at, published_destinations, refused_destinations) select id, $9::timestamptz, $10::text[], $11::jsonb from written
 	`, e.owner.issueKey, e.owner.artifactID, seq, e.eventType, f.encode(e.actor), f.encode(e.payload), e.actor.Kind == "user",
 		e.at, e.publishedAt, destinations, refused)
 }
@@ -374,10 +377,11 @@ func TestAMessageStaysListedThroughARetryInAnotherMode(t *testing.T) {
 		}},
 	}
 	openAttempt := func(message *writtenMessage, attempt int, mode string, at time.Time) {
+		f.mentionTarget(message, mode)
 		f.exec(`
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
-			values ($1, $2, $3, $4, 'pending', $5)
-		`, message.ID, attempt, mode, answersReader, at)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+			values ($1, $2, $3, $4, $5, 'pending', $6)
+		`, message.ID, target, attempt, mode, answersReader, at)
 		f.exec(`
 			insert into delivery_intents (post_kind, post_id, target, attempt, event_id, addressee, reason, delivery, dedupe_id, created_at)
 			select 'message', $1::uuid, $2, $3, e.id, $4, 'direct', $5, $1::text || ':' || $5, $6
@@ -393,7 +397,7 @@ func TestAMessageStaysListedThroughARetryInAnotherMode(t *testing.T) {
 		openAttempt(message, 1, mode, start)
 		for n, r := range tc.receipts {
 			at := start.Add(time.Duration(n+1) * time.Second)
-			f.exec(`update message_deliveries set state = $3, error = nullif($4, '') where message_id = $1 and attempt = $2`,
+			f.exec(`update comment_deliveries set state = $3, error = nullif($4, '') where comment_id = $1 and attempt = $2`,
 				message.ID, r.attempt, r.state, r.error)
 			f.event(message.owner, "message.delivery", relay, model.MessageDeliveryEventPayload{
 				MessageID: message.ID, Attempt: r.attempt, Delivery: mode, SessionID: answersReader, State: r.state, Error: r.error,

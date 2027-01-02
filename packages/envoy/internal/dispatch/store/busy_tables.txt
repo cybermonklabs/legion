@@ -5,6 +5,8 @@
 # the lower of two samplings of production, 3 minutes each, on 28 December 2026. A name that ends in * is every table that
 # begins so, and was not sampled: the merge bot and the merge window were off. document_version_totals is newer than the
 # samplings: each edit of a document that no room holds reads it.
+# The message tables are gone. They keep their lines because the files of 20261229080408 and later take their numbers from
+# the places in this list.
 # legion_fences is younger than the samplings. Each write of a Legion daemon reads it before its commit.
 pull_request_window_*
 merge_window_*

@@ -43,7 +43,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveAsksNearInMeaning(
 	document := testserver.CreateProjectDocument(t, handler, project, "harbour-notes.md",
 		"# Harbour notes\n\nThe beacon tide table for the north harbour is out.\n")
 	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The beacon tide table is posted at the quay.")
-	const asks = searchkit.SearchDefaultLimitForTest + 5
+	const asks = searchkit.SearchDefaultLimit + 5
 	for n := range asks {
 		id := apitest.CreateSearchAsk(t, handler, issue.Key, fmt.Sprintf("Who logs harbour watch %d?", n))
 		apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+id, apitest.AngledVector(0.85, 10+n))
@@ -63,7 +63,7 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveAsksNearInMeaning(
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
 	askHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "ask/") })
-	if len(askHits) < searchkit.SearchDefaultLimitForTest-3 {
+	if len(askHits) < searchkit.SearchDefaultLimit-3 {
 		t.Fatalf("the page %v holds %d asks, want the rest of the page but one, so the asks' meaning decides nothing", hits, len(askHits))
 	}
 	if got := ownWindowItemPositions(hits, items); !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
@@ -154,13 +154,13 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['s' || n]
 		from generate_series(1, $3::int) n
-	`, first, embedder.Identity(), searchkit.SearchOwnWindowCommentWindowsForTest-1); err != nil || written.RowsAffected() != searchkit.SearchOwnWindowCommentWindowsForTest-1 {
-		t.Fatalf("give the first comment %d more windows: %v", searchkit.SearchOwnWindowCommentWindowsForTest-1, err)
+	`, first, embedder.Identity(), searchkit.SearchOwnWindowCommentWindows-1); err != nil || written.RowsAffected() != searchkit.SearchOwnWindowCommentWindows-1 {
+		t.Fatalf("give the first comment %d more windows: %v", searchkit.SearchOwnWindowCommentWindows-1, err)
 	}
 	var windows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = $1`,
-		"comment/"+first).Scan(&windows); err != nil || windows != searchkit.SearchOwnWindowCommentWindowsForTest {
-		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, searchkit.SearchOwnWindowCommentWindowsForTest)
+		"comment/"+first).Scan(&windows); err != nil || windows != searchkit.SearchOwnWindowCommentWindows {
+		t.Fatalf("the first comment holds %d windows (%v), want the budget's %d", windows, err, searchkit.SearchOwnWindowCommentWindows)
 	}
 
 	page := apitest.SearchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
@@ -339,7 +339,7 @@ func TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget(t *testing.T) {
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'document_block', $1 || '#hidden' || n, 'A window of the private block', md5('hidden' || n), md5('hidden' || n),
 		       (select model from embeddings where kind = 'document_block' and split_part(id, '#', 1) = $1 limit 1), array[$2::text]
-		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, searchkit.SearchOwnWindowDocumentWindowsForTest)
+		from generate_series(1, $3::int) n`, fixture.SpecID, apitest.PrivateBlockID, searchkit.SearchOwnWindowDocumentWindows)
 	reader, author := privateDocumentHit(t, fixture, "bob"), privateDocumentHit(t, fixture, "alice")
 	apitest.SeedExec(t, fixture.Database, "remove the hidden windows", `delete from embeddings
 		where kind = 'document_block' and split_part(id, '#', 1) = $1 and split_part(id, '#', 2) like 'hidden%'`, fixture.SpecID)

@@ -22,9 +22,8 @@ Do not pin a lens finding: it has no revision number to pin.
 A block reference in a message's form takes no pin either (`400 INVALID_REFERENCE` on a route, no reference in text, `parseBlock` in `text/refs.go`): to pin a block of a message, cite it as its comment's, `dispatch://KEY/comment/<id>#b-<id>@v<N>`.
 A link that names a message's block, `message/<uuid>#<id>` under the kind `message_block`, reads as the comment's block of the same id, answered under the address it was asked by (`loadMovedPostBlockNodes`, `refs/item_block_nodes.go`).
 An edge that starts at a message or at one of its blocks is its comment's edge again, which a read answers from the comment, and an edge that ends at either is the comment's or its block's (`releaseOneEdge` and `movedPostEnds`, `refs/graph.go`).
+The search upkeep deletes the rows of `refs` that start at a message ([Backfills](/legion/dispatch/server/backfills/)), since the comment has its own.
 Every stored message is a comment with the same id, so `rebuild-refs` reads it as that comment, whose references come from its own text.
 
 Leave `default_query_exec_mode` out of the server's `DATABASE_URL`, or set it to `cache_statement`, pgx's default: under any other mode, the Referenced by count (`GET /api/v2/reference-row-count`) is planned again on every request, not once for each connection.
-
-Before applying migration `0032_refs_provenance`, repair each `anchor.artifact_id` in asks or comments that is not a bare UUID with its four hyphens: the migration refuses it.
 

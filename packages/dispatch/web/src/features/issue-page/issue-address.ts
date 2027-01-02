@@ -1,7 +1,7 @@
 import type { Ask, Comment } from "@legion/contracts";
-import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
+import { addressBlock, addressPreset } from "./address-preset";
 import { historyIds } from "./agents-only";
 import type { TreeNode } from "./issue-tree";
 import type { Preset } from "./page-words";
@@ -26,16 +26,6 @@ export interface IssueAddress {
   readonly task?: string | undefined;
   readonly version: number | undefined;
 }
-
-const ROUTE_PRESETS: Readonly<Record<string, Preset>> = {
-  conversation: "conversation",
-  dashboard: "dashboard",
-  decisions: "decisions",
-  plan: "plan",
-  spec: "spec",
-  threads: "threads",
-  verification: "verification",
-};
 
 export function presetPath(key: string, preset: Preset): string {
   return buildIssuePath({ key, kind: preset });
@@ -84,8 +74,7 @@ export function issueAddress(
 ): IssueAddress {
   const query = new URLSearchParams(search);
   const item = itemFromSearch(search);
-  const itemRoute = route.kind === "ask" || route.kind === "comment" || route.kind === "message";
-  const block = hash.startsWith("#b-") && !itemRoute ? decodeBlockId(hash.slice(3)) : undefined;
+  const block = addressBlock(route, hash);
   const named: AddressTarget | undefined =
     block === undefined
       ? routeTarget(route, specSlug)
@@ -104,11 +93,6 @@ export function issueAddress(
         ? { id: item.id, kind: "item" }
         : named
       : { id: documentItem.id, kind: "item" };
-  const preset =
-    ROUTE_PRESETS[route.kind] ??
-    (route.kind === "issue" && target === undefined && filter === ""
-      ? "dashboard"
-      : "conversation");
   return {
     document: outlineItem
       ? undefined
@@ -118,7 +102,7 @@ export function issueAddress(
     documentItem,
     filter,
     nodeMenu: route.kind === "artifacts",
-    preset,
+    preset: addressPreset(route, search, hash),
     record: route.kind === "threads" ? route.record : undefined,
     target: task === undefined ? target : undefined,
     ...(task === undefined ? {} : { task }),

@@ -200,8 +200,6 @@ with q as not materialized (select websearch_to_tsquery('english', $1) as tsq,
         case v.kind
           when 'comment' then (select c.deleted_at from public.comments c
                                 where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
-          when 'message' then (select m.deleted_at from public.messages m
-                                where m.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
         end as deleted_at,
         v.search as match_search
    from public.search_text_versions v
@@ -235,12 +233,6 @@ with q as not materialized (select websearch_to_tsquery('english', $1) as tsq,
     from text_matched v
    where v.kind = 'ask' and ($2 = '' or v.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null)
      and (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) is not null
-  union all
-  select v.kind, v.id, v.r
-    from text_matched v
-   where v.kind = 'message' and ($2 = '' or v.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (v.project_key)), false), false) is not null)
-     and (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) is not null
-     and not exists (select from public.messages d where d.id = (case when v.id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (v.id)::uuid end) and d.deleted_at is not null)
 ),
 text_bounds as materialized (
   select 'comment' as kind, (
@@ -255,13 +247,6 @@ text_bounds as materialized (
              select s.r from (select w.id, w.r from text_standing w where w.kind = 'ask' order by w.r desc offset 0) s
               where /* visibility predicate: ask */(coalesce((select visible_node.visibility <> 'author' or ` + mainAt8853AsOfVisibilityAuthor + `
 		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = s.id), true) and true)
-              order by s.r desc limit $7) top) as r
-  union all
-  select 'message' as kind, (
-           select min(top.r) from (
-             select s.r from (select w.id, w.r from text_standing w where w.kind = 'message' order by w.r desc offset 0) s
-              where /* visibility predicate: message */(coalesce((select visible_node.visibility <> 'author' or ` + mainAt8853AsOfVisibilityAuthor + `
-		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = s.id), true) and true)
               order by s.r desc limit $7) top) as r
 ),
 text_candidates as materialized (
@@ -278,11 +263,6 @@ text_posts as materialized (
     from text_candidates w
     join public.asks k on k.id = w.id
    where w.kind = 'ask'
-  union all
-  select w.kind, m.id, m.issue_key, null::uuid, m.created_at, w.r
-    from text_candidates w
-    join public.messages m on m.id = w.id
-   where w.kind = 'message'
 ),
 `
 	mainAt8853AsOfTextIssues = `text_issues as materialized (
@@ -776,8 +756,6 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
           when 'ask' then (select x.text from ask_block_texts x
                                  where x.ask_id = r.id::uuid and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
-          when 'message' then (select x.excerpt from message_blocks x
-                                 where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
      where /* visibility predicate: every kind */(coalesce((select visible_node.visibility <> 'author' or (case when (case when visible_node.kind = 'block' and (visible_node.id like 'lens/%') then 'lens_block' else visible_node.kind end) in ('interaction') then coalesce((coalesce(visible_node.made_by->>'id', '') <> '' or coalesce(visible_node.made_by->>'owner', '') <> '' or coalesce(visible_node.made_by->>'service', '') <> '') and jsonb_build_object('kind', coalesce(visible_node.made_by->>'kind', ''), 'id', coalesce(visible_node.made_by->>'id', ''), 'owner', visible_node.made_by->'owner', 'service', visible_node.made_by->'service') = ({seen}::jsonb - 'author'::text), false) else ` + mainAt8853AsOfVisibilityAuthor + ` end)

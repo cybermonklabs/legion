@@ -32,6 +32,7 @@ const (
 	servedRole     = "legion-test-planner"
 	roleHolder     = "s-role-holder"
 	keptEnvelope   = "kept-copy-envelope"
+	toTheLog       = "The details are in the server's log."
 	receiptTimeout = "The listener didn't answer within the send window; the message may already have been delivered."
 )
 
@@ -179,8 +180,8 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 		{"the comment is deleted", "comment", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
 			rig.Exec(t, `update comments set deleted_at = now() where id = $1`, post.ID)
 		}, 0},
-		{"an older build deletes the message", "message", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
-			rig.Exec(t, `update messages set deleted_at = now() where id = $1`, post.ID)
+		{"the message is deleted", "message", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
+			rig.Exec(t, `update comments set deleted_at = now() where id = $1`, post.ID)
 		}, 0},
 		{"an edit took the mention out", "comment", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
 			rig.Exec(t, `delete from comment_mentions where comment_id = $1`, post.ID)
@@ -320,8 +321,8 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"no try was answered within 72 hours of its first try. " + lookFirst},
 		{"tried by a build that did not record when", pastTheLimit(3, "envoy listener: no answer"),
-			"Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
-				"envoy listener: no answer. " + sendAgain},
+			"Dispatch did not deliver POST to the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED. " +
+				toTheLog + " " + sendAgain},
 		{"a try that may have arrived, then the limit", pastTheLimit(3, receiptTimeout),
 			"Dispatch does not know whether POST reached the role `ROLE`. The time of its first try is not known, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},

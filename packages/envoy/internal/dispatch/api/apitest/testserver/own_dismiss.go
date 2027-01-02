@@ -221,7 +221,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				f.RequireInboxThread(t, root.ID)
 				return apitest.OwnWrite{Person: "alice", RootID: root.ID, Agent: true}
 			}},
-		{Name: "broadcast copy", Site: apitest.OwnDirectPostSite, Route: "POST /api/v1/broadcasts and POST /api/v2/broadcasts",
+		{Name: "broadcast copy", Site: apitest.OwnDirectPostSite, Route: "POST /api/v2/broadcasts",
 			Drive: func(t *testing.T) apitest.OwnWrite {
 				response := apitest.PostBroadcast(t, f.Handler, map[string]any{"body": "Status?", "delivery": "btw", "session_ids": []string{"s1"}}, "alice")
 				apitest.RequireOwnWriteStatus(t, response, http.StatusCreated)
@@ -259,8 +259,6 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 		{Name: "rewrite's side question", Site: apitest.OwnDirectPostSite,
 			Route:  "PUT /api/v2/asks/{id}/rewrite, in the background run the route starts",
 			Reason: "the rewrite's run starts a thread to the asking session as Dispatch's own reviewer actor; it is no write of the person who pressed Rewrite"},
-		{Name: "previous release's Send", Site: "store/storetest/send_request_key_column.go#SendRequestKeyColumnInsert insert messages", Route: "no HTTP route (storetest)",
-			Reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
 	}
 	for _, seed := range []struct{ name, site string }{
 		{"seed's ask", "cmd/dispatch-seed/write_items.go#writeAsks insert asks"},
@@ -274,17 +272,9 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 		rows = append(rows, apitest.OwnDismissRow{Name: seed.name, Site: seed.site, Route: "no HTTP route (dispatch-seed)",
 			Reason: "the seed inserts generated history, not a person's own write"})
 	}
-	for _, shape := range []struct{ name, site string }{
-		{"moved posts' fixture ask", "store/storetest/message_shapes.go#unrequestedShapes insert asks"},
-		{"moved posts' fixture cited message", "store/storetest/message_shapes.go#requestedShapes insert messages"},
-		{"moved posts' fixture message", "store/storetest/message_shapes.go#message insert messages"},
-	} {
-		rows = append(rows, apitest.OwnDismissRow{Name: shape.name, Site: shape.site, Route: "no HTTP route (storetest)",
-			Reason: "a test writes the posts a release before this one stored as messages, to carry them; it is no person's write"})
-	}
 	rows = append(rows, apitest.OwnDismissRow{Name: "moved posts' copy of a message",
 		Site:   "store/migrations/20261230200104_message_bridge.up.sql#message_comments_make insert comments",
-		Route:  "no HTTP route (the release pass moved-posts-copy)",
+		Route:  "no HTTP route (the previous release's copy of its messages)",
 		Reason: "the copy carries each post a release before this one stored as a message to its comment; it is no person's write"})
 	for _, seed := range []struct{ name, site string }{
 		{"list seed's asks", "store/storetest/listseed/listseed.go#asksStatement insert asks"},

@@ -43,8 +43,7 @@ func TestEveryPostReaderIsListed(t *testing.T) {
 }
 
 // TestEveryReaderOfAMovedPostReadsItsComment reads, through each reader of postReaders, a moved
-// post of the kind it reads, which the seed wrote into the message tables as a base write after
-// the migration does, and a post of that kind written on this build, and holds what the reader
+// post of the kind it reads, and a post of that kind written on this build, and holds what the reader
 // gives to the comment with the post's id: the reader names the post, and each of the comment's
 // fields it gives (comparedCommentFields) is the comment's.
 func TestEveryReaderOfAMovedPostReadsItsComment(t *testing.T) {

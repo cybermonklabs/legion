@@ -44,9 +44,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			m, part := w.ids.message, "ask/"+w.ids.ask+"#p1"
 			before := w.liveOfEach(w.ids.ask)
 			w.change(marks, func() {
-				w.write(`insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-					values ($1::uuid, 'b1', 'message/' || $1 || '#b1', 'ask_block', $2, 'mentions');
-					insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+				w.write(`insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
 					values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 'ask_block', $2, 'mentions')`, m, part)
 			})
 			for i, count := range w.liveOfEach(w.ids.ask) {

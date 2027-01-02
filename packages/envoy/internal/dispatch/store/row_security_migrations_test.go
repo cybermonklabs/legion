@@ -10,31 +10,6 @@ import (
 	"testing"
 )
 
-func TestIssueSessionsParentMigrationMatchesCanonicalSources(t *testing.T) {
-	for _, direction := range []string{"up", "down"} {
-		t.Run(direction, func(t *testing.T) {
-			var rendered string
-			var err error
-			if direction == "up" {
-				rendered, err = RowSecurityIssueSessionsSQL(beforeOnePlan(RowSecurityClasses))
-			} else {
-				rendered, err = RowSecurityIssueSessionsDownSQL()
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			path := "migrations/20261229080225_issue_sessions_parent." + direction + ".sql"
-			stored, err := migrationFiles.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(stored) != rendered {
-				t.Fatalf("%s differs from the canonical issue-session maintenance builder", path)
-			}
-		})
-	}
-}
-
 // TestTheStepForErrorAuthorsWritesNoOtherTable: no comment counts as changed and nothing is queued for the search. The
 // control has the trigger function from before the step's migration, and the fill refuses what that would mark.
 func TestTheStepForErrorAuthorsWritesNoOtherTable(t *testing.T) {
@@ -72,8 +47,8 @@ func TestTheStepForErrorAuthorsWritesNoOtherTable(t *testing.T) {
 					written = append(written, table)
 				}
 			}
-			if slices.Sort(written); !slices.Equal(written, []string{"comment_deliveries", "key_fills", "message_deliveries"}) {
-				t.Errorf("the step wrote %v, want its own two tables and key_fills", written)
+			if slices.Sort(written); !slices.Equal(written, []string{"comment_deliveries", "key_fills"}) {
+				t.Errorf("the step wrote %v, want its own table and key_fills", written)
 			}
 		})
 	}
@@ -89,13 +64,13 @@ func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
 	if classes["refs"].Unkeyed {
 		t.Fatal("surface registration did not activate its canonical relation")
 	}
-	if classes["messages"].Unkeyed != RowSecurityClasses["messages"].Unkeyed {
+	if classes["comments"].Unkeyed != RowSecurityClasses["comments"].Unkeyed {
 		t.Fatal("registering another surface changed content activation")
 	}
 }
 
 func TestTextSearchMigrationsMatchTheirGenerator(t *testing.T) {
-	up, err := RowSecurityTextSearchSQL(RowSecurityClasses)
+	up, err := RowSecurityTextSearchSQL(beforeDirectPosts(RowSecurityClasses))
 	if err != nil {
 		t.Fatal(err)
 	}

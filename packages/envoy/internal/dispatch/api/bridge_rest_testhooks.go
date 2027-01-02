@@ -130,6 +130,10 @@ var ServerJudgeSightForTest = func(s *server, ctx apicontext.Context, q apicore.
 	return usecases.Of(s.Server).JudgeSight(ctx, q, caller, step, arg4)
 }
 
+var ServerJudgeStepTargetsForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apirequestkit.LayerJudgement, error) {
+	return usecases.Of(s.Server).JudgeStepTargets(ctx, q, caller, step, arg4)
+}
+
 var ServerKeptRoleHolderForTest = func(s *server, arg0 apicontext.Context, arg1 string) (conversations.KeptRoleReplier, error) {
 	return (&conversations.Server{Server: s.Server}).KeptRoleHolder(arg0, arg1)
 }

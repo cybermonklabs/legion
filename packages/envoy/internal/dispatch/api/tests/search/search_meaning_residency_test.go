@@ -25,8 +25,8 @@ import (
 // alone and are not marked degraded. Its control is an arm that leaves such a project out, as the
 // document and comment arms do: it misses the question.
 //
-// The server's bound here is 1,000 copies, the most that a search of one project takes from the
-// message arm, so BIG still holds more than one search takes. The product's bound of 11,669 would
+// The server's bound here is 400 copies, the most that a search of one project takes from the
+// ask arm, so BIG still holds more than one search takes. The product's bound of 11,669 would
 // need ten times the rows. The test copies the windows in one statement, since the trigger that
 // copies each as it is written is slow. It also gathers the statistics of embeddings, as a server
 // has them: without them each search reads all the windows again for each of its candidates.
@@ -36,7 +36,7 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Embedder: embedder, MeaningVectorArms: true,
-		MeaningVectorExactWindows: int64(searchkit.MeaningGraphKindForTest("message").OneProjectDepth),
+		MeaningVectorExactWindows: int64(searchkit.MeaningGraphKindForTest("ask").OneProjectDepth),
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "BIG", "A thread of one long question", "Body text.")
 	ask := apitest.CreateSearchAsk(t, handler, issue.Key, "A long question?")
@@ -58,7 +58,7 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	}
 	apitest.SeedExec(t, database, "count the windows in the statistics of embeddings", `analyze embeddings`)
 	apitest.SeedExec(t, database, "count BIG's copies in its partition's statistics", `analyze `+meaningVectorPartitionOf(t, database, "BIG"))
-	apitest.SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+	apitest.MarkMeaningVectorsFillDone(t, database)
 	reach, err := store.ReadMeaningReach(t.Context(), database.Pool, []string{"BIG"}, []store.MeaningGraphKind{graph})
 	if err != nil {
 		t.Fatalf("read how the ask arm reaches BIG: %v", err)

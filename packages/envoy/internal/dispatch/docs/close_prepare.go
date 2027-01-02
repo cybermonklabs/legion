@@ -85,7 +85,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	if err := ledger.writes.Refusal(); err != nil {
 		return err
 	}
-	ctx = withOwnerVerified(ctx)
+	ctx = context.WithValue(withOwnerVerified(ctx), openRoomWaitedKey{}, &openRoomWaited{})
 	mark := ledger.writes.Mark()
 	tx := ledger.tx
 	listed, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
@@ -323,7 +323,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if len(op.updates) > 0 {
 		var rendering publishedRendering
 		if op.read.warm() {
-			rendering = publishedRendering{forkReadMark: op.read, rendered: made.rendering, forkVector: op.fork.StateVector()}
+			rendering = publishedRendering{forkReadMark: op.read, tree: rendered.Tree, rendered: made.rendering, forkVector: op.fork.StateVector()}
 		}
 		if err := s.recordLiveOperation(ctx, &op, st.credit.versionActor(), rendered, made.before != rendered.Markdown, rendering); err != nil {
 			return err

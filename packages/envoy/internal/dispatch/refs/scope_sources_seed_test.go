@@ -209,11 +209,11 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 		returning id::text
 	`)
 	insertScopeRow(t, tx, "an issue message", `
-		insert into messages (issue_key, author, body) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello')
+		insert into comments (issue_key, author, body, moved) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello', true)
 		returning id::text
 	`)
 	insertScopeRow(t, tx, "a direct message", `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'hello', 'session:s1')
+		insert into comments (author, body, direct_session_id, moved) values ('{"kind":"user","id":"alice"}', 'hello', 's1', true)
 		returning id::text
 	`)
 
@@ -263,10 +263,11 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 
 const (
 	scopeSeedScaleIssues   = 40
-	scopeSeedScaleComments = 4000
+	scopeSeedScaleAsks     = 4000
+	scopeSeedScaleComments = scopeSeedScaleAsks + 4000
 )
 
-func TestScopeSourcesSeedReadsCommentsThroughItsIndexes(t *testing.T) {
+func TestScopeSourcesReadAsksAndTheSeedsCommentsThroughTheirIndexes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -281,6 +282,9 @@ func TestScopeSourcesSeedReadsCommentsThroughItsIndexes(t *testing.T) {
 	t.Logf("the arms, at %d comments:\n%s", scopeSeedScaleComments, text)
 	if explaintest.SeqScansRelation(t, plan, "comments") {
 		t.Errorf("the sources of a document scan comments whole at %d comments:\n%s", scopeSeedScaleComments, text)
+	}
+	if explaintest.SeqScansRelation(t, plan, "asks") {
+		t.Errorf("the sources of a document scan asks whole at %d asks:\n%s", scopeSeedScaleAsks, text)
 	}
 	keys := explaintest.NewIndexKeys(database.Pool)
 	for _, arm := range scopeSourcesSeedArms {
@@ -298,7 +302,7 @@ func TestScopeSourcesSeedReadsCommentsThroughItsIndexes(t *testing.T) {
 func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	t.Helper()
 	ctx := context.Background()
-	quiet := []string{"issues", "asks", "comments", "messages"}
+	quiet := []string{"issues", "asks", "comments"}
 	setUserTriggers(t, tx, false, quiet...)
 	createReferenceProject(t, tx, "ACME")
 	for number := 1; number <= scopeSeedScaleIssues; number++ {
@@ -317,10 +321,23 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	}
 	ask := insertScopeAsk(t, tx, "ACME-1", "", nil)
 	if _, err := tx.Exec(ctx, `
+		insert into asks (issue_key, author, question)
+		select 'ACME-' || (n % $1 + 1), '{"kind":"user","id":"alice"}', 'Which ' || n || '?'
+		from generate_series(1, $2) n
+	`, scopeSeedScaleIssues, scopeSeedScaleAsks); err != nil {
+		t.Fatalf("create the asks: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into comments (issue_key, author, body, ask_id)
+		select issue_key, '{"kind":"user","id":"alice"}', 'reply', id from asks
+	`); err != nil {
+		t.Fatalf("create a reply to each ask: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into comments (issue_key, author, body)
 		select 'ACME-' || (n % $1 + 1), '{"kind":"user","id":"alice"}', 'comment ' || n
 		from generate_series(1, $2) n
-	`, scopeSeedScaleIssues, scopeSeedScaleComments); err != nil {
+	`, scopeSeedScaleIssues, scopeSeedScaleComments-scopeSeedScaleAsks); err != nil {
 		t.Fatalf("create the comments: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `
@@ -354,14 +371,14 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 		`, parent)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into messages (issue_key, author, body)
-		select 'ACME-' || (n % $1 + 1), '{"kind":"session","id":"s1"}', 'message ' || n
+		insert into comments (issue_key, author, body, moved)
+		select 'ACME-' || (n % $1 + 1), '{"kind":"session","id":"s1"}', 'message ' || n, true
 		from generate_series(1, $1) n
 	`, scopeSeedScaleIssues); err != nil {
 		t.Fatalf("create the messages: %v", err)
 	}
 	setUserTriggers(t, tx, true, quiet...)
-	if _, err := tx.Exec(ctx, `analyze comments, artifacts, asks, messages, issues`); err != nil {
+	if _, err := tx.Exec(ctx, `analyze comments, artifacts, asks, issues`); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 	return spec

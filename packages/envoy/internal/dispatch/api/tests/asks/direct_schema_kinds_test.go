@@ -48,7 +48,7 @@ func TestDirectPostKindsRefuseNewlyWaitingBlocksWithoutStoringIndexesOrEvents(t 
 				}
 			case "broadcast":
 				request = func() *httptest.ResponseRecorder {
-					return apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": body, "delivery": "btw", "session_ids": []string{apitest.TourRecipient}}, "alice")
+					return apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{"body": body, "delivery": "btw", "session_ids": []string{apitest.TourRecipient}}, "alice")
 				}
 			case "comment delivery reply":
 				item = tour.MentionedComment(t, issue)
@@ -97,19 +97,19 @@ func TestDirectPostKindsRefuseNewlyWaitingBlocksWithoutStoringIndexesOrEvents(t 
 }
 
 type directCounts struct {
-	comments, messages, broadcasts, events, commentBlocks, messageBlocks, refs, intents int
+	comments, broadcasts, events, commentBlocks, refs, intents int
 }
 
 func directStoredCounts(t *testing.T, database *store.Store) directCounts {
 	t.Helper()
 	var counts directCounts
 	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from comments), (select count(*) from messages),
+		select (select count(*) from comments),
 		       (select count(*) from broadcasts), (select count(*) from events where type like 'comment.%' or type like 'message.%' or type like 'broadcast.%' or type like 'ask.%'),
-		       (select count(*) from comment_blocks), (select count(*) from message_blocks),
+		       (select count(*) from comment_blocks),
 		       (select count(*) from refs where from_kind in ('comment', 'message', 'ask')), (select count(*) from delivery_intents)
-	`).Scan(&counts.comments, &counts.messages, &counts.broadcasts, &counts.events,
-		&counts.commentBlocks, &counts.messageBlocks, &counts.refs, &counts.intents); err != nil {
+	`).Scan(&counts.comments, &counts.broadcasts, &counts.events,
+		&counts.commentBlocks, &counts.refs, &counts.intents); err != nil {
 		t.Fatal(err)
 	}
 	return counts

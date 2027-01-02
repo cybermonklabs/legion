@@ -38,20 +38,10 @@ var markBodies = []struct {
 }
 
 type blockItemKind struct {
-	name   string
-	route  string
-	items  string
-	state  string
-	blocks string
-	column string
+	name, route string
 }
 
-var (
-	commentItems = blockItemKind{name: "comment", route: "comments", items: "comments", state: "comment_block_state", blocks: "comment_blocks", column: "comment_id"}
-	messageItems = blockItemKind{name: "message", route: "messages", items: "messages", state: "message_block_state", blocks: "message_blocks", column: "message_id"}
-)
-
-var blockItemKinds = []blockItemKind{commentItems, messageItems}
+var blockItemKinds = []blockItemKind{{name: "comment", route: "comments"}, {name: "message", route: "messages"}}
 
 func (k blockItemKind) write(t *testing.T, p *dispatchProcess, issue, body string) string {
 	t.Helper()
@@ -68,22 +58,21 @@ func (k blockItemKind) write(t *testing.T, p *dispatchProcess, issue, body strin
 
 type markItem struct {
 	kind   blockItemKind
-	stored blockItemKind
 	body   int
 	writer *dispatchProcess
 	id     string
 }
 
 func (item markItem) label(builds *twoBuilds) string {
-	return fmt.Sprintf("the %s %s, stored as a %s, holding %s, written through the %s",
-		item.kind.name, item.id, item.stored.name, markBodies[item.body].name, builds.buildName(item.writer))
+	return fmt.Sprintf("the %s %s, holding %s, written through the %s",
+		item.kind.name, item.id, markBodies[item.body].name, builds.buildName(item.writer))
 }
 
 func waitForItemIndexed(t *testing.T, builds *twoBuilds, item markItem) {
 	t.Helper()
-	query := `select i.body, st.owed_at is not null, st.body_sha256
-		from ` + item.stored.items + ` i
-		left join ` + item.stored.state + ` st on st.` + item.stored.column + ` = i.id
+	const query = `select i.body, st.owed_at is not null, st.body_sha256
+		from comments i
+		left join comment_block_state st on st.comment_id = i.id
 		where i.id = $1`
 	testwait.Until(t, item.label(builds)+": its block index to settle at its stored body", func() (withOutput[string], bool) {
 		var body string
@@ -116,15 +105,15 @@ type storedBlockRow struct {
 func readStoredBlockRows(t *testing.T, database *store.Store, item markItem) []storedBlockRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select position, block_id, type, text_sha256, excerpt from `+item.stored.blocks+`
-		where `+item.stored.column+` = $1 and position is not null
+		select position, block_id, type, text_sha256, excerpt from comment_blocks
+		where comment_id = $1 and position is not null
 		order by position`, item.id)
 	if err != nil {
-		t.Fatalf("read the block rows of %s %s: %v", item.stored.name, item.id, err)
+		t.Fatalf("read the block rows of %s %s: %v", item.kind.name, item.id, err)
 	}
 	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedBlockRow])
 	if err != nil {
-		t.Fatalf("read the block rows of %s %s: %v", item.stored.name, item.id, err)
+		t.Fatalf("read the block rows of %s %s: %v", item.kind.name, item.id, err)
 	}
 	return stored
 }
@@ -215,7 +204,7 @@ func readTargetNames(t *testing.T, p *dispatchProcess, blockRefs []string) []nam
 func requireBothBuildsReadTheBlocks(t *testing.T, builds *twoBuilds, item markItem, rows []storedBlockRow) {
 	t.Helper()
 	label := item.label(builds)
-	path := "/api/v1/" + item.stored.route + "/" + item.id + "/blocks"
+	path := "/api/v1/comments/" + item.id + "/blocks"
 	readers := []*dispatchProcess{builds.previous(), builds.current()}
 	answers := make([]displaymodel.ItemBlocks, len(readers))
 	indexed := true
@@ -296,7 +285,6 @@ func requireBothBuildsReadTheBlocks(t *testing.T, builds *twoBuilds, item markIt
 func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
-	previousWritesComments := builds.previousWritesComments(t)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, referenceIndexWakeEnv())
 	current := builds.startCurrent(t, referenceIndexWakeEnv())
@@ -308,12 +296,8 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 	written := make([][]markItem, len(writers))
 	for w, writer := range writers {
 		for _, kind := range blockItemKinds {
-			stored := commentItems
-			if kind == messageItems && writer == previous && !previousWritesComments {
-				stored = messageItems
-			}
 			for index, body := range markBodies {
-				written[w] = append(written[w], markItem{kind: kind, stored: stored, body: index, writer: writer, id: kind.write(t, writer, issue, body.body)})
+				written[w] = append(written[w], markItem{kind: kind, body: index, writer: writer, id: kind.write(t, writer, issue, body.body)})
 			}
 		}
 	}
@@ -331,17 +315,8 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 		if !slices.Equal(previousRows, currentRows) {
 			t.Errorf("the %s holding %s: the %s wrote the block rows\n%+v\nfor %s %s, and the %s wrote\n%+v\nfor %s %s: want the same rows for one body, each with its position, block id, type, text hash and excerpt",
 				ofPrevious.kind.name, markBodies[ofPrevious.body].name,
-				builds.previousName(), previousRows, ofPrevious.stored.name, ofPrevious.id,
-				builds.currentName(), currentRows, ofCurrent.stored.name, ofCurrent.id)
-		}
-		if ofPrevious.stored == messageItems {
-			comment := ofPrevious
-			comment.stored = commentItems
-			waitForItemIndexed(t, builds, comment)
-			if rows := readStoredBlockRows(t, builds.database, comment); !slices.Equal(rows, previousRows) {
-				t.Errorf("%s: it holds the block rows\n%+v\nand the message the rows\n%+v: want the same rows for one body",
-					comment.label(builds), rows, previousRows)
-			}
+				builds.previousName(), previousRows, ofPrevious.kind.name, ofPrevious.id,
+				builds.currentName(), currentRows, ofCurrent.kind.name, ofCurrent.id)
 		}
 		requireBothBuildsReadTheBlocks(t, builds, ofPrevious, previousRows)
 		requireBothBuildsReadTheBlocks(t, builds, ofCurrent, currentRows)

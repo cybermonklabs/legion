@@ -37,6 +37,7 @@ go_library(
         "ask_wording.go",
         "awareness_limit.go",
         "awareness_relay.go",
+        "awareness_relay_inbound.go",
         "awareness_room.go",
         "awareness_seal.go",
         "batch_tree.go",
@@ -80,6 +81,7 @@ go_library(
         "guarded_markers.go",
         "hold_timings.go",
         "image_links_fit.go",
+        "issue_closed_rooms.go",
         "ledger.go",
         "ledger_commit.go",
         "ledger_credit.go",
@@ -90,7 +92,6 @@ go_library(
         "logged_fault.go",
         "lostedit.go",
         "marks.go",
-        "moved_block_texts.go",
         "moved_window_marks.go",
         "mutation.go",
         "new_document.go",
@@ -101,6 +102,7 @@ go_library(
         "nohooks_rooms.go",
         "nohooks_task_progress.go",
         "nohooks_transaction.go",
+        "object_nodes.go",
         "own_places.go",
         "page_update_check.go",
         "parked_appender.go",
@@ -110,11 +112,13 @@ go_library(
         "persistence.go",
         "position.go",
         "preloaded_edit.go",
+        "prune.go",
         "read_behind.go",
         "read_cache.go",
         "rebuild.go",
         "rebuild_source.go",
         "rebuild_waiting.go",
+        "rebuild_write.go",
         "reference_excerpts.go",
         "refs_forms.go",
         "refs_one_source_seed.go",
@@ -130,19 +134,24 @@ go_library(
         "room_appends.go",
         "room_ask.go",
         "room_catch_up.go",
+        "room_close.go",
         "room_door.go",
         "room_faults.go",
+        "room_figures.go",
         "room_head.go",
         "room_head_testhooks.go",
+        "room_idle.go",
         "room_lock_wait.go",
         "room_metrics.go",
         "room_receiver.go",
+        "room_recovery.go",
         "room_relay.go",
         "room_reread.go",
         "room_server.go",
         "room_signals.go",
         "room_socket_close.go",
         "room_sync.go",
+        "room_tx.go",
         "room_unstored.go",
         "roomcursor.go",
         "roomlimit.go",
@@ -157,24 +166,30 @@ go_library(
         "settle_line.go",
         "settlement.go",
         "settlement_ask_facts.go",
+        "settlement_follow_up.go",
+        "settlement_limit.go",
         "settlement_read.go",
         "settlement_retirement.go",
+        "settlement_timer.go",
         "settlement_version.go",
+        "settlement_version_credit.go",
+        "settlement_write.go",
         "shadow.go",
+        "shutdown.go",
         "socket_admission.go",
         "socket_caller.go",
         "socket_end.go",
-        "state_content.go",
+        "still_working.go",
         "stored_head.go",
         "stored_places.go",
         "storedorder.go",
+        "suppress_slot.go",
         "task_progress.go",
         "testhooks.go",
         "testhooks_commit.go",
         "testhooks_hold_verdicts.go",
         "testhooks_rooms.go",
         "testhooks_rooms_outage.go",
-        "testhooks_rooms_outage_disabled.go",
         "testhooks_schema_admission.go",
         "testhooks_task_progress.go",
         "testhooks_transaction.go",
@@ -221,7 +236,6 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/refusalform",
@@ -297,18 +311,28 @@ _RENDER_STORMS = [
 # keep
 _LIMIT_HEAP = [
     "TestDocumentsThatOpenTogetherStayWithinTheLimit",
+    "TestTheChargeCoversDeletionsThatSplitALoadedPiece",
     "TestTheChargeCoversPastesThatArriveInOneRelay",
-    "TestTheChargeOfAnOpenDocumentCoversItsHeap",
+    "TestWhatOneKeptDocumentTakes",
 ]
+
+# keep
+_ELEMENT_HEAP = ["TestTheChargeOfManyElementsCoversTheirHeap"]
+
+# keep
+_TEXT_HEAP = ["TestTheChargeOfTextAndItsEditsCoversItsHeap"]
+
+# keep
+_CLIENT_HEAP = ["TestTheChargeOfManyClientsCoversTheirHeap"]
 
 # keep
 _LIMIT_PEAK = ["TestTheOpenDocumentsOfThreePeaksFitTheLimit"]
 
 # keep
-_FOLD_HEAP = [
-    "TestTheChargeCoversDeletionsThatSplitALoadedText",
-    "TestTheChargeOfAFoldedDocumentCoversItsHeap",
-]
+_FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
+
+# keep
+_NESTED_HEAP = ["TestTheChargeOfNestedAndMarkedDocumentsCoversTheirHeap"]
 
 # keep
 _EDIT_REBUILD = [
@@ -316,6 +340,7 @@ _EDIT_REBUILD = [
     "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
     "TestATablesRowIsDeletedUnderATokenWhereTheDecodeCapKeepsACopysMark",
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
+    "TestAnEditThatKeepsTheTextOwesASettlementWhereItRebuildsTheHistory",
     "TestTheColdCapFallbackKeepsARefusalWithParkedItems",
 ]
 
@@ -371,6 +396,7 @@ _ROOM_BUS_GROUPS = {
         "TestACloseDuringASettlementLosesNoQueuedEdit",
         "TestAFloodAtAStoppedRoomSyncLaneStaysWithinItsLimit",
         "TestAHeadThatAFullLaneDroppedIsRereadOnceTheLaneHasDrained",
+        "TestALostSignalIsFoundThoughTheNextRereadFails",
         "TestAPageCannotStayInTheRoomThatAGoneDocumentsSettlementLoads",
         "TestARepeatedIssueWakeKeepsClosedIssueCreditAndPendingBytes",
         "TestARelayOverflowReadsTheStore",
@@ -378,6 +404,7 @@ _ROOM_BUS_GROUPS = {
         "TestARestoredDocumentWhoseRowStillSaysRemovedIsReread",
         "TestARetiredDocumentSettlesInTheRoomItsSettlementLoads",
         "TestARoomThatNoSocketLoadsAsItsDocumentRetiresCloses",
+        "TestARoomWhoseReadOfTheStoredStateFailedAtItsLoadIsReread",
         "TestASettlementOfARetiredDocumentThatFailsKeepsItsRoomForItsRetry",
         "TestASilentOwnerHoldsUpNoReread",
         "TestASignalOverflowReadsTheStore",
@@ -502,6 +529,7 @@ go_test(
         "awareness_relay_race_test.go",
         "awareness_relay_schedule_test.go",
         "awareness_relay_test.go",
+        "awareness_renewal_hooks_test.go",
         "awareness_seal_test.go",
         "batch_cost_hooks_test.go",
         "batch_generated_test.go",
@@ -682,6 +710,7 @@ go_test(
         "issue_closed_rooms_test.go",
         "issue_document_passes_test.go",
         "issue_open_test.go",
+        "kept_document_test.go",
         "kept_editor_credit_test.go",
         "keystroke_fixture_bench_test.go",
         "late_unload_test.go",
@@ -702,6 +731,7 @@ go_test(
         "log_base_test.go",
         "login_channels_test.go",
         "lone_cr_versions_test.go",
+        "lost_signal_rig_hooks_test.go",
         "lostedit_test.go",
         "margin_equivalence_compare_test.go",
         "margin_equivalence_fixtures_test.go",
@@ -711,9 +741,6 @@ go_test(
         "marks_hooks_test.go",
         "marks_test.go",
         "markup_with_inside_span_test.go",
-        "moved_block_texts_test.go",
-        "moved_owed_test.go",
-        "moved_posts_copy_test.go",
         "moved_posts_rig_test.go",
         "moved_window_marks_test.go",
         "mutation_hooks_test.go",
@@ -721,6 +748,7 @@ go_test(
         "newer_content_test.go",
         "nil_origin_credit_test.go",
         "node_version_source_test.go",
+        "object_nodes_test.go",
         "observer_test.go",
         "one_place_equal_cells_test.go",
         "one_place_generated_test.go",
@@ -745,6 +773,7 @@ go_test(
         "page_update_rig_test.go",
         "panicked_fork_test.go",
         "park_once_test.go",
+        "parked_deletion_hooks_test.go",
         "parked_peer_update_test.go",
         "parked_resync_hooks_test.go",
         "parked_resync_test.go",
@@ -778,6 +807,7 @@ go_test(
         "read_head_double_apply_test.go",
         "read_head_test.go",
         "rebuild_deploy_test.go",
+        "rebuild_elsewhere_test.go",
         "rebuild_hooks_test.go",
         "rebuild_outage_test.go",
         "rebuild_past_cap_test.go",
@@ -865,6 +895,7 @@ go_test(
         "room_head_hooks_test.go",
         "room_head_notification_hooks_test.go",
         "room_head_test.go",
+        "room_idle_test.go",
         "room_keeps_marks_test.go",
         "room_limit_heap_test.go",
         "room_limit_hooks_test.go",
@@ -942,11 +973,13 @@ go_test(
         "settle_depth_test.go",
         "settle_line_test.go",
         "settle_search_vector_test.go",
+        "settlement_cause_test.go",
         "settlement_copy_lock_test.go",
         "settlement_credit_hooks_test.go",
         "settlement_credit_test.go",
         "settlement_item_limit_plain_test.go",
         "settlement_item_limit_test.go",
+        "settlement_limit_test.go",
         "settlement_lock_steps_test.go",
         "settlement_read_invariant_test.go",
         "settlement_render_once_hooks_test.go",
@@ -979,7 +1012,6 @@ go_test(
         "spec_issue_test.go",
         "splice_schema_hooks_test.go",
         "stale_write_page_test.go",
-        "state_content_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
         "store_before_delivery_hooks_test.go",
@@ -992,6 +1024,7 @@ go_test(
         "stored_text_earlier_renderer_test.go",
         "stored_text_proof_test.go",
         "stored_text_read_test.go",
+        "stored_text_schema_install_gap_test.go",
         "stored_update_credit_hooks_test.go",
         "stored_update_credit_test.go",
         "stored_work_hooks_test.go",
@@ -1098,7 +1131,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 62,  # keep
+    shards = 59,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
@@ -1107,9 +1140,11 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/askstest",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/blockwire",
@@ -1126,6 +1161,7 @@ go_test(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
@@ -1499,6 +1535,51 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "docs_norace_element_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ELEMENT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_text_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_TEXT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_client_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_CLIENT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "docs_norace_limit_peak_test",
     size = "small",
     timeout = "short",
@@ -1521,6 +1602,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_FOLD_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_nested_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_NESTED_HEAP),
         "-test.v",
     ],
     deadline = 60,

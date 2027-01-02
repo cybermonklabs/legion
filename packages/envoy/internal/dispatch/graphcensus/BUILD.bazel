@@ -13,14 +13,10 @@ go_library(
         "backfill_marks.go",
         "backfill_roles.go",
         "backfill_sessions.go",
-        "block_copies.go",
-        "block_copies_record.go",
-        "block_copies_rule.go",
         "census.go",
         "census_authors.go",
         "census_decisions.go",
         "census_projections.go",
-        "comment_pass.go",
         "graphcensus.go",
         "issue_resolved.go",
         "nohooks.go",
@@ -48,9 +44,7 @@ go_library(
         "//packages/envoy/internal/dispatch/subjectnames",
         "//packages/envoy/internal/pgmigrate",
         "@com_github_google_uuid//:uuid",
-        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgtype",
     ],
 )
 
@@ -76,8 +70,6 @@ go_test(
         "backfill_runs_test.go",
         "backfill_sessions_test.go",
         "backfill_walk_plan_test.go",
-        "block_copies_rule_test.go",
-        "block_copies_test.go",
         "bounded_walk_test.go",
         "census_decisions_test.go",
         "census_document_blocks_test.go",
@@ -91,7 +83,6 @@ go_test(
         "census_states_test.go",
         "census_tuples_test.go",
         "census_visibility_state_test.go",
-        "comment_pass_lock_steps_test.go",
         "comment_pass_test.go",
         "delegation_test.go",
         "export_test.go",
@@ -102,7 +93,6 @@ go_test(
         "object_read_bound_test.go",
         "orphans_test.go",
         "owed_copies_test.go",
-        "priority_members_deploy_stops_test.go",
         "priority_members_fields_test.go",
         "priority_members_lock_order_test.go",
         "priority_members_test.go",
@@ -142,7 +132,6 @@ go_test(
     shards = 8,  # keep
     tools = ["postgresql"],  # keep
     deps = [
-        "//packages/envoy/clock",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",

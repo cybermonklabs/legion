@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
+import type { Agent, CommentWithTrees, Message, MessageThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -20,7 +20,6 @@ import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { seedChunk, statesOf } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { ApiError, api } from "../../../api/client";
-import type { Agent, CommentWithTrees, Message } from "../../../api/types";
 import { agentStatesQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";

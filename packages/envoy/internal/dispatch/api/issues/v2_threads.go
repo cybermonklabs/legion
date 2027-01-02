@@ -92,7 +92,7 @@ func (s *Server) readHandoffPage(ctx context.Context, key string, query issueHan
 	if withBody {
 		columns += ", body"
 	}
-	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err

@@ -274,7 +274,7 @@ for (const width of [SPLIT_WIDTH, 390] as const) {
             `/api/v2/agents/${THREAD_SESSION.session_id}/comments`
       );
       const afterSend = inboxReadAfter(page, sent);
-      await pane.getByRole("textbox", { name: "Comment" }).fill("Tell me when it is warm.");
+      await pane.getByRole("textbox", { name: "Reply" }).fill("Tell me when it is warm.");
       await pane.getByRole("button", { name: "Send" }).click();
       expect((await sent).ok()).toBe(true);
       await afterSend;
@@ -638,6 +638,7 @@ test("a reply keeps its row and its reading view on a phone while its response i
       const pane = inboxPane(page);
       await pane.getByRole("textbox", { name: "Reply" }).fill("Then I take it from six.");
       const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
+      await expect(send).not.toHaveAttribute("aria-disabled", "true");
       await send.focus();
       const live = inboxReadAfter(page, post.committed);
       await page.keyboard.press("Enter");

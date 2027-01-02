@@ -9,10 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -136,85 +135,6 @@ func requireRetriedAnswerTakesAnAnswer(t *testing.T, handler http.Handler, datab
 	}
 }
 
-// TestARetryOfAnAnswerByTheBuildBeforeDatesItsMention: the mention that a Retry gives an agent's
-// answer has the time of that Retry where the build before release 1 made the Retry, beside release 1
-// and before the copy carried the answer. A post written with its target keeps a mention with no time.
-//
-// Production change that fails it: the bridge dating no mention, or that of each first attempt.
-func TestARetryOfAnAnswerByTheBuildBeforeDatesItsMention(t *testing.T) {
-	t.Parallel()
-	rows := []struct {
-		name      string
-		answers   bool
-		attempted string
-		dated     bool
-	}{
-		{"an answer sent again", true, "now() + interval '1 minute'", true},
-		{"a session's reply written with its target", true, "now()", false},
-		{"a person's message", false, "now() + interval '1 minute'", false},
-	}
-	for _, copied := range []bool{false, true} {
-		name := "beside release 1"
-		if copied {
-			name = "before the copy"
-		}
-		t.Run(name, func(t *testing.T) {
-			ctx := t.Context()
-			var database *store.Store
-			if copied {
-				database = apitest.OpenMovedPostsBase(t)
-			} else {
-				database = storetest.Open(t)
-			}
-			execAll(t, database, "write the build before's issue", []any{`insert into projects (key, name, default_assignee) values ('DATED', 'Dated mentions', 'alice')`},
-				[]any{`insert into issues (key, project_key, number, title, created_by, rank)
-				values ('DATED-1', 'DATED', 1, 'Dated mentions', '{"kind":"user","id":"alice"}', 'U0001')`})
-			posts := make([]string, len(rows))
-			for index, row := range rows {
-				if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-					if err := tx.QueryRow(ctx, `
-						insert into messages (issue_key, author, body, target)
-						values ('DATED-1', '{"kind":"user","id":"alice"}', 'A question.', 'role:dated') returning id::text`).Scan(&posts[index]); err != nil {
-						return err
-					}
-					if row.answers {
-						if err := tx.QueryRow(ctx, `
-							insert into messages (issue_key, author, body, target, in_reply_to)
-							values ('DATED-1', '{"kind":"session","id":"ses_dated"}', 'An answer.', 'role:dated', $1) returning id::text`,
-							posts[index]).Scan(&posts[index]); err != nil {
-							return err
-						}
-					}
-					_, err := tx.Exec(ctx, `
-						insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by, created_at)
-						values ($1, 1, 'aside', 'ses_dated', 'sent', '{"kind":"user","id":"alice"}', `+row.attempted+`)`, posts[index])
-					return err
-				}); err != nil {
-					t.Fatalf("write %s: %v", row.name, err)
-				}
-			}
-			if copied {
-				if err := database.Migrate(ctx); err != nil {
-					t.Fatalf("migrate the build before's posts: %v", err)
-				}
-				storetest.CopyMovedPosts(t, database)
-			}
-			for index, row := range rows {
-				var dated bool
-				if err := database.Pool.QueryRow(ctx, `
-					select m.added_at is not null
-					from comment_mentions m join comment_deliveries d using (comment_id, target)
-					where m.comment_id = $1 and (m.added_at is null or m.added_at = d.created_at)`, posts[index]).Scan(&dated); err != nil {
-					t.Fatalf("read the time of the mention of %s, none or its attempt's: %v", row.name, err)
-				}
-				if dated != row.dated {
-					t.Errorf("the mention of %s is dated %t, want %t", row.name, dated, row.dated)
-				}
-			}
-		})
-	}
-}
-
 func TestAnAnswerTargetAloneAddsNoRecipientsOrDelivery(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewRoleRouteReplies(t)
@@ -270,76 +190,58 @@ func TestAnAnswerTargetAloneAddsNoRecipientsOrDelivery(t *testing.T) {
 
 func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 	t.Parallel()
-	for _, copied := range []bool{true, false} {
-		name := "an older build writes during the roll"
-		if copied {
-			name = "the copy carries an old answer"
+	ctx := context.Background()
+	database := storetest.Open(t)
+	resttest.ExecAll(t, database, "write the older build's issue", []any{`insert into projects (key, name, default_assignee) values ('ANSWER', 'Carried answers', 'alice')`},
+		[]any{`insert into issues (key, project_key, number, title, created_by, rank)
+		values ('ANSWER-1', 'ANSWER', 1, 'Carried answers', '{"kind":"user","id":"alice"}', 'U0001')`})
+	var root, answer string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body, moved)
+		values ('ANSWER-1', '{"kind":"user","id":"alice"}', 'A question.', true) returning id::text`).Scan(&root); err != nil {
+		t.Fatalf("write the older build's question: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (issue_key, author, body, reply_to, answers, answer_target, moved)
+		values ('ANSWER-1', '{"kind":"session","id":"ses_carried_answer"}', 'An old answer.', $1, $1, 'role:carried-answer', true) returning id::text`, root).Scan(&answer); err != nil {
+		t.Fatalf("write the older build's answer: %v", err)
+	}
+	resttest.ExecAll(t, database, "write the answered attempt", []any{`
+		insert into comment_mentions (comment_id, target, delivery) values ($1, 'role:carried-answer', 'steer')`, root}, []any{`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, reply_id, requested_by, queues_unknown_session)
+		values ($1, 'role:carried-answer', 1, 'steer', 'ses_carried_answer', 'sent', $2, '{"kind":"user","id":"alice"}', true)`, root, answer})
+	listener := apitest.NewRoleRouteListener(t)
+	listener.Claim("carried-answer", "ses_carried_answer", true)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.Server.URL, Relay: true})
+	testserver.RequireAnswerTargetInThread(t, handler, "/api/v1/messages/"+answer, answer, "role:carried-answer")
+	repeatPath := "/api/v1/messages/" + root + "/reply"
+	input := apitest.SessionAnswerOf("ses_carried_answer", "An old answer.")
+	for run := range 2 {
+		response := apitest.KeyedAnswerTargetRequest(t, handler, repeatPath, input, "carried-answer")
+		if response.Code != http.StatusOK {
+			t.Fatalf("repeat of the carried answer: status=%d body=%s", response.Code, response.Body.String())
 		}
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			var database *store.Store
-			if copied {
-				database = apitest.OpenMovedPostsBase(t)
-			} else {
-				database = storetest.Open(t)
-			}
-			execAll(t, database, "write the older build's issue", []any{`insert into projects (key, name, default_assignee) values ('ANSWER', 'Carried answers', 'alice')`},
-				[]any{`insert into issues (key, project_key, number, title, created_by, rank)
-				values ('ANSWER-1', 'ANSWER', 1, 'Carried answers', '{"kind":"user","id":"alice"}', 'U0001')`})
-			var root, answer string
-			if err := database.Pool.QueryRow(ctx, `
-				insert into messages (issue_key, author, body, target)
-				values ('ANSWER-1', '{"kind":"user","id":"alice"}', 'A question.', 'role:carried-answer') returning id::text`).Scan(&root); err != nil {
-				t.Fatalf("write the older build's question: %v", err)
-			}
-			if err := database.Pool.QueryRow(ctx, `
-				insert into messages (issue_key, author, body, target, in_reply_to)
-				values ('ANSWER-1', '{"kind":"session","id":"ses_carried_answer"}', 'An old answer.', 'role:carried-answer', $1) returning id::text`, root).Scan(&answer); err != nil {
-				t.Fatalf("write the older build's answer: %v", err)
-			}
-			execAll(t, database, "write the answered attempt", []any{`
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, reply_id, requested_by)
-				values ($1, 1, 'steer', 'ses_carried_answer', 'sent', $2, '{"kind":"user","id":"alice"}')`, root, answer})
-			if copied {
-				if err := database.Migrate(ctx); err != nil {
-					t.Fatalf("migrate the older build's answer: %v", err)
-				}
-				storetest.CopyMovedPosts(t, database)
-			}
-			listener := apitest.NewRoleRouteListener(t)
-			listener.Claim("carried-answer", "ses_carried_answer", true)
-			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.Server.URL, Relay: true})
-			testserver.RequireAnswerTargetInThread(t, handler, "/api/v1/messages/"+answer, answer, "role:carried-answer")
-			repeatPath := "/api/v1/messages/" + root + "/reply"
-			input := apitest.SessionAnswerOf("ses_carried_answer", "An old answer.")
-			for run := range 2 {
-				response := apitest.KeyedAnswerTargetRequest(t, handler, repeatPath, input, "carried-answer")
-				if response.Code != http.StatusOK {
-					t.Fatalf("repeat of the carried answer: status=%d body=%s", response.Code, response.Body.String())
-				}
-				apitest.RequireStoredAnswerTarget(t, "repeat of the carried answer", apitest.DecodeBody[model.Message](t, response), answer, "role:carried-answer")
-				if apitest.Replayed(response) != (run == 1) {
-					t.Errorf("repeat %d replayed=%v, want %v", run, apitest.Replayed(response), run == 1)
-				}
-			}
-			var mentions, deliveries, intents int
-			if err := database.Pool.QueryRow(ctx, `
-				select (select count(*) from comment_mentions where comment_id = $1),
-				       (select count(*) from comment_deliveries where comment_id = $1),
-				       (select count(*) from delivery_intents where post_id = $1)`, answer).Scan(&mentions, &deliveries, &intents); err != nil {
-				t.Fatalf("read the carried answer's delivery rows: %v", err)
-			}
-			if mentions != 0 || deliveries != 0 || intents != 0 {
-				t.Errorf("the carried answer has mentions %d deliveries %d intents %d before Retry, want none", mentions, deliveries, intents)
-			}
-			retried := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+answer+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
-			if retried.Code != http.StatusCreated {
-				t.Fatalf("Retry of the carried answer: status=%d body=%s", retried.Code, retried.Body.String())
-			}
-			if attempt := testserver.SettledMessageDelivery(t, database, answer, 1); attempt.State != "sent" || attempt.SessionID != "ses_carried_answer" {
-				t.Errorf("Retry of the carried answer = %+v, want sent to ses_carried_answer", attempt)
-			}
-		})
+		apitest.RequireStoredAnswerTarget(t, "repeat of the carried answer", apitest.DecodeBody[model.Message](t, response), answer, "role:carried-answer")
+		if apitest.Replayed(response) != (run == 1) {
+			t.Errorf("repeat %d replayed=%v, want %v", run, apitest.Replayed(response), run == 1)
+		}
+	}
+	var mentions, deliveries, intents int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from comment_mentions where comment_id = $1),
+		       (select count(*) from comment_deliveries where comment_id = $1),
+		       (select count(*) from delivery_intents where post_id = $1)`, answer).Scan(&mentions, &deliveries, &intents); err != nil {
+		t.Fatalf("read the carried answer's delivery rows: %v", err)
+	}
+	if mentions != 0 || deliveries != 0 || intents != 0 {
+		t.Errorf("the carried answer has mentions %d deliveries %d intents %d before Retry, want none", mentions, deliveries, intents)
+	}
+	retried := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+answer+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
+	if retried.Code != http.StatusCreated {
+		t.Fatalf("Retry of the carried answer: status=%d body=%s", retried.Code, retried.Body.String())
+	}
+	if attempt := testserver.SettledMessageDelivery(t, database, answer, 1); attempt.State != "sent" || attempt.SessionID != "ses_carried_answer" {
+		t.Errorf("Retry of the carried answer = %+v, want sent to ses_carried_answer", attempt)
 	}
 }
 

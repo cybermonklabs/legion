@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -127,24 +128,43 @@ func (c *Client) keptAnswerExpired(at time.Time) bool {
 
 type keptWithinKey struct{}
 
-// KeptWithin is ctx for a caller that has no more time than whole: its questions to Dispatch end with
-// ctx, and the kept answers are read until whole ends. Without it each such read begins at the end of ctx
-// and takes up to a second of its own, which its caller has to keep free (ReadContext).
-func KeptWithin(ctx, whole context.Context) context.Context {
-	return context.WithValue(ctx, keptWithinKey{}, whole)
+type keptWithin struct {
+	whole context.Context
+	clock clock.Timeouts
 }
 
-func keptContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if whole, ok := ctx.Value(keptWithinKey{}).(context.Context); ok {
-		return whole, func() {}
+// KeptWithin is ctx for a caller that has no more time than whole, which ends on clk: its questions to
+// Dispatch end with ctx, and where one is not answered the kept answers are read until whole ends, each
+// project's for a second of clk at most (keptProject). Without it each such read takes up to a second of
+// real time of its own from the question's end, which can be ctx's, and its caller keeps it free (ReadContext).
+func KeptWithin(clk clock.Timeouts, ctx, whole context.Context) context.Context {
+	return context.WithValue(ctx, keptWithinKey{}, keptWithin{whole: whole, clock: clk})
+}
+
+// keptCallerContext is the context of a read of a kept answer on its caller's time: the whole time of
+// the caller that gave ctx KeptWithin, else a second of real time of its own. keptKind reads a person's
+// kept member kind within it, and keptReadContext gives it where ctx has no KeptWithin.
+func keptCallerContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
+		return within.whole, func() {}
 	}
 	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
+}
+
+// keptReadContext is the context of a read of one project's kept answer (keptProject): a second of the
+// clock of the caller that gave ctx KeptWithin, within that caller's whole time, else keptCallerContext's
+// second of real time.
+func keptReadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if within, ok := ctx.Value(keptWithinKey{}).(keptWithin); ok {
+		return within.clock.WithTimeout(within.whole, keptReadTimeout)
+	}
+	return keptCallerContext(ctx)
 }
 
 // keptKind answers a failed read. A kept restricted refuses after each cause. A kept full is served only
 // where Dispatch did not answer (Unanswered): any other cause can be an answer that takes it back.
 func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
-	readCtx, cancel := keptContext(ctx)
+	readCtx, cancel := keptCallerContext(ctx)
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
 	c.mu.Lock()
@@ -456,11 +476,9 @@ func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, 
 
 func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (Answer, error) {
 	// One slow read is not to take the time of a list's other rows, whose whole time can be longer.
-	whole, cancelWhole := keptContext(ctx)
-	readCtx, cancel := context.WithTimeout(whole, keptReadTimeout)
+	readCtx, cancel := keptReadContext(ctx)
 	standing, kept, readErr := c.keptProjectStanding(readCtx, key)
 	cancel()
-	cancelWhole()
 	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt) {
 		kept = keptStale
 	}
@@ -510,7 +528,7 @@ func (c *Client) keptPublicForFull(whole context.Context, key accessKey, cause e
 	default:
 		return Answer{}, fmt.Errorf("%w; the answer kept for %q and project %s is %s, and only a public one, to a kept full member, is served while Dispatch cannot be asked", cause, key.person, key.project, kept)
 	}
-	if _, err := c.keptKind(KeptWithin(readCtx, readCtx), key.person, cause); err != nil {
+	if _, err := c.keptKind(KeptWithin(clock.Real(), readCtx, readCtx), key.person, cause); err != nil {
 		return Answer{}, err
 	}
 	c.noteKeptProject(key, kept, standing, cause)

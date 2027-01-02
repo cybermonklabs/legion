@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -92,21 +93,42 @@ func TestAWriteRefusedForADeleteSinceItsReadIsAnswered409(t *testing.T) {
 	}
 }
 
+// A page of an earlier build whose write names a count of deletes above the document's is refused
+// by the document service (docs.ErrEarlierPageCountNotRead), and every route answers it 409
+// EARLIER_PAGE_REFUSED, however the route wrapped it, with words that say no read printed that
+// count: the document need not have been deleted, so the words are not those of a delete since.
+func TestAnEarlierPageNamingACountAboveTheDocumentsIsAnswered409(t *testing.T) {
+	t.Parallel()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
+	response := httptest.NewRecorder()
+	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, fmt.Errorf("rebuild the document: %w", docs.ErrEarlierPageCountNotRead))
+	code, text := testserver.RefusalOf(t, response)
+	if response.Code != http.StatusConflict || code != "EARLIER_PAGE_REFUSED" || text != docs.EarlierPageCountNotReadMessage {
+		t.Errorf("%v answered %d %s, want 409 EARLIER_PAGE_REFUSED with the words %q", docs.ErrEarlierPageCountNotRead, response.Code, response.Body.String(), docs.EarlierPageCountNotReadMessage)
+	}
+	if strings.Contains(text, "deleted since") {
+		t.Errorf("the refusal reads %q, want no claim that the document was deleted since", text)
+	}
+}
+
 // A write that names a count of deletes above the document's is refused by the document service
 // (docs.DeleteCountNotReadError), and every route answers it 400 DELETE_COUNT_NOT_READ, however
 // the route wrapped it, with words that name both counts: no read printed that count, so the
 // answer is not DOCUMENT_DELETED_SINCE_READ.
 func TestAWriteNamingACountAboveTheDocumentsIsAnswered400(t *testing.T) {
 	t.Parallel()
-	refusal := &docs.DeleteCountNotReadError{Sent: 2, Document: 1}
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
-	response := httptest.NewRecorder()
-	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, fmt.Errorf("rebuild the document: %w", refusal))
-	code, text := testserver.RefusalOf(t, response)
-	if response.Code != http.StatusBadRequest || code != "DELETE_COUNT_NOT_READ" || text != refusal.Message() {
-		t.Errorf("%v answered %d %s, want 400 DELETE_COUNT_NOT_READ with the words %q", refusal, response.Code, response.Body.String(), refusal.Message())
-	}
-	if !strings.Contains(text, "delete_count 2") || !strings.Contains(text, "count of deletes is 1") {
-		t.Errorf("the refusal reads %q, want it to name the count sent (2) and the document's (1)", text)
+	for _, refusal := range []docs.DeleteCountNotReadError{{Sent: 1, Document: 0}, {Sent: 2, Document: 1}} {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/rebuild", nil)
+		response := httptest.NewRecorder()
+		api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, request, fmt.Errorf("rebuild the document: %w", refusal))
+		code, text := testserver.RefusalOf(t, response)
+		if response.Code != http.StatusBadRequest || code != "DELETE_COUNT_NOT_READ" || text != refusal.Error() {
+			t.Errorf("%+v answered %d %s, want 400 DELETE_COUNT_NOT_READ with the words %q", refusal, response.Code, response.Body.String(), refusal.Error())
+		}
+		sent := regexp.MustCompile(fmt.Sprintf(`\bdelete_count %d\b`, refusal.Sent))
+		document := regexp.MustCompile(fmt.Sprintf(`\bcount of deletes is %d\b`, refusal.Document))
+		if !sent.MatchString(text) || !document.MatchString(text) {
+			t.Errorf("the refusal reads %q, want it to name the count sent (%d) and the document's (%d)", text, refusal.Sent, refusal.Document)
+		}
 	}
 }

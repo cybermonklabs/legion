@@ -28,7 +28,7 @@ import (
 // one written and an error that names it.
 //
 // form selects the database schema for every document-version read. A database that predates the
-// version-form migrations takes the form versions.ReadForm reads from its catalogue.
+// version-form migrations takes the form versionstest.ReadForm reads from its catalogue.
 func ToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon, form versions.Form) error {
 	rest := func(context.Context, time.Duration) error { return nil }
 	wall := clock.Real()

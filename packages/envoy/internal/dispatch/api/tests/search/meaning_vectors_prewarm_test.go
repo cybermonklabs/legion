@@ -41,7 +41,7 @@ func prewarmScopeSet(t *testing.T, database *store.Store, scope searchkit.Meanin
 		  select t.indexrelid, false from parts p join pg_index t on t.indrelid = p.reltoastrelid where $1
 		  union all
 		  select i.indexrelid, false from pg_index i where i.indisprimary and i.indrelid = any(array['public.embeddings', 'public.artifacts',
-		    'public.issues', 'public.projects', 'public.document_search', 'public.artifact_deletions', 'public.comments', 'public.messages',
+		    'public.issues', 'public.projects', 'public.document_search', 'public.artifact_deletions', 'public.comments',
 		    'public.asks', 'public.graph_nodes', 'public.search_items']::regclass[])
 		  union all
 		  select 'public.artifacts_id_text'::regclass::oid, false
@@ -137,7 +137,8 @@ func TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff(t *testing.T) {
 		fake.Advance(searchkit.MeaningVectorPrewarmEveryForTest)
 	}
 	fake.AwaitArmedAt(t, "the prewarm's wait after its first pass", start.Add(3*searchkit.MeaningVectorPrewarmEveryForTest))
-	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.database.Pool, []string{"VFIL"})
+	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), w.database.Pool)
+	indexes = slices.DeleteFunc(indexes, func(index store.MeaningVectorIndex) bool { return index.Project != "VFIL" })
 	if err != nil || len(indexes) == 0 {
 		t.Fatalf("VFIL's graphs read %v (error %v), want its partition's graphs", indexes, err)
 	}
@@ -321,7 +322,7 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 	}
 	allRecorded := func(t *testing.T) bool {
 		t.Helper()
-		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, nil)
+		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -416,7 +417,7 @@ func TestThePrewarmPassReportsEachSessionsBytesTimeAndScope(t *testing.T) {
 
 	t.Run("a pass cut off inside a graph", func(t *testing.T) {
 		forget(t)
-		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, nil)
+		indexes, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool)
 		if err != nil || len(indexes) == 0 {
 			t.Fatalf("the graphs read %v (error %v)", indexes, err)
 		}

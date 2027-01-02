@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -25,13 +26,17 @@ go_test(
     srcs = [
         "entry_test.go",
         "judge_test.go",
+        "source_projects_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",  # keep
+    ],
     embed = [":copies"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/copyform",
+        "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
         "@com_github_stretchr_testify//require",

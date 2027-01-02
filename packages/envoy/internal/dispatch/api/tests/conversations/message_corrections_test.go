@@ -54,8 +54,8 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 		t.Fatalf("the person's edit answered %#v, want their new body", theirs)
 	}
 
-	conversation := apitest.SeedConversationMessage(t, database,
-		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "session:s1")
+	conversation := apitest.SeedConversationPost(t, database,
+		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "s1")
 	for _, refused := range []struct {
 		who      string
 		response *httptest.ResponseRecorder
@@ -97,8 +97,8 @@ func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	requireNotAuthor(t, "another session deletes it", other, "message", "delete",
 		"session session-0123456789abcdef", "session session-fedcba9876543210")
 
-	conversation := apitest.SeedConversationMessage(t, database,
-		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "session:s1")
+	conversation := apitest.SeedConversationPost(t, database,
+		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "s1")
 	refused := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/messages/"+conversation, nil, "alice")
 	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), `"code":"NOT_AN_ISSUE_MESSAGE"`) {
 		t.Fatalf("the author deletes a conversation message: status=%d body=%s, want 409 NOT_AN_ISSUE_MESSAGE",

@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,17 +21,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// TestTheRequestKeyOfABroadcastHoldsTheProjectsOfTheBroadcast: the request key of a broadcast takes the broadcast's
-// projects in the statement that names the broadcast. The broadcast's copies are comments, and a comment gives its
-// broadcast no project, so both keys are finished with none, also where a recipient's session is not stored.
-func TestTheRequestKeyOfABroadcastHoldsTheProjectsOfTheBroadcast(t *testing.T) {
+// TestTheRequestKeyOfABroadcastHoldsItsRecipientsProjects: a broadcast takes the projects of the sessions that it goes to,
+// and its request key takes the broadcast's in the statement that names the broadcast, with every recipient stored. A key
+// that was finished with fewer would never be read again. While a recipient's session is not stored, both keys wait for it.
+func TestTheRequestKeyOfABroadcastHoldsItsRecipientsProjects(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name   string
 		stored map[string]string
+		want   []string
 	}{
-		{"every session is stored", map[string]string{"planner": "ALPHA", "tester": "BETA"}},
-		{"one session is not stored", map[string]string{"planner": "ALPHA"}},
+		{"every session is stored", map[string]string{"planner": "ALPHA", "tester": "BETA"}, []string{"ALPHA", "BETA"}},
+		{"one session is not stored", map[string]string{"planner": "ALPHA"}, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -59,9 +61,9 @@ func TestTheRequestKeyOfABroadcastHoldsTheProjectsOfTheBroadcast(t *testing.T) {
 			if sent.Code != http.StatusCreated {
 				t.Fatalf("send the broadcast: status=%d body=%s", sent.Code, sent.Body.String())
 			}
-			none := func(got []string) bool { return got != nil && len(got) == 0 }
-			if !none(broadcast) || !none(key) {
-				t.Errorf("before the commit the broadcast holds the projects %#v and its request key %#v, want none for both, and neither waiting", broadcast, key)
+			same := func(got []string) bool { return slices.Equal(got, test.want) && (got == nil) == (test.want == nil) }
+			if !same(broadcast) || !same(key) {
+				t.Errorf("before the commit the broadcast holds the projects %#v and its request key %#v, want %#v for both", broadcast, key, test.want)
 			}
 		})
 	}

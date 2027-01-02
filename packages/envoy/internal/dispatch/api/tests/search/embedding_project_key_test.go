@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var embeddingProjectKinds = []string{"comment_block", "document_block", "message_block", "ask_part", "issue"}
+var embeddingProjectKinds = []string{"comment_block", "document_block", "ask_part", "issue"}
 
 func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	t.Parallel()

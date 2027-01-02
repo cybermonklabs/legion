@@ -72,6 +72,9 @@ func DocumentClause(alias, viewerParam string) string {
 // wrote the post and the one that wrote the first. An agent that works for a person writes as that person, so the authors do not
 // name its session.
 //
+// No condition on a post's id holds a coalesce. PostgreSQL takes one for a leak, so under the row policies it would read every
+// comment in place of the one that the index names.
+//
 // Two sessions need not see the others then, and stand there as "reader:session:<id>" too: the one that the conversation is
 // addressed to, which goes on working with what it was sent, and the one that wrote the post. An agent that began a conversation
 // with a hidden one is neither for its answers, and does not read them.
@@ -97,7 +100,7 @@ func directPartiesSQL(idExpr, writer string) string {
 				where named.session is not null and stands.holds and stands.party <> all(held.parties)
 				order by stands.party) end
 		from comments direct_post
-		join comments direct_root on direct_root.id = coalesce(direct_post.reply_to, direct_post.id)
+		join comments direct_root on direct_root.id = case when direct_post.reply_to is null then direct_post.id else direct_post.reply_to end
 		cross join lateral (select array_remove(array[
 			case
 				when direct_root.author->>'kind' = 'user' and coalesce(direct_root.author->>'id', '') <> ''
@@ -128,9 +131,20 @@ func CommentClause(alias, ownedClause, viewerParam string) string {
 		else `+ownedClause+` end)`)
 }
 
-// DirectPostClause passes the post idExpr of a direct conversation by its parties (CommentPartiesSQL).
+// DirectPostClause passes the post idExpr of a direct conversation by its parties (CommentPartiesSQL). A viewer who is not open
+// also has to see the project that the post stands in (DirectProjectClause).
 func DirectPostClause(idExpr, viewerParam string) string {
-	return partiesClause(CommentPartiesSQL(idExpr), viewerParam)
+	return `(` + partiesClause(CommentPartiesSQL(idExpr), viewerParam) + ` and ` + DirectProjectClause(idExpr, viewerParam) + `)`
+}
+
+// DirectProjectClause passes the direct post idExpr, a uuid, unless the viewer is not open and the post stands in a project that
+// they do not see. A post stands in the project of its writer, or of the agent that it is addressed to. An open viewer is judged by
+// the agents of the conversation alone, which a private project hides.
+func DirectProjectClause(idExpr, viewerParam string) string {
+	return clause("DirectProjectClause", `(`+ViewerFlag(viewerParam, "open")+` or not exists (
+		select from comments placed
+		where placed.id = (`+idExpr+`) and placed.project_key is not null and not `+ProjectClause("placed.project_key", viewerParam)+`
+		offset 0))`)
 }
 
 // PostClause is CommentClause of a comment of any kind, with ItemClause as its owner's rule.
@@ -154,7 +168,7 @@ func ConversationClause(alias, viewerParam string) string {
 // conversation of agents that they may. So an event that is new here is kept back until this names it. typeExpr is the event's type
 // and postExpr the id of its post, which a message of an older build shares with the comment that it is kept as.
 func DirectEventClause(typeExpr, postExpr, viewerParam string) string {
-	post := store.CastableUUID(postExpr)
+	post := `(select ` + store.CastableUUID(postExpr) + `)`
 	return clause("DirectEventClause", `(`+DirectPostClause(post, viewerParam)+`
 		and case when (`+typeExpr+` like 'message.%' or `+typeExpr+` like 'comment.%') and `+typeExpr+` not in ('`+strings.Join([]string{
 		model.MessageCreated.Type(), model.MessageAnswered.Type(), model.MessageEdited.Type(), model.MessageDeleted.Type(),

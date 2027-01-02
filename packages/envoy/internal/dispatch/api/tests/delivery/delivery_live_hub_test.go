@@ -123,7 +123,7 @@ func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 		observe := (*core.DeliveryHubObserveForTest(hub))
 		(*core.DeliveryHubObserveForTest(hub)) = func(note core.DeliveryHubNoteForTest) {
 			observe(note)
-			if core.DeliveryHubNoteWhatForTest(&note) == "recompute read" && strings.HasPrefix(core.DeliveryHubNoteViewForTest(&note), core.LegionBoardViewForTest+"|HUB|") && held.CompareAndSwap(false, true) {
+			if core.DeliveryHubNoteWhatForTest(&note) == "recompute read" && strings.HasPrefix(core.DeliveryHubNoteViewForTest(&note), core.LegionBoardViewForTest+"|HUB|HUB,OTHER") && held.CompareAndSwap(false, true) {
 				close(reading)
 				<-release
 			}
@@ -795,8 +795,14 @@ func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnceUntilOneIsNamed(t *testi
 	rig.WaitFor(t, start, "a recompute of the change", testserver.RecomputeBegin(core.DeliveryCauseChangeForTest))
 	rig.RequireNothingSentPastQuiet(t, conn, "a second recompute while the project names no daemon")
 
+	// Naming the daemon announces itself. A second notice from here could land after the clock has moved,
+	// and the recompute would then wait for a move that never comes.
+	start = rig.Mark()
 	apitest.NameLegionDaemon(t, rig.Handler, "HUB", "http://legion-hub.invalid:13370")
-	passAnnouncedQuiet(t, rig, "HUB")
+	rig.WaitFor(t, start, "the hub to hear that a daemon was named", func(note core.DeliveryHubNoteForTest) bool {
+		return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
+	})
+	rig.PassQuiet(t)
 	snapshot := conn.Snapshot(t, "b")
 	apitest.RequireSameBody(t, "the first snapshot once configured", snapshot.Body, testserver.FreshViewBody(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body))
 }

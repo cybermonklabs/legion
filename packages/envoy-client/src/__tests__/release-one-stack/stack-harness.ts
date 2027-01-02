@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { restartRowGuard, runnerFrom } from "@legion/test-fixtures/deadline";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import type { SQL } from "bun";
@@ -15,12 +14,10 @@ import {
   useDispatchCliDirectories,
 } from "../../../test/dispatch-cli-live";
 import {
-  type DispatchProcess,
   type DispatchStack,
   dispatchStackEnabled,
   startDispatchStack,
   useDispatchServerBuild,
-  useDispatchStackDirectory,
 } from "../../../test/dispatch-stack";
 import {
   type EnvoyStack,
@@ -47,7 +44,6 @@ import {
   ownPluginCopy,
   type RecordedRequest,
   type RecordingProxy,
-  type RelayFrameHold,
   readsOutsideLists,
   type SessionStack,
   type StubModel,
@@ -57,7 +53,6 @@ import {
   startListenerIdentity,
   startOmpSession,
   startRecordingProxy,
-  startRelayFrameHold,
   startStubModel,
   watchAgentStream,
 } from "../../../test/release-one-stack";
@@ -66,8 +61,7 @@ export const {
   LEGION_TEST_OMP,
   LEGION_TEST_CLAUDE,
   LEGION_TEST_CODEX,
-  DISPATCH_BASE_BINARY,
-  DISPATCH_RELEASE_ONE_WEB_DIST,
+  DISPATCH_LOCAL_STACK_WEB_DIST,
   TEST_TMPDIR,
   PATH: SHELL_PATH = "",
 } = process.env;
@@ -80,9 +74,6 @@ export const answerOf = (label: string): string => `The stand-in answered for ${
 export const ASK_QUESTION = "Should the canary roll back before the merge freeze?";
 export const ASK_OPTIONS = [{ label: "Roll back" }, { label: "Keep it" }];
 export const DEFINED_WORD = "canary";
-export const BASE_ANSWER_LIMIT_MS = 30_000;
-export const BASE_FIRST_ROW_BUDGET_MS = 25_000;
-export const ANSWERS_ROUTE = /^\/api\/v[12]\/agents\/[^/]+\/answers$/;
 export const STOPPED: readonly Block[] = [{ type: "text", text: "Stopped." }];
 export const CreatedPost = z.object({ id: z.string() });
 export const StopAnswer = z.object({
@@ -131,15 +122,12 @@ interface LaneSetup {
   readonly claude?: readonly string[];
   readonly ompRows?: boolean;
   readonly claudeRows?: boolean;
-  readonly baseFirst?: boolean;
   readonly frames?: boolean;
   readonly listenerProxy?: boolean;
-  readonly frameHold?: boolean;
   readonly rewriteDefine?: boolean;
   readonly issue?: boolean;
   readonly claimant?: string;
   readonly reviewer?: string;
-  readonly baseProcess?: boolean;
   readonly olderPlugins?: boolean;
 }
 
@@ -159,33 +147,17 @@ const LANES = {
   "direct-holds": { omp: ["S"], frames: true, issue: true },
   "direct-acts": { omp: ["S", "T"], frames: true },
   "message-acts": { omp: ["T"], frames: true, issue: true },
-  claude: { claude: ["S2"], issue: true, baseProcess: true, frameHold: true },
-  "answer-not-stored-omp": { ompRows: true, baseProcess: true },
-  "answer-not-stored-claude": { claudeRows: true, baseProcess: true },
-  "answer-not-stored-codex-btw": { baseProcess: true },
-  "answer-not-stored-codex-typed": { baseProcess: true },
+  claude: { claude: ["S2"], issue: true },
+  "answer-not-stored-omp": { ompRows: true },
+  "answer-not-stored-claude": { claudeRows: true },
+  "answer-not-stored-codex-btw": {},
+  "answer-not-stored-codex-typed": {},
   browser: { omp: ["S"] },
-  "base-first": { baseFirst: true, claudeRows: true },
-  "base-first-rollout": { baseFirst: true, ompRows: true, frames: true },
-  "base-first-rollout-moved": { baseFirst: true, ompRows: true, frames: true },
   "older-plugins": { omp: ["O"], claude: ["K"], olderPlugins: true },
   "delivery-id": { omp: ["F"], listenerProxy: true, issue: true },
 } satisfies Record<string, LaneSetup>;
 
 type Lane = keyof typeof LANES;
-type PersonRequest = <T>(method: string, route: string, body?: unknown) => Promise<T>;
-const AnswerItem = z.object({ id: z.string(), kind: z.string(), targeted: z.boolean().optional() });
-type AnswerItem = z.infer<typeof AnswerItem>;
-
-interface Rollout {
-  readonly base: DispatchStack;
-  readonly release1Process: DispatchProcess;
-  readonly release1: PersonRequest;
-  readonly atBase: PersonRequest;
-  readonly issue: string;
-  readonly proxy: RecordingProxy;
-  readonly s5: OmpSession;
-}
 
 const LANE_ATTEMPT_MS = 45_000;
 const LANE_STOP_MS = 3_000;
@@ -232,8 +204,6 @@ export function createStackHarness(lane: Lane) {
   const setup: LaneSetup = LANES[lane];
   const directories = useDispatchCliDirectories();
   const envoyDirectory = useEnvoyStackDirectory();
-  const baseDirectory = useDispatchStackDirectory();
-  const rolloutDirectory = useDispatchStackDirectory();
   const scratch = temporaryDirectory(`release-one-stack-${lane}`);
   const dispatchServer = useDispatchServerBuild();
   const cleanup: Cleanup = [];
@@ -243,7 +213,6 @@ export function createStackHarness(lane: Lane) {
   let stack: DispatchStack | undefined;
   let proxy: RecordingProxy | undefined;
   let envoyProxy: RecordingProxy | undefined;
-  let natsProxy: RelayFrameHold | undefined;
   let model: StubModel | undefined;
   let frames: FrameCapture | undefined;
   let sessionStack: SessionStack | undefined;
@@ -253,12 +222,10 @@ export function createStackHarness(lane: Lane) {
   let role = "";
   const heldSends = new Map<string, Gate<void>>();
   const waitingSends = new Set<string>();
-  const heldFrames = new Set<string>();
   const omp = new Map<string, OmpSession>();
   const claude = new Map<string, ClaudeSession>();
   const rows: { readonly title: string; readonly budget: number }[] = [];
   let rowsBegun = 0;
-  let shareEnd = 0;
   const args = existsSync("/proc/self/cmdline")
     ? readFileSync("/proc/self/cmdline", "utf8").split("\0")
     : process.argv;
@@ -274,17 +241,12 @@ export function createStackHarness(lane: Lane) {
     const budget = ahead[0]?.budget ?? ROW_BUDGET_MS;
     const owed = ahead.reduce((sum, each) => sum + each.budget, 0);
     const now = performance.now();
-    shareEnd = now + Math.min(longest, ((laneEnd() - now) * budget) / Math.max(budget, owed));
+    const shareEnd = now + Math.min(longest, ((laneEnd() - now) * budget) / Math.max(budget, owed));
     restartRowGuard(guardFor(shareEnd - now));
   });
   function row(title: string, body: () => Promise<void>, budget = ROW_BUDGET_MS): void {
     rows.push({ title, budget });
     test(title, body);
-  }
-  function limitRow(ms: number): number {
-    const span = Math.max(0, Math.min(ms, shareEnd - performance.now()));
-    restartRowGuard(guardFor(span));
-    return Math.round(span);
   }
   const live = dispatchCliLive({
     stack: () => stack,
@@ -345,24 +307,19 @@ export function createStackHarness(lane: Lane) {
       lines.push(`requests at the host's secrets broker: ${traded.join(", ")}`);
     return new Error(lines.join("\n"), { cause: error });
   }
-  async function expectTaken(
-    post: string,
-    label: string,
-    attempt = 1,
-    at: Pick<DispatchStack, "readDatabase"> = running(stack, "the Dispatch stack")
-  ): Promise<void> {
-    const [taken] = await at.readDatabase(
+  async function expectTaken(post: string, label: string): Promise<void> {
+    const [taken] = await database(
       (db) => db<{ acceptances: number; events: number; body: string | null }[]>`
         select
           (select count(*)::int from comment_acceptances where comment_id = ${post}) as acceptances,
           (select count(*)::int from events
            where type = 'comment.accepted' and payload->>'comment_id' = ${post}
-             and (payload->>'attempt')::int = ${attempt}) as events,
+             and (payload->>'attempt')::int = 1) as events,
           (select body from comments where id = ${post}) as body`
     );
     expect(
       { acceptances: taken?.acceptances, events: taken?.events },
-      `the take of attempt ${attempt} of ${post}: its acceptance row and its comment.accepted event`
+      `the take of attempt 1 of ${post}: its acceptance row and its comment.accepted event`
     ).toEqual({ acceptances: 1, events: 1 });
     const body = taken?.body ?? "";
     const sent = turnsOf(label, 0);
@@ -374,34 +331,25 @@ export function createStackHarness(lane: Lane) {
         .join("\n")}`
     ).toBe(true);
   }
-  async function expectWithdrawn(
-    post: string,
-    at: Pick<DispatchStack, "readDatabase"> = running(stack, "the Dispatch stack"),
-    attempt = 1
-  ): Promise<void> {
-    const [withdrawn] = await at.readDatabase(
+  async function expectWithdrawn(post: string): Promise<void> {
+    const [withdrawn] = await database(
       (db) => db<{ withdrawn: boolean; events: number }[]>`
         select
           exists (
             select 1 from comment_deliveries
-            where comment_id = ${post} and attempt = ${attempt} and withdrawn_at is not null
+            where comment_id = ${post} and attempt = 1 and withdrawn_at is not null
           ) as withdrawn,
           (select count(*)::int from events
            where type = 'comment.withdrawn' and payload->>'comment_id' = ${post}
-             and (payload->>'attempt')::int = ${attempt}) as events`
+             and (payload->>'attempt')::int = 1) as events`
     );
     expect(
       { withdrawn: withdrawn?.withdrawn, events: withdrawn?.events },
-      `the withdrawal of attempt ${attempt} of ${post}: its withdrawn_at and its comment.withdrawn event`
+      `the withdrawal of attempt 1 of ${post}: its withdrawn_at and its comment.withdrawn event`
     ).toEqual({ withdrawn: true, events: 1 });
   }
-  async function expectNotWithdrawn(
-    post: string,
-    sid: string,
-    what: string,
-    at: Pick<DispatchStack, "readDatabase"> = running(stack, "the Dispatch stack")
-  ): Promise<void> {
-    const [read] = await at.readDatabase(
+  async function expectNotWithdrawn(post: string, sid: string, what: string): Promise<void> {
+    const [read] = await database(
       (db) => db<{ attempts: number; withdrawn: number; events: number }[]>`
         select
           (select count(*)::int from comment_deliveries
@@ -492,12 +440,8 @@ export function createStackHarness(lane: Lane) {
       .then((minted) => minted.token);
     return personal;
   };
-  const directPost = (
-    sid: string,
-    input: Record<string, unknown>,
-    asPerson: PersonRequest = live.asPerson
-  ): Promise<Post> =>
-    asPerson<Post>("POST", `/api/v2/agents/${encodeURIComponent(sid)}/comments`, {
+  const directPost = (sid: string, input: Record<string, unknown>): Promise<Post> =>
+    live.asPerson<Post>("POST", `/api/v2/agents/${encodeURIComponent(sid)}/comments`, {
       delivery: "steer",
       ...input,
     });
@@ -668,127 +612,10 @@ export function createStackHarness(lane: Lane) {
       mentions: [{ target }],
       delivery: "steer",
     });
-  const requestAt =
-    (url: string, headers: () => Promise<Record<string, string>>): PersonRequest =>
-    async <T>(method: string, route: string, body?: unknown): Promise<T> => {
-      const answer = await fetch(`${url}${route}`, {
-        method,
-        headers: { "Content-Type": "application/json", ...(await headers()) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-      const text = await answer.text();
-      if (!answer.ok) throw new Error(`${method} ${url}${route}: ${answer.status} ${text}`);
-      return (text === "" ? undefined : JSON.parse(text)) as T;
-    };
-  const personAt = (url: string): PersonRequest =>
-    requestAt(url, async () => ({ "X-Dispatch-User": PERSON }));
-  const signedInAt = (url: string): PersonRequest => {
-    let cookie: Promise<string> | undefined;
-    return requestAt(url, async () => {
-      cookie ??= cookieAt(url);
-      return { Cookie: await cookie, Origin: url };
-    });
-  };
-  async function issueAt(person: PersonRequest, project: string, title: string): Promise<string> {
-    await person("POST", "/api/v1/projects", { key: project, name: `${project} project` });
-    const { key } = z.object({ key: z.string() }).parse(
-      await person("POST", "/api/v1/issues", {
-        project,
-        title,
-        force: true,
-        spec: "# Design\n\nThe design, as it stands.\n",
-      })
-    );
-    await person("PATCH", `/api/v1/issues/${key}`, { status: "in_progress" });
-    return key;
-  }
-  const answersOf = async (
-    person: PersonRequest,
-    sid: string,
-    query: string
-  ): Promise<AnswerItem[]> =>
-    z
-      .object({ items: z.array(AnswerItem).nullish() })
-      .parse(await person("GET", `/api/v1/agents/${encodeURIComponent(sid)}/answers?${query}`))
-      .items ?? [];
-  function baseBinary(): string {
-    if (DISPATCH_BASE_BINARY === undefined || DISPATCH_BASE_BINARY === "") {
-      throw new Error(
-        "DISPATCH_BASE_BINARY names no base build; the runner resolves its declared input"
-      );
-    }
-    return DISPATCH_BASE_BINARY;
-  }
-  async function startBaseFirst(
-    work: string,
-    binary: string,
-    listenerUrl: string
-  ): Promise<DispatchStack> {
-    const base = await startDispatchStack({
-      work,
-      binary,
-      natsUrl: running(envoy, "the Envoy stack").natsUrl,
-      ...(DISPATCH_RELEASE_ONE_WEB_DIST ? { webDist: DISPATCH_RELEASE_ONE_WEB_DIST } : {}),
-      env: {
-        ENVOY_URL: listenerUrl,
-        ENVOY_ACCOUNT_TOKEN_FILE: running(identity, "the listener identity").tokenFile,
-        DISPATCH_SIGNING_KEY: fixtureSecret("sig"),
-      },
-    });
-    try {
-      await holdsPublisher(base.log, "the base");
-    } catch (error) {
-      await base.stop();
-      throw error;
-    }
-    return base;
-  }
-  const holdsPublisher = (log: string, who: string): Promise<true> =>
-    until(`${who} to take the outbox's publisher hold`, () =>
-      readFileSync(log, "utf8").includes("dispatch outbox: took the publisher hold")
-    );
-
-  async function startRollout(local: Cleanup): Promise<Rollout> {
-    const listener = running(envoy, "the Envoy stack");
-    const head = await phase("S5 declared Dispatch binary", dispatchServer);
-    const base = await phase("S5 base Dispatch stack and publisher hold", () =>
-      startBaseFirst(rolloutDirectory, baseBinary(), listener.envoyUrl)
-    );
-    local.push(() => base.stop());
-    const release1Process = await phase("S5 head Dispatch process", () =>
-      base.startProcess({ binary: head, env: { ENVOY_URL: listener.envoyUrl } })
-    );
-    const release1 = personAt(release1Process.url);
-    const issue = await phase("S5 rollout project and issue", () =>
-      issueAt(release1, "ROLL", "Roll release 1 out beside the base")
-    );
-    const proxy = await phase("S5 Dispatch recording proxy", () =>
-      startRecordingProxy(() => release1Process.url)
-    );
-    local.push(() => proxy.stop());
-    const s5 = await phase("Oh My Pi S5", () =>
-      startOmpSession(
-        running(LEGION_TEST_OMP, "LEGION_TEST_OMP"),
-        "S5",
-        sessionStackAt(proxy.url, base.token),
-        local
-      )
-    );
-    return {
-      base,
-      release1Process,
-      release1,
-      atBase: personAt(base.url),
-      issue,
-      proxy,
-      s5,
-    };
-  }
-
-  const sessionStackAt = (dispatchUrl: string, token = fixtureSecret("dsp")): SessionStack => ({
+  const sessionStackAt = (dispatchUrl: string, token: string): SessionStack => ({
     envoyUrl: running(envoy, "the Envoy stack").envoyUrl,
     envoyToken: running(identity, "the listener identity").sessionToken,
-    natsUrl: natsProxy?.url ?? running(envoy, "the Envoy stack").natsUrl,
+    natsUrl: running(envoy, "the Envoy stack").natsUrl,
     dispatchUrl,
     token,
     model: stand(),
@@ -847,14 +674,14 @@ export function createStackHarness(lane: Lane) {
         setup.olderPlugins
           ? path.dirname(
               running(
-                process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST"],
-                "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST"
+                process.env["BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_PI_ENVOY_MANIFEST"],
+                "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_PI_ENVOY_MANIFEST"
               )
             )
           : path.join(
               running(
-                process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"],
-                "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN"
+                process.env["BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_PI_ENVOY_PLUGIN"],
+                "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_PI_ENVOY_PLUGIN"
               ),
               "package"
             )
@@ -875,12 +702,12 @@ export function createStackHarness(lane: Lane) {
         ? path.join(
             running(process.env["TEST_SRCDIR"], "TEST_SRCDIR"),
             running(
-              process.env["BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST"],
-              "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST"
+              process.env["BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_CLAUDE_MANIFEST"],
+              "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_CLAUDE_MANIFEST"
             ),
             ".."
           )
-        : running(process.env["RELEASE_ONE_CLAUDE_PLUGIN"], "RELEASE_ONE_CLAUDE_PLUGIN");
+        : running(process.env["LOCAL_STACK_CLAUDE_PLUGIN"], "LOCAL_STACK_CLAUDE_PLUGIN");
       copies.push(async () => {
         plugin = await phase("Claude Code plugin copy", () =>
           ownPluginCopy(runfile, path.join(scratch, "claude-plugin"))
@@ -890,7 +717,6 @@ export function createStackHarness(lane: Lane) {
     hostBroker = startHostBroker(scratch);
     Object.assign(process.env, hostBroker.env);
     await together([...copies, startServers]);
-    if (setup.baseFirst) return;
 
     const sessions = sessionStackAt(
       running(proxy, "the recording proxy").url,
@@ -962,7 +788,6 @@ export function createStackHarness(lane: Lane) {
         captureFrames(running(envoy, "the Envoy stack").natsUrl)
       );
     }
-    if (setup.baseFirst) return;
 
     if (!setup.olderPlugins) answerDirectPosts(model);
     if (setup.rewriteDefine) answerRewriteAndDefine(model);
@@ -983,12 +808,6 @@ export function createStackHarness(lane: Lane) {
         })
       );
     }
-    if (setup.frameHold) {
-      const { natsHostPort } = envoy;
-      natsProxy = await phase("session NATS proxy", () =>
-        startRelayFrameHold(natsHostPort, heldFrames)
-      );
-    }
     const server = await phase("declared Dispatch binary", dispatchServer);
     stack = await phase("cookie Dispatch stack", () =>
       startDispatchStack({
@@ -996,11 +815,10 @@ export function createStackHarness(lane: Lane) {
         server,
         identity: "cookie-dev-signin",
         natsUrl: running(envoy, "the Envoy stack").natsUrl,
-        ...(DISPATCH_RELEASE_ONE_WEB_DIST ? { webDist: DISPATCH_RELEASE_ONE_WEB_DIST } : {}),
+        ...(DISPATCH_LOCAL_STACK_WEB_DIST ? { webDist: DISPATCH_LOCAL_STACK_WEB_DIST } : {}),
         env: {
           ENVOY_URL: envoyProxy?.url ?? listenerUrl,
           ENVOY_ACCOUNT_TOKEN_FILE: running(identity, "the listener identity").tokenFile,
-          ...(setup.baseProcess ? { DISPATCH_DEV_SIGNIN_SHARED_KEY: fixtureSecret("signin") } : {}),
           ...(setup.rewriteDefine
             ? {
                 DISPATCH_TEST_HOOKS: "1",
@@ -1025,7 +843,6 @@ export function createStackHarness(lane: Lane) {
       await proxy?.stop();
       await stack?.stop();
       await envoyProxy?.stop();
-      await natsProxy?.stop();
       await envoy?.stop();
       await model?.stop();
       await identity?.stop();
@@ -1042,7 +859,6 @@ export function createStackHarness(lane: Lane) {
     stop,
     phase,
     row,
-    limitRow,
     asPersonThroughProxy,
     session,
     database,
@@ -1069,27 +885,14 @@ export function createStackHarness(lane: Lane) {
     withHeldTurn,
     deliveredTo,
     mentionOf,
-    personAt,
-    signedInAt,
-    issueAt,
-    answersOf,
-    baseBinary,
-    startRollout,
-    holdsPublisher,
     sessionStackAt,
-    baseDirectory,
-    dispatchServer,
     scratch,
     cleanup,
     heldSends,
     waitingSends,
-    heldFrames,
     omp,
     claude,
     live,
-    get identity() {
-      return identity;
-    },
     get envoy() {
       return envoy;
     },

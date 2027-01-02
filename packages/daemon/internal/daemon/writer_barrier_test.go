@@ -327,6 +327,9 @@ var writerRows = []writerRow{
 	onBarrierRig("boot: RetireObsoleteWorkAtBoot", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.st.RetireObsoleteWorkAtBoot(ctx, testpg.Project, time.Now())
 	}),
+	onBarrierRig("boot: PutTaskClaimsIntoTheirIssuesTree", nil, func(ctx context.Context, rig *barrierRig) error {
+		return rig.st.PutTaskClaimsIntoTheirIssuesTree(ctx, testpg.Project)
+	}),
 	onBarrierRig("boot: the starts that a project release held (expediteReleaseHeldStarts)", nil, func(ctx context.Context, rig *barrierRig) error {
 		rig.runner.expediteReleaseHeldStarts(ctx)
 		return nil

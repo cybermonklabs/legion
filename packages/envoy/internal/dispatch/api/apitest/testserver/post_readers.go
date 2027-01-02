@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,41 +45,41 @@ func (reader postReader) Name() string {
 }
 
 type readPost struct {
-	Moved storetest.MessageShape
+	Moved movedShape
 	Write func(t *testing.T, rig *ReleaseOneRig) string
 }
 
 var (
-	issuePosts = readPost{storetest.ShapeIssueMessage, func(t *testing.T, rig *ReleaseOneRig) string {
+	issuePosts = readPost{movedIssueMessage, func(t *testing.T, rig *ReleaseOneRig) string {
 		return rig.untargetedMessage(t)
 	}}
-	messagePosts = readPost{storetest.ShapeIssueMessage, func(t *testing.T, rig *ReleaseOneRig) string {
+	messagePosts = readPost{movedIssueMessage, func(t *testing.T, rig *ReleaseOneRig) string {
 		message := rig.AnsweredID(t, "an issue message to s-alpha", rig.Alice(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/messages", map[string]any{
 			"body": apitest.InventoryBody("An issue message to s-alpha"), "target": "session:s-alpha", "delivery": "steer",
 		}))
 		rig.Sent(t, message)
 		return message
 	}}
-	directPosts = readPost{storetest.ShapeDirectFollowUp, func(t *testing.T, rig *ReleaseOneRig) string {
+	directPosts = readPost{movedDirectFollowUp, func(t *testing.T, rig *ReleaseOneRig) string {
 		root := rig.Direct(t, "s-alpha", "steer")
 		rig.Sent(t, root)
 		rig.Answered(t, "s-alpha's reply", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+root+"/reply", apitest.SessionAnswer("s-alpha", "The direct post, answered")))
 		return root
 	}}
-	broadcastCopies = readPost{storetest.ShapeBroadcast, func(t *testing.T, rig *ReleaseOneRig) string {
-		copies := rig.BroadcastTo(t, "v1")
+	broadcastCopies = readPost{movedBroadcast, func(t *testing.T, rig *ReleaseOneRig) string {
+		copies := rig.BroadcastTo(t)
 		rig.Sent(t, copies...)
 		return copies[0]
 	}}
 	documentPosts = readPost{"", func(t *testing.T, rig *ReleaseOneRig) string {
 		return rig.AnsweredID(t, "a document comment", rig.Alice(t, http.MethodPost, "/api/v1/artifacts/"+rig.Document+"/comments", map[string]any{"body": apitest.InventoryBody("A document comment")}))
 	}}
-	editedPosts = readPost{storetest.ShapeEdited, func(t *testing.T, rig *ReleaseOneRig) string {
+	editedPosts = readPost{movedEdited, func(t *testing.T, rig *ReleaseOneRig) string {
 		message := rig.untargetedMessage(t)
 		rig.Answered(t, "the post's edit", rig.Alice(t, http.MethodPatch, "/api/v1/messages/"+message, map[string]any{"body": apitest.InventoryBody("An edited post")}))
 		return message
 	}}
-	pinnedPosts = readPost{storetest.ShapePinned, func(t *testing.T, rig *ReleaseOneRig) string {
+	pinnedPosts = readPost{movedPinned, func(t *testing.T, rig *ReleaseOneRig) string {
 		message := rig.untargetedMessage(t)
 		held := apitest.DecodeBody[inbox.MarkV2ForTest](t, rig.Alice(t, http.MethodGet, "/api/v2/me/marks/issue/"+rig.Issue, nil))
 		pinned := []string{"pinned_items:comment:" + message}
@@ -92,12 +91,12 @@ var (
 		}))
 		return message
 	}}
-	rolePosts = readPost{storetest.ShapeKeptExpiry, func(t *testing.T, rig *ReleaseOneRig) string {
+	rolePosts = readPost{movedKeptExpiry, func(t *testing.T, rig *ReleaseOneRig) string {
 		comment := rig.Comment(t, "role:"+apitest.ReleaseOneRole)
 		rig.Sent(t, comment)
 		return comment
 	}}
-	threadPosts = readPost{storetest.ShapeReplyToAReply, func(t *testing.T, rig *ReleaseOneRig) string {
+	threadPosts = readPost{movedReplyToAReply, func(t *testing.T, rig *ReleaseOneRig) string {
 		root := rig.untargetedMessage(t)
 		rig.Answered(t, "s-alpha's reply", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/comments",
 			map[string]any{"body": apitest.InventoryBody("A session's reply in the thread"), "reply_to": root, "actor": apitest.SessionActorOf("s-alpha")}))
@@ -111,9 +110,7 @@ var PostReaders = []postReader{
 	{http.MethodGet, "/api/v2/agents/{session_id}/comments", directPosts, readPath("/api/v2/agents/s-alpha/comments")},
 	{http.MethodGet, "/api/v1/artifacts/{id}/comments", documentPosts, readOnDocument("/api/v1/artifacts/%s/comments")},
 	{http.MethodGet, "/api/v2/artifacts/{id}/comments", documentPosts, readOnDocument("/api/v2/artifacts/%s/comments")},
-	{http.MethodGet, "/api/v1/broadcasts", broadcastCopies, readBroadcastCounting("/api/v1/broadcasts")},
 	{http.MethodGet, "/api/v2/broadcasts", broadcastCopies, readBroadcastCounting("/api/v2/broadcasts")},
-	{http.MethodGet, "/api/v1/broadcasts/{id}", broadcastCopies, readBroadcastOf("/api/v1/broadcasts/")},
 	{http.MethodGet, "/api/v2/broadcasts/{id}", broadcastCopies, readBroadcastOf("/api/v2/broadcasts/")},
 	{http.MethodGet, "/api/v1/comments/{id}", issuePosts, readByID("/api/v1/comments/%s", "")},
 	{http.MethodGet, "/api/v1/comments/{id}/blocks", issuePosts, readByID("/api/v1/comments/%s/blocks", "")},
@@ -214,8 +211,9 @@ var PostReaders = []postReader{
 			map[string]any{"body": apitest.InventoryBody("A session's reply"), "reply_to": id, "actor": apitest.SessionActorOf("s-alpha")})))
 	}},
 	{"", "related_terms", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
-		rig.baseEditOfAMovedPost(t, id, "The heliotrope cartographers convene at the estuary.")
-		return rig.Read(t, "/api/v1/projects/REL/related?text="+strings.ReplaceAll(rig.bodyOf(t, id), " ", "+"))
+		rig.rewordMovedPost(t, id, "The heliotrope cartographers convene at the estuary.")
+		return apitest.DecodeBody[map[string]any](t, rig.Answered(t, "the related search",
+			rig.Alice(t, http.MethodPost, "/api/v2/projects/REL/related-searches", map[string]any{"text": rig.bodyOf(t, id)})))
 	}},
 	{"", "search", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
 		rig.drainSearchItems(t)
@@ -420,17 +418,11 @@ func (rig *ReleaseOneRig) expireKeptCopy(t *testing.T, id string) any {
 	target := "role:" + apitest.ReleaseOneRole
 	envelope := "kept-" + uuid.NewString()
 	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: id}
-	var attempt int
-	if _, moved := rig.moved.ShapeOf(id); moved {
+	if slices.Contains(rig.movedIDs(), id) {
 		post.Kind = listenerwire.DispatchPostMessage
-		if err := rig.Database.Pool.QueryRow(ctx, `
-			insert `+apitest.BaseWriteMarker+` into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, requested_by)
-			select $1::uuid, coalesce(max(attempt), 0) + 1, 'steer', '', $2, 'queued', '{"kind":"user","id":"alice"}'::jsonb
-			from message_deliveries where message_id = $1::uuid
-			returning attempt`, id, envelope).Scan(&attempt); err != nil {
-			t.Fatalf("queue a kept attempt of the moved post %s as a base process does: %v", id, err)
-		}
-	} else if err := rig.Database.Pool.QueryRow(ctx, `
+	}
+	var attempt int
+	if err := rig.Database.Pool.QueryRow(ctx, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, envelope_id, state)
 		select $1::uuid, $2, coalesce(max(attempt), 0) + 1, 'steer', $3, 'queued'
 		from comment_deliveries where comment_id = $1::uuid and target = $2

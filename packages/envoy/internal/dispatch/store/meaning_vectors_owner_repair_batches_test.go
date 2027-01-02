@@ -38,14 +38,10 @@ var ownersThatNameNoItem = map[string][]string{
 	"ask_part":       {"ask/" + repairedDocument + "/x", repairedDocument, "comment/" + repairedDocument},
 }
 
-func withoutTriggers(t *testing.T, ctx context.Context, db *Store, statement string) {
+func withoutTriggers(t *testing.T, ctx context.Context, db *Store, statements ...string) {
 	t.Helper()
 	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, statement)
-		return err
+		return inReplicaRole(ctx, tx, statements...)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +294,6 @@ func TestARepairDeletesTheCopiesOfItsOwnOwnerAlone(t *testing.T) {
 	for _, owner := range []struct{ kind, name, make, remove string }{
 		{"document_block", item, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, `delete from artifacts where id = $1::uuid`},
 		{"comment_block", "comment/" + item, `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, `delete from comments where id = $1::uuid`},
-		{"message_block", "message/" + item, `insert into messages (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Message')`, `delete from messages where id = $1::uuid`},
 		{"ask_part", "ask/" + item, `insert into asks (id, issue_key, author, question) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Question?')`, `delete from asks where id = $1::uuid`},
 	} {
 		t.Run(owner.kind, func(t *testing.T) {
@@ -420,7 +415,6 @@ func TestACopyWithTheWrongOwnerIsLeftToItsOwn(t *testing.T) {
 		{"issue", "", "LABL-1", "MVTO-1", ""},
 		{"document_block", "", repairedDocument, documentBehind, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1::uuid, split_part($2, '-', 1), 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`},
 		{"comment_block", "comment/", repairedDocument, documentBehind, `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Comment')`},
-		{"message_block", "message/", repairedDocument, documentBehind, `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Message')`},
 		{"ask_part", "ask/", repairedDocument, documentBehind, `insert into asks (id, issue_key, author, question) values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'Question?')`},
 	} {
 		t.Run(kind.name, func(t *testing.T) {

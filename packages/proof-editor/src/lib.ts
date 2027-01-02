@@ -142,11 +142,11 @@ import {
 } from "./file-insertion";
 import { firstTextTimingPlugin } from "./first-text-timing";
 import { saveInputBeforeTeardown } from "./flush-input";
-import { foldAnchor, scrollAnchorIntoView } from "./fold-anchor";
+import { foldAnchor, openSourceAround, scrollAnchorIntoView } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
-import { linkBoxPlugin } from "./link-box";
+import { closeLinkBox, linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
@@ -307,6 +307,7 @@ export {
   AnchoredBlockView,
   type AskStateOf,
   askBlockEditingPlugin,
+  type DrawnBlock,
   editingAskBlockPos,
   portalSlot,
   readingsInOpenAsks,
@@ -497,6 +498,7 @@ export interface ProofEditorConstruction {
    *  input is a saved row (`./flush-input.ts`). A host calls it before it tears the editor down:
    *  the teardown would lose that input. */
   saveInputBeforeTeardown(saved: () => Promise<void>): Promise<void>;
+  closeLinkBox(): void;
   readonly view: EditorView;
 }
 
@@ -881,10 +883,14 @@ async function theConstruction(
       view.focus();
     },
     focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
+      if (view.isDestroyed) return false;
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
       if (elements.length === 0) return false;
-      if (reveal) revealFoldsAt(view, elements[0]);
+      if (reveal) {
+        revealFoldsAt(view, elements[0]);
+        openSourceAround(elements[0]);
+      }
       // `features/doc/refocus-when-settled.ts`).
       scrollAnchorIntoView(elements[0]);
       pulseHighlight(view, "mark", markId);
@@ -1036,6 +1042,7 @@ async function theConstruction(
     destroy: () => handle.destroy(),
     returnCursor: handle.returnCursor,
     saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
+    closeLinkBox: () => closeLinkBox(view),
     setAccess: (access) => handle.setAccess(access),
     view,
   };

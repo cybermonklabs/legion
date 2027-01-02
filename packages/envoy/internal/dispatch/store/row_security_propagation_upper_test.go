@@ -15,7 +15,7 @@ import (
 
 const (
 	orderedRequest = "97000000-0000-4000-8000-000000000001"
-	orderedMessage = "97000000-0000-4000-8000-000000000002"
+	orderedPost    = "97000000-0000-4000-8000-000000000002"
 )
 
 func seedPropagationRequest(t *testing.T, database *Store) {
@@ -25,14 +25,14 @@ func seedPropagationRequest(t *testing.T, database *Store) {
 	for _, project := range []string{"ALPHA", "BETA", "GAMMA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
 	}
-	changeRow(t, database, `insert into messages (id, target, author, body)
-		values ($1, 'person:dave', '{"kind":"user","id":"carol","project":"ALPHA"}', 'a source')`, orderedMessage)
+	changeRow(t, database, `insert into comments (id, direct_session_id, author, body)
+		values ($1, 'conversation', '{"kind":"user","id":"carol","project":"ALPHA"}', 'a source')`, orderedPost)
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at)
 		values ($1, '{"kind":"user","id":"carol"}', 'ALPHA', 'question', now() + interval '1 hour')`, orderedRequest)
-	changeRow(t, database, `insert into going_request_posts (request_id, message_id) values ($1, $2)`, orderedRequest, orderedMessage)
+	changeRow(t, database, `insert into going_request_posts (request_id, comment_id) values ($1, $2)`, orderedRequest, orderedPost)
 	changeRow(t, database, `insert into going_events (request_id, sequence, name, data)
-		values ($1, 1, 'item', jsonb_build_object('kind', 'message', 'id', $2::text))`, orderedRequest, orderedMessage)
-	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'message', $2)`, orderedRequest, orderedMessage)
+		values ($1, 1, 'item', jsonb_build_object('kind', 'comment', 'id', $2::text))`, orderedRequest, orderedPost)
+	changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'comment', $2)`, orderedRequest, orderedPost)
 }
 
 func finishPropagationRequest(t *testing.T, tx pgx.Tx, answered <-chan error, name string) error {
@@ -46,16 +46,15 @@ func finishPropagationRequest(t *testing.T, tx pgx.Tx, answered <-chan error, na
 	return tx.Commit(t.Context())
 }
 
-// TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange: no request changes a post's keys, but a fill
-// that reaches a quoted message late adds its project, as the update of the message does here.
-func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *testing.T) {
+// TestAPostTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange: no request changes a post's keys, but a fill
+// that reaches a quoted post late adds its project, as the update of the post does here.
+func TestAPostTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *testing.T) {
 	t.Parallel()
 	for _, editFirst := range []bool{true, false} {
-		t.Run(map[bool]string{true: "the message first", false: "the request first"}[editFirst], func(t *testing.T) {
+		t.Run(map[bool]string{true: "the post first", false: "the request first"}[editFirst], func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database := openTestStore(t)
-			messagesAlone(t, database)
 			seedPropagationRequest(t, database)
 			changeRow(t, database, `create function propagation_upper_gate() returns trigger language plpgsql as $$
 				begin
@@ -70,12 +69,12 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 			editor, editorPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			request, requestPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
 			first, firstPID, second, secondPID := editor, editorPID, request, requestPID
-			edit := `update messages set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`
+			edit := `update comments set copied_project_keys = array_append(copied_project_keys, 'BETA') where id = $1`
 			retain := `update going_requests set copied_project_keys = array_append(copied_project_keys, 'GAMMA') where id = $1`
-			firstSQL, firstArg, secondSQL, secondArg := edit, orderedMessage, retain, orderedRequest
+			firstSQL, firstArg, secondSQL, secondArg := edit, orderedPost, retain, orderedRequest
 			if !editFirst {
 				first, firstPID, second, secondPID = request, requestPID, editor, editorPID
-				firstSQL, firstArg, secondSQL, secondArg = retain, orderedRequest, edit, orderedMessage
+				firstSQL, firstArg, secondSQL, secondArg = retain, orderedRequest, edit, orderedPost
 			}
 			if _, err := first.Exec(ctx, `select set_config('propagation_test.gate', 'on', true)`); err != nil {
 				t.Fatal(err)
@@ -94,9 +93,9 @@ func TestAMessageTakesItsRequestsBeforeAnyOfTheRowsThatThoseRequestsChange(t *te
 			firstErr := finishPropagationRequest(t, first, firstAnswered, "the first writer after its event is free")
 			secondErr := finishPropagationRequest(t, second, secondAnswered, "the second writer after the first ends")
 			if firstErr != nil || secondErr != nil {
-				t.Fatalf("a message's late copy and its request's retained protection cannot both commit: first %v; second %v", firstErr, secondErr)
+				t.Fatalf("a post's late copy and its request's retained protection cannot both commit: first %v; second %v", firstErr, secondErr)
 			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, orderedMessage), `{"project_key":"ALPHA", "target_project_keys":["BETA"]}`)
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, orderedPost), `{"project_key":"ALPHA", "target_project_keys":["BETA"]}`)
 			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from going_requests t where id = $1`, orderedRequest),
 				`{"project_key":"ALPHA", "target_project_keys":["ALPHA","BETA","GAMMA"]}`)
 			requireRowSecurityExpectedKeys(t, database, []string{"going_requests", "going_request_posts", "going_events", "going_request_sources"})
@@ -108,7 +107,6 @@ func TestARequestReadsItsPostsWithoutLockingThem(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
-	messagesAlone(t, database)
 	seedPropagationRequest(t, database)
 	for _, postFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("post first %t", postFirst), func(t *testing.T) {

@@ -169,7 +169,7 @@ func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 
 	conn, take := recordParserInput(t, ctx, database)
 
-	text := strings.Repeat(strings.Repeat("a_", 15)+":::ask{}:::", 40) + "\n\n" + strings.Repeat("a_", 600)
+	text := strings.Repeat(strings.Repeat("a_", 15)+"\n:::ask{}\n:::\n", 40) + "\n\n" + strings.Repeat("a_", 600)
 	retitled := "Parser input, retitled " + strings.Repeat("a_", 400)
 	const insertVersion = `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, $2, '[]')`
 	for _, row := range []struct {
@@ -183,7 +183,6 @@ func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 		{"a retitle of an issue with that spec", `update issues set title = $1 where key = 'PARSE-1'`, []any{retitled}, []string{"issues_search"}},
 		{"a comment", `insert into comments (issue_key, author, body) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"comments_search"}},
 		{"an ask", `insert into asks (issue_key, author, question) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"asks_search"}},
-		{"a message", `insert into messages (issue_key, author, body) values ('PARSE-1', '{"kind":"session","id":"s1"}', $1)`, []any{text}, []string{"messages_search"}},
 		{"the related-item picker", searchkit.RelatedTermsSQLForTest, []any{text, "Parser input"}, []string{"search_vector"}},
 		{"the duplicate check", graphkit.DuplicateEqualLexemesQueryForTest, []any{"PARSE", retitled, text, []string{},
 			refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(apitest.EveryProjectViewer)}, []string{"search_vector"}},

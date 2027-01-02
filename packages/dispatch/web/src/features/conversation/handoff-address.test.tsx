@@ -55,7 +55,7 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
     spyOn(api, "listHandoffs").mockResolvedValue(listed),
     spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjects").mockResolvedValue([]),
   ];
   const getHandoff = spyOn(api, "getHandoff").mockImplementation(async (id) => {

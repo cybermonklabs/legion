@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func agentOrderSpec(t *testing.T) runtime.SpawnSpec {
@@ -23,6 +24,29 @@ func agentOrderSpec(t *testing.T) runtime.SpawnSpec {
 	spec.AgentProgram = shimwire.AgentProgramClaudeCode
 	spec.Model = "the-model"
 	return spec
+}
+
+// The launcher installs the skills of the role type, and it has none for a role that a plan defines.
+func TestTheOrderOfAPlansRoleNamesTheRoleThatItServesAs(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := agentOrderSpec(t)
+	token, err := claim.NewToken(spec.Project, spec.Issue, "checker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.Claim, spec.Role, spec.RoleType, spec.ServesAs = token, "checker", "review", claim.RoleReviewer
+	order := launcherCommand(launchOf(t, r, spec), r).Agent
+	if order == nil || order.Role != "checker" || order.RoleType != "reviewer" {
+		t.Fatalf("the order of a role that serves as the reviewer is %+v, want the role checker with the role type reviewer", order)
+	}
+	spec.ServesAs = ""
+	if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "the checker does not run on claude") {
+		t.Errorf("an order for a role that serves as none: %v, want a refusal that names it", err)
+	}
 }
 
 func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.T) {
@@ -276,6 +300,9 @@ func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) 
 			if agent {
 				if confirmed || err == nil || !strings.Contains(err.Error(), shimwire.AgentProgramClaudeCode) {
 					t.Fatalf("unsupported program: confirmed %t, error %v; want refusal before confirmation", confirmed, err)
+				}
+				if !errors.Is(err, runtime.ErrProgramMissing) || !errors.Is(err, supervise.ErrLaunchWaits) {
+					t.Fatalf("unsupported program: %v; want a start that waits and costs its claim no launch", err)
 				}
 			} else if !confirmed || !errors.Is(err, refused) {
 				t.Fatalf("legacy start: confirmed %t, error %v; want the confirmation refusal", confirmed, err)

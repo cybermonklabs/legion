@@ -156,26 +156,26 @@ func waitForTheirFill(tables []string) map[string]bool {
 	return waiting
 }
 
-func TestAnUnfilledRowTakesTheOldWritersUpdatesToAMessage(t *testing.T) {
+func TestAnUnfilledRowTakesTheOldWritersUpdatesToAPost(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
 	const id, reply = "44444444-4444-4444-8444-444444444444", "44444444-4444-4444-8444-444444444445"
-	plant(t, database, "messages", map[string]any{
+	plant(t, database, "comments", map[string]any{
 		"id": id, "issue_key": "ALPHA-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "before",
 	})
-	plant(t, database, "messages", map[string]any{
-		"id": reply, "target": "session:replied-to", "author": map[string]any{"kind": "user", "id": "carol"}, "in_reply_to": id,
+	plant(t, database, "comments", map[string]any{
+		"id": reply, "direct_session_id": "replied-to", "author": map[string]any{"kind": "user", "id": "carol"}, "answers": id, "reply_to": id,
 	})
-	changeRow(t, database, `update messages set body = 'after' where id = $1`, id)
+	changeRow(t, database, `update comments set body = 'after' where id = $1`, id)
 	var body, project string
-	if err := database.Pool.QueryRow(t.Context(), `select body, project_key from messages where id = $1`, id).Scan(&body, &project); err != nil || body != "after" || project != "ALPHA" {
+	if err := database.Pool.QueryRow(t.Context(), `select body, project_key from comments where id = $1`, id).Scan(&body, &project); err != nil || body != "after" || project != "ALPHA" {
 		t.Fatalf("old writer update stored body=%q project=%q (%v), want after ALPHA", body, project, err)
 	}
 	var waiting bool
-	if err := database.Pool.QueryRow(t.Context(), `select project_key is null and owner is null from messages where id = $1`, reply).Scan(&waiting); err != nil || !waiting {
-		t.Errorf("the write to a message gave its reply keys: %t (%v), want them left to the fill", !waiting, err)
+	if err := database.Pool.QueryRow(t.Context(), `select project_key is null and owner is null from comments where id = $1`, reply).Scan(&waiting); err != nil || !waiting {
+		t.Errorf("the write to a post gave its reply keys: %t (%v), want them left to the fill", !waiting, err)
 	}
 }
 
@@ -226,7 +226,7 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 	t.Helper()
 	allocated := map[string][]string{}
 	for name, entry := range RowSecurityClasses {
-		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
+		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated || slices.Contains(messageTables, name) {
 			continue
 		}
 		if entry.Unkeyed {
@@ -502,6 +502,16 @@ func rowSecurityRows(t *testing.T, database *Store, tables []string, shown func(
 
 func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (all, added []string) {
 	t.Helper()
+	all, added, want := protectionStoredNow(t, database, table)
+	if len(all) != len(want) {
+		t.Fatalf("%s holds the protection columns %v, want %v", table, all, want)
+	}
+	return all, added
+}
+
+// protectionStoredNow also answers for a schema that a later migration gives more of the wanted columns.
+func protectionStoredNow(t *testing.T, database *Store, table string) (all, added, want []string) {
+	t.Helper()
 	metadata := rowSecurityMetadataOf(t, table)
 	entry := RowSecurityClasses[table]
 	names := slices.Clone(metadata.CopyColumns)
@@ -530,8 +540,5 @@ func rowSecurityStoredProtection(t *testing.T, database *Store, table string) (a
 	}); err != nil {
 		t.Fatalf("read the protection columns of %s: %v", table, err)
 	}
-	if len(all) != len(names) {
-		t.Fatalf("%s holds the protection columns %v, want %v", table, all, names)
-	}
-	return all, added
+	return all, added, names
 }

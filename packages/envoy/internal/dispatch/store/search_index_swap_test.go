@@ -4,14 +4,17 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -38,7 +41,6 @@ var productionSearchIndexes = []string{
 	`CREATE INDEX search_items_name_bm25_document ON public.search_items USING bm25 (name) WITH (text_config=english) WHERE ((kind = 'document'::text) AND (name <> ''::text))`,
 	`CREATE INDEX search_items_name_bm25 ON public.search_items USING bm25 (((name || ''::text))) WITH (text_config=english) WHERE (name <> ''::text)`,
 	`CREATE INDEX search_items_bm25_ask ON public.search_items USING bm25 (text) WITH (text_config=english) WHERE (kind = 'ask'::text)`,
-	`CREATE INDEX search_items_bm25_message ON public.search_items USING bm25 (text) WITH (text_config=english) WHERE (kind = 'message'::text)`,
 	`CREATE INDEX search_items_bm25_issue ON public.search_items USING bm25 (text) WITH (text_config=english) WHERE (kind = 'issue'::text)`,
 	`CREATE INDEX search_items_bm25_comment ON public.search_items USING bm25 (text) WITH (text_config=english) WHERE (kind = 'comment'::text)`,
 	`CREATE INDEX search_items_bm25_document ON public.search_items USING bm25 (text) WITH (text_config=english) WHERE (kind = 'document'::text)`,
@@ -352,5 +354,108 @@ func TestAKeyTakenAfterTheReplacementIsBuiltStopsNeitherTheSwapNorTheDrop(t *tes
 		if _, _, found := indexValidity(t, store, name); found {
 			t.Errorf("%s stands after the build; want the swap and the drop finished in one pass", name)
 		}
+	}
+}
+
+const mostItemsAuthor, mostItemsOf, mostItemsAll = "busy@example.test", 600, 1000
+
+func writeAuthorRows(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.Pool.Exec(context.Background(), `alter table search_items set (autovacuum_enabled = false)`); err != nil {
+		t.Fatalf("keep an automatic ANALYZE from the rows: %v", err)
+	}
+	if _, err := store.Pool.Exec(context.Background(), `insert into search_items (kind, id, project_key, written_at, node_kind, node_id, text, search, author)
+		select 'comment', 'author-' || i, 'SWAP', now(), 'comment', 'author-' || i, 'a zymurgy ledger', to_tsvector('english', 'a zymurgy ledger'),
+			jsonb_build_object('id', case when i <= $1::int then $2::text else 'author-' || i end)
+		from generate_series(1, $3::int) i`, mostItemsOf, mostItemsAuthor, mostItemsAll); err != nil {
+		t.Fatalf("write rows of authors: %v", err)
+	}
+}
+
+func authorStatistics(ctx context.Context, store *Store, index string) (rows int, err error) {
+	err = store.Pool.QueryRow(ctx, `select count(*) from pg_stats where schemaname = 'public' and tablename = $1`, index).Scan(&rows)
+	return rows, err
+}
+
+func expectedAuthorRows(t *testing.T, store *Store) int {
+	t.Helper()
+	var raw []byte
+	if err := store.Pool.QueryRow(context.Background(), `explain (format json) select from search_items where author->>'id' = '`+mostItemsAuthor+`'`).Scan(&raw); err != nil {
+		t.Fatalf("explain the items of one author: %v", err)
+	}
+	var plans []struct {
+		Plan struct {
+			Rows int `json:"Plan Rows"`
+		}
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("the plan of one author's items is %s, %v", raw, err)
+	}
+	return plans[0].Plan.Rows
+}
+
+func TestAnIndexOnAnExpressionHasStatisticsBeforeItTakesItsName(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	withProductionSearchIndexes(t, store)
+	writeAuthorRows(t, store)
+	next := searchIndexNext(SearchAuthorIndex)
+	built, swap := searchIndexStatement(next, searchIndexNamed(t, SearchAuthorIndex).Definition), searchIndexSwapStatements(SearchAuthorIndex)[0]
+	with := map[string]int{}
+	store.searchIndexHooks.afterStatement = func(ctx context.Context, statement string) error {
+		if statement != built && statement != swap {
+			return nil
+		}
+		rows, err := authorStatistics(ctx, store, next)
+		with[statement] = rows
+		return err
+	}
+	if _, err := store.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("the build over production's indexes: %v", err)
+	}
+	if want := map[string]int{built: 0, swap: 1}; !maps.Equal(with, want) {
+		t.Fatalf("%s had statistics of %v expressions after each statement; want %v: none once it is built, and its one by the swap", next, with, want)
+	}
+	if rows, err := authorStatistics(ctx, store, SearchAuthorIndex); err != nil || rows != 1 {
+		t.Fatalf("after the swap %s has statistics of %d expressions, %v; want 1", SearchAuthorIndex, rows, err)
+	}
+	requireSearchIndexesReady(t, store, true, "after the swap")
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+func TestAPassGivesAnIndexLeftWithoutStatisticsItsStatistics(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	writeAuthorRows(t, store)
+	index := searchIndexNamed(t, SearchAuthorIndex)
+	for _, statement := range []string{
+		"analyze search_items",
+		searchIndexStatement(searchIndexNext(index.Name), index.Definition),
+		"drop index " + index.Name,
+		"alter index " + searchIndexNext(index.Name) + " rename to " + index.Name,
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if rows, err := authorStatistics(ctx, store, index.Name); err != nil || rows != 0 {
+		t.Fatalf("the swapped index has statistics of %d expressions, %v; want none", rows, err)
+	}
+	if rows := expectedAuthorRows(t, store); rows >= mostItemsOf/2 {
+		t.Fatalf("without statistics the planner expects %d items of the author, who has %d of %d; want a guess far below", rows, mostItemsOf, mostItemsAll)
+	}
+	requireSearchIndexesReady(t, store, false, "with an index on an expression without statistics")
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	for pass := range 2 {
+		if built, err := store.BuildSearchIndexes(ctx); err != nil || len(built) != 0 {
+			t.Fatalf("pass %d returned %+v, %v; want no build and no swap", pass+1, built, err)
+		}
+		oneLine(t, records, searchIndexesAnalyzedLine)
+		requireSearchIndexesReady(t, store, true, "after the pass")
+	}
+	if rows := expectedAuthorRows(t, store); rows < mostItemsOf*9/10 || rows > mostItemsOf*11/10 {
+		t.Fatalf("with statistics the planner expects %d items of the author, want about %d", rows, mostItemsOf)
 	}
 }

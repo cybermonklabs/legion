@@ -289,7 +289,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 		} `json:"recipients"`
 		Excluded []map[string]any `json:"excluded"`
 	}
-	answer = current.send(t, http.MethodPost, "/api/v1/broadcasts",
+	answer = current.send(t, http.MethodPost, "/api/v2/broadcasts",
 		jsonBody(t, map[string]any{
 			"body": "The broadcast of a release's first build.", "delivery": "aside",
 			"session_ids": []string{intentSessionOne, intentSessionTwo},
@@ -332,7 +332,6 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	}
 
 	before := postCountsOf(t, builds)
-	guarded := false
 	for _, repeat := range []struct {
 		what, path, body, key, first string
 	}{
@@ -344,7 +343,7 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 			"body": "The message of a release's first build.", "delivery": "aside",
 			"target": "session:" + intentSessionOne,
 		}), "twobuild-intents-message", message.ID},
-		{"broadcast", "/api/v1/broadcasts", jsonBody(t, map[string]any{
+		{"broadcast", "/api/v2/broadcasts", jsonBody(t, map[string]any{
 			"body": "The broadcast of a release's first build.", "delivery": "aside",
 			"session_ids": []string{intentSessionOne, intentSessionTwo},
 		}), "twobuild-intents-broadcast", broadcast.ID},
@@ -356,45 +355,20 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 			Recipients []json.RawMessage `json:"recipients"`
 		}
 		decodeErr := json.Unmarshal(again.body, &first)
-		switch {
-		case repeat.what == "comment":
+		if repeat.what == "comment" {
 			if again.status >= http.StatusInternalServerError {
 				t.Errorf("the comment's keyed repeat on the %s answered %s", builds.previousName(), again)
 			}
-		case builds.previousWritesComments(t):
-			if again.status != http.StatusCreated || replayed != "?1" || decodeErr != nil || first.ID != repeat.first {
-				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want the first post %s replayed",
-					repeat.what, builds.previousName(), again, replayed, repeat.first)
-			}
-		case repeat.what == "message" && again.status == http.StatusServiceUnavailable, repeat.what == "broadcast" && guarded:
-			guarded = true
-			if again.status != http.StatusServiceUnavailable || again.code() != "RECOVERY_UNREADABLE" || replayed != "" {
-				t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want 503 RECOVERY_UNREADABLE and no replay",
-					repeat.what, builds.previousName(), again, replayed)
-			}
-		case repeat.what == "message":
-			if again.status != http.StatusInternalServerError || again.code() != "INTERNAL" || replayed != "?1" {
-				t.Errorf("the message's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want 500 INTERNAL marked replayed: a build before the guard reads the message by its recovery point's message_id, which this build's point does not name",
-					builds.previousName(), again, replayed)
-			}
-		default:
-			if again.status != http.StatusCreated || replayed != "?1" || decodeErr != nil || first.ID != repeat.first || len(first.Recipients) != 0 {
-				t.Errorf("the broadcast's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want the broadcast %s replayed with no recipient: a build before the guard reads its copies from messages, which hold none",
-					builds.previousName(), again, replayed, repeat.first)
-			}
+		} else if again.status != http.StatusCreated || replayed != "?1" || decodeErr != nil || first.ID != repeat.first {
+			t.Errorf("the %s's keyed repeat on the %s answered %s (Idempotency-Replayed %q), want the first post %s replayed",
+				repeat.what, builds.previousName(), again, replayed, repeat.first)
 		}
 	}
 	if after := postCountsOf(t, builds); after != before {
 		t.Errorf("the %s's keyed repeats wrote posts: %+v after, %+v before", builds.previousName(), after, before)
 	}
-	sentByPrevious, sentInTheEnd := onIssue, slices.Concat(onIssue, copies)
-	switch {
-	case builds.previousWritesComments(t):
-		sentByPrevious = sentInTheEnd
-	case !guarded:
-		sentInTheEnd = onIssue
-	}
-	testwait.Until(t, "the "+builds.previousName()+", which knows delivery intents and holds the publisher hold, to relay the deliveries of this build that it sends", allStored(sentByPrevious))
+	posts := slices.Concat(onIssue, copies)
+	testwait.Until(t, "the "+builds.previousName()+", which knows delivery intents and holds the publisher hold, to relay the deliveries of this build that it sends", allStored(posts))
 
 	for _, retry := range []struct {
 		what, path, body string
@@ -415,14 +389,13 @@ func TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain(t *testing.T
 	}
 
 	stop(t, previous)
-	testwait.Until(t, "this build to relay every delivery it committed", allStored(sentInTheEnd))
+	testwait.Until(t, "this build to relay every delivery it committed", allStored(posts))
 	listener.awaitNothingOwed(t, builds, current, issue.Key)
 	for id, what := range owed {
 		want := []string{ownKeys[id]}
 		stored := storedKeys(id)
 		sentOnce := slices.Equal(stored, want) ||
-			slices.Contains(onIssue, id) && slices.Equal(stored, append(want, ownKeys[id]+":2")) ||
-			!slices.Contains(sentInTheEnd, id) && len(stored) == 0
+			slices.Contains(onIssue, id) && slices.Equal(stored, append(want, ownKeys[id]+":2"))
 		if !sentOnce {
 			t.Errorf("%s (%s) was stored under the keys %q, want once under %s: %+v", what, id, stored, ownKeys[id], listener.sendsOf(id))
 		}
@@ -512,36 +485,29 @@ func pendingMessageOfIssue(t *testing.T, builds *twoBuilds, key, body string) st
 	return id
 }
 
-type postCounts struct{ comments, messages, broadcasts int }
+type postCounts struct{ comments, broadcasts int }
 
 func postCountsOf(t *testing.T, builds *twoBuilds) postCounts {
 	t.Helper()
 	var counts postCounts
 	if err := builds.database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from comments), (select count(*) from messages), (select count(*) from broadcasts)
-	`).Scan(&counts.comments, &counts.messages, &counts.broadcasts); err != nil {
+		select (select count(*) from comments), (select count(*) from broadcasts)
+	`).Scan(&counts.comments, &counts.broadcasts); err != nil {
 		t.Fatalf("count the posts: %v", err)
 	}
 	return counts
-}
-
-func (b *twoBuilds) previousWritesComments(t *testing.T) bool {
-	t.Helper()
-	return hasTable(t, soloDatabase(t, b.build.executable()), "comment_acceptances")
 }
 
 const owedDeliveryAge = 5 * time.Minute
 
 func ageOwedDeliveryAttempts(t *testing.T, builds *twoBuilds) {
 	t.Helper()
-	for _, table := range []string{"comment_deliveries", "message_deliveries"} {
-		if _, err := builds.database.Pool.Exec(context.Background(), `
-			update `+table+`
-			set created_at = created_at - $1::interval,
-			    claimed_at = claimed_at - $1::interval
-			where state = 'pending'
-		`, owedDeliveryAge); err != nil {
-			t.Fatalf("age the pending attempts of %s: %v", table, err)
-		}
+	if _, err := builds.database.Pool.Exec(context.Background(), `
+		update comment_deliveries
+		set created_at = created_at - $1::interval,
+		    claimed_at = claimed_at - $1::interval
+		where state = 'pending'
+	`, owedDeliveryAge); err != nil {
+		t.Fatalf("age the pending attempts: %v", err)
 	}
 }

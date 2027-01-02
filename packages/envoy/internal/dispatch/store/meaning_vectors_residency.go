@@ -86,23 +86,22 @@ var meaningVectorIndexesSQL = `select p.key, k.key, c.relname::text, x.relname::
   join pg_class c on c.oid = h.inhrelid
   join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
   join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
-  cross join unnest($2::text[]) with ordinality as k(key, place)
+  cross join unnest($1::text[]) with ordinality as k(key, place)
   join pg_class x on ` + meaningGraphOf("c", "x", "k.key") + `
   ` + meaningVectorGraphIndexSQL + `
  where h.inhparent = 'public.meaning_vectors'::regclass
    and ` + searchIndexReadable + `
-   and ($1::text[] is null or p.key = any($1::text[]))
  order by 9, 1, k.place`
 
-// ReadMeaningVectorIndexes answers, on q, every graph of MeaningGraphKinds of the named partitions
-// of projects (every project's where projects is nil) that is valid, ready and live, smallest
-// first, with all the prewarm pass needs of it: its files and size, and whether it is resident.
-func ReadMeaningVectorIndexes(ctx context.Context, q Queryer, projects []string) ([]MeaningVectorIndex, error) {
+// ReadMeaningVectorIndexes answers, on q, every graph of MeaningGraphKinds of every project's named
+// partition that is valid, ready and live, smallest first, with all the prewarm pass needs of it:
+// its files and size, and whether it is resident.
+func ReadMeaningVectorIndexes(ctx context.Context, q Queryer) ([]MeaningVectorIndex, error) {
 	keys := make([]string, len(MeaningGraphKinds))
 	for i, kind := range MeaningGraphKinds {
 		keys[i] = kind.Key
 	}
-	rows, err := q.Query(ctx, meaningVectorIndexesSQL, projects, keys)
+	rows, err := q.Query(ctx, meaningVectorIndexesSQL, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the meaning vector graphs: %w", err)
 	}
@@ -320,7 +319,7 @@ type MeaningVectorPrewarmSet struct {
 
 var meaningPrewarmOwnerTables = []string{
 	"public.embeddings", "public.artifacts", "public.issues", "public.projects", "public.document_search",
-	"public.artifact_deletions", "public.comments", "public.messages", "public.asks", "public.graph_nodes", "public.search_items",
+	"public.artifact_deletions", "public.comments", "public.asks", "public.graph_nodes", "public.search_items",
 }
 
 // ReadMeaningVectorPrewarmSet answers, read on q, what a prewarm reads beside the graphs of the

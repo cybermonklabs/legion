@@ -15,16 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func writeBaseIssue(t *testing.T, database *store.Store, project, key string) {
 	t.Helper()
-	execAll(t, database, "write the base's project and issue",
+	resttest.ExecAll(t, database, "write the base's project and issue",
 		[]any{`insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project},
 		[]any{`insert into issues (key, project_key, number, title, created_by, rank)
 		       values ($1, $2, 1, 'A cited issue', '{"kind":"user","id":"alice"}', 'U0001')`, key, project},
@@ -99,9 +101,8 @@ func issueBacklinkCounts(t *testing.T, reader backlinkCountReader, key, ask stri
 // TestADirectPostCountsTowardNoReferencedByCount: a reference whose source is a post of no issue
 // and no document, or the message of one, raises no referenced_by_count and is in no list of what
 // references its target, for any reader, a reader of its conversation among them.
-// Issue K, its ask A and a direct message to S naming both by their dispatch:// addresses are
-// written as the release before this one stored them, and release 1's copy carries the message to
-// a comment; a release-1 direct post to S names both and a document D; a release-1 reply in the
+// Issue K, its ask A and a moved direct message to S naming both by their dispatch:// addresses are
+// written by SQL; a release-1 direct post to S names both and a document D; a release-1 reply in the
 // carried conversation names K. Each post's references are drained. By SQL the test then writes a
 // refs row to K from the carried message, since no build indexes a reference from a message with no
 // issue, and links to K, A and D from a further post to S that lie in none of its blocks
@@ -127,27 +128,21 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 	ctx := context.Background()
 	key := apitest.BrokerTestProject + "-1"
 	var ask, historical string
-	database := baseStoreThenReleaseOne(t, func(database *store.Store) {
-		writeBaseIssue(t, database, apitest.BrokerTestProject, key)
-		if err := database.Pool.QueryRow(ctx, `
-			insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Ship it?') returning id::text`,
-			key).Scan(&ask); err != nil {
-			t.Fatalf("write the base's ask: %v", err)
-		}
-		appendBaseEvent(t, database, key, "", "ask.opened", map[string]any{"id": ask})
-		if err := database.Pool.QueryRow(ctx, `
-			insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, $2) returning id::text`,
-			apitest.DirectText("The base's direct message naming dispatch://"+key+" and dispatch://"+key+"/ask/"+ask+"."),
-			"session:"+apitest.DirectSession).Scan(&historical); err != nil {
-			t.Fatalf("write the base's direct message to S: %v", err)
-		}
-	})
-	rig := testserver.NewDirectPostRigOn(t, testserver.TestServerOptions{Store: database})
-	var owner *string
-	if err := rig.Database.Pool.QueryRow(ctx, `select direct_session_id from comments where id = $1 and issue_key is null and artifact_id is null`,
-		historical).Scan(&owner); err != nil || owner == nil || *owner != apitest.DirectSession {
-		t.Fatalf("the copy carried the base's direct message as a post owned by %v (%v), want a post of no issue and no document owned by %s", owner, err, apitest.DirectSession)
+	database := storetest.Open(t)
+	writeBaseIssue(t, database, apitest.BrokerTestProject, key)
+	if err := database.Pool.QueryRow(ctx, `
+		insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Ship it?') returning id::text`,
+		key).Scan(&ask); err != nil {
+		t.Fatalf("write the base's ask: %v", err)
 	}
+	appendBaseEvent(t, database, key, "", "ask.opened", map[string]any{"id": ask})
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (direct_session_id, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', $2, true) returning id::text`,
+		apitest.DirectSession,
+		apitest.DirectText("The base's direct message naming dispatch://"+key+" and dispatch://"+key+"/ask/"+ask+".")).Scan(&historical); err != nil {
+		t.Fatalf("write the base's direct message to S: %v", err)
+	}
+	rig := testserver.NewDirectPostRigOn(t, testserver.TestServerOptions{Store: database})
 
 	byToken := func(token string) func(path string) *httptest.ResponseRecorder {
 		return func(path string) *httptest.ResponseRecorder {

@@ -1,10 +1,14 @@
 package natsgrant
 
-import "github.com/sjawhar/envoy/listenerwire/native"
+import (
+	"slices"
 
-var sessionServiceVerbs = []string{
-	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail,
-	native.SessionCallVerbReceipt, native.SessionCallVerbRefuse, "read",
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+var sessionCallVerbs = []string{
+	native.SessionCallVerbList, native.SessionCallVerbMail, native.SessionCallVerbReceipt,
+	native.SessionCallVerbRefuse, native.SessionCallVerbRead,
 }
 
 // NativeSession is the whole grant of a session on the path native whose program can run that path, under
@@ -17,7 +21,7 @@ func NativeSession(sessionID, contextID string) (Permissions, error) {
 	if err != nil {
 		return Permissions{}, err
 	}
-	for _, verb := range sessionServiceVerbs {
+	for _, verb := range slices.Concat([]string{native.HeartbeatVerb}, sessionCallVerbs) {
 		call, err := native.SessionServiceSubject(verb, sessionID, contextID)
 		if err != nil {
 			return Permissions{}, err

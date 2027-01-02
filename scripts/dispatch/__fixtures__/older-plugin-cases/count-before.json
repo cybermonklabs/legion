@@ -1,0 +1,77 @@
+{
+  "releaseAt": "2026-12-28T10:00:00.000Z",
+  "countedAt": "2026-12-28T09:00:00.000Z",
+  "listsReadAtCount": false,
+  "after": null,
+  "before": {
+    "window": { "from": "2026-12-25T00:00:00.000Z", "to": "2026-12-26T00:00:00.000Z" },
+    "comments": 3,
+    "leftOut": { "ownComment": 4, "pendingOrQueued": 1, "btw": 0 },
+    "pairs": [
+      {
+        "commentId": "40000000-0000-4000-8000-000000000001",
+        "sessionId": "s-first",
+        "program": "omp",
+        "list": "none",
+        "rulesLoadedSince": false,
+        "cards": 1,
+        "sentAt": "2026-12-25T11:00:00.000Z",
+        "outcome": "shown_once"
+      },
+      {
+        "commentId": "40000000-0000-4000-8000-000000000002",
+        "sessionId": "s-first",
+        "program": "omp",
+        "list": "none",
+        "rulesLoadedSince": false,
+        "cards": 1,
+        "sentAt": "2026-12-25T12:00:00.000Z",
+        "outcome": "shown_once"
+      },
+      {
+        "commentId": "40000000-0000-4000-8000-000000000003",
+        "sessionId": "s-second",
+        "program": "unknown",
+        "list": "none",
+        "rulesLoadedSince": false,
+        "cards": 0,
+        "sentAt": null,
+        "outcome": "no_transcript"
+      }
+    ],
+    "commentsRead": { "omp": 2, "claude": 0, "codex": 0, "other": 0, "unknown": 0 },
+    "numbers": [
+      { "outcome": "shown_once", "list": "none", "program": "omp", "pairs": 2, "sessions": 1 },
+      {
+        "outcome": "no_transcript",
+        "list": "none",
+        "program": "unknown",
+        "pairs": 1,
+        "sessions": 1
+      }
+    ],
+    "directPosts": {
+      "leftOut": {
+        "command": 5,
+        "withdrawn": 0,
+        "notSent": 1,
+        "btwAnswered": 0,
+        "btwNotAnswered": 0
+      },
+      "posts": [
+        {
+          "postId": "40000000-0000-4000-8000-000000000004",
+          "sessionId": "s-first",
+          "broadcast": false,
+          "program": "omp",
+          "plugin": null,
+          "readsComments": "unknown",
+          "sentAt": "2026-12-25T13:00:00.000Z",
+          "shown": 1,
+          "notCertain": false,
+          "outcome": "shown_once"
+        }
+      ]
+    }
+  }
+}

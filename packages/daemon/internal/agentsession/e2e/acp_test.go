@@ -189,6 +189,19 @@ func (p *pending) wait(t *testing.T, bound time.Duration) legionacp.TurnEnded {
 	return end
 }
 
+func (p *pending) stopReason(t *testing.T) acp.StopReason {
+	t.Helper()
+	select {
+	case <-p.done:
+	default:
+		t.Fatal("the prompt has no answer yet")
+	}
+	if p.err != nil {
+		t.Fatalf("session/prompt: %v", p.err)
+	}
+	return p.resp.StopReason
+}
+
 func (c *client) submit(t *testing.T, sid uuid.UUID, text, deliveryID string) legionacp.SubmitResult {
 	t.Helper()
 	raw, err := c.conn.CallExtension(c.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{

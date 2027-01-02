@@ -78,18 +78,17 @@ func (rig *messageRouteRig) issuePost(t *testing.T, kind postKind) written {
 		testserver.AwaitIntentsSettled(t, rig.Database, id)
 		return written{id: id, body: input["body"].(string)}
 	}
-	ctx := context.Background()
 	var id string
-	if err := rig.Database.Pool.QueryRow(ctx, `
-		insert into messages (issue_key, author, body, target) values ($1, '{"kind":"user","id":"alice"}', $2, $3) returning id::text`,
-		rig.Issue, body, "session:"+apitest.DirectSession).Scan(&id); err != nil {
+	if err := rig.Database.Pool.QueryRow(context.Background(), `
+		insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', $2, true) returning id::text`,
+		rig.Issue, body).Scan(&id); err != nil {
 		t.Fatalf("write a base issue message: %v", err)
 	}
-	if _, err := rig.Database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
-		values ($1, 1, 'steer', $2, 'sent', 'envelope-moved', '{"kind":"user","id":"alice"}')`, id, apitest.DirectSession); err != nil {
-		t.Fatalf("write the attempt of the base issue message %s: %v", id, err)
-	}
+	apitest.SeedExec(t, rig.Database, "the mention of the base issue message "+id, `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:' || $2::text, 'steer', $2)`, id, apitest.DirectSession)
+	apitest.SeedExec(t, rig.Database, "the attempt of the base issue message "+id, `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, envelope_id, requested_by, queues_unknown_session)
+		values ($1, 'session:' || $2::text, 1, 'steer', $2, 'sent', 'envelope-moved', '{"kind":"user","id":"alice"}', true)`, id, apitest.DirectSession)
 	return written{id: id, body: body}
 }
 
@@ -431,7 +430,7 @@ func requireAttemptOf(t *testing.T, what string, attempt any, post string, numbe
 }
 
 // TestEachMessageRouteAnswersInItsShapeFromComments: each of the 25 message route files, called on
-// a moved post (a base write the bridge made a comment) and on a post release 1 wrote as a
+// a moved post (the comment that stands for a base message) and on a post release 1 wrote as a
 // comment, answers 2xx in the shape the committed document declares for it, with the comment's
 // own fields, and every write lands on the comment; the agent list holds a carried
 // issue-targeted message beside the direct posts. A route that still read the message tables
@@ -584,7 +583,7 @@ func keyedMessageWrites() []keyedMessageWrite {
 				return map[string]any{"body": apitest.DirectText("A keyed issue message"), "target": "session:" + apitest.DirectSession, "delivery": "steer"}
 			},
 			members: []string{"comment_id", "delivery"}, id: testserver.PostID, count: commentsCounted},
-		{name: "a broadcast", path: "/api/v1/broadcasts",
+		{name: "a broadcast", path: "/api/v2/broadcasts",
 			body: func(*messageRouteRig) map[string]any {
 				return map[string]any{"body": apitest.DirectText("A keyed broadcast"), "delivery": "steer", "session_ids": []string{apitest.DirectSession, apitest.StrangerSession}}
 			},
@@ -681,8 +680,8 @@ func TestAKeyedMessageWriteRepeatedOnReleaseOneAnswersTheFirstPost(t *testing.T)
 
 // TestAKeptSendResumesOnTheRouteItWentOutOn: a send a base tab kept and that went out on a message
 // route resumes on that route under its key and is answered with the first post, whether a base
-// process wrote it (the key's recovery point names message_id, the id of the post the bridge
-// carried) or release 1 did (comment_id), and so does a re-pressed Retry the base kept with no
+// process wrote it (the key's recovery point names message_id, the id of the moved
+// post) or release 1 did (comment_id), and so does a re-pressed Retry the base kept with no
 // request of its own, which the tab rebuilds as that message request; the same key on a comment
 // route is 422 KEY_REUSED, since the key's digest covers the route; and a kept send whose key
 // carried nothing is stored by the comment route. Control: a replay that read only comment_id
@@ -958,13 +957,15 @@ func TestTheMessageReplyRoutesTakeADelegatedTokenOnlyOnItsSessionsPost(t *testin
 		if kind == movedPost {
 			var id string
 			if err := delegated.Database.Pool.QueryRow(context.Background(), `
-				insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, $2) returning id::text`,
-				apitest.DirectText("A moved post to "+session), "session:"+session).Scan(&id); err != nil {
+				insert into comments (direct_session_id, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', $2, true) returning id::text`,
+				session, apitest.DirectText("A moved post to "+session)).Scan(&id); err != nil {
 				t.Fatalf("write a base message to %s: %v", session, err)
 			}
+			apitest.SeedExec(t, delegated.Database, "write the mention of the base message", `
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:' || $2::text, 'steer', $2)`, id, session)
 			apitest.SeedExec(t, delegated.Database, "write the attempt of the base message", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-				values ($1, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}')`, id, session)
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
+				values ($1, 'session:' || $2::text, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}', true)`, id, session)
 			return id
 		}
 		response := apitest.DispatchRequest(t, delegated.Handler, http.MethodPost, "/api/v2/agents/"+session+"/comments",
@@ -1643,74 +1644,44 @@ func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 	}
 }
 
-// A base issue message to a session the listener holds no record of, with its attempt still owed,
-// is queued for that session under the message's key once release 1 relays it, whether the copy
-// made its comment (written on a store migrated through the base) or a trigger did (written after
-// every migration), as the base queued every message. Production change that fails it: a bridge
-// that leaves the attempt's queue mark false where it makes the comment (the copied row), or where
-// it carries an attempt (the other).
+// A base issue message to a session the listener holds no record of, with its attempt and the base's
+// intent of it still owed, is queued for that session under the message's key once the relay sends
+// it, as the base queued every message. Production change that fails it: a relay that passes over an
+// intent of kind message, or that fails its send to an unknown session although the attempt's queue
+// mark is set.
 func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 	t.Parallel()
-	for _, copied := range []bool{true, false} {
-		name := "a trigger carries the attempt"
-		if copied {
-			name = "the copy carries the attempt"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			var database *store.Store
-			if copied {
-				database = apitest.OpenMovedPostsBase(t)
-			} else {
-				database = storetest.Open(t)
-			}
-			for _, statement := range []string{
-				`insert into projects (key, name, default_assignee) values ('CARRY', 'A carried queue', 'alice')`,
-				`insert into issues (key, project_key, number, title, created_by, rank)
-				 values ('CARRY-1', 'CARRY', 1, 'A carried queue', '{"kind":"user","id":"alice"}', 'U0001')`,
-			} {
-				if _, err := database.Pool.Exec(ctx, statement); err != nil {
-					t.Fatalf("write the base's issue: %v", err)
-				}
-			}
-			var id string
-			if err := database.Pool.QueryRow(ctx, `
-				insert into messages (issue_key, author, body, target)
-				values ('CARRY-1', '{"kind":"user","id":"alice"}', 'A message before its session registers.', 'session:s1')
-				returning id::text`).Scan(&id); err != nil {
-				t.Fatalf("write the base's message: %v", err)
-			}
-			if _, err := database.Pool.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-				values ($1, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}')`, id); err != nil {
-				t.Fatalf("write the base's pending attempt: %v", err)
-			}
-			if _, err := database.Pool.Exec(ctx, `
-				insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id)
-				values ('message', $1, 'session:s1', 1, 'issue:CARRY-1', 's1', 'direct', 'steer', $2)`, id, id+":steer"); err != nil {
-				t.Fatalf("write the base's committed intent: %v", err)
-			}
-			if copied {
-				if err := database.Migrate(ctx); err != nil {
-					t.Fatalf("carry the base's message through release one's migrations: %v", err)
-				}
-				storetest.CopyMovedPosts(t, database)
-			}
-			live := false
-			sent := []map[string]any{}
-			listener := apitest.SessionListener(t, &live, &sent)
-			defer listener.Close()
-			_, _, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
-			attempt := testserver.QueuedAttempt(t, database, id)
-			if attempt.State != model.DeliveryStateQueued || attempt.SessionID != "s1" || attempt.Error != nil {
-				t.Fatalf("the carried attempt = %+v, want queued for s1 without an error", attempt)
-			}
-			envelopes := publishedBy(t, deps)
-			if len(envelopes) != 1 || envelopes[0].DedupeKey != contracts.AgentSendDedupeKey("s1", id+":steer") {
-				t.Fatalf("the carried attempt's envelopes = %+v, want its one copy under the base's key", envelopes)
-			}
-		})
+	database := storetest.Open(t)
+	apitest.SeedExec(t, database, "the base's project", `insert into projects (key, name, default_assignee) values ('CARRY', 'A carried queue', 'alice')`)
+	apitest.SeedExec(t, database, "the base's issue", `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CARRY-1', 'CARRY', 1, 'A carried queue', '{"kind":"user","id":"alice"}', 'U0001')`)
+	var id string
+	if err := database.Pool.QueryRow(t.Context(), `
+		insert into comments (issue_key, author, body, moved)
+		values ('CARRY-1', '{"kind":"user","id":"alice"}', 'A message before its session registers.', true)
+		returning id::text`).Scan(&id); err != nil {
+		t.Fatalf("write the base's message: %v", err)
+	}
+	apitest.SeedExec(t, database, "the message's mention", `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s1', 'steer', 's1')`, id)
+	apitest.SeedExec(t, database, "the base's pending attempt", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
+		values ($1, 'session:s1', 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}', true)`, id)
+	apitest.SeedExec(t, database, "the base's committed intent", `
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id)
+		values ('message', $1, 'session:s1', 1, 'issue:CARRY-1', 's1', 'direct', 'steer', $2)`, id, id+":steer")
+	live := false
+	sent := []map[string]any{}
+	listener := apitest.SessionListener(t, &live, &sent)
+	defer listener.Close()
+	_, _, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})
+	attempt := testserver.QueuedAttempt(t, database, id)
+	if attempt.State != model.DeliveryStateQueued || attempt.SessionID != "s1" || attempt.Error != nil {
+		t.Fatalf("the carried attempt = %+v, want queued for s1 without an error", attempt)
+	}
+	envelopes := publishedBy(t, deps)
+	if len(envelopes) != 1 || envelopes[0].DedupeKey != contracts.AgentSendDedupeKey("s1", id+":steer") {
+		t.Fatalf("the carried attempt's envelopes = %+v, want its one copy under the base's key", envelopes)
 	}
 }
 

@@ -402,7 +402,7 @@ func TestTwoRelaysOfOneAnsweredDirectMessageLeaveOneDeliveryLine(t *testing.T) {
 			committing := make(chan uint32, 1)
 			commitOn, letFirstCommit := apitest.HeldUntilReleased(t)
 			firstSettled := relay(rig.served, model.Fence{Hold: func(_ context.Context, tx pgx.Tx) error {
-				committing <- store.BackendPID(tx)
+				committing <- store.ConnForTest(tx).PgConn().PID()
 				<-commitOn
 				return nil
 			}})
@@ -592,13 +592,15 @@ func TestARelayOfAnAttemptTwoIntentsNameSaysWhetherItMadeASend(t *testing.T) {
 			_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held()})
 			var post string
 			if err := database.Pool.QueryRow(ctx, `
-				insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'A post each build retried.', $1)
-				returning id::text`, target).Scan(&post); err != nil {
+				insert into comments (direct_session_id, author, body, moved)
+				values ('s1', '{"kind":"user","id":"alice"}', 'A post each build retried.', true) returning id::text`).Scan(&post); err != nil {
 				t.Fatalf("write the post: %v", err)
 			}
+			apitest.SeedExec(t, database, "its mention", `
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, $2, 'steer', 's1')`, post, target)
 			apitest.SeedExec(t, database, "its waiting attempt", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-				values ($1, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}')`, post)
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
+				values ($1, $2, 1, 'steer', 's1', 'pending', '{"kind":"user","id":"alice"}', true)`, post, target)
 			for _, kind := range []string{model.IntentPostMessage, model.IntentPostComment} {
 				apitest.SeedExec(t, database, "the "+kind+" intent", `
 					insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)

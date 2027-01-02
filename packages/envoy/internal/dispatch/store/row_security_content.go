@@ -14,13 +14,15 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 	{Name: "maker_project_key", Type: "text"},
 }
 
+const milestoneRecordType = "milestone.recorded"
+
 var ownerlessEventTypes = []string{
 	"access_group.changed", "check_in.reminded", "github_repository.invalidated", "message.accepted", "message.answered",
-	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded",
+	"message.created", "message.deleted", "message.delivery", "message.edited", "message.withdrawn", milestoneRecordType, "plan.recorded",
 	"priority.updated", "references.published", "step.recorded", "user_agent_state.updated",
 }
 
-var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded"}
+var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded", milestoneRecordType}
 
 func recordParent(types []string) RowSecurityParent {
 	return rowOf("issues", "t.type in ("+QuoteLiterals(types)+")"+recordIssueOn)
@@ -42,7 +44,7 @@ var judgedEventTypes = []string{
 	"issue.pull_request_attribution_changed", "issue.pull_request_closed", "issue.released", "issue.role_failed",
 	"issue.role_holders_changed", "issue.stopped", "issue.updated", "merge_bot.group_recorded",
 	"merge_window.stack_lending_changed", "message.accepted", "message.answered", "message.created", "message.deleted",
-	"message.delivery", "message.edited", "message.withdrawn", "node.changed", "plan.recorded", "priority.updated",
+	"message.delivery", "message.edited", "message.withdrawn", milestoneRecordType, "node.changed", "plan.recorded", "priority.updated",
 	"project.access_changed", "project.controller_changed", "project.created", "project.updated",
 	"references.published", "result.recorded", "result.retracted", "result.superseded", "role.undelivered",
 	"settings.architecture_source.updated", "settings.project_default_assignee.updated",
@@ -57,9 +59,9 @@ var contentRelations = []string{
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
 	"artifact_version_forms", "artifact_versions", "artifacts", "ask_block_state", "ask_block_texts",
 	"ask_blocks", "ask_followers", "ask_rewrites", "asks", "broadcasts", "check_result_retractions",
-	"check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state",
+	"check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_acceptances", "comment_block_state",
 	"comment_block_texts", "comment_blocks", "comment_deliveries", "comment_fallback_copies",
-	"comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "comments",
+	"comment_list_marks", "comment_mentions", "comment_send_request_keys", "comment_thread_follows", "comment_watermarks", "comments",
 	"component_depends", "component_facts", "components", "decision_keeps", "definitions", "delivery_intents",
 	"doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources", "doc_conditional_edit_queue",
 	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", documentRoomState, "doc_snapshots",
@@ -76,7 +78,7 @@ var contentRelations = []string{
 	"reference_excerpt_freshness", "reference_excerpt_owed", "route_roster", "search_coverage_issues",
 	"search_opened_hits", "search_records", "search_term_queue", "search_term_stats", "search_term_totals",
 	"search_text_versions", "search_text_versions_spec", "session_owners", "session_titles", "spec_check_results",
-	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
+	"spec_check_run_reads", "user_agent_comment_thread_dismissed", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
 	"block_grammar_owed", "check_state_pull_scope_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
 	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
@@ -116,14 +118,10 @@ func claimantOf() from {
 	}
 }
 
-const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null and t.copied_project_keys is not null
-  and (t.project_key is not null or t.owner is not null)
-  and not exists (select from public.going_request_sources agent where agent.request_id = t.request_id and agent.kind = 'session')`
-
 // GoingRunShapeWithSources is the first shape of a stored run (goingrun.Shape) whose run row names the projects of
 // everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
-// plans of an earlier shape come from, so their keys stay unfinished. No server works on a run of a later shape than its
-// own, so none adds such rows to a run of this shape.
+// plans of an earlier shape come from, so they are closed. No server works on a run of a later shape than its own, so none
+// adds such rows to a run of this shape.
 const GoingRunShapeWithSources = 2
 
 var goingRunRecords = []string{"going_run_steps", "going_run_events", "going_plans"}
@@ -294,15 +292,20 @@ func init() {
 		rowOf("issues", "t.type in ('result.recorded', 'result.retracted') and p.key = t.payload ->> 'issue'"),
 		secondProjectOf(message),
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
-		secondProjectOf(commentDeliveryOf("t.type in ('comment.delivery', 'comment.accepted', 'comment.withdrawn')")),
+		secondProjectOf(commentDeliveryOf("t.type = 'comment.delivery'")),
 	})...)
-	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerlessEventTypes)
+	event.EveryProjectWhen = eventsOfEveryProject(judgedBeforeCommentActs(), ownerlessEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	documentRevisionSources(RowSecurityClasses)
+	placeDirectPosts(RowSecurityClasses)
+	closeUnplacedRows(RowSecurityClasses)
+	judgeReplyPreviews(RowSecurityClasses)
+	placeCommentActs(RowSecurityClasses)
 	addressed := RowSecurityClasses["messages"]
 	addressed.reachesUnseen = true
 	RowSecurityClasses["messages"] = addressed
+	readCommentsOfMessages(RowSecurityClasses)
 }
 
 func visibleToWriter(column string) string {
@@ -320,14 +323,7 @@ func goingEvidenceSourcePresent(classes RowSecurityList, name string, read stamp
 		if parent.Table == "agent_sessions" {
 			placed = "p.project_key is not null"
 		}
-		exists := "exists (select from public." + parent.Table + " p where " + parent.On + ")"
-		if placed != "" {
-			exists = "exists (select from public." + parent.Table + " p where (" + parent.On + ") and " + placed + ")"
-		}
-		if read != nil {
-			exists = read.exists(parent, placed)
-		}
-		sources = append(sources, exists)
+		sources = append(sources, read.exists(parent, placed))
 	}
 	present := "(" + strings.Join(sources, " or ") + ")"
 	if name == "going_events" {

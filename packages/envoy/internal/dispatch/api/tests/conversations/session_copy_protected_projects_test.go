@@ -11,8 +11,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -27,6 +29,111 @@ func storeKeys(t *testing.T, database *store.Store, update, id string) {
 		return err
 	}); err != nil {
 		t.Fatalf("%s: %v", update, err)
+	}
+}
+
+const answeredWords = "Done behind the quay."
+
+// answerOnACredential has agent s2 answer the post on a token that names one project, and gives the answer's id.
+func answerOnACredential(t *testing.T, rig *testserver.BrokerTokenRig, post, project string) string {
+	t.Helper()
+	caller := testserver.NewBrokerCaller(t)
+	token := apitest.LiveNamedToken(caller.Jkt)
+	token.Session, token.Projects = "s2", []string{project}
+	rig.Broker.Says("a-token-of-one-project", token)
+	answered := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/comments/"+post+"/direct-replies", "a-token-of-one-project",
+		map[string]any{"actor": map[string]any{"kind": "session", "id": "s2"}, "attempt": 1, "body": answeredWords}))
+	return apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "answer the direct post", answered, http.StatusCreated)).ID
+}
+
+// TestAnAnswerLeavesInNoCopyAndItsEventNamesItsCredentialsProject: an agent that asked is sent no copy of the answer. What tells
+// of the answer is its event, and that names the hidden project of the credential on which the answer was written.
+func TestAnAnswerLeavesInNoCopyAndItsEventNamesItsCredentialsProject(t *testing.T) {
+	t.Parallel()
+	for project, want := range map[string][]string{"OTHER": {"OTHER"}, "OPEN": {}} {
+		t.Run("on a credential of "+project, func(t *testing.T) {
+			t.Parallel()
+			modes := []string{"aside", "btw", "steer"}
+			listener := apitest.NewQueueingListener(t, map[string]apitest.FakeSession{
+				"asker": {Title: "asker", Capabilities: modes}, "s2": {Title: "tester", Capabilities: modes},
+			})
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Url, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			apitest.SeedExec(t, rig.Database, "the projects", `insert into projects (key, name, default_assignee) values ('OPEN', 'Open', 'alice'), ('OTHER', 'Other', 'alice')`)
+			caller := testserver.NewBrokerCaller(t)
+			asking := apitest.PersonScopedTokenAnswer(caller.Jkt)
+			asking.Session, asking.Person = "asker", "alice"
+			rig.Broker.Says("the-asking-agents-token", asking)
+			asked := requireCreatedMessage(t, rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/agents/s2/messages", "the-asking-agents-token",
+				map[string]any{"body": "Where is it?", "delivery": "steer"}))).ID
+			testserver.RelayOutOfItsRetries(t, rig.Database, asked)
+			testserver.AwaitIntentsSettled(t, rig.Database, asked)
+			if sent := listener.SentTo("s2"); len(sent) != 1 {
+				t.Fatalf("the question reached its agent in %d copies, want one", len(sent))
+			}
+			answer := answerOnACredential(t, rig, asked, project)
+			apitest.SeedExec(t, rig.Database, "hide the project", `update projects set visibility = 'private', owner = 'alice' where key = 'OTHER'`)
+
+			if intents := testserver.IntentsOf(t, rig.Database, answer); len(intents) != 0 {
+				t.Errorf("the answer has the deliveries %+v, want none", intents)
+			}
+			if sent := listener.SentTo("asker"); len(sent) != 0 {
+				t.Errorf("the agent that asked was sent %v, want nothing", sent)
+			}
+			var named []string
+			var undecided bool
+			if err := rig.Database.Pool.QueryRow(t.Context(), `with `+access.HiddenProjectsCTE+` select `+
+				access.ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys")+`
+				from events e where e.type = 'comment.answered' and e.payload ->> 'id' = $1`, answer).Scan(&named, &undecided); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(named, want) {
+				t.Errorf("the answer's event names the hidden projects %q, want %q", named, want)
+			}
+		})
+	}
+}
+
+// TestAReplysEventNamesAHiddenProjectWhereItRepeatsTheAnswer: an agent answers on a credential of a hidden project, and a person
+// of no project replies. The reply's event repeats words of the answer only where the reply quotes a block of it. Then the
+// reply takes the answer's projects, and its event takes them from the reply.
+func TestAReplysEventNamesAHiddenProjectWhereItRepeatsTheAnswer(t *testing.T) {
+	t.Parallel()
+	for name, reply := range map[string]struct {
+		input   map[string]any
+		repeats bool
+		want    []string
+	}{
+		"a reply that quotes a block": {map[string]any{"in_reply_to_block": "b1"}, true, []string{"OTHER"}},
+		"a reply that quotes nothing": {map[string]any{}, false, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			listener := apitest.StoppedAndLive(t)
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Url, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			apitest.SeedExec(t, rig.Database, "the project", `insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`)
+			asked := requireCreatedMessage(t, apitest.PostAgentMessage(t, rig.Handler, "s2", map[string]any{"body": "Where is it?", "delivery": "steer"}, "alice")).ID
+			testserver.RelayOutOfItsRetries(t, rig.Database, asked)
+			testserver.AwaitIntentsSettled(t, rig.Database, asked)
+			reply.input["body"], reply.input["delivery"], reply.input["in_reply_to"] = "Thank you.", "steer", answerOnACredential(t, rig, asked, "OTHER")
+			apitest.SeedExec(t, rig.Database, "the agent lost its place", `update agent_sessions set project_key = null, placed_by_broker = false where id = 's2'`)
+			replied := requireCreatedMessage(t, apitest.PostAgentMessage(t, rig.Handler, "s2", reply.input, "alice")).ID
+			apitest.SeedExec(t, rig.Database, "hide the project", `update projects set visibility = 'private', owner = 'alice' where key = 'OTHER'`)
+
+			var payload string
+			var named []string
+			var undecided bool
+			if err := rig.Database.Pool.QueryRow(t.Context(), `with `+access.HiddenProjectsCTE+` select e.payload::text, `+
+				access.ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys")+`
+				from events e where e.type in ('comment.created', 'comment.answered') and e.payload ->> 'id' = $1`, replied).Scan(&payload, &named, &undecided); err != nil {
+				t.Fatal(err)
+			}
+			if repeats := strings.Contains(payload, answeredWords); repeats != reply.repeats {
+				t.Errorf("the reply's event repeats the answer's words: %t, want %t: %s", repeats, reply.repeats, payload)
+			}
+			if !slices.Equal(named, reply.want) {
+				t.Errorf("the reply's event names the hidden projects %q, want %q", named, reply.want)
+			}
+		})
 	}
 }
 
@@ -83,10 +190,11 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 		return apitest.CreateIssueMessage(t, handler, issue, body, "alice").ID
 	}
 	for _, test := range []struct {
-		name   string
-		write  write
-		states string
-		want   []string
+		name       string
+		write      write
+		credential string
+		states     string
+		want       []string
 	}{
 		{
 			name: "a direct post that no hidden project protects", states: hidden,
@@ -128,14 +236,8 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 			},
 		},
 		{
-			name: "a direct post on a credential of a private project", states: hidden, want: []string{"OTHER"},
-			write: func(t *testing.T, handler http.Handler, database *store.Store, _ string) string {
-				id := post(t, handler, "s2", map[string]any{})
-				storeKeys(t, database, `
-					update events set subject_project = 'OTHER', owner = null
-					where type = 'comment.created' and payload ->> 'id' = $1`, id)
-				return id
-			},
+			name: "a direct post that quotes what its agent answered on a credential of a private project, before it moved", states: hidden, want: []string{"OTHER"},
+			credential: "OTHER",
 		},
 		{
 			name: "a direct post from an agent of a private project to an agent that no store holds", states: hidden, want: []string{"OTHER"},
@@ -163,14 +265,15 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 			},
 		},
 		{
-			name: "a stored message of two projects", states: hidden, want: []string{"OTHER", "SOON"},
+			name: "a direct post of two projects from the release before", states: hidden, want: []string{"OTHER", "SOON"},
 			write: func(t *testing.T, _ http.Handler, database *store.Store, _ string) string {
 				var id string
 				if err := database.Pool.QueryRow(t.Context(), `
-					insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Please look.', 'session:s2')
+					insert into comments (author, body, direct_session_id, moved) values ('{"kind":"user","id":"alice"}', 'Please look.', 's2', true)
 					returning id::text`).Scan(&id); err != nil {
-					t.Fatalf("store the message: %v", err)
+					t.Fatalf("store the post: %v", err)
 				}
+				apitest.SeedExec(t, database, "its addressee", `insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s2', 'steer', 's2')`, id)
 				apitest.SeedExec(t, database, "its event", `
 					insert into events (seq, type, actor, payload, notify)
 					values (0, 'message.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $1::text), false)`, id)
@@ -178,8 +281,8 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 					update events set owner = 'user:alice', target_project_keys = '{SOON,OPEN,BACK,OTHER}', copied_project_keys = '{}'
 					where type = 'message.created' and payload ->> 'id' = $1`, id)
 				apitest.SeedExec(t, database, "its waiting attempt", `
-					insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-					values ($1, 1, 'steer', 's2', 'pending', '{"kind":"user","id":"alice"}')`, id)
+					insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by)
+					values ($1, 'session:s2', 1, 'steer', 's2', 'pending', '{"kind":"user","id":"alice"}')`, id)
 				apitest.SeedExec(t, database, "its intent", `
 					insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 					values ($1, $2::uuid, 'session:s2', 1, null, 'agent:s2', 0, 's2', 'direct', 'steer', false, $2::uuid::text || ':steer', null)`, model.IntentPostMessage, id)
@@ -217,10 +320,19 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			listener := apitest.StoppedAndLive(t)
-			handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url})
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.Url, TakeoverWindow: conversations.ListenerTakeoverWindowForTest})
+			handler, database, deps := rig.Handler, rig.Database, rig.Deps
 			issue := testserver.CreateTestIssue(t, handler, "TEST", "Rebuild the quay")
 			apitest.SeedExec(t, database, "the other projects", projects)
-			id := test.write(t, handler, database, issue)
+			write := test.write
+			if test.credential != "" {
+				write = func(t *testing.T, handler http.Handler, database *store.Store, _ string) string {
+					answer := answerOnACredential(t, rig, post(t, handler, "s2", map[string]any{}), test.credential)
+					place(t, database, "s2", "OPEN", true)
+					return post(t, handler, "s2", map[string]any{"in_reply_to": answer, "in_reply_to_block": "b1"})
+				}
+			}
+			id := write(t, handler, database, issue)
 			if test.states != "" {
 				apitest.SeedExec(t, database, "the state of the projects", test.states)
 			}

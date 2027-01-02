@@ -22,6 +22,7 @@ var issueCountBuffers = map[string]float64{"custom": 8_000, "generic": 22_000}
 func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	refstest.EmptyMessageTables(t, database)
 	ctx := context.Background()
 	seedInOneTransaction(t, ctx, database.Pool, "seed", []struct{ what, statement string }{
 		{"create the project", `insert into projects (key, name, default_assignee) values ('COST', 'COST', 'alice')`},

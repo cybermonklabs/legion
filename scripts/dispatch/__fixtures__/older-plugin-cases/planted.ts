@@ -6,17 +6,18 @@ const MIGRATIONS = join(
   import.meta.dir,
   "../../../../packages/envoy/internal/dispatch/store/migrations"
 );
-const READ_TABLES = [
+const READ_RELATIONS = [
   "comments",
   "comment_mentions",
   "comment_deliveries",
-  "messages",
-  "message_deliveries",
   "delivery_intents",
   "events",
+  "event_delivery_state",
+  "event_delivery",
 ];
-const BEFORE_THE_RELEASE = ["20261231211518_baseline.up.sql"];
-const OF_THE_RELEASE = [
+const OF_THOSE_RELATIONS = [
+  "20261231211518_baseline.up.sql",
+  "20261229085819_event_delivery_state.up.sql",
   "20261230200000_delivery_intents_comment_relay_first_tried_at.up.sql",
   "20261230200003_comment_deliveries_acts.up.sql",
   "20261230200016_comments_moved.up.sql",
@@ -24,12 +25,10 @@ const OF_THE_RELEASE = [
 
 export const RELEASE_AT = "2026-12-28T10:00:00.000Z";
 export const DAY_AFTER = "2026-12-28";
-export const DAY_BEFORE = "2026-12-25";
 
 const SENT = `${DAY_AFTER}T11:00:00.000Z`;
 const LATER = `${DAY_AFTER}T14:00:00.000Z`;
-const SENT_BEFORE = `${DAY_BEFORE}T11:00:00.000Z`;
-const LATER_BEFORE = `${DAY_BEFORE}T14:00:00.000Z`;
+const SENT_BEFORE = "2026-12-25T11:00:00.000Z";
 const LONG_BEFORE = "2026-12-20T11:00:00.000Z";
 
 const PERSON = { kind: "user", id: "alice@example.com" };
@@ -46,13 +45,12 @@ interface PlantedAttempt {
 }
 interface PlantedPost {
   readonly name: string;
-  readonly day: "after" | "before" | "never";
+  readonly day: "after" | "never";
   readonly reads?: Row;
   readonly at?: string;
   readonly author?: { readonly kind: string; readonly id: string };
-  readonly table?: "comments" | "messages";
   readonly row?: Row;
-  readonly created?: "comment.created" | "message.created" | "message.answered";
+  readonly created?: "comment.created" | "message.created";
   readonly copies?: readonly string[];
   readonly refused?: readonly string[];
   readonly edit?: { readonly at: string; readonly copies: readonly string[] };
@@ -179,63 +177,19 @@ export const PLANTED: readonly PlantedPost[] = [
   },
   {
     name: "a comment of the day before",
-    day: "before",
-    at: SENT_BEFORE,
-    copies: ["s-comment"],
-    reads: { events: [{ publishedDestinations: [subject("s-comment")] }], attempts: [] },
-  },
-  {
-    name: "a message of the day before, with a Retry",
-    day: "before",
-    at: SENT_BEFORE,
-    table: "messages",
-    row: { issue_key: "ACME-1", target: "session:s-message" },
-    created: "message.created",
-    target: "session:s-message",
-    attempts: [
-      { requested: true, settledAt: SENT_BEFORE, withdrawnAt: LATER_BEFORE },
-      { at: LATER_BEFORE, requested: true, settledAt: LATER_BEFORE },
-    ],
-    reads: {
-      askId: null,
-      attempts: [
-        {
-          target: "session:s-message",
-          sessionId: "s-message",
-          settledAt: SENT_BEFORE,
-          withdrawnAt: LATER_BEFORE,
-          requestedByKind: null,
-        },
-        { attempt: 2, settledAt: LATER_BEFORE, withdrawnAt: null, requestedByKind: "user" },
-      ],
-    },
-  },
-  {
-    name: "an answer of the day before by message, and its edit",
-    day: "before",
-    at: SENT_BEFORE,
-    table: "messages",
-    row: { issue_key: "ACME-1", target: null },
-    created: "message.answered",
-    copies: ["s-answered"],
-    edit: { at: LATER_BEFORE, copies: ["s-answer-edit"] },
-    reads: {
-      events: [
-        { type: "comment.created", publishedDestinations: [subject("s-answered")] },
-        { type: "comment.edited", publishedDestinations: [subject("s-answer-edit")] },
-      ],
-      attempts: [],
-    },
-  },
-  {
-    name: "a message of the day before on no issue",
     day: "never",
     at: SENT_BEFORE,
-    table: "messages",
-    row: { issue_key: null, target: "session:s-direct" },
+    copies: ["s-comment"],
+  },
+  {
+    name: "a message of the day before",
+    day: "never",
+    at: SENT_BEFORE,
+    row: { issue_key: "ACME-1", moved: true },
     created: "message.created",
-    target: "session:s-direct",
+    target: "session:s-message",
     attempts: [{ requested: true, settledAt: SENT_BEFORE }],
+    writtenAsAMessage: true,
   },
 ];
 
@@ -251,14 +205,16 @@ function statementAt(text: string, start: number): string {
   return text.slice(start, end + 1);
 }
 
-async function migrate(sql: SQL, files: readonly string[]): Promise<void> {
+async function migrate(sql: SQL): Promise<void> {
   const statements: string[] = [];
-  for (const file of files) {
+  for (const file of OF_THOSE_RELATIONS) {
     const text = await readFile(join(MIGRATIONS, file), "utf8");
-    for (const match of text.matchAll(/^(?:create|alter) table (?:only )?(?:public\.)?(\w+)/gim)) {
+    for (const match of text.matchAll(
+      /^(?:create view|(?:create|alter) table(?: only)?) (?:public\.)?(\w+)/gim
+    )) {
       const statement = statementAt(text, match.index);
       const ofAnotherObject = /\breferences\b|\bnextval\b|\btrigger\b/i.test(statement);
-      if (READ_TABLES.some((table) => table === match[1]) && !ofAnotherObject) {
+      if (READ_RELATIONS.some((relation) => relation === match[1]) && !ofAnotherObject) {
         statements.push(statement);
       }
     }
@@ -324,20 +280,19 @@ function attemptRows(post: PlantedPost): Row[] {
 
 async function plantIntents(
   sql: SQL,
-  kind: "comment" | "message",
   { name, target = "", attempts = [] }: PlantedPost
 ): Promise<void> {
   for (const [index, { settledAt }] of attempts.entries()) {
     if (settledAt === undefined) continue;
     await insert(sql, "delivery_intents", {
-      post_kind: kind,
+      post_kind: "comment",
       post_id: commentId(name),
       target,
       attempt: index + 1,
       addressee: sessionOf(target) ?? target,
-      reason: kind === "comment" ? "mention" : "direct",
+      reason: "mention",
       delivery: "steer",
-      dedupe_id: `${kind}-${commentId(name)}-${index + 1}`,
+      dedupe_id: `comment-${commentId(name)}-${index + 1}`,
       state: "sent",
       settled_at: settledAt,
     });
@@ -365,38 +320,11 @@ async function plantComment(sql: SQL, post: PlantedPost): Promise<void> {
   }
 }
 
-async function plantMessage(sql: SQL, post: PlantedPost): Promise<void> {
-  const { name, at = SENT, row = {} } = post;
-  const id = commentId(name);
-  await insert(sql, "messages", { id, author: PERSON, body: "Words.", created_at: at, ...row });
-  for (const attempt of attemptRows(post)) {
-    await insert(sql, "message_deliveries", { message_id: id, ...attempt });
-  }
-  await plantIntents(sql, "message", post);
-}
-
-function movedComment(post: PlantedPost): PlantedPost {
-  const issueKey = post.row?.issue_key ?? null;
-  const owner = issueKey === null ? { direct_session_id: "s-direct" } : { issue_key: issueKey };
-  return { ...post, row: { ...owner, moved: true }, writtenAsAMessage: true };
-}
-
-async function plantPost(sql: SQL, post: PlantedPost): Promise<void> {
-  await plantEvents(sql, post);
-  if (post.table === "messages") return plantMessage(sql, post);
-  await plantComment(sql, post);
-  await plantIntents(sql, "comment", post);
-}
-
-export async function plantBeforeTheRelease(sql: SQL): Promise<void> {
-  await migrate(sql, BEFORE_THE_RELEASE);
-  for (const post of PLANTED) if (post.at === SENT_BEFORE) await plantPost(sql, post);
-}
-
-export async function release(sql: SQL): Promise<void> {
-  await migrate(sql, OF_THE_RELEASE);
+export async function plant(sql: SQL): Promise<void> {
+  await migrate(sql);
   for (const post of PLANTED) {
-    if (post.table === "messages") await plantComment(sql, movedComment(post));
-    else if (post.at !== SENT_BEFORE) await plantPost(sql, post);
+    await plantEvents(sql, post);
+    await plantComment(sql, post);
+    await plantIntents(sql, post);
   }
 }

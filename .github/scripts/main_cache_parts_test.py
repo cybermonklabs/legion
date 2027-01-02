@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -18,6 +19,11 @@ SCRIPT = Path(__file__).with_name("main-cache-parts.py")
 WORKFLOW = Path(__file__).parents[1] / "workflows/main-cache.yaml"
 MODULE = runpy.run_path(str(SCRIPT))
 JOBS = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+# A step that runs a script of .github/scripts/ci-steps is read as the script it runs.
+STEP_SCRIPT = re.compile(r"exec bash -e \.github/scripts/(ci-steps/[\w.-]+\.sh)")
+for _step in (step for job in JOBS.values() for step in job.get("steps", [])):
+    if _called := STEP_SCRIPT.fullmatch(_step.get("run", "").strip()):
+        _step["run"] = (Path(__file__).parent / _called[1]).read_text()
 DIVISION = {"a": ("a", "c/d"), "deep": ("a/b/deep",)}
 PACKAGES = {
     "": "rest",
@@ -51,6 +57,10 @@ class MainGroupsTest(unittest.TestCase):
             'packages/daemon/internal/runtime-extra': 'daemon',
             'packages/envoy': 'envoy',
             'packages/envoy/internal/bus': 'libraries',
+            'dispatch/internal': 'dispatch',
+            'dispatch/internal/api/tests/issues': 'api',
+            'dispatch/internal/storetest': 'dispatch',
+            'dispatch/internal/telemetry/reader': 'telemetry',
             'packages/envoy/internal/dispatch/api': 'api',
             'packages/envoy/internal/dispatch/api/tests/issues': 'api',
             'packages/envoy/internal/dispatch/apirefusal': 'dispatch',

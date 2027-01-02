@@ -140,30 +140,14 @@ func eachSessionTuplesStepReadsOnlyItsOwnIndexRange(t *testing.T, list string) {
 func TestSessionTuplesFillSkipsOnlyExistingUnfilledSessionBeforeTupleFill(t *testing.T) {
 	database, _ := openSessionTuplesStore(t)
 	sessionTupleSeed(t, database, "unfilled", 201, 0, 0)
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(t.Context(), `insert into agent_sessions(id,person) values('unfilled','carol')`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	withoutTriggers(t, t.Context(), database, `insert into agent_sessions(id,person) values('unfilled','carol')`)
 	changeRow(t, database, `update agent_sessions set project_key=project_key where id='unfilled'`)
 	if sessionTupleMarked(t, database, "unfilled") {
 		t.Fatal("pre-fill existing row's first keys opened a tuple mark")
 	}
 	changeRow(t, database, `insert into key_fills(table_name,started_at) values('graph_tuples',now())`)
 	sessionTupleSeed(t, database, "unfilled-started", 201, 0, 0)
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(t.Context(), `insert into agent_sessions(id,person) values('unfilled-started','carol')`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	withoutTriggers(t, t.Context(), database, `insert into agent_sessions(id,person) values('unfilled-started','carol')`)
 	changeRow(t, database, `update agent_sessions set project_key=project_key where id='unfilled-started'`)
 	if !sessionTupleMarked(t, database, "unfilled-started") {
 		t.Fatal("started tuple fill lost existing row's first-key mark")
@@ -171,8 +155,8 @@ func TestSessionTuplesFillSkipsOnlyExistingUnfilledSessionBeforeTupleFill(t *tes
 }
 
 func TestSessionTuplesNoGraphColumnsDoesNotOpenMarks(t *testing.T) {
-	database := openTestStore(t)
-	classes := contentSQLRegistry()
+	database := openTestStoreWithMessages(t)
+	classes := contentFinalRegistry()
 	table := classes["graph_tuples"]
 	table.Unkeyed, table.Activated, table.TargetOnly = true, false, false
 	classes["graph_tuples"] = table

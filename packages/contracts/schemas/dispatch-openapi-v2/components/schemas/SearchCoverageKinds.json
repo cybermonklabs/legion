@@ -12,16 +12,12 @@
     },
     "issue": {
       "$ref": "#/components/schemas/SearchCoverageCounts"
-    },
-    "message_block": {
-      "$ref": "#/components/schemas/SearchCoverageCounts"
     }
   },
   "required": [
     "issue",
     "document_block",
     "comment_block",
-    "message_block",
     "ask_part"
   ],
   "type": "object"

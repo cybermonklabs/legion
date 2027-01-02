@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -127,7 +129,7 @@ func TestAFillWhoseCallerLeavesInTheLastTryOfARowReportsNoRow(t *testing.T) {
 			return database.walkBlocks(ctx, blockWalk{over: "projects", around: around})
 		}},
 		{"the pages of followers", func(ctx context.Context, database *Store, around aroundBatch) error {
-			return database.fillFollowers(ctx, keyFill{table: "messages", around: around}, nil, "", followerStatements{}, []string{"a source"}, "")
+			return database.fillFollowers(ctx, keyFill{table: "comments", around: around}, nil, "", followerStatements{}, []string{"a source"}, "")
 		}},
 		{"the entries of a session", func(ctx context.Context, database *Store, around aroundBatch) error {
 			return database.PlaceSessions(ctx, []string{"a session"}, around, nil)

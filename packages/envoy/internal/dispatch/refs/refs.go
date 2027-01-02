@@ -235,6 +235,17 @@ func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms b
 	}
 }
 
+// SettleGoneSources deletes, in tx, what the index owes of each source of kind and ids. The caller
+// deleted the source's references in tx, which owes the source an index that it no longer needs.
+func SettleGoneSources(ctx context.Context, tx pgx.Tx, kind string, ids []string) error {
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, id := range ids {
+			queueSettleSourceOwed(b, kind, id, true)
+		}
+		return nil
+	})
+}
+
 func scanTargets(rows pgx.Rows, err error) ([]Target, error) {
 	if err != nil {
 		return nil, err

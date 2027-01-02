@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -544,11 +545,13 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 			}
 		}
 	}
+	markedAlone := []string{"comment_blocks"}
+	marked := slices.DeleteFunc(slices.Clone(keptCountedRelations), func(relation string) bool {
+		return slices.Contains(markedAlone, relation)
+	})
 	slices.Sort(relations)
-	for _, relation := range slices.Compact(relations) {
-		if !slices.Contains(keptCountedRelations, relation) {
-			t.Fatalf("the count reads %s, and the kept count marks %v", relation, keptCountedRelations)
-		}
+	if relations = slices.Compact(relations); !slices.Equal(relations, marked) {
+		t.Fatalf("the count reads %v, and the kept count marks %v beside %v", relations, marked, markedAlone)
 	}
 	if slices.Sort(called); !slices.Equal(called, keptCountCalled) {
 		t.Fatalf("the count calls %v, and the storage identity hashes %v", called, keptCountCalled)
@@ -564,7 +567,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want []string
-	for _, relation := range slices.Concat(keptCountedRelations, []string{"message_block_refs", "message_blocks"}) {
+	for _, relation := range keptCountedRelations {
 		for _, event := range keptCountEvents {
 			want = append(want, relation+" backlink_mark_"+relation+"_"+event)
 		}
@@ -770,7 +773,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 	}{
 		{"a refs and a graph_tuples row of each kind, written and deleted", func(w *keptWorld) {
 			a := w.ids.ask
-			tupleKinds := slices.Concat(counted, AskBacklinkExclusions, []string{TupleInDocument})
+			tupleKinds := slices.Concat(counted, AskBacklinkExclusions, []string{graphstore.TupleInDocument})
 			for _, kind := range tupleKinds {
 				w.carried("k-"+kind, "paragraph", kind, "ask", a)
 			}

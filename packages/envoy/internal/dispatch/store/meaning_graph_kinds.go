@@ -1,7 +1,7 @@
 package store
 
 // MeaningGraphKind is one of the HNSW graphs that each project's partition of meaning_vectors
-// holds. The issue, ask and message graphs are partial on their kind over the stored prefix; a
+// holds. The issue and ask graphs are partial on their kind over the stored prefix; a
 // partial build is not a safe concurrent build, which these minutes-long builds accept. The
 // document and comment graphs index a bits column that is null on every other kind and on a row
 // marked text_repeat, so they need no predicate and their hours-long builds stay safe.
@@ -22,8 +22,7 @@ type MeaningGraphKind struct {
 }
 
 // MeaningGraphKinds lists the graph kinds in the order the meaning arms run: issue, ask, document,
-// comment. No arm of this build reads the message graph: a build from before posts were comments
-// serves beside this one and walks it.
+// comment.
 var MeaningGraphKinds = []MeaningGraphKind{
 	{
 		Key: "issue", VectorKind: "issue", NodeKinds: []string{"issue"},
@@ -34,11 +33,6 @@ var MeaningGraphKinds = []MeaningGraphKind{
 		Key: "ask", VectorKind: "ask_part", NodeKinds: []string{"ask", "ask_block"},
 		Column: "embedding_prefix", OpClass: "halfvec_cosine_ops", Predicate: "kind = 'ask_part'",
 		ExactBound: 6590, BytesPerRow: 2769, L: 150, D: 400, OneProjectDepth: 400,
-	},
-	{
-		Key: "message", VectorKind: "message_block", NodeKinds: []string{"message", "message_block"},
-		Column: "embedding_prefix", OpClass: "halfvec_cosine_ops", Predicate: "kind = 'message_block'",
-		ExactBound: 11669, BytesPerRow: 2769, L: 200, D: 400, OneProjectDepth: 1000,
 	},
 	{
 		Key: "document", VectorKind: "document_block", NodeKinds: []string{"artifact", "block"},

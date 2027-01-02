@@ -2,25 +2,24 @@ package conversationkit
 
 import (
 	"bytes"
-	"compress/flate"
 
 	"context"
 
 	"encoding/json"
 	"fmt"
 
-	"io"
 	"net/http"
 
-	"sync"
 	"time"
 	"unsafe"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -60,7 +59,7 @@ var commentListStorageSQL = store.StorageIdentity{
 }.SQL()
 
 func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner core.Owner, filter, name string, trees bool, basis CommentListBasis) (*core.CommentList, error) {
-	key := core.CommentListKey{Owner: name, Document: owner.ArtifactID != nil, Filter: filter, Trees: trees, Sight: basis.Sight}
+	key := core.CommentListKey{Owner: name, Document: owner.ArtifactID != nil, Filter: filter, Trees: trees, Sight: basis.Sight, Schema: pmdoc.ServedSchema()}
 	var answer *core.CommentList
 	var err error
 	if kept := s.CommentLists.Get(key); kept != nil && kept.CreatedAt.Equal(basis.CreatedAt) &&
@@ -73,7 +72,7 @@ func (s *Server) CommentListAnswer(ctx context.Context, who model.Actor, owner c
 		return nil, err
 	}
 	if basis.Keeps() && !answer.Unstored {
-		s.CommentLists.KeepFrom(key, answer, basis.generation)
+		s.Hooks.AroundListKeep(basis.Begun, func() { s.CommentLists.Put(key, answer) })
 	}
 	return answer, nil
 }
@@ -361,20 +360,13 @@ func newCommentList(stamp core.CommentListStamp, createdAt time.Time, rows []*co
 	return built
 }
 
-var deflaters = sync.Pool{New: func() any {
-	writer, _ := flate.NewWriter(io.Discard, core.AnswerCompressionLevel)
-	return writer
-}}
-
 func compressCommentListPiece(rows []*core.CommentListRow, first bool, textLen int) core.CommentListPiece {
 	var deflated bytes.Buffer
 	deflated.Grow(textLen/8 + 64)
-	writer := deflaters.Get().(*flate.Writer)
-	defer deflaters.Put(writer)
-	writer.Reset(&deflated)
+	writer := wirekit.AcquireDeflater(&deflated)
+	defer wirekit.ReleaseDeflater(writer)
 	core.WriteCommentListText(writer, rows, first)
 	_ = writer.Flush()
-	writer.Reset(io.Discard)
 	return core.CommentListPiece{Rows: rows, First: first, TextLen: textLen, Deflated: deflated.Bytes()}
 }
 

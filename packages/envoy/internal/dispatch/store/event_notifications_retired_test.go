@@ -57,7 +57,6 @@ func TestEventWritesKeepSearchQueuedWithoutNotificationTriggers(t *testing.T) {
 		{"document", fixture.projectDocument},
 		{"comment", fixture.issueComment},
 		{"ask", fixture.issueAsk},
-		{"message", fixture.issueMessage},
 	} {
 		var queued bool
 		if err := database.Pool.QueryRow(ctx, `select exists (

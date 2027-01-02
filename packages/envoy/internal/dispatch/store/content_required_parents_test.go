@@ -6,8 +6,10 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -16,7 +18,7 @@ import (
 // TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource writes rows that name a source that nobody stores, and stored
 // rows that come to name one. Each save is taken. The row holds the mark that no reader has among their projects, and it
 // counts as complete. Then the source is stored in the same transaction, and the next stamp of the row gives it the source's
-// project and no mark. The insert of an issue, a document, a comment or a message stamps no such row, so the row is written
+// project and no mark. The insert of an issue, a document or a comment stamps no such row, so the row is written
 // once more there. The insert of any other source stamps it at once.
 func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.T) {
 	t.Parallel()
@@ -27,8 +29,6 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 	const otherDocument = "b1000000-0000-4000-8000-000000000002"
 	const comment = "b2000000-0000-4000-8000-000000000001"
 	const otherComment = "b2000000-0000-4000-8000-000000000002"
-	const message = "b3000000-0000-4000-8000-000000000001"
-	const otherMessage = "b3000000-0000-4000-8000-000000000002"
 	const missingUUID = "b9000000-0000-4000-8000-000000000009"
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by) values
 		($1, 'KEYCASE-1', 'SEEDA', 'required-parent-a', 'Required parent A', 'doc', '{"kind":"user","id":"carol"}'),
@@ -36,9 +36,6 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 	contentExec(t, database, `insert into comments (id, issue_key, author, body) values
 		($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'required comment source A'),
 		($2, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'required comment source B')`, comment, otherComment)
-	contentExec(t, database, `insert into messages (id, issue_key, author, body) values
-		($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'required message source A'),
-		($2, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'required message source B')`, message, otherMessage)
 	var event int64
 	if err := database.Pool.QueryRow(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify)
 		values ('KEYCASE-1', 1, 'issue.updated', '{"kind":"user","id":"carol"}', '{}', false) returning id`).Scan(&event); err != nil {
@@ -50,7 +47,7 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 	issueSource := source{"issue_key", "KEYCASE-1", "KEYCASE-2", "SEEDB-900", "issues"}
 	documentSource := source{"artifact_id", document, otherDocument, missingUUID, "artifacts"}
 	checkDocumentSource := source{"check_artifact_id", document, otherDocument, missingUUID, "artifacts"}
-	messageSource := source{"message_id", message, otherMessage, missingUUID, "messages"}
+	commentSource := source{"comment_id", comment, otherComment, missingUUID, "comments"}
 	for _, test := range []struct {
 		table, insert, project string
 		sources                []source
@@ -71,7 +68,7 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 			table: "comment_fallback_copies", project: "SEEDA",
 			insert: `insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
 				values ($1, 'required-parent-copy', ` + fmt.Sprint(event) + `, 'required-parent-session')`,
-			sources: []source{{"comment_id", comment, otherComment, missingUUID, "comments"}},
+			sources: []source{commentSource},
 		},
 		{
 			table: "document_search", project: "SEEDA",
@@ -102,9 +99,9 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 			sources: []source{issueSource},
 		},
 		{
-			table: "message_send_request_keys", project: "SEEDA",
-			insert:  `insert into message_send_request_keys (message_id, send_request_key) values ($1, 'required-parent-key')`,
-			sources: []source{messageSource},
+			table: "comment_send_request_keys", project: "SEEDA",
+			insert:  `insert into comment_send_request_keys (comment_id, send_request_key) values ($1, 'required-parent-key')`,
+			sources: []source{commentSource},
 		},
 		{
 			table: "reference_excerpt_freshness", project: "SEEDA",
@@ -117,9 +114,9 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 			sources: []source{documentSource},
 		},
 		{
-			table: "user_agent_thread_dismissed", project: "SEEDA",
-			insert:  `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('carol', $1, now())`,
-			sources: []source{messageSource},
+			table: "user_agent_comment_thread_dismissed", project: "SEEDA",
+			insert:  `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('carol', $1, now())`,
+			sources: []source{commentSource},
 		},
 	} {
 		t.Run(test.table, func(t *testing.T) {
@@ -246,6 +243,106 @@ func missingSourceClosesRow(t *testing.T, database *Store, table, source, id str
 	want("without its source", true, false)
 	run(source, id)
 	run("update " + relation + " set " + key + " = " + key + " where '" + id + "' in (select key from issues" +
-		" union all select id::text from artifacts union all select id::text from comments union all select id::text from messages)")
+		" union all select id::text from artifacts union all select id::text from comments)")
 	want("beside its source", false, true)
+}
+
+const missingSourceProject = "SEEDB"
+
+var storeMissingSource = map[string]string{
+	"artifacts": `insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1, 'SEEDB', 'stored-later', 'Stored later', 'doc', '{"kind":"user","id":"carol"}')`,
+	"comments": `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'stored later')`,
+	"issues": `insert into issues (key, project_key, number, title, rank, created_by)
+		values ($1, 'SEEDB', 900, 'Stored later', 'V', '{"kind":"user","id":"carol"}')`,
+}
+
+func TestContentOptionalIssueParentsMayBeAbsent(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	contentExec(t, database, `insert into issue_facts (project_key, issue_key, root_key)
+		values ('ALPHA', 'KEYCASE-1', 'MISSING-ROOT')`)
+	contentExec(t, database, `insert into issue_filings (project_key, issue_key, filed_at, filer_role, class, filer_issue, root_key)
+		values ('ALPHA', 'KEYCASE-1', now(), 'implementer', 'out_of_tree', 'MISSING-FILER', 'MISSING-ROOT')`)
+	for _, table := range []string{"issue_facts", "issue_filings"} {
+		relation := pgx.Identifier{"public", table}.Sanitize()
+		contentWant(t, database, "select target_project_keys::text from "+relation, "{!,SEEDA}")
+		contentRequiredParentVisible(t, database, table, "ALPHA,SEEDA", 0)
+		if table == "issue_filings" {
+			contentExec(t, database, `update issue_filings set filer_issue = ''`)
+			contentWant(t, database, `select target_project_keys::text from issue_filings`, "{!,SEEDA}")
+		}
+		contentExec(t, database, "update "+relation+" set root_key = 'KEYCASE-2'")
+		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA,SEEDB}")
+		contentExec(t, database, "update "+relation+" set root_key = 'MISSING-OTHER-ROOT'")
+		contentWant(t, database, "select target_project_keys::text from "+relation, "{!,SEEDA}")
+		contentExec(t, database, "update "+relation+" set root_key = ''")
+		contentWant(t, database, "select target_project_keys::text from "+relation, "{SEEDA}")
+		contentRequiredParentVisible(t, database, table, "ALPHA,SEEDA", 1)
+	}
+	contentExec(t, database, `update issue_filings set filer_issue = 'KEYCASE-2'`)
+	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{SEEDA,SEEDB}")
+	contentExec(t, database, `update issue_filings set filer_issue = 'MISSING-OTHER-FILER'`)
+	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{!,SEEDA}")
+	contentRequiredParentVisible(t, database, "issue_filings", "ALPHA,SEEDA", 0)
+	contentExec(t, database, `update issue_filings set filer_issue = ''`)
+	contentWant(t, database, `select target_project_keys::text from issue_filings`, "{SEEDA}")
+
+	contentExec(t, database, `update issue_facts set root_key = 'SEEDB-9001'`)
+	contentExec(t, database, `update issue_filings set root_key = 'SEEDB-9001', filer_issue = 'SEEDB-9001'`)
+	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by)
+		values ('SEEDB-9001', 'SEEDB', 9001, 'The issue named before it existed', '9001', '{"kind":"user","id":"carol"}')`)
+	for table, write := range map[string]string{
+		"issue_facts": `insert into issue_facts as held (project_key, issue_key, root_key, as_of) select project_key, issue_key, root_key, now() from issue_facts
+			on conflict (project_key, issue_key) do update set root_key = excluded.root_key, as_of = excluded.as_of where held.as_of is distinct from excluded.as_of`,
+		"issue_filings": `insert into issue_filings as held (issue_key, project_key, filed_at, filer_role, class, filer_issue, root_key)
+			select issue_key, project_key, filed_at + interval '1 second', filer_role, class, filer_issue, root_key from issue_filings
+			on conflict (issue_key) do update set filed_at = excluded.filed_at, filer_issue = excluded.filer_issue, root_key = excluded.root_key`,
+	} {
+		contentWant(t, database, "select target_project_keys::text from "+table, "{!,SEEDA}")
+		contentExec(t, database, write)
+		contentWant(t, database, "select target_project_keys::text from "+table, "{SEEDA,SEEDB}")
+	}
+}
+
+func foreignKeyHolds(t *testing.T, database *Store, table, column string) bool {
+	t.Helper()
+	var held bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_constraint key join pg_attribute named
+		on named.attrelid = key.conrelid and key.conkey = array[named.attnum] where key.contype = 'f' and key.conrelid = $1::regclass and named.attname = $2)`,
+		pgx.Identifier{"public", table}.Sanitize(), column).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	return held
+}
+
+func contentRequiredParentRefused(t *testing.T, database *Store, statement string, args ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), statement, args...); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
+		t.Errorf("a write that a foreign key refuses returned %v, want SQLSTATE %s: %s", err, pgerrcode.ForeignKeyViolation, statement)
+	}
+}
+
+func contentRequiredParentVisible(t *testing.T, database *Store, table, projects string, want int) {
+	t.Helper()
+	var count int
+	err := contentIssueRequest(context.Background(), database, projects, func(tx pgx.Tx) error {
+		return tx.QueryRow(t.Context(), "select count(*) from "+pgx.Identifier{"public", table}.Sanitize()).Scan(&count)
+	})
+	if err != nil || count != want {
+		t.Errorf("authorized reader of %s sees %d rows (%v), want %d", table, count, err, want)
+	}
+}
+
+func contentIssueRequest(ctx context.Context, database *Store, projects string, read func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
+			return err
+		}
+		if err := SetViewer(ctx, tx, Viewer{Person: "carol", Sees: strings.Split(projects, ",")}); err != nil {
+			return err
+		}
+		return read(tx)
+	})
 }

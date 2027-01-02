@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
@@ -351,92 +352,142 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, _, admitted := core.AdmittedCallerOf(r)
 	if admitted && core.RouteScopeRefusal(caller.Credential, routing.Scopes{model.ScopePerson}) == nil {
-		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), w, key, read.Tasks)
+		after, sessions, err := s.stepConversationSessions(r.Context(), w, key, read.Tasks)
+		if err == nil && after != r.Context() {
+			if !(&apiaccess.Server{Server: s.Server}).RequireSeenRow(w, r.WithContext(after), routing.ProjectPathIssue) {
+				return
+			}
+			read, err = s.ReadIssueSteps(after, key)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		read.ConversationSessions = sessions
 	}
 	routing.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) ([]string, error) {
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil || viewer.Restricted {
-		return nil, err
-	}
-	var sessions []string
-	for _, task := range tasks {
-		for _, run := range task.Steps {
-			if run.Session != "" {
-				sessions = append(sessions, run.Session)
-			}
-		}
+func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWriter, key string, tasks []model.StepTask) (after context.Context, open []string, err error) {
+	if named, err := s.namesConversations(ctx); err != nil || !named {
+		return ctx, nil, err
 	}
 	handoffs, err := s.readHandoffSummaries(ctx, key)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
+	}
+	recorded, err := s.recordedStepConversations(ctx, s.Deps.Store.Pool, stepSessions(StepRecordsOf(tasks), handoffs))
+	if err != nil {
+		return ctx, nil, err
+	}
+	return s.openStepConversations(ctx, w, recorded)
+}
+
+type stepConversations struct {
+	sessions []string
+	rooted   []string
+	rootless map[string]struct{}
+}
+
+func stepSessions(runs []model.StepRecord, handoffs []model.HandoffSummary) []string {
+	var sessions []string
+	for _, run := range runs {
+		if run.Session != "" {
+			sessions = append(sessions, run.Session)
+		}
 	}
 	for _, handoff := range handoffs {
 		if handoff.StepSession != nil {
 			sessions = append(sessions, *handoff.StepSession)
 		}
 	}
-	if len(sessions) == 0 {
-		return nil, nil
-	}
+	return sessions
+}
 
-	rows, err := s.Deps.Store.Pool.Query(ctx, stepConversationRoots, sessions, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("read recorded conversations: %w", err)
+func (s *Server) namesConversations(ctx context.Context) (bool, error) {
+	viewer, err := s.RequestViewer(ctx)
+	return err == nil && !viewer.Restricted, err
+}
+
+func (s *Server) recordedStepConversations(ctx context.Context, q store.Queryer, sessions []string) (stepConversations, error) {
+	recorded := stepConversations{sessions: sessions, rootless: make(map[string]struct{})}
+	if len(sessions) == 0 {
+		return recorded, nil
 	}
-	recorded := make(map[string]struct{})
-	var historical []string
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return stepConversations{}, err
+	}
+	rows, err := q.Query(ctx, stepConversationRoots, sessions, access.VisibilityArgument(viewer))
+	if err != nil {
+		return stepConversations{}, fmt.Errorf("read recorded conversations: %w", err)
+	}
 	var id string
 	var hasRoot bool
 	if _, err := pgx.ForEachRow(rows, []any{&id, &hasRoot}, func() error {
 		if text.IsSessionID(id) && id != "." && id != ".." {
 			if hasRoot {
-				historical = append(historical, id)
+				recorded.rooted = append(recorded.rooted, id)
 			} else {
-				recorded[id] = struct{}{}
+				recorded.rootless[id] = struct{}{}
 			}
 		}
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("collect recorded conversations: %w", err)
+		return stepConversations{}, fmt.Errorf("collect recorded conversations: %w", err)
 	}
-	if len(recorded) == 0 {
-		slices.Sort(historical)
-		return historical, nil
+	return recorded, nil
+}
+
+func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWriter, recorded stepConversations) (after context.Context, open []string, err error) {
+	if len(recorded.rootless) == 0 {
+		slices.Sort(recorded.rooted)
+		return ctx, recorded.rooted, nil
 	}
 
 	roster := s.RouteRosterOrUnknown(ctx)
 	var listed []string
 	if roster.Answered {
 		for _, session := range roster.Sessions {
-			if _, matches := recorded[session.SessionID]; matches {
+			if _, matches := recorded.rootless[session.SessionID]; matches {
 				listed = append(listed, session.SessionID)
 			}
 		}
 	}
-	visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
+	after, visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
 	if err != nil {
-		return nil, err
+		return after, nil, err
 	}
-	readable, err := s.sessionsWithReadableContent(ctx, viewer, slices.Collect(maps.Keys(visible.Seen)))
+	if after != ctx {
+		if named, err := s.namesConversations(after); err != nil || !named {
+			return after, nil, err
+		}
+		if recorded, err = s.recordedStepConversations(after, s.Deps.Store.Pool, recorded.sessions); err != nil {
+			return after, nil, err
+		}
+	}
+	readable, err := s.sessionsWithReadableContent(after, slices.Collect(maps.Keys(visible.Seen)))
 	if err != nil {
-		return nil, err
+		return after, nil, err
 	}
-	historical = append(historical, s.sessionsWithLiveReplay(ctx, readable)...)
-	slices.Sort(historical)
-	return historical, nil
+	live, waited := s.sessionsWithLiveReplay(after, readable)
+	if waited {
+		if after, err = s.CallerAfterWait(after); err != nil {
+			return after, nil, err
+		}
+		if named, err := s.namesConversations(after); err != nil || !named {
+			return after, nil, err
+		}
+	}
+	open = append(recorded.rooted, live...)
+	slices.Sort(open)
+	return after, slices.Compact(open), nil
 }
 
-func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []string {
+func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) (live []string, waited bool) {
 	source := s.Deps.AgentStream
 	if source == nil || len(ids) == 0 {
-		return nil
+		return nil, false
 	}
 	ctx, cancel := s.Clock().WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -446,26 +497,27 @@ func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []str
 		if _, invalid := core.AgentStreamSessionID(id); invalid != "" {
 			continue
 		}
+		waited = true
 		probes.Go(func() {
 			_, err := source.Replay(ctx, id)
 			answers[i] = err == nil
 		})
 	}
 	probes.Wait()
-	var live []string
 	for i, id := range ids {
 		if answers[i] {
 			live = append(live, id)
 		}
 	}
-	return live
+	return live, waited
 }
 
 // sessionsWithReadableContent keeps the sessions whose live view the viewer may open, by the rule
 // readsSessionContent applies, so Steps links no session whose page would show nothing.
-func (s *Server) sessionsWithReadableContent(ctx context.Context, viewer model.Viewer, ids []string) ([]string, error) {
-	if len(ids) == 0 || access.SeesEveryRow(viewer) {
-		return ids, nil
+func (s *Server) sessionsWithReadableContent(ctx context.Context, ids []string) ([]string, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || len(ids) == 0 || access.SeesEveryRow(viewer) {
+		return ids, err
 	}
 	rows, err := s.Deps.Store.Pool.Query(ctx,
 		`select listed.id from unnest($1::text[]) as listed (id) where `+access.SessionContentClause("listed.id", "$2"),
@@ -545,35 +597,124 @@ func ProjectKeptRun(ctx context.Context, q store.Queryer, stored []byte) ([]byte
 }
 
 func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
-	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx))
+	facts, err := issueStepFacts(ctx, q, key, false)
+	return facts.steps, err
+}
+
+type issueStepsFacts struct {
+	steps                   model.IssueSteps
+	versions                []workflowstore.MadePlan
+	selectedPlan            *workflowstore.MadePlan
+	passes                  map[string]workflowstore.RecordedStepPass
+	visiblePositionalPasses map[string]*time.Time
+	allRuns                 map[string][]model.StepRecord
+	privatePulls            map[string][]workflowstore.StepPullRequest
+}
+
+func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
+	var facts issueStepsFacts
+	var observePositional func(workflowstore.StepRead, bool)
+	var observeNative func(model.StepRecord)
+	var hiddenPull func(string, workflowstore.StepPullRequest)
+	nativeTasks := make(map[string]bool)
+	if includeDoneAt {
+		facts.allRuns = make(map[string][]model.StepRecord)
+		facts.privatePulls = make(map[string][]workflowstore.StepPullRequest)
+		positionalIDs := make(map[string]bool)
+		hiddenPull = func(task string, pull workflowstore.StepPullRequest) {
+			facts.privatePulls[task] = append(facts.privatePulls[task], pull)
+		}
+		observePositional = func(step workflowstore.StepRead, visible bool) {
+			facts.allRuns[step.Task] = append(facts.allRuns[step.Task], step.Record())
+			positionalIDs[step.ID] = true
+			if !visible && step.PullRequest != nil {
+				hiddenPull(step.Task, *step.PullRequest)
+			}
+		}
+		observeNative = func(step model.StepRecord) {
+			nativeTasks[step.Task] = true
+			if !positionalIDs[step.ID] {
+				facts.allRuns[step.Task] = append(facts.allRuns[step.Task], step)
+			}
+		}
+	}
+	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx), observePositional)
 	if err != nil {
-		return model.IssueSteps{}, err
+		return issueStepsFacts{}, err
 	}
 	plans, err := workflowstore.IssuesPlans(ctx, q, []string{key})
 	if err != nil {
-		return model.IssueSteps{}, err
+		return issueStepsFacts{}, err
 	}
-	versions := plans[key].Versions
-	if err := RedactVisiblePlanVersions(ctx, q, versions); err != nil {
-		return model.IssueSteps{}, err
+	held := plans[key]
+	versions := held.Versions
+	facts.versions = versions
+	toRedact := versions
+	if includeDoneAt {
+		facts.selectedPlan = held.SelectedPlan()
+		if facts.selectedPlan != nil {
+			toRedact = append(toRedact, *facts.selectedPlan)
+		}
 	}
-	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx))
+	if err := RedactVisiblePlanVersions(ctx, q, toRedact); err != nil {
+		return issueStepsFacts{}, err
+	}
+	native, nativePasses, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx), observeNative, hiddenPull)
 	if err != nil {
-		return model.IssueSteps{}, err
+		return issueStepsFacts{}, err
 	}
 	read := IssueStepTasks(key, versions, steps)
+	if includeDoneAt {
+		facts.passes = make(map[string]workflowstore.RecordedStepPass)
+		for task, steps := range facts.allRuns {
+			if pass := positionalTaskPass(steps); pass != nil && !nativeTasks[task] {
+				facts.passes[task] = workflowstore.RecordedStepPass{RunID: pass.ID, At: pass.EndedAt}
+			}
+		}
+		facts.visiblePositionalPasses = make(map[string]*time.Time)
+		for _, task := range read.Tasks {
+			if pass := positionalTaskPass(task.Steps); pass != nil && !nativeTasks[task.Task] {
+				facts.visiblePositionalPasses[task.Task] = pass.EndedAt
+			}
+		}
+		if selected := facts.selectedPlan; selected != nil && selected.Plan.TaskForm() {
+			for _, task := range selected.Plan.Tasks {
+				delete(facts.passes, task.ID)
+				delete(facts.visiblePositionalPasses, task.ID)
+			}
+		}
+		maps.Copy(facts.passes, nativePasses)
+	}
 	if len(native) != 0 {
 		recorded := make(map[string]bool, len(steps))
 		for _, step := range steps {
 			recorded[step.ID] = true
 		}
 		native = slices.DeleteFunc(native, func(step model.StepRecord) bool { return recorded[step.ID] })
-		read.Tasks = appendNativeStepTasks(read.Tasks, native)
+		read.Tasks = AppendNativeStepTasks(read.Tasks, native)
 	}
-	return read, nil
+	facts.steps = read
+	return facts, nil
 }
 
-func appendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {
+func positionalTaskPass(steps []model.StepRecord) *model.StepRecord {
+	var merged *model.StepRecord
+	for i := range steps {
+		step := &steps[i]
+		if step.Kind == workflowstore.StepKindMerge && step.Result == workflowstore.ResultPassed && step.EndedAt != nil &&
+			(merged == nil || step.EndedAt.After(*merged.EndedAt)) {
+			merged = step
+		}
+	}
+	if merged != nil && slices.ContainsFunc(steps, func(step model.StepRecord) bool {
+		return step.Kind == workflowstore.StepKindStep && step.StartedAt != nil && step.StartedAt.After(*merged.EndedAt)
+	}) {
+		return nil
+	}
+	return merged
+}
+
+func AppendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {
 	indexes := make(map[string]int, len(tasks))
 	for index, task := range tasks {
 		indexes[task.Task] = index
@@ -590,16 +731,14 @@ func appendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []
 	return tasks
 }
 
-type firstStepRecords struct {
-	records []model.StepRecord
-	runs    int
+// FirstStepRecords holds the runs of an issue that fit in its first steps and its total of runs.
+type FirstStepRecords struct {
+	Records []model.StepRecord
+	Runs    int
 }
 
-func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string, limit int, visibleProjects []string) (map[string]firstStepRecords, error) {
-	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
-	if err != nil {
-		return nil, err
-	}
+// FirstStepRecordsOf reads, for each issue of keys, the runs that fit in its first limit steps.
+func FirstStepRecordsOf(ctx context.Context, q store.Queryer, keys []string, plans map[string]workflowstore.IssuePlans, limit int, visibleProjects []string) (map[string]FirstStepRecords, error) {
 	planned := make(map[string][]string, len(plans))
 	for key, held := range plans {
 		if len(held.Versions) == 0 {
@@ -637,11 +776,11 @@ func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string,
 	if err != nil {
 		return nil, err
 	}
-	read := make(map[string]firstStepRecords, len(keys))
+	read := make(map[string]FirstStepRecords, len(keys))
 	for _, key := range keys {
 		tasks := tasksByIssue[key]
 		if len(native[key]) != 0 {
-			tasks = appendNativeStepTasks(tasks, native[key])
+			tasks = AppendNativeStepTasks(tasks, native[key])
 		}
 		total := runs[key].Runs + nativeCounts[key].Total
 		records := make([]model.StepRecord, 0, min(total, limit))
@@ -651,7 +790,7 @@ func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string,
 				break
 			}
 		}
-		read[key] = firstStepRecords{records: records, runs: total}
+		read[key] = FirstStepRecords{Records: records, Runs: total}
 	}
 	return read, nil
 }

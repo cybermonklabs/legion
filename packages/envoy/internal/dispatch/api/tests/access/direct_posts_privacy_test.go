@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -101,7 +99,7 @@ func (f *directPostSight) plant(t *testing.T) {
 	f.posts = []directPostOfHidden{
 		f.answered(t, "a post of the comments route", "/api/v2/agents/"+directHiddenAgent+"/comments", apitest.BrokerTestPerson, directHiddenAgent, directHiddenWord),
 		f.answered(t, "a post of the messages route", "/api/v2/agents/"+directHiddenAgent+"/messages", apitest.BrokerTestPerson, directHiddenAgent, directHiddenWord),
-		f.copied(t),
+		f.old(t),
 		f.ofAgent(t, "a post of another agent", directHiddenPeer, directHiddenAgent),
 	}
 	f.toSeen = f.ofAgent(t, "a post of the hidden agent to an agent of the public project", directHiddenAgent, directSeenAgent)
@@ -138,40 +136,22 @@ func (f *directPostSight) answered(t *testing.T, name, path, login, session, wor
 
 func (f *directPostSight) withEvents() []directPostOfHidden { return f.posts[:3] }
 
-func (f *directPostSight) copied(t *testing.T) directPostOfHidden {
+func (f *directPostSight) old(t *testing.T) directPostOfHidden {
 	t.Helper()
 	post := directPostOfHidden{
 		name: "an old message", id: "20000000-0000-4000-8000-000000000001", answer: "20000000-0000-4000-8000-000000000002",
 	}
-	f.oldMessages(t, true, post)
-	storetest.CopyMovedPosts(t, f.Rig.Database)
+	apitest.SeedExec(t, f.Rig.Database, post.name, `
+		insert into comments (id, direct_session_id, author, body, reply_to, answers, answer_target, created_at, moved) values
+			($1, $3, jsonb_build_object('kind', 'user', 'id', $4::text), $5, null, null, null, now() - interval '2 minutes', true),
+			($2, $3, jsonb_build_object('kind', 'session', 'id', $3::text), $6, $1, $1, 'session:' || $3::text, now() - interval '1 minute', true)`,
+		post.id, post.answer, directHiddenAgent, apitest.BrokerTestPerson, directHiddenWord+" post: "+post.name, directHiddenWord+" answer: "+post.name)
+	apitest.SeedExec(t, f.Rig.Database, "the mention of "+post.name, `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:' || $2::text, 'steer', $2)`, post.id, directHiddenAgent)
+	apitest.SeedExec(t, f.Rig.Database, "the attempt of "+post.name, `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+		values ($1, 'session:' || $2::text, 1, 'steer', $2, 'sent', true)`, post.id, directHiddenAgent)
 	return post
-}
-
-func (f *directPostSight) oldMessages(t *testing.T, uncopied bool, posts ...directPostOfHidden) {
-	t.Helper()
-	execute := func(what, statement string, args ...any) {
-		apitest.SeedExec(t, f.Rig.Database, what, statement, args...)
-	}
-	if uncopied {
-		execute("no bridge for a message", `alter table messages disable trigger write_comment_of_message`)
-		execute("no bridge for an attempt", `alter table message_deliveries disable trigger write_comment_attempt_of_message`)
-	}
-	for _, post := range posts {
-		execute(post.name, `insert into messages (id, author, body, target, created_at)
-			values ($1, jsonb_build_object('kind', 'user', 'id', $2::text), $3, $4, now() - interval '2 minutes')`,
-			post.id, apitest.BrokerTestPerson, directHiddenWord+" post: "+post.name, "session:"+directHiddenAgent)
-		execute("the attempt of "+post.name, `insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-			values ($1, 1, 'steer', $2, 'sent')`, post.id, directHiddenAgent)
-		execute("the answer to "+post.name, `insert into messages (id, author, body, target, in_reply_to, created_at)
-			values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), $3, $4, $5, now() - interval '1 minute')`,
-			post.answer, directHiddenAgent, directHiddenWord+" answer: "+post.name, "session:"+directHiddenAgent, post.id)
-	}
-	if uncopied {
-		execute("the bridge for an attempt", `alter table message_deliveries enable trigger write_comment_attempt_of_message`)
-		execute("the bridge for a message", `alter table messages enable trigger write_comment_of_message`)
-		execute("the copy, not yet run", `update moved_posts_copy set step = '', cursor = null, done = false`)
-	}
 }
 
 func (f *directPostSight) ofAgent(t *testing.T, name, writer, session string) directPostOfHidden {
@@ -553,54 +533,6 @@ func TestADirectPostOfAPrivateProjectsAgentReadsAsAPostNobodyHolds(t *testing.T)
 			requireDirectHolds(t, "the outsider: GET "+path, outsider(t, path), directHiddenAgent)
 		}
 	})
-}
-
-// TestAStoredMessageOfAPrivateProjectsAgentIsHiddenAtEachStepOfTheCopy: two stored messages to an
-// agent of a private project, each with the agent's answer, and a third that is stored while the
-// copy stands between two batches, read as an id no post has to a full member outside the project,
-// by each of their credentials, and to a member by a token that names the public project alone:
-// before the copy, after its first batch, which makes the comments of the first message alone, and
-// after its end. The person who wrote them reads each one from the moment its comment is there, and
-// not before, so the reads of the middle step are of a copied, an uncopied and a bridged message.
-//
-// Production changes that fail it: agentCommentRootsCTE listing a post of no issue and no document
-// with no condition of its own, and access.CommentClause passing such a post without
-// access.PartyClause. The build before this one reads the messages themselves, which no process of
-// this test runs.
-func TestAStoredMessageOfAPrivateProjectsAgentIsHiddenAtEachStepOfTheCopy(t *testing.T) {
-	t.Parallel()
-	f := newDirectPostSight(t)
-	callers := f.callersOutside(t)
-	message := func(name string, number int) directPostOfHidden {
-		return directPostOfHidden{name: name, id: fmt.Sprintf("10000000-0000-4000-8000-%012d", number), answer: fmt.Sprintf("10000000-0000-4000-8000-%012d", number+1)}
-	}
-	first, second, bridged := message("the first message", 1), message("the second message", 3), message("a message stored in the middle", 5)
-	every := []directPostOfHidden{first, second, bridged}
-	requireStep := func(step string, there ...directPostOfHidden) {
-		t.Helper()
-		t.Run(step, func(t *testing.T) {
-			f.requireHidden(t, callers, every)
-			for _, post := range every {
-				for _, path := range []string{"/api/v1/comments/", "/api/v2/comments/", "/api/v1/messages/", "/api/v2/messages/"} {
-					answer, want := f.get(t, path+post.id, apitest.BrokerTestPerson), http.StatusNotFound
-					if slices.Contains(there, post) {
-						want = http.StatusOK
-					}
-					if answer.Code != want {
-						t.Errorf("GET %s of %s as its writer: %d %s, want %d", path, post.name, answer.Code, answer.Body, want)
-					}
-				}
-			}
-		})
-	}
-
-	f.oldMessages(t, true, first, second)
-	requireStep("before the copy")
-	storetest.CopyMovedPostsBatches(t, f.Rig.Database, store.MovedPostsCopyComments, 1, 2)
-	f.oldMessages(t, false, bridged)
-	requireStep("after the first batch", first, bridged)
-	storetest.CopyMovedPosts(t, f.Rig.Database)
-	requireStep("after the copy", every...)
 }
 
 // TestADirectPostToAPrivateProjectsAgentAnswersAsToAnAgentNobodyKnows: a caller who does not see an

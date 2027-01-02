@@ -117,8 +117,6 @@ const goneSourceOwed = `
 			select 1 from asks k where o.kind = 'ask' and k.id = o.id
 			union all
 			select 1 from comments c where o.kind = 'comment' and c.id = o.id
-			union all
-			select 1 from comments c where o.kind = 'message' and c.issue_key is not null and c.id = o.id
 		)
 	`
 
@@ -136,8 +134,6 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 			select 1 from asks k where r.from_kind = 'ask' and k.id::text = r.from_id
 			union all
 			select 1 from comments c where r.from_kind = 'comment' and c.id::text = r.from_id
-			union all
-			select 1 from comments c where r.from_kind = 'message' and c.issue_key is not null and c.id::text = r.from_id
 		)
 	`)
 	if err != nil {

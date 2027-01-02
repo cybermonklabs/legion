@@ -89,7 +89,7 @@ func TestAKeyFillPausedWhileItWaitsStopsAndWaitsAgain(t *testing.T) {
 	}
 	requireOnlyMarked := func(when string) {
 		t.Helper()
-		if record := readKeyFill(t, database, fillStartChild); record != (keyFillRecord{}) || countRowSecurityRows(t, database, "key_fills", "t.started_at is not null") != begun+1 {
+		if record := readKeyFill(t, database, fillStartChild); record != (keyFillRecord{}) || countRowSecurityRows(t, database, "key_fills", "t.started_at is not null and t.table_name not in ("+QuoteLiterals(StepsOfMessages())+")") != begun+1 {
 			t.Errorf("%s the fill reads %+v, want its mark and no block", when, record)
 		}
 		requireFillStartKey(t, database, 1, "no key")

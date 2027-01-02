@@ -124,7 +124,7 @@ func (w *world) owesWords() []debt {
 	}
 	for topic, at := range w.wishSince {
 		if !w.wishesSilent[topic] {
-			out = append(out, debt{key: "wish silent " + topic, statement: "standstill", text: fmt.Sprintf("the host does not hear that %s has had no answer", w.data.shortTopic(topic)), from: at.Add(silentAfter), within: toldWithin})
+			out = append(out, debt{key: "wish silent " + topic, statement: "standstill", text: fmt.Sprintf("the host does not hear that %s has had no answer", w.data.shortTopic(topic)), from: at.Add(silentAfter), within: toldWithin + aQuarterMore(listGivenUp-givenUpAfter)})
 		}
 	}
 	for topic := range w.wishesSilent {

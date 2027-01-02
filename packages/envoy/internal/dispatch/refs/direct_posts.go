@@ -39,7 +39,7 @@ func confirmedSuccessorsOf(ctx context.Context) []string {
 }
 
 func directPostParty(alias, person, session, successorOf string) string {
-	head := `coalesce(` + alias + `.reply_to, ` + alias + `.id)`
+	head := `case when ` + alias + `.reply_to is null then ` + alias + `.id else ` + alias + `.reply_to end`
 	return `(` + alias + `.issue_key is not null or ` + alias + `.artifact_id is not null or ` + person + `::boolean
 		or (` + session + `::text <> '' and (
 			` + alias + `.direct_session_id = ` + session + `::text
@@ -60,9 +60,12 @@ func directPost(id string) string {
 // source counts as no reference of what it names. Its links are stored all the same, as what the
 // post itself names, and an older server that runs beside this one stores them too, so each
 // statement that lists or counts the sources of a target asks this, or its caller drops the post.
+//
+// The post's id is a subquery of its own. Under a row rule Postgres looks a comment up by a value it
+// already holds, and reads every comment for an id that it computes in the same condition.
 func DirectPostSource(kindExpr, idExpr string) string {
 	return `(case when ` + kindExpr + ` in ('` + string(ItemComment) + `', '` + string(ItemMessage) + `') then ` +
-		directPost(store.CanonicalUUID(idExpr)) + ` else false end)`
+		directPost(`(select `+store.CanonicalUUID(idExpr)+`)`) + ` else false end)`
 }
 
 func directPostsAmong(ids string) string {

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -200,6 +201,7 @@ func downRanges(migrations []pgmigrate.Migration, count int) []downRange {
 func newDownFileLadder(t *testing.T, migrations []pgmigrate.Migration) *templateLadder {
 	t.Helper()
 	ladder := newTemplateLadder(func(*testing.T) []pgmigrate.Migration { return migrations })
+	ladder.useBaseline = true
 	ladder.apply = applyForTemplate
 	admin := adminDatabaseURL(t)
 	started := time.Now()
@@ -215,17 +217,8 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 	return applyOutsideTheRunner(store, ctx, migrations, migration, false)
 }
 
-// applyRecheckingForTemplate applies migration as applyForTemplate does, after the ledger check the
-// runner makes at each step (applyMigrationOnce): pgmigrate.RecheckRecorded, in the transaction
-// that runs the file, refuses a recorded row this build's files do not accept and skips a file
-// whose version is recorded. So a file that writes a wrong row of the version table is refused at
-// the next file, as the runner refuses it, even when a later file would put the row right.
-func applyRecheckingForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	return applyOutsideTheRunner(store, ctx, migrations, migration, true)
-}
-
 func applyOutsideTheRunner(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration, recheck bool) error {
-	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 || migration.Name == documentBlockPositionMigration {
+	if migration.NonTransactional || migration.Baseline != nil || migration.StatementTimeout > 0 {
 		return store.applyMigration(ctx, migrations, migration)
 	}
 	conn, err := store.Pool.Acquire(ctx)
@@ -296,6 +289,11 @@ func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []dow
 	return walks
 }
 
+// downRangesPerPart is how many ranges of down files a part of the walk checks side by side: a range keeps pg_dump and its
+// PostgreSQL backend busy, about a core and a half, so two fill the three CPUs a part reserves (cpu:3). A part that runs
+// past about 41 s fails, because the test gives up 13 s before its 60 s deadline. BUILD.bazel's _DOWN_FILE_PARTS sets how
+// many parts there are. With 178 down files, the slowest part took 23.1 to 27.0 s with 20 parts and 21.6 to 24.1 s with
+// 10 parts (#21573), so measure the parts again before the walk passes about 300 down files.
 const downRangesPerPart = 2
 
 func downRangesOfPart(ranges []downRange, index, count int) []downRange {
@@ -375,30 +373,6 @@ func requireEveryDownFile(t *testing.T, walked []string) {
 	}
 	if len(walked) != len(paths) {
 		t.Errorf("the parts of the walk hold %d down files, want the %d of the migrations directory", len(walked), len(paths))
-	}
-}
-
-func TestWindowGitHubReadinessDownAllowsReapply(t *testing.T) {
-	t.Parallel()
-	const version = 20261223121654
-	const name = "20261223121654_window_github_readiness"
-	ctx := t.Context()
-	store := openMigratedTestStore(t, version)
-	const table = "merge_window_readiness_policy_fences"
-	if !tableExists(t, store, table) {
-		t.Fatalf("%s missing after initial migration", table)
-	}
-	if err := runDownScript(t, store, name, psqlStops); err != nil {
-		t.Fatal(err)
-	}
-	if tableExists(t, store, table) {
-		t.Fatalf("%s survived the down migration", table)
-	}
-	if err := store.migrate(ctx, migrationsThrough(t, version)); err != nil {
-		t.Fatalf("apply readiness again after down: %v", err)
-	}
-	if !tableExists(t, store, table) {
-		t.Fatalf("%s is missing after reapplying: the down migration left the version recorded", table)
 	}
 }
 
@@ -696,4 +670,12 @@ func migrationsWithDownFiles(down int) []pgmigrate.Migration {
 	}
 	version := len(migrations) + 1
 	return append(migrations, pgmigrate.Migration{Version: version, Name: fmt.Sprintf("%04d_m.up.sql", version)})
+}
+
+func parsedStatements(sql string) ([]*pg_query.RawStmt, error) {
+	tree, err := pgquery.Parse(sql)
+	if err != nil {
+		return nil, err
+	}
+	return tree.GetStmts(), nil
 }
