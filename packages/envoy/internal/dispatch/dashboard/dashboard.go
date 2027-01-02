@@ -2,8 +2,8 @@
 // database, so that every process can answer every build's assets. A rolling update or a rollback
 // runs two builds behind one load balancer, and each image carries one build's web dist alone: a
 // tab holding one build's page asks for that build's content-hashed chunks, and whichever process
-// answers must have them. The migrate step (or boot with the step off) publishes the build
-// (Publish) and prunes the builds no process needs (Prune). Every process answers a local miss
+// answers must have them. The migrate step publishes the build (Publish)
+// and prunes the builds no process needs (Prune). Every process answers a local miss
 // from the database (Store, the router's routes.AssetStore). The tables are migration 0136's.
 package dashboard
 

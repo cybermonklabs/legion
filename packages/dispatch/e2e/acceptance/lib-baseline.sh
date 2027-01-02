@@ -195,20 +195,20 @@ baseline_boot() {
     export ENVOY_URL=http://127.0.0.1:1
     exec env "${baseline_extra_env[@]}" "$held_python" "$held" exec --fd-env DISPATCH_LISTEN_FD \
       --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
-      -- "$binary"
+      -- "$baseline_workspace/packages/envoy/scripts/serve-dispatch.sh" "$binary"
   ) >>"$baseline_log" 2>&1 &
   baseline_boot_pid=$!
   baseline_boot_url=""
-  local waited=0 addr=""
-  while [[ "$waited" -lt "$baseline_listen_limit" ]]; do
-    addr="$(listening_addr "$baseline_log")" && break
+  local waited=0 addr
+  until addr="$(listening_addr "$baseline_log")" &&
+    curl -fsS --max-time 2 "http://$addr/healthz" >/dev/null 2>&1; do
     kill -0 "$baseline_boot_pid" 2>/dev/null ||
-      baseline_fail "the $name server exited before it listened"
+      baseline_fail "the $name server exited before it was healthy"
+    [[ "$waited" -lt "$baseline_listen_limit" ]] ||
+      baseline_fail "the $name server did not listen and answer /healthz within ${baseline_listen_limit}s"
     sleep 1
     waited=$((waited + 1))
   done
-  [[ -n "$addr" ]] ||
-    baseline_fail "the $name server did not report that it was listening within ${baseline_listen_limit}s"
   baseline_boot_url="http://$addr"
 }
 
@@ -267,9 +267,9 @@ baseline_start() {
   baseline_require_sha_or_binary
   [[ -n "$given_database_url" ]] || require_env LEGION_TEST_PG_DSN
   if [[ -n "$given_binary" ]]; then
-    require_commands env jq openssl psql python3 sleep
+    require_commands curl env jq openssl psql python3 sleep
   else
-    require_commands env git go jq openssl psql python3 sleep tar
+    require_commands curl env git go jq openssl psql python3 sleep tar
   fi
   baseline_read_extra_env
   baseline_workspace="${LEGION_WORKSPACE:-}"

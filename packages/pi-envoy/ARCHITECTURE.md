@@ -55,6 +55,7 @@ claude-envoy is the same design for Claude Code.
   The plugin saves that entry before such a topic goes into the list.
   Without a list yet, a start takes the open follows as the session's own on either path (`unlistedFollows`).
   A relay saves them as its list before it registers them, since the listener's answer closes them.
+  On the native path a start lets the waiting removals go only after its registration (`followsBack`), since that registration still names the topic and would bring it back; on the relay it lets them go before it.
 
 - One session has one way at a time, and only one path of it is open.
   Before a change of conversation the old session's way stops and its records are read once more.

@@ -97,3 +97,39 @@ func TestAReportThatNamesNoPullRequestBindsTheBranchThatItsTaskGotFirst(t *testi
 		})
 	}
 }
+
+func TestAReportAtACommitThatAPushReplacedBindsThePullRequestOfItsBranch(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const issue, repository, reported, pushed, pull = "LEG-1", "acme/widgets", "0123456789abcdef0123456789abcdef01234567", "1123456789abcdef0123456789abcdef01234567", 70
+	seedIssues(t, pool, "LEG", seededIssue{issue, "todo", nil})
+	if _, err := pool.Exec(t.Context(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
+		values ($1, $2, $3, 'legion/LEG-1.a', 'main', 'open', $4, now(), now())`, repository, pull, pushed, issue); err != nil {
+		t.Fatalf("store the pull request at the pushed commit: %v", err)
+	}
+	requireBound := func(when string, want int) {
+		t.Helper()
+		at := time.Now()
+		attempt := TaskAttempt{ID: "first", Task: "a", TaskKey: "default/a", PlanID: "plan", Definition: report.AttemptPlanTask{ID: "a", Role: "implementer"},
+			Launches: []report.AttemptLaunch{{Number: 1, Placement: &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: repository}}},
+			Report:   &report.Receipt{ID: "report-first", Launch: 1, ReceivedAt: &at, Facts: report.Facts{Summary: "Done", Commit: reported}}}
+		w := &TaskWorkflow{byAttempt: map[string]taskAttemptState{"first": {index: 0}}}
+		w.Issue, w.Attempts = issue, []TaskAttempt{attempt}
+		if err := w.bindBranchPulls(t.Context(), pool, []*TaskAttempt{&w.Attempts[0]}); err != nil {
+			t.Fatal(err)
+		}
+		got := 0
+		if bound := w.Attempt("first").BranchPull; bound != nil {
+			got = bound.Number
+		}
+		if got != want {
+			t.Errorf("%s, the report takes pull request %d, want %d", when, got, want)
+		}
+	}
+	requireBound("with no push from the reported commit on record", 0)
+	if _, err := pool.Exec(t.Context(), `select pull_request_commit_left($1, $2, $3, now(), now())`, repository, pull, reported); err != nil {
+		t.Fatalf("record the push that replaced the reported commit: %v", err)
+	}
+	requireBound("once a push replaced the reported commit", pull)
+}

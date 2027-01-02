@@ -146,6 +146,14 @@ func TestCompactionThatDidNothingSaysWhyAndIsNotTriedAgain(t *testing.T) {
 			play:   func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Error: No messages to compact") },
 			reason: "Error: No messages to compact", end: launcherwire.EndReasonCompleted,
 		},
+		"nothing to compact, and a notice says so": {
+			play: func(turn *agentruntest.Turn) agentruntest.Outcome {
+				turn.Show()
+				turn.Warn("Not enough messages to compact.")
+				return agentruntest.Outcome{}
+			},
+			reason: "Not enough messages to compact.", end: launcherwire.EndReasonCompleted,
+		},
 		"the model failed": {
 			play: compacts("in_progress", "failed"), reason: "the summary failed", end: launcherwire.EndReasonFailed,
 		},

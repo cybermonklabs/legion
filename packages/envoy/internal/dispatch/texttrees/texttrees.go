@@ -184,7 +184,7 @@ func appendStoredTree(trees []ModeTree, schema pmdoc.Schema, text string, mode p
 //
 // text_trees is partitioned by version, and a row no partition covers is refused, so the insert
 // runs through store.InsertTextTrees, which makes the version's partition before the pool's first
-// store at it - in production envoy-dispatch migrate or a step-off boot has made it, so that is one
+// store at it - in production envoy-dispatch migrate has made it, so that is one
 // catalog read per database - and makes it again and inserts once more where retention dropped it
 // since.
 func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {

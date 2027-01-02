@@ -87,7 +87,7 @@ func seedLineRole(p phase.Phase) claim.Role { return recordtest.LineRole(p) }
 
 func (r *personHandoverRig) resolveAsk(ask string, identity scratchIdentity) {
 	r.t.Helper()
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", map[string]any{"kind": "resolved", "reason": "The request is withdrawn."}, nil, identity)
+	dispatchCallAs(r.t, r.baseURL, http.MethodPut, "/api/v2/asks/"+ask+"/state", map[string]any{"state": "resolved", "reason": "The request is withdrawn."}, nil, identity)
 }
 
 func (r *personHandoverRig) launchedArchitect(key string) storedTask {

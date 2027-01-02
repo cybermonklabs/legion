@@ -50,16 +50,24 @@ import { EVERY_WRITE } from "./write-groups";
 import { indicatorRow, refusalNote, retryWords, writeDraft } from "./write-kind";
 import type { Write } from "./write-rows";
 import type { Writes } from "./write-store";
-import { DISCARD_LABEL, EXPIRED_MUTE_NOTE } from "./write-words";
+import { DISCARD_LABEL, EXPIRED_MUTE_NOTE, notSentRowText } from "./write-words";
 
 const REPLACED_SINCE =
   "the version it replaces is no longer the current one. Read what is there now, then make this change again.";
+
+const ACCEPT_PATH = /^\/api\/v1\/comments\/[^/]+\/accept$/;
+
+function acceptsSuggestion(request: WriteRequest | undefined): boolean {
+  return request?.method === "POST" && ACCEPT_PATH.test(request.path);
+}
 
 function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
   const change = request !== undefined && !alwaysUnderKey(request.method);
   const repeatActsAgain = request?.repeatActsAgain;
   const words = retryWords(row);
+  const unretried = acceptsSuggestion(request);
   if (refusal instanceof SendInterruptedError) {
+    if (unretried) return notSentRowText(row.label);
     return notSentRowNote({ ...row, change, repeatActsAgain, words }, refusal);
   }
   const unanswered = refusal instanceof NothingSentError ? refusal.message : NETWORK_ERROR_MESSAGE;
@@ -73,6 +81,7 @@ function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefin
   if (endedWithoutVerdict(refusal)) {
     const saysWhy = words === undefined || !retryCanHelp(refusal);
     const lastAnswer = refusal instanceof ApiError && saysWhy ? answer : undefined;
+    if (unretried) return notConfirmedRowAnswer({ ...row, lastAnswer });
     return notConfirmedRowNote({ ...row, change, lastAnswer, repeatActsAgain, words }, refusal);
   }
   const why = isPreconditionFailed(refusal) ? REPLACED_SINCE : (refusalNote(row) ?? answer);
@@ -243,7 +252,10 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
               : (own?.line ?? refusedLine(row, row.refusal, request))}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
-          {retryLabel !== undefined && retryCanHelp(row.refusal) && !expiredMute ? (
+          {retryLabel !== undefined &&
+          retryCanHelp(row.refusal) &&
+          !expiredMute &&
+          !acceptsSuggestion(request) ? (
             <Button
               onClick={() => press.press("retry", () => writes.retry(row.id))}
               variant="secondary-compact"

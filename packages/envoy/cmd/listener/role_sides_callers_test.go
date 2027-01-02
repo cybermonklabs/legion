@@ -431,9 +431,9 @@ func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
 	}
 	elsewhere.register(t, shown, "epoch-1", "PRIV")
 	for _, at := range []*sidesRig{rig, edge} {
-		_, recorded, err := at.deps.known.Look().Lookup(shown)
-		if _, unheard := at.deps.sessions.Get(shown); !errors.Is(unheard, natsgo.ErrKeyNotFound) || recorded || err != nil {
-			t.Fatalf("UNKNOWN: a listener whose copies stand still has heard of the registration: %v, %t (%v)", unheard, recorded, err)
+		read, err := at.deps.known.Look().Lookup(shown)
+		if _, unheard := at.deps.sessions.Get(shown); !errors.Is(unheard, natsgo.ErrKeyNotFound) || read.Held || err != nil {
+			t.Fatalf("UNKNOWN: a listener whose copies stand still has heard of the registration: %v, %t (%v)", unheard, read.Held, err)
 		}
 	}
 	requireHolders("at an edge listener that has not heard of the holder's registration for another project", edge, map[string]string{sidesRole: ""})

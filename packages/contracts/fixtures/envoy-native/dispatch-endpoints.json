@@ -834,6 +834,42 @@
     },
     {
       "endpoint": "sends_resolve",
+      "name": "connected, for a message that is stored already",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "connected",
+        "stored": true
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "no receiver, for a message that is stored already",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "no_receiver",
+        "stored": true
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "stopped, for a message that is stored already",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "stopped",
+        "stored": true
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "handed off, for a message that is stored already",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "handed_off",
+        "stored": true
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
       "name": "no receiver",
       "body": {
         "request_id": "req-1",
@@ -1247,6 +1283,15 @@
         "direct_send": {
           "epoch": "epoch-1"
         }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a word for whether the message is stored",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "connected",
+        "stored": "yes"
       }
     },
     {

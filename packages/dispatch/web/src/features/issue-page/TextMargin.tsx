@@ -185,7 +185,7 @@ export function TextMargin({
         onRetryAction={actions.retryItem}
         onToggle={reply.close}
         owner={owner}
-        pendingAction={actions.pendingActionIds.has(thread.key)}
+        pendingAction={actions.pendingActions.get(thread.key)}
         pulseOrphanBlock={false}
         reply={reply}
         savingCommentEditId={savingCommentEditId}

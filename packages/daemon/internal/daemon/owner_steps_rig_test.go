@@ -176,7 +176,7 @@ func (r *ownerStepsRig) documentOf(issue, name, markdown string) string {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	r.person(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": name, "content": markdown}, http.StatusCreated, &created)
+	r.person(http.MethodPost, issueDocumentsPath(issue), map[string]string{"name": name, "content": markdown}, http.StatusCreated, &created)
 	if created.Artifact.ID == "" {
 		r.t.Fatalf("Dispatch answered the upload of %s on %s with no artifact id", name, issue)
 	}
@@ -214,7 +214,7 @@ func (r *ownerStepsRig) openGate(first phase.Phase) {
 func (r *ownerStepsRig) firstStep() phase.Phase {
 	r.t.Helper()
 	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v2/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(spec), map[string]any{"state": "approved"}, http.StatusCreated, nil)
 	r.worker(claim.RoleArchitect)
 	if err := registerGateFact(r.t.Context(), r.apply, r.dispatch.base, r.dispatch.token, r.key, record.DesignStepSpec, spec, 1); err != nil {
 		r.t.Fatal(err)

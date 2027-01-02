@@ -81,8 +81,9 @@ func wakeCreate(t *testing.T, consumer natsgrant.WakeAdvisoriesConsumer, deliver
 // With no layout step, as today's hubs run, and at each layout step, the wake-advisories subscriber
 // makes each consumer of its pool on the consumer's create subject, delivering to a fresh subject
 // under its own inbox prefix, and each consumer delivers the wakes of its form that are stored
-// after. A second create of a name still in use, delivering elsewhere, is refused; the same create
-// again answers the same consumer. The subscriber hears the MSG_TERMINATED and MAX_DELIVERIES
+// after. A second create of a name still in use, delivering elsewhere, is refused and leaves that
+// consumer delivering to its first subject on its filter; the same create again answers the same
+// consumer, delivering to the same subject. The subscriber hears the MSG_TERMINATED and MAX_DELIVERIES
 // advisories of legion-go-P1-wake, a reader the rig enrolls, when the reader terms a wake and when
 // its one delivery is spent, and an acknowledgement of that reader that a client of its account
 // sends. The hub refuses it consumer info, a stored message, the durable create of a name of its
@@ -90,7 +91,9 @@ func wakeCreate(t *testing.T, consumer natsgrant.WakeAdvisoriesConsumer, deliver
 // form, the create that names legion-go-P1-wake on its filter (an update of a reader it enrolls),
 // and the create of wake-advisories-4-all, a name past its pool of twelve, on the shared wake
 // filter. The hub refuses it the subscription to the advisories and to the acknowledgements of a
-// reader it does not enroll, and another client's inbox.
+// reader it does not enroll, and another client's inbox. After the test, each durable consumer of
+// ENVOY_NOTIFICATIONS whose filter reads a wake subject is a reader the rig enrolls, and the read
+// finds legion-go-P1-wake among them.
 func TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders(t *testing.T) {
 	t.Parallel()
 	const (
@@ -107,6 +110,24 @@ func TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders(t *testing.T) {
 		subject, err := listenerwire.ProjectWakeSubject("P1", private)
 		require.NoError(t, err)
 		wakeOf[form] = subject
+	}
+	// readsWakes reports whether a consumer's filter reads a wake subject of a form: the subject
+	// itself, or a wildcard that matches it.
+	readsWakes := func(filter string) bool {
+		for _, wake := range wakeOf {
+			if bus.SubjectContains(filter, wake) {
+				return true
+			}
+		}
+		return false
+	}
+	// createdConsumer is what the answer to a create names: the consumer, when it was made, and where
+	// it delivers.
+	type createdConsumer struct {
+		Name, Created string
+		Config        struct {
+			DeliverSubject string `json:"deliver_subject"`
+		}
 	}
 	pool := natsgrant.WakeAdvisoriesPool()
 	filterOf := map[string]string{}
@@ -139,11 +160,18 @@ func TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders(t *testing.T) {
 				require.True(t, bus.SubjectContains(natslayout.WakeAdvisoriesInbox()+".>", deliver), "the subscriber's inbox %s", deliver)
 				deliveries[consumer.Name] = subscribe(deliver)
 				answer := requireAPIAnswer(t, wakes.Conn, consumer.CreateSubject(), wakeCreate(t, consumer, deliver))
-				var created struct{ Name string }
+				var created createdConsumer
 				require.NoError(t, json.Unmarshal(answer.Data, &created))
 				require.Equal(t, consumer.Name, created.Name, "the answer to the create of %s: %s", consumer.Name, answer.Data)
-				requireAPIAnswer(t, wakes.Conn, consumer.CreateSubject(), wakeCreate(t, consumer, deliver))
+				again := requireAPIAnswer(t, wakes.Conn, consumer.CreateSubject(), wakeCreate(t, consumer, deliver))
+				var same createdConsumer
+				require.NoError(t, json.Unmarshal(again.Data, &same))
+				require.Equal(t, created, same, "the answer to the same create of %s again: %s", consumer.Name, again.Data)
 				requireAPIError(t, wakes.Conn, consumer.CreateSubject(), wakeCreate(t, consumer, wakes.NewInbox()), natsserver.JSConsumerAlreadyExists)
+				kept, err := r.stream.PushConsumer(rigContext(t), consumer.Name)
+				require.NoError(t, err, "the side's read of %s", consumer.Name)
+				require.Equal(t, [2]string{deliver, consumer.Filter}, [2]string{kept.CachedInfo().Config.DeliverSubject, kept.CachedInfo().Config.FilterSubject},
+					"the deliver subject and filter of %s after the refused create", consumer.Name)
 			}
 			for _, form := range []string{natsgrant.WakeFormAll, natsgrant.WakeFormProject, natsgrant.WakeFormPrivate} {
 				storeOn(t, r.side.Conn, wakeOf[form], "a wake of the form "+form)
@@ -251,6 +279,23 @@ func TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders(t *testing.T) {
 			if step == natslayout.StepNone {
 				require.Equal(t, []string{"+TERM", "-NAK"}, own, "in $G the subscriber hears the reader's own acknowledgements")
 			}
+
+			listed := r.stream.ListConsumers(rigContext(t))
+			var durables []string
+			onWake := map[string][]string{}
+			for info := range listed.Info() {
+				filters := append([]string{info.Config.FilterSubject}, info.Config.FilterSubjects...)
+				if info.Config.FilterSubject == "" && len(info.Config.FilterSubjects) == 0 {
+					filters = []string{">"}
+				}
+				if info.Config.Durable != "" && slices.ContainsFunc(filters, readsWakes) {
+					durables = append(durables, info.Config.Durable)
+					onWake[info.Config.Durable] = filters
+				}
+			}
+			require.NoError(t, listed.Err(), "the side's list of the consumers of %s", bus.Stream)
+			require.Contains(t, durables, reader, "the durables of %s that read a wake subject: %v", bus.Stream, onWake)
+			require.Subset(t, rigWakeReaders, durables, "a durable of %s that reads a wake subject is not an enrolled reader: %v", bus.Stream, onWake)
 		})
 	}
 }

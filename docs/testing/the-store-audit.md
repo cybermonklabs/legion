@@ -68,7 +68,7 @@ Run it at the release that a deployment pins when it sets `ENVOY_STREAMS_OPERATO
 Later pins do not wait for it.
 
 It watches each start for 75 or 120 seconds and removes each store that the process uses in a run of its own.
-Each process but Dispatch with the roles `api,rooms` also has a run with the variable unset, where it must make a store.
+Each listener also has a run with the variable unset, where it must make a store.
 The audit lowers every store of the full hub to two copies before that run, and a listener with the variable unset raises them again at its start, so it may serve only after some seconds.
 Where the stores have all their copies, it serves at once.
 Those runs pass Bazel's cap for one test case, so the check runs with `go test` behind the build tag `storerelease`.

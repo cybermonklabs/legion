@@ -39,7 +39,7 @@ func newHeldState(t *testing.T, h *harness) *heldState {
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	state, err := redeliver.OpenState(t.Context(), conn, js, 1)
+	state, err := redeliver.OpenState(t.Context(), conn, js)
 	if err != nil {
 		t.Fatalf("open the redelivery state through the hold: %v", err)
 	}
@@ -370,7 +370,7 @@ func TestASweepWriteWhoseLookupFailedIsLoggedAndMadeByTheNextSweep(t *testing.T)
 		if err != nil {
 			t.Fatalf("JetStream: %v", err)
 		}
-		state, err := redeliver.OpenState(t.Context(), conn, js, 1)
+		state, err := redeliver.OpenState(t.Context(), conn, js)
 		if err != nil {
 			t.Fatalf("open the redelivery state through the relay: %v", err)
 		}

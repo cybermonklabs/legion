@@ -161,7 +161,10 @@ func (s *Store) RecordWorkflowBoot(ctx context.Context, project string, at time.
 		if id, err = insertBoot(ctx, tx, project, at); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, "insert into design_gate_verdict_boots (boot) values ($1)", id)
+		if _, err = tx.Exec(ctx, "insert into design_gate_verdict_boots (boot) values ($1)", id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "insert into processed_events (source, event_id) values ('kept-approvals-boot', $1::bigint::text)", id)
 		return err
 	})
 	if err != nil {

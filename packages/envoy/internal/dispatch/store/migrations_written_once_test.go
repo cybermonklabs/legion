@@ -94,10 +94,11 @@ var writtenAgain = map[string]string{
 	"function check_states_owe_project":                              "both mark the same issues, and the later one only searches their links first",
 	"function check_results_row_security_propagate":                  "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
 	"function check_states_owe_merge_basis":                          "the first one owes no issue whose stored task inputs all attest, and each mark that it gives the later one gives too",
-	"function user_agent_comment_thread_dismissed_clear":             "the first one does the same while no message is mirrored, and the later one stands before the bridge mirrors any",
+	"function user_agent_comment_thread_dismissed_clear":             "the first one does the same while no message is mirrored, the second stands before the bridge mirrors any, the third does the same while no project is private and no member is limited, and the fourth does what the third does, and keeps a time that the release before does not read",
 	"function dispatch_viewer_parties":                               "the first one gives fewer names of a reader, and no row keeps what it answered",
 	"function dispatch_viewer_projects":                              "the first one gives a reader no mark for the rows of every project, and a row keeps only whether the list holds the project of its writer's session, which the mark never is",
 	"function messages_row_security_stamp":                           "the first one names fewer readers of a message to an agent that its writer may not see, and nobody writes one before a project is private or a person is limited",
+	"function messages_row_security_propagate":                       "the first one also passes a message's keys on to user_agent_thread_dismissed, which the releases before still read, and the later one only leaves that out",
 	"function dispatch_privacy_active":                               "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
 	"function dispatch_session_reader_person":                        "the first one gives a session no reader, and a row that it stamped stays closed to a limited person",
 	"function dispatch_session_hidden":                               "no row keeps what the first one answered, and only for a limited member does the later one hide more",
@@ -120,6 +121,9 @@ var writtenAgain = map[string]string{
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
+	"20270102081212_pull_request_commits_left_switch.up.sql":   "the first forms read or write the replaced commits in pull_request_former_heads, which the triggers of this file keep equal to pull_request_item_heads, and no row keeps anything else of them",
+	"20270102081213_ci_repair_needs_reads_item_commits.up.sql": "a view holds no row, so nothing keeps what the first one answered",
+
 	"20261229191607_event_delivery_insert_schedule.up.sql":  "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
 	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
 	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",
@@ -131,6 +135,8 @@ var writtenAgainBy = map[string]string{
 	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 	"20270102065900_user_threads_muted.up.sql":              "the first forms know no mute, and a row that the release before writes by them keeps muted false, the column's default, which is what that release means",
+
+	"20270102075001_pull_request_claims_from_the_item.up.sql": "both store the same claims with an item, and the first forms also repeat them in pull_request_heads, in columns that the next file drops",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

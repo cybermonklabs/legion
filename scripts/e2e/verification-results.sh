@@ -214,10 +214,12 @@ verification_settings=(
 if [ -z "$dispatch_port" ]; then
   setting_flags "${verification_settings[@]}"
   start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
-    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
+    -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$dispatch_bin"
 else
   start_with_settings dispatch "${verification_settings[@]}" \
-    DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port" -- "$dispatch_bin"
+    DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port" \
+    -- "$root/packages/envoy/scripts/serve-dispatch.sh" "$dispatch_bin"
 fi
 dispatch_url=http://127.0.0.1:$dispatch_port
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \

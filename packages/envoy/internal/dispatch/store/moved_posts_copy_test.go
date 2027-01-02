@@ -146,6 +146,34 @@ func TestTheCopyMakesTheCommentOfEachShapeOfAMessage(t *testing.T) {
 	}
 }
 
+// TestTheCopyBringsADismissalIntoThreads runs the copy after every migration, as a deployment does that takes two releases in
+// one step. In the control the older table passes no dismissal on.
+func TestTheCopyBringsADismissalIntoThreads(t *testing.T) {
+	t.Parallel()
+	for _, passesOn := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the older table passes a dismissal on: %t", passesOn), func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, shapes := movedPostsBeforeTheCopy(t)
+			if !passesOn {
+				if _, err := database.Pool.Exec(ctx, `alter table user_agent_comment_thread_dismissed disable trigger user_threads_of_conversation_dismissal`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			storetest.CopyMovedPosts(t, database)
+			if apart := storetest.ConversationsApart(t, database); (len(apart) == 0) != passesOn {
+				t.Errorf("after the copy the two sides differ for %q", apart)
+			}
+			held := queryOne[bool](t, ctx, database, "the dismissal", `select exists (
+				select from user_threads held join user_agent_thread_dismissed old on old.message_id = held.thread_id and old.login = held.login
+				where held.thread_id = $1 and held.dismissed_at = old.dismissed_at and held.agent_session_id = 's-moved-two')`, shapes[storetest.ShapeDismissedDirect][0])
+			if held != passesOn {
+				t.Errorf("user_threads holds the dismissal of the message's conversation %t, want %t", held, passesOn)
+			}
+		})
+	}
+}
+
 func movedProbe(ctx context.Context, database *store.Store, bound, statement string, args ...any) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {

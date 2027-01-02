@@ -17,6 +17,7 @@ func ArtifactDeletedError(artifact model.Artifact) error {
 
 type ArtifactDeletedRefusal struct {
 	artifact model.Artifact
+	lead     string
 }
 
 type ArtifactDeletedBody struct {
@@ -28,9 +29,15 @@ type ArtifactDeletedBody struct {
 
 func (refusal *ArtifactDeletedRefusal) Error() string {
 	by := refusal.artifact.DeletedBy
-	return fmt.Sprintf("artifact %s (%s) was deleted by %s %s at %s; this Dispatch does not restore documents yet",
+	return refusal.lead + fmt.Sprintf("artifact %s (%s) was deleted by %s %s at %s; this Dispatch does not restore documents yet",
 		refusal.artifact.Slug, refusal.artifact.Name, by.Kind, by.ID,
 		refusal.artifact.DeletedAt.UTC().Format(time.RFC3339))
+}
+
+func (refusal *ArtifactDeletedRefusal) Led(lead string) error {
+	led := *refusal
+	led.lead = lead
+	return &led
 }
 
 func (refusal *ArtifactDeletedRefusal) Body(code string) ArtifactDeletedBody {

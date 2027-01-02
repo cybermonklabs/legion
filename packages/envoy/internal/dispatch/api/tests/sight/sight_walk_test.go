@@ -70,7 +70,7 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 	return empty
 }
 
-// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part12 walk every row that the server
+// TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1 to Part16 walk every row that the server
 // mounts but its test hooks. The data holds HIDDEN, a project that was public, was used by its
 // member and by the outsider, and then turned private, with a word of its own planted in every
 // text; and SEEN, a public project whose things touch hidden ones. Then:
@@ -199,6 +199,14 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart11(t *testing.T) { hold
 
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart12(t *testing.T) { holdSightWalkPart(t) }
 
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart13(t *testing.T) { holdSightWalkPart(t) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart14(t *testing.T) { holdSightWalkPart(t) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart15(t *testing.T) { holdSightWalkPart(t) }
+
+func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart16(t *testing.T) { holdSightWalkPart(t) }
+
 func sightWalkTests() []func(*testing.T) {
 	return []func(*testing.T){
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1,
@@ -213,6 +221,10 @@ func sightWalkTests() []func(*testing.T) {
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart10,
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart11,
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart12,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart13,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart14,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart15,
+		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart16,
 	}
 }
 

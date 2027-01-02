@@ -331,10 +331,10 @@ A record serves for 10 seconds from the moment its read was sent.
 
 - While both buckets are gone and a group is on the service, start no listener again and roll none out: a listener that starts then finds a hub without a role service, and serves every role itself.
 
-- A Dispatch has to ask this service itself before a group moves.
+- A Dispatch has to ask this service itself before a group moves, which takes two settings together.
   `DISPATCH_ROLE_DELIVERY=service` makes it send its comments, messages and events for a role here.
-  Its question who holds a role still goes to a listener.
-  At a listener it hears "try again" for a role that the listener does not serve, which counts under the cause `dispatch_through_listener`.
+  `DISPATCH_SESSION_DELIVERY=envoy` beside it makes it ask here too who holds a role.
+  Without the second it asks a listener, where it hears "try again" for a role that the listener does not serve, which counts under the cause `dispatch_through_listener`.
   The listener's list of all sessions answers Dispatch as before, with the roles that the listener serves.
 
 - `keep: false`, `keep_for` and a claim's `if_claim_revision` have no meaning here: for a role of this service the listener refuses them with `400` and names the field.
@@ -714,6 +714,14 @@ Where the leader names an older one, every act on that role hears `unavailable`,
 After a loss of the whole bucket ("When one store is lost"), each role that a process has seen in the old one is `unavailable` until the loss is noted.
 A process that has just started has seen nothing, and believes what the leader names.
 So does one that could not follow the leases for 50 minutes, since a role can have been released and its lease deleted by then.
+
+The list of holders, the minute pass and the hourly clean-up find the leases in a copy that follows the bucket.
+Where a server cannot load a newer lease, it can bring that copy the later ones and say nothing of the gap.
+The list then names the role's former holder until the service reads the whole bucket again, a minute after the last time.
+From then on it names the newest holder, or calls the role's lease unreadable where the leader cannot read it.
+While the server still cannot load the lease, each of these reads takes at least 10 seconds.
+Meanwhile the list is `unavailable`, and a minute pass is not whole.
+A claim, a release and a send never use the copy.
 
 ### An older record of a group
 

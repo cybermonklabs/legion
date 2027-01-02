@@ -159,9 +159,9 @@ func TestTaskEndLive(t *testing.T) {
 	// The verification passes, so the root can close once no task is left.
 	const negative = "Remove w.txt so the check cannot find it on the default branch."
 	verification := r.document("verification.md", fmt.Sprintf(":::check{#w-file when=\"default_branch\" surface=\"cli\" run=\"git cat-file -e HEAD:w.txt\" negative_control=%q}\nThe default branch holds w.txt.\n:::\n", negative))
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, documentReviewsPath(verification), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	published := r.repo.Commit(t, "main", map[string]string{"w.txt": "w\n"}, "publish w.txt")
-	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]string{
+	r.person(http.MethodPost, issueResultsPath(r.key), map[string]string{
 		"check": "w-file", "verdict": "pass", "commit": published, "observed": "w.txt is on the default branch.", "negative_control": negative,
 	}, http.StatusCreated, nil)
 

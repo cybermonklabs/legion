@@ -2376,7 +2376,7 @@ func (h *harness) storeRow(repository string, number int64, sha string, eventAt 
 
 func (h *harness) storeFormer(repository string, number int64, sha string) {
 	h.t.Helper()
-	h.exec(`insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, now())`, repository, number, sha)
+	h.exec(`select pull_request_commit_left($1, $2, $3, now(), now())`, repository, number, sha)
 }
 
 func (h *harness) requestVerify(head contracts.CIHead) contracts.CIVerifyRequest {

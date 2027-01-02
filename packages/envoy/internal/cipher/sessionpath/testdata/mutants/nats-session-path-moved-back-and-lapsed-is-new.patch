@@ -1,0 +1,15 @@
+# nats-session-path-moved-back-and-lapsed-is-new: a session that was moved back and whose path lapsed gets the path of a new session.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAMovedBackSessionWithoutARowGetsNoNewPathByItself
+--- a/packages/envoy/internal/cipher/sessionpath/old_path.go
++++ b/packages/envoy/internal/cipher/sessionpath/old_path.go
+@@ -22,9 +22,6 @@
+ func (h held) isOver() bool { return h.path == Ended || h.path == "" && h.oldPathEnded }
+ 
+ func (h held) stands() Path {
+-	if h.path == "" && h.movedBack {
+-		return Legacy
+-	}
+ 	return h.path
+ }
+ 

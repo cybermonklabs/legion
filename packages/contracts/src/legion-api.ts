@@ -1155,6 +1155,7 @@ export const LegionProjectReleaseRequest = /* @__PURE__ */ lazySchema(
     z.strictObject({
       bound: nonEmptyString.optional(),
       dryRun: z.boolean().optional(),
+      pause: z.number().int().positive().optional(),
     })
 );
 

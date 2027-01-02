@@ -1229,6 +1229,212 @@
       ]
     },
     {
+      "name": "K25, first run: the look for a claim by force names a holder in doubt",
+      "events": [
+        "other takes",
+        "take blind",
+        "read told to wait for a holder in doubt",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25, second run: and another session takes the role before the claim arrives",
+      "events": [
+        "other takes",
+        "take blind",
+        "read told to wait for a holder in doubt",
+        "other takes",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: and the claim is lost, and goes again with the same epoch",
+      "events": [
+        "other takes",
+        "take blind",
+        "read told to wait for a holder in doubt",
+        "claim lost",
+        "other takes",
+        "time",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: a claim by force without an epoch is lost, and the look after it names a holder in doubt",
+      "events": [
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "claim served",
+        "claim lost",
+        "time",
+        "read told to wait for a holder in doubt",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: the holder in doubt has an older epoch than the one that the library knows",
+      "events": [
+        "other takes",
+        "other releases",
+        "want",
+        "claim served",
+        "the lease before comes back",
+        "take blind",
+        "read told to wait for a holder in doubt",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: an older lease has come back before the look, and its holder is in doubt",
+      "events": [
+        "other takes",
+        "other takes",
+        "ask",
+        "read served",
+        "the lease before comes back",
+        "take blind",
+        "read told to wait for a holder in doubt",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: an older lease has come back while the claim waits, and a session that the caller may not see takes the role",
+      "events": [
+        "other takes",
+        "other takes",
+        "ask",
+        "read served",
+        "leases are lost",
+        "take blind",
+        "read served",
+        "claim told to wait",
+        "the lease before comes back",
+        "beat",
+        "read told to wait for a holder in doubt",
+        "hidden session holds",
+        "time",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: and the program is ending",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "take blind",
+        "ends",
+        "read told to wait for a holder in doubt"
+      ]
+    },
+    {
+      "name": "K25: the look went out for the host's question, before its claim by force",
+      "events": ["other takes", "ask", "take blind", "read told to wait for a holder in doubt"]
+    },
+    {
+      "name": "K25: the look comes while the soft claim of a claim by force has to wait, and another session takes the role",
+      "events": [
+        "take blind",
+        "read served",
+        "claim told to wait",
+        "other takes",
+        "ask",
+        "read told to wait for a holder in doubt",
+        "hidden session holds",
+        "time",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: the look comes after one that named nobody with an epoch, and a session that the caller may not see takes the role",
+      "events": [
+        "take blind",
+        "read served",
+        "claim told to wait long",
+        "other takes",
+        "other releases",
+        "ask",
+        "read served",
+        "other takes",
+        "ask",
+        "read told to wait for a holder in doubt",
+        "hidden session holds"
+      ]
+    },
+    {
+      "name": "K25: a claim by force without an epoch has won, and another session takes the role and lets it go",
+      "events": ["take blind", "read served", "claim served", "other takes", "other releases"]
+    },
+    {
+      "name": "K25: the look comes while an older claim keeps a claim by force without an epoch open, and a session that the caller may not see takes the role",
+      "events": [
+        "other takes",
+        "other releases",
+        "take blind",
+        "read served",
+        "claim lost",
+        "time",
+        "read served",
+        "claim lost",
+        "connection",
+        "hidden session holds",
+        "claim served",
+        "time",
+        "other takes",
+        "read told to wait for a holder in doubt",
+        "hidden session holds",
+        "time",
+        "read served",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: the look names the session's own hold, which a late answer gives it, and the connection comes back",
+      "events": [
+        "want",
+        "claim arrives",
+        "take blind",
+        "time",
+        "read told to wait for a holder in doubt",
+        "claim served",
+        "connection"
+      ]
+    },
+    {
+      "name": "K25: a claim by force without an epoch is refused in the session's own name after the look",
+      "events": [
+        "hidden session holds",
+        "take blind",
+        "read served",
+        "time",
+        "claim newest served",
+        "time",
+        "claim told to wait",
+        "read told to wait for a holder in doubt",
+        "claim refused in its own name",
+        "time",
+        "claim served"
+      ]
+    },
+    {
+      "name": "K25: the look comes beside a claim whose answer is lost, and the next claim keeps its time",
+      "events": [
+        "other takes",
+        "other releases",
+        "take blind",
+        "read served",
+        "time",
+        "read served",
+        "connection",
+        "beat",
+        "claim answer lost",
+        "time",
+        "time",
+        "read told to wait for a holder in doubt"
+      ]
+    },
+    {
       "name": "K13, eleventh run: a claim is refused in a third name after a look, and before its answer",
       "events": [
         "want",

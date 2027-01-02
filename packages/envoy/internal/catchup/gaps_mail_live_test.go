@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"encoding/base64"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -168,14 +170,19 @@ func aServerWithoutFilesLeadsTheMailboxes(t *testing.T) {
 
 func copiesEndUnread(t *testing.T) {
 	t.Parallel()
-	for name, stand := range map[string]int{"all of them": 0, "all but the newest": 1} {
+	subagent := contracts.LegacyAgentSubject(contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(lossSession)) + "~task")
+	for name, ends := range map[string]struct {
+		stand  int
+		newest posted
+	}{"all of them": {}, "all but the newest": {stand: 1}, "all of them, the newest for a subagent": {newest: posted{subject: subagent}}} {
 		t.Run(name, func(t *testing.T) {
-			h, s, places := startLoss(t, 3)
+			h, s, places := startLoss(t, 2)
+			places = append(places, h.keeps(lossSession, ends.newest))
 			h.declaresTheReader()
 			r := h.run(runsAs{old: h.box})
 			s.confirms(s.upTo(places[0]))
 			require.NoError(t, r.stop(t))
-			last := places[2-stand]
+			last := places[2-ends.stand]
 			h.endsMailUpTo(last.Seq)
 			r = h.run(runsAs{duties: true, ahead: 5 * 24 * time.Hour})
 			p := s.program(r)
@@ -183,7 +190,7 @@ func copiesEndUnread(t *testing.T) {
 			gap := p.hearsOnceOf(last.Seq)
 			require.True(t, gap.OpenStart, "the host knows better since when")
 			require.WithinRange(t, time.UnixMilli(gap.Since).Add(mailKept), began, r.clock.Now(), "what has ended was stored 72 hours ago or earlier")
-			require.Equal(t, seqsOf(places[3-stand:]), p.got[lossSession])
+			require.Equal(t, seqsOf(places[3-ends.stand:]), p.got[lossSession])
 		})
 	}
 }

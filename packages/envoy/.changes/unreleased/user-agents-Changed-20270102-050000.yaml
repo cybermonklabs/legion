@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch keeps how far a person read and cleared the conversation with an agent, and whether they
+  pinned the agent, in one table, `user_agents`, in place of `user_agent_read`, `user_agent_state` and
+  `user_agent_pin`. No answer of a route changes. A server of the release before can run beside this
+  one: the database carries each mark from one place to the other.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10516

@@ -27,6 +27,8 @@ import (
 // All Dispatch boot settings that name projects use the same whole-key pattern.
 var projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 
+const migrateStepBeforeTheServer = "a server does no release work at its start; run `envoy-dispatch migrate` before it, and leave the setting unset"
+
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	boot = collectBootPushFeatures(env, boot, problems)
 	boot = collectBootChecksFeatures(env, boot, problems)
@@ -41,11 +43,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 	if step, set := env.lookup("DISPATCH_MIGRATE_STEP"); set {
 		switch step {
-		case "off":
 		case "on":
-			boot.MigrateStep = true
+		case "off":
+			problems.found = append(problems.found, settingProblem{Name: "DISPATCH_MIGRATE_STEP", Class: "invalid",
+				err: fmt.Errorf("DISPATCH_MIGRATE_STEP=off is refused: %s", migrateStepBeforeTheServer), replacement: migrateStepBeforeTheServer})
 		default:
-			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on or off)", step))
+			problems.invalid("DISPATCH_MIGRATE_STEP", fmt.Errorf("DISPATCH_MIGRATE_STEP=%q (expected on, or unset)", step))
 		}
 	}
 	var err error

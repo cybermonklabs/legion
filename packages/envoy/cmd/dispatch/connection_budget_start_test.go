@@ -242,14 +242,14 @@ func TestDispatchWithNoConnectionBudgetSaysSoOnceAndStarts(t *testing.T) {
 
 func startDispatchUnderConnectionBudget(t *testing.T, budget, processes int) (*dispatchProcess, *countingRelay) {
 	t.Helper()
-	direct := storetest.Open(t).Pool.Config().ConnString()
-	relay := startCountingRelay(t, direct)
-	process := startDispatchProcessWith(t, direct, dispatchOptions{Env: map[string]string{
-		"DATABASE_URL":                  relay.url,
-		"DISPATCH_CONNECTION_BUDGET":    strconv.Itoa(budget),
-		"DISPATCH_CONNECTION_PROCESSES": strconv.Itoa(processes),
-	}})
-	return process, relay
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	relay := startCountingRelay(t, env["DATABASE_URL"])
+	env["DATABASE_URL"] = relay.url
+	env["DISPATCH_CONNECTION_BUDGET"] = strconv.Itoa(budget)
+	env["DISPATCH_CONNECTION_PROCESSES"] = strconv.Itoa(processes)
+	return stepProcess(t, db, env), relay
 }
 
 type countingRelay struct {

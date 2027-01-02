@@ -115,7 +115,7 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 			answer := apitest.DecodeBody[model.Comment](t, replied).ID
 			body := "Step one is right. [planner](dispatch://agent/s1) wrote it."
 			edited := apitest.BearerRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+answer,
-				map[string]any{"actor": map[string]any{"kind": "session", "id": "s2"}, "body": body})
+				map[string]any{"actor": map[string]any{"kind": "session", "id": "s2"}, "body": body, "words_revision": nil})
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit the answer: status=%d body=%s", edited.Code, edited.Body.String())
 			}

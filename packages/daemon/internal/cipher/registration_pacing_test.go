@@ -677,3 +677,35 @@ func TestTakenReportsTheFirstSuccessfulWriteExactlyOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestRefusedReportsTheBrokersFinalAnswerOnceWheneverItComes(t *testing.T) {
+	const expiry = `{"pod_uid":"pod-paced","session":"ses_paced","thumbprint":"` + testThumbprint + `","generation":7,"expires_at":"2026-11-17T05:00:00Z"}`
+	final := enrollAnswer{status: http.StatusForbidden, body: `{"error":"access_denied"}`}
+	for name, answers := range map[string][]enrollAnswer{
+		"to the first write": {final},
+		"to a retry":         {{status: http.StatusServiceUnavailable, body: `{"error":"unavailable"}`}, final},
+		"to a renewal":       {{status: http.StatusOK, body: expiry}, final},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRegistrationFixture(t)
+			f.broker.answers = answers
+			var refused []error
+			f.r.Refused = func(err error) { refused = append(refused, err) }
+			_, _ = f.keep(t, context.Background())
+			for range answers[1:] {
+				if len(refused) != 0 {
+					t.Fatalf("refused before the broker's final answer: %v", refused)
+				}
+				if !f.timers.fire() {
+					t.Fatal("no later write was armed")
+				}
+			}
+			if len(refused) != 1 || !IsPermanent(refused[0]) {
+				t.Fatalf("Refused heard %v, want the broker's final answer once", refused)
+			}
+			if f.timers.fire() {
+				t.Error("a write is armed after the broker's final answer")
+			}
+		})
+	}
+}

@@ -147,13 +147,13 @@ func sizeEdits(r *ownerStepsRig, artifact string, op map[string]any) (int, []byt
 
 func sizeCreate(r *ownerStepsRig, issue, name, markdown string) (int, []byte) {
 	r.t.Helper()
-	return r.dispatchRequest(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts",
+	return r.dispatchRequest(http.MethodPost, issueDocumentsPath(issue),
 		map[string]string{"name": name, "content": markdown}, "X-Dispatch-User", "step-records")
 }
 
 func sizeReplace(r *ownerStepsRig, issue, name, token, markdown string) (int, []byte) {
 	r.t.Helper()
-	return r.dispatchRequest(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
+	return r.dispatchRequest(http.MethodPost, issueDocumentsPath(issue), map[string]any{
 		"name": name, "content": markdown, "precondition": map[string]string{"document": token},
 	}, "X-Dispatch-User", "step-records")
 }

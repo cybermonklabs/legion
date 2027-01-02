@@ -386,9 +386,9 @@ func TestAGitSpelledHeadWriteAndAHolderOfItsItemBothFinish(t *testing.T) {
 				}
 				rig.settle(t)
 				var claimed int
-				if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_heads where number = $1 and $2 = any(item_claim_issue_keys)`,
-					number, hiddenIssue).Scan(&claimed); err != nil || claimed != 2 {
-					t.Errorf("%d heads hold the claim of the mark, %v, want both spellings", claimed, err)
+				if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_items where number = $1 and $2 = any(item_claim_issue_keys)`,
+					number, hiddenIssue).Scan(&claimed); err != nil || claimed != 1 {
+					t.Errorf("%d items hold the claim of the mark, %v, want the one of both spellings", claimed, err)
 				}
 			})
 		}

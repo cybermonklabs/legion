@@ -1,6 +1,7 @@
 package humadoc
 
 import (
+	"github.com/sjawhar/envoy/dispatchops/credentialrequests"
 	"github.com/sjawhar/envoy/dispatchops/priorities"
 	"github.com/sjawhar/envoy/dispatchops/sessionmoves"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -11,6 +12,7 @@ import (
 // module adds its line here with its operation package.
 func Sets() []*routing.Set {
 	return []*routing.Set{
+		credentialrequests.Operations,
 		priorities.Operations,
 		sessionmoves.Operations,
 	}

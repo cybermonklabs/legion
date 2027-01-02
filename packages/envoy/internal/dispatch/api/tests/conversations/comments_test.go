@@ -688,7 +688,7 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	other := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]string{"body": "bob edit"}, "bob")
 	requireNotAuthor(t, "edit by another user", other, "comment", "edit", "person alice", "person bob")
 	bearer := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+comment.ID, map[string]any{
-		"body": "agent edit", "actor": apitest.SessionActor(),
+		"body": "agent edit", "words_revision": nil, "actor": apitest.SessionActor(),
 	})
 	requireNotAuthor(t, "a session edits a person's comment", bearer, "comment", "edit",
 		"person alice", "session session-0123456789abcdef")
@@ -701,7 +701,7 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 		"body": "the session's first body", "actor": apitest.SessionActor(),
 	}, "")
 	author := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+agents.ID, map[string]any{
-		"body": "the session's second body", "actor": apitest.SessionActor(),
+		"body": "the session's second body", "words_revision": nil, "actor": apitest.SessionActor(),
 	})
 	if author.Code != http.StatusOK {
 		t.Fatalf("the authoring session edits its own comment: status=%d body=%s", author.Code, author.Body.String())
@@ -710,7 +710,7 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 		t.Fatalf("the session's edit = %#v, want the new body and edited_at", own)
 	}
 	second := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+agents.ID, map[string]any{
-		"body": "another session's edit", "actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
+		"body": "another session's edit", "words_revision": nil, "actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
 	requireNotAuthor(t, "a second session edits it", second, "comment", "edit",
 		"session session-0123456789abcdef", "session session-fedcba9876543210")

@@ -34,9 +34,9 @@ func movedItemReadable(kindExpr, idExpr string, viewer func() string) string {
 	}
 	item := store.CastableUUID(idExpr)
 	return ` and (case ` + kindExpr + `
-		when '` + graphstore.KindAsk + `' then exists (select 1 from asks moved_ask where moved_ask.id = ` + item +
+		when '` + graphstore.KindAsk + `' then exists (select 1 from ` + store.RowByKey(`asks`, `moved_ask`, `id`, item) + ` where true` +
 		itemAccess(ItemAsk, "moved_ask", viewer) + ` offset 0)
-		when '` + graphstore.KindComment + `' then exists (select 1 from comments moved_comment where moved_comment.id = ` + item +
+		when '` + graphstore.KindComment + `' then exists (select 1 from ` + store.RowByKey(`comments`, `moved_comment`, `id`, item) + ` where true` +
 		itemAccess(ItemComment, "moved_comment", viewer) + ` offset 0)
 		else exists (select 1 from graph_nodes moved_node where moved_node.kind = ` + kindExpr + ` and moved_node.id = ` + idExpr + `
 			and ` + access.StoreNodeClause("moved_node", viewer()) + ` offset 0) end)`

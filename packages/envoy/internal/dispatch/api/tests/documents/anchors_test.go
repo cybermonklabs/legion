@@ -4,6 +4,7 @@ package documents_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
@@ -208,6 +209,13 @@ func TestSuggestionAcceptSpansParagraphs(t *testing.T) {
 	accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept cross-block suggestion: status=%d body=%s", accepted.Code, accepted.Body.String())
+	}
+	answer := apitest.DecodeBody[struct {
+		Sentence      *string         `json:"sentence"`
+		BeforeVersion json.RawMessage `json:"before_version"`
+	}](t, accepted)
+	if answer.Sentence == nil || *answer.Sentence != "replacement" || string(answer.BeforeVersion) != `{"number":1,"exact":true}` {
+		t.Errorf("the accept answered the sentence %v and the version %s from before, want the replacement and version 1: %s", answer.Sentence, answer.BeforeVersion, accepted.Body.String())
 	}
 	if markdown, err := documentService.Text(context.Background(), issue.PrimaryArtifactID); err != nil || markdown != "replacement\n" {
 		t.Fatalf("accepted cross-block document = %q (%v), want replacement", markdown, err)

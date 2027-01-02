@@ -652,7 +652,7 @@ func TestACleanStopBoundsAHungRoleReceiptBeforeTheStandbyTakesOver(t *testing.T)
 // send queue when the deliver subject's last subscriber goes.
 func TestAGracefulStopOverASlowLinkHandsBackWhatWasOnTheWire(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-slow-link"
 	relay := startListenerRelay(t, uri)
 	var activeHandled atomic.Int32
@@ -711,7 +711,7 @@ func TestAGracefulStopOverASlowLinkHandsBackWhatWasOnTheWire(t *testing.T) {
 // soon as the record says so, well before its cap.
 func TestAGracefulStopKeepsItsSubscriptionUntilTheStandbyReceives(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-linger"
 	activeHandle, _ := recordingHandler()
 	active := startReceiverRig(t, uri, machineID, "pod-a", activeHandle, handBackTiming(), patientLeaseTiming())
@@ -790,7 +790,7 @@ func TestAGracefulStopKeepsItsSubscriptionUntilTheStandbyReceives(t *testing.T) 
 // reads it inside its settle hold rather than at its subscribe.
 func TestAGracefulStopMarksTheHandBackForTheRecordItReleased(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-marked-stop"
 	handle, _ := recordingHandler()
 	active := startReceiverRig(t, uri, machineID, "pod-a", handle, handBackTiming(), patientLeaseTiming())
@@ -837,7 +837,7 @@ func TestAGracefulStopMarksTheHandBackForTheRecordItReleased(t *testing.T) {
 // unwritten mark tells it, and the stop's own line says why it wrote none.
 func TestAStopWhoseHandlerIgnoresItsCancelMarksNoHandBack(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-stuck-handler"
 	stuck := make(chan struct{})
 	defer close(stuck)
@@ -914,7 +914,7 @@ func TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort(t *testing.T) {
 		{"the drain's wait ran out", "box-unmarked-drain", lingerEndReceiving, noMarkUndrained, false, true, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			uri := testnats.URL(t)
+			uri := testnats.URLInMemory(t)
 			handle, _ := recordingHandler()
 			if row.binding {
 				putLeaseRecord(t, uri, row.machineID, deadSubscribedHolderRecord)
@@ -975,7 +975,7 @@ func TestAStopMarksNoHandBackWhenItsLingerOrItsTermFellShort(t *testing.T) {
 // outstanding until its ack wait; the control row, whose mark is written, ends its hold at the
 // hand-back cap ahead of it, so the probe shows which cap the hold read.
 func TestAMarkWriteThatOutlastsItsWaitMarksNothingAndTheNextHolderHoldsForTheAckWait(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
+	// Not parallel: the control's mark must be written within handBackMarkWait, 250 ms.
 	for _, row := range []struct {
 		name     string
 		dropMark bool
@@ -984,7 +984,7 @@ func TestAMarkWriteThatOutlastsItsWaitMarksNothingAndTheNextHolderHoldsForTheAck
 		{"control: the mark is written", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			uri := testnats.URL(t)
+			uri := testnats.URLInMemory(t)
 			machineID := "box-slow-mark"
 			if !row.dropMark {
 				machineID = "box-quick-mark"
@@ -994,11 +994,12 @@ func TestAMarkWriteThatOutlastsItsWaitMarksNothingAndTheNextHolderHoldsForTheAck
 			active := newReceiverRigVia(t, uri, relay.relayed, machineID, "pod-a", func(context.Context, *natsgo.Msg) {
 				probed <- struct{}{}
 			}, handBackTiming(), patientLeaseTiming())
+			active.lease.now = clocktest.New(time.Now()).Now
 			active.lease.Start(context.Background(), nil)
 			active.receiver.Start(nil)
 			active.awaitState(t, receiveActive, 10*time.Second)
 			handle, received := recordingHandler()
-			standby := startReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), patientLeaseTiming())
+			standby := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-b", handle, testReceiveTiming(), patientLeaseTiming())
 			waitFor(t, "the standby to read pod-a's lease", func() bool {
 				return standby.lease.Status().ActiveInstance == "pod-a"
 			})
@@ -1048,7 +1049,7 @@ func TestAMarkWriteThatOutlastsItsWaitMarksNothingAndTheNextHolderHoldsForTheAck
 // released and unsettled, so whichever pod takes it next settles.
 func TestAGracefulStopWithNoOtherPodEndsItsLingerUntaken(t *testing.T) {
 	// Not parallel: the stop must end within 1 s past its lingerUntaken wait.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-alone"
 	handle, _ := recordingHandler()
 	active := startReceiverRig(t, uri, machineID, "pod-a", handle, handBackTiming(), testLeaseTiming())
@@ -1084,7 +1085,7 @@ func TestAGracefulStopWithNoOtherPodEndsItsLingerUntaken(t *testing.T) {
 // returns.
 func TestAGracefulStopLingersToItsCapForATakerThatNeverReceives(t *testing.T) {
 	// Not parallel: the stop must end within 1 s past its 3 s linger cap (lingerMax).
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-mute-taker"
 	handle, _ := recordingHandler()
 	active := startReceiverRig(t, uri, machineID, "pod-a", handle, handBackTiming(), testLeaseTiming())
@@ -1141,18 +1142,19 @@ func TestAStoppingPodsLingerHoldsItsFloorThoughItsCapHasRun(t *testing.T) {
 // what keeps that message in its held batch, delivered in stream order before the newer one
 // published after it subscribed.
 func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *testing.T) {
-	// Not parallel: pod-b's take must land in the 200 ms before pod-a's linger ends.
-	uri := testnats.URL(t)
+	// Not parallel: pod-b's take must land in the second that pod-a's linger lasts.
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-late-subscriber"
 	timing := handBackTiming()
 	timing.lingerMax = 0
-	active := startReceiverRig(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
+	active := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
 		<-ctx.Done()
 		_ = msg.Nak()
 	}, timing, testLeaseTiming())
 	active.awaitState(t, receiveActive, 10*time.Second)
 	handle, received := recordingHandler()
 	standby := newReceiverRig(t, uri, machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
+	standby.lease.now = clocktest.New(time.Now()).Now
 
 	published := []string{"in hand", "handed back"}
 	for _, data := range published {
@@ -1172,15 +1174,6 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	}()
 	released := awaitReleased(t, active)
 
-	takeAt := released.Add(850 * time.Millisecond)
-	testwait.WithinPolling(t, timing.lingerUntaken, time.Millisecond, "the late window inside pod-a's linger", func() bool {
-		select {
-		case <-stopped:
-			t.Fatal("pod-a finished stopping before pod-b could take its lease inside the linger")
-		default:
-		}
-		return !time.Now().Before(takeAt)
-	})
 	standby.lease.Start(context.Background(), nil)
 	testwait.WithinPolling(t, 2*time.Second, 50*time.Millisecond, "pod-b to take the released lease", standby.lease.Holding)
 	if took := standby.lease.Status(); !took.HandBack() {
@@ -1229,7 +1222,7 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 // releases tells the pod after it to wait an ack wait out too.
 func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	const machineID = "box-unflushed-sub"
 	relay := startListenerRelay(t, uri)
 	leaveARetryOutstanding(t, uri, machineID, "retry")

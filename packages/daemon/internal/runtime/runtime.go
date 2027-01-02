@@ -137,7 +137,7 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 
 var ErrSessionStore = errors.New("the session store could not be asked")
 
-var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
+var ErrProjectReleased = errors.New("the project release holds every pod of the project until it finishes")
 
 var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
 

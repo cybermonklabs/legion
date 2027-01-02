@@ -398,6 +398,7 @@ func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchRoleArgs()
+			args.MigrateStep = pulumi.BoolRef(false)
 			row.change(args)
 			terms, total, err := gcp.DispatchRoleConnections(args)
 			require.NoError(t, err)
@@ -419,6 +420,7 @@ func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchRoleArgs()
+			args.MigrateStep = pulumi.BoolRef(false)
 			args.Roles[0].MaxSurge = row.maxSurge
 			args.Roles[1].MaxSurge = pulumi.IntRef(3)
 			const workerPods = 4
@@ -451,7 +453,7 @@ func TestDispatchReaderVerdictAppOnlyChangesServingDeployments(t *testing.T) {
 	t.Parallel()
 	const verdictEnv = "DISPATCH_VERDICT_APP_ID"
 	args := dispatchRoleArgs()
-	args.MigrateStep = true
+	args.MigrateStep = pulumi.BoolRef(true)
 	args.AgentSecretsUrl = dispatchBrokerURL
 	args.AgentSecretsAudience = "example-broker-audience"
 	args.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ"
@@ -489,7 +491,7 @@ func TestDispatchReaderVerdictAppOnlyChangesServingDeployments(t *testing.T) {
 func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	t.Parallel()
 	args := dispatchRoleArgs()
-	args.MigrateStep = true
+	args.MigrateStep = pulumi.BoolRef(true)
 	terms, total, err := gcp.DispatchRoleConnections(args)
 	require.NoError(t, err)
 	require.Len(t, terms, 2)
@@ -551,7 +553,7 @@ func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 
 func rolloutArgs() *gcp.DispatchArgs {
 	args := dispatchRoleArgs()
-	args.MigrateStep, args.MergeWindowImage = true, dispatchMergeWindowImage
+	args.MigrateStep, args.MergeWindowImage = pulumi.BoolRef(true), dispatchMergeWindowImage
 	args.Roles[0].Replicas, args.Roles[0].Autoscaler = nil, &gcp.DispatchAutoscalerArgs{MinReplicas: 2, MaxReplicas: 4, TargetCpuUtilization: 70}
 	args.Roles[1].Replicas, args.Roles[1].Autoscaler = pulumi.IntRef(2), nil
 	return args
@@ -562,7 +564,7 @@ func TestWithRolesEveryDeploymentWaitsForTheMigrateJob(t *testing.T) {
 	render := func(entries []gcp.DispatchRoleArgs, step bool) *pulumitest.Mocks {
 		t.Helper()
 		args := rolloutArgs()
-		args.Roles, args.MigrateStep = entries, step
+		args.Roles, args.MigrateStep = entries, &step
 		return renderDispatchRoles(t, args)
 	}
 	jobURN := "urn:pulumi:s::p::" + dispatchType + "$" + dispatchMigrateJobType + "::migrate-" + roleDispatchName
@@ -579,7 +581,7 @@ func TestWithRolesEveryDeploymentWaitsForTheMigrateJob(t *testing.T) {
 	single, unstepped := render(nil, false), render(entries, false)
 	for _, name := range outside {
 		today := single.Named(t, deploymentType, name).RPC.GetDependencies()
-		assert.ElementsMatch(t, today, unstepped.Named(t, deploymentType, name).RPC.GetDependencies(), "%s with roles and no migrateStep", name)
+		assert.ElementsMatch(t, today, unstepped.Named(t, deploymentType, name).RPC.GetDependencies(), "%s with roles and migrateStep false", name)
 		assert.ElementsMatch(t, append(slices.Clone(today), jobURN), stepped.Named(t, deploymentType, name).RPC.GetDependencies(), "%s with roles and migrateStep", name)
 	}
 }

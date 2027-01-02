@@ -16,6 +16,8 @@ depends_on:
 paths:
   - packages/envoy/dispatchops/sessionmoves
   - packages/envoy/internal/dispatch/identity
+  - packages/envoy/dispatchops/credentialrequests
+  - packages/envoy/internal/dispatch/brokercall
   - packages/envoy/internal/dispatch/cipher
   - packages/envoy/internal/dispatch/model/identity_model.go
   - packages/envoy/internal/dispatch/api/apicode/identity_codes.go

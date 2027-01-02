@@ -114,6 +114,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
 		"20270101230813_drop_event_delivery_rollout": {},
+		userAgentsMigration: {
+			"key_fills":        {"RowExclusiveLock"},
+			"user_agent_pin":   {"RowExclusiveLock", "ShareRowExclusiveLock"},
+			"user_agent_read":  {"RowExclusiveLock", "ShareRowExclusiveLock"},
+			"user_agent_state": {"RowExclusiveLock", "ShareRowExclusiveLock"},
+		},
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
@@ -128,6 +134,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 	}
 
+	wantAboveAccessRead["20270102075001_pull_request_claims_from_the_item"] = map[string][]string{}
+	wantAboveAccessRead["20270102075002_pull_request_heads_claims_gone"] = map[string][]string{
+		"pull_request_heads": {"AccessExclusiveLock"},
+	}
 	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{
 		"broadcasts": {"ShareRowExclusiveLock"},
 		"comments":   {"ShareRowExclusiveLock"},

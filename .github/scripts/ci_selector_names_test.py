@@ -92,7 +92,7 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
             'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
             'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
             'typecheck_lists': ({}, {}, {}),
-            'added_graph_tests': set(),
+            'added_graph_tests': set(), 'fault_controls': set(),
         }
         tables = {'RELATED_TESTS': {'pkg': {'x_test'}}, 'NAMED_LABELS': {NAME}} if named else {}
         wrong = []

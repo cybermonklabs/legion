@@ -79,8 +79,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - A session run by the launcher registers and reports ready before its first message, without a transcript path, since that message creates the transcript.
   Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
+  Nothing in this server ends that session, because the launcher decides when it ends.
+  Where the server would stop a pane that the launcher does not run (Envoy or its inbound messages are off, or the registration, the ready report or the role claim fails), it logs the reason here and goes on.
 
-- A Legion pane's server stops the pane with a SIGTERM to its parent, Claude Code, and sends it only while that parent is the process the server started under and is above process 1 (`endPane` in `src/legion-claim.ts`).
+- A Legion pane's server stops a pane that the launcher does not run with a SIGTERM to its parent, Claude Code, and sends it only while that parent is the process the server started under and is above process 1 (`endPane` in `src/legion-claim.ts`).
   Once that parent has exited, the kernel has given the server to a subreaper, such as the launcher, or to process 1, and `process.ppid` names that process, so the server logs both pids and signals nothing.
   The server then stops when its input closes, as after the pane's own SIGTERM, since Claude Code held the other end.
 

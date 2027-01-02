@@ -229,7 +229,7 @@ func TestAReplyNamingABlockKeepsBothPointers(t *testing.T) {
 		t.Fatalf("the block reply's explicit answers = %#v, want its nested parent", edges)
 	}
 	apitest.RequireEdit(t, "remove the nested parent's block", apitest.DispatchRequest(t, handler, http.MethodPatch,
-		"/api/v2/comments/"+middle.ID, map[string]any{"body": "Alpha."}, "bob"))
+		"/api/v2/comments/"+middle.ID, map[string]any{"body": "Alpha.", "words_revision": nil}, "bob"))
 	if edges := apitest.ReadGraph(t, handler, url.Values{"to": {parentRef}}).Edges; len(edges) != 1 ||
 		edges[0].Kind != "answers" || edges[0].Node.ID != onBlock.ID {
 		t.Fatalf("a reply to a removed nested block = %#v, want its whole-comment answer", edges)

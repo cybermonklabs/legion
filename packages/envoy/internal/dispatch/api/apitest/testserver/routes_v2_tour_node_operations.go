@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -23,12 +24,13 @@ func nodeOperationsTourSteps() []TourStep {
 			if sent.Code != http.StatusCreated {
 				t.Fatalf("seed the requirement's source for the tour: %d %s", sent.Code, sent.Body.String())
 			}
+			source := "dispatch://" + issue.Key + "/message/" + apitest.DecodeBody[model.Message](t, sent).ID
 			return TourRequest{
 				Path: map[string]string{"key": issue.Key},
-				Body: map[string]any{"ops": []map[string]any{{
-					"op": "create", "kind": "requirement", "text": "Writes keep their order.",
-					"under": "dispatch://" + issue.Key + "/message/" + apitest.DecodeBody[model.Message](t, sent).ID,
-				}}},
+				Body: map[string]any{"ops": []map[string]any{
+					{"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": source},
+					{"op": "state", "node": source, "state": graphstore.StateOvertaken},
+				}},
 				As: TourPerson("alice"),
 			}
 		},

@@ -54,6 +54,7 @@ type pathStand struct {
 	cluster                  *oidctest.Issuer
 	key                      *oidctest.Key
 	brokers                  []*brokerProcess
+	hubs                     []*testnats.HubProcess
 	contexts, presented      sync.Map
 }
 
@@ -380,7 +381,7 @@ func (p pathSession) requireRefused(t *testing.T, in signedIn, when string) {
 	if in.err == nil {
 		in.conn.Close()
 		t.Errorf("the hub admitted %s %s", p.name, when)
-	} else if !errors.Is(in.err, nats.ErrAuthorization) {
+	} else if !p.wasRefused(in.err) {
 		t.Errorf("the sign-in of %s %s ended with %v, want the hub's refusal", p.name, when, in.err)
 	}
 }

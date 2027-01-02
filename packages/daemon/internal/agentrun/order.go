@@ -30,6 +30,9 @@ func (r *runner) heard(signal Signal) {
 	if signal.Asked {
 		r.asks()
 	}
+	if signal.Call.ID != "" {
+		r.readHidden(signal.Call)
+	}
 	if r.runsOn(running(r.program.Background())) && (r.free() || r.turn != nil && r.turn.kind == journal.KindProgram) {
 		r.saveRunning()
 	}

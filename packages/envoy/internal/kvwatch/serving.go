@@ -112,6 +112,13 @@ func (w *Watcher) Unread() []string {
 	return w.unreadKeys.list()
 }
 
+// UnreadKey reports whether key is one of Unread.
+func (w *Watcher) UnreadKey(key string) bool {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.unreadKeys.has(key)
+}
+
 // Progress reports the leader's sampled state and how far the watch got before returning.
 type Progress struct {
 	CaughtUp bool

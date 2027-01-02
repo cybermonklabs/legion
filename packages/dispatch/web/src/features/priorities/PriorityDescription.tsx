@@ -20,6 +20,15 @@ import {
   useState,
 } from "react";
 import { whoAmIQuery } from "../../api/queries";
+import {
+  answered,
+  arrival,
+  NOTHING_KEPT,
+  type SentText,
+  usedOn,
+  type WriteAnswer,
+} from "../../components/field-arrival";
+import { ChangedMeanwhile, SAVE_AFTER_MS } from "../../components/InPlaceField";
 import { hasFocusVisibleRing, textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText } from "../../theme/shell-classes";
 import { colorForLogin } from "../doc/connection";
@@ -36,15 +45,6 @@ import { watchPicturePath } from "../refs/reference-target";
 import { drawnTree, WHOLE_TEXT } from "../refs/task-comments";
 import type { PaintMarkdown } from "../refs/useRenderedMarkdown";
 import { referenceSeed } from "./description-titles";
-import {
-  answered,
-  arrival,
-  NOTHING_KEPT,
-  type SentText,
-  usedOn,
-  type WriteAnswer,
-} from "./field-arrival";
-import { ChangedMeanwhile, SAVE_AFTER_MS } from "./InPlaceField";
 
 const NONE_WRITTEN = "No description is written.";
 const DESCRIPTION_BOX = dispatchWritingBox("priority-description", "priority-description");

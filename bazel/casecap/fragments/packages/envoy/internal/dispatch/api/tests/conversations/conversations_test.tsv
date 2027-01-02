@@ -91,7 +91,6 @@
 ["TestAPersonsOwnTokenCorrectsTheirOwnPostAndNobodyElses"]	300
 ["TestARaiseRunsAfterEveryLockItsBatchTakes"]	300
 ["TestAReadAtACutCarriesAWithdrawalOnlyFromItsTime"]	300
-["TestAReadMarkDeletesTheRowsOfRepliesItPasses"]	300
 ["TestAReasonAndADescriptionCarryTheirTreesOnlyUnderTheHeader"]	300
 ["TestARelayDropEndsTheSubscriptionAsDropped"]	300
 ["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]	300

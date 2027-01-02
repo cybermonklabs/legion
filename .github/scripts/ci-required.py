@@ -107,7 +107,7 @@ DISPATCH_API = DISPATCH + '/api'
 CENSUS = DISPATCH_API + '/tests/issues'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
 SIGHT_WALK = DISPATCH_API + '/tests/sight'
-SIGHT_WALK_PARTS = {f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 13)}
+SIGHT_WALK_PARTS = {f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 17)}
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
@@ -287,7 +287,7 @@ ENVOY = 'packages/envoy'
 MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatch')
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
-ENVOY_CHECKS = {ENVOY + '/checks/graph-kinds', SUBJECT_ORDER}
+ENVOY_CHECKS = {ENVOY + '/checks/graph-kinds', ENVOY + '/checks/marks', SUBJECT_ORDER}
 RELEASE_LISTS = {'.github/agent-secrets-client-targets.json', '.github/go-release-targets.json'}
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
@@ -337,10 +337,78 @@ PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
 PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
+PMDOC = DISPATCH + '/pmdoc'
+BLOCK_SCHEMA = PMDOC + '/schema/blocks.json'
+RELEASE_ONE_FRAMES = ENVOY + '/cmd/listener/testdata/release_one_direct_post_frames.json'
+REFUSAL_DESCRIPTIONS = ENVOY + '/internal/cipher/oauth/testdata/refusal-descriptions.json'
+SERVER_FILES = {
+    'packages/envoy-client': {
+        'bun_test': {DISPATCH + '/checkinreport/testdata/answers/*',
+                     DISPATCH + '/model/testdata/cases/ask-answer-lines.json',
+                     ENVOY + '/internal/bus/testdata/private-stream-subjects.json'},
+        'bun_test_base_release': {RELEASE_ONE_FRAMES},
+        'bun_test_connections': {ENVOY + '/natscred/testdata/refusals.json'},
+        'bun_test_device_login': {REFUSAL_DESCRIPTIONS},
+        'bun_test_dispatch': {DISPATCH + '/asof/testdata/absent-fields.json', API + '/testdata/status-change/*.json',
+                              API + '/testdata/main-answer-shapes/*.shape.json'},
+        'bun_test_dispatch_io': {ENVOY + '/internal/cipherclient/testdata/github-actions-token.json'},
+    },
+    'packages/cipher-client': {
+        'bun_test': {
+            REFUSAL_DESCRIPTIONS, ENVOY + '/cmd/cipher/testdata/settings-file-keys.json',
+            ENVOY + '/internal/cipher/api/testdata/unreadable-key-set-answers.json',
+            ENVOY + '/internal/cipher/oauth/testdata/refusal-codes.json',
+            *(ENVOY + f'/internal/cipherclient/testdata/{name}.json' for name in (
+                'github-actions-token', 'machine-identities', 'renewal', 'wire')),
+            *(ENVOY + f'/internal/ciphertoken/testdata/connection-proof-{name}.json' for name in ('go', 'ts'))},
+        'bun_test_device_login': {REFUSAL_DESCRIPTIONS},
+    },
+    'packages/contracts': {
+        'bun_test': {
+            RELEASE_ONE_FRAMES,
+            *(DISPATCH + f'/text/testdata/dispatch-{name}.json' for name in (
+                'block-id-encodings', 'code-ranges', 'text-references')),
+            ENVOY + '/internal/contracts/dispatch_issue_status.go', PMDOC + '/block_views_generated.go',
+            PMDOC + '/testdata/ask-block-scanner.json', PMDOC + '/testdata/block-pointer-values.json'},
+        'check_go': {ENVOY + '/**/*generated.go', DISPATCH + '/text/dashboard-pages.json', RELEASE_ONE_FRAMES},
+    },
+    PMDOC + '/gen': {'check': {BLOCK_SCHEMA, *(PMDOC + '/testdata/' + name for name in (
+        'browser-attributes.json', 'corpus/*.md', 'engine-answers.json', 'fixtures.json', 'plan-with-pull-request.json',
+        'plan-with-pull-request.md', 'splices.json', 'task-form-live-main.json', 'task-form-live.json',
+        'task-form-near.json', 'task-form-near/*.md', 'task-form-paste.json', 'typed-fence-lines.json'))}},
+    'packages/proof-editor': {
+        'bun_test_hard_break_before_html': {BLOCK_SCHEMA, PMDOC + '/testdata/hard-break-before-html-grid.json'},
+        'bun_test_live_tables': {BLOCK_SCHEMA},
+        'bun_test_long_markdown': {BLOCK_SCHEMA},
+        'bun_test_markdown': {BLOCK_SCHEMA, PMDOC + '/testdata/fixtures.json',
+                              PMDOC + '/testdata/plan-with-pull-request.json'},
+        'bun_test_markdown_parsers': {BLOCK_SCHEMA, PMDOC + '/testdata/typed-block-parity.json'},
+        'bun_test_markdown_paste': {BLOCK_SCHEMA, *(PMDOC + f'/testdata/{name}.json' for name in (
+            'fixtures', 'task-form-live', 'task-form-near', 'task-form-paste'))},
+    },
+    'packages/pi-legion': {'bun_test_controller_p0_api_fields': {BLOCK_SCHEMA}},
+}
+for package, tests in SERVER_FILES.items():
+    for test, files in tests.items():
+        for file in files:
+            PATH_READERS.setdefault(re.compile(fnmatch.translate(file)), {}).setdefault(package, set()).add(test)
+SERVER_FILE_PACKAGES = (
+    'packages/cipher-client', 'packages/contracts', 'packages/envoy-client', 'packages/proof-editor',
+    *(ENVOY + '/' + name for name in (
+        'cmd/cipher', 'cmd/listener', 'internal/bus', 'internal/cipher/api', 'internal/cipher/oauth',
+        'internal/cipherclient', 'internal/ciphertoken', 'internal/contracts', 'internal/contracts/keyshape',
+        'internal/prtext', 'launcherwire', 'listenerwire', 'listenerwire/native', 'natscred', 'rolecaller')),
+    *(DISPATCH + '/' + name for name in (
+        'api', 'api/apitest', 'asof', 'checkinreport', 'legion', 'model', 'pmdoc', 'pmdoc/gen', 'refs', 'rolesend',
+        'text', 'toolspec', 'webcaps')),
+)
+PATH_READERS[re.compile(rf'({"|".join(SERVER_FILE_PACKAGES)})/BUILD\.bazel')] = {'': {'ci_selector_server_files_test'}}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 # A pattern, so that the BUILD file alone holds the number of parts.
 MUTANT_READERS = {ENVOY + '/scripts': {'airlock_mutants_apply*_test'}}
+FAULTS = tuple(f':(glob){tree}/**/faults/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
+PATCH_HEADER = r'^(diff --git|---|\+\+\+) '
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test',
@@ -354,22 +422,21 @@ RELATED_TESTS = {
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test'},
-    CENSUS: {'issue_key_census_test'} | MIGRATION_READERS[CENSUS],
+    CENSUS: {'issue_key_census_test'},
     SIGHT_WALK: SIGHT_WALK_PARTS,
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **STATEMENT_TESTS,
-    **MODULE_READERS,
-    **API_DOCUMENT_READERS,
-    'scripts/e2e/lib': E2E_PROGRAM_READERS['scripts/e2e/lib'] | E2E_SCRIPT_READERS['scripts/e2e/lib'],
-    **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
-    ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
-        API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
+    **dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT),
+    **REMOVED_ROUTE_READERS,
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
     STORE_CHECK: {'legion-store-check_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
     'packages/envoy-client': COMMAND_TESTS['packages/envoy-client'],
 }
+for readers in PATH_READERS.values():
+    for package, names in readers.items():
+        RELATED_TESTS[package] = RELATED_TESTS.get(package, set()) | names
 
 
 def within(package, tree):
@@ -581,6 +648,7 @@ def is_broker_input(path):
         'packages/envoy/internal/contracts/generated.go',
         'packages/envoy/scripts/lib/exec-env.sh', 'packages/envoy/scripts/lib/nats-host.sh',
         'packages/envoy/scripts/lib/pg-url.sh', 'packages/envoy/scripts/lib/rig-banner.sh',
+        'packages/envoy/scripts/serve-dispatch.sh',
         'packages/envoy/testcheckout/testcheckout.go', 'packages/pi-envoy/src/dispatch-session.ts',
         'scripts/e2e/dispatch-broker.sh', 'scripts/e2e/dispatch-broker-clients.ts',
         'scripts/e2e/lib/go-tests-passed.sh', 'scripts/e2e/lib/live-daemon-proof.sh',
@@ -1959,22 +2027,60 @@ def gazelle_changed(base, head):
 
 def mutants_changed(base, head, paths):
     """Whether a changed path is a mutant patch of airlock-mutants.sh, a file that one names, or the last of a directory
-    that the header of one names. Where no patch changed, the base has the patches of the head."""
+    that the header of one names. Where no patch changed, the base has the patches of the head. A patch whose files
+    cannot be read counts as one that names a changed file."""
     diff = ('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     if git(*diff, *MUTANTS):
         return True
     changed = set(git(*diff, ENVOY, DISPATCH_MODULE).split('\0')[:-1])
     if not changed:
         return False
-    grep = subprocess.run(['git', 'grep', '-ahE', r'^(---|\+\+\+|# package:) ', head, '--', *MUTANTS],
-                          stdout=subprocess.PIPE)
-    if grep.returncode not in (0, 1):
-        sys.exit(f'git grep of the mutant patches failed (exit {grep.returncode})')
-    lines = grep.stdout.decode('utf-8', 'surrogateescape')
-    files = re.findall(r'(?m)^(?:---|\+\+\+) [^/\n]*/([^\t\n]+)', lines)
+    files = {file for _, file in patched_files(head, MUTANTS)}
+    if None in files:
+        return True
+    lines = grep_patches(head, '^# package: ', MUTANTS, '-h')
     directories = [os.path.normpath(f'{ENVOY}/{name}') for name in re.findall(r'(?m)^# package: (\.\S+)/', lines)]
     removed = {parent.as_posix() for path in changed for parent in PurePosixPath(path).parents} - paths.keys()
     return not (changed.isdisjoint(files) and removed.isdisjoint(directories))
+
+
+def patched_files(head, patches):
+    """Each patch with each file that its header lines name, or with None where it has no such line or the line cannot be
+    read. Where a patch changes only the mode or the name of a file, its `diff --git` line alone names the file."""
+    unnamed = grep_patches(head, PATCH_HEADER, patches, '-zL').split('\0')[:-1]
+    named = [(patch.removeprefix(head + ':'), None) for patch in unnamed]
+    for row in grep_patches(head, PATCH_HEADER, patches, '-z').split('\n')[:-1]:
+        patch, line = row.removeprefix(head + ':').split('\0', 1)
+        if line.startswith('diff --git '):
+            files = re.fullmatch(r'diff --git [^/\s"]*/([^\s"]+) [^/\s"]*/([^\s"]+)', line)
+            named += [(patch, file) for file in (files.groups() if files else (None,))]
+        else:
+            named.append((patch, line.partition('/')[2].partition('\t')[0]))
+    return named
+
+
+def grep_patches(head, pattern, patches, options):
+    """What git grep prints for the pattern in the patches."""
+    grep = subprocess.run(['git', 'grep', options, '-aE', pattern, head, '--', *patches], stdout=subprocess.PIPE)
+    if grep.returncode not in (0, 1):
+        sys.exit(f'git grep of the patches {" ".join(patches)} failed (exit {grep.returncode})')
+    return grep.stdout.decode('utf-8', 'surrogateescape')
+
+
+def fault_controls(base, head):
+    """The control of each patch under a package's faults directory that names a changed file. The package's
+    control_run_inventory_test holds each patch to a control, and the control has the name of its patch."""
+    controls = {}
+    changed_paths = {path for _, path in changed_file_statuses(base, head)}
+    named = patched_files(head, FAULTS) if changed_paths else []
+    if unread := sorted({patch for patch, file in named if file is None}):
+        sys.exit(f'Cannot read which files these patches change: {", ".join(unread)}')
+    for patch, file in named:
+        if file in changed_paths:
+            path = PurePosixPath(patch)
+            controls.setdefault(path.parents[1].as_posix(), set()).add('control_' + path.stem.replace('-', '_'))
+    return {f'//{package}:{name}' for package, names in controls.items()
+            if 'control_run_inventory_test(' in git('show', f'{head}:{package}/BUILD.bazel') for name in names}
 
 
 def select(base, head, mode='required'):
@@ -2011,6 +2117,7 @@ def select(base, head, mode='required'):
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
         related = (related_targets(changed, new_tree, script_tests, census) | path_targets(path_patterns, new_tree) |
                    labels_in(removed, new_tree) | labels_in(mutants, new_tree))
+        related |= fault_controls(base, head)
         if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
             graph, reads = dispatch_graph(base, update=True)
             if broken := broken_dispatch_rows(graph, reads):

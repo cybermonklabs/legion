@@ -357,7 +357,7 @@ func TestAPathThatAListenerServesDoesNotLapse(t *testing.T) {
 		login := Login{Session: served, Holder: owner}
 		serves(t, s, offered, login)
 		first := linkOf(t, s)
-		away(t, s, served, "23 hours 59 minutes")
+		away(t, s, served, "59 minutes")
 		serves(t, s, offered, login)
 		exec(t, s, `update session_paths set used_at = used_at - interval '30 days 23 hours 59 minutes'`)
 		if servedOn(t, serves(t, s, offered, login), "legacy", 0); linkOf(t, s) != first {

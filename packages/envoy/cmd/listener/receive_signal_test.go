@@ -44,7 +44,7 @@ const heldProbe = 100 * time.Millisecond
 // record seconds later.
 func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testing.T) {
 	// Not parallel: the relay's cut holds nats.go's connection lock for a reconnect dial.
-	uri := testnats.URL(t)
+	uri := testnats.URLInMemory(t)
 	relay := startListenerRelay(t, uri)
 	handle, _ := recordingHandler()
 	const machineID = "box-signal"

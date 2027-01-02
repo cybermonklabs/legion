@@ -56,7 +56,7 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 			t.Run(change+"/"+end, func(t *testing.T) {
 				t.Parallel()
 				r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
-				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]string{"repo": before}, nil, asPerson)
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+r.issue, map[string]string{"repo": before}, nil, asPerson)
 				st, sup := r.w.bootStore, r.w.outbox.supervisor
 				sup.deps.TaskClaim = st.HasTaskClaim
 				r.reconcile("to take the old task")
@@ -103,7 +103,7 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 				}
 				wantRepo := after
 				if change == "repository correction" {
-					dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]string{"repo": after}, nil, asPerson)
+					dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+r.issue, map[string]string{"repo": after}, nil, asPerson)
 				} else {
 					wantRepo = before
 					closed, err := r.client.CloseTaskRelease(r.ctx, r.issue, slot.Key,
@@ -1261,12 +1261,12 @@ func TestAnUnlabeledChildsClosedTaskOpensOnlyAfterAStopSinceItsStart(t *testing.
 				r.move("todo")
 			}
 			if row.removeLabel {
-				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue,
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+r.issue,
 					map[string]any{"labels": []string{dispatch.LegionLabel}}, nil, asPerson)
 				if labeled, _ := r.read(); !labeled.Labeled {
 					t.Fatal("premise: the child did not get the legion label")
 				}
-				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v1/issues/"+r.issue,
+				dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+r.issue,
 					map[string]any{"labels": []string{}}, nil, asPerson)
 				if unlabeled, _ := r.read(); unlabeled.Labeled || unlabeled.Parent == nil {
 					t.Fatal("premise: the child must lose the label and keep its parent")

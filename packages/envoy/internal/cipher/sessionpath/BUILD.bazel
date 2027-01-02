@@ -4,6 +4,7 @@ go_library(
     name = "sessionpath",
     srcs = [
         "change.go",
+        "old_path.go",
         "sessionpath.go",
         "store.go",
         "unread.go",
@@ -32,6 +33,7 @@ go_test(
         "cut_test.go",
         "fence_test.go",
         "first_side_test.go",
+        "old_path_test.go",
         "refusal_test.go",
         "store_test.go",
         "unread_test.go",
@@ -39,6 +41,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":sessionpath"],
     services = ["postgres"],
+    shards = 2,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/logindb",

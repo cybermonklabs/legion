@@ -247,7 +247,7 @@ func TestARelayRestartAfterTheLeaseSteppedDownDoesNotRestartTheConsumer(t *testi
 // freezes, so the call waits with no answer until its context ends.
 func TestARelayRestartStartedJustBeforeTheLeasesLossDeadlineIsCutOffAtIt(t *testing.T) {
 	// Not parallel: the restart must end within 1 s of the loss deadline it times.
-	server := testnats.URL(t)
+	server := testnats.URLInMemory(t)
 	proxy := testnats.StartProxy(t, server)
 	client, err := bus.ConnectOwningStream([]string{server}, bus.WithReplicas(1))
 	if err != nil {
@@ -381,7 +381,7 @@ func TestARelayRestartWhoseTermEndsAfterItsRestartAtFloorStartsNoPull(t *testing
 // budget (relayRestartCallBudget) of wall time to end the restart's call.
 func TestARelayRestartThatPassedItsTermCheckBeforeTheStandbyDecisionSendsNothing(t *testing.T) {
 	// Not parallel: it holds the relay loop (relayLoopGate), and it reads every goroutine's trace
-	url := testnats.URL(t)
+	url := testnats.URLInMemory(t)
 	link := testnats.StartProxy(t, url)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
 	if err != nil {

@@ -345,7 +345,7 @@ func TestPauseRoutes(t *testing.T) {
 		h.wantActs(1, 1, "controller", "ses_controller")
 	})
 
-	t.Run("a pause while a project release runs answers PROJECT_RELEASING and is taken once it finished", func(t *testing.T) {
+	t.Run("a pause while a project release runs is taken and its resume answers PROJECT_RELEASING until the release finished", func(t *testing.T) {
 		h := newPauseHarness(t)
 		grant := h.controllerSession()
 		implementer, _ := h.launch("LEGION-208", claim.RoleImplementer)
@@ -359,51 +359,44 @@ func TestPauseRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "the operator's outage"}, bearer))
 		for _, door := range []struct {
 			target string
 			body   any
 			header http.Header
 		}{
-			{controllerPauseRoute, ProjectPauseRequest{GrantID: grant, Reason: "the controller's outage"}, nil},
-			{operatorPauseRoute, OperatorPauseRequest{Reason: "the operator's outage"}, bearer},
+			{controllerResumeRoute, ProjectResumeRequest{GrantID: grant}, nil},
+			{operatorResumeRoute, nil, bearer},
 		} {
 			refused := h.pauseRefused(door.target, door.body, door.header, http.StatusConflict, pause.CodeReleasing)
-			if !strings.Contains(refused.Error, fmt.Sprintf("project release %d runs", release.ID)) || refused.Pause != nil {
+			if !strings.Contains(refused.Error, fmt.Sprintf("project release %d runs", release.ID)) || refused.Pause != nil || refused.LastPause != nil {
 				t.Fatalf("POST %s refused %+v, want it to name release %d and nothing beside its sentence", door.target, refused, release.ID)
 			}
-		}
-		after, err := testpg.ClaimSnapshot(h.ctx, h.store, testProject)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(after, before) {
-			t.Fatalf("the refused pauses changed the claims:\nbefore %+v\nafter  %+v", before, after)
-		}
-		for _, table := range []string{"project_pauses", "project_pause_stops", "outbox where payload->>'op' = 'pause_stop'"} {
-			var n int
-			if err := h.store.Pool().QueryRow(h.ctx, `select count(*) from `+table).Scan(&n); err != nil || n != 0 {
-				t.Fatalf("the refused pauses left %d rows of %s (%v), want none", n, table, err)
+			if id, open := h.svc.Paused(); !open || id != began.ID {
+				t.Fatalf("the flag reads %d, %t after the refused resume, want pause %d", id, open, began.ID)
 			}
 		}
-		if _, open := h.svc.Paused(); open {
-			t.Fatal("a refused pause set the pause flag")
+		h.wantActs(1, 0, "operator", "")
+		after, err := testpg.ClaimSnapshot(h.ctx, h.store, testProject)
+		if err != nil || !reflect.DeepEqual(after, before) {
+			t.Fatalf("the pause and the refused resumes changed the claims (%v):\nbefore %+v\nafter  %+v", err, before, after)
 		}
-		h.wantActs(0, 0, "", "")
+		for table, want := range map[string]int{"project_pauses where ended_at is null": 1, "project_pause_stops": 0, "outbox where payload->>'op' = 'pause_stop'": 0} {
+			var n int
+			if err := h.store.Pool().QueryRow(h.ctx, `select count(*) from `+table).Scan(&n); err != nil || n != want {
+				t.Fatalf("the pause during the release left %d rows of %s (%v), want %d", n, table, err, want)
+			}
+		}
 
 		if err := h.store.FinishProjectRelease(h.ctx, release.ID, []byte(`{}`), pauseStartsAt); err != nil {
 			t.Fatalf("finish the release: %v", err)
 		}
-		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "after the release"}, bearer))
 		if id, open := h.svc.Paused(); !open || id != began.ID {
-			t.Fatalf("the flag reads %d, %t after the pause the finished release let through, want pause %d", id, open, began.ID)
+			t.Fatalf("the flag reads %d, %t after the release's finish, want pause %d", id, open, began.ID)
 		}
-		var stops int
-		if err := h.store.Pool().QueryRow(h.ctx, `select count(*) from project_pause_stops where claim = $1`, string(implementer)).Scan(&stops); err != nil || stops != 0 {
-			t.Fatalf("the pause after the release asked %d stops of %s (%v), want none", stops, implementer, err)
-		}
-		kept, err := testpg.ClaimSnapshot(h.ctx, h.store, testProject)
-		if err != nil || !reflect.DeepEqual(kept, before) {
-			t.Fatalf("the pause after the release changed the claims: before %+v, after %+v (%v)", before, kept, err)
+		var resumed ProjectResumeResponse
+		if decodeInto(t, h.pauseOK(operatorResumeRoute, nil, bearer), &resumed); resumed.Pause.ID != began.ID {
+			t.Fatalf("the resume once the release finished ended pause %d, want %d", resumed.Pause.ID, began.ID)
 		}
 	})
 

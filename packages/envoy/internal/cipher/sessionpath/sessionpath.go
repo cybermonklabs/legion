@@ -17,14 +17,19 @@ import (
 // Path is the way a session takes its mail.
 type Path string
 
-// The paths this release knows.
+// The paths this release knows. Ended stands where a session had Legacy and may not go back to it: the
+// operator ended the session (Store.EndSession), or the stack's old path ended while the session was long
+// away (Store.EndOldPath). No token names it, and no change leads to it.
 const (
 	Legacy Path = "legacy"
 	Native Path = "native"
+	Ended  Path = "ended"
 )
 
-// Known reports whether p is a path that this release knows.
+// Known reports whether p is a path by which this release gives a session its mail.
 func (p Path) Known() bool { return p == Legacy || p == Native }
+
+func (p Path) isStored() bool { return p.Known() || p == Ended }
 
 // Problem is why a session's program does not take its mail with the token it was given.
 type Problem string
@@ -34,6 +39,8 @@ const (
 	ProgramTooOld Problem = "program_too_old"
 	NotMoved      Problem = "not_moved"
 	TryAgain      Problem = "try_again"
+	// OldPathEnded is told, without a path, to a session whose old path has ended and that gets no new one.
+	OldPathEnded Problem = "old_path_ended"
 	// AnotherList is told where the session's connections hold another list of projects than the
 	// token's (internal/cipher/sessionlist). The token is admitted once that list is free.
 	AnotherList Problem = "another_list"
@@ -131,7 +138,8 @@ func LoginOf(answer oauthwire.Introspection) Login {
 }
 
 func (l Login) programs() []Path {
-	if known := knownOf(l.Programs); l.Actor || l.Told.Path != "" && known != nil {
+	saysSomething := l.Told.Path != "" || l.Told.Problem == OldPathEnded
+	if known := knownOf(l.Programs); l.Actor || saysSomething && known != nil {
 		return known
 	}
 	return []Path{Legacy}
@@ -164,15 +172,20 @@ func (r Rules) problem(session string, path Path, actor bool, programs []Path) P
 type judgement struct {
 	refused string
 	problem Problem
+	first   Path
 }
 
-func (r Rules) judge(l Login, stored Path) judgement {
+func (r Rules) judge(l Login, h held) judgement {
+	if h.isOver() {
+		return r.judgeWithoutTheOldPath(l, h)
+	}
+	stored := h.stands()
 	told, offers := l.Told.Path, r.Offers(l.Session)
 	programs := l.programs()
 	problem := r.problem(l.Session, stored, l.Actor, programs)
 	switch {
 	case told == "" && l.Told.Problem != "":
-		return judgement{refused: RefusedGetNewToken, problem: l.Told.Problem}
+		return judgement{refused: RefusedGetNewToken, problem: l.Told.staysAfterANewToken()}
 	case problem == NotMoved && told == Native:
 		return judgement{refused: RefusedNotMoved, problem: problem}
 	case told != "" && !told.Known(),
@@ -182,16 +195,23 @@ func (r Rules) judge(l Login, stored Path) judgement {
 		told == Native && stored == "" && !slices.Contains(canRun(l.Actor, programs), Native):
 		return judgement{refused: RefusedGetNewToken}
 	}
-	return judgement{problem: problem}
+	if stored == "" {
+		stored = l.firstPath()
+	}
+	return judgement{problem: problem, first: stored}
 }
 
-func (r Rules) standing(l Login, stored Path, place *int64) Standing {
-	judged := r.judge(l, stored)
-	return Standing{Path: word(stored), Place: place, Problem: judged.problem, Refused: judged.refused != ""}
+func (r Rules) standing(l Login, h held, place *int64) Standing {
+	judged := r.judge(l, h)
+	if h.isOver() && judged.twoSubscribes() {
+		h.path = Ended
+	}
+	return Standing{Path: word(h.path), Place: place, Problem: judged.problem, Refused: judged.refused != ""}
 }
 
 // Admission is an admitted login's stored path and the id of that path, 64 lower-case hex
-// characters. TwoSubscribes is a program that cannot run the session's path: it gets no mail.
+// characters. TwoSubscribes is a program that gets no mail: it cannot run the session's path, or the old
+// path has ended and the session gets no new one. Link is then "" where no path is stored.
 type Admission struct {
 	Path          Path
 	Link          string
@@ -297,6 +317,7 @@ const (
 	RefusedOtherPath     = "other_path"
 	RefusedChangeOpen    = "change_open"
 	RefusedTransferUsed  = "transfer_used"
+	RefusedOldPathEnded  = "old_path_ended"
 	RefusedProgramTooOld = "program_too_old"
 	RefusedNotOffered    = "not_offered"
 )
@@ -333,7 +354,8 @@ func (s State) now() Changed {
 
 // Standing is a session's stored path, a Path's word, StoredNone or StoredUnknown, and why the hub
 // gives the session's program no mail with its token now: "" where it does, and where a new token alone
-// cures it. Refused says that the hub refuses a login with that token whatever else the session holds.
+// cures it. A session without a path to which the hub gives no mail because the old path has ended reads
+// Ended, so that no listener serves it. Refused says that the hub refuses a login with that token whatever else the session holds.
 // Place is that of the session's newest change (Change), read with the path: 0 where the session never
 // moved, and nil with StoredUnknown.
 type Standing struct {

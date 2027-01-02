@@ -444,8 +444,8 @@ func TestAnErrorWrittenBackLeavesNothingToBring(t *testing.T) {
 	}
 }
 
-// TestThePassEndsWhereTheMessageTablesAreGone: a later release drops both tables. A server that goes back to this build then
-// runs the pass again at its start, and a pass that fails would keep it from starting.
+// TestThePassEndsWhereTheMessageTablesAreGone: a later release drops both tables. The migrate step of this build, run
+// again to go back to it, then runs the pass again, and a pass that fails would keep its servers waiting.
 func TestThePassEndsWhereTheMessageTablesAreGone(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)

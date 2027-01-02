@@ -218,7 +218,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if launcher, ok := rt.(taskway.Launcher); ok && agentRuns != nil {
 		conns = taskway.Conns(conns, agentRuns, launcher)
 	}
-	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
+	gated := gateLaunch(tokens.Recording(owingWhatATaskLeaves(recordingOwnerTold(st, record.NewStore()), st, p.engine)), p.release, p.checkLaunch)
 	gated.codexIssues, gated.podTries = p.codexIssues, p.podTriesStopped
 	sup.deps = supervise.Deps{
 		Runtime:           rt,

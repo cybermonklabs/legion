@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
+	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,6 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -104,6 +109,62 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 	}
 }
 
+func humaAsOfFaults(server http.Handler, probe func(query string) *http.Request, asOf string, malformed []string) []string {
+	var faults []string
+	for _, query := range append([]string{asOf}, malformed...) {
+		want := apicode.InvalidInput
+		if query == asOf {
+			want = apicode.QueryKeyUnknown
+		}
+		request := probe(query)
+		request.Header.Del(contracts.IdempotencyKeyHeader)
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, request)
+		if refusal := apitest.GateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != want.Name() {
+			faults = append(faults, fmt.Sprintf("the query %q answered %d %s, want 400 %s", query, response.Code, strings.TrimSpace(response.Body.String()), want.Name()))
+		}
+	}
+	return faults
+}
+
+func TestARouteOfHumaThatTakesAsOfIsAFault(t *testing.T) {
+	t.Parallel()
+	refusals := []apicode.Refusal{
+		{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
+		{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
+	}
+	policy := routing.Policy{
+		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightOwn, Kind: routing.KindReport,
+		Versions: routing.OnlyV2, Refusals: refusals,
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+	}
+	takes := policy
+	takes.Read.AsOf, takes.Read.AtACut = routing.AsOfAnswers, "At a cut the read answers what it answers now."
+	takes.AbsentFields = []absent.Field{}
+	type answer struct{ Body struct{ Colour string } }
+	set := routing.NewSet("scratch", routing.Policy{})
+	refusing := routing.Declare(set, routing.Operation[struct{}, answer]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch-present", Description: "Read a colour."}, Policy: policy,
+	})
+	taking := routing.Declare(set, routing.Operation[struct{ routing.PastTime }, answer]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/scratch-past", Description: "Read a colour at a past time."}, Policy: takes,
+	})
+	server := apptest.New(t, apptest.WithDatabase(storetest.Open(t)), apptest.WithSet(set), apptest.WithModule(apptest.Serving("scratch",
+		routing.Bind(refusing, func(context.Context, *struct{}) (*answer, error) { return &answer{}, nil }, routing.Hooks{}),
+		routing.Bind(taking, func(context.Context, *struct{ routing.PastTime }) (*answer, error) { return &answer{}, nil }, routing.Hooks{}),
+	)))
+	for path, want := range map[string][]string{"/scratch-present": nil, "/scratch-past": {" answered 200 ", `"code":"INVALID_AS_OF"`}} {
+		faults := humaAsOfFaults(server.Mux, func(query string) *http.Request {
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v2"+path+"?"+query, nil)
+			request.Header.Set(identity.UserHeader, "alice")
+			return request
+		}, core.AsOfParameterForTest+"=2026-01-02T03:04:05Z", []string{core.AsOfParameterForTest + "=%zz"})
+		if !slices.EqualFunc(faults, want, strings.Contains) {
+			t.Errorf("%s: the faults are %q, want one for each of %q", path, faults, want)
+		}
+	}
+}
+
 // TestEveryRowThatDoesNotAnswerAsOfRefusesIt builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
 // request with as_of, its probe body and a valid Idempotency-Key from a caller the row's own caller
@@ -114,23 +175,23 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
 // decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
 // 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
-// decode 400 INVALID_QUERY, and its handler never runs. A row whose request Huma reads
-// (ApiRoute.HumaReads) answers a query that does not decode 400 INVALID_INPUT, and is asked at the
-// mounted server, since Huma refuses the query inside the handler that the server gives the row.
-// Every row of kind answers runs its handler once, with the cut on its context, rounded down to the
-// microsecond; sent again with no as_of, it runs its handler with no cut. The test identity records
-// the person it resolves, a write, and the cut decorator refuses every write under a cut, so a row
-// whose caller rule implies a scope (GET /api/v1/inbox) runs its handler only when the caller gate
-// resolved the caller before the as_of gate put the cut on the context. Each row is counted once its
-// assertions have run, and the count is held to the rows the registered server mounts at both
-// versions, so a walk that skipped a row fails.
+// decode 400 INVALID_QUERY, and its handler never runs. Huma reads the query of some of these rows in
+// the handler itself, so humaAsOfFaults asks the mounted server for them, without an Idempotency-Key,
+// since two different queries under one key are refused for the key. Every row of kind answers runs its handler
+// once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
+// runs its handler with no cut. The test identity records the person it resolves, a write, and the
+// cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
+// (GET /api/v1/inbox) runs its handler only when the caller gate resolved the caller before the
+// as_of gate put the cut on the context. Each row is counted once its assertions have run, and the
+// count is held to the rows the registered server mounts at both versions, so a walk that skipped a
+// row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	const daemonToken = "notice-daemon"
 	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
-	mountedServer, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	server, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Register:  apptest.RegisterModules,
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
@@ -140,11 +201,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
 		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
-			probe := testserver.AsOfProbe(route, query, reader)
-			if route.HumaReads {
-				probe.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
-			}
-			return probe
+			return testserver.AsOfProbe(route, query, reader)
 		}
 		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
 		request.URL.RawQuery = query
@@ -165,22 +222,24 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
 	for _, route := range rows {
 		name := route.Method + " " + route.Pattern
+		if route.HumaReads && !testserver.RowAnswersAsOf(route) {
+			for _, fault := range humaAsOfFaults(server, func(query string) *http.Request { return probeOf(route, query) }, query, malformed) {
+				t.Errorf("%s declares no as_of, and %s", name, fault)
+			}
+			undeclared++
+			visits.Add(route)
+			walked++
+			continue
+		}
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
-		chain := http.Handler(api.ServerRouteHandlerForTest(served, route))
-		if route.HumaReads {
-			chain = mountedServer
-		}
+		chain := api.ServerRouteHandlerForTest(served, route)
 
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))
 		if core.ApiRouteDecodedForTest(route) && !testserver.RowAnswersAsOf(route) {
 			unknownKey, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown, 0)
-			unreadable := apicode.InvalidQuery
-			if route.HumaReads {
-				unreadable = apicode.InvalidInput
-			}
-			invalidQuery, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), unreadable, 0)
+			invalidQuery, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.InvalidQuery, 0)
 			if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 				t.Errorf("%s declares no as_of, and a request with as_of answered %d %s with %d handler runs, want 400 %s and none",
 					name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.Runs), unknownKey)

@@ -43,7 +43,7 @@ func TestDismissTakesTheNamedThreadsOutOfTheInbox(t *testing.T) {
 		t.Fatalf("thread %s is still unread, want a dismissal to mark it read too", seed.First)
 	}
 	rows := apitest.CountRows(t, database, `
-		select count(*) from user_agent_comment_thread_dismissed where login = 'alice' and comment_id = $1
+		select count(*) from user_threads where login = 'alice' and thread_id = $1 and agent_session_id = 's1' and dismissed_at is not null
 	`, seed.Agent)
 	if rows != 1 {
 		t.Fatalf("%d dismissal rows for the agent thread, want the one the request wrote", rows)
@@ -159,7 +159,7 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 // A later write by somebody else brings a dismissed thread back, unread, and the person's own reply
 // does not: a reply sent from the Dismissed view leaves the thread there. That is
 // user_threads_record's one assignment for a Reply thread, and the trigger
-// user_agent_thread_dismissed_clear for an Agent thread, whose own cases are the test below this one.
+// user_agent_comment_thread_dismissed_clear for an Agent thread, whose own cases are the test below this one.
 func TestDismissEndsWhenSomebodyElseWritesAgain(t *testing.T) {
 	t.Parallel()
 	seed := testserver.SeedInboxRead(t)

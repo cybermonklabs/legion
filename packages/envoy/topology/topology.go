@@ -308,7 +308,7 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Source: "dispatch://INFRA-7173; internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
+			Source: "dispatch://INFRA-7173; internal/dispatch/redeliver/sweep.go, its retention of 72 hours; OpenState only opens the bucket",
 		},
 		{
 			Bucket: WebhookHandledConfig(3),

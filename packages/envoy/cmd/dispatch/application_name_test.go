@@ -102,7 +102,7 @@ func TestDispatchChildSelectsApplicationNameAfterConnectionExpansion(t *testing.
 			if _, err := holder.Exec(t.Context(), `lock table schema_migrations in access exclusive mode`); err != nil {
 				t.Fatal(err)
 			}
-			options.Env = named
+			options.Env, options.WithoutStep = named, true
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 			waitForApplicationChildBehind(t, holder, process.Process, row.application)
 			if err := process.Cmd.Process.Kill(); err != nil {
@@ -130,7 +130,7 @@ func TestDispatchChildApplicationNameHonorsFinalWithoutAndEmptyDatabaseURL(t *te
 				row.env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-value"
 				row.want = "DISPATCH_PARENT_STATUS_RULE_PROJECTS"
 			}
-			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: row.env, Without: row.without})
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{WithoutStep: true, Env: row.env, Without: row.without})
 			process.WaitExit(t, "the final child environment refuses startup")
 			output := process.Output.String()
 			if process.Cmd.ProcessState.ExitCode() != 1 || !strings.Contains(output, row.want) {

@@ -280,8 +280,6 @@ func LockIssueTreeForTest(ctx context.Context, tx pgx.Tx, root string) error {
 
 var LockPersonMarksForTest = LockPersonMarks
 
-const MarksAloneForTest = MarksAlone
-
 const MaxDocumentMarkdownBytesForTest = MaxDocumentMarkdownBytes
 
 const MaxEventReplayForTest = MaxEventReplay
@@ -586,8 +584,6 @@ type SuggestionSourceFieldsForTest struct {
 }
 
 const TelemetryConfiguredForTest = telemetryConfigured
-
-var UnreadDirectRepliesArgsForTest = UnreadDirectRepliesArgs
 
 var V1LegacyRegistryForTest = v1LegacyRegistry
 

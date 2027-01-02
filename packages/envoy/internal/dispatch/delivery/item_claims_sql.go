@@ -5,6 +5,7 @@ package delivery
 import (
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -232,13 +233,6 @@ begin
     into v_keys, v_unread, v_own_claimed, v_words_unread, v_unfound, v_cited
     from public.settled_pull_request_item_claims(v_repo, p_number) c;
 
-    update public.pull_request_heads h
-    set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
-        item_own_claimed = v_own_claimed, item_words_unread = v_words_unread
-    where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
-        and (h.item_claim_issue_keys is distinct from v_keys or h.item_claims_unread is distinct from v_unread
-            or h.item_own_claimed is distinct from v_own_claimed or h.item_words_unread is distinct from v_words_unread);
-
     update public.pull_request_items i
     set unfound_issue_keys = v_unfound, cited_addresses = v_cited
     where i.repo = v_repo and i.number = p_number
@@ -283,7 +277,6 @@ revoke all on function
     public.pull_request_heads_item_claims(),
     public.pull_request_items_item_heads(),
     public.pull_request_items_first_unread_at(),
-    public.pull_request_former_heads_item_heads(),
     public.delivery_pull_requests_item_claims(),
     public.issue_external_links_item_claims(),
     public.workflow_task_pull_requests_item_claims(),
@@ -301,7 +294,7 @@ func namedKeysSQL(words string) string {
 	return `(select coalesce(array_agg(t.key order by t.n), '{}'::text[])
         from (select r.m[1] as key, min(r.n) as n
             from regexp_matches(` + words + `,
-                '(?<![A-Za-z0-9_])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n)
+                '(?<![A-Za-z0-9_])(` + keyshape.IssueKeyShape + `)(?![A-Za-z0-9_])', 'g') with ordinality r(m, n)
             where octet_length(r.m[1]) <= 1024 group by r.m[1]) t)`
 }
 

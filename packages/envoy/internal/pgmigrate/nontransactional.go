@@ -107,7 +107,7 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // libpg_query (concurrentIndex), whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of
 // heap to compile at its first parse in a process, and about ten times that time under -race: a
 // runner reads its set with LoadBuilt, which parses nothing, so this is the only reading a marked
-// migration gets at a boot. It refuses, before it touches the session, a text that holds no
+// migration gets in a run. It refuses, before it touches the session, a text that holds no
 // statement, every statement whose head is neither CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT
 // EXISTS <name> ON [ONLY] <table> nor DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT], and
 // every second statement. A build's head gives the index's name and table, and whether it is
@@ -123,7 +123,7 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // on the session goes back to a pool. A build that
 // failed, or one still running, leaves an INVALID index of the migration's own name on the
 // migration's own table; the next attempt drops that leftover with DROP INDEX CONCURRENTLY and
-// builds the index again, so a timed-out or killed build does not stop every later boot. A unique
+// builds the index again, so a timed-out or killed build does not stop every later run. A unique
 // build also fails, leaving the same leftover, when two rows of its table share a key; its error
 // then names that key (UniqueBuildError), and the next attempt fails the same way until the rows
 // no longer share it. A relation of that name that is not an index on the target table is refused
@@ -149,7 +149,7 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // return too, lock_timeout at l's Timeout and its own statement_timeout among them, whatever code
 // the statement ran set.
 // After a statement that succeeded, with a zero Deadline, that restore runs on ctx and arms no
-// timer, as the caller's version record after it does: a slow restore delays the boot instead of
+// timer, as the caller's version record after it does: a slow restore delays the run instead of
 // failing a migration that applied. After an error, with a nonzero Deadline, or after a build that
 // outlives ctx (ExecOptions.Sent), it runs on ctx without its cancellation, under
 // diagnosisCleanupTimeout on l's Clock or by l's Deadline. The same lock watch observes waits
@@ -157,7 +157,7 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // IndexBuildTimeout. A timed-out wait of either comes back as a *LockTimeoutError naming that bound;
 // after the attempt releases its locks, RetryLockTimeouts diagnoses the holders and tries again
 // within the run's budget. A wait that timed out after IndexBuildLockTimeout has spent more than
-// LockTimeoutRetryBudget, so the next start runs the migration again.
+// LockTimeoutRetryBudget, so the next run applies the migration again.
 // A drop that outlasts its statement bound fails with Postgres's SQLSTATE 57014, prefixed with the
 // migration's file name. A cancellation proven to precede the effective statement_timeout is
 // recognized by StatementCanceledBeforeBound. The executor reads that setting after Before and

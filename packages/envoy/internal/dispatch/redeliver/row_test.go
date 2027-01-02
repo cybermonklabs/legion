@@ -3,11 +3,7 @@ package redeliver
 import (
 	"testing"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -22,50 +18,6 @@ func redeliveryRow(t *testing.T) []topology.Store {
 	}
 	t.Fatalf("topology.Declared() holds no row of %s", redeliveryStream)
 	return nil
-}
-
-func jetStreamOf(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext) {
-	t.Helper()
-	conn := testnats.Connect(t, url)
-	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	return conn, js
-}
-
-// The topology table's redelivery row and OpenState make the same bucket. Over the row applied on
-// a three-member hub, OpenState at the deployment's three copies sends no stream create or update.
-// Over the bucket OpenState made at one copy, the apply refuses nothing and changes the copies
-// alone.
-func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
-	t.Parallel()
-	t.Run("the row applied, then OpenState", func(t *testing.T) {
-		cluster := testnats.StartCluster(t, 3)
-		url := cluster.Servers[0].URL()
-		conn, js := jetStreamOf(t, url)
-		envoybustest.ApplyTopology(t, conn, redeliveryRow(t))
-		cluster.AwaitStream(t, redeliveryStream, "$KV."+envoybustest.WebhookRedeliveryBucket+".topology-settled")
-		writes := testnats.WatchStreamWrites(t, url)
-		if _, err := OpenState(testwait.Context(t), conn, js, 3); err != nil {
-			t.Fatalf("OpenState over the applied row: %v", err)
-		}
-		if got := writes.Take(t); len(got) > 0 {
-			t.Fatalf("OpenState over the applied row sent %v, want no stream create or update", got)
-		}
-	})
-	t.Run("OpenState at one copy, then the row applied", func(t *testing.T) {
-		cluster := testnats.StartCluster(t, 3)
-		conn, js := jetStreamOf(t, cluster.Servers[0].URL())
-		if _, err := OpenState(testwait.Context(t), conn, js, 1); err != nil {
-			t.Fatalf("OpenState on an empty hub: %v", err)
-		}
-		changes := envoybustest.ApplyTopology(t, conn, redeliveryRow(t))
-		if len(changes) != 1 || changes[0].Stream != redeliveryStream || changes[0].Consumer != "" || changes[0].Field != "num_replicas" {
-			t.Fatalf("the apply over the bucket OpenState made returned %v, want the copies alone raised", changes)
-		}
-	})
 }
 
 // The redelivery row's age is the sweep's retention, GitHub's horizon, so the bucket the topology

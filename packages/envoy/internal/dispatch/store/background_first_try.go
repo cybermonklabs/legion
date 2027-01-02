@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -172,7 +173,7 @@ var errFirstTryNoConnection = errors.New("no connection of the shared pool came 
 func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partition, graph string) (recorded bool, err error) {
 	var opened bool
 	err = s.Pool.InBackground(ctx, BackgroundStep{
-		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: meaningGraphFirstTryWait,
+		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: cmp.Or(s.meaningGraphFirstTryWait, meaningGraphFirstTryWait),
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
 			opened = true
 			if project == "" {

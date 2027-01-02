@@ -22,6 +22,7 @@ import { heldNotDisabled } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { answerRequests } from "../../__tests__/network";
+import { closeOpenDocument, openWithSentences } from "../../__tests__/open-sentence";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { documentSurfaceHandlers } from "../../__tests__/proof-document";
 import { answerAskAnswers, answerCommentBodies } from "../../__tests__/send-answers";
@@ -3650,6 +3651,7 @@ for (const action of ["Accept", "Reject", "Resolve"] as const) {
           ? "rejectComment"
           : "resolveComment"
     ).mockReturnValue(answer.promise);
+    openWithSentences(root);
     const margin = renderDocumentMargin([root, sibling]);
     margin.listArtifactComments.mockResolvedValue([changed, sibling]);
     try {
@@ -3672,6 +3674,7 @@ for (const action of ["Accept", "Reject", "Resolve"] as const) {
     } finally {
       answer.resolve(changed);
       margin.restore();
+      closeOpenDocument();
       write.mockRestore();
       stopFocusFixup();
       restoreWidth();

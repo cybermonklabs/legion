@@ -168,20 +168,14 @@ const (
 	dispatchProxyStartupPeriodSeconds  = 1
 	dispatchProxyStartupTimeoutSeconds = 5
 	dispatchProxyStartupFailures       = 60
-	dispatchAppStartupPeriodSeconds    = 10
-	dispatchAppStartupFailures         = core.DispatchStartupBudgetSeconds / dispatchAppStartupPeriodSeconds
 	dispatchStepStartupSeconds         = 2
 	dispatchStepStartupFailures        = 30
 	providerDeploymentAwaitSeconds     = 10 * 60
 )
 
-func dispatchAppAwaitSeconds(graceSeconds int, migrateStep bool) int {
-	appStartup := dispatchAppStartupPeriodSeconds * dispatchAppStartupFailures
-	if migrateStep {
-		appStartup = dispatchStepStartupSeconds * dispatchStepStartupFailures
-	}
+func dispatchAppAwaitSeconds(graceSeconds int) int {
 	return graceSeconds + max(dispatchProxyStartupPeriodSeconds, dispatchProxyStartupTimeoutSeconds)*dispatchProxyStartupFailures +
-		appStartup + providerDeploymentAwaitSeconds
+		dispatchStepStartupSeconds*dispatchStepStartupFailures + providerDeploymentAwaitSeconds
 }
 
 func resources(cpu, memory string) *corev1.ResourceRequirementsArgs {
@@ -790,9 +784,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(s.parentStatusRuleProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_PARENT_STATUS_RULE_PROJECTS", strings.Join(s.parentStatusRuleProjects, ",")))
 	}
-	if s.migrateStep {
-		appEnv = append(appEnv, valueEnv("DISPATCH_MIGRATE_STEP", "on"))
-	}
+	appEnv = append(appEnv, valueEnv("DISPATCH_MIGRATE_STEP", "on"))
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
 	}
@@ -1071,16 +1063,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 
 	appPreStop := sleepPreStop(s.preStopSeconds)
 	appLiveness := answersProbe(8766, 10, 3)
-	var appStartup, appReady *corev1.ProbeArgs
-	if s.migrateStep {
-		appReady = dispatchHTTPProbe(8766, "/readyz", 5, 2, 3)
-		appReady.InitialDelaySeconds = pulumi.Int(2)
-		appStartup = dispatchHTTPProbe(8766, "/livez", dispatchStepStartupSeconds, dispatchStepStartupSeconds, dispatchStepStartupFailures)
-	} else {
-		appReady = readyProbe(8766, 10, 3, 3)
-		appReady.InitialDelaySeconds = pulumi.Int(5)
-		appStartup = answersProbe(8766, dispatchAppStartupPeriodSeconds, dispatchAppStartupFailures)
-	}
+	appReady := dispatchHTTPProbe(8766, "/readyz", 5, 2, 3)
+	appReady.InitialDelaySeconds = pulumi.Int(2)
+	appStartup := dispatchHTTPProbe(8766, "/livez", dispatchStepStartupSeconds, dispatchStepStartupSeconds, dispatchStepStartupFailures)
 	servingPod := func(container corev1.ContainerArgs) corev1.PodSpecArgs {
 		if s.broker.serviceAccount != "" {
 			container.Env = append(slices.Clone(container.Env.(corev1.EnvVarArray)), valueEnv("DISPATCH_BROKER_SERVICE_ACCOUNT", s.broker.serviceAccount))
@@ -1094,7 +1079,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		container.Lifecycle, container.StartupProbe, container.LivenessProbe, container.ReadinessProbe = appPreStop, appStartup, appLiveness, appReady
 		return appPod(container)
 	}
-	appWait := (time.Duration(dispatchAppAwaitSeconds(s.graceSeconds, s.migrateStep)) * time.Second).String()
+	appWait := (time.Duration(dispatchAppAwaitSeconds(s.graceSeconds)) * time.Second).String()
 	appOpts = append(appOpts, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: appWait, Update: appWait}))
 	if len(s.roles) == 0 {
 		if _, err := deployment(s.hostname, s.replicas, dispatchDefaultMaxSurge, false, s.disruption.appPDBMinAvailable,

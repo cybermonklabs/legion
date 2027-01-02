@@ -205,7 +205,7 @@ Review the change.
 	}
 	if viaBacklog {
 		var parked scratchIssue
-		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": "backlog"}, http.StatusOK, &parked)
+		r.person(http.MethodPatch, "/api/v2/issues/"+issue, map[string]string{"status": "backlog"}, http.StatusOK, &parked)
 		if parked.Status != "backlog" || parked.LastSeq <= closed.Revision {
 			t.Fatalf("the person did not reopen the closed root into backlog: %+v", parked)
 		}
@@ -213,7 +213,7 @@ Review the change.
 		t.Logf("the person reopened to backlog at sequence %d", since)
 	}
 	var moved scratchIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": "todo"}, http.StatusOK, &moved)
+	r.person(http.MethodPatch, "/api/v2/issues/"+issue, map[string]string{"status": "todo"}, http.StatusOK, &moved)
 	if moved.Status != "todo" || moved.LastSeq <= max(since, closed.Revision) {
 		t.Fatalf("the person did not move the reopened root to todo: %+v", moved)
 	}
@@ -270,7 +270,7 @@ Review the change.
 	t.Logf("the reopened architect %s reached its next-change turn %s after the person moved the root to todo",
 		reopened.session, time.Since(todoAt).Round(time.Millisecond))
 	var touched scratchIssue
-	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"title": "Next change to the widget"}, http.StatusOK, &touched)
+	r.person(http.MethodPatch, "/api/v2/issues/"+issue, map[string]string{"title": "Next change to the widget"}, http.StatusOK, &touched)
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the issue worker to hold close while the architect works", func() bool {
 		assertNoClose()
 		for line := range strings.Lines(r.logs.String()) {
@@ -298,7 +298,7 @@ Review the change.
 	}
 	if exit != "" {
 		var stopped scratchIssue
-		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": exit}, http.StatusOK, &stopped)
+		r.person(http.MethodPatch, "/api/v2/issues/"+issue, map[string]string{"status": exit}, http.StatusOK, &stopped)
 		if stopped.Status != exit || stopped.LastSeq <= touched.LastSeq {
 			t.Fatalf("the person did not move the reopened root to %s: %+v", exit, stopped)
 		}
@@ -489,12 +489,12 @@ func finishReopenMerge(r *tasksRig, listener *idleRigListener, client *dispatch.
 	}
 	var eventsReadFailed pollFailure
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the protected finalization", func() bool {
-		status, answer := dispatchAnswerAs(t, r.dispatch.base, http.MethodGet, "/api/v1/issues/"+r.key+"/events", nil, asSession)
+		status, answer := dispatchAnswerAs(t, r.dispatch.base, http.MethodGet, issueEventsPath(r.key), nil, asSession)
 		if status != http.StatusOK {
 			eventsReadFailed.note(t, "read the events of %s = %d %s; the poll reads them again", r.key, status, answer)
 			return false
 		}
-		var events []scratchEvent
+		var events wholeList[scratchEvent]
 		if err := json.Unmarshal(answer, &events); err != nil {
 			t.Fatalf("decode the events of %s from %s: %v", r.key, answer, err)
 		}

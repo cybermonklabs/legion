@@ -93,7 +93,7 @@ func (w *sightWalk) answers(writer sightCaller) {
 			}
 		}
 		if mine != "" {
-			ask("the reply corrected", patch, v+"/comments/{id}", v+"/comments/"+mine, map[string]any{"body": "Agreed, corrected." + cite})
+			ask("the reply corrected", patch, v+"/comments/{id}", v+"/comments/"+mine, map[string]any{"body": "Agreed, corrected." + cite, "words_revision": nil})
 			if !first {
 				read := w.send(writer, sightWrite{step: "the body to save over", method: http.MethodGet, path: v + "/comments/" + mine + "/body"})
 				w.try(writer, "", sightWrite{step: "the reply's body saved", method: put, pattern: v + "/comments/{id}/body", path: v + "/comments/" + mine + "/body",

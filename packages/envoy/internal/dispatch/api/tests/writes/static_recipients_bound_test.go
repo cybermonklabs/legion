@@ -38,8 +38,8 @@ import (
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 )
 
-// Neither route validation nor a role's name bounds an addressee's length, and a stored follower can
-// have a longer id than a new one may. A session's update notifies nobody, so only a comment
+// A write names no session of more than store.MaxSessionIDBytes bytes, in a route or as a follower, and
+// one stored before that bound can be longer. A session's update notifies nobody, so only a comment
 // exercises the route arm for an oversized stored address.
 func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault), where the test server's broker warns.
@@ -67,14 +67,14 @@ func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t
 			t.Fatalf("a session routes the issue: status=%d body=%s", patched.Code, patched.Body.String())
 		}
 	}
-	commentOn := func(route string) int64 {
+	commentOnStoredRoute := func(route string) int64 {
 		t.Helper()
-		routeTo(route)
+		apitest.SeedExec(t, database, "a stored route past the bound of a new one", `update issues set route = $2 where key = $1`, issue.Key, route)
 		return boundEventOf(t, database, "comment.created", comment(map[string]any{"body": "Who reads this?"}))
 	}
 
 	route := "session:" + apitest.RandText(3000)
-	event := commentOn(route)
+	event := commentOnStoredRoute(route)
 	if reasons := recordedReasons(t, database, event); slices.Contains(reasons, model.RecipientReasonRoute) {
 		t.Errorf("the comment's event records rows of the reasons %v, want no row of its route", reasons)
 	}
@@ -86,7 +86,7 @@ func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t
 		recorded bool
 	}{{native.NativeSessionIDMaxBytes, true}, {native.NativeSessionIDMaxBytes + 1, false}} {
 		id := apitest.RandText(session.bytes)
-		event := commentOn("session:" + id)
+		event := commentOnStoredRoute("session:" + id)
 		if reasons := recordedReasons(t, database, event); slices.Contains(reasons, model.RecipientReasonRoute) != session.recorded {
 			t.Errorf("routed to a session of %d bytes, the comment's event records rows of the reasons %v, want its route's %t",
 				session.bytes, reasons, session.recorded)

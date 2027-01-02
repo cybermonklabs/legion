@@ -83,8 +83,6 @@ test("plan task rows carry their key, label, estimate and dependencies", () => {
   ]);
 });
 
-// The blocks read gives a `minutes` item as a JSON number. A string, as an older server gave the
-// size, is no estimate.
 test("plan task blocks whose size item, of kind minutes, reads 45, 120, 90, the string 45m and the string 90, and one with no size", () => {
   const rows = planTaskRows({
     blocks: blocks({ a: 45, b: 120, c: 90, d: "45m", e: "90" }),
@@ -97,9 +95,6 @@ test("plan task blocks whose size item, of kind minutes, reads 45, 120, 90, the 
   ).toEqual(["45m", "2h", "1h30m"]);
 });
 
-// Check size: the `size` items of `GET /api/v1/artifacts/{id}/blocks` as `main`'s server answers
-// them (`model.BlockAttributeValue`'s MarshalJSON writes a `minutes` value as a JSON number), for
-// a plan written with the sizes 45m, 2h and 1h30m and a fourth task with none.
 test("the size items the blocks read answers for sizes written 45m, 2h and 1h30m, and a task with none", () => {
   const answered: ArtifactBlock[] = [
     { id: "t1", attributes: [{ name: "size", value: 45, kind: "minutes" }] },

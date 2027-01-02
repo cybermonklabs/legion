@@ -9,7 +9,7 @@ import (
 
 // The read of one head's give-ups (headGaveUp, which Read runs) reads only that head's rows of the
 // record and of the pull request tables: no scan of ci_check_runs, ci_check_suites,
-// ci_workflow_runs, pull_request_heads or pull_request_former_heads returns or filters out more
+// ci_workflow_runs, pull_request_heads or pull_request_item_heads returns or filters out more
 // rows a loop than the head holds in that table, and none has an index condition that names no
 // value of its index's first key, with sequential and bitmap scans off. Such a condition walks
 // every entry of the index and tests each, and no row count shows the entries it passes over. Head
@@ -23,8 +23,8 @@ import (
 // open head, every merge-group run and every former head.
 // Mutants: need 7's newest attempt keyed by run alone (a scan of ci_workflow_runs reads B's;
 // fails); quiet_heads' exclusion as an EXCEPT (a scan of pull_request_heads reads B's; fails); no
-// pull_request_former_heads_repo_head (a scan of pull_request_former_heads walks its primary key,
-// (repo, number, head_sha), by head_sha; fails).
+// pull_request_item_heads_repo_sha (a scan of pull_request_item_heads walks its primary key, which
+// starts with (repo, number, head_sha), by head_sha; fails).
 func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -34,7 +34,7 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	for former := range 3 {
 		w.formerHead(testRepo, 102, headSHA(110+former))
 	}
-	held := map[string]map[string]int{a: {"pull_request_heads": 1, "pull_request_former_heads": 0}, b: {}, c: {}}
+	held := map[string]map[string]int{a: {"pull_request_heads": 1, "pull_request_item_heads": 0}, b: {}, c: {}}
 	seed := func(sha string, suites, runsPerSuite int, base int64, event string) {
 		for s := range suites {
 			suite := base + int64(s)*100
@@ -54,7 +54,7 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	seed(b, 4, 10, 20_000, "pull_request")
 	seed(c, 4, 1, 30_000, "merge_group")
 	w.otherHeads(400)
-	w.exec(`analyze ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, pull_request_heads, pull_request_former_heads`)
+	w.exec(`analyze ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, pull_request_heads, pull_request_item_heads`)
 	tx, err := w.pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func (w *world) otherHeads(count int) {
 	const heads = ` from (select n, 'octo-org/other-' || n % 20 as repo, 1000 + n % 20 as repository_id,
 		lpad(to_hex(184549376 + n), 40, '0') as head_sha from generate_series(1, $1::integer) n) head`
 	w.exec(`insert into pull_request_heads (repo, number, head_sha, state) select repo, n, head_sha, 'open'`+heads, count)
-	w.exec(`insert into pull_request_former_heads (repo, number, head_sha) select repo, n, lpad(to_hex(201326592 + n), 40, '0')`+heads, count)
+	w.exec(`insert into pull_request_item_heads (repo, number, head_sha, left_at) select repo, n, lpad(to_hex(201326592 + n), 40, '0'), now()`+heads, count)
 	w.exec(`insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion,
 		latest_check_runs_count, lists_pull_request, updated_at, first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
 		select 1000000 + n * 10, repository_id, repo, head_sha, $2, 'app', 'completed', 'success', 3, true, $3, $3, $3, $3, n, $4, 'suite'`+heads,
