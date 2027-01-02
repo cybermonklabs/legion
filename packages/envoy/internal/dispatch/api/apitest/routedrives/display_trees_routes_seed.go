@@ -453,6 +453,13 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 			"on": spec, "kind": graphstore.LensKindPreMortem, "verdict": "The *migration* is the risk.",
 			"triggered_by": lens.Address,
 		}, http.StatusCreated))
+	onFinding := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a lens on the finding", http.MethodPost,
+		"/api/v2/issues/"+issue+"/lenses", map[string]any{"on": lens.Findings[0].Address, "kind": "botec", "verdict": "It doubles."},
+		http.StatusCreated))
+	write("a comment whose second block names the spec and the finding", http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "Two things.\n\nSee " + spec + " and " + lens.Findings[0].Address + "."}, http.StatusCreated)
+	write("a question that names the spec and the finding", http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+		map[string]any{"question": "Does " + spec + " hold, given " + lens.Findings[0].Address + "?"}, http.StatusCreated)
 	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, write("a risk under the pre-mortem", http.MethodPost,
 		"/api/v1/issues/"+issue+"/risks", map[string]any{
 			"lens": premortem.Address, "heading": "The **migration** locks the table.",
@@ -465,6 +472,8 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		map[string]any{"measurement": "p99 *write* latency", "value": "**41** ms", "taken_where": "staging, in *one* run"},
 		http.StatusCreated)
 	w.Values["lensRef"] = url.QueryEscape(lens.Address)
+	w.Values["findingRef"] = url.QueryEscape(lens.Findings[0].Address)
+	w.Values["onFindingRef"] = url.QueryEscape(onFinding.Address)
 	w.Values["premortemRef"] = url.QueryEscape(premortem.Address)
 	w.Values["riskRef"] = url.QueryEscape(risk.Address)
 	w.Values["constraintRef"] = url.QueryEscape(standard.Address)

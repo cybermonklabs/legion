@@ -215,6 +215,7 @@ go_test(
         "graph_test.go",
         "heads_test.go",
         "held_document_plan_test.go",
+        "hidden_far_end_test.go",
         "hidden_mentions_test.go",
         "index_blocks_test.go",
         "issues_test.go",

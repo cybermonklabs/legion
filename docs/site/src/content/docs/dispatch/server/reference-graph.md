@@ -17,6 +17,10 @@ Supply the server's `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` too 
 The command clears each document's block-index version but keeps its block rows, so a read that names a block of a document whose newest version `document_indexed_versions` records must still answer it, not `409 BLOCK_INDEX_OWED`, except the Plan view of an issue tree (`view=plan`), which can answer that `409` until the block-index pass, or a write, has indexed the document again.
 The Plan view answers that `409` until the block-index pass, or a write, has indexed again the plan of the issue and of each issue below it that the reader sees.
 
+Each answer names a block of a document, a part of a question or of a comment, and a finding of a lens with the kind `block`.
+The node's address tells which text it is a part of.
+In `node_kind` of `GET /api/v2/reference-rows` and `GET /api/v2/reference-row-count`, `block` draws all of them, and `lens_block` draws the findings alone.
+
 A standing node's location is a `part_of` tuple, so moving it must not change its reference.
 Do not pin a lens finding: it has no revision number to pin.
 A block reference in a message's form takes no pin either (`400 INVALID_REFERENCE` on a route, no reference in text, `parseBlock` in `text/refs.go`): to pin a block of a message, cite it as its comment's, `dispatch://KEY/comment/<id>#b-<id>@v<N>`.
