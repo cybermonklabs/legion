@@ -7,10 +7,13 @@ import (
 
 // viewHeadRepositoryKeysSQL reads the body that PostgreSQL prints for pull_request_head_repository
 // (20270101233006), whether it is STRICT, the names of its parameters in their order, and the text PostgreSQL
-// prints for the view ci_repair_head_need_rows, the rows of the needs 1 to 9 (20270101233007).
+// prints for the view ci_repair_head_need_rows, the rows of the needs 1 to 9 (20270101233007). It finds the function
+// with to_regprocedure, which runs at each execution: the pool keeps this statement prepared on its connection, and
+// the plan of a '...'::regprocedure constant keeps the OID of the function that was there when it was planned, so it
+// finds no row once a case drops the function and creates it again.
 const viewHeadRepositoryKeysSQL = `select pg_get_function_sqlbody(p.oid), p.proisstrict, p.proargnames::text[],
 		pg_get_viewdef('public.ci_repair_head_need_rows'::regclass)
-	from pg_proc p where p.oid = 'public.pull_request_head_repository(text, text, text)'::regprocedure`
+	from pg_proc p where p.oid = to_regprocedure('public.pull_request_head_repository(text, text, text)')`
 
 // TestCIRepairNeedsKeysAHeadAsPullRequestHeadRepositoryDoes: the view ci_repair_needs keys a head by its head
 // repository in ci_repair_head_need_rows, with the body of pull_request_head_repository written out, not with a call,
