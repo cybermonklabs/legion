@@ -149,12 +149,11 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	defer tx.Rollback(r.Context())
 	saveSource := func(allowReuse bool) (model.ArchitectureSource, error) {
 		return architecture.ScanSource(tx.QueryRow(r.Context(), `
-			insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by,
+			insert into architecture_sources (project_key, repo, branch, installation_id, created_by,
 				read_owed_at, read_marks, read_retry_at)
-			values ($1, $2, $3, true, $4, $5, now(), 1, now() + interval '5 minutes')
+			values ($1, $2, $3, $4, $5, now(), 1, now() + interval '5 minutes')
 			on conflict (project_key, repo) do update set
 				branch = excluded.branch,
-				enabled = true,
 				installation_id = excluded.installation_id,
 				created_by = excluded.created_by,
 				last_sync_at = null,
@@ -164,7 +163,6 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 				last_error_class = null
 			where not (
 				$7::boolean
-				and architecture_sources.enabled
 				and architecture_sources.branch = excluded.branch
 				and architecture_sources.installation_id = excluded.installation_id
 				and architecture_sources.last_commit is not distinct from $6::text
@@ -314,10 +312,6 @@ func (s *Server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 			s.WriteHandlerError(w, r, sourceNotFoundError(key, repo))
 			return
 		}
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := architecture.DeleteOrphanComponentFacts(r.Context(), tx, source.Project); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

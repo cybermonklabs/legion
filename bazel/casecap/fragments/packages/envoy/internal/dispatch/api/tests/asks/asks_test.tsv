@@ -97,7 +97,6 @@
 ["TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt"]	300
 ["TestAnAgreeMarkStaysOnTheAnswerItEndorsedWhenTheAnswerChanges"]	300
 ["TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField"]	300
-["TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues"]	300
 ["TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted"]	300
 ["TestAnAnswerRecordsTheAgentsAndRolesItsTextNames"]	300
 ["TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk"]	300

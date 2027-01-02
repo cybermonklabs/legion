@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
@@ -70,16 +69,14 @@ const sweepBoundsQuery = `select set_config('lock_timeout', '1s', true),
 
 // The lines of the pass: each batch's, at debug level; a first sweep's progress, at most each
 // progressEvery while it works, and its end; the marks of a table a reset emptied that a first
-// sweep deleted, once it has deleted the last, where it deleted any; the rows a first sweep found
-// naming a spec vector that changed since the pass compared them, at ERROR; and a pass that
-// writes nothing while a process of an earlier build serves, once while it lasts.
+// sweep deleted, once it has deleted the last, where it deleted any; and the rows a first sweep
+// found naming a spec vector that changed since the pass compared them, at ERROR.
 const (
-	sweepMessage     = "dispatch: the keyword spec vector pass wrote a batch"
-	sweepingMessage  = "dispatch: the keyword spec vector sweep is under way"
-	sweptMessage     = "dispatch: the keyword spec vectors swept"
-	staleMessage     = "dispatch: the keyword spec vector sweep deleted the marks of a keyword table a reset emptied"
-	changedMessage   = "dispatch: a keyword version names a spec vector that changed"
-	sweepHeldMessage = "dispatch: the keyword spec vector pass writes nothing while a process of a build that reads no narrowed keyword version serves"
+	sweepMessage    = "dispatch: the keyword spec vector pass wrote a batch"
+	sweepingMessage = "dispatch: the keyword spec vector sweep is under way"
+	sweptMessage    = "dispatch: the keyword spec vectors swept"
+	staleMessage    = "dispatch: the keyword spec vector sweep deleted the marks of a keyword table a reset emptied"
+	changedMessage  = "dispatch: a keyword version names a spec vector that changed"
 )
 
 // specVectorParts are the two parts an issue row v's whole vector recomposes from, over av, the
@@ -316,10 +313,9 @@ type sweepResult struct {
 	// bound took no row, and its next is the key it read after, so the next batch deletes again.
 	stale     int
 	staleDone bool
-	// held is a batch that wrote nothing because a process of an earlier build is in the fleet,
-	// and reset one that wrote nothing because the event log was reset under the fill's cursor.
-	held, reset bool
-	took        time.Duration
+	// reset is a batch that wrote nothing because the event log was reset under the fill's cursor.
+	reset bool
+	took  time.Duration
 }
 
 // changedSpecVector is a row marked 'version' whose spec vector a first sweep found gone or
@@ -478,13 +474,12 @@ func (f *filler) sweepKeys(ctx context.Context, keys []string) (sweepResult, err
 // after any fill batch or reset of the log another process has under way and before the next;
 // makes the checks a fill batch makes (checkHoldAndLog) and writes nothing where the hold is no
 // longer this holder's (duty.ErrHoldLost) or the log was reset under the cursor, whose rows the
-// next fill batch empties; reads the fleet and writes nothing while a process of an earlier build
-// is in it (processes.EarlierKeywordSpecVectors, result.held); in a batch of a first sweep that
-// has taken no row yet (first), deletes at most maxStaleMarks marks of a table a reset emptied
-// (sweepStaleMarksQuery), and where it deleted that many commits with no row taken, so the next
-// batch deletes again; takes its rows (pick); bounds its statements by their vectors' bytes
-// (statementTimeout); narrows the rows whose comparison holds and writes the mark of each row it
-// decides in one statement (sweepNarrowQuery); and commits.
+// next fill batch empties; in a batch of a first sweep that has taken no row yet (first), deletes
+// at most maxStaleMarks marks of a table a reset emptied (sweepStaleMarksQuery), and where it
+// deleted that many commits with no row taken, so the next batch deletes again; takes its rows
+// (pick); bounds its statements by their vectors' bytes (statementTimeout); narrows the rows whose
+// comparison holds and writes the mark of each row it decides in one statement (sweepNarrowQuery);
+// and commits.
 func (f *filler) sweep(ctx context.Context, first bool, pick func(context.Context, pgx.Tx, *sweepResult) ([]sweepRow, error)) (sweepResult, error) {
 	started := f.clock.Now()
 	ctx = poolguard.WithTransactionTracking(ctx)
@@ -507,13 +502,6 @@ func (f *filler) sweep(ctx context.Context, first bool, pick func(context.Contex
 		return sweepResult{}, err
 	case reset:
 		return sweepResult{reset: true}, nil
-	}
-	earlier, err := processes.EarlierKeywordSpecVectors(ctx, tx)
-	if err != nil {
-		return sweepResult{}, fmt.Errorf("keyword spec vector pass: %w", err)
-	}
-	if earlier {
-		return sweepResult{held: true}, nil
 	}
 	var result sweepResult
 	if first {
@@ -610,8 +598,6 @@ type specVectorPass struct {
 	// keys is what is left of the round over the keys the fill kept that is under way, in order:
 	// each batch reads the first maxSweepRows of them, and the round ends once none is left.
 	keys []string
-	// held is whether the last batch wrote nothing for a process of an earlier build.
-	held bool
 }
 
 // specVectors runs the pass after a fill pass that caught up (fillUnder), in the fill's goroutine
@@ -634,8 +620,7 @@ type specVectorPass struct {
 // counts only if the horizon has left safe since (horizonMoved). It answers false once the pass has
 // no work left, the first sweep ended and no key
 // kept, which arms no timer and sends no statement; and, for the next fill pass to try again,
-// once a batch wrote nothing for a process of an earlier build in the fleet (said once while it
-// lasts, sweepHeldMessage) or for a reset of the log (which the fill's next batch empties the
+// once a batch wrote nothing for a reset of the log (which the fill's next batch empties the
 // table of), or failed, with its error, after a rest as long as the failed batch ran, so a batch
 // that keeps failing (on its statement bound, say) takes no more of a backend than one that
 // writes; a batch that found the hold lost (duty.ErrHoldLost) answers at once, since the pass
@@ -677,17 +662,9 @@ func (r *runner) specVectors(held context.Context, pass *specVectorPass, safe in
 				}
 			}
 			return false, err
-		case result.held:
-			if !pass.held {
-				f.logger.Info(sweepHeldMessage, "holder", f.holder)
-			}
-			pass.held = true
-			return false, nil
 		case result.reset:
-			pass.held = false
 			return false, nil
 		}
-		pass.held = false
 		switch {
 		case !pass.swept:
 			r.sweptBatch(pass, result)

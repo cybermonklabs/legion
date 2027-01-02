@@ -47,10 +47,9 @@ var (
 	// The refusals of the Legion fence that the contracts package names for a client to act on.
 	// StaleEpoch holds for the refused write's epoch alone, so no request key keeps it
 	// (storedAnswer).
-	StaleEpoch      = both(contracts.StaleEpochCode, http.StatusConflict, "The Legion daemon's write names an epoch below its project's fence, or names none once the fence is above 0. The refusal holds for that epoch alone, so no Idempotency-Key keeps it.")
-	EpochNotRaised  = both(contracts.EpochNotRaisedCode, http.StatusConflict, "The Legion daemon's write names an epoch above its project's fence: raise the fence to that epoch before the first write that names it.")
-	FenceBusy       = v2Only(contracts.FenceBusyCode, http.StatusServiceUnavailable, "A raise of a project's Legion fence waited past its bound for a lock that another transaction holds, such as a write of the project's daemon, another raise or a server process's registration. The fence is not raised.")
-	FenceNotChecked = v2Only(contracts.FenceNotCheckedCode, http.StatusServiceUnavailable, "A server process of a build that does not check the Legion fence may still serve, so the fence is not raised. The error names each such process.")
+	StaleEpoch     = both(contracts.StaleEpochCode, http.StatusConflict, "The Legion daemon's write names an epoch below its project's fence, or names none once the fence is above 0. The refusal holds for that epoch alone, so no Idempotency-Key keeps it.")
+	EpochNotRaised = both(contracts.EpochNotRaisedCode, http.StatusConflict, "The Legion daemon's write names an epoch above its project's fence: raise the fence to that epoch before the first write that names it.")
+	FenceBusy      = v2Only(contracts.FenceBusyCode, http.StatusServiceUnavailable, "A raise of a project's Legion fence waited past its bound for a lock that another transaction holds, such as a write of the project's daemon or another raise. The fence is not raised.")
 
 	RoleHoldersChanged = v2Only(contracts.RoleHoldersChangedCode, http.StatusConflict, "The write's expected_revision is not the revision of the issue's stored role-holder set, also where the write's holders are the stored ones. Nothing is stored.")
 )

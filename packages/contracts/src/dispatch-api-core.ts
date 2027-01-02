@@ -110,16 +110,6 @@ export const DISPATCH_SETTINGS = {
     field: "branch",
     noContentOnDelete: true,
   },
-  "spec-sources": {
-    scope: "project",
-    read: "/api/v2/projects/{key}/spec-sources",
-    list: "sources",
-    write: "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
-    shape: "source",
-    field: "branch",
-    sessionQuery: "unset",
-    noContentOnDelete: true,
-  },
   "new-issue": {
     scope: "deployment",
     read: "/api/v2/settings/new-issue",
@@ -361,7 +351,6 @@ export const ArchitectureSourceSchema = /* @__PURE__ */ lazySchema("Architecture
       project: z.string(),
       repo: z.string(),
       branch: z.string(),
-      enabled: z.boolean(),
       created_by: ActorSchema,
       created_at: z.string(),
       last_sync_at: z.string().nullable(),
@@ -397,7 +386,18 @@ export type ProjectDefaultAssigneeUpdatedEventPayload = z.output<
 
 export const ArchitectureSourceUpdatedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "ArchitectureSourceUpdatedEventPayloadSchema",
-  () => z.strictObject({ source: ArchitectureSourceSchema, deleted: z.boolean() }).readonly()
+  () =>
+    z
+      .strictObject({
+        source: z
+          .strictObject({
+            ...ArchitectureSourceSchema.unwrap().shape,
+            enabled: z.boolean().optional(),
+          })
+          .readonly(),
+        deleted: z.boolean(),
+      })
+      .readonly()
 );
 
 export type ArchitectureSourceUpdatedEventPayload = z.output<

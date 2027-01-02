@@ -318,86 +318,6 @@ begin
   return null;
 end $function$;
 
-create or replace function refs_decisions_forms_relay()
- returns trigger
- language plpgsql
- security definer set search_path = pg_catalog, public, pg_temp
-as $function$
-begin
-  insert into refs_decisions_forms_owed (kind, id)
-  select gone.kind, gone.id from gone
-  where exists (
-    select 1 from artifacts a where gone.kind = 'artifact' and a.id = gone.id
-    union all
-    select 1 from asks k where gone.kind = 'ask' and k.id = gone.id
-    union all
-    select 1 from comments c where gone.kind = 'comment' and c.id = gone.id
-  )
-  on conflict (kind, id) do nothing;
-  return null;
-end;
-$function$;
-
-create or replace function refs_result_forms_relay()
- returns trigger
- language plpgsql
- security definer set search_path = pg_catalog, public, pg_temp
-as $function$
-begin
-  insert into refs_result_forms_owed (kind, id)
-  select gone.kind, gone.id from gone
-  where exists (
-    select 1 from artifacts a where gone.kind = 'artifact' and a.id = gone.id
-    union all
-    select 1 from asks k where gone.kind = 'ask' and k.id = gone.id
-    union all
-    select 1 from comments c where gone.kind = 'comment' and c.id = gone.id
-  )
-  on conflict (kind, id) do nothing;
-  return null;
-end;
-$function$;
-
-create or replace function refs_store_forms_relay()
- returns trigger
- language plpgsql
- security definer set search_path = pg_catalog, public, pg_temp
-as $function$
-begin
-  insert into refs_store_forms_owed (kind, id)
-  select gone.kind, gone.id from gone
-  where exists (
-    select 1 from artifacts a where gone.kind = 'artifact' and a.id = gone.id
-    union all
-    select 1 from asks k where gone.kind = 'ask' and k.id = gone.id
-    union all
-    select 1 from comments c where gone.kind = 'comment' and c.id = gone.id
-  )
-  on conflict (kind, id) do nothing;
-  return null;
-end;
-$function$;
-
-create or replace function refs_one_source_relay()
- returns trigger
- language plpgsql
- security definer set search_path = pg_catalog, public, pg_temp
-as $function$
-begin
-  insert into refs_one_source_owed (kind, id)
-  select gone.kind, gone.id from gone
-  where exists (
-    select 1 from artifacts a where gone.kind = 'artifact' and a.id = gone.id
-    union all
-    select 1 from asks k where gone.kind = 'ask' and k.id = gone.id
-    union all
-    select 1 from comments c where gone.kind = 'comment' and c.id = gone.id
-  )
-  on conflict (kind, id) do nothing;
-  return null;
-end;
-$function$;
-
 create or replace function comment_list_mark_document(document uuid, spec_of text)
  returns void
  language plpgsql
@@ -530,7 +450,6 @@ drop function write_comment_of_message(), write_comment_history_of_message(), wr
 drop function dispatch_direct_message_keys(text), dispatch_message_search_keys(tsquery, text, integer);
 drop function if exists backlink_mark_message_block_refs();
 drop function if exists backlink_mark_message_blocks();
-drop function if exists refs_decisions_forms_owe_inserted_message_block_refs();
 drop function if exists refs_forms_owe_deleted_message_block_refs();
 drop function if exists user_agent_thread_dismissed_clear();
 drop function if exists messages_scope_marks();

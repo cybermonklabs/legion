@@ -323,14 +323,14 @@ func TestAWaitingHeadReplacesItsGiveWayRunWithinTheCheckWriteBudget(t *testing.T
 	r.h.Reconcile()
 
 	var spent int
-	if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts
+	if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts
 		where installation = 'installation:1' and attempted_at > $1`, now.Add(-time.Minute)).Scan(&spent); err != nil {
 		t.Fatal(err)
 	}
 	if spent >= mergewindow.CapWaitPostsPerMinute {
 		t.Fatalf("the read gap spent %d attempts of the minute, want fewer than %d", spent, mergewindow.CapWaitPostsPerMinute)
 	}
-	r.h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
+	r.h.Exec(`insert into check_run_post_attempts (installation, attempted_at)
 		select 'installation:1', $1 from generate_series(1, $2)`, now, mergewindow.CapWaitPostsPerMinute-spent)
 	r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
 	r.h.Exec(`update merge_window_repositories set read_at = $1`, now)
@@ -392,15 +392,15 @@ func TestAWaitReadsTheTitleGitHubShowsAfterALostTitleResponse(t *testing.T) {
 			r.h.Pass()
 			gaveWay := r.requireRun(t, "the read gap", head, "action_required", "Could not judge: GitHub not read since "+lastRead.Format(time.RFC3339))
 			if tc.giveWayOnGitHub {
-				r.h.Exec(`update merge_window_verdicts set title = $3 where repo = $1 and head_sha = $2`, mergewindowtest.Repo, head, waitTitle)
+				r.h.Exec(`update check_run_verdicts set title = $3 where repo = $1 and head_sha = $2`, mergewindowtest.Repo, head, waitTitle)
 			} else {
 				late := gaveWay
 				late.Method, late.Title, late.Summary = http.MethodPatch, waitTitle, waitSummary
 				r.h.GitHub.LandLatePatch(late)
 				r.requireRun(t, "the late title patch", head, "action_required", waitTitle)
 			}
-			r.h.Exec(`insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha, unresolved)
-				values ('installation:1', $1, $2, $3, true)`, now, mergewindowtest.Repo, head)
+			r.h.Exec(`insert into check_run_post_attempts (installation, attempted_at, repo, head_sha, check_name, unresolved)
+				values ('installation:1', $1, $2, $3, 'merge-window', true)`, now, mergewindowtest.Repo, head)
 			w.since()
 
 			r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}

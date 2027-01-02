@@ -91,7 +91,6 @@ ci_head_evidence duty | a number for each commit that rises with each new report
 ci_lane_controls event | each switching on and off of the tables that CI events fill
 ci_lane_covers duty | the commits whose CI was read whole after the tables that CI events fill were switched on
 ci_lane_head_holds duty | the commits whose CI is not yet trusted after the tables that CI events fill were switched on, and why
-ci_loss_interior_scan duty | how far a search for lost events inside a stream was | until no running build names it, then INFRA-10507 deletes it
 ci_loss_recovery duty | each search for reports that were lost in a gap, and how far it is
 ci_receipt_debts duty | each report of CI that Envoy took and that was not applied at once, and how far GitHub has been asked for it again
 ci_reconcile_passes event | each pass that reads at GitHub the CI of pull requests that the record of Envoy's listener lacks, with its cost and its end
@@ -119,7 +118,7 @@ comments text | the comments: what was written, where it stands and what it answ
 commit_holds observation | whether a merge contains a commit
 commit_pull_reads duty | when GitHub may next be asked which pull requests hold a commit
 component_depends link | which component of the architecture uses which other one
-component_facts duty | when each component of the architecture was made and last changed, with the digest that shows a change | until components holds its values, then INFRA-10507 deletes it | into components
+component_facts duty | when each component of the architecture was made and last changed, with the digest that shows a change | until no running build uses it, then INFRA-10507 deletes it | into components
 components node | the components of the architecture, with their text, their paths and the component above them
 core_outage_effects event | each report of the Legion daemon that a piece of undelivered work joined an outage, or that the outage ended
 core_outage_items node | each outage that the Legion daemon of a project reported, with the issue that was opened for it
@@ -274,10 +273,6 @@ merge_bot_outcomes judgement | how each pull request left GitHub's own merge que
 merge_bot_pull_request_claims observation | the issue that a pull request's body names, as the merge bot reads it | until one table holds the facts of a pull request, then INFRA-10506 deletes it
 merge_bot_queue_reads observation | each recent reading of GitHub's own merge queue, with its pull requests and groups
 merge_bot_run_causes judgement | why a CI run of a merge group failed, and which tests it names
-merge_bot_runner_event_failures duty | how often the merge bot's first runner failed on an event | until no running build names it, then INFRA-10507 deletes it
-merge_bot_runner_event_positions duty | how far the merge bot's first runner was in Envoy's stream | until no running build names it, then INFRA-10507 deletes it
-merge_bot_runner_events event | the events of CI runs that the merge bot's first runner applied, so that none is applied twice | until no running build names it, then INFRA-10507 deletes it
-merge_bot_runner_events_parked duty | the events that the merge bot's first runner could not apply | until no running build names it, then INFRA-10507 deletes it
 merge_bot_staging_cancels observation | each job of a test commit's CI run that was cancelled or gave no result, kept to count how often that happened
 merge_bot_staging_claims duty | the merge bot's place in building test commits, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_staging_left event | each pull request that left a test commit, or that a group left out because it comes from a fork, and why
@@ -343,7 +338,6 @@ project_privacy_acks duty | the answer of each store to a project's change to pr
 project_privacy_preparations duty | each asked change of a project to private, and how far it is
 project_rank_orders setting | by which rule the issues of a project are put into their delivery order
 project_repository_ids observation | which repository at GitHub a project meant by a name, also when the name is used again
-project_role_holder_marks duty | the projects that had role holders when the table was made, which no build writes or reads now | until a drop that also locks projects, then INFRA-10507 deletes it
 projects node | the projects: name, owner, who may see it, and the next issue number
 pull_request_closes duty | each closing of a pull request that a rule asks for because of its issue's state, and how far it is
 pull_request_commit_read_heads observation | the pull requests that are known only from a reading of one commit, so that nobody trusts whose they are
@@ -387,7 +381,6 @@ refs_result_forms_owed duty | the texts that are read again in case they hold a 
 refs_store_forms_owed duty | the texts that are read again in case they hold a link to a risk, a constraint or a lens | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 related_checks event | each search for items like a new issue, question or decision block, with the words that it used, its time and how many it found
 release_pass_receipts duty | which one-time passes of a release are done, and by which build
-repo_projects setting | which project a repository belonged to, as a person once set it | until a drop that also locks projects, then INFRA-10507 deletes it
 repository_default_branch_read_retries duty | when a repository may next be asked for its default branch
 repository_default_branches observation | the default branch of a repository
 request_invocation_steps link | the repeat keys that the steps of a self-named run of a command got
@@ -409,9 +402,9 @@ search_items_queue duty | the items whose search text has to be made again
 search_items_unwritten duty | the items whose words the index still has only in its memory
 search_opened_hits event | which result of a search somebody opened
 search_records event | each search that somebody made: the words, the filters and what came back
-search_term_queue duty | each change of an item's text, with the words before it, that the count of words of every ten minutes has not taken in | until the ranking reads search_word_counts alone, then INFRA-10507 deletes it
-search_term_stats view | how many items of a project hold a word, counted every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until the ranking reads search_word_counts alone, then INFRA-10507 deletes it | into search_word_counts
-search_term_totals view | how many items a project has in the count of every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until the ranking reads search_word_projects alone, then INFRA-10507 deletes it | into search_word_projects
+search_term_queue duty | each change of an item's text, with the words before it, that an older build's count of words has not taken in | until no running build names it, then INFRA-10507 deletes it
+search_term_stats view | how many items of a project hold a word, in the last count of an older build | from issues, document_search, artifacts, comments, asks, messages | until no running build names it, then INFRA-10507 deletes it | into search_word_counts
+search_term_totals view | how many items a project has in the last count of an older build | from issues, document_search, artifacts, comments, asks, messages | until no running build names it, then INFRA-10507 deletes it | into search_word_projects
 search_text_versions view | each text that an issue, comment, message or question has had, the present one included, for a search of what was true at a time | from events, issues, comments, messages, artifacts, artifact_versions, post_body_history, comment_blocks, comment_block_texts
 search_text_versions_fill duty | how far in the event log the earlier texts for the search are, and by which rules
 search_text_versions_spec view | whether the search words of the specification for an earlier text of an issue are stored with that text or are read from the document's version | from artifact_versions, search_text_versions
@@ -427,14 +420,14 @@ search_upkeep_window_slots duty | a row for each hash number of an item, which e
 search_word_counts view | how many items of a project hold a word | from search_items
 search_word_projects view | how many items each project has in the word search, and how far their listing is | from search_items
 server_build_announcements event | each build that all running server processes came to serve, as told to its clients
-server_process_excerpts_owed_by_document actor | the processes that take owed excerpts by document | until server_processes says it, then INFRA-10507 deletes it | into server_processes
-server_process_fence_protocols actor | which form of the daemon's fence a process obeys | until server_processes says it, then INFRA-10507 deletes it | into server_processes
-server_process_keyword_spec_vectors actor | which form of the specification's words a process reads | until server_processes says it, then INFRA-10507 deletes it | into server_processes
-server_process_mergeable_barriers actor | before which time a reading of whether a pull request can merge is too old for a process | until server_processes says it, then INFRA-10507 deletes it | into server_processes
-server_process_rank_lock_order actor | in which order a process locks the ranks of issues | until server_processes says it, then INFRA-10507 deletes it | into server_processes
+server_process_excerpts_owed_by_document actor | the processes that take owed excerpts by document | until no running build names it, then INFRA-10507 deletes it
+server_process_fence_protocols actor | which form of the daemon's fence a process obeys | until no running build names it, then INFRA-10507 deletes it
+server_process_keyword_spec_vectors actor | which form of the specification's words a process reads | until no running build names it, then INFRA-10507 deletes it
+server_process_mergeable_barriers actor | before which time a reading of whether a pull request can merge is too old for a process | until no running build names it, then INFRA-10507 deletes it
+server_process_rank_lock_order actor | in which order a process locks the ranks of issues | until no running build names it, then INFRA-10507 deletes it
 server_process_search_upkeep actor | the processes that know the new upkeep of the search | until server_processes says it, then INFRA-10507 deletes it | into server_processes
 server_process_session_recording actor | whether a process records each use of an agent session | until server_processes says it, then INFRA-10507 deletes it | into server_processes
-server_process_version_forms actor | which short forms of older versions a process can read | until server_processes says it, then INFRA-10507 deletes it | into server_processes
+server_process_version_forms actor | which short forms of older versions a process can read | until no running build names it, then INFRA-10507 deletes it
 server_processes actor | the server processes that run: build, start, last sign of life and what each can do
 session_history_complete duty | from which time on every person who used a session was recorded | until no running build reads it, then INFRA-10019 deletes it
 session_moves duty | each move of a session from one machine to another that is reserved or done

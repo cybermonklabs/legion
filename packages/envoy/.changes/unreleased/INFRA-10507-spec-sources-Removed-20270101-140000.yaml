@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves the spec sources of a project: no project had one, and nothing read them. No route takes the place of these six:
+  - `GET /api/v1/projects/{key}/spec-sources`, and `PUT` and `DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}`, answer `410 API_V1_ENDED`.
+  - `GET /api/v2/projects/{key}/spec-sources`, and `PUT` and `DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}`, answer `410 API_ROUTE_ENDED`.
+
+  The event log still answers each `settings.spec_source.updated` that it holds, and the table `spec_sources` stays.
+time: 2027-01-01T14:00:00Z
+custom:
+  Issue: INFRA-10507

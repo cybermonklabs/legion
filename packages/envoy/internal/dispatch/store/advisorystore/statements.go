@@ -31,13 +31,11 @@ const (
 	SessionFirstUseNamespace       int32 = 0x53455353
 	// SourceValueNamespace, "SEST" in ASCII, is the first key of the lock on a value by which rows find
 	// a parent (SourceValue).
-	SourceValueNamespace     int32 = 0x53455354
-	FenceGateNamespace       int32 = 0x46454E43
-	FenceActivationNamespace int32 = 0x46454E41
-	FenceActivationKey       int32 = 0
-	SessionOwnerName               = "dispatch-session-owner"
-	SessionTieName                 = "dispatch-session-tie"
-	DashboardAssetsName            = "dispatch-dashboard-assets"
+	SourceValueNamespace int32 = 0x53455354
+	FenceGateNamespace   int32 = 0x46454E43
+	SessionOwnerName           = "dispatch-session-owner"
+	SessionTieName             = "dispatch-session-tie"
+	DashboardAssetsName        = "dispatch-dashboard-assets"
 )
 
 const (
@@ -63,12 +61,6 @@ const (
 	agentArtifactsTry           = `select pg_try_advisory_xact_lock(hashtext('agent-artifacts:' || $1))`
 	projectIssueDependenciesSQL = `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
-	`
-	deploymentIssueDependenciesSQL = `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`
-	deploymentIssueDependenciesShared = `
-		select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`
 	issueRankSQL  = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
 	issueRanksTry = `with recursive keys as (
@@ -219,7 +211,6 @@ const (
 	sessionFirstUseSQL     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	sessionFirstUsesTry    = `pg_try_advisory_xact_lock(1397052243, hashtext(named.session))`
 	searchUpkeepRecountTry = `select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount'))`
-	fenceActivationShared  = `select pg_advisory_xact_lock_shared($1, $2)`
 	fenceGateExclusive     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	fenceGateIfWrote       = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))
 		where txid_current_if_assigned() is not null and current_setting('transaction_isolation') = 'read committed'`

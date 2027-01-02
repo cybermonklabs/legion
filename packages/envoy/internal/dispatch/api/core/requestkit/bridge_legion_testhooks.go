@@ -21,8 +21,6 @@ var ParseLegionEpochForTest = ParseLegionEpoch
 
 const RaiseOutcomeBusyForTest = raiseOutcomeBusy
 
-const RaiseOutcomeNotCheckedForTest = raiseOutcomeNotChecked
-
 const RaiseOutcomeRaisedForTest = raiseOutcomeRaised
 
 const RaiseOutcomeUnchangedForTest = raiseOutcomeUnchanged
