@@ -16,6 +16,7 @@
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi] [--attribute-spend]
 #                 [--listener-cpu 2] [--listener-memory 3Gi] [--dispatch-listener-cpu 500m] [--dispatch-listener-memory 1Gi]
 #                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--migrate-deadline 4500] [--bus-allow-batched]
+#                 [--unindexed-documents N]
 #                 [--outbox-lane-window N] [--dispatch-env NAME=VALUE]... [--production-env NAME=VALUE]...
 #                 [--dispatch-cpu 16] [--layout all [--dispatch-replicas 1]
 #                  | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
@@ -129,8 +130,16 @@
 #       times, exit status, failed step and SQLSTATE, and its release passes' times and rows.
 #       Only then does it scale the build's servers, which run
 #       with DISPATCH_MIGRATE_STEP=on and readiness on /readyz, and wait for them on /readyz,
-#       stopping with /readyz's answer when they are not ready within 900 s. One line of its log
+#       stopping with /readyz's answer when they are not ready within 2700 s. One line of its log
 #       then gives the Job's completionTime beside each server pod's startTime. The Job stays until down.
+#       --unindexed-documents N (a whole number, 0 or more; up, copy, start, tenfold, prepare, shape
+#       and failover take it, and refuse any other value by name before anything is created) is how
+#       many of the copy's documents no server can ever index, so that loadgen seed-finish ends its
+#       waits for the block index and the reference forms at that count (its -unindexed-documents).
+#       A wait that stands still names the count. state.json keeps it (unindexed_documents), so every
+#       later command of the run uses it until another gives the flag; without it a copy of a seed
+#       takes the seed's own number in prepare and shape, and any other copy none. Beside a seed's
+#       own number only that number is taken.
 #       --migrate-deadline SECONDS (60 to 86400, default 4500; up, step, series, soak, redeploy,
 #       rollout, copy, replay-mix, replay-prepare, replay, open-docs, all, start and tenfold take it,
 #       and refuse any other value by name before anything is created) is the activeDeadlineSeconds
@@ -156,7 +165,12 @@
 #       boot and waited for on /healthz. replay-mix probes the image of each --fleet build and of the
 #       --rollback-after-ddl build for itself, and starts each so too. --no-migrate-job runs no Job
 #       for an image that carries it, so its servers start on the database as it is: the negative
-#       control of c-copy-migrate.
+#       control of c-copy-migrate. Such a server waits on /readyz for the receipts of its own build in
+#       release_pass_receipts, which only the build's migrate step writes and a scrub empties. So each
+#       start and roll under the flag first reads that table, and stops before any of the build's
+#       servers starts where the table holds no receipt of the build's commit, or where the read
+#       fails. Leave the flag out then: the migrate step writes the receipts even when no migration is
+#       owed. A database without the table, an older build's, stops no start here.
 #       The version pass: each Dispatch server and migrate Job of a build that lists
 #       DISPATCH_VERSION_PASS gets it off, as production sets it, whatever the run's mix.
 #       The final metrics line: the same probe's settings decide DISPATCH_FINAL_METRICS_LOG=1, with
@@ -462,6 +476,7 @@
 #                   [--multiple M | --baseline-documents N --baseline-comments N --baseline-asks N]
 #                   [--recovery-point RFC3339-UTC [--build-start RFC3339-UTC]] [--resume] [--mix FILE]
 #                   [--title-check-accept LIST] [--index-allowance DURATION] [--migrate-image REF@sha256:DIGEST]
+#                   [--unindexed-documents N]
 #                   [--accept-private-projects FILE --accept-private-reason TEXT]
 #       Makes production's data at a multiple on the run's database -- the copy's Postgres pod,
 #       which restore loaded, or the database outside the pod that up named -- and ranks both the
@@ -1063,7 +1078,7 @@
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
 #   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
-#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --outbox-lane-window,
+#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --outbox-lane-window, --unindexed-documents,
 #                  --merge-window-sample, --merge-window-no-record, --mix and --db-empty> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
@@ -1082,6 +1097,7 @@
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
 #   cluster.sh start --namespace NS --reuse-copy copy.json --private-projects none --public-projects FILE
+#                    [--unindexed-documents N]
 #       Brings a finished copy's Dispatch up again without copying: it guards the target (the
 #       copy's own guard), checks that copy.json's copy-id is a complete copy in the run's
 #       database's public.loadtest_copy_progress (loadgen copy -check-complete, which refuses a
@@ -2160,7 +2176,8 @@
 #       alone, and the command cluster.sh <args...> in
 #       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with the --image as LOADTEST_IMAGE, whose
 #       loadgen server-log keeps each server's log in its pod, with LOADTEST_LOG_RUN
-#       (i<4 digits>-<number>), which each command that starts a copy requires, as --log-run, and
+#       (i<4 digits>-<number>), which each command that starts a copy requires and without which
+#       run-job prints no manifest of one, as --log-run, and
 #       with LOADTEST_JOB_DEADLINE_SECONDS=N: in such
 #       a Job, tenfold, all and up give the runner's Job and the restore's Job that deadline in place
 #       of their own 12 and 24 hours, since the restore, the copy and the replay all run while the
@@ -2422,7 +2439,7 @@
 # envoy-dispatch migrate), final_metrics_log (whether its envoy-dispatch settings lists
 # DISPATCH_FINAL_METRICS_LOG), settings_table (the names its envoy-dispatch settings lists, null
 # for a build with no settings subcommand), migrate_job (false under --no-migrate-job), outbox_lane_window
-# (up --outbox-lane-window's N, else null), listener_cpu, listener_memory, dispatch_listener_cpu and
+# (up --outbox-lane-window's N, else null), unindexed_documents (--unindexed-documents' N, else null), listener_cpu, listener_memory, dispatch_listener_cpu and
 # dispatch_listener_memory (the listeners' sizes), access_accounts (true once a mix needs
 # DISPATCH_ACCESS_ACCOUNTS, up's help), seed_image (tenfold
 # --seed-image's build, else null), stub_chat (the answerer's stand-in's answer time, as loadgen
@@ -3409,6 +3426,8 @@ parse() {
   local deadline=${OPT[migrate-deadline]:-}
   [ -z "$deadline" ] || { [[ $deadline =~ ^[1-9][0-9]{1,4}$ ]] && ((deadline >= MIGRATE_DEADLINE_MIN_SECONDS && deadline <= MIGRATE_DEADLINE_MAX_SECONDS)); } ||
     die "$CMD: --migrate-deadline '$deadline' is not a whole number of seconds from $MIGRATE_DEADLINE_MIN_SECONDS to $MIGRATE_DEADLINE_MAX_SECONDS: the activeDeadlineSeconds of the migrate Job and the rank Job"
+  [[ ${OPT[unindexed-documents]-0} =~ ^(0|[1-9][0-9]{0,8})$ ]] ||
+    die "$CMD: --unindexed-documents '${OPT[unindexed-documents]}' is not a whole number, 0 or more: how many of the copy's documents no server can ever index"
   accept_private_check
 }
 
@@ -3933,10 +3952,18 @@ use_run() {
   [ "$(jq -r .namespace "$STATE")" = "$NS" ] || die "run $run is in namespace $(jq -r .namespace "$STATE"), not $NS"
   pid_ns_check
   register_command
+  unindexed_documents_keep
   [ -n "${OPT[migrate-deadline]:-}" ] || return 0
   # shellcheck disable=SC2016 # $s is jq's variable
   state_set '.migrate_deadline_seconds = ($s | tonumber)' --arg s "${OPT[migrate-deadline]}"
   note "migrate step: the migrate Job and the rank Job of run $RUN have activeDeadlineSeconds ${OPT[migrate-deadline]} from now on (--migrate-deadline), and this run waits for each $MIGRATE_WAIT_SLACK_SECONDS s more"
+}
+
+unindexed_documents_keep() {
+  [ -n "${OPT[unindexed-documents]:-}" ] && [ -z "${LOADTEST_TENFOLD_STEP:-}" ] || return 0
+  # shellcheck disable=SC2016 # $n is jq's variable
+  state_set '.unindexed_documents = ($n | tonumber)' --arg n "${OPT[unindexed-documents]}"
+  note "seed-finish: from now on the waits of run $RUN for the block index and the reference forms end at ${OPT[unindexed-documents]} documents (--unindexed-documents)"
 }
 
 pid_ns() { readlink /proc/self/ns/pid 2>/dev/null || true; }
@@ -5374,7 +5401,7 @@ dispatch_start() {
     if state_is '.migrate_job != false'; then
       migrate_job_run "${P}dispatch" || die "$MIGRATE_ERROR"
     else
-      note "migrate step: up --no-migrate-job, so no migrate Job runs and the build's servers start on the database as it is"
+      migrate_job_skipped dispatch "the build's servers" || die "$MIGRATE_ERROR"
     fi
     if copy_image_migrated dispatch; then copy_resume_fill; fi
     for line in "${lines[@]}"; do dispatch_scale_ready "${line% *}" "${line#* }"; done
@@ -5557,6 +5584,26 @@ migrate_job_run() {
     fi
     migrate_job_one "migrate-$job-$name" "$name" "$left" "$@" "${image[@]}" || return 1
   done
+}
+
+migrate_job_skipped() {
+  local db=$1 servers=$2 commit=${3:-} read=psql_at table="" held="" rc=0
+  MIGRATE_ERROR=""
+  [ -n "$commit" ] || commit=$(state .dispatch_commit) || die "migrate step: reading the run's commit from state.json failed"
+  note "migrate step: up --no-migrate-job, so no migrate Job runs and $servers start on the database as it is"
+  if state_is '.database == "cloudsql"'; then
+    sql_pod_up "migrate step: the build's receipts"
+    read=sql_pod_read
+  fi
+  table=$("$read" "$db" "select to_regclass('public.release_pass_receipts') is not null") || rc=$?
+  [ "$rc$table" != 0t ] || held=$("$read" "$db" "select exists (select from public.release_pass_receipts where build = '$commit')") || rc=$?
+  [ "$read" = psql_at ] || restore_delete
+  case $rc$table$held in
+    0f | 0tt) return 0 ;;
+    0tf) MIGRATE_ERROR="no server started, since release_pass_receipts of database $db holds no receipt of the build $commit, and $servers would wait on /readyz for one that nothing writes. Leave out --no-migrate-job: the build's migrate step writes its receipts, even when no migration is owed" ;;
+    *) MIGRATE_ERROR="no server started, since reading release_pass_receipts of database $db for the build $commit failed (exit $rc, answer '$table$held'; what it said is $(message_place)), so whether $servers can become ready under --no-migrate-job is not known" ;;
+  esac
+  return 1
 }
 
 migrate_job_one() {
@@ -5783,7 +5830,7 @@ rollout_json() {
 }
 
 dispatch_rollout() {
-  local commit=$1 image=$2 record=$3 builds old_image old_commit order i
+  local commit=$1 image=$2 record=$3 builds old_image old_commit order i stopped=""
   old_image=$(state .images.dispatch) || die "the roll to $image: reading the run's image from state.json failed"
   old_commit=$(state .dispatch_commit) || die "the roll to $image: reading the run's commit from state.json failed"
   # shellcheck disable=SC2016 # $a, $ac, $b and $bc are jq's variables
@@ -5793,8 +5840,13 @@ dispatch_rollout() {
   migrate_probe_result "$image"
   rollout_watch_start "$record.pods"
   MIGRATE_JOB=null
-  if "$MIGRATE_CARRIES" && state_is '.migrate_job != false'; then
-    if ! migrate_job_run "${P}dispatch" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on "DISPATCH_FINAL_METRICS_LOG=$FINAL_METRICS_LOG" "${PROBE_VALUES[@]}"; then
+  if "$MIGRATE_CARRIES"; then
+    if state_is '.migrate_job != false'; then
+      migrate_job_run "${P}dispatch" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on "DISPATCH_FINAL_METRICS_LOG=$FINAL_METRICS_LOG" "${PROBE_VALUES[@]}" || stopped=1
+    else
+      migrate_job_skipped dispatch "the servers of $commit" "$commit" || stopped=1
+    fi
+    if [ -n "$stopped" ]; then
       rollout_watch_stop "$record.pods"
       rm -f -- "$record.pods" || note "the roll to $image: removing the pod listings $record.pods failed"
       return 1
@@ -6463,11 +6515,26 @@ copy_detached() {
 SEED_UNINDEXED_DOCUMENTS=4
 
 seed_finish_script() {
-  local unindexed="" work=" -skip-tree-fill"
-  [ -z "$SEED_MANIFEST" ] && [ "$SHAPE_COPY_SOURCE_KIND" != seed ] || unindexed=" -unindexed-documents $SEED_UNINDEXED_DOCUMENTS"
+  local unindexed work=" -skip-tree-fill"
+  unindexed=$(state '.unindexed_documents // empty')
+  [ -z "$SEED_MANIFEST" ] && [ "$SHAPE_COPY_SOURCE_KIND" != seed ] || unindexed=$SEED_UNINDEXED_DOCUMENTS
+  unindexed=${unindexed:+ -unindexed-documents $unindexed}
   # shellcheck disable=SC2016 # $f is the runner's sh variable
   if copy_image_migrated dispatch || state_is '.copy_image_migrated // false'; then work=" -image-migrated"; fi
   printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f"%s%s -timeout %s\n' "$1" "$COPY_DSN_ENV_PREFIX" "$unindexed" "$work" "$SEED_FINISH_TIMEOUT"
+}
+
+seed_unindexed_fits() {
+  [ "${OPT[unindexed-documents]:-$1}" = "$1" ] ||
+    die "$CMD: --unindexed-documents ${OPT[unindexed-documents]} beside the seed of $2, whose own number is $1: give that number or leave the option out"
+}
+
+reuse_unindexed_fits() {
+  local number
+  # shellcheck disable=SC2016 # $n is jq's variable
+  number=$(jq -r --arg n "$SEED_UNINDEXED_DOCUMENTS" '.source | objects | select(.kind == "seed") | .unindexed_documents // $n' "$1") ||
+    die "$CMD: '$1' is not a copy.json"
+  [ -z "$number" ] || seed_unindexed_fits "$number" "'$1'"
 }
 
 # A prepare bounds each wait of its seed-finishes by --graph-build-timeout; a plain copy has no such flag.
@@ -6650,8 +6717,12 @@ copy_run() {
     copy_guard copy ", so dispatch-rank was not applied; its message is in the private log named above" "$COPY_RANK_DB"
     pg_parameters_unlogged "$COPY_RANK_DB"
     note "copy: ranking the source through dispatch-rank (loadgen copy -rank -rank-side clone)"
-    if [ "$(state '.migrate_step // false')" = true ] && [ "$(state '.migrate_job != false')" = true ]; then
-      migrate_job_run "${P}dispatch-rank" "${RANK_VALUES[@]:1}" || die "copy: $MIGRATE_ERROR"
+    if state_is '.migrate_step // false'; then
+      if state_is '.migrate_job != false'; then
+        migrate_job_run "${P}dispatch-rank" "${RANK_VALUES[@]:1}" || die "copy: $MIGRATE_ERROR"
+      else
+        migrate_job_skipped "$COPY_RANK_DB" "the ranking's servers" || die "copy: $MIGRATE_ERROR"
+      fi
     fi
     RANK_DISPATCH_UP=1
     apply_dispatch_rank
@@ -8582,8 +8653,12 @@ replay_prepare_start_dispatch() {
   local seconds=$1
   copy_is_ours "deployment ${P}dispatch" ||
     die "refusing to scale deployment ${P}dispatch to 1 in $NS: the lock does not give this run that deployment (above), and scaling it would start or stop another run's copy under it"
-  if state_is '.migrate_step // false' && state_is '.migrate_job != false'; then
-    migrate_job_run "${P}dispatch" || die "replay-prepare: $MIGRATE_ERROR"
+  if state_is '.migrate_step // false'; then
+    if state_is '.migrate_job != false'; then
+      migrate_job_run "${P}dispatch" || die "replay-prepare: $MIGRATE_ERROR"
+    else
+      migrate_job_skipped dispatch "the build's servers" || die "replay-prepare: $MIGRATE_ERROR"
+    fi
   fi
   copy_server_change dispatch "" 1 kube scale deployment "${P}dispatch" --replicas 1 >/dev/null ||
     die "kubectl could not scale deployment ${P}dispatch to 1"
@@ -9048,7 +9123,7 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout dispatch-replicas api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline unindexed-documents file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers production-tables stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup"
@@ -9369,7 +9444,7 @@ up_run() {
     --arg layout "$LAYOUT" --argjson deployments "$LAYOUT_DEPLOYMENTS" --argjson grace "$grace" --argjson prestop "$prestop" \
     --arg no_migrate_job "${OPT[no-migrate-job]:-}" --arg seed_image "${OPT[seed-image]:-}" --arg bus_allow_batched "${OPT[bus-allow-batched]:-}" \
     --argjson dispatch_env "$DISPATCH_ENV_JSON" --argjson migrate_deadline "${OPT[migrate-deadline]:-$MIGRATE_DEADLINE_SECONDS}" \
-    --arg outbox_lane_window "$lane_window" \
+    --arg outbox_lane_window "$lane_window" --argjson unindexed "${OPT[unindexed-documents]:-null}" \
     --arg csh "${CS_HOST:-}" --arg csp "${CS_PORT:-}" --arg csi "${CS_INSTANCE:-}" --arg csl "${CS_LOGIN_SECRET:-}" \
     --arg csa "${CS_PROD_ADDRESS:-}" --arg csx "${CS_INSTANCE_PREFIX:-}" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" --arg loadgen "$LOADTEST_IMAGE" --arg log_run "$LOADTEST_LOG_RUN" \
@@ -9390,6 +9465,7 @@ up_run() {
       layout: $layout, deployments: $deployments, dispatch_env: $dispatch_env, grace_seconds: $grace, prestop_seconds: $prestop,
       migrate_job: ($no_migrate_job == ""), migrate_deadline_seconds: $migrate_deadline, migrate_step: null, seed_image: (if $seed_image == "" then null else $seed_image end),
       bus_allow_batched: ($bus_allow_batched != ""), outbox_lane_window: (if $outbox_lane_window == "" then null else ($outbox_lane_window | tonumber) end),
+      unindexed_documents: $unindexed,
       stub_chat: $chat_answers.chat, stub_model_gateway: $chat_answers.model_gateway, stub_broker: $broker_answer,
       stub_merge_window: (if $stub_merge_window == "" then null else ($stub_merge_window | fromjson) end),
       stub_identity: $identity_answer,
@@ -10276,7 +10352,7 @@ copy_migrate_first() {
 }
 
 cmd_copy() {
-  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects public-projects recovery-point build-start mix migrate-deadline migrate-image title-check-accept index-allowance" "resume" "$@"
+  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects public-projects recovery-point build-start mix migrate-deadline migrate-image title-check-accept index-allowance unindexed-documents" "resume" "$@"
   positional 0 "no positional arguments"
   local resume=false snapshot build_start mix=${OPT[mix]:-} write_from="" write_to=""
   [ -z "${OPT[resume]:-}" ] || resume=true
@@ -11255,7 +11331,7 @@ apply_dispatch_fleet() {
 }
 
 replay_fleet_build_up() {
-  local name=$1 d=$2 image=$3 n=$4
+  local name=$1 d=$2 image=$3 n=$4 commit=$5
   migrate_probe_start "$image"
   migrate_probe_result "$image"
   if "$MIGRATE_CARRIES"; then
@@ -11263,7 +11339,8 @@ replay_fleet_build_up() {
       migrate_job_run "$d" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on "DISPATCH_FINAL_METRICS_LOG=$FINAL_METRICS_LOG" "${PROBE_VALUES[@]}" ||
         die "replay-mix $name: --fleet stopped the run, since no server of the build $d may start: $MIGRATE_ERROR"
     else
-      note "migrate step: up --no-migrate-job, so no migrate Job runs and the build $d's servers start on the database as it is"
+      migrate_job_skipped dispatch "the build $d's servers" "$commit" ||
+        die "replay-mix $name: --fleet stopped the run, since no server of the build $d may start: $MIGRATE_ERROR"
     fi
     apply_dispatch_fleet "$d" "$image" on /readyz
     dispatch_scale_ready "$d" "$n"
@@ -11280,7 +11357,7 @@ replay_mix_fleet_up() {
   while read -r sha n; do
     d=$(replay_fleet_deployment "$sha")
     image=$(image_for_commit "$sha")
-    replay_fleet_build_up "$name" "$d" "$image" "$n"
+    replay_fleet_build_up "$name" "$d" "$image" "$n" "$sha"
     "$MIGRATE_CARRIES" || healthz=true
     deployments+=("$d")
     note "replay-mix $name: --fleet: build $d is the image $image (commit $sha) at $n replica(s)"
@@ -12039,7 +12116,8 @@ replay_rollback_after_ddl() {
       migrate_job_run "${P}dispatch" "ENVOY_IMAGE=$image" DISPATCH_MIGRATE_STEP=on "DISPATCH_FINAL_METRICS_LOG=$FINAL_METRICS_LOG" "${PROBE_VALUES[@]}" ||
         die "replay-mix $name: --rollback-after-ddl stopped the run, since no server of $commit may start: $MIGRATE_ERROR"
     else
-      note "migrate step: up --no-migrate-job, so no migrate Job runs and the servers of $commit start on the database as it is"
+      migrate_job_skipped dispatch "the servers of $commit" "$commit" ||
+        die "replay-mix $name: --rollback-after-ddl stopped the run, since no server of $commit may start: $MIGRATE_ERROR"
     fi
   fi
   copy_is_ours "deployment ${P}dispatch" ||
@@ -12497,6 +12575,14 @@ run_job_public_check() {
   [ -z "$needs$file" ] || public_projects_check "run-job: $cmd" "$file" "$copy" "$instance"
 }
 
+run_job_log_run_check() {
+  local needs=""
+  case $1 in up | all | tenfold | prepare | derive | calibrate | shape | failover) needs=1 ;; esac
+  [[ " $* " != *" --take-over "* && " $* " != *" --print-requests "* ]] || needs=""
+  [ -z "$needs${LOADTEST_LOG_RUN:-}" ] || valid log_run "${LOADTEST_LOG_RUN:-}" ||
+    die "run-job: LOADTEST_LOG_RUN '${LOADTEST_LOG_RUN:-}' is not i<4 digits>-<number>: the run that the servers' lines name"
+}
+
 run_job_file_search_check() {
   local i record="" ready="" waits="" base=""
   case $1 in tenfold | shape | failover | prepare) ;; *) return 0 ;; esac
@@ -12549,6 +12635,7 @@ cmd_run_job() {
   fi
   valid issue "${LEGION_ISSUE:-}" ||
     die "run-job: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the Job carries it so up's lock names it (a Legion pod sets LEGION_ISSUE)"
+  run_job_log_run_check "${inner[@]}"
   local mountdir=/etc/loadtest-run-job secretname=$name-files
   local -a rewritten=("${inner[@]}") found_flags=() found_files=() found_paths=()
   local i flag f size path total=0 sizes="" key n sample_loadgen="" caller_exit_trap="" ci_check factor by_agents="" reading readings_seen=" "
@@ -12636,10 +12723,7 @@ cmd_run_job() {
   done
   run_job_public_check "${inner[@]}"
   run_job_file_search_check "${inner[@]}"
-  if [ -n "${LOADTEST_LOG_RUN:-}" ]; then
-    valid log_run "$LOADTEST_LOG_RUN" || die "run-job: LOADTEST_LOG_RUN '$LOADTEST_LOG_RUN' is not i<4 digits>-<number>: the run that the servers' lines name"
-    rewritten+=(--log-run "$LOADTEST_LOG_RUN")
-  fi
+  [ -z "${LOADTEST_LOG_RUN:-}" ] || rewritten+=(--log-run "$LOADTEST_LOG_RUN")
   ((total <= 1048576)) ||
     die "run-job: the files the cluster.sh args name are $total bytes together ($sizes), over the 1 MiB (1048576 bytes) Kubernetes holds one Secret's data to; they cannot be carried in the Job's Secret"
   runjob_listeners_check "${inner[@]}"
@@ -12732,11 +12816,12 @@ cmd_run_job() {
 }
 
 cmd_start() {
-  parse "namespace run reuse-copy private-projects public-projects migrate-deadline" "" "$@"
+  parse "namespace run reuse-copy private-projects public-projects migrate-deadline unindexed-documents" "" "$@"
   positional 0 "no positional arguments"
   local file=${OPT[reuse-copy]:-}
   [ -n "$file" ] || die "start: --reuse-copy <copy.json> is required: the finished copy's copy.json"
   [ -f "$file" ] || die "start: --reuse-copy '$file' is not a file"
+  reuse_unindexed_fits "$file"
   private_projects_check start
   use_run
   require_own_issuer
@@ -12929,6 +13014,7 @@ cmd_tenfold() {
   file_search_fits tenfold "$(given_settings)" "$reuse"
   [ -z "$reuse" ] || record=$reuse record_words="--reuse-copy '$reuse'"
   if [ -n "$record" ]; then
+    reuse_unindexed_fits "$record"
     if [ -n "${OPT[background-multiple]:-}" ]; then
       copy_multiple=$(jq -er '.multiple | numbers' "$record") ||
         die "tenfold: $record_words records no multiple, which --background-multiple is held to"

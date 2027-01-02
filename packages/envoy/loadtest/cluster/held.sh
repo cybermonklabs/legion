@@ -814,6 +814,7 @@ held_take_over() {
       | .migrate_jobs[]?.log_lost = true' \
     --arg p "$HOLDER_POD" --arg n "$(pid_ns)" --argjson s "$runner_seconds" --arg i "${OPT[github-fake-image]:-}"
   register_command
+  unindexed_documents_keep
   install -m 755 -- "$loadgen_src" "$LOADGEN" || die "tenfold: --take-over $run: copying this image's loadgen $loadgen_src failed"
   install -m 755 -- "${LOADTEST_CLUSTER_FIXTUREBUCKETS:-$INCLUSTER_FIXTUREBUCKETS}" "$FIXTUREBUCKETS" ||
     die "tenfold: --take-over $run: copying this image's fixturebuckets failed"

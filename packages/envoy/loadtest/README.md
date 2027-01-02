@@ -265,7 +265,8 @@ When present, every Dispatch start (`up`, step reset, `copy`, `start --reuse-cop
 On a copy of production `loadgen warm-migrate` runs before that Job, for at most 1,800 s, and reads the rows that migrate looks up into the copy's memory; the Job runs whatever its result.
 It does not run for `replay-mix --rollout-at`, whose Job runs while the replay measures the database.
 A failed Job stops the command and logs to `logs/migrate-<deployment>.log`.
-Builds without `migrate` migrate at boot and wait for `/healthz`; `up --no-migrate-job` skips the Job.
+Builds without `migrate` migrate at boot and wait for `/healthz`.
+`up --no-migrate-job` skips the Job, and then each of these starts and rolls refuses a database whose `release_pass_receipts` holds no receipt of the build's commit, as after a scrub: its servers would never be ready, and only the migrate step writes the receipts.
 
 **The layout.**
 `up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-replicas`, `--api-cpu`, `--api-memory`, `--api-pools DISPATCH_POOL_SIZE_SHARED=48,...`, and `--worker-*`), saved in *state.json*.
@@ -582,7 +583,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 
 2. Set `mix_file` to the mix JSON and export `LEGION_ISSUE` for the lock.
    Pin Job, Dispatch, listener and any `--nats-image` images by digest.
-   `run-job` prints `tenfold`'s manifest.
+   `run-job` prints `tenfold`'s manifest, and refuses to without `LOADTEST_LOG_RUN` (`i<4 digits>-<number>`), the run that the servers' log lines name.
    Its Secret holds local inputs and stand-in sample fields that `loadgen sample-filter` keeps and the stand-in reads.
    The mix, the list of public projects and others of these files name projects, and the printed manifest holds them: write it under `umask 077`, and put it into no comment and no log.
    Submit it with `kubectl create -f`: `kubectl apply` also copies the object into an annotation, which a day's mix takes past 256 KiB.

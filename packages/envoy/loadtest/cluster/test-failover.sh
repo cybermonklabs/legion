@@ -51,16 +51,18 @@ pass "failover is refused before the tool runs by a list of the public projects 
 
 part_failover_refusals() {
 
-local bad flags run_inst doubled=$tmp/schedule-mean-2.json
+local bad flags run_inst doubled=$tmp/schedule-mean-2.json of_seed=$tmp/failover-seed-copy.json
 local -a failover_args args
 failover_setup failover-refusals
 jq '.factors |= map(. * 2)' "$replay_schedule_file" >"$doubled"
+jq '.source.kind = "seed"' "$reuse" >"$of_seed"
 for bad in "--instance main-db|'main-db' is not a scratch instance's name" "--harness-commit abc|--harness-commit 'abc' is not a full 40-hex commit sha" \
   "--intake-merge yes|--intake-merge 'yes' is neither none nor" "--duration 10m|--duration 10m is under --failover-lead, --failover-wait and --failover-tail together (1200 s)" \
   "--kill-at 1m --kill all|takes no --kill-at: the failover is the run's one disturbance" "--probe both|takes no --probe: the access probe's writes are not in the journal" \
   "--failover-wait soon|--failover-wait 'soon' is not a whole number" "--api-replicas 2|--layout split --api-replicas 3 --worker-replicas 2 is required" \
   "--worker-replicas 1|--layout split --api-replicas 3 --worker-replicas 2 is required" "--layout all|--layout split --api-replicas 3 --worker-replicas 2 is required" \
   "--schedule $doubled|the factors of --schedule '$doubled' have the mean 2 and not 1" \
+  "--reuse-copy $of_seed --unindexed-documents 44|--unindexed-documents 44 beside the seed of '$of_seed', whose own number is 4" \
   "--schedule $replay_schedule_file --duration 50m|--schedule takes a --duration of 60m, the whole hour of its factors, and not 50m" \
   "--delete-after 2020-01-01T00:00:00Z|DELETE_AFTER '2020-01-01T00:00:00Z' is not a UTC time" "--reuse-copy /nowhere|--reuse-copy '/nowhere' is not a file"; do
   read -r -a flags <<<"${bad%%|*}"

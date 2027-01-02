@@ -2800,6 +2800,13 @@ case $verb in
         ;;
       *"public.loadtest_replay_ids"*) cat "$FAKE_DIR/replay-ids" ;;
       *"select exists (select from projects)"*) echo "${FAKE_HOLDS_PROJECTS:-f}" ;;
+      # The release passes' receipts: no such table where FAKE_PASS_RECEIPTS is unset, as on an older
+      # build's schema, else a receipt of each build that it names, and none where it is empty.
+      *"select to_regclass('public.release_pass_receipts') is not null"*) if [ -n "${FAKE_PASS_RECEIPTS+set}" ]; then echo t; else echo f; fi ;;
+      *"select exists (select from public.release_pass_receipts where build = '"*)
+        build=${c#*"where build = '"}
+        if [[ " ${FAKE_PASS_RECEIPTS:-} " == *" ${build%%"'"*} "* ]]; then echo t; else echo f; fi
+        ;;
       *"datname = 'dispatch_seed'"*) if [ -f "$FAKE_DIR/seeded" ]; then echo 1; else echo 0; fi ;;
       *"rename to dispatch_seed"*) : >"$FAKE_DIR/seeded" ;;
       *"datname = 'dispatch_rank'"*) if [ -f "$FAKE_DIR/rank-database" ]; then echo 1; else echo 0; fi ;;
@@ -4700,7 +4707,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_JUDGE_INPUT_FAIL FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
-  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_NO_ROLES FAKE_READYZ_MISSING \
+  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_NO_ROLES FAKE_READYZ_MISSING FAKE_PASS_RECEIPTS \
   FAKE_RC_FAIL_JOB FAKE_LIVE_JOB FAKE_LISTS_SECONDS CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS \
   FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL FAKE_MIGRATE_FAIL_JOBS FAKE_MIGRATE_FAIL_REASON FAKE_MIGRATE_KILLED FAKE_MIGRATE_LOG FAKE_SERVER_IMAGE FAKE_PVCS FAKE_PVCS_FILE \
   FAKE_QUOTA_JSON FAKE_QUOTA_FORBIDDEN \
@@ -10113,6 +10120,21 @@ run_job_sizes --production-unread "no access from this pod" -- up
   fail "run-job --production-unread read production, or printed a Job that does not carry the reason: exit $RC: $(cat "$tmp/out")"
 run_job_sizes -- status --namespace "$ns"
 { ((RC == 0)) && [ ! -e "$fake/production-reads" ]; } || fail "run-job held a command that starts no listener to production's sizes: exit $RC: $(cat "$tmp/out")"
+local starts words=()
+starts=$(awk '/^cmd_[a-z_]+\(\) \{/ { fn = substr($1, 5, index($1, "(") - 5) } /^}/ { fn = "" }
+  fn != "" && /(^|[^A-Za-z0-9_])(up_run|scratch_up_check|held_run)($|[^A-Za-z0-9_])/ { print fn }' "${cluster%/*}"/{cluster,scratch,shapes,failover}.sh | sort -u | paste -sd ' ')
+[ "$starts" = "all calibrate derive failover prepare shape tenfold up" ] || fail "the commands that reach up's check of LOADTEST_LOG_RUN are read as: $starts"
+for flag in $starts; do
+  LOADTEST_LOG_RUN='' run_job_sizes "${production_args[@]}" -- "$flag"
+  run_job_refuses "$flag with no LOADTEST_LOG_RUN" "run-job: LOADTEST_LOG_RUN '' is not i<4 digits>-<number>"
+done
+for flag in "down --namespace $ns" "end-run --at 2000-01-01T00:00:00Z" "tenfold --take-over lt-20261203t010101-ab12 --public-projects $public_projects"; do
+  read -ra words <<<"$flag"
+  LOADTEST_LOG_RUN='' run_job_sizes --production-unread "no access from this pod" -- "${words[@]}"
+  { ((RC == 0)) && sed -n '/^{/,$p' "$tmp/out" | jq -e --arg a "${words[*]:0:3}" '.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args | (.[:3] | join(" ")) == $a and index("--log-run") == null' >/dev/null; } ||
+    fail "run-job with no LOADTEST_LOG_RUN did not print the Job of '$flag', which makes no run: exit $RC: $(cat "$tmp/out")"
+done
+pass "run-job refuses each command that reaches up's check of LOADTEST_LOG_RUN ($starts) where the variable is empty, with no manifest printed, and prints the Job of a command that makes no run without it"
 pass "run-job reads production's two listeners before it prints a Job that starts a copy's, refuses each size that differs, naming both sizes and the option to give, takes the same size written another way, and refuses a production it cannot read unless --production-unread states why, which the printed Job carries"
 run_cluster status --namespace "$ns"
 ((RC == 0)) || fail "status in the run-job part exited $RC: $(cat "$tmp/out")"
@@ -11403,7 +11425,118 @@ grep -qxF '            - {name: DISPATCH_MIGRATE_STEP, value: "on"}' <<<"$(doc_o
 jq -e '.migrate_job == false' "$LOADTEST_CLUSTER_ROOT"/lt-*/state.json >/dev/null || fail "state.json does not record --no-migrate-job"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after --no-migrate-job exited $RC: $(cat "$tmp/out")"
-pass "a migrate Job that fails stops up, naming the failure's class, exit status, end and private log and printing none of its text, with no server scaled, also where the Job controller deleted its pod; --no-migrate-job runs no Job and stops on /readyz's answer"
+pass "a migrate Job that fails stops up, naming the failure's class, exit status, end and private log and printing none of its text, with no server scaled, also where the Job controller deleted its pod; --no-migrate-job runs no Job and, on a database with no release_pass_receipts, stops on /readyz's answer"
+}
+
+part_migrate_receipts() {
+
+local commit_roll=dddddddddddddddddddddddddddddddddddddddd image mark
+export FAKE_MIGRATE=carries
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-migrate-receipts-other
+FAKE_PASS_RECEIPTS=$commit_roll run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --no-migrate-job
+{ ((RC != 0)) && grep -qF "release_pass_receipts of database dispatch holds no receipt of the build $commit_ok, and" "$tmp/out" && grep -qF 'Leave out --no-migrate-job' "$tmp/out"; } ||
+  fail "up --no-migrate-job did not refuse a database that holds the receipts of another build alone: exit $RC: $(cat "$tmp/out")"
+! grep -qE -- 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" || fail "up --no-migrate-job scaled a server that waits for a receipt nothing writes"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the refused start exited $RC: $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-migrate-receipts-own
+FAKE_PASS_RECEIPTS=$commit_ok run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --no-migrate-job
+{ ((RC == 0)) && [ -z "$(job_event create migrate-dispatch)" ] && grep -qF 'deployment dispatch: 1 pod(s) ready on /readyz' "$tmp/out"; } ||
+  fail "up --no-migrate-job did not start the servers of a build whose receipts the database holds, or ran its migrate Job: exit $RC: $(cat "$tmp/out")"
+image=$(jq -r .images.dispatch "$LOADTEST_CLUSTER_ROOT"/lt-*/state.json)
+mark=$(wc -l <"$fake/kubectl.log")
+FAKE_PASS_RECEIPTS=$commit_ok run_cluster rollout --namespace "$ns" --to-commit "$commit_roll"
+{ ((RC != 0)) && grep -qF "holds no receipt of the build $commit_roll, and the servers of $commit_roll would wait" "$tmp/out" && grep -qF 'nothing was rolled' "$tmp/out"; } ||
+  fail "a roll of a run under --no-migrate-job did not refuse a build without receipts: exit $RC: $(cat "$tmp/out")"
+! awk -v b="$mark" 'NR > b && / apply --server-side /' "$fake/kubectl.log" | grep -q . || fail "a roll to a build without receipts rolled a Deployment"
+[ "$(jq -r .images.dispatch "$LOADTEST_CLUSTER_ROOT"/lt-*/state.json)" = "$image" ] || fail "state.json moved to the build that was refused"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after the refused roll exited $RC: $(cat "$tmp/out")"
+pass "up --no-migrate-job starts no server where release_pass_receipts holds another build's receipts alone, and says to leave the flag out; it starts them where the table holds the build's own, and a roll then refuses a build that has none, with nothing rolled"
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads them
+  RUN_DIR=$tmp/receipts STATE=$tmp/receipts/state.json NS=$ns P="" CMD=prepare OPT[rollback-after-ddl]=$commit_roll
+  mkdir -p -- "$RUN_DIR"
+  run_recorded() {
+    # shellcheck disable=SC2016 # $d and $c are jq's variables
+    jq -n --arg d "$1" --arg c "$commit_ok" '{database: $d, migrate_step: true, migrate_job: false, dispatch_commit: $c, images: {dispatch: "image"},
+      layout: "all", deployments: [{name: "dispatch", roles: ["all"], replicas: 1}]}' >"$STATE"
+    : >"$RUN_DIR/reads"
+    : >"$RUN_DIR/starts"
+  }
+  receipts_read() {
+    printf '%s %s\n' "$1" "$2" >>"$RUN_DIR/reads"
+    [ "$receipts" != unread ] || return 3
+    case $3 in
+      "select to_regclass('public.release_pass_receipts') is not null") if [ "$receipts" = no-table ]; then echo f; else echo t; fi ;;
+      *"from public.release_pass_receipts where build = '$receipts')") echo t ;;
+      *) echo f ;;
+    esac
+  }
+  psql_at() { receipts_read postgres "$@"; }
+  sql_pod_up() { echo sql-pod-up >>"$RUN_DIR/reads"; }
+  sql_pod_read() { receipts_read sql-pod "$@"; }
+  restore_delete() { echo sql-pod-down >>"$RUN_DIR/reads"; }
+  server_start() {
+    echo start >>"$RUN_DIR/starts"
+    exit 0
+  }
+  copy_server_change() { server_start; }
+  apply_dispatch_fleet() { server_start; }
+  apply_dispatch_one() { server_start; }
+  dispatch_listener_roll() { server_start; }
+  dispatch_scale_ready() { server_start; }
+  migrate_probe_start() { :; }
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads it
+  migrate_probe_result() { MIGRATE_CARRIES=true; }
+  image_for_commit() { echo image; }
+  copy_is_ours() { :; }
+  session_list_drop() { :; }
+  copy_image_migrated() { return 1; }
+  said=$RUN_DIR/said
+  for database in incluster cloudsql; do
+    for receipts in "$commit_ok" no-table "$commit_roll" none unread; do
+      run_recorded "$database"
+      rc=0
+      (migrate_job_skipped dispatch "the build's servers" || die "$MIGRATE_ERROR") 2>"$said" || rc=$?
+      case $receipts in
+        "$commit_ok" | no-table) want="" ;;
+        unread) want="reading release_pass_receipts of database dispatch for the build $commit_ok failed (exit 3" ;;
+        *) want="release_pass_receipts of database dispatch holds no receipt of the build $commit_ok" ;;
+      esac
+      if [ -z "$want" ]; then ((rc == 0)); else ((rc != 0)) && grep -qF -- "$want" "$said"; fi ||
+        fail "database $database with receipts '$receipts' gave exit $rc, want ${want:-a start}: $(cat "$said")"
+      case $database in
+        incluster) ! grep -q sql-pod "$RUN_DIR/reads" ;;
+        *) [ "$(sed -n '1p;$p' "$RUN_DIR/reads" | paste -sd ' ')" = 'sql-pod-up sql-pod-down' ] && ! grep -q '^postgres' "$RUN_DIR/reads" ;;
+      esac || fail "database $database with receipts '$receipts' was read elsewhere, or its SQL pod stayed: $(cat "$RUN_DIR/reads")"
+    done
+  done
+  for site in "$commit_ok $commit_roll dispatch_start" "$commit_ok $commit_roll replay_prepare_start_dispatch 3" "$commit_ok $commit_roll after_hour_servers_up" \
+    "$commit_ok $commit_roll prepare_migrate" "$commit_roll $commit_ok replay_fleet_build_up step dispatch-b image 1 $commit_roll" \
+    "$commit_roll $commit_ok replay_rollback_after_ddl step"; do
+    read -r own other call <<<"$site"
+    read -ra words <<<"$call"
+    for receipts in "$own" "$other"; do
+      run_recorded incluster
+      rc=0
+      ("${words[@]}") 2>"$said" || rc=$?
+      if [ "$receipts" = "$own" ]; then
+        { ((rc == 0)) && { [ "$call" = prepare_migrate ] || [ -s "$RUN_DIR/starts" ]; }; } || fail "$call started no server of $own, whose receipts the database holds: exit $rc: $(cat "$said")"
+      else
+        { ((rc != 0)) && [ ! -s "$RUN_DIR/starts" ] && grep -qF "holds no receipt of the build $own, and" "$said"; } ||
+          fail "$call went on to a server of $own on a database with the receipts of $other alone: exit $rc: $(cat "$said")"
+      fi
+    done
+  done
+)
+pass "under --no-migrate-job the receipts are read in the Postgres pod, or in an SQL pod that is then removed: no table and the build's own receipt let its servers start, and another build's alone, none and a failed read each refuse; each start of servers refuses on the receipts of the build that it starts"
 }
 
 part_migrate_failed_rolls() {
@@ -11622,6 +11755,17 @@ start_sites_problems() {
       }
       if (!ok) printf "%s in %s, which is classified guarded, starts where a build that carries migrate can reach it without the probe of its image and then its migrate step (migrate_job_run): %s\n", $1, $2, $5
     }' "$lines" "$sites"
+  awk -F'\t' '
+    $2 ~ /^migrate_job_/ { next }
+    $3 ~ /(^|[^A-Za-z0-9_])migrate_job_skipped( |$)/ { skipped[$2, $4] = 1 }
+    $3 ~ /(^|[^A-Za-z0-9_])migrate_job_run( |$)/ { n++; at[n] = $1; fn[n] = $2; chain[n] = $4 }
+    END {
+      for (i = 1; i <= n; i++) {
+        other = chain[i]
+        if (sub(/:then:p$/, ":else:p", other) && ((fn[i], other) in skipped)) continue
+        printf "%s in %s runs a migrate step, and nothing there reads the receipts where up --no-migrate-job leaves the step out (migrate_job_skipped)\n", at[i], fn[i]
+      }
+    }' "$lines"
   for f in "${!classes[@]}"; do
     [[ $used == *" $f "* ]] || printf '%s\n' "$f is classified ${classes[$f]%%:*}, but holds no start site of cluster.sh or a file it sources"
     [ "${classes[$f]}" != helper ] || [[ $called == *" $f "* ]] || printf '%s\n' "$f is classified helper, but no start site of cluster.sh or a file it sources calls it"
@@ -11683,6 +11827,12 @@ problems=$(start_sites_problems "$mutated" "${sourced[@]}" 3>/dev/null)
 grep -qF 'in replay_fleet_build_up, which is classified guarded, starts where a build that carries migrate can reach it without the probe of its image and then its migrate step (migrate_job_run): apply_dispatch_fleet "$d" "$image" on /readyz' <<<"$problems" ||
   fail "a fleet build's start after a migrate step a second condition can skip was not named: $problems"
 pass "a start after a migrate step that a condition beside the probe's answer can skip is named, although it comes after that step in the function's lines"
+
+awk '/^dispatch_rollout\(\) \{/ { f = 1 } f && /migrate_job_skipped/ { sub(/migrate_job_skipped.*/, ":") } /^}$/ { f = 0 } 1' "$cluster" >"$mutated"
+problems=$(start_sites_problems "$mutated" "${sourced[@]}" 3>/dev/null)
+grep -q 'in dispatch_rollout runs a migrate step, and nothing there reads the receipts' <<<"$problems" ||
+  fail "a roll that reads no receipts under --no-migrate-job escaped the start-site inventory: $problems"
+pass "each migrate step that --no-migrate-job leaves out has the read of the build's receipts in its place; a roll without it is named"
 
 awk '/^scale_to\(\) \{/ { f = 1 } f && /copy_server_change/ { sub(/copy_server_change "\$db" "\$at" "\$mark_n" /, "") } /^}$/ { f = 0 } 1' "$cluster" >"$mutated"
 problems=$(start_sites_problems "$mutated" "${sourced[@]}" 3>/dev/null)
@@ -13164,6 +13314,73 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after start --reuse-copy exited $RC: $(cat "$tmp/out")"
 unset FAKE_MIGRATE
 pass "with no --migrate-deadline both Jobs carry 4500 and a pass with no line is recorded skipped; start --migrate-deadline 3600 keeps its value in the run's state for its Job"
+}
+
+seed_finish_of() { grep -A8 -- "^$1 " "$fake/runner-starts" | grep -F '/work/loadgen seed-finish ' | tail -n 1; }
+
+part_unindexed_documents() {
+
+local bad cmd want kept seed_copy=$tmp/unindexed-seed-copy.json reuse_args
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-unindexed-refused
+for cmd in up tenfold prepare shape failover copy start; do
+  for bad in -1 4.5 ''; do
+    run_cluster "$cmd" --namespace "$ns" --unindexed-documents "$bad"
+    { ((RC != 0)) && grep -qF -- "$cmd: --unindexed-documents '$bad' is not a whole number, 0 or more" "$tmp/out"; } ||
+      fail "$cmd took --unindexed-documents '$bad', or did not name the flag: $(cat "$tmp/out")"
+  done
+done
+for cmd in derive calibrate; do
+  run_cluster "$cmd" --namespace "$ns" --unindexed-documents 4
+  { ((RC != 0)) && grep -qF -- "$cmd takes no --unindexed-documents" "$tmp/out"; } || fail "$cmd, which waits for no block index, took --unindexed-documents: $(cat "$tmp/out")"
+done
+[ ! -s "$fake/kubectl.log" ] || fail "a refused --unindexed-documents reached the cluster: $(cat "$fake/kubectl.log")"
+pass "up, tenfold, prepare, shape, failover, copy and start refuse an --unindexed-documents that is no whole number of 0 or more before the first kubectl call, and derive and calibrate take none"
+
+reuse_up "$tmp/root-unindexed-documents"
+reuse_args=(start --namespace "$ns" --private-projects none --public-projects "$public_projects" --reuse-copy)
+run_cluster copy --namespace "$ns" "${copy_args[@]}"
+((RC == 0)) || fail "copy with no --unindexed-documents exited $RC: $(cat "$tmp/out")"
+{ [ -n "$(seed_finish_of copy-seed-finish)" ] && [[ $(seed_finish_of copy-seed-finish) != *-unindexed-documents* ]] && jq -e '.unindexed_documents == null' "$run_dir/state.json" >/dev/null; } ||
+  fail "a copy that is no seed's leaves documents without their block index with no option given: $(seed_finish_of copy-seed-finish)"
+for want in "--unindexed-documents 44|44" "|44" "--unindexed-documents 0|0"; do
+  # shellcheck disable=SC2086 # the option and its value
+  run_cluster "${reuse_args[@]}" "$reuse_file" ${want%|*}
+  ((RC == 0)) || fail "start '${want%|*}' exited $RC: $(cat "$tmp/out")"
+  { [[ $(seed_finish_of reuse-seed-finish) == *" -unindexed-documents ${want#*|} -skip-tree-fill "* ]] && jq -e --argjson n "${want#*|}" '.unindexed_documents == $n' "$run_dir/state.json" >/dev/null; } ||
+    fail "start '${want%|*}' did not end seed-finish at ${want#*|} documents, or the run's state does not keep them: $(seed_finish_of reuse-seed-finish)"
+done
+kept=$(grep -c '^reuse-seed-finish ' "$fake/runner-starts")
+for want in 7 null; do
+  jq --argjson n "$want" '.source = ({kind: "seed"} + if $n == null then {} else {unindexed_documents: $n} end)' "$reuse_file" >"$seed_copy"
+  [ "$want" != null ] || want=4
+  run_cluster "${reuse_args[@]}" "$seed_copy" --unindexed-documents 6
+  { ((RC != 0)) && grep -qF -- "start: --unindexed-documents 6 beside the seed of '$seed_copy', whose own number is $want" "$tmp/out" &&
+    [ "$(grep -c '^reuse-seed-finish ' "$fake/runner-starts") $(jq .unindexed_documents "$run_dir/state.json")" = "$kept 0" ]; } ||
+    fail "start took 6 beside a seed's own number, $want, or changed the run before it refused: exit $RC: $(tail -n 3 "$tmp/out")"
+done
+run_cluster "${reuse_args[@]}" "$seed_copy" --unindexed-documents 4
+{ ((RC == 0)) && [[ $(seed_finish_of reuse-seed-finish) == *" -unindexed-documents 4 "* ]]; } || fail "start refused the seed's own number, 4, or did not pass it: exit $RC: $(tail -n 3 "$tmp/out")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after start --unindexed-documents exited $RC: $(cat "$tmp/out")"
+pass "start --unindexed-documents 44 ends seed-finish at 44 documents and the run's next start does so with no option; 0 takes its place, a copy given none passes none, and a seed's copy takes only the seed's own number"
+}
+
+part_unindexed_documents_up() {
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-unindexed-up
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --unindexed-documents 24
+((RC == 0)) || fail "up --unindexed-documents 24 exited $RC: $(cat "$tmp/out")"
+run_cluster copy --namespace "$ns" "${copy_args[@]}"
+{ ((RC == 0)) && [[ $(seed_finish_of copy-seed-finish) == *" -unindexed-documents 24 -skip-tree-fill "* ]]; } ||
+  fail "the copy of a run whose up took --unindexed-documents 24 exited $RC or does not pass it: $(seed_finish_of copy-seed-finish)"
+run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume --unindexed-documents 45
+{ ((RC == 0)) && jq -e '.unindexed_documents == 45' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/state.json" >/dev/null; } ||
+  fail "copy --unindexed-documents 45 exited $RC or does not take the place of up's number: $(tail -n 3 "$tmp/out")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after up --unindexed-documents exited $RC: $(cat "$tmp/out")"
+pass "up --unindexed-documents reaches the run's copy, and copy's own takes its place"
 }
 
 part_rolling_updates() {
@@ -14749,7 +14966,8 @@ for bad in "--dump-bucket $restore_bucket|--dump-bucket and --dump-prefix are re
   "--dump-prefix $restore_prefix|--dump-bucket and --dump-prefix are refused beside it" \
   "--dump-manifest-sha256 $sealed_sum|are refused beside --seed-manifest" \
   "--multiple 10|--multiple 10 with --seed-manifest" "--seed-wait 2x|--seed-wait '2x' is not a whole number" \
-  "--seed-wait 25h|--seed-wait '25h' is not a whole number of s, m or h below the restore's own"; do
+  "--seed-wait 25h|--seed-wait '25h' is not a whole number of s, m or h below the restore's own" \
+  "--unindexed-documents 3|--unindexed-documents 3 beside the seed of --seed-manifest '$manifest', whose own number is 4"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "prepare --seed-manifest took '${bad%%|*}': $(cat "$tmp/out")"
@@ -14886,7 +15104,7 @@ jq '.seed += {migration: 20261230183000, creator_event_prepared: true, unindexed
   mv -- "$tmp/prepared.json" "$manifest"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-prepared
-seed_args+=(--dispatch-env DISPATCH_FILE_SEARCH=all)
+seed_args+=(--dispatch-env DISPATCH_FILE_SEARCH=all --unindexed-documents 7)
 seed_prepare "$parts" FAKE_SEED_MIGRATION=20261230183000 FAKE_FIXTURE=projects FAKE_LOADGEN_FAIL=replay-creator-sql FAKE_COPY_FILE_SEARCH=all FAKE_BUILD_SETTINGS=DISPATCH_FILE_SEARCH
 ((RC == 0)) || fail "prepare on a prepared seed of two projects exited $RC: $(cat "$tmp/out") (its carrier: $(cat "$tmp/carry.out"))"
 [ "$(grep -E '^replay-(seed-named|creator-sql) ' "$fake/loadgen.log")" = "replay-seed-named -manifest $manifest" ] ||
@@ -16617,8 +16835,13 @@ part_shape_targets() {
 local targets
 shape_targets_setup
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-targets
-run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by"
+jq '.source.kind = "seed"' "$reuse" >"$reuse.seed"
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]/#$reuse/$reuse.seed}" --delete-after "$da" --start-by "$by" --unindexed-documents 44
+{ ((RC != 0)) && grep -qF -- "shape: --unindexed-documents 44 beside the seed of --reuse-copy '$reuse.seed', whose own number is 4" "$tmp/out" && no_create; } ||
+  fail "shape took 44 documents beside a seed's own 4: exit $RC: $(tail -n 3 "$tmp/out")"
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by" --unindexed-documents 44
 ((RC == 0)) || fail "shape whose routes find their items exited $RC: $(tail -n 5 "$tmp/out")"
+[[ $(seed_finish_of reuse-seed-finish) == *" -unindexed-documents 44 "* ]] || fail "shape --unindexed-documents 44 on a dump's copy does not pass it: $(seed_finish_of reuse-seed-finish)"
 targets=$(grep -A12 '^mix-targets ' "$fake/runner-starts" | grep -F -- '/work/loadgen mix-targets ') || fail "shape ran no loadgen mix-targets"
 for flag in '-pg-file "$f"' '-copy /work/copy/copy.json' '-rate-multiple 10' '-session-multiple 1' '-mix-hour peak' '-warmup 7200s' '-duration 2m'; do
   [[ "$targets " == *" $flag "* ]] || fail "loadgen mix-targets did not get the replay's $flag: $targets"

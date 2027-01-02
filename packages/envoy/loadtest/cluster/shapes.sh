@@ -200,6 +200,7 @@ shape_start_opts() {
     SHAPE_COPY_SOURCE_KIND=$(jq -r '.source.kind // empty' "$reuse") && unindexed=$(jq -r '.source.unindexed_documents // empty' "$reuse") ||
     die "shape: --reuse-copy '$reuse' is not a copy.json"
   SEED_UNINDEXED_DOCUMENTS=${unindexed:-$SEED_UNINDEXED_DOCUMENTS}
+  [ "$SHAPE_COPY_SOURCE_KIND" != seed ] || seed_unindexed_fits "$SEED_UNINDEXED_DOCUMENTS" "--reuse-copy '$reuse'"
   [ -n "${OPT[start-by]+set}" ] || return 0
   [[ $by =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && by_s=$(date -u -d "$by" +%s 2>/dev/null) && [ "$(hold_at "$by_s")" = "$by" ] ||
     die "shape: --start-by '$by' is not a UTC time YYYY-MM-DDTHH:MM:SSZ"
@@ -800,8 +801,12 @@ after_hour_servers_up() {
   local lines=() line text
   text=$(dispatch_replicas) || die "reading the run's Dispatch Deployments from state.json failed"
   mapfile -t lines <<<"$text"
-  if state_is '.migrate_step // false' && state_is '.migrate_job != false'; then
-    migrate_job_run "${P}dispatch" || die "$MIGRATE_ERROR"
+  if state_is '.migrate_step // false'; then
+    if state_is '.migrate_job != false'; then
+      migrate_job_run "${P}dispatch" || die "$MIGRATE_ERROR"
+    else
+      migrate_job_skipped dispatch "the build's servers" || die "$MIGRATE_ERROR"
+    fi
   fi
   for line in "${lines[@]}"; do
     copy_is_ours "deployment ${line% *}" ||

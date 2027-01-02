@@ -655,6 +655,7 @@ seed_check_opts() {
   SEED_PREPARED=$(jq -r '.seed.creator_event_prepared == true' "$SEED_MANIFEST") && unindexed=$(jq -r '.seed.unindexed_documents // empty' "$SEED_MANIFEST") ||
     die "$cmd: reading the seed of --seed-manifest '$SEED_MANIFEST' failed"
   SEED_UNINDEXED_DOCUMENTS=${unindexed:-$SEED_UNINDEXED_DOCUMENTS}
+  seed_unindexed_fits "$SEED_UNINDEXED_DOCUMENTS" "--seed-manifest '$SEED_MANIFEST'"
   valid pod "$DUMP_SA" || die "$cmd: --restore-service-account '$DUMP_SA' is not a ServiceAccount name"
   [[ $DUMP_JOBS =~ ^[1-9][0-9]?$ ]] || die "$cmd: --jobs '$DUMP_JOBS' is not a whole number from 1 to 99: pg_restore's parallel jobs"
   [ "${OPT[multiple]:-1}" = 1 ] || die "$cmd: --multiple ${OPT[multiple]} with --seed-manifest: the seed is copied at multiple 1"
@@ -915,14 +916,18 @@ prepare_seed_sql() {
 
 prepare_migrate() {
   local started
-  if ! state_is '.migrate_step // false' || ! state_is '.migrate_job != false'; then
+  if ! state_is '.migrate_step // false'; then
     note "$CMD: the build runs no migrate Job here"
     return 0
   fi
-  copy_guard "$CMD: the migrate step" ", so no migrate Job ran; its message is above"
-  started=$(utc_ms)
-  migrate_job_run "${P}dispatch" || die "$CMD: $MIGRATE_ERROR"
-  if [ "$CMD" = prepare ]; then scratch_step migrate "$started"; fi
+  if state_is '.migrate_job != false'; then
+    copy_guard "$CMD: the migrate step" ", so no migrate Job ran; its message is above"
+    started=$(utc_ms)
+    migrate_job_run "${P}dispatch" || die "$CMD: $MIGRATE_ERROR"
+    if [ "$CMD" = prepare ]; then scratch_step migrate "$started"; fi
+  else
+    migrate_job_skipped dispatch "the build's servers" || die "$CMD: $MIGRATE_ERROR"
+  fi
 }
 
 prepare_fill_resume() {
@@ -1837,6 +1842,7 @@ cmd_derive() {
   scratch_shape_split "$@"
   flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   local up_flags=" $UP_VALUE_FLAGS "
+  up_flags=${up_flags/ unindexed-documents / }
   parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes prepare-record search-index-fix public-projects production-flags" "$UP_BOOLEAN_FLAGS print-requests" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   if [ -n "${OPT[print-requests]:-}" ]; then
@@ -1936,6 +1942,7 @@ cmd_calibrate() {
     esac
   done
   flag_differs_split ${args[@]+"${args[@]}"}
+  up_flags=${up_flags/ unindexed-documents / }
   parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns $SQL_PROXY_FLAGS $PRODUCTION_FLAGS" \
     "$UP_BOOLEAN_FLAGS keep-instance no-trial" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"

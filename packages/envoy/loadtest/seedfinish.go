@@ -113,7 +113,7 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
 	fs.BoolVar(&f.skipTreeFill, "skip-tree-fill", false, "do not wait for the display tree fill (boot work "+treeFillWork+"): the run waits for it before its window (cluster.sh --tree-fill-wait)")
 	fs.DurationVar(&f.embedDrain, "embed-drain", 0, "with it, seed-finish then waits, bounded by it, until the embedding queue holds no pending row, so a template taken next holds the seed's vectors")
-	fs.Int64Var(&f.unindexed, "unindexed-documents", 0, "how many documents of the seed the server can never index, since what it renders of their stored state is not their latest version's text: the waits for the block index and for the reference forms, which settle together, end at that count")
+	fs.Int64Var(&f.unindexed, "unindexed-documents", 0, "how many documents of the database the server can never index, since what it renders of their stored state is not their latest version's text: the waits for the block index and for the reference forms, which settle together, end at that count (cluster.sh --unindexed-documents)")
 	fs.StringVar(&f.only, "only", "", "wait without other seed work: search_upkeep (the search upkeep's first count), meaning_vectors (fill, partitions and graphs), vectors (that first count, block indexes, windows and vectors), or, with -image-migrated, server_work (that first count and live-schema work including residency and both counts)")
 	fs.BoolVar(&f.imageMigrated, "image-migrated", false, "the image migrated this dump: use live-schema vector, search-index, count and retirement waits; full seed-finish leaves residency to graph-walkable")
 }
@@ -353,9 +353,9 @@ func (f seedFinisher) waitMoving(ctx context.Context, owed func(context.Context)
 			least, deadline = min(n, least), f.now().Add(f.timeout)
 		case f.now().Before(deadline):
 		case n > least:
-			return fmt.Errorf("%s after %s, and %d at the least", refusal(n), seconds(f.timeout), least)
+			return stoodStill{fmt.Errorf("%s after %s, and %d at the least", refusal(n), seconds(f.timeout), least)}
 		default:
-			return fmt.Errorf("%s after %s", refusal(n), seconds(f.timeout))
+			return stoodStill{fmt.Errorf("%s after %s", refusal(n), seconds(f.timeout))}
 		}
 		last = " (at the last answer, " + refusal(n) + ")"
 		if !f.sleep(ctx, min(f.poll, deadline.Sub(f.now()))) {
@@ -400,7 +400,7 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 		}
 	}
 	var owed []bootwork.Debt
-	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
+	err := f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
 		var err error
 		owed, err = bootwork.Owed(ctx, db)
 		owed = slices.DeleteFunc(owed, func(d bootwork.Debt) bool {
@@ -410,14 +410,57 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	}, func(int64) string {
 		return fmt.Sprintf("Dispatch owes its boot work again after each part of it settled: %v", owed)
 	})
+	if slices.ContainsFunc(owed, func(d bootwork.Debt) bool { return neverSettles(d.Name) }) {
+		return f.nameUnindexed(ctx, db, err)
+	}
+	return err
+}
+
+func neverSettles(work string) bool {
+	return work == seedFinishDocuments || slices.Contains(seedFinishRefForms, work)
 }
 
 // never is how much of a work the server owes for good.
 func (f seedFinisher) never(work string) int64 {
-	if work == seedFinishDocuments || slices.Contains(seedFinishRefForms, work) {
+	if neverSettles(work) {
 		return f.unindexed
 	}
 	return 0
+}
+
+type stoodStill struct{ error }
+
+func (f seedFinisher) nameUnindexed(ctx context.Context, db pgSession, stood error) error {
+	if !errors.As(stood, new(stoodStill)) {
+		return stood
+	}
+	var most int64
+	if err := f.bounded(ctx, "", func(ctx context.Context) error {
+		for _, work := range bootwork.Works {
+			if !neverSettles(work.Name) {
+				continue
+			}
+			n, err := f.countOwed(ctx, db, work, 0)
+			if err != nil {
+				return err
+			}
+			most = max(most, n)
+		}
+		return nil
+	}); err != nil {
+		return errors.Join(stood, err)
+	}
+	return fmt.Errorf("%w; if no server can ever index the documents behind this, give their number, %d, as -unindexed-documents (cluster.sh --unindexed-documents)", stood, most)
+}
+
+func (f seedFinisher) countOwed(ctx context.Context, db pgSession, work bootwork.Work, enough int64) (int64, error) {
+	n, err := work.Owed(ctx, db)
+	if query, queued := seedFinishRows(work); queued && err == nil && n > enough {
+		var rows int64
+		err = scanOn(ctx, db, query, &rows)
+		n = max(n, rows)
+	}
+	return n, err
 }
 
 const seedFinishKeyFill = "key_fills"
@@ -447,13 +490,8 @@ func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.
 	if past > 0 {
 		f.lg.Printf("%s: %d documents are never settled (-unindexed-documents), so the wait ends at %d", work.Name, past, past)
 	}
-	return f.waitMoving(ctx, func(ctx context.Context) (int64, error) {
-		n, err := work.Owed(ctx, db)
-		if query, queued := seedFinishRows(work); queued && err == nil && n > past {
-			var rows int64
-			err = scanOn(ctx, db, query, &rows)
-			n = max(n, rows)
-		}
+	err = f.waitMoving(ctx, func(ctx context.Context) (int64, error) {
+		n, err := f.countOwed(ctx, db, work, past)
 		return max(0, n-past), err
 	}, func(ctx context.Context) (at string, err error) {
 		if query, walks := seedFinishCursors[work.Name]; walks {
@@ -463,6 +501,10 @@ func (f seedFinisher) waitWork(ctx context.Context, db pgSession, work bootwork.
 	}, func(n int64) string {
 		return fmt.Sprintf("Dispatch still owes %s, %s", bootwork.Debt{Name: work.Name, Count: n + past}, work.What)
 	})
+	if neverSettles(work.Name) {
+		return f.nameUnindexed(ctx, db, err)
+	}
+	return err
 }
 
 // seedFinishCursors read how far a fill has come whose debt does not say it: 1 until the fill is

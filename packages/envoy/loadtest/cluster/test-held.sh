@@ -317,6 +317,31 @@ tenfold_held_cloudsql() {
   pass "a hold on a Cloud SQL instance takes its run down and leaves the copy when no command comes in time, before its Job's deadline, on next -- release, on next -- down with no --discard-copy, and on a signal"
 }
 
+part_tenfold_unindexed() {
+
+local HELD_FLAGS HELD_PID
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-unindexed FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_MIGRATE=carries
+export "${pod_dsn_env[@]}"
+held_args
+FAKE_COPY_FULL_FAIL_ONCE=1 held_start --hold-before-window --unindexed-documents 3
+held_until
+jq -e '.unindexed_documents == 3' "$run_dir/state.json" >/dev/null || fail "tenfold --unindexed-documents 3 is not in the run's state: $(jq -c .unindexed_documents "$run_dir/state.json")"
+run_cluster next --namespace "$ns" -- copy --private-projects none --public-projects "$public_projects" --multiple 10 --resume --unindexed-documents 44
+((RC == 0)) || fail "next -- copy exited $RC: $(cat "$tmp/out")"
+wait_for "the copy given by next to end" grep -qF 'HOLD: copy ended with status' "$tmp/held-out"
+{ grep -qF 'HOLD: copy ended with status 0' "$tmp/held-out" && [[ $(seed_finish_of copy-seed-finish) == *" -unindexed-documents 44 "* ]]; } ||
+  fail "next -- copy --unindexed-documents 44 failed, or its seed-finish waits for those documents: $(seed_finish_of copy-seed-finish) $(tail -n 5 "$tmp/held-out")"
+run_cluster next --namespace "$ns" -- go-on
+wait_for "the start step and the hold before the window" grep -qF 'HOLD: the copy is ready, and --hold-before-window' "$tmp/held-out"
+{ [[ $(seed_finish_of reuse-seed-finish) == *" -unindexed-documents 44 "* ]] && jq -e '.unindexed_documents == 44' "$run_dir/state.json" >/dev/null; } ||
+  fail "a later step of the held run went back to the run's first number: $(seed_finish_of reuse-seed-finish) $(jq -c .unindexed_documents "$run_dir/state.json")"
+run_cluster next --namespace "$ns" -- down --discard-copy
+held_ended
+((RC == 0)) || fail "the held tenfold exited $RC after down: $(tail -n 5 "$tmp/held-out")"
+pass "a held tenfold keeps the --unindexed-documents of its last command: next -- copy's 44 takes the place of the run's 3 in that copy and in every step after it"
+}
+
 part_tenfold_take_over() {
 
 local HELD_FLAGS HELD_PID first before moved commit_other nats_image listener_image quota pvcs applied bus_at
@@ -363,7 +388,7 @@ run_cluster tenfold "${HELD_FLAGS[@]/$commit_ok/$commit_other}" --take-over "$fi
 run_cluster tenfold "${HELD_FLAGS[@]}" --take-over "$first" --nats-image registry.example.com/hub/nats:latest
 { ((RC != 0)) && grep -qF "tenfold: --nats-image 'registry.example.com/hub/nats:latest' is not registry/repository@sha256:" "$tmp/out" &&
   [ "$(cat "$fake/lock.json")" = "$before" ]; } || fail "take-over took a NATS image with no digest, or changed the lock before refusing it: exit $RC: $(tail -n 4 "$tmp/out")"
-HELD_FLAGS+=(--nats-image "$nats_image" --nats-volume 1467Gi --listener-image "$listener_image" --listener-cpu 4)
+HELD_FLAGS+=(--nats-image "$nats_image" --nats-volume 1467Gi --listener-image "$listener_image" --listener-cpu 4 --unindexed-documents 44)
 export FAKE_PVCS_FILE=$pvcs FAKE_QUOTA_JSON=$quota
 jq -n '{items: [{metadata: {name: "storage"}, status: {hard: {"requests.storage": "4500Gi",
   "premium-rwo.storageclass.storage.k8s.io/requests.storage": "4501Gi"}, used: {"requests.storage": "160Gi",
@@ -402,6 +427,7 @@ jq -e --arg i "$nats_image" --arg l "$listener_image" '.images.nats == $i and .i
   and .listeners == ["listener", "dispatch-listener"] and .listener_cpu == "4" and .dispatch_listener_memory == "1Gi" and .steps.bus.ended_at != null and .steps.start.ended_at != null
   and .steps.copy.ended_at != null and .steps.window == null and .bus_open == null' "$run_dir/state.json" >/dev/null ||
   fail "take-over held before recording its new bus and both listeners: $(jq -c '{images, hub_claim_gi, listeners, steps, bus_open}' "$run_dir/state.json")"
+[[ $(seed_finish_of copy-seed-finish) == *" -unindexed-documents 44 "* ]] || fail "take-over --unindexed-documents 44 does not pass it to the copy it goes on with: $(seed_finish_of copy-seed-finish)"
 grep -qF "image: $nats_image" <<<"$(doc_of StatefulSet nats)" || fail "take-over did not apply the requested NATS image"
 grep -q 'storage: 1467Gi$' <<<"$(doc_of StatefulSet nats)" || fail "take-over did not apply 1467Gi hub claims"
 grep -qF "image: $listener_image" <<<"$(doc_of Deployment listener)" || fail "take-over did not apply the requested listener image"
