@@ -1,0 +1,5 @@
+kind: Fixed
+body: A project's issues say "Reading the agents' names…" while a search, a filter, an order or a group by an agent's name still waits for names, also beside the issues found so far, and they say no number of issues until then. The menus of Created by and Claimed by say it in place of the agents whose names are still out.
+time: 2027-01-02T02:10:00Z
+custom:
+  Issue: INFRA-10522

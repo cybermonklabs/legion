@@ -332,6 +332,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it, so an older server does not have to guess what the new value means.
+  Where one release must carry both the value and the page that sends it, the page sends it only while one build serves, its own or another (`same` and `changed` of `readDeployment` in `packages/dispatch/web/src/features/shell/DeploymentResilience.tsx`): `same` alone leaves out each tab that was loaded before the deploy.
+  On that read alone it takes `400 INVALID_QUERY` for a build without the value, and falls back to a read that the older build serves.
+  The release after takes this wait out again.
   On a route whose query Dispatch decodes against its declaration, a new query key is reader-first too, because an older build refuses a key that the route does not declare (`400 QUERY_KEY_UNKNOWN`), unless the client answers that refusal with a read that the older build serves, as the `dispatch` command does for `reference` on a project's documents (`listProjectDocuments`).
   An older build ignores a request header that it does not know, so the agent history probe opts in with one.
   A continued issue list is an exception: one release both mints its token and reads it, so during a roll a reader whose next page reaches a process of the previous build gets `400 QUERY_KEY_UNKNOWN` and starts again from its first page.

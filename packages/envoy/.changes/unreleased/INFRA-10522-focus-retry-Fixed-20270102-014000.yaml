@@ -1,0 +1,5 @@
+kind: Fixed
+body: In a project's issues, the keyboard focus stays in the list when two lines with Retry leave at the same time.
+time: 2027-01-02T01:40:00Z
+custom:
+  Issue: INFRA-10522

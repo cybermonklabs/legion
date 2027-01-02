@@ -1,6 +1,6 @@
 /** @stack stub How tall the rows of a project's done issues are, how wide the keys of its issues, which
- *  labels a done issue shows and where in its row, and where its tables end, with and without the bar
- *  of a selection: what the browser draws of a fixed answer. */
+ *  labels a done issue shows and where in its row, which columns stay on a sideways scroll, and where
+ *  its tables end, with and without the bar of a selection: what the browser draws of a fixed answer. */
 import { expect, type Page } from "@playwright/test";
 
 import type { Result } from "../web/src/api/paths";
@@ -8,6 +8,7 @@ import { getEndpoint } from "./fake/endpoint";
 import { agentStates } from "./fake/endpoints/agents";
 import { shellEndpoints } from "./fake/endpoints/shell";
 import { agentSession, project } from "./fake/world";
+import { pressedOf44 } from "./mouse-beside-touch";
 import { fixtured } from "./stub/fixtures/fixtured";
 
 type Row = NonNullable<Result<"/api/v2/issues", "get">["items"]>[number];
@@ -80,7 +81,6 @@ const rows = [
   done("WAREHOUSES-10498", {
     created_by: { id: AUTHOR, kind: "session" },
     labels: [...LONG_LABELS, "type:proof", "legion"],
-    open_asks: 2,
     parent: "WAREHOUSES-10508",
     priority_from: "WAREHOUSES-10508",
     progress: { children: { done: 4, total: 12 }, tasks: { done: 3, total: 14 } },
@@ -105,6 +105,19 @@ const LABELS_DRAWN: Readonly<Record<string, readonly ReturnType<typeof cut>[]>> 
   "WAREHOUSES-7": [whole("legion"), cut(LONG_LABELS[0] ?? ""), whole("+2")],
   "WAREHOUSES-8": LONG_LABELS.map(cut),
   "WAREHOUSES-9": [],
+};
+
+const BESIDE_THE_TITLE: Readonly<Record<number, Readonly<Record<string, string>>>> = {
+  390: {
+    "WAREHOUSES-10498": "WAREHOUSES-10508 on line 2",
+    "WAREHOUSES-7": "WAREHOUSES-10508 on line 2",
+    "WAREHOUSES-8": "3/14 tasks on line 2",
+  },
+  1440: {
+    "WAREHOUSES-10498": "WAREHOUSES-10508, 3/14 tasks on line 2",
+    "WAREHOUSES-7": "WAREHOUSES-10508 on line 2",
+    "WAREHOUSES-8": "3/14 tasks on line 2",
+  },
 };
 
 const test = fixtured(
@@ -155,14 +168,14 @@ const drawnRows = (page: Page) =>
       const style = getComputedStyle(cell);
       const dot = link.nextElementSibling?.getBoundingClientRect();
       const keyBox = words.getBoundingClientRect();
-      const foot = title.parentElement?.getBoundingClientRect().bottom ?? 0;
+      const foot = title.closest("[title]")?.getBoundingClientRect().bottom ?? 0;
       return {
         counts: [...row.querySelectorAll("[data-testid^=issue-progress-]")].map((count) => {
           const { bottom, height, top } = count.getBoundingClientRect();
           if (height === 0) return "not drawn";
           return bottom <= foot ? "whole" : top >= foot ? "left out" : "cut";
         }),
-        dotBeside: dot !== undefined && dot.top < keyBox.bottom && dot.bottom > keyBox.top,
+        dotBeside: dot?.width === 8 && dot.top < keyBox.bottom && dot.bottom > keyBox.top,
         edges:
           Number.parseFloat(style.paddingTop) +
           Number.parseFloat(style.paddingBottom) +
@@ -177,7 +190,9 @@ const drawnRows = (page: Page) =>
             written.selectNodeContents(shown);
             const room = label.closest("td")?.getBoundingClientRect();
             return {
-              cut: written.getBoundingClientRect().width > shown.getBoundingClientRect().width,
+              cut:
+                written.getBoundingClientRect().width > shown.getBoundingClientRect().width &&
+                getComputedStyle(shown).textOverflow === "ellipsis",
               inside:
                 room !== undefined &&
                 right <= room.right &&
@@ -201,17 +216,22 @@ const drawnRows = (page: Page) =>
     })
   );
 
+const openView = async (page: Page, view: "Done" | "Open") => {
+  if (view === "Open") {
+    await page.route("**/api/v1/issues?*open=true*", (route) =>
+      route.fulfill({ json: rows.map((row) => ({ ...row, closed_at: null, status: "todo" })) })
+    );
+  }
+  await page.goto(`/projects/WAREHOUSES/issues${view === "Done" ? "?view=done" : ""}`);
+  await expect(page.locator(`[data-agent-name="${AUTHOR}"]`).first()).toContainText("Builder");
+};
+
 for (const view of ["Done", "Open"] as const) {
   // SLOW(>=2s): 2.0 to 3.2 s in a gVisor pod - one load of the page at each of two widths
-  test(`in ${view} no key breaks${view === "Done" ? ", and no row is taller than two lines" : ""} @phone`, async ({
+  test(`${view === "Done" ? "in Done no key breaks, and no row is taller than two lines" : "in Open a key breaks only where Title needs its room"} @phone @webkit`, async ({
     hasTouch,
     page,
   }) => {
-    if (view === "Open") {
-      await page.route("**/api/v1/issues?*open=true*", (route) =>
-        route.fulfill({ json: rows.map((row) => ({ ...row, closed_at: null, status: "todo" })) })
-      );
-    }
     const sizes = hasTouch
       ? [page.viewportSize() ?? { height: 0, width: 0 }, { height: 1180, width: 820 }]
       : [
@@ -220,13 +240,14 @@ for (const view of ["Done", "Open"] as const) {
         ];
     for (const size of sizes) {
       await page.setViewportSize(size);
-      await page.goto(`/projects/WAREHOUSES/issues${view === "Done" ? "?view=done" : ""}`);
-      await expect(page.locator(`[data-agent-name="${AUTHOR}"]`).first()).toContainText("Builder");
+      await openView(page, view);
       const drawn = await drawnRows(page);
       expect(drawn.map(({ key }) => key)).toEqual(rows.map(({ key }) => key));
       for (const row of drawn) {
         const name = `${row.key} at ${size.width} px`;
-        expect.soft(row, name).toMatchObject({ dotBeside: true, keyLines: 1, whole: true });
+        const keyLines =
+          view === "Open" && size.width === 820 && row.key === "WAREHOUSES-10498" ? 2 : 1;
+        expect.soft(row, name).toMatchObject({ dotBeside: true, keyLines, whole: true });
         if (view === "Done") {
           expect.soft(row.counts, `${name}: no count is cut`).not.toContain("cut");
           if (row.key === "WAREHOUSES-10498" && size.width === 1440)
@@ -243,94 +264,218 @@ for (const view of ["Done", "Open"] as const) {
         }
       }
       if (view === "Done" && size.width === 1440) {
-        const foot = await page.getByTestId("issues-table-pager").boundingBox();
-        expect(foot && size.height - foot.y - foot.height, "the room under the pager").toBeLessThan(
-          40
+        const labels = page
+          .locator("tr[data-issue-row=WAREHOUSES-10498]")
+          .locator("[data-layout-group=labels]");
+        const shown = async () => (await drawnRows(page))[0]?.labels;
+        await labels.getByRole("button", { name: "+2, show all 4 labels" }).click();
+        await expect
+          .poll(shown, "a press on the count shows every label")
+          .toEqual([...LONG_LABELS.map(cut), ...["type:proof", "legion", "Show fewer"].map(whole)]);
+        await labels.getByRole("button", { name: "Show fewer labels" }).click();
+        await expect.poll(shown, "a second press").toEqual(LABELS_DRAWN["WAREHOUSES-10498"]);
+      }
+      if (view === "Done" && hasTouch) {
+        const parents = page.locator('tr[data-issue-row] a[title="Part of WAREHOUSES-10508"]');
+        const presses = await Promise.all((await parents.all()).map(pressedOf44));
+        expect
+          .soft(Math.min(...presses), `the presses of the parents' keys at ${size.width} px`)
+          .toBeGreaterThanOrEqual(26);
+        const aboveTheKey = await parents.first().evaluate((link) => {
+          const { left, width } = link.getBoundingClientRect();
+          const line = link.closest("tr")?.querySelector("[data-issue-link]")?.getClientRects()[0];
+          if (line === undefined) return "no title";
+          const met = document.elementFromPoint(left + width / 2, line.top + line.height / 2);
+          return met?.closest("a")?.getAttribute("aria-label") ?? "another link";
+        });
+        expect
+          .soft(aboveTheKey, `the title's first line above the key at ${size.width} px`)
+          .toMatch(/^WAREHOUSES-10498 /);
+        const startsIn = await parents.first().evaluate((link) => {
+          const { left, top } = link.getBoundingClientRect();
+          const presses = [-4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7];
+          return presses.find((x) => link.contains(document.elementFromPoint(left + x, top - 4)));
+        });
+        expect
+          .soft(startsIn, `where the press area above the key starts in it at ${size.width} px`)
+          .toBeGreaterThanOrEqual(1);
+      }
+      const room = await page
+        .getByTestId("issues-table-pager")
+        .evaluate(
+          (pager) =>
+            document.documentElement.scrollHeight -
+            window.scrollY -
+            pager.getBoundingClientRect().bottom
         );
+      expect.soft(room, `the room under the pager at ${size.width} px`).toBeLessThan(40);
+    }
+  });
+}
+
+for (const [view, widths] of [
+  ["Done", [860, 960]],
+  ["Open", [740, 840]],
+] as const) {
+  // SLOW(>=2s): 1.2 to 1.8 s in Chromium and 2.8 to 3.4 s in WebKit in a gVisor pod - the page at two widths after its first load
+  test(`in ${view} Title stays in its place where the longest key leaves it no room, and a key takes two lines at most @webkit`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await openView(page, view);
+    const keyLines = async () => (await drawnRows(page))[0]?.keyLines;
+    for (const width of widths) {
+      await page.setViewportSize({ height: 900, width: 1440 });
+      await expect.poll(keyLines, "the key before the table is narrowed").toBe(1);
+      await page.setViewportSize({ height: 900, width });
+      const title = page.locator("tr[data-issue-row] [data-issue-link]").first();
+      const box = page.getByTestId("issues-table-scroll");
+      const left = async () => (await title.boundingBox())?.x;
+      await expect.poll(keyLines).toBe(2);
+      const before = await left();
+      await box.evaluate((node) => node.scrollTo({ left: 200 }));
+      expect.soft(await left(), `Title's place at ${width} px`).toBe(before);
+      await box.evaluate((node) => node.scrollTo({ left: 0 }));
+      for (const row of await drawnRows(page)) {
+        const name = `${row.key} at ${width} px`;
+        expect.soft(row, name).toMatchObject({ dotBeside: true, whole: true });
+        expect.soft(row.keyLines, name).toBeLessThanOrEqual(2);
+        if (view === "Done")
+          expect.soft(row.height, name).toBeLessThanOrEqual(2 * row.lineHeight + row.edges);
       }
     }
   });
 }
 
-// SLOW(>=2s): 4.0 s in WebKit in a gVisor pod - one load of the page at each of two widths
-test("in Done each title starts on the first line of its row @webkit", async ({ page }) => {
-  for (const width of [1440, 390]) {
+for (const view of ["Done", "Open"] as const) {
+  // SLOW(>=2s): 2.4 s in Chromium and 3.1 s in WebKit in a gVisor pod - one load of the page at each of two widths
+  test(`in ${view} each title starts on the first line of its row, and its second line says that it goes on with nothing drawn over it @webkit`, async ({
+    page,
+  }) => {
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      await openView(page, view);
+      const titles = await page.locator("tr[data-issue-row] [data-issue-link]").evaluateAll(
+        (links, view) =>
+          links.map((link) => {
+            const words = document.createRange();
+            words.selectNodeContents(link);
+            const { top } = (link.closest("[title]") ?? link).getBoundingClientRect();
+            const height = Number.parseFloat(getComputedStyle(link).lineHeight);
+            const lineOf = (drawn: DOMRect) => Math.floor((drawn.top - top) / height);
+            const wordsDrawn = [...words.getClientRects()].filter((drawn) => lineOf(drawn) < 2);
+            const lines = [...words.getClientRects()].map(lineOf);
+            const parts = [
+              ...(link.parentElement?.querySelectorAll(
+                "a:not([data-issue-link]), [data-testid^=issue-progress-]"
+              ) ?? []),
+            ];
+            const beside = parts.map((part) => lineOf(part.getBoundingClientRect()));
+            return {
+              drawnOverTheTitle: parts
+                .filter((part) => {
+                  const { bottom, left, right, top } = part.getBoundingClientRect();
+                  return wordsDrawn.some(
+                    (drawn) =>
+                      drawn.left < right &&
+                      drawn.right > left &&
+                      drawn.top < bottom - 2 &&
+                      drawn.bottom > top + 2
+                  );
+                })
+                .map((part) => part.textContent),
+              endsUnsaid: Math.max(...lines) > 1 && !lines.includes(1),
+              onFirstLine: lines[0] === 0,
+              parentAndCounts:
+                beside.length === 0
+                  ? "none"
+                  : view === "Done"
+                    ? `${parts
+                        .filter((_, part) => beside[part] === Math.min(...beside))
+                        .map((part) => part.textContent)
+                        .join(", ")} on line ${Math.min(...beside) + 1}`
+                    : Math.min(...beside) > Math.min(1, ...lines.slice(-1))
+                      ? "under the title"
+                      : "in the title",
+              title: link.textContent,
+            };
+          }),
+        view
+      );
+      expect(titles, `at ${width} px`).toEqual(
+        rows.map(({ key, parent, progress, title }) => ({
+          drawnOverTheTitle: [],
+          endsUnsaid: false,
+          onFirstLine: true,
+          parentAndCounts:
+            parent === null && progress.tasks === null
+              ? "none"
+              : view === "Done"
+                ? BESIDE_THE_TITLE[width]?.[key]
+                : "under the title",
+          title,
+        }))
+      );
+    }
+  });
+}
+
+for (const width of [1440, 820]) {
+  // SLOW(>=2s): 2.4 s in a gVisor pod - the bar drawn and taken away twice, each read until it settles
+  test(`at ${width} px Open goes down to the foot of the page until a row is ticked, and the row ticked at its foot stays in sight above the bar @webkit`, async ({
+    page,
+  }) => {
+    const listed = Array.from({ length: 40 }, (_, index) =>
+      done(`WAREHOUSES-${index + 1}`, { closed_at: null, status: "todo" })
+    );
+    await page.route("**/api/v1/issues?*open=true*", (route) => route.fulfill({ json: listed }));
     await page.setViewportSize({ height: 900, width });
-    await page.goto("/projects/WAREHOUSES/issues?view=done");
-    await expect(page.locator("tr[data-issue-row]")).toHaveCount(rows.length);
-    const titles = await page.locator("tr[data-issue-row] [data-issue-link]").evaluateAll((links) =>
-      links.map((link) => {
-        const words = document.createRange();
-        words.selectNodeContents(link);
-        const [first] = words.getClientRects();
-        const box = link.closest("[title]")?.getBoundingClientRect();
-        const line = Number.parseFloat(getComputedStyle(link).lineHeight);
+    await page.goto("/projects/WAREHOUSES/issues");
+    const box = page.getByTestId("issues-table-scroll");
+    const bar = page.getByRole("toolbar");
+    await expect(box.locator("[data-issue-row]").first()).toBeVisible();
+    const read = () =>
+      box.evaluate((node) => {
+        const { bottom } = node.getBoundingClientRect();
+        const rows = [...node.querySelectorAll("[data-issue-row]")].map((row) => ({
+          bottom: row.getBoundingClientRect().bottom,
+          key: row.getAttribute("data-issue-row") ?? "",
+        }));
+        const edge = (selector: string, side: "bottom" | "top") =>
+          document.querySelector(selector)?.getBoundingClientRect()[side] ?? Number.NaN;
         return {
-          onFirstLine: first !== undefined && box !== undefined && first.bottom <= box.top + line,
-          title: link.textContent,
+          bar: edge("[data-control=selection-bar]", "top"),
+          bottom,
+          footRow: rows.filter((row) => row.bottom <= bottom).at(-1)?.key ?? "",
+          pager: edge("[data-testid=issues-table-pager]", "bottom"),
+          rows: Object.fromEntries(rows.map((row) => [row.key, row.bottom])),
+          scrolled: node.scrollTop,
         };
-      })
-    );
-    expect(titles, `at ${width} px`).toEqual(
-      rows.map(({ title }) => ({ onFirstLine: true, title }))
-    );
-  }
-});
+      });
+    const open = await read();
+    expect(900 - open.pager, "the room under the pager with no row ticked").toBeLessThan(40);
 
-// SLOW(>=2s): 2.4 s in a gVisor pod - the bar drawn and taken away twice, each read until it settles
-test("Open goes down to the foot of the page until a row is ticked, and the row ticked at its foot stays in sight above the bar", async ({
-  page,
-}) => {
-  const listed = Array.from({ length: 40 }, (_, index) =>
-    done(`WAREHOUSES-${index + 1}`, { closed_at: null, status: "todo" })
-  );
-  await page.route("**/api/v1/issues?*open=true*", (route) => route.fulfill({ json: listed }));
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto("/projects/WAREHOUSES/issues");
-  const box = page.getByTestId("issues-table-scroll");
-  const bar = page.getByRole("toolbar");
-  await expect(box.locator("[data-issue-row]").first()).toBeVisible();
-  const read = () =>
-    box.evaluate((node) => {
-      const { bottom } = node.getBoundingClientRect();
-      const rows = [...node.querySelectorAll("[data-issue-row]")].map((row) => ({
-        bottom: row.getBoundingClientRect().bottom,
-        key: row.getAttribute("data-issue-row") ?? "",
-      }));
-      const edge = (selector: string, side: "bottom" | "top") =>
-        document.querySelector(selector)?.getBoundingClientRect()[side] ?? Number.NaN;
-      return {
-        bar: edge("[data-control=selection-bar]", "top"),
-        bottom,
-        footRow: rows.filter((row) => row.bottom <= bottom).at(-1)?.key ?? "",
-        pager: edge("[data-testid=issues-table-pager]", "bottom"),
-        rows: Object.fromEntries(rows.map((row) => [row.key, row.bottom])),
-        scrolled: node.scrollTop,
-      };
-    });
-  const open = await read();
-  expect(900 - open.pager, "the room under the pager with no row ticked").toBeLessThan(40);
-
-  const tick = async (key: string) => {
-    const mark = box.getByRole("checkbox", { exact: true, name: `Select ${key}` });
-    await mark.click();
-    await expect(bar).toContainText("1 selected");
-    await expect.poll(async () => (await read()).bottom).toBeLessThan(open.bottom);
-    const ticked = await read();
-    expect(ticked.pager, `${key} ticked: the pager ends above the bar`).toBeLessThan(ticked.bar);
-    expect(ticked.rows[key], `${key} ticked: its row is in sight`).toBeLessThanOrEqual(
-      ticked.bottom
-    );
-    await bar.getByRole("button", { name: "Clear selection" }).click();
-    await expect.poll(async () => (await read()).bottom).toBe(open.bottom);
-    await expect(mark).toBeFocused();
-    return ticked;
-  };
-  expect((await tick("WAREHOUSES-2")).scrolled, "a tick in the middle moves no row").toBe(0);
-  const atFoot = await tick(open.footRow);
-  expect(
-    atFoot.scrolled,
-    "a tick at the foot moves the rows by what the bar takes"
-  ).toBeGreaterThan(0);
-  expect(atFoot.scrolled).toBeLessThanOrEqual(open.bottom - atFoot.bottom);
-});
+    const tick = async (key: string) => {
+      const mark = box.getByRole("checkbox", { exact: true, name: `Select ${key}` });
+      await mark.click();
+      await expect(bar).toContainText("1 selected");
+      await expect.poll(async () => (await read()).bottom).toBeLessThan(open.bottom);
+      const ticked = await read();
+      expect(ticked.pager, `${key} ticked: the pager ends above the bar`).toBeLessThan(ticked.bar);
+      expect(ticked.rows[key], `${key} ticked: its row is in sight`).toBeLessThanOrEqual(
+        ticked.bottom
+      );
+      await bar.getByRole("button", { name: "Clear selection" }).click();
+      await expect.poll(async () => (await read()).bottom).toBe(open.bottom);
+      await expect(mark).toBeFocused();
+      return ticked;
+    };
+    expect((await tick("WAREHOUSES-2")).scrolled, "a tick in the middle moves no row").toBe(0);
+    const atFoot = await tick(open.footRow);
+    expect(
+      atFoot.scrolled,
+      "a tick at the foot moves the rows by what the bar takes"
+    ).toBeGreaterThan(0);
+    expect(atFoot.scrolled).toBeLessThanOrEqual(open.bottom - atFoot.bottom);
+  });
+}

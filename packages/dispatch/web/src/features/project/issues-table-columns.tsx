@@ -12,6 +12,7 @@ import { issueIsUnread, UnreadDot } from "../../components/list/UnreadDot";
 import { rangeWords } from "../../components/RangeFilter";
 import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
+import type { ClosedWindow } from "../../lib/closed-window";
 import { issueNumber, issueProject } from "../../lib/issue-key";
 import { type IssueStatus, issueStatuses, statusLabel } from "../../lib/issue-status";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -67,8 +68,6 @@ function QueuePlace({ place }: { readonly place: number | undefined }): ReactNod
     </span>
   );
 }
-const inFilter: FilterFn<Item> = (row, id, value: string | string[]) =>
-  matchesFilters(row.original, [{ id, value }]);
 
 const BOX_CELL =
   "flex any-pointer-coarse:h-11 any-pointer-coarse:items-center any-pointer-coarse:justify-center";
@@ -135,14 +134,15 @@ const renderings = (
     cell: ({ row }) => {
       const key = row.original.issue.key;
       return (
-        <span className="flex items-center gap-1 font-semibold whitespace-nowrap">
+        <span className="flex items-center gap-1 font-semibold">
           <Link
             aria-label={key}
-            className={`${linkText} ${linkHoverText}`}
+            className={`min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key, kind: "issue" })}
             {...referenceTriggerProps({ key, kind: "issue" })}
           >
-            {key}
+            {issueProject(key)}-<wbr />
+            {issueNumber(key)}
           </Link>
           {issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
             <UnreadDot />
@@ -445,11 +445,13 @@ export function useIssueTableColumns(
   layout: LayoutColumns,
   {
     cells,
+    closed,
     priorityTitles,
     wrapTitles = false,
     showTitleDetails = true,
   }: {
     readonly cells?: Readonly<Partial<Record<ColumnId, ColumnDef<Item>["cell"]>>>;
+    readonly closed?: ClosedWindow;
     readonly priorityTitles?: ReadonlyMap<string, string>;
     readonly wrapTitles?: boolean;
     readonly showTitleDetails?: boolean;
@@ -463,6 +465,8 @@ export function useIssueTableColumns(
       title: priorityTitles?.get(id),
     });
     const held = COLUMNS.filter(({ id }) => layout.ids.includes(id));
+    const inFilter: FilterFn<Item> = (row, id, value: string | string[]) =>
+      matchesFilters(row.original, [{ id, value }], closed);
     const registered = held.map((column): ColumnDef<Item> => {
       const picks = column.filter?.kind === "picks" ? column.filter : undefined;
       const cell = cells?.[column.id];
@@ -508,5 +512,15 @@ export function useIssueTableColumns(
     );
     const after = registered.findIndex(({ id }) => id === "closed") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
-  }, [userState, compact, onMark, layout, cells, priorityTitles, wrapTitles, showTitleDetails]);
+  }, [
+    userState,
+    compact,
+    onMark,
+    layout,
+    cells,
+    closed,
+    priorityTitles,
+    wrapTitles,
+    showTitleDetails,
+  ]);
 }

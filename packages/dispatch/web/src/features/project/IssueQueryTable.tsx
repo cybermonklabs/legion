@@ -193,9 +193,7 @@ export function IssueQueryTable({
             ...listed,
             cell: (context) => (
               <div className="min-w-0 space-y-1">
-                <div className="*:wrap-anywhere *:whitespace-normal">
-                  {flexRender(keyCell, context)}
-                </div>
+                {flexRender(keyCell, context)}
                 {flexRender(column.cell, context)}
               </div>
             ),

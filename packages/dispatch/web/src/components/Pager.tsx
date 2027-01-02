@@ -17,6 +17,7 @@ export interface PagerProps<TData> extends PagerOptions {
   readonly noun: RowNoun;
   readonly table: Table<TData>;
   readonly loading?: boolean;
+  readonly reading?: string;
   readonly unread?: string;
   readonly pagerRef?: RefObject<HTMLDivElement | null>;
 }
@@ -29,6 +30,7 @@ export function Pager<TData>({
   noun,
   pageSizes,
   pagerRef,
+  reading,
   table,
   testId,
   total: totals,
@@ -49,7 +51,9 @@ export function Pager<TData>({
       data-testid={testId}
       className={`flex shrink-0 flex-wrap items-center gap-3 text-sm ${textSecondaryOnCanvas}`}
     >
-      {loading || totals === false ? null : (
+      {reading !== undefined ? (
+        <span role="status">{reading}</span>
+      ) : loading || totals === false ? null : (
         <span>
           {leafCount} of {total} {total === 1 ? noun.one : noun.many}
           {grouping.length > 0

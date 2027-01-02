@@ -16,6 +16,7 @@ import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
 import { type TabDefinition, TabRow } from "../../components/Tabs";
+import { TABLE_TO_FOOT_MARK } from "../../components/table-keys";
 import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
@@ -84,9 +85,9 @@ function ProjectIssues({
   const navigate = useNavigate();
   const [listed, setListed] = useState<{ count: number | undefined; view: IssuesView }>();
   const onCount = useCallback(
-    (count: number | undefined) =>
+    (count: number | undefined, loaded: boolean) =>
       setListed((before) =>
-        count === undefined && before?.view !== view ? undefined : { count, view }
+        count === undefined && !loaded && before?.view !== view ? undefined : { count, view }
       ),
     [view]
   );
@@ -98,12 +99,8 @@ function ProjectIssues({
   return (
     <Tabs
       onValueChange={(next) => {
-        if (next === "done") {
-          navigate(buildDoneIssuesPath(project));
-          return;
-        }
-        onOpen();
-        navigate(buildProjectPath({ kind: "issues", project }));
+        if (next === "done") navigate(buildDoneIssuesPath(project));
+        else onOpen();
       }}
       value={view}
     >
@@ -114,12 +111,11 @@ function ProjectIssues({
           { count: counts.done, id: "done", label: "Done" },
         ]}
       />
-      <TabPanel value={view}>
+      <TabPanel {...TABLE_TO_FOOT_MARK} value={view}>
         <Suspense fallback={<LoadingLine>Loading issues…</LoadingLine>}>
           <IssuesTable
             empty={view === "done" ? "This project has no done issues." : undefined}
             issuesView={view}
-            key={project}
             label={view === "done" ? "Done issues" : undefined}
             listing={{ project }}
             onCount={onCount}
@@ -211,13 +207,15 @@ function ProjectPageContent(): ReactNode {
   );
   const route = parseProjectPath(address.pathname, address.search);
   const projectKey = route?.project;
+  const leaveDone = (project: string, view: IssueView) => {
+    setIssueView(view);
+    navigate(buildProjectPath({ kind: "issues", project }));
+  };
   const pickView = (view: IssueView) => {
     if (view === shownView) return;
     setBoardPress(view === "board" ? pressNow() : undefined);
-    setIssueView(view);
-    if (issuesView === "done" && projectKey !== undefined) {
-      navigate(buildProjectPath({ kind: "issues", project: projectKey }));
-    }
+    if (issuesView === "done" && projectKey !== undefined) leaveDone(projectKey, view);
+    else setIssueView(view);
   };
   const human = useIsHuman();
   const blockedOnYou = useQuery({
@@ -431,8 +429,9 @@ function ProjectPageContent(): ReactNode {
       <TabPanel className="mt-3" id="project-issues-panel" value="issues">
         {shownView === "list" ? (
           <ProjectIssues
+            key={route.project}
             onNotReadable={onNotReadable}
-            onOpen={() => setIssueView("list")}
+            onOpen={() => leaveDone(route.project, "list")}
             project={route.project}
             view={issuesView}
           />

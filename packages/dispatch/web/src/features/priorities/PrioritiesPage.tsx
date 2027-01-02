@@ -18,6 +18,7 @@ import { armBarFor } from "../../components/narrow-bar";
 import { PageTitle } from "../../components/PageHeader";
 import { QueryError } from "../../components/QueryError";
 import { TabRow } from "../../components/Tabs";
+import { TABLE_TO_FOOT_MARK } from "../../components/table-keys";
 import { useKeymapScope } from "../../hooks/keymap";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import {
@@ -98,9 +99,11 @@ function FaultTable(
 ): ReactNode {
   const openRead = useListingRead(props.listing, true);
   return (
-    <Suspense fallback={<LoadingSkeleton label="Loading issues" />}>
-      <PriorityIssuesTable {...props} openRead={openRead} />
-    </Suspense>
+    <div {...TABLE_TO_FOOT_MARK}>
+      <Suspense fallback={<LoadingSkeleton label="Loading issues" />}>
+        <PriorityIssuesTable {...props} openRead={openRead} />
+      </Suspense>
+    </div>
   );
 }
 

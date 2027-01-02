@@ -1,13 +1,13 @@
 import type { PlanFacts, PlanRecord } from "@legion/contracts/dispatch-api-v2";
 import { durationText } from "@legion/contracts/elapsed-text";
 import { LEGION_PLAN_RATING_MOST } from "@legion/contracts/legion-roles";
-import { Count } from "@legion/design/ui";
 import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { FactsByKey } from "../../api/done-issues";
 import { PanelTrigger } from "../../components/PanelTrigger";
+import { TruncatedText } from "../../components/TruncatedText";
 import {
   linkHoverText,
   linkText,
@@ -192,35 +192,25 @@ export const FACT_COLUMNS = [
 export type FactColumnId = (typeof FACT_COLUMNS)[number]["id"];
 
 export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
-  const more =
-    issue.open_asks > 0 ||
-    issue.parent !== null ||
-    issue.progress.children !== null ||
-    issue.progress.tasks !== null;
   return (
     <div className="line-clamp-2 max-h-10 min-w-0 break-words" title={issue.title}>
       <div>
-        {more ? (
-          <>
-            <span aria-hidden className="float-right h-5 w-0" />
-            <span className="clear-both float-right flex h-5 max-w-full items-center justify-end gap-1 pl-2">
-              <span className="flex h-5 min-w-0 flex-wrap items-center gap-x-1 overflow-hidden before:h-5 before:content-[''] *:h-5 *:py-0 empty:hidden">
-                {issue.open_asks > 0 ? <Count attention value={issue.open_asks} /> : null}
-                <ProgressChips progress={issue.progress} />
-              </span>
-              {issue.parent === null ? null : (
-                <Link
-                  className={`ds-press min-h-0! min-w-0! shrink-0 whitespace-nowrap text-xs ${linkText} ${linkHoverText}`}
-                  title={`Part of ${issue.parent}`}
-                  to={buildIssuePath({ key: issue.parent, kind: "issue" })}
-                  {...referenceTriggerProps({ key: issue.parent, kind: "issue" })}
-                >
-                  {issue.parent}
-                </Link>
-              )}
+        <span aria-hidden className="float-right h-5 w-0" />
+        <span className="contents *:float-right *:ml-4 *:flex *:h-5 *:max-w-[calc(100%-1rem)] *:items-center *:py-0 *:[shape-outside:inset(0_0_0_1rem)] *:first:clear-both *:not-first:-mr-3">
+          {issue.parent === null ? null : (
+            <span className="pl-1">
+              <Link
+                className={`ds-press flex! min-h-0! min-w-0! text-xs any-pointer-coarse:before:left-[calc(50%+2px)]! any-pointer-coarse:before:h-8! ${linkText} ${linkHoverText}`}
+                title={`Part of ${issue.parent}`}
+                to={buildIssuePath({ key: issue.parent, kind: "issue" })}
+                {...referenceTriggerProps({ key: issue.parent, kind: "issue" })}
+              >
+                <TruncatedText className="min-w-0">{issue.parent}</TruncatedText>
+              </Link>
             </span>
-          </>
-        ) : null}
+          )}
+          <ProgressChips progress={issue.progress} />
+        </span>
         <Link
           aria-label={`${issue.key} ${issue.title}`}
           className={`inline! ${textPrimaryOnCanvas} ${linkHoverText}`}

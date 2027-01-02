@@ -494,6 +494,7 @@ function listRegistry(agents: readonly Agent[] | undefined, settled: Settled): A
     lastSeen: (sessionId) => lookup.byId.get(sessionId)?.last_seen,
     refilling: settled.refilling,
     rows: agents,
+    settled: settled.current || settled.isError,
     state: (sessionId) => (settled.current ? rowState(lookup.byId.get(sessionId)) : "unknown"),
     title: (sessionId) => registeredTitle(agents, sessionId),
     titles: lookup.titles,
@@ -502,6 +503,7 @@ function listRegistry(agents: readonly Agent[] | undefined, settled: Settled): A
 
 function statesRegistry(states: StatesSnapshot, values: readonly string[]): AgentRegistry {
   let known = true;
+  let settled = true;
   let failure: Error | undefined;
   let answered = false;
   const rows: AgentRow[] = [];
@@ -509,6 +511,7 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
   for (const value of values) {
     const entry = states.entry(value);
     if (entry?.current !== true) known = false;
+    if (entry?.current !== true && entry?.failure === undefined) settled = false;
     failure ??= entry?.failure;
     if (entry?.rows === undefined) continue;
     answered = true;
@@ -527,6 +530,7 @@ function statesRegistry(states: StatesSnapshot, values: readonly string[]): Agen
       registeredAgent(states.session(sessionId)?.rows, sessionId)?.last_seen ?? undefined,
     refilling: isError && isAgentListRefilling(failure),
     rows: answered ? rows : undefined,
+    settled,
     state: (sessionId) => {
       const entry = states.session(sessionId);
       return entry?.current === true ? rowState(registeredAgent(entry.rows, sessionId)) : "unknown";

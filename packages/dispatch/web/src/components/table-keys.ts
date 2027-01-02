@@ -9,6 +9,8 @@ export const TABLE_FRAME_ATTRIBUTE = "data-table-frame";
 
 export const TABLE_FRAME_MARK = { [TABLE_FRAME_ATTRIBUTE]: "" };
 
+export const TABLE_TO_FOOT_MARK = { "data-table-to-foot": "" };
+
 export interface RowKeyBinding {
   readonly id: string;
   readonly keys: string;

@@ -428,7 +428,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       ? pageInset
       : threadsTab
         ? `${pageInset} pb-0`
-        : `${pageInset} pb-32 xl:pb-6`;
+        : `${pageInset} pb-32 has-[[data-table-to-foot]]:pb-6 xl:pb-6`;
   const { pathname } = location;
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {

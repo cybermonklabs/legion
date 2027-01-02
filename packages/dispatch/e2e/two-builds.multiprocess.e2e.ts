@@ -1529,13 +1529,8 @@ test("Done lists a done issue from either Dispatch build while both serve", asyn
     await context.addCookies([{ name: processPinCookie, url: baseUrl, value: "a" }]);
     await signIn(context, "alice");
     const page = await context.newPage();
-    const newParts: string[] = [];
-    page.on("request", (request) => {
-      if (/[?&](?:include=plan_facts|sort=-closed_at)/u.test(request.url()))
-        newParts.push(request.url());
-    });
     const doneList = (url: URL) =>
-      url.pathname === "/api/v1/issues" && url.searchParams.get("status") === "done";
+      url.pathname === "/api/v2/issues" && url.searchParams.get("include") === "plan_facts";
     const attribution = responseAttributionHeader.toLowerCase();
     for (const process of ["a", "b"] as const) {
       await page.route(doneList, (route) =>
@@ -1547,12 +1542,15 @@ test("Done lists a done issue from either Dispatch build while both serve", asyn
       const response = await answered;
       expect(response.status()).toBe(200);
       expect(JSON.parse(response.headers()[attribution] ?? "{}")).toMatchObject({ process });
+      expect(await response.json(), `the done issues from Dispatch ${process}`).toMatchObject({
+        items: [{ key: issue.key, plan_facts: expect.any(Object) }],
+        total: 1,
+      });
       const table = page.getByRole("table", { exact: true, name: "Done issues table" });
       const link = table.getByRole("link", { exact: true, name: `${issue.key} ${issue.title}` });
       await expect(link).toHaveAttribute("href", `/issues/${issue.key}`);
       await page.unroute(doneList);
     }
-    expect(newParts, "a page of two served builds asks neither for what one may lack").toEqual([]);
   } finally {
     await context.close();
   }

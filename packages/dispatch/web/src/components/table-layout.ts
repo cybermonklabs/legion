@@ -24,6 +24,7 @@ export interface LayoutPins {
     readonly flexibleMin: number;
   };
   readonly flexible: string;
+  readonly breaks?: string;
 }
 
 const EDGE_ROOM = 20;
@@ -233,9 +234,9 @@ export function useTableLayout(
       if (desktop) fill();
       return { sizing: widths, pinned: [], compact: !desktop };
     }
-    const { flexible, phone, wide } = pins;
+    const { breaks, flexible, phone, wide } = pins;
     const covered = (pinned: readonly string[]) =>
-      pinned.reduce((sum, id) => sum + (widths[id] ?? 0), 0);
+      pinned.reduce((sum, id) => sum + (visibility[id] === false ? 0 : (widths[id] ?? 0)), 0);
     const divide = (pinned: readonly string[]) => {
       const last = pinned.filter((id) => visibility[id] !== false).at(-1);
       const width = last === undefined ? undefined : widths[last];
@@ -269,6 +270,12 @@ export function useTableLayout(
         least(flexible),
         flexibleWidth - Math.max(0, covered(pinned) - budget)
       );
+    const whole = breaks === undefined ? undefined : widths[breaks];
+    const over = covered(pinned) - budget;
+    if (breaks !== undefined && whole !== undefined && over > 0 && sizing[breaks] === undefined) {
+      widths[breaks] = Math.max(least(breaks), sizes[breaks] ?? whole, Math.floor(whole - over));
+      if (covered(pinned) > budget) widths[breaks] = whole;
+    }
     while (pinned.length > 1 && covered(pinned) > budget) pinned.pop();
     fill(divide(pinned));
     return { sizing: widths, pinned, compact: false };

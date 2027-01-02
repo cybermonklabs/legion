@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In a window of 740 to 960 px, the title of an issue stays in its place again when a project's issues are scrolled sideways, also where a key is long.
+  The key takes a second line there when the title needs the room.
+time: 2027-01-02T00:50:39Z
+custom:
+  Issue: INFRA-10522

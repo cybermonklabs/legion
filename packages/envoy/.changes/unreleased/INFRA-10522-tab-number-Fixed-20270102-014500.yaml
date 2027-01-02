@@ -1,0 +1,5 @@
+kind: Fixed
+body: When you go from one project's issues to another's, the tab that opens keeps that project's last known number until its list is in. Before, it had no number until then.
+time: 2027-01-02T01:45:00Z
+custom:
+  Issue: INFRA-10522
