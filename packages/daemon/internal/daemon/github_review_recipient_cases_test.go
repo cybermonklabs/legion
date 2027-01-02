@@ -553,7 +553,7 @@ func (r *reviewCaseRig) branchLaunch(branch string) (claim.Token, string) {
 	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Task: "build", TaskKey: "build", Current: true,
 		TeamProject: "LEGION", TeamIssue: custodyTestIssue, TeamRun: take.TeamRun,
 		Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Type: "implementation"},
-		Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: session, BindingID: launch.BindingID,
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: session,
 			Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: reviewCaseRepo}}}},
 		{ID: "team-plan", TaskKey: "@plan", TeamProject: "LEGION", TeamRun: take.TeamRun, Current: true}}
 	r.snapshot(snapshot)

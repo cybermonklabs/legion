@@ -358,8 +358,8 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 		return unbound("no open task attempt of the branch without a report has a launch", nil)
 	}
 	launch := attempt.Launches[len(attempt.Launches)-1]
-	if launch.BindingID == "" || launch.Session == "" || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
-		return unbound("the last launch of the branch's task is unbound, retired or ended", nil)
+	if launch.Session == "" || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
+		return unbound("the last launch of the branch's task has no session, is retired or has ended", nil)
 	}
 	team := snapshot
 	if row.Issue != snapshot.Issue {
@@ -377,9 +377,10 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 	if errors.Is(err, store.ErrTaskCustodyChanged) {
 		return unbound("the task's custody changed", nil)
 	}
-	if err != nil || saved.Session != launch.Session || saved.BindingID != launch.BindingID ||
+	if err != nil || saved.Session != launch.Session || saved.BindingID == "" ||
+		launch.BindingID != "" && saved.BindingID != launch.BindingID ||
 		saved.EndedAt != nil || saved.ScopeEnd != nil || saved.ExecutionEndedAt != nil {
-		return unbound("the saved launch differs from Dispatch's launch or has ended", err)
+		return unbound("the saved launch is unbound, differs from Dispatch's launch or has ended", err)
 	}
 	machine, found := r.supervisor.Machine(saved.Claim)
 	if !found {

@@ -250,7 +250,10 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 					t.Fatal(err)
 				}
 			}
-			bound := dispatch.WorkflowLaunch{Number: 1, Session: session, BindingID: launch.BindingID, Placement: placement}
+			bound := dispatch.WorkflowLaunch{Number: 1, Session: session, Placement: placement}
+			if outside {
+				bound.BindingID = launch.BindingID
+			}
 			switch schedule {
 			case "session-missing":
 				bound.Session = ""
