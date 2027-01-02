@@ -83,7 +83,7 @@ func TestSettleCountsTheLogsOwnServers(t *testing.T) {
 		{"a log's disk that nobody watched in the window", func(r *Result) { r.LogServers.Disks[2] = fanouttest.DiskTimes{} }, NoResult, "what log-n3's disk did in the window"},
 		{"a log whose leader nobody read after the play", func(r *Result) { r.LogServers.Leads.End = nil }, NoResult, "who led the log's stream after the replica's end"},
 		{"a log's machine without its CPU in a minute", func(r *Result) {
-			r.Servers.Apart, r.LogServers.Apart, r.Servers.Clocks = true, true, make([]fanouttest.ClockReading, 1)
+			r.Servers.Apart, r.LogServers.Apart, r.Servers.Clocks = true, true, []fanouttest.ClockReading{{Ahead: []float64{0}}}
 			r.LogServers.Members, r.LogServers.MemberMinutes = r.LogServers.Members[:1], [][]fanouttest.MinuteUse{{{}}}
 		}, NoResult, "the machine of log-n1's CPU in 1 of the window's 2 minutes"},
 	} {
@@ -276,11 +276,11 @@ func TestSettleGivesEachRunItsOutcome(t *testing.T) {
 		{"a disk that nobody watched in the window", func(r *Result) { r.Servers.Disks[1] = fanouttest.DiskTimes{} }, NoResult, "what n2's disk did in the window"},
 		{"a record without the disks", func(r *Result) { r.Servers.Disks = nil }, NoResult, "what the servers' disks did in the window"},
 		{"messages stored late, and one server's machine without room", func(r *Result) {
-			r.Judged.LoggedLate, r.Servers.Apart, r.Servers.Clocks = "the log stored 9 of 100 messages late", true, make([]fanouttest.ClockReading, 1)
+			r.Judged.LoggedLate, r.Servers.Apart, r.Servers.Clocks = "the log stored 9 of 100 messages late", true, []fanouttest.ClockReading{{Ahead: []float64{0}}}
 			r.Servers.Members, r.Servers.MemberMinutes = make([]fanouttest.MemberAbout, 2), [][]fanouttest.MinuteUse{r.Servers.Minutes, {{}, {Machine: 0.9}}}
 		}, OnceMore, "the log stored 9"},
 		{"a server's machine without its CPU in a minute", func(r *Result) {
-			r.Servers.Apart, r.Servers.Clocks = true, make([]fanouttest.ClockReading, 1)
+			r.Servers.Apart, r.Servers.Clocks = true, []fanouttest.ClockReading{{Ahead: []float64{0}}}
 			r.Servers.Members, r.Servers.MemberMinutes = make([]fanouttest.MemberAbout, 2), [][]fanouttest.MinuteUse{r.Servers.Minutes, {{}}}
 		}, NoResult, "the machine of n2's CPU in 1 of the window's 2 minutes"},
 		{"a loader that was late and a lost copy", func(r *Result) {

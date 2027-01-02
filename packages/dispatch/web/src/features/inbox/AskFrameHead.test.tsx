@@ -262,12 +262,15 @@ test("on a phone More stays open and says Assigning until the assign settles, th
   try {
     const head = view.container.querySelector<HTMLElement>("[data-ask-card-head]");
     if (head === null) throw new Error("the card drew no head band");
+    const inHead = head.querySelector<HTMLElement>("[data-head-assign]");
+    if (inHead === null) throw new Error("the head drew no place for Assign to me");
+    spyOn(inHead, "getClientRects").mockReturnValue([] as unknown as DOMRectList);
     const more = within(head).getByRole("button", { name: /^More/u });
     await user.click(more);
-    await user.click(within(head).getByRole("menuitem", { name: "Assign CORE-1 to me" }));
-    expect(
-      await within(head).findByRole("menuitem", { name: "Assigning CORE-1 to you…" })
-    ).toBeVisible();
+    const assign = screen.getByRole("menuitem", { name: "Assign CORE-1 to me" });
+    await user.click(assign);
+    expect(await screen.findByRole("menuitem", { name: "Assigning CORE-1 to you…" })).toBe(assign);
+    expect(assign).toHaveFocus();
     expect(more).toHaveAttribute("aria-expanded", "true");
 
     save.reject(new ApiError(409, { code: "CONFLICT", error: "CORE-1 holds another assignee" }));
@@ -361,9 +364,7 @@ test("the card head's open More menu hangs over the card and takes no room in th
   const { head, view } = openHead();
   try {
     await user.click(within(head).getByRole("button", { name: /^More/u }));
-    const menu = within(head).getByRole("menu");
-    expect(menu).toHaveAttribute("data-ask-more-menu");
-    expect(menu).toHaveClass("absolute", "top-full", "right-0", "z-30");
+    expect(head).not.toContainElement(screen.getByRole("menu", { name: /^More/u }));
   } finally {
     view.unmount();
   }
@@ -383,10 +384,10 @@ test("pressed as Safari presses it, More's menu stays open for its row and a sec
   try {
     const more = within(head).getByRole("button", { name: /^More/u });
     await user.click(more);
-    const menu = within(head).getByRole("menu");
+    const menu = screen.getByRole("menu");
     const row = within(menu).getByRole("menuitem", { name: /^Copy session ID/u });
     const hiddenAtPress: boolean[] = [];
-    row.addEventListener("click", () => hiddenAtPress.push(menu.hasAttribute("hidden")));
+    row.addEventListener("click", () => hiddenAtPress.push(!menu.isConnected));
     await user.click(row);
     expect(hiddenAtPress).toEqual([false]);
     expect(more).toHaveAttribute("aria-expanded", "true");

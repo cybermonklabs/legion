@@ -1383,7 +1383,7 @@ test("a pin on a turn pressed during an outage survives a reload and lands once 
       .getByRole("list", { name: "Conversation turns" })
       .locator(":scope > li")
       .filter({ has: page.getByText("Pinned through the outage", { exact: true }) })
-      .getByRole("button", { name: "Pin" })
+      .getByRole("button", { exact: true, name: "Pin" })
       .click();
     await expect(pendingWrites(page)).toBeVisible();
     await expect.poll(() => keptWrites(page)).toBe(1);

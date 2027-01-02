@@ -49,7 +49,10 @@ export function useReplyPrefill({
     const movedFrom = previousReplyRef.current;
     previousReplyRef.current = replyTo.id;
     const takeFocus = () => {
-      if (focusOnReply && !standing && !replyKept) field.current?.textarea()?.focus();
+      const textarea = field.current?.textarea();
+      if (focusOnReply && !standing && !replyKept && textarea?.closest("[hidden]") === null) {
+        textarea.focus();
+      }
     };
     if (
       tookHeldDraft ||

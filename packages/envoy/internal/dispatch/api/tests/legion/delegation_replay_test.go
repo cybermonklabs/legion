@@ -7,43 +7,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func delegationOrdinarySubjectToken(t *testing.T, rig *testserver.DelegationAPIRig) (string, *testserver.BrokerCaller) {
-	t.Helper()
-	fixture := rig.BrokerFixture
-	subject := fixture.Subject
-	response := ciphertest.TokenForm(t, fixture.Broker.URL, subject.Key,
-		ciphertest.PodExchangeForm(fixture.Broker.MintSubjectToken(t, subject.Account, subject.PodUID), subject.Session))
-	if response.Status != http.StatusOK || response.AccessToken == "" {
-		t.Fatalf("subject's ordinary pod token = %d %s; want 200 and access token", response.Status, response.Body)
-	}
-	return response.AccessToken, testserver.DelegationCaller(t, subject.Key)
-}
-
-func delegationSecondSubject(t *testing.T, rig *testserver.DelegationAPIRig, session, account string) *testserver.DelegationAPIRig {
-	t.Helper()
-	subject := rig.BrokerFixture.RegisterSubject(t, session, account)
-	response := rig.BrokerFixture.Trade(t, subject.Session)
-	if response.Status != http.StatusOK || response.AccessToken == "" {
-		t.Fatalf("real delegation for second subject %q = %d %s; want access token", subject.Session, response.Status, response.Body)
-	}
-	copy := *rig
-	copy.Token, copy.Subject, copy.Person, copy.Service = response.AccessToken, subject.Session, subject.Person, subject.Service
-	return &copy
-}
-
 func TestDelegationReplayIsolation(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDelegationAPIRig(t)
 	own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegation request key isolation")
-	other := delegationSecondSubject(t, rig, "acme-second-subject", ciphertest.DelegationAccount)
-	ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
+	other := rig.ActingFor(cipherfake.Token{Session: "acme-second-subject", Person: rig.Person})
+	ordinaryToken, ordinaryCaller := rig.SubjectsOwnToken(t)
 
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix, func(t *testing.T) {
