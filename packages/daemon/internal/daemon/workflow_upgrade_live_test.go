@@ -224,6 +224,21 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 		t.Errorf("the original review %s of %s shows no launch after the import", u.source.run, w)
 	}
 	u.step("child view %s", u.raw(w))
+	parent := u.snapshot(p)
+	u.step("parent view %s", u.raw(p))
+	if len(slices.DeleteFunc(slices.Clone(parent.Children), func(c dispatch.WorkflowChild) bool { return c.Issue != w })) != 1 ||
+		child.Parent == nil || child.Parent.Issue != p {
+		t.Errorf("Dispatch shows %s with the children %+v and %s with the parent %+v, want the child's one view under its parent", p, parent.Children, w, child.Parent)
+	}
+	if !slices.ContainsFunc(parent.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Child != nil && slot.Child.Issue == w && slot.Child.Open }) &&
+		!slices.Contains(parent.Admission.BlockedBy, w) {
+		t.Errorf("Dispatch holds no wait of %s on its open child %s: admission %+v, tasks %+v", p, w, parent.Admission, parent.Tasks)
+	}
+	defer func() {
+		if got := spawnsFor(rt, a.claimPrefix(p)); len(got) != 0 {
+			t.Errorf("B started %d workers of %s while its child %s is open: %v", len(got), p, w, spawnedClaims(rt))
+		}
+	}()
 	var childIssue, parentIssue struct {
 		Parent   *string `json:"parent"`
 		Children []struct {
