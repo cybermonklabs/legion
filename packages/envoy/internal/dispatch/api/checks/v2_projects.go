@@ -45,7 +45,7 @@ func (s *Server) listProjectArchitectureSourcesV2(w http.ResponseWriter, r *http
 	if !s.RequireProjectV2(w, r, key) {
 		return
 	}
-	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by id`, key)
+	sources, err := querySources(r.Context(), s.StoreOf(r.Context()).Pool, `where project_key = $1 order by id`, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -85,7 +85,7 @@ func (s *Server) listProjectSpecSourcesV2(w http.ResponseWriter, r *http.Request
 	if !s.RequireProjectV2(w, r, key) {
 		return
 	}
-	sources, err := querySpecSources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by repo`, key)
+	sources, err := querySpecSources(r.Context(), s.StoreOf(r.Context()).Pool, `where project_key = $1 order by repo`, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

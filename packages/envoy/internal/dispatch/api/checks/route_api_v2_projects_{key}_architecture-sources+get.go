@@ -11,8 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/architecture-sources", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  s.DeclaredRead("GET /api/v1/projects/{key}/architecture-sources"),
+		Sight: routing.SightPath, OnRequestPool: true,
+		Read: s.DeclaredRead("GET /api/v1/projects/{key}/architecture-sources"),
 		Description: "A project's architecture sources, one per repository, in the order they were added: " +
 			architectureSourceText + ". The project's component model is the sources' components together. limit 1 to " +
 			"200 (default 50) and offset; no item for a project with no source. 404 " +

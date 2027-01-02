@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The constraints, coverage, decisions, proposed nodes and summary of an issue (`GET /api/v1/issues/{key}/constraints`, `/coverage`, `/decisions`, `/proposed` and `/summary`, and `GET /api/v2/issues/{key}/constraints`, `/coverage`, `/decisions` and `/nodes`) are read on the server's request pool, where the row policies hold each read while row security is on or a member is limited.
+  The constraints, coverage, decisions, proposed nodes and summary of an issue (`GET /api/v1/issues/{key}/constraints`, `/coverage`, `/decisions`, `/proposed` and `/summary`, and `GET /api/v2/issues/{key}/constraints`, `/coverage`, `/decisions` and `/nodes`), and the architecture sources and spec sources of a project (`GET /api/v1/projects/{key}/architecture-source`, `/architecture-sources` and `/spec-sources`, and `GET /api/v2/projects/{key}/architecture-sources` and `/spec-sources`) are read on the server's request pool, where the row policies hold each read while row security is on or a member is limited.
 time: 2027-01-02T09:00:00Z
 custom:
   Issue: INFRA-7284

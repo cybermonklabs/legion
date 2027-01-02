@@ -39,7 +39,7 @@ func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) listProjectArchitectureSources(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by id`, key)
+	sources, err := querySources(r.Context(), s.StoreOf(r.Context()).Pool, `where project_key = $1 order by id`, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -56,7 +56,7 @@ func (s *Server) listProjectArchitectureSources(w http.ResponseWriter, r *http.R
 func (s *Server) getArchitectureSource(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	s.Log().Warn("dispatch: GET /api/v1/projects/{key}/architecture-source called by a dispatch client older than this release; upgrade it, the route will be removed", "project", key)
-	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by id limit 1`, key)
+	sources, err := querySources(r.Context(), s.StoreOf(r.Context()).Pool, `where project_key = $1 order by id limit 1`, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
