@@ -259,7 +259,12 @@ test("the issue event decoder preserves both status authority values", () => {
 });
 
 test("the status role event decoder preserves each known permission", () => {
-  for (const status_role of ["controller", "managing_parent", "person"] as const) {
+  for (const status_role of [
+    "controller",
+    "managing_parent",
+    "managing_architect",
+    "person",
+  ] as const) {
     expect(IssueEventPayloadSchema.parse({ status: "backlog", status_role })).toEqual({
       status: "backlog",
       status_role,
