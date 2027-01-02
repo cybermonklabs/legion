@@ -185,6 +185,7 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 		!replay.AnsweredAt.Equal(request.AnsweredAt) {
 		t.Fatalf("replaying the daemon's original close changed its response: first %+v, replay %+v", request, replay)
 	}
+	f.observeReadbackClose(evidence, closeMark, request)
 	f.captureRetroAfterCloseReplay(source.Key, retro)
 	var closeEvents []scratchEvent
 	for _, event := range scratchEventsOf(t, f.board.base, source.Key) {

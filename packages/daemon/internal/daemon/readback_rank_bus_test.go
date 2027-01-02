@@ -199,14 +199,14 @@ func rankCueMarker(r *busRig, id int64) string {
 	return "rank:" + r.cfg.Project + ":" + intake.DispatchEventID(id)
 }
 
-func newRankCueBus(t *testing.T) (*busRig, record.RankState, func()) {
+func newRankCueBus(t *testing.T, tune ...func(*overrides)) (*busRig, record.RankState, func()) {
 	t.Helper()
 	r := newBusRig(t)
 	r.board.rankInputs = issues.RankReadSet{
 		Projects: map[string]int64{r.cfg.Project: 1, "OTHER": 1},
 		Issues:   map[string]int64{"OTHER-1": 1},
 	}
-	r.boot()
+	r.boot(tune...)
 	read := waitRankCueDecision(t, r, 0, time.Time{})
 	return r, read, r.board.holdRankReads()
 }
@@ -285,6 +285,11 @@ func giveUpFutureRankCue(t *testing.T, r *busRig, seq uint64, id int64, read rec
 	}()
 	r.handled(seq)
 	requireRankCueAbsent(t, r, id, read)
+	requireRankCueGivenUp(t, r, seq)
+}
+
+func requireRankCueGivenUp(t *testing.T, r *busRig, seq uint64) int {
+	t.Helper()
 	var reason, lastError string
 	var deliveries int
 	if err := r.st.Pool().QueryRow(t.Context(), `select coalesce(give_up_reason, ''), last_error, deliveries from intake_failures
@@ -295,4 +300,5 @@ func giveUpFutureRankCue(t *testing.T, r *busRig, seq uint64, id int64, read rec
 	if reason != string(record.GiveUpBound) || deliveries < 3 || !strings.Contains(lastError, dispatch.ErrEventBeyondHorizon.Error()) {
 		t.Fatalf("future cue's give-up = %q after %d deliveries, %q; want bound, at least 3 deliveries and the inconclusive HTTP read", reason, deliveries, lastError)
 	}
+	return deliveries
 }

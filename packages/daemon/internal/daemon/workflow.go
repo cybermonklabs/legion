@@ -118,7 +118,7 @@ type workflowRuntime struct {
 	pauses                                                  *projectPause
 	limits                                                  supervise.Limits
 	dropConsumedEvent                                       func(intake.Fact) bool
-	intakeSpec                                              func(*intake.ConsumerSpec)
+	editIntakeSpec                                          func(*intake.ConsumerSpec)
 	bootID                                                  string
 	caughtUp                                                map[string]struct{}
 	catchUpRootTimeout                                      time.Duration
