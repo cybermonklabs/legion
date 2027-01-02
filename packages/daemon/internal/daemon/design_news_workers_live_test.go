@@ -236,7 +236,6 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	server := httptest.NewServer(proxy)
 	t.Cleanup(server.Close)
 	r.cfg.DispatchURL = server.URL
-	r.taskClient = typedPlanDispatchClient(t, r.cfg)
 	r.dispatch.user(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Task approval notice proof"}, http.StatusCreated, nil)
 	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	var issue struct {
@@ -247,6 +246,7 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	r.dispatch.user(http.MethodPost, "/api/v1/issues", map[string]any{"project": r.cfg.Project, "title": "Task approval notices", "force": true,
 		"repo": liveRepo, "spec": versionNewsSpec("task approval notices", design(1), false)}, http.StatusCreated, &issue)
 	r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+	r.taskClient = typedPlanDispatchClient(t, r.cfg)
 	var apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	log := r.log()
 	disabled := claim.Role(os.Getenv("TASK_WORKER_NEWS_DISABLE_REGISTRATION"))
