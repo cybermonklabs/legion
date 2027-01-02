@@ -340,14 +340,12 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 			insert into messages (target, author, body)
 			select 'session:' || agent, $1::jsonb, 'Was the deploy fine?' from unnest(array['core', 'secret-1']) agent
 			returning id, target
-		), replied as (
-			insert into messages (target, author, body, in_reply_to)
-			select target, jsonb_build_object('kind', 'session', 'id', substr(target, 9)), 'It was.', id from asked
-			returning in_reply_to, target, created_at
 		)
-		insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
-		select $2, in_reply_to, 'comment', substr(target, 9), created_at from replied`,
-		map[string]string{"kind": "user", "id": alice}, alice)
+		insert into messages (target, author, body, in_reply_to)
+		select target, jsonb_build_object('kind', 'session', 'id', substr(target, 9)), 'It was.', id from asked`,
+		map[string]string{"kind": "user", "id": alice})
+	exec(t, s.db, `insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
+		select $1, in_reply_to, 'comment', substr(target, 9), created_at from messages where body = 'It was.'`, alice)
 	sessions := map[string]string{}
 	rows, err := s.db.Pool.Query(t.Context(), `select id::text, substr(target, 9) from messages where in_reply_to is null and target like 'session:%'`)
 	if err != nil {

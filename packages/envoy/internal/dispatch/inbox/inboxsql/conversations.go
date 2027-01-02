@@ -23,9 +23,10 @@ func UnreadReply(reply, agentAt, conversationAt string) string {
 // its conversation as the row root.
 //
 // at is the time of the last reply that the person saw before the first one that they missed. They missed a reply that the
-// request did not show, where the conversation's own agent wrote it, or where it is hidden from viewer, which binds what the request may read. An older reply of a second agent that the request may read is passed
-// over: the page shows it, and no write names it. So is a reply that the person may not read at their own sign-in. A statement
-// of a person who sees every row names no viewer.
+// request did not show, where the conversation's own agent wrote it, or where it is hidden from viewer, which binds what the
+// request may read. An older reply of a second agent that the request may read is passed over: the page shows it, and no
+// write names it. So is a reply that the person may not read at their own sign-in. A statement of a person who sees every
+// row names no viewer.
 //
 // The caller holds the first posts, in a statement before this one: a reply that is stored while it waits for them is missed.
 func ConversationReads(roots, shown, viewer string) string {
