@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  After its spec is approved, a child architect submits to its parent only a changed requirement
+  or scope, and the parent reviews only those. A check that the child adds or makes stronger for an
+  unchanged requirement goes in without a submission, and a changed check no longer goes to the
+  person.
+time: 2027-01-02T04:49:09Z
+custom:
+  Issue: one-approval-rule
