@@ -1238,7 +1238,7 @@ func (f *filler) listedRecords(path string, list goingapi.Operation, query url.V
 		held, err := read(ctx, at, into)
 		found = found || held
 		return held, err
-	}, question.PagedList[map[string]any]{Path: path, Values: query, Limit: recordsRead, Pages: recordPages, Key: recordKey})
+	}, goingapi.PagedList[map[string]any]{Path: path, Values: query, Limit: recordsRead, Pages: recordPages, Key: recordKey})
 	return records, found, whole, err
 }
 

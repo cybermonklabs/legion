@@ -392,7 +392,7 @@ func (w *Work) People(ctx context.Context) ([]changeplan.Person, bool, error) {
 // /api/v2/projects/{key}/access) the member reads.
 func (w *Work) Projects(ctx context.Context) ([]string, bool, error) {
 	read, restricted := w.listReader()
-	projects, whole, err := question.ReadList(ctx, read, question.PagedList[listedProject]{Path: projectsPath, Limit: pageLimit, Pages: projectPages,
+	projects, whole, err := question.ReadList(ctx, read, goingapi.PagedList[listedProject]{Path: projectsPath, Limit: pageLimit, Pages: projectPages,
 		Key: func(project listedProject) string { return project.Key }})
 	if *restricted {
 		seen, err := w.sight(ctx)
