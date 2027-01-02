@@ -19,8 +19,8 @@ type DocumentsDepsInput struct {
 	Text     doctext.Codec
 }
 
-// NewDocumentsDeps gives the API the Codec that the document service reads and writes with. A test
-// that leaves input.Text nil gets the server's Go code.
+// NewDocumentsDeps gives the API the Codec that the document service reads and writes with, or
+// input.Text where a test gives one.
 func NewDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents docs.API) (core.DocumentsDeps, error) {
 	specForm := input.SpecForm
 	if specForm == nil {
@@ -32,7 +32,7 @@ func NewDocumentsDeps(input DocumentsDepsInput, origins text.Origins, documents 
 	}
 	codec := input.Text
 	if codec == nil {
-		codec = doctext.Go()
+		codec = documents.Codec()
 	}
 	return core.DocumentsDeps{
 		SpecForm: *specForm, Text: codec, Texts: doctext.NewTexts(codec), Display: doctext.NewDisplay(codec, displayLimits),
