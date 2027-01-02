@@ -255,6 +255,9 @@ func TestAnAgentOfAPlansRoleGetsItsNextTaskOfABuiltInRoleByCommand(t *testing.T)
 		s.PullRequests = openPullAt(pacedLaunchHead)
 		grantOwnTeamPlan(s)
 	})
+	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
+	p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RolePlanner})
+	p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == claim.RolePlanner }, onClaudeCode)
 	stored := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.Role(agent)), Project: p.project, Tree: custodyTestIssue,
 		Issue: custodyTestIssue, Role: "prober", State: supervise.StateQueued, Generation: 1}
 	if _, err := p.st.PutClaim(p.ctx, stored); err != nil {
@@ -263,9 +266,6 @@ func TestAnAgentOfAPlansRoleGetsItsNextTaskOfABuiltInRoleByCommand(t *testing.T)
 	if _, err := p.sup.restore(p.ctx, []supervise.Claim{stored}); err != nil {
 		t.Fatal(err)
 	}
-	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
-	p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RolePlanner})
-	p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == claim.RolePlanner }, onClaudeCode)
 	if err := p.deliver(); err != nil {
 		t.Fatalf("start a planner's task on a worker whose last task ran as %s: %v", stored.Role, err)
 	}
