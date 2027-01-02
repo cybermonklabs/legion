@@ -131,6 +131,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the agent program ends by itself, the runner returns only after each saved report and wait has its answer, however long that takes, and an order to end the run ends that wait.
   The launcher sends what is left then, also after a restart of its own, until the next start of the agent takes over.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
+  A disk that ends with its pod takes the journal with it, so the daemon stores with the claim which process ran the turn that the agent owes (`SessionRun.OwedTurnGeneration`): it owes one from the turn's first request to the model, until that turn ends or somebody stops the turn, the claim or its work.
+  A task that leaves its agent, such as a cancelled one, ends the owed turn of a process that served it, unless the agent still has another open task.
+  A project release, a pause and the end of the pod leave the owed turn, and the start order of the next run says so (`cutTurn`).
+  A journal that knows the conversation decides alone and ignores that word; one that does not, as on a new disk, goes on with the turn.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
 
@@ -232,6 +236,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID by which the launcher knows the message again, because `session/load` sends the conversation again without the writer.
   For Claude Code and Codex that is the ID that the program gives the message.
   Oh My Pi gives each message a new ID each time it sends the conversation, and an Oh My Pi that can do so names beside it the ID under which the launcher sent the message, and gives each line its own time.
+  Where it names only the cursor behind a message, the launcher finds its ID in the row that this cursor names, with one look into the conversation for each start, and a message without a cursor has no writer.
   It also makes one text of a note of the launcher and the message that the note went with, and it can keep other words than it got, such as the text of a skill in the place of its command.
   So the launcher saves in that file, before each message goes to Oh My Pi, a digest of the text that Oh My Pi should keep, and the length of its own note in it.
   Only where Oh My Pi sends exactly that text again do the clients see its writer, and then they get the note and the message apart.
@@ -591,6 +596,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An agent that was started for a task is given that task in its first turn too, because its first words order it to start the task.
   Every other task waits for the end of the turn: one in another checkout, for another model or role type, at a commit that only a new process checks out, or for an agent whose tasks are typed to it.
   No decision about an agent in its turn starts, stops or replaces a process.
+  A review task always waits for the end of the turn, because it starts a new process.
   After the task is bound, the daemon reads the issue once more, because nothing else in the turn tells the holds of the pod that the agent can have begun it.
 
 - When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.

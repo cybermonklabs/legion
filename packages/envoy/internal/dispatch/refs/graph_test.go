@@ -21,6 +21,21 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// The constants below are main's text, at commit b459fa923705, of statements of the graph read.
+// refs.Edges' in reads, as readEdgeRows writes each for the Query each caller named sends (a
+// document with WholeDocuments false and true, a message, a comment, an ask and the ask panel,
+// and the issue read, the first arm of every in read), are the statements this change alters; the
+// four loaders resolveNodes runs for the comments, asks, messages and blocks at the other end of an
+// edge are the ones the graph read's one-hop change alters. Each was captured from that commit's
+// code by a throwaway test that called the function through a Queryer recording the text it sent
+// and the arguments it bound, and each is held here letter for letter as b459fa923705 wrote it, as
+// mainClosureQuery is: a text built from the package's own fragments would move with them, and main
+// and the head would then agree however the head's statement changed. The ids a capture bound are
+// not in any text: every statement binds them.
+//
+// mainLoadAskNodes and mainLoadBlockNodes differ from that text in one place: they read
+// document_block_history and its column present, since document_block_texts has no column text.
+
 const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -227,9 +242,9 @@ const mainLoadAskNodes = `
 		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
 		       ) as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from document_block_history t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.text is not null
+		where t.artifact_id = k.block_artifact_id and t.block_id = k.block_id and t.present
 		order by t.version limit 1
 	) first on true
 		where k.id::text = any($1)`
@@ -245,9 +260,9 @@ const mainLoadBlockNodes = `
 		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
 		       ) as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from document_block_history t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.text is not null
+		where t.artifact_id = d.artifact_id and t.block_id = d.block_id and t.present
 		order by t.version limit 1
 	) first on true
 		where d.node_id = any($1)`
@@ -1745,6 +1760,16 @@ func TestEdgesKeepTheirExcerptSourcesOffTheWire(t *testing.T) {
 		}
 		if string(got) != string(want) {
 			t.Fatalf("the edge's source changed its JSON:\n%s\nwant model.GraphEdge's JSON:\n%s", got, want)
+		}
+	}
+}
+
+func TestTimingNodeLoadersReadTheCurrentBlockHistorySchema(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	for _, statement := range []string{mainLoadAskNodes, mainLoadBlockNodes} {
+		if _, err := database.Pool.Exec(t.Context(), statement, []string{}); err != nil {
+			t.Errorf("timing loader cannot read the migrated schema: %v", err)
 		}
 	}
 }
