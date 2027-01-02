@@ -2,7 +2,7 @@
 
 `advisorystore` holds one row for each advisory lock that Dispatch takes (`families.go`, with the row's model in `rows.go` and its keys and statements in `statements.go`), and a Go call on its row takes its lock through that row's take (`take.go`).
 Until every caller moves onto its row, callers in `store` and elsewhere still take the same keys through their older functions.
-This file publishes the order in which a transaction takes those locks, and says how a take in a batch is timed.
+This file explains the order in which a transaction takes those locks, which `order.go` publishes, and says how a take in a batch is timed.
 The doc comments of `rows.go`, `take.go`, `batch.go`, `lockwait.go`, `timers.go`, `writeclock.go`, `recorder_testhooks.go` and `order.go` say how a row, a take, a wait, a timer, the write clock and a record work.
 
 ## The lock order
@@ -79,99 +79,12 @@ No trigger asks for another lock after them, and PostgreSQL's own lock for the n
 So a save that holds a row or another key while it waits for a person never waits in a circle.
 `person_nodes_lock` takes the keys of one name in ascending order, for all the sessions or people of the commit at once.
 
-The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
-
-<!-- advisory lock order -->
-- `duty-lease`
-- `migration`
-- `key-fill-batch-turn`
-- `workflow-task-attempt-keys-fill`
-- `event-ids-raise`
-- `lens-kind`
-- `going-agent`
-- `going-runs`
-- `going-plan-writes`
-- `deploy-program-set`
-- `deploy-program`
-- `proven-sessions`
-- `issue-create-external`
-- `external-link`
-- `project-issue-dependencies`
-- `deployment-issue-dependencies`
-- `dependency-tree`
-- `person-marks`
-- `machine-login-approvals`
-- `access-group-name`
-- `group-owner`
-- `project-artifacts`
-- `agent-artifacts`
-- `repository-default-branch`
-- `pull-request-link-read`
-- `pull-request-head-identity`
-- `owner-lock/artifact`
-- `owner-lock/issue`
-- `owner-lock/project`
-- `issue-rank`
-- `project-copies`
-- `document-room`
-- `spec-terms`
-- `priority-rank`
-- `slack-channels`
-- `session-owner`
-- `session-tie`
-- `session-first-use`
-- `test-hook`
-- `storetest-template-hold`
-- `storetest-template-build`
-- `storetest-run`
-- `dashboard-assets`
-- `delivery-session-groups`
-- `delivery-change-log`
-- `legion-observations`
-- `search-items`
-- `recipients-catch-up`
-- `github-snippet-cache`
-- `search-index-build`
-- `meaning-vector-index-build`
-- `meaning-graph-builds`
-- `index-retirement`
-- `owed-index-build`
-- `meaning-vector-partition`
-- `text-tree-partition`
-- `merge-window-post-budget`
-- `merge-bot-staging-start`
-- `session-moves`
-- `ci-lane-controls`
-- `ci-loss`
-- `github-send-allowances`
-- `merge-window-base`
-- `merge-window-readiness-check`
-- `push-waits`
-- `backlink-counts-expansion`
-- `backlink-counts-ask`
-- `search-upkeep-recount`
-- `search-coverage-counts`
-- `files-backfill`
-- `hnsw-freeze-work`
-- `process-registry`
-- `build-announce`
-- `meaning-vectors-owner`
-- `search-coverage-issue`
-- `legion-fence-activation`
-- `legion-fence-gate`
-- `priority-members`
-- `command-bar-item`
-- `person-nodes-session`
-- `person-nodes-person`
-- `clickhouse-migration`
-- `migration-run`
-- `github-graphql-slot`
-<!-- end of advisory lock order -->
+The published order is `Order` in `order.go`.
 
 ## How callers take their rows
 
 A take that waits (`Take.waits`: neither a try nor a take that a statement embeds) lifts the role's default `statement_timeout` for its wait alone, and keeps a bound that its transaction or its session set of its own, unless that bound equals the default the connection recorded, which reads as no bound (`lockwait.go`), so a holder that rightly holds a lock past the default fails no waiter.
-So each of these takes waits past the default: those of `access` (`access-group-name`, `group-owner`, `slack-channels`, `session-owner`, `session-tie`), `prioritystore` (`priority-rank`) and the dashboard (`dashboard-assets`); delivery's link reads (`pull-request-link-read`) of the window's park (through `lockParkableLinkReadsOf`), its deploy waits (`deploy-program-set` shared, then `deploy-program`, through `lockDeployProgram`) and, in a `testhooks` build alone, its session groups (`delivery-session-groups`, through `lockSessionGroups`); docs' room lock (`document-room`, through `lockDocumentRoom`, the opening of a room append, and `withRoomTx` when its caller waits, where it tries otherwise) and its project's copied asks (`project-copies`, through `lockProjectCopies`, which waits where no room is held and tries where one is); and the merge window's post budget (`merge-window-post-budget`, through `lockPostBudget`).
+So each of these takes waits past the default: those of `access` (`access-group-name`, `group-owner`, `slack-channels`, `session-owner`, `session-tie`), `prioritystore` (`priority-rank`) and the dashboard (`dashboard-assets`); delivery's link reads (`pull-request-link-read`) of the window's park (through `lockParkableLinkReadsOf`), its deploy waits (`deploy-program-set` shared, then `deploy-program`, through `lockDeployProgram`) and, in a `testhooks` build alone, its session groups (`delivery-session-groups`, through `lockSessionGroups`); docs' room lock (`document-room`, through `lockDocumentRoom`, the opening of a room append, and `withRoomTx` when its caller waits, where it tries otherwise) and its project's copied asks (`project-copies`, through `lockProjectCopies`, which waits where no room is held and tries where one is); the merge window's post budget (`merge-window-post-budget`, through `lockPostBudget`); the GitHub snippet cache's publication (`github-snippet-cache`, through `LockGitHubSnippetCache`); and a GitHub send share's counts (`github-send-allowances`, through `LockGitHubSendAllowances`, the Locker that delivery and cievents hand `githubsend`).
 Two of docs' waits lift the default the same way through `store`'s `QueueLockWait` rather than a take of this package: the owner lock that `lockArtifactOwner` takes through `store.HoldOwnerAndRead` (in a turn's opening it is a try, and the queue does the waiting), and the settlement's row fence (`lockSettlementFence`, a `for no key update` read of the document's block versions).
 A third, the lock of a project's documents (`project-artifacts`, through `LockProjectArtifacts`), lifts it through `store.LockAdvisory`, which is a try in a turn's opening too.
 Delivery's locks of a head write and of the pass over stored pull requests go the same way: `repository-default-branch` (through `LockRepositoryHeadWrites`, and exclusive in the write of the branch) and `pull-request-link-read` (through `lockHeadLinkReadOf` and `lockStoredPullRequestHeads`).

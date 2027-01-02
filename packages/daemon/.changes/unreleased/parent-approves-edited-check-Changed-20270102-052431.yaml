@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The architect role prompt tells a parent architect to review a child's changed checks, to approve
+  an added check or an edited check that is still as strong at once, and to send a weaker check to
+  the person. The child architect's prompt no longer tells it to add a check rather than edit one.
+time: 2027-01-02T05:24:31Z
+custom:
+    Issue: parent-approves-edited-check

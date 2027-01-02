@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In an issue's Threads tab, the row of the thread that holds the issue's check-in now shows the
+  check-in's mark (Paused, Silent or Not reminded) at the end of its first line, with the same
+  words and look as in the Inbox. Before, the Threads tab showed no check-in mark. The Threads tab
+  takes the check-in from the read that the issue's page already makes, so it sends no new request.
+time: 2027-01-02T04:34:20Z
+custom:
+  Issue: INFRA-9221

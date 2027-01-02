@@ -39,6 +39,49 @@ func within(t *testing.T, limit time.Duration, what string, is func() bool, repl
 	}
 }
 
+func (l *login) ofMany(sessions int) []*mailSession {
+	l.h.t.Helper()
+	programs := make([]*mailSession, sessions)
+	for i := range programs {
+		programs[i] = l.of(fmt.Sprintf("ses_%d", i))
+	}
+	return programs
+}
+
+func askForLists(some []*mailSession, request func(i int) native.SessionListRequest) []listed {
+	waiting := make([]func() listed, len(some))
+	for i, program := range some {
+		waiting[i] = program.send(request(i), fullScope)
+	}
+	answers := make([]listed, len(some))
+	for i, answer := range waiting {
+		answers[i] = answer()
+	}
+	return answers
+}
+
+func signInAll(t *testing.T, some []*mailSession) []*native.SessionList {
+	t.Helper()
+	none := askForLists(some, func(int) native.SessionListRequest { return startOn(nil) })
+	lists := make([]*native.SessionList, len(some))
+	for i, answer := range askForLists(some, func(i int) native.SessionListRequest {
+		require.NotNil(t, none[i].Result, "%+v", none[i].Refusal)
+		request := wholeAfter(*none[i].Result, nil, ownTopic)
+		request.NewSession = true
+		return request
+	}) {
+		require.NotNil(t, answer.Result, "%+v", answer.Refusal)
+		lists[i] = answer.Result.List
+	}
+	return lists
+}
+
+func (h *mailHub) rowWith(list *native.SessionList) native.FanoutRow {
+	return native.FanoutRow{LogID: h.logName(), List: &native.FanoutListEntry{
+		LogSeq: list.ListSeq, WriteID: list.Write, FirstSeq: list.ListSeq, StoredAt: 1, LogID: h.logName(), RecordsID: h.ids[recordsStream],
+	}}
+}
+
 func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 	t.Parallel()
 	dutyNames := []string{"renewal", "lists", "backlog"}
@@ -108,51 +151,19 @@ func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 		h := startMailHub(t, everyone)
 		l := h.login(everyone)
 		first := h.run(runsAs{})
-		programs := make([]*mailSession, sessions)
-		for i := range programs {
-			programs[i] = l.of(fmt.Sprintf("ses_%d", i))
-		}
-		all := func(some []*mailSession, request func(i int) native.SessionListRequest) []listed {
-			t.Helper()
-			waiting := make([]func() listed, len(some))
-			for i, program := range some {
-				waiting[i] = program.send(request(i), fullScope)
-			}
-			answers := make([]listed, len(some))
-			for i, answer := range waiting {
-				answers[i] = answer()
-			}
-			return answers
-		}
-		signIn := func(some []*mailSession) []*native.SessionList {
-			t.Helper()
-			none := all(some, func(int) native.SessionListRequest { return startOn(nil) })
-			lists := make([]*native.SessionList, len(some))
-			for i, answer := range all(some, func(i int) native.SessionListRequest {
-				require.NotNil(t, none[i].Result, "%+v", none[i].Refusal)
-				request := wholeAfter(*none[i].Result, nil, ownTopic)
-				request.NewSession = true
-				return request
-			}) {
-				require.NotNil(t, answer.Result, "%+v", answer.Refusal)
-				lists[i] = answer.Result.List
-			}
-			return lists
-		}
-		older := signIn(programs[:sessions/2])
+		programs := l.ofMany(sessions)
+		older := signInAll(t, programs[:sessions/2])
 		records, rows := h.backup(recordsStream), h.backup(fanoutStream)
-		for i, answer := range all(programs[:sessions/4], func(i int) native.SessionListRequest { return follows(baseOf(older[i]), otherTopic) }) {
+		for i, answer := range askForLists(programs[:sessions/4], func(i int) native.SessionListRequest { return follows(baseOf(older[i]), otherTopic) }) {
 			require.NotNil(t, answer.Result, "%+v", answer.Refusal)
 			older[i] = answer.Result.List
 		}
-		newest := append(older, signIn(programs[sessions/2:])...)
+		newest := append(older, signInAll(t, programs[sessions/2:])...)
 		require.NoError(t, first.stop(t))
 		h.restores(records, "records-b")
 		h.restores(rows, "fanout-b")
 		for i, list := range newest {
-			h.putRow(programs[i].id, native.FanoutRow{LogID: h.logName(), List: &native.FanoutListEntry{
-				LogSeq: list.ListSeq, WriteID: list.Write, FirstSeq: list.ListSeq, StoredAt: 1, LogID: h.logName(), RecordsID: h.ids[recordsStream],
-			}})
+			h.putRow(programs[i].id, h.rowWith(list))
 		}
 		h.fanoutPassesAll()
 
@@ -161,7 +172,7 @@ func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 		left := programs
 		for len(left) > 0 {
 			var waits []*mailSession
-			for i, answer := range all(left, func(int) native.SessionListRequest { return startOn(nil) }) {
+			for i, answer := range askForLists(left, func(int) native.SessionListRequest { return startOn(nil) }) {
 				if answer.Refusal != nil {
 					require.Equal(t, native.SessionCallRefusalUnavailable, answer.Refusal.Code)
 					waits = append(waits, left[i])
@@ -171,7 +182,7 @@ func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 			require.Less(t, r.clock.Now().Sub(began), 2*time.Minute, "%d sessions still hear 'try again'", len(left))
 			r.clock.Advance(time.Second)
 		}
-		answers := all(programs, func(int) native.SessionListRequest { return startOn(nil) })
+		answers := askForLists(programs, func(int) native.SessionListRequest { return startOn(nil) })
 		beats := make([]func() native.HeartbeatMail, sessions)
 		for i, program := range programs {
 			beats[i] = program.sendBeat(native.HeartbeatMailRequest{})

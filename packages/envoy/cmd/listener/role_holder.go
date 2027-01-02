@@ -54,6 +54,17 @@ func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (ses
 	return bucketSessionEntry(ctx, s.clock, s.SessionRegistry, sessionID, sendRequestBound(roleHolderReadTimeout))
 }
 
+func (d *listenerDeps) holderEntry(ctx context.Context, sessionID string) (entry session.SessionEntry, listed bool, err error) {
+	entry, err = cachedThenLeaderHolderSessions{d.sessions, d.clk()}.Holder(ctx, sessionID)
+	if !errors.Is(err, nats.ErrKeyNotFound) {
+		return entry, false, err
+	}
+	if d.delivery == nil {
+		return session.SessionEntry{}, false, nil
+	}
+	return d.delivery.recipients.listedEntry(ctx, sessionID)
+}
+
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
 	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
 }

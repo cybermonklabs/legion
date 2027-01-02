@@ -733,7 +733,7 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 
 func newRigWakeReporter(t *testing.T, url string) *wakeReporter {
 	t.Helper()
-	return newWakeReporter(newTestReportKeeper(t, heldToTheGiveUp(t)), rigWakeClient(t, url))
+	return newWakeReporter(newTestReportKeeper(t, heldToTheGiveUp(t)), rigWakeClient(t, url), wakeStore{})
 }
 
 func rigWakeClient(t *testing.T, url string) *bus.Client {

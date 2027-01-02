@@ -1190,6 +1190,12 @@ export class Writes {
   }
 }
 
-export function watchWriteStores(watch: (store: Writes) => void): void {
-  watchers.add(watch);
+export interface WriteStoreWatch {
+  readonly name: string;
+  readonly opened: (store: Writes) => void;
+}
+
+export function watchWriteStores(watch: WriteStoreWatch): WriteStoreWatch {
+  watchers.add(watch.opened);
+  return watch;
 }
