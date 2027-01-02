@@ -6,7 +6,12 @@ import (
 	"net/http"
 
 	apicontext "context"
+
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
@@ -14,6 +19,15 @@ import (
 
 type EntryJSONFieldsForTest struct {
 	Out []byte
+}
+
+func FinalIssueStateForTest(ctx apicontext.Context, tx pgx.Tx, key string) (model.Issue, error) {
+	answer := core.StatusChangeAnswer{}
+	answer.Issue.Key = key
+	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		return (&issueStateRun{}).queueFinalIssueState(ctx, tx, b, &answer)
+	})
+	return answer.Issue, err
 }
 
 type HandoffBodyForTest = handoffBody
