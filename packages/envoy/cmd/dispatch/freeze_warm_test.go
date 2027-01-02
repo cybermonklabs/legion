@@ -88,12 +88,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select
 			exists(select from document_block_versions where artifact_id = $1::uuid
 				and version > 0 and store_version = version and store_owed_at is null and windows_owed_at is null)
-			and exists(select from comment_block_state where comment_id = $2::uuid
-				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
-			and exists(select from comment_block_state where comment_id = $3::uuid
-				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
-			and exists(select from ask_block_state where ask_id = $4::uuid
-				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
+			and (select count(*) = 3 from text_editions where words_in = 'item' and text_sha256 is not null
+				and coalesce(comment_id, ask_id) = any(array[$2, $3, $4]::uuid[]))
+			and not exists(select from refs_forms_owed where id = any(array[$2, $3, $4]::uuid[]))
 			and not exists(select from block_grammar_owed where kind <> 'message')
 			and not exists(select from refs_grammar_owed where kind <> 'message')
 			and not exists(select from doc_settlements_pending)`, document,

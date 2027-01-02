@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -91,12 +92,9 @@ func TestTheCopyOfTheMessagesFillsTheNewTables(t *testing.T) {
 	reconcileRefsForms(t, blockIndexProcess(t, database, ""))
 	log := slog.New(slog.DiscardHandler)
 	for name, copied := range map[string]store.TableCopier{refs.TextLinksCopy: refs.NewTextLinks(log), refs.TextEditionsCopy: &refs.TextEditions{}} {
-		job := database.NewTableCopyJob(name, copied, log, clock.Real(), 0)
-		for more := true; more; {
-			var err error
-			if more, err = job.Step(t.Context()); err != nil {
-				t.Fatalf("the job of %s: %v", name, err)
-			}
+		steps := tablecopytest.Of(t, database.Pool, name, func() tablecopytest.Job { return database.NewTableCopyJob(name, copied, log, clock.Real(), 0) })
+		if err := steps.Run(t.Context()); err != nil {
+			t.Fatalf("the job of %s: %v", name, err)
 		}
 		read("the comparison of "+name, []string{"true"}, `select (compared_at is not null)::text from table_copies where copy = $1`, name)
 		read("what stands open in "+name, nil, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where copy = $1`, name)
@@ -128,11 +126,15 @@ func TestTheNewTablesFollowEveryMovedMessage(t *testing.T) {
 			*group = append(*group, ids...)
 		}
 		stale, unread := movedID(10+round), movedID(20+round)
+		correct := func(id, words string) {
+			movedExec(t, database.Pool, `
+				insert into post_body_history (message_id, body, edited_by, edited_at) select id, body, author, now() from messages where id = $1`, id)
+			movedExec(t, database.Pool, `update messages set body = $2, edited_at = now() where id = $1`, id, words)
+		}
 		writeIndexedBaseMessage(t, database, stale, "The words that were indexed.\n\nA part that stays.")
-		movedExec(t, database.Pool, `
-			insert into post_body_history (message_id, body, edited_by, edited_at) select id, body, author, now() from messages where id = $1`, stale)
-		movedExec(t, database.Pool, `update messages set body = 'Words that nothing indexed.' || E'\n\n' || 'A part that stays.', edited_at = now() where id = $1`, stale)
-		writeBaseMessage(t, database, unread, "Words that nothing indexed.")
+		correct(stale, "Words that nothing indexed.\n\nA part that stays.")
+		writeBaseMessage(t, database, unread, "The first words, which nothing indexed.")
+		correct(unread, "Words that nothing indexed.")
 		*group = append(*group, stale, unread)
 	}
 	movedExec(t, database.Pool, `update search_upkeep_state set marking = true, activated_at = now() where id`)
@@ -155,12 +157,11 @@ func TestTheNewTablesFollowEveryMovedMessage(t *testing.T) {
 		t.Helper()
 		movedExec(t, database.Pool, `update table_copies set compared_at = null`)
 		for name, copied := range map[string]store.TableCopier{refs.TextLinksCopy: refs.NewTextLinks(log), refs.TextEditionsCopy: &refs.TextEditions{}} {
-			job := database.NewTableCopyJob(name, copied, log, clock.Real(), time.Nanosecond)
-			for more := true; more; {
-				var err error
-				if more, err = job.Step(ctx); err != nil {
-					t.Fatalf("%s: the job of %s: %v", when, name, err)
-				}
+			steps := tablecopytest.Of(t, database.Pool, name, func() tablecopytest.Job {
+				return database.NewTableCopyJob(name, copied, log, clock.Real(), time.Nanosecond)
+			})
+			if err := steps.Run(ctx); err != nil {
+				t.Fatalf("%s: the job of %s: %v", when, name, err)
 			}
 		}
 		if open := rows(`select concat_ws(' ', copy, kind, id, why, detail) from table_copy_open order by 1`); len(open) > 0 {

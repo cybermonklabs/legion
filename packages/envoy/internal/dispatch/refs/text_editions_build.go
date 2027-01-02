@@ -57,6 +57,8 @@ type storedComment struct {
 	parts    []*storedEditionPart
 	events   []wordingEvent
 	stood    map[int]time.Time
+	// firstEdit is the time of the first edit that the comment had as a comment.
+	firstEdit *time.Time
 }
 
 const (
@@ -231,17 +233,23 @@ func readStoredComment(ctx context.Context, tx pgx.Tx, id string, awake func() e
 		return err
 	})
 	batch.Queue(`
-		select id, type = 'comment.created', payload ->> 'body', coalesce((payload ->> 'edited_at')::timestamptz, created_at)
+		select id, type = 'comment.created', case when payload ->> 'body_truncated' is distinct from 'true' then payload ->> 'body' end,
+			coalesce((payload ->> 'edited_at')::timestamptz, created_at)
 		from events
-		where type in ('comment.created', 'comment.edited') and payload ->> 'id' = $1 and payload ->> 'body_truncated' is distinct from 'true'
-			and payload ->> 'body' is not null
+		where type in ('comment.created', 'comment.edited') and payload ->> 'id' = $1
 		order by id`, id).Query(func(rows pgx.Rows) error {
 		var event wordingEvent
-		var words string
+		var words *string
 		_, err := pgx.ForEachRow(rows, []any{&event.id, &event.created, &words, &event.at}, func() error {
-			event.sum = itemblocks.BodySHA256(words)
+			if edit := event.at; !event.created && (comment.firstEdit == nil || edit.Before(*comment.firstEdit)) {
+				comment.firstEdit = &edit
+			}
+			if words == nil {
+				return nil
+			}
+			event.sum = itemblocks.BodySHA256(*words)
 			if event.created && len(comment.events) == 0 {
-				comment.created = keptWords(words)
+				comment.created = keptWords(*words)
 			}
 			comment.events = append(comment.events, event)
 			return nil
@@ -405,7 +413,24 @@ func (c *storedComment) match(awake func() error) (textEditionsMatch, error) {
 			return positions[first.id] - positions[second.id]
 		})
 	}
-	return matchTextEditions(c.wordings, editions, c.created, c.deletedAt != nil, c.moved, awake)
+	return matchTextEditions(storedWordings{
+		wordings: c.wordings, created: c.created, deleted: c.deletedAt != nil, ofTheMessage: c.replacedInTheMessage(),
+	}, editions, awake)
+}
+
+// replacedInTheMessage counts the wordings that were replaced before the comment was one. Every edit of a comment has
+// an event comment.edited at its time, and the edit of a message has none of that type.
+func (c *storedComment) replacedInTheMessage() int {
+	if !c.moved {
+		return 0
+	}
+	first := slices.IndexFunc(c.replaced, func(wording replacedWording) bool {
+		return c.firstEdit != nil && !wording.at.Before(*c.firstEdit) || c.deletedAt != nil && !wording.at.Before(*c.deletedAt)
+	})
+	if first < 0 {
+		return len(c.replaced)
+	}
+	return first
 }
 
 type editionTime struct {

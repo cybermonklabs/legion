@@ -42,8 +42,8 @@ func (p movedWindowsProcess) settle(t *testing.T) {
 			embedded += batch
 		}
 		moved := reconcileMovedPosts(t, p.service)
-		index := reconcileBlockIndex(t, p.service, "")
-		if embedded == 0 && moved == 0 && index.Windows == 0 && index.Items == 0 {
+		index, items := indexOwed(t, p.service)
+		if embedded == 0 && moved == 0 && index.Windows == 0 && items == 0 {
 			return
 		}
 	}
@@ -190,7 +190,7 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 	embedPendingBatch(t, process.embedding)
 	for range 3 {
 		reconcileMovedPosts(t, process.service)
-		reconcileBlockIndex(t, process.service, "")
+		indexOwed(t, process.service)
 	}
 
 	var comment string
@@ -202,7 +202,7 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 	movedExec(t, database.Pool, `
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('MOVED-2', 'MOVED', 2, 'A new issue', '{"kind":"user","id":"bob"}', 'U0002')`)
-	reconcileBlockIndex(t, process.service, "")
+	indexOwed(t, process.service)
 	embedPendingBatch(t, process.embedding)
 	process.requireWindows(t, "one tick and one batch after the write", "comment", comment, "A new comment.", "b1")
 	var embedded bool
@@ -236,7 +236,8 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 // ticks and the queue, and after a rebuild, which marks every comment. A post of an issue beside
 // them has its window. The window the base made of its own direct message stays.
 //
-// Production change that fails it: comment_block_state_owner (20261230200031) dropped.
+// Production change that fails it: comment_block_state_owner (20261230200031) or item_marks_owner
+// (20270102083006) dropped.
 func TestAPostOfNoIssueGetsNoWindow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -57,7 +57,7 @@ func oneSourceSeedOwed(t *testing.T, q store.Queryer) []string {
 // queuedRows answers what queue owes an index. The marks for the windows alone are another pass's.
 func queuedRows(t *testing.T, q store.Queryer, queue OwedQueue) []string {
 	t.Helper()
-	rows, err := q.Query(context.Background(), `select kind || ' ' || id::text from `+queue.table+` o where `+owedAnIndex+` order by kind, id`)
+	rows, err := q.Query(context.Background(), `select kind || ' ' || id::text from `+queue.table+` where kind not in ('comment_windows', 'ask_windows') order by kind, id`)
 	if err != nil {
 		t.Fatalf("read %s: %v", queue.table, err)
 	}

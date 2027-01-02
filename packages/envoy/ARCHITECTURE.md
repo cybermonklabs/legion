@@ -1267,6 +1267,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A save writes its edition there itself, and triggers on `text_editions` write the seven tables that held them before (`comment_blocks`, `comment_block_state`, `comment_block_texts`, the same three of `ask_`, and `post_body_history`), because a build before this one reads them.
   `text_editions` is to replace all seven.
   The nearest of them, `post_body_history`, cannot take the other wordings, because it has no column for a question, and a build before this one shows each of its rows as a correction of a comment.
+  The key fill passes the seven old tables by, and a comment or a question that changes its project no longer passes its keys on to its rows there, since no answer of this build reads them.
+  Their own key triggers, their policies and their rights stay until the tables are dropped, because a build before this one still writes them.
   A part is a pair of places in the words, or a field of a question, so no text of a part is stored twice.
   A build before this one saves to the old tables alone.
   Triggers on those make the rows of a text right at the commit, by reading the whole text again (`text_editions_follow`), so the order of the writes in a transaction does not matter.

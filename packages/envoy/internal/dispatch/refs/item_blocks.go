@@ -361,7 +361,8 @@ func (r *ItemIndexRead) Index(ctx context.Context, q store.Queryer) (ItemIndex, 
 }
 
 // readIndexOf is the item's index given its state row: the blocks it holds and their mentions,
-// read in q only for an item the state says is indexed, and none for one it says is not.
+// read in q only for an item the state says is indexed, and none for one it says is not. A text
+// that stood in table_copy_open can have mentions and no edition, so its mentions are read too.
 func readIndexOf(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string, index ItemIndex) (ItemIndex, error) {
 	if tx, inTx := q.(pgx.Tx); inTx && index.edition.open != nil {
 		if err := buildOpenEditions(ctx, tx, kind, itemID, *index.edition.open); err != nil {
@@ -373,7 +374,7 @@ func readIndexOf(ctx context.Context, q store.Queryer, kind ItemKind, tables ite
 		}
 		index.edition.late = true
 	}
-	if !index.state.indexed {
+	if !index.state.indexed && !index.edition.late {
 		return ItemIndex{state: index.state, stored: []itemblocks.Stored{}, edition: index.edition}, nil
 	}
 	err := index.readRemovedParts(ctx, q, tables, itemID)

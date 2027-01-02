@@ -806,8 +806,8 @@ func seedOneTripComment(t *testing.T, ctx context.Context, pool *store.Pool) str
 		         '{"id":"` + id + `","body":"old body","created_at":"2026-11-10T10:00:00Z"}', false, '2026-11-10 10:00Z'),
 		        ('TRIP-1', 2, 'comment.edited', '{"kind":"user","id":"alice"}',
 		         '{"id":"` + id + `","body":"present body","edited_at":"2026-11-10T14:00:00Z"}', false, '2026-11-10 14:00Z')`,
-		`insert into post_body_history (comment_id, body, edited_by, edited_at)
-		 values ('` + id + `', 'old body', '{"kind":"user","id":"alice"}', '2026-11-10 14:00:01Z')`,
+		`insert into text_editions (comment_id, place, text_sha256, words_in, words, correction_id, replaced_by, replaced_at)
+		 values ('` + id + `', 1, text_edition_sum('old body'), 'here', 'old body', 1, '{"kind":"user","id":"alice"}', '2026-11-10 14:00:01Z')`,
 	} {
 		if _, err := pool.Exec(ctx, sql); err != nil {
 			t.Fatalf("seed comment with history: %v", err)

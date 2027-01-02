@@ -109,11 +109,11 @@ var editionTriggerTables = []string{"comment_block_state", "ask_block_state", "p
 func (w *editionsWorld) before(write func()) {
 	w.t.Helper()
 	for _, table := range editionTriggerTables {
-		w.exec(`alter table ` + table + ` disable trigger text_editions_follow`)
+		w.exec(`alter table ` + table + ` disable trigger text_editions_follow_once`)
 	}
 	write()
 	for _, table := range editionTriggerTables {
-		w.exec(`alter table ` + table + ` enable always trigger text_editions_follow`)
+		w.exec(`alter table ` + table + ` enable always trigger text_editions_follow_once`)
 	}
 }
 

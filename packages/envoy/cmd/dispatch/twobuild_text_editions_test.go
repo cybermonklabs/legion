@@ -61,7 +61,7 @@ func TestThePreviousReleaseEditsWhileThisBuildCopiesEditions(t *testing.T) {
 	}
 	follow := func(mode string) {
 		for _, table := range []string{"comment_block_state", "ask_block_state", "post_body_history", "comment_block_texts"} {
-			if _, err := pool.Exec(testwait.Context(t), `alter table `+table+` `+mode+` trigger text_editions_follow`); err != nil {
+			if _, err := pool.Exec(testwait.Context(t), `alter table `+table+` `+mode+` trigger text_editions_follow_once`); err != nil {
 				t.Fatalf("%s the trigger of %s: %v", mode, table, err)
 			}
 		}

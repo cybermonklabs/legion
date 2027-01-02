@@ -175,10 +175,6 @@ func writtenForDirectPosts() map[string]string {
 		"the first one marks a comment as changed when nothing but its later key columns changes": {
 			"function comments_watermark",
 		},
-		"both bring the same writes to text_editions, and the later one only leaves out a write that text_editions itself brought to the old table": {
-			"trigger text_editions_follow on ask_block_state", "trigger text_editions_follow on comment_block_state",
-			"trigger text_editions_follow on comment_block_texts", "trigger text_editions_follow on post_body_history",
-		},
 		"the first ones pass on the project of a comment alone, and no comment before the direct posts has an owner or gives its broadcast a project; the last one also passes the keys on to text_editions": {
 			"function comments_row_security_propagate",
 		},

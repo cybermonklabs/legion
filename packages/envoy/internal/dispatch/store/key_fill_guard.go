@@ -113,7 +113,7 @@ var sessionPlacesGuard = sync.OnceValue(func() keyFillGuard { return *RowSecurit
 func (l RowSecurityList) fedBy(table string) map[string][]string {
 	var installed []string
 	for name, entry := range l {
-		if entry.installed() {
+		if entry.installed() && !entry.KeysEnded {
 			installed = append(installed, name)
 		}
 	}

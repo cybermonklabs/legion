@@ -104,4 +104,20 @@ begin
 end;
 $$;
 
-revoke execute on function public.item_marks_to_state(), public.item_marks_from_state() from public;
+-- A comment with no issue and no document never owes vectors, as comment_block_state_owner holds for the state table.
+create function public.item_marks_owner() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+as $$
+begin
+  if exists (select from public.comments c where c.id = new.id and c.issue_key is null and c.artifact_id is null) then
+    return null;
+  end if;
+  return new;
+end;
+$$;
+
+create trigger item_marks_owner before insert on public.refs_forms_owed
+  for each row when (new.kind = 'comment_windows') execute function public.item_marks_owner();
+alter table public.refs_forms_owed enable always trigger item_marks_owner;
+
+revoke execute on function public.item_marks_to_state(), public.item_marks_from_state(), public.item_marks_owner() from public;
