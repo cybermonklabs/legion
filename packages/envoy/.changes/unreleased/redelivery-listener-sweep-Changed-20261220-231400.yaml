@@ -120,6 +120,13 @@ body: |-
   each repeat did in the build before receipts. The reads go in the merge-state reader's queries,
   on the installation token of the App installation that covers the repository, at most one query
   every 4 seconds for each installation (901 an hour); how many repeats an hour meet this is
+  UNKNOWN. A delivery of a pull request still reads its receipt before its record is written,
+  because the record takes the delivery's GUID in the same write. That record write has no
+  deadline, here and in the build before receipts, so a slow receipt read cannot fail it, but the
+  answer to GitHub can come up to 2 seconds later. Named limit: where the record write alone takes
+  more than 5 seconds, that delay can pass the webhook's write timeout where the build before
+  receipts did not. GitHub then marks the delivery failed, and its redelivery costs 1 charged and 1
+  total POST on the App JWT of the hook's App. How often a record write takes that long is
   UNKNOWN. A delivery of a merged pull
   request whose record the scan retired owes no read. A
   new merge-state bucket is created with per-message TTLs (`allow_msg_ttl`); the first start of
