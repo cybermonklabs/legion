@@ -29,6 +29,12 @@ const (
 	notHeld = `(r.lease_ends_at is null or r.lease_ends_at <= statement_timestamp())`
 )
 
+var raisedShape = `case when r.shape >= ` + strconv.Itoa(store.GoingRunShapeWithSources) + ` or not exists (
+	  select 1 from going_run_steps where run_id = r.id union all select 1 from going_run_events where run_id = r.id
+	  union all select 1 from going_plans where run_id = r.id)
+	then greatest(r.shape, case when r.mode = '` + ModeAutoReview + `' then ` + strconv.Itoa(AutoReviewShape) + ` else ` + strconv.Itoa(AskShape) + ` end)
+	else r.shape end`
+
 func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
 	_, err := advisorystore.LockGoingAgent(instance).Exec(ctx, tx)
 	return err
@@ -62,7 +68,9 @@ type SavedStep struct {
 // A lease that ran out counts against its run as a crash does, and the third ends the run instead.
 // So a server that dies counts against each run it held, unlike ReleaseInstance, which counts a
 // crash only against a run its process held alone. A run that HoldClaim set aside waits out its hold,
-// and Claim then takes it after every other ready run.
+// and Claim then takes it after every other ready run. Claim raises a run's shape to its mode's,
+// so a build that knows neither the dispatch tool nor that mode takes it no more, unless the run
+// holds records saved at a shape below store.GoingRunShapeWithSources, which must stay closed.
 func Claim(ctx context.Context, pool *store.Pool, instance string, limit int64) (*Claimed, error) {
 	return claim(ctx, pool, instance, limit, savedHistory)
 }
@@ -139,7 +147,7 @@ func claim(ctx context.Context, pool *store.Pool, instance string, limit int64,
 		var kills int
 		claimed.Run, err = scanRun(tx.QueryRow(ctx, `
 			update going_runs r set state = 'working', kills = kills + (state = 'working')::int, lease_token = gen_random_uuid(), lease_owner = $2,
-			  lease_ends_at = statement_timestamp() + make_interval(secs => $3),
+			  lease_ends_at = statement_timestamp() + make_interval(secs => $3), shape = `+raisedShape+`,
 			  budget_used = case when budget_used ? 'queued_ms' then budget_used
 			    else budget_used || jsonb_build_object('queued_ms',
 			      greatest(floor(extract(epoch from statement_timestamp() - created_at) * 1000), 0)::bigint) end
