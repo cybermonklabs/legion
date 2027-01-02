@@ -746,6 +746,13 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["POST", "/api/v2/artifacts/{id}/reviews"]]),
+    fields: exclusions([
+      "documents.[].artifact_id documents.[].name",
+      "write precondition, not the replacement (each refused unless it matches the request's document)",
+    ]),
+  },
+  {
     match: routes([["POST", "/api/v2/going-runs"]]),
     fields: exclusions(
       [
