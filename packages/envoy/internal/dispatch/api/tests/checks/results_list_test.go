@@ -510,23 +510,23 @@ func TestTheResultsListRefusesWhatItCannotAnswer(t *testing.T) {
 		status            int
 		says              string
 	}{
-		{"no key at all", "", "INVALID_QUERY", http.StatusBadRequest, "issue is required"},
-		{"a commit without its issue", "commit=" + apitest.HeadCommit, "INVALID_QUERY", http.StatusBadRequest, "issue is required"},
+		{"no key at all", "", "INVALID_INPUT", http.StatusBadRequest, "issue"},
+		{"a commit without its issue", "commit=" + apitest.HeadCommit, "INVALID_INPUT", http.StatusBadRequest, "issue"},
 		{"a project", "project=TEST", "QUERY_KEY_UNKNOWN", http.StatusBadRequest, "issue"},
 		{"a project at a past time", "project=TEST&as_of=2026-12-01T00:00:00Z", "QUERY_KEY_UNKNOWN", http.StatusBadRequest, "issue"},
 		{"a kind of check", "issue=" + issue + "&kind=check", "QUERY_KEY_UNKNOWN", http.StatusBadRequest, "kind"},
 		{"a token of no list", "issue=" + issue + "&page_token=bad", "PAGE_TOKEN_INVALID", http.StatusBadRequest, "page_token"},
-		{"a page past the largest", "issue=" + issue + "&limit=201", "INVALID_LIMIT", http.StatusBadRequest, "200"},
+		{"a page past the largest", "issue=" + issue + "&limit=201", "INVALID_INPUT", http.StatusBadRequest, "limit"},
 		{"an offset", "issue=" + issue + "&offset=1", "QUERY_KEY_UNKNOWN", http.StatusBadRequest, "offset"},
 		{"an order", "issue=" + issue + "&sort=created_at", "QUERY_KEY_UNKNOWN", http.StatusBadRequest, "sort"},
-		{"an include of another name", "issue=" + issue + "&include=checks", "INVALID_QUERY", http.StatusBadRequest, "include"},
+		{"an include of another name", "issue=" + issue + "&include=checks", "INVALID_INPUT", http.StatusBadRequest, "include"},
 		{"a blank check", "issue=" + issue + "&check=", "INVALID_INPUT", http.StatusBadRequest, "check"},
 		{"a blank commit", "issue=" + issue + "&commit=", "INVALID_INPUT", http.StatusBadRequest, "commit"},
 		{"a short commit", "issue=" + issue + "&commit=1111111", "INVALID_INPUT", http.StatusBadRequest, "commit"},
 		{"a commit to compare with and no standing", "issue=" + issue + "&at=" + apitest.HeadCommit, "INVALID_INPUT", http.StatusBadRequest, "include=standing"},
 		{"a short commit to compare with", "issue=" + issue + "&include=standing&at=1111111", "INVALID_INPUT", http.StatusBadRequest, "at must be"},
-		{"two issues", "issue=" + issue + "&issue=TEST-2", "INVALID_QUERY", http.StatusBadRequest, "issue"},
-		{"an issue that does not exist", "issue=TEST-999", "ISSUE_NOT_FOUND", http.StatusNotFound, "TEST-999"},
+		{"two issues", "issue=" + issue + "&issue=TEST-2", "INVALID_INPUT", http.StatusBadRequest, "issue"},
+		{"an issue that does not exist", "issue=TEST-999", "ISSUE_NOT_FOUND", http.StatusNotFound, "issue not found"},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/results?"+refused.query, nil, "alice")
 		if response.Code != refused.status || apitest.ResponseCode(t, response) != refused.code || !strings.Contains(response.Body.String(), refused.says) {

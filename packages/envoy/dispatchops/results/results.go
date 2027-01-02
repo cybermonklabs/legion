@@ -35,7 +35,6 @@ var reads = routing.Read{
 		"then. include=standing is 400 " + contracts.DispatchAsOfNotServed + " at a cut, because where a result stands is a read of the present.",
 }
 
-// formRefusals are those of a request for a form of a result that cannot be answered.
 var formRefusals = []apicode.Refusal{
 	{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 	{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed},

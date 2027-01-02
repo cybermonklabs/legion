@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -38,6 +39,21 @@ func TestOneResultReadsAsItsRowOfTheList(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestOneResultIsNamedByItsIDInEachFormOfAUUIDAndByNoShortOne(t *testing.T) {
+	t.Parallel()
+	rig := newResultsListRig(t)
+	read := func(id string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, rig.rig.Handler, http.MethodGet, "/api/v2/results/"+id, nil, "alice")
+	}
+	whole := apitest.WantStatus(t, "read a result by its id", read(rig.atHead), http.StatusOK).Body.String()
+	for _, id := range []string{strings.ToUpper(rig.atHead), strings.ReplaceAll(rig.atHead, "-", "")} {
+		if answer := read(id); answer.Code != http.StatusOK || answer.Body.String() != whole {
+			t.Errorf("GET /api/v2/results/%s answers %d %s, want what its id in lower case with dashes answers, %s", id, answer.Code, answer.Body, whole)
+		}
+	}
+	apitest.RequireRefused(t, read(rig.atHead[:8]), http.StatusNotFound, "RESULT_NOT_FOUND")
 }
 
 func TestOneResultAnswersAPastTime(t *testing.T) {

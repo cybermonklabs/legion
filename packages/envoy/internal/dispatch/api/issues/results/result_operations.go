@@ -83,8 +83,6 @@ func beginResultsRead(ctx context.Context, form resultops.Form) error {
 	return nil
 }
 
-// completeResults adds to rows, which are results of the issue's checks, what the request wants beside what
-// is stored of them.
 func (s *Server) completeResults(ctx context.Context, form resultops.Form, issue string, rows []resultops.ListedResult) error {
 	request, _ := routing.RequestOf(ctx)
 	if form.Standing() {

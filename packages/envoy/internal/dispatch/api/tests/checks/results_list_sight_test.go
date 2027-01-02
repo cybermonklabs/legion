@@ -57,9 +57,18 @@ func TestAPersonIsRefusedTheResultsOfAnIssueThatIsHiddenFromThem(t *testing.T) {
 	})
 }
 
-func TestTheResultsListCountsOnlyWhatARestrictedMemberSees(t *testing.T) {
-	t.Parallel()
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+type sharedCheckRig struct {
+	testserver.AccessFixture
+	seen, first, hiddenLater, hiddenEarlier, last string
+}
+
+func (r sharedCheckRig) every() []string {
+	return []string{r.last, r.hiddenEarlier, r.hiddenLater, r.first}
+}
+
+func newSharedCheckRig(t *testing.T, options testserver.TestServerOptions) sharedCheckRig {
+	t.Helper()
+	f := testserver.NewAccessFixture(t, options)
 	seen, hidden := f.Project(t, "SEEN"), f.Project(t, "HID")
 	apitest.WantStatus(t, "list the restricted member", f.Send(t, http.MethodPut,
 		"/api/v2/projects/SEEN/access/persons/"+apitest.AccessRestricted, nil, apitest.AccessOwner), http.StatusOK)
@@ -70,7 +79,8 @@ func TestTheResultsListCountsOnlyWhatARestrictedMemberSees(t *testing.T) {
 		t.Helper()
 		return apitest.RecordBranchResultAsPerson(t, f.Handler, issue, apitest.AccessOwner, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)).ID
 	}
-	first, hiddenLater, hiddenEarlier, last := record(seen), record(hidden), record(hidden), record(seen)
+	rig := sharedCheckRig{AccessFixture: f, seen: seen}
+	rig.first, rig.hiddenLater, rig.hiddenEarlier, rig.last = record(seen), record(hidden), record(hidden), record(seen)
 	replace := func(later, earlier string) {
 		t.Helper()
 		apitest.SeedExec(t, f.Database, "say that one result replaced another", `
@@ -78,9 +88,16 @@ func TestTheResultsListCountsOnlyWhatARestrictedMemberSees(t *testing.T) {
 			values ($1, $2, 'The second run repeats the first.', '{"kind":"user","id":"alice"}',
 				'{"branch":"main","environment":"one"}', '{"branch":"main","environment":"two"}')`, earlier, later)
 	}
-	replace(hiddenLater, first)
-	replace(last, hiddenEarlier)
+	replace(rig.hiddenLater, rig.first)
+	replace(rig.last, rig.hiddenEarlier)
 	f.MakePrivate(t, "HID")
+	return rig
+}
+
+func TestTheResultsListCountsOnlyWhatARestrictedMemberSees(t *testing.T) {
+	t.Parallel()
+	f := newSharedCheckRig(t, testserver.TestServerOptions{})
+	seen, first, hiddenLater, hiddenEarlier, last := f.seen, f.first, f.hiddenLater, f.hiddenEarlier, f.last
 
 	read := func(login string, parameters ...string) resultsList {
 		t.Helper()

@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// listResults reads one page of the results that kept keeps and the request's viewer sees.
 func (s *Server) listResults(ctx context.Context, kept resultops.Filters, page resource.PlacePage) (dispatchwire.List[resultops.ListedResult], error) {
 	list := dispatchwire.List[resultops.ListedResult]{Items: []resultops.ListedResult{}}
 	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
@@ -61,7 +60,6 @@ func (s *Server) listResults(ctx context.Context, kept resultops.Filters, page r
 	return list, err
 }
 
-// readResult reads one result whose check and whose recording issue the request's viewer sees.
 func (s *Server) readResult(ctx context.Context, id string) (resultops.ListedResult, error) {
 	missing := apicode.Refuse(apicode.ResultNotFound, "result not found")
 	parsed, err := uuid.Parse(id)
@@ -119,8 +117,6 @@ func placeOfResult(row resultops.ListedResult) keyset.Place {
 	return keyset.Place{keyset.IntegerValue(stored.UnixMicro()), keyset.UUIDValue(uuid.MustParse(row.ID))}
 }
 
-// addLaterRecords adds to rows, which are results of the checks of one document, what was recorded about
-// them afterwards: that one was taken back, and which result replaced it.
 func addLaterRecords(ctx context.Context, q core.Queryer, artifactID string, rows []resultops.ListedResult) error {
 	if len(rows) == 0 {
 		return nil
@@ -140,8 +136,6 @@ func addLaterRecords(ctx context.Context, q core.Queryer, artifactID string, row
 	return nil
 }
 
-// addReplacements names on each of rows the result that replaced it, and drops from each what it says
-// of an earlier result whose issue the request's viewer does not see.
 func addReplacements(ctx context.Context, q core.Queryer, rows []resultops.ListedResult) error {
 	byID, ids := make(map[string]*resultops.ListedResult, len(rows)), make([]string, len(rows))
 	for index := range rows {
@@ -174,8 +168,6 @@ func addReplacements(ctx context.Context, q core.Queryer, rows []resultops.Liste
 	return err
 }
 
-// addStanding gives each of rows, which are results of the issue's checks, the verdict that the read of
-// those checks at the commit at gives it.
 func (s *Server) addStanding(ctx context.Context, issue, at string, readOnly bool, rows []resultops.ListedResult) error {
 	if len(rows) == 0 {
 		return nil
@@ -205,8 +197,6 @@ func (s *Server) addStanding(ctx context.Context, issue, at string, readOnly boo
 	return nil
 }
 
-// standingUnread takes from err the class that would answer it as a fault of the request, where a
-// document that Dispatch stores is no valid one or is missing: the request names neither.
 func standingUnread(err error) error {
 	if errors.Is(err, docs.ErrInvalidMarkdown) || errors.Is(err, pmdoc.ErrBlockPointer) || errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("read where the results stand: %s", err.Error())
