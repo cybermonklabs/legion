@@ -52,15 +52,15 @@ func resolveLaunchers(cfg config.Config, lookup func(string) (string, bool), get
 }
 
 func resolveOmp(cfg config.Config, _ func(string) (string, bool), getenv func(string) string) (launchReads, error) {
-	invocation, err := omplaunch.ResolveInvocation(cfg.OmpInvocation, getenv)
+	invocation, err := omplaunch.Resolve(cfg.OmpInvocation, getenv)
 	if err != nil {
 		return launchReads{}, err
 	}
 	return launchReads{
-		launcher:   tmux.NewOmpLauncher(cfg.OmpLaunchPrefix, invocation),
-		invocation: invocation,
+		launcher:   tmux.NewOmpAgentLauncher(cfg.OmpLaunchPrefix, invocation.Words, invocation.File),
+		invocation: invocation.Words,
 		log: func(log *slog.Logger) {
-			log.Info("legion daemon resolved OMP invocation for boot probes and panes", "invocation", invocation)
+			log.Info("legion daemon resolved OMP invocation for boot probes and panes", "invocation", invocation.Words)
 		},
 	}, nil
 }

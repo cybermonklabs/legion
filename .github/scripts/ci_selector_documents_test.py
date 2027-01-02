@@ -88,14 +88,12 @@ class ApiDocumentTest(RequiredFixture):
     ]
     schemas = '//packages/pi-legion:bun_test_schemas_at_import'
     checkout = '//packages/envoy/cmd/dispatch:dispatch_checkout_builds_test'
-    biome = '//scripts:check_biome_tree_dispatch_web'
     holders = ['//packages/envoy-client:data_test', '//packages/envoy-client:generated_test',
                '//packages/envoy-client:one_rule_away_test', '//packages/envoy-client:srcs_test']
 
     def setUp(self):
         super().setUp()
         self.write('.git/info/exclude', '/base\n/present\n/query\n/results\n/rules.json\n')
-        self.write('biome_tests', self.biome + '\n')
         self.tests = [*self.readers, self.checkout, self.schemas, '//packages/pi-legion:other_test']
         self.packages = sorted({label[2:].partition(':')[0] for label in self.tests})
         for package in (self.contracts, self.api, self.census, *self.packages):
@@ -141,11 +139,11 @@ class ApiDocumentTest(RequiredFixture):
         return self.select(self.change(path, text), rows).stdout.splitlines()
 
     def test_the_script_that_writes_types_from_the_api_documents_selects_the_tests_that_read_them_whole(self):
-        self.assertEqual(sorted([*self.readers, self.schemas, self.biome]),
+        self.assertEqual(sorted([*self.readers, self.schemas]),
                          self.selected(self.contracts + '/scripts/gen-api.ts', '{}', [self.contracts, *self.packages]))
 
     def test_another_file_of_the_contracts_selects_no_test_that_reads_the_documents(self):
-        self.assertEqual(sorted([self.schemas, self.biome]), self.selected(
+        self.assertEqual(sorted([self.schemas]), self.selected(
             self.contracts + '/fixtures/new.json', '{}', [self.contracts, 'packages/pi-legion']))
 
     def test_only_a_removed_route_selects_the_tests_that_use_single_routes(self):

@@ -1,4 +1,4 @@
-import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
+import type { AskThreadRow, CommentThreadRow } from "@legion/contracts";
 
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isViewer } from "../../refs/actor";
@@ -6,7 +6,7 @@ import { THREADS_PAGE } from "./thread-reads";
 import { type ThreadRecord, threadRecords } from "./thread-records";
 
 export interface ThreadPage {
-  readonly threads: readonly (AskThreadRow | CommentThreadRow | MessageThreadRow)[] | null;
+  readonly threads: readonly (AskThreadRow | CommentThreadRow)[] | null;
   readonly before: string | null;
   readonly remaining: number;
 }
