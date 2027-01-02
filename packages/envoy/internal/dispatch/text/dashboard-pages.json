@@ -24,6 +24,7 @@
     "/issues/{key}/conversation",
     "/issues/{key}/dashboard",
     "/issues/{key}/decisions",
+    "/issues/{key}/graph",
     "/issues/{key}/handoffs/{id}",
     "/issues/{key}/messages/{id}",
     "/issues/{key}/plan",

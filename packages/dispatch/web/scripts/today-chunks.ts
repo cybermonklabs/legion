@@ -18,6 +18,7 @@ const DASHBOARD_SRC = "src/features/dashboard/DashboardTab.tsx";
 const PLAN_PANEL_SRC = "src/features/plan/PlanPanel.tsx";
 const TREE_SRCS: readonly string[] = [
   "src/features/conversation-tree/ConversationTreeTab.tsx",
+  "src/features/conversation-tree/GraphTab.tsx",
   "src/features/conversation-tree/TreeViewTab.tsx",
 ];
 
