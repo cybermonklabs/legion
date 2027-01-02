@@ -13,10 +13,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/nodes", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/people/{login}/nodes"),
-		Description: "The nodes of one person, newest first, read from the node and tuple store across projects: " +
+		Description: "The nodes of one person, newest first, across projects: " +
 			"what they wrote and what reached a session of theirs, but for a session that the reader may not see. person=<login> names the person and is required " +
 			"(400 INVALID_QUERY without it). Each row carries the node's kind and id, the relations that put it on " +
-			"the list (authored_by, delivered_to, or both), the first line of its text, when it was written and the " +
+			"the list (authored_by where they wrote it, delivered_to where it reached a session of theirs, or both), the first line of its text, when it was written and the " +
 			"dashboard path it opens at. A caller that sent Dispatch-Trees: 1 is also given title_tree on each row " +
 			"with a title: the title as the tree a reader is shown. A comment its author edited carries edited_at, " +
 			"and one its author deleted " +
