@@ -180,7 +180,11 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 			}
 			k.note("BY HAND what a deployment holds already, %d rows: %.110s", tag.RowsAffected(), statement)
 		}
-		if slices.Contains([]string{"twotasks", "stoppedbeside", "returnwaits", "passedwaits", "inputreturned", "linger"}, k.stands) || restart == "unknownpull" || rootStands(k.stands) {
+		if rootStands(k.stands) {
+			k.rootFacts("before the boot")
+			return
+		}
+		if slices.Contains([]string{"twotasks", "stoppedbeside", "returnwaits", "passedwaits", "inputreturned", "linger"}, k.stands) || restart == "unknownpull" {
 			return
 		}
 		deliver = k.signedPulls()
