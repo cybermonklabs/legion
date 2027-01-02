@@ -77,4 +77,6 @@ On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it g
   Three connections therefore have no deadlock.
   A leased pass, such as the key fill, keeps one until it ends, and the fourth lets the take-overs finish beside it.
 
+- `Live` is 2: the relay of events reads ahead of the safe horizon only while the live pages' pool has another free connection (`leavesAConnection`), so with one it never would.
+
 Every other pool's minimum is 1, because no caller waits for a second connection of the pool while it holds one: its callers take turns, which can make one late but stops none.

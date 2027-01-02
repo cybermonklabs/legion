@@ -409,6 +409,16 @@ func (s *Shared) add(waiter joiner) (remove func()) {
 // package that stands below accesslog.
 func NoteOutsideCall(ctx context.Context) { accesslog.NoteOutsideCall(ctx) }
 
+type besideRequestsKey struct{}
+
+// BesideRequests is ctx for work that takes its connections where no request does. Group.DoChan joins
+// it to no read that began without this mark, whose wait is for a connection that requests use up.
+func BesideRequests(ctx context.Context) context.Context {
+	return context.WithValue(ctx, besideRequestsKey{}, true)
+}
+
+const besideRequestsPrefix = "beside requests\x00"
+
 // Group is a singleflight.Group whose calls are shared reads. The zero value is ready.
 type Group struct {
 	mu    sync.Mutex
@@ -418,8 +428,16 @@ type Group struct {
 
 // DoChan runs read once for the callers that ask for key while it runs, on ctx without its end, and
 // joins the caller of ctx to it (Shared.Join). The caller waits for answers or for the end of joined,
-// and then calls leave.
+// and then calls leave. Callers under BesideRequests share their reads with each other alone.
 func (g *Group) DoChan(ctx context.Context, key string, read func(context.Context) (any, error)) (answers <-chan singleflight.Result, joined context.Context, leave func()) {
+	if ctx.Value(besideRequestsKey{}) != nil {
+		key = besideRequestsPrefix + key
+	}
+	return g.DoChanForAll(ctx, key, read)
+}
+
+// DoChanForAll is DoChan for work that must run once for all callers, those under BesideRequests too.
+func (g *Group) DoChanForAll(ctx context.Context, key string, read func(context.Context) (any, error)) (answers <-chan singleflight.Result, joined context.Context, leave func()) {
 	g.mu.Lock()
 	shared := g.reads[key]
 	if shared == nil {

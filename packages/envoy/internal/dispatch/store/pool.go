@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -106,6 +107,7 @@ type Pool struct {
 	// relay mark routes (pgxFor) and written once, under mu, by the boot that opens it: a lock
 	// taken per statement would queue every caller of this pool behind every other.
 	relay atomic.Pointer[pgxpool.Pool]
+	live  atomic.Pointer[pgxpool.Pool]
 	// ensuredTextTreeVersions is the display-tree versions this database is known to have a
 	// partition of text_trees for (InsertTextTrees), made on first use and guarded by mu
 	// (textTreeVersions), so every way of building a Pool - Open, NewPool, a literal - has one. The
@@ -124,10 +126,9 @@ type Pool struct {
 
 // Conn is what a Pool sends its statements through. BeginTx opens each transaction as the type that
 // records what it wrote (classedTx), so a decorator that wraps the transaction wraps it outside the
-// record. BeginRead opens a read-only transaction of the same type on the pgx pool the Pool wraps, never
-// the delivery relay's, that marks no hold and takes no BeforeCommit step. On a request pool a
-// transaction carries the reader and the role that its context names, and the server's own work opens it
-// on the system pool. PlanTxStatement takes a transaction of this pool, so a decorator that binds the
+// record. BeginRead opens a read-only transaction of the same type that marks no hold and takes no
+// BeforeCommit step. On a request pool a transaction carries the reader and the role that its context
+// names, and the server's own work opens it on the system pool. PlanTxStatement takes a transaction of this pool, so a decorator that binds the
 // text of a transaction's statements binds its text too. CheckContext refuses method, by which the pool
 // is about to hand out a connection that sends what its holder writes, under a context the decorator
 // does not let such a connection serve.
@@ -460,10 +461,11 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // relay's pool, the document checks' pool, the GitHub GraphQL lanes' connections and the health
 // retirement allowance, so that ConnectionsPerProcess holds them without growing for them. Where
 // the roles include worker, the setting also counts the background index builds' own pool
-// (IndexBuildConnections), for the same reason, so the shared pool there is the setting less
-// those, 42 at the default (PoolRow.indexBuildsShare). A request takes a connection for each
-// statement in turn. At about 240 agent requests a minute, a pool of sixteen runs out of
-// connections and other requests wait seconds for one.
+// (IndexBuildConnections), and where they include api or rooms the live pages' pool (LivePoolSize),
+// for the same reason, so the shared pool there is the setting less those: 34 at the default in a
+// process of every role (PoolRow.countedBeside). A request takes a connection for each statement in
+// turn. At about 240 agent requests a minute, a pool of sixteen runs out of connections and other
+// requests wait seconds for one.
 // The database bounds it from above. Dispatch's database is the gcp:Dispatch
 // component's Cloud SQL Postgres instance, whose default max_connections follows its tier's
 // memory (https://cloud.google.com/sql/docs/postgres/flags, max_connections), and every server
@@ -475,7 +477,7 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // raising either. The pool table counts every pool and every production listener.
 const sharedPoolSize = 64 - healthRetirementAllowance - relayPoolSize - DocumentChecksPoolSize - 2*githubGraphQLLanePoolSize
 
-const workerSharedPoolSize = sharedPoolSize - IndexBuildConnections
+const allRolesSharedPoolSize = sharedPoolSize - IndexBuildConnections - LivePoolSize
 
 // requestPartSize is the most connections that the request pool takes of the shared pool of a process
 // that serves callers. Few reads of a request run there: the system pool keeps the rest, for every
@@ -1382,11 +1384,10 @@ const HNSWFreezeConnections = 1
 // holds its key and starts its builds, so all three can hold theirs at once. The graph builds that
 // the pass starts, up to twice DISPATCH_MEANING_GRAPH_BUILD_CPUS, and their lock watches are more
 // than a pool of a fixed size can hold, so they run on the shared pool (graphPassReserve). In
-// such a process the shared pool's setting counts these, set or not, so the shared pool is the
-// setting less these (PoolRow.indexBuildsShare), and like the HNSW freeze's connection the pool is the
-// same at every test budget. A store whose roles do not include worker opens no such pool: its
-// builds take their session and their lock watch from the shared pool, as the index retirement
-// (RetireIndexes) does in every process.
+// such a process the shared pool's setting counts these, set or not (PoolRow.countedBeside), and like
+// the HNSW freeze's connection the pool is the same at every test budget. A store whose roles do not
+// include worker opens no such pool: its builds take their session and their lock watch from the
+// shared pool, as the index retirement (RetireIndexes) does in every process.
 const IndexBuildConnections = 6
 
 // HealthRetirementConnections is the health retirement allowance (healthRetirementAllowance) as
@@ -1396,17 +1397,17 @@ const HealthRetirementConnections = healthRetirementAllowance
 
 // ConnectionsPerProcess is the connection budget for a process running all roles at their default
 // sizes, ConnectionsFor of all roles: every pool's size - the shared pool, its setting's default
-// less the background index builds' pool, the rooms, document checks, room-appends, health, lease,
-// outbox, delivery relay, compaction, display-tree-fill and GitHub GraphQL pools, the background
-// index builds' pool (IndexBuildConnections), the registry's own pool (processes.Register), the
-// event horizon's (Horizon) and the event wakes' (EventWakes) - the one-backend health retirement
-// allowance (healthRetirementAllowance) for a retiring health backend overlapping a replacement, the listener connections it may hold at once
-// (ListenerConnections), which the listener pool dials and hands off rather than holds, and the
-// HNSW freeze's direct connection (HNSWFreezeConnections). Transient PostgreSQL cancel sockets are
-// not server backends and are outside this count. A process given larger sizes opens more;
-// ConnectionsFor gives the demand of other role sets and sizes. A test process given
-// DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes). The server's
-// start check multiplies ConnectionsFor of its roles at its pool sizes by
+// less the background index builds' pool and the live pages', those two pools, the rooms, document
+// checks, room-appends, health, lease, outbox, delivery relay, compaction, display-tree-fill and
+// GitHub GraphQL pools, the registry's own pool (processes.Register), the event horizon's (Horizon)
+// and the event wakes' (EventWakes) - the one-backend health retirement allowance
+// (healthRetirementAllowance) for a retiring health backend overlapping a replacement, the listener
+// connections it may hold at once (ListenerConnections), which the listener pool dials and hands
+// off rather than holds, and the HNSW freeze's direct connection (HNSWFreezeConnections). Transient
+// PostgreSQL cancel sockets are not server backends and are outside this count. A process given
+// larger sizes opens more; ConnectionsFor gives the demand of other role sets and sizes. A test
+// process given DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes). The
+// server's start check multiplies ConnectionsFor of its roles at its pool sizes by
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
 // DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Five kinds of connection are
 // not in it. One whose statement still runs 15 s after its connection closes leaves its pool then,
@@ -1425,7 +1426,7 @@ const HealthRetirementConnections = healthRetirementAllowance
 // (otherProcesses): the lock watch once, since one migration runs at a time, the outlived builds
 // four times at the default of one graph build CPU, and the shared key's session once for each run
 // that can go at one time.
-const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + eventWakesPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
+const ConnectionsPerProcess = allRolesSharedPoolSize + LivePoolSize + RoomsPoolSize + DocumentChecksPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + relayPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + eventWakesPoolSize + ListenerConnections + HNSWFreezeConnections + IndexBuildConnections + 2*githubGraphQLLanePoolSize
 
 // PoolLimits is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand (Pool.Sizes). Only a test process given a
@@ -1437,6 +1438,7 @@ const ConnectionsPerProcess = workerSharedPoolSize + RoomsPoolSize + DocumentChe
 // here.
 type PoolLimits struct {
 	Shared                int32
+	Live                  int32
 	Rooms                 int32
 	DocumentChecks        int32
 	RoomAppends           int32
@@ -1464,11 +1466,11 @@ const testHooksListenerConnections = 1
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 // limitKinds is the row of the pool table of each size fields gives, in the same order.
-var limitKinds = [...]poolKind{sharedPool, roomsPool, documentChecksPool, roomAppendsPool, leasesPool, outboxPool, relayPool, compactionPool, textTreesPool, horizonPool, githubGraphQLBulkPool, githubGraphQLTargetedPool}
+var limitKinds = [...]poolKind{sharedPool, livePool, roomsPool, documentChecksPool, roomAppendsPool, leasesPool, outboxPool, relayPool, compactionPool, textTreesPool, horizonPool, githubGraphQLBulkPool, githubGraphQLTargetedPool}
 
 // fields is every size in s, in the order PoolLimits declares them.
 func (s *PoolLimits) fields() []*int32 {
-	return []*int32{&s.Shared, &s.Rooms, &s.DocumentChecks, &s.RoomAppends, &s.Leases, &s.Outbox, &s.Relay, &s.Compaction, &s.TextTrees, &s.Horizon, &s.GitHubGraphQLBulk, &s.GitHubGraphQLTargeted}
+	return []*int32{&s.Shared, &s.Live, &s.Rooms, &s.DocumentChecks, &s.RoomAppends, &s.Leases, &s.Outbox, &s.Relay, &s.Compaction, &s.TextTrees, &s.Horizon, &s.GitHubGraphQLBulk, &s.GitHubGraphQLTargeted}
 }
 
 func (s effectivePoolSizes) limits() PoolLimits {
@@ -1550,8 +1552,6 @@ func (p *Pool) OpenRelay() error {
 	return nil
 }
 
-type relayPoolKey struct{}
-
 // OnRelayPool marks ctx so that every statement this pool sends under it runs on the delivery
 // relay's pool (relayPoolSize) rather than on the shared pool: a read, a connection it hands out
 // (Acquire, AcquireFunc), a copy, a batch, and a transaction that Begin or BeginTx opens with
@@ -1565,21 +1565,25 @@ type relayPoolKey struct{}
 //
 // A pool with no relay pool open ignores the mark and sends the statement on the shared pool, as
 // a Pool that NewPool wrapped around another pool does - the Outbox and TextTrees views, which
-// nothing opens a relay pool on - and as this pool does before the boot opens one. So does a
-// read-only transaction a decorator opens with Conn.BeginRead.
+// nothing opens a relay pool on - and as this pool does before the boot opens one.
 func OnRelayPool(ctx context.Context) context.Context {
-	return context.WithValue(ctx, relayPoolKey{}, true)
+	return context.WithValue(ctx, poolMarkKey{}, relayPool)
 }
 
-// pgxFor is the pgx pool a statement sent under ctx runs on: the delivery relay's where ctx
-// carries the relay mark and this pool has one open, and the shared pool otherwise.
+type poolMarkKey struct{}
+
+// pgxFor is the pgx pool a statement sent under ctx runs on: the one that the innermost of OnRelayPool
+// and OnLivePool names, where this pool has it open, and the shared pool otherwise. A request pool has
+// the live pages' pool of its system pool, and no relay's.
 func (p *Pool) pgxFor(ctx context.Context) *pgxpool.Pool {
-	if marked, _ := ctx.Value(relayPoolKey{}).(bool); marked {
-		if relay := p.relay.Load(); relay != nil {
-			return relay
-		}
+	var marked *pgxpool.Pool
+	switch ctx.Value(poolMarkKey{}) {
+	case relayPool:
+		marked = p.relay.Load()
+	case livePool:
+		marked = p.livePgx()
 	}
-	return p.pool
+	return cmp.Or(marked, p.pool)
 }
 
 // compactionPoolSize bounds the pool a document's compaction reads and writes through. A
@@ -1656,24 +1660,25 @@ func (p *Pool) TextTrees() (*Pool, error) {
 	return wrapped, nil
 }
 
-// horizonPoolSize bounds the pool the event log's safe horizon (events.Horizon) works through. The
-// server keeps one Horizon on it, whose concurrent callers share the one observation in flight, so one
-// connection serves the observations, but for one its callers passed over once its statements ran
-// past the Horizon's bound: that one holds its connection until it ends, the one started in its
-// place takes the other, and a third observation or a mark waits for a connection on its
-// caller's context. The other statements the Horizon runs share both connections with it: the
-// stall diagnosis and the write of the proven horizon (event_horizon), which run once the callers
-// that joined an observation have their answer (the write before the caller that started it has
-// its own), and the reads every GET /auth/whoami and the relay's first start make (a mark, the
-// oldest transaction that can write the event log, the persisted horizon), each one statement.
+// horizonPoolSize bounds the pool the event log's safe horizon (events.Horizon) works through for
+// the requests and the worker's passes. The server keeps one Horizon on it, whose concurrent
+// callers share the one observation in flight, so one connection serves the observations, but for
+// one its callers passed over once its statements ran past the Horizon's bound: that one holds its
+// connection until it ends, the one started in its place takes the other, and a third observation
+// or a mark waits for a connection on its caller's context. The other statements the Horizon runs
+// share both connections with it: the stall diagnosis and the write of the proven horizon
+// (event_horizon), which run once the callers that joined an observation have their answer (the
+// write before the caller that started it has its own), and the reads every GET /auth/whoami makes
+// (a mark, the oldest transaction that can write the event log, the persisted horizon), each one
+// statement.
 const horizonPoolSize = 2
 
 // Horizon is the pool the event log's safe horizon (events.Horizon) takes its observations, its
-// marks and the reads beside them, its stall diagnosis and its persist write through. The event
-// stream relay and a references read since a cursor read the event log only up to what an
-// observation has proven safe. Under load the API's requests queue for the shared pool's
-// connections, and an observation queued behind them holds back the live stream and the other
-// readers that read up to the safe horizon; on a pool of its own it waits for none of them, and
+// marks and the reads beside them, its stall diagnosis and its persist write through, but for the
+// Horizon of the live pages, which works through theirs (Live). A references read since a cursor reads
+// the event log only up to what an observation has proven safe. Under load the API's requests queue for
+// the shared pool's connections, and an observation queued behind them holds back the readers that read
+// up to the safe horizon; on a pool of its own it waits for none of them, and
 // holds no connection a request could use. Like the rooms pool it is outside the nested-acquire
 // guard, because a separate pool cannot close the cycle the guard prevents: none of those statements
 // (each one batch or one row) asks for a second connection while it holds one.
@@ -2042,7 +2047,7 @@ func (p *Pool) Close() {
 }
 
 func (p *Pool) separatePoolsLocked() []*pgxpool.Pool {
-	pools := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.compaction, p.textTrees, p.horizon, p.eventWakes, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+	pools := []*pgxpool.Pool{p.rooms, p.documentChecks, p.roomAppends, p.listen, p.leases, p.outbox, p.relay.Load(), p.live.Load(), p.compaction, p.textTrees, p.horizon, p.eventWakes, p.indexBuilds, p.githubGraphQLBulk, p.githubGraphQLTargeted}
 	for _, request := range p.requests {
 		pools = append(pools, request.pool)
 	}
@@ -2072,6 +2077,23 @@ func (p *Pool) ConfigNamed(name string) *pgxpool.Config {
 // Stat reports the pool's current connection counts.
 func (p *Pool) Stat() *pgxpool.Stat { return p.pool.Stat() }
 
+// StatFor reports the current connection counts of the pool that a statement sent under ctx runs on.
+func (p *Pool) StatFor(ctx context.Context) *pgxpool.Stat { return p.pgxFor(ctx).Stat() }
+
+// AcquireDuration is how long every acquire so far took on the pools that statements sent to pools under
+// ctx run on, each of them counted once.
+func AcquireDuration(ctx context.Context, pools ...*Pool) time.Duration {
+	var total time.Duration
+	counted := make([]*pgxpool.Pool, 0, len(pools))
+	for _, pool := range pools {
+		if runs := pool.pgxFor(ctx); !slices.Contains(counted, runs) {
+			counted = append(counted, runs)
+			total += runs.Stat().AcquireDuration()
+		}
+	}
+	return total
+}
+
 // PoolStats is one open pool's connection counts and the cancels of its statements. Cancels is nil
 // until the pool has opened a connection, and on a pool that keeps pgx's close
 // (AbortedStatementBound): health, room-appends, listen and leases.
@@ -2092,12 +2114,13 @@ func (p *Pool) Stats() []PoolStats {
 		configured string
 		pool       *pgxpool.Pool
 	}
-	entries := make([]entry, 0, 17)
+	entries := make([]entry, 0, 18)
 	for _, request := range p.requests {
 		entries = append(entries, entry{"request-role", requestPoolName, request.pool})
 	}
 	entries = append(entries, []entry{
 		{"requests", poolTable[sharedPool].Name, p.pool},
+		{"live", poolTable[livePool].Name, p.live.Load()},
 		{"rooms", poolTable[roomsPool].Name, p.rooms},
 		{"document-checks", poolTable[documentChecksPool].Name, p.documentChecks},
 		{"room-appends", poolTable[roomAppendsPool].Name, p.roomAppends},
@@ -2125,7 +2148,7 @@ func (p *Pool) Stats() []PoolStats {
 	return stats
 }
 
-// ConnectionUse is how many connections of the shared, document-rooms, document-checks and
+// ConnectionUse is how many connections of the shared, live pages', document-rooms, document-checks and
 // room-appends pools are in use, and how many those pools have taken back since they opened, whether returned or
 // discarded. The health probe's pool is left out: it is how a caller asks whether the database
 // answers.
@@ -2134,10 +2157,10 @@ type ConnectionUse struct {
 	Returned int64
 }
 
-// Use reports connection use across this pool, its request pools and document pools.
+// Use reports connection use across this pool, its request pools, the live pages' pool and the document pools.
 func (p *Pool) Use() ConnectionUse {
 	p.mu.Lock()
-	pools := []*pgxpool.Pool{p.pool, p.rooms, p.documentChecks, p.roomAppends}
+	pools := []*pgxpool.Pool{p.pool, p.live.Load(), p.rooms, p.documentChecks, p.roomAppends}
 	for _, request := range p.requests {
 		pools = append(pools, request.pool)
 	}

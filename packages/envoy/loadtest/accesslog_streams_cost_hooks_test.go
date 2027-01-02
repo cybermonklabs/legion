@@ -30,8 +30,9 @@ func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if production.Shared != dispatchSharedPool || store.IndexBuildConnections != dispatchIndexBuildConnections {
-		t.Fatalf("the server's shared pool holds %d connections beside the index builds' %d, and the report's budget %d beside %d", production.Shared, store.IndexBuildConnections, dispatchSharedPool, dispatchIndexBuildConnections)
+	if production.Shared != dispatchSharedPool || store.LivePoolSize != dispatchLivePoolConnections || store.IndexBuildConnections != dispatchIndexBuildConnections {
+		t.Fatalf("the server's shared pool holds %d connections beside the live pages' %d and the index builds' %d, and the report's budget %d beside %d and %d",
+			production.Shared, store.LivePoolSize, store.IndexBuildConnections, dispatchSharedPool, dispatchLivePoolConnections, dispatchIndexBuildConnections)
 	}
 	dir := t.TempDir()
 	spikePath, sustainedPath := filepath.Join(dir, "spike.json"), filepath.Join(dir, "sustained.json")
@@ -80,7 +81,7 @@ func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
 		t.Fatalf("the 5-second peaks read %g and %g, want 8 for the spike and 2 for the sustained minute", p, q)
 	}
 	for text, rows := range map[string][]string{
-		spikeText: {"| most streams held at one time | 2 | the shared pool's 42 connections by default: the log names no size |", "| longest `stream_hold_ms` | 900 | - |",
+		spikeText: {"| most streams held at one time | 2 | the shared pool's 34 connections by default: the log names no size |", "| longest `stream_hold_ms` | 900 | - |",
 			"| Postgres cores, mean over the window | 1.19 over 37 samples | - |", "| Postgres cores, highest 1-minute mean | 1.58 over 3 whole minutes | - |"},
 		sustainedText: {"| Postgres cores, mean over the window | 1.33 over 37 samples | - |", "| Postgres cores, highest 1-minute mean | 2.00 over 3 whole minutes | - |"},
 	} {

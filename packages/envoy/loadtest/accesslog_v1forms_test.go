@@ -297,7 +297,7 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 	start := func(at time.Time, roles string, shared int) {
 		fmt.Fprintf(&log, "time=%s level=INFO msg=\"dispatch: roles\" roles=%s shared=%d rooms=4 connections=139 process=a-process\n", lineTime(at), roles, shared)
 	}
-	fmt.Fprintf(&log, `{"time":%q,"severity":"INFO","message":"dispatch: roles","roles":"api,rooms","shared":51,"rooms":4,"connections":139,"process":"a-process"}`+"\n", lineTime(from.Add(-time.Minute)))
+	fmt.Fprintf(&log, `{"time":%q,"severity":"INFO","message":"dispatch: roles","roles":"api,rooms","shared":59,"rooms":4,"connections":139,"process":"a-process"}`+"\n", lineTime(from.Add(-time.Minute)))
 	start(from.Add(-2*time.Minute), "all", 48)
 	start(from.Add(-30*time.Second), "worker", 12)
 	start(from.Add(time.Hour), "api", 60)
@@ -325,8 +325,8 @@ func TestTheV1FormsCommandReadsAStepsFiles(t *testing.T) {
 	if !strings.Contains(out, "The shared pool has 51 connections.\n") {
 		t.Errorf("the report does not name the 51 connections of the process that served the step:\n%s", out)
 	}
-	if connections, err := sharedPoolOf(path("dispatch.log"), from.Add(-90*time.Second)); err != nil || connections != 42 {
-		t.Errorf("a process of every role whose setting is 48 reads as a shared pool of %d connections, %v; want 42, the setting less the index builds' 6", connections, err)
+	if connections, err := sharedPoolOf(path("dispatch.log"), from.Add(-90*time.Second)); err != nil || connections != 34 {
+		t.Errorf("a process of every role whose setting is 48 reads as a shared pool of %d connections, %v; want 34, the setting less the live pages' 8 and the index builds' 6", connections, err)
 	}
 	if out, err := accessLogOutput(t, []string{"-log", path("dispatch.log"), "-to", from.Add(8 * time.Second).Format(time.RFC3339), "-issue-list"}); err != nil ||
 		!strings.Contains(out, "the shared pool's 51 connections |") {

@@ -29,6 +29,12 @@ func (p *Pool) TestHooksListener(ctx context.Context) (*pgx.Conn, error) {
 	return p.Dedicated(ctx, p.applicationName("dispatch-test-hooks"))
 }
 
+// LivePoolForTest opens the live pages' pool, as OpenLive does, and is that pool, so a test can hold its connections.
+func (p *Pool) LivePoolForTest() (*pgxpool.Pool, error) {
+	err := p.OpenLive()
+	return p.livePgx(), err
+}
+
 // ServerTriggersForTest names the triggers that the key fill knows from a running server alone, by their table, each with the
 // table to which it adds rows.
 func ServerTriggersForTest() map[string]map[string]string { return serverTriggers }
@@ -404,13 +410,13 @@ func (h *openHooks) configure(config *pgxpool.Config) {
 }
 
 var productionPoolSizes = PoolLimits{
-	Shared: workerSharedPoolSize, Rooms: RoomsPoolSize, DocumentChecks: DocumentChecksPoolSize, RoomAppends: roomAppendsPoolSize, Leases: LeasePoolSize,
+	Shared: allRolesSharedPoolSize, Live: LivePoolSize, Rooms: RoomsPoolSize, DocumentChecks: DocumentChecksPoolSize, RoomAppends: roomAppendsPoolSize, Leases: LeasePoolSize,
 	Outbox: outboxPoolSize, Relay: relayPoolSize, Compaction: compactionPoolSize, TextTrees: textTreePoolSize,
 	Horizon:           horizonPoolSize,
 	GitHubGraphQLBulk: githubGraphQLLanePoolSize, GitHubGraphQLTargeted: githubGraphQLLanePoolSize,
 }
 
-var minimumPoolSizes = PoolLimits{Shared: sharedPartFloor + systemPartFloor, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
+var minimumPoolSizes = PoolLimits{Shared: sharedPartFloor + systemPartFloor, Live: 2, Rooms: 1, DocumentChecks: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1, GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1}
 
 const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + eventWakesPoolSize + ListenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexBuildConnections
 

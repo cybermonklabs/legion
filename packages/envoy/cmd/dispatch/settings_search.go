@@ -32,8 +32,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: fmt.Sprintf("How many meaning slots a process has, a whole number of at least %d. A search by meaning holds one slot from its embedding until its page is read, and a related-item check holds one for each of its embedding and its meaning reads. "+
 				"A search that finds every slot held waits up to 2 s for one and then answers by its words alone, marked `degraded: \"embedder_unavailable\"`. "+
 				"Related-item checks use at most all but one of the slots, so with a single slot none of them could search by meaning. "+
-				"Searches read on the system pool, the larger part of the shared pool (`DISPATCH_POOL_SIZE_SHARED`), and the holder of a slot can have %d of its connections at once. So a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED` less the request pool's connections (4, and fewer in a shared pool of less than 7), and less the %[3]d of the background index builds where they also include `worker`. "+
-				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", core.MinMeaningSlots, searchkit.MeaningSlotConnections, store.IndexBuildConnections)},
+				"Searches read on the system pool, the larger part of the shared pool (`DISPATCH_POOL_SIZE_SHARED`), and the holder of a slot can have %d of its connections at once. So a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED` less the request pool's connections (4, and fewer in a shared pool of less than 7), less the %[3]d of the live pages, and less the %[4]d of the background index builds where they also include `worker`. "+
+				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", core.MinMeaningSlots, searchkit.MeaningSlotConnections, store.LivePoolSize, store.IndexBuildConnections)},
 		{Name: "DISPATCH_SEARCH_ADDED_ISSUES", Default: "`off`", Required: "no",
 			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
 		{Name: "DISPATCH_FILE_SEARCH", Default: "`off`", Required: "no",
@@ -101,10 +101,7 @@ func checkMeaningSlotConnections(boot bootConfig, problems *settingProblems) {
 		names = append(names, poolSetting)
 	}
 	requests, pool := store.SharedPartsFor(boot.Roles, boot.PoolSizes)
-	beside := fmt.Sprintf("the %d of the request pool", requests)
-	if boot.Roles.Has(roles.Worker) {
-		beside += fmt.Sprintf(" and the %d of the background index builds", store.IndexBuildConnections)
-	}
+	beside := fmt.Sprintf("the %d of the request pool and %s", requests, store.SharedBeside(boot.Roles))
 	slots := cmp.Or(boot.MeaningSlots, core.DefaultMeaningSlots)
 	switch {
 	case slots <= pool/searchkit.MeaningSlotConnections:

@@ -5,6 +5,7 @@ import (
 	"iter"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 
@@ -191,7 +192,10 @@ const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
 const dispatchSharedPoolSetting = "DISPATCH_POOL_SIZE_SHARED"
 
-const dispatchIndexBuildConnections = 6
+const (
+	dispatchLivePoolRow   = "live pages"
+	dispatchIndexBuildRow = "background index builds"
+)
 
 const (
 	dispatchRequestPoolConnections = 4
@@ -211,6 +215,7 @@ type dispatchPoolRow struct {
 
 var dispatchPoolTable = [...]dispatchPoolRow{
 	{"shared", roles.All, true, dispatchSharedPoolSetting, 48, dispatchRequestPoolFloor + dispatchSystemPoolFloor, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{dispatchLivePoolRow, roles.Set(roles.API | roles.Rooms), false, "", 8, 0, nil},
 	{"health", roles.All, false, "", 1, 0, nil},
 	{"health retirement", roles.All, false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},
@@ -227,7 +232,7 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", 4, 0, nil},
 	{"document checks", roles.All, false, "", 3, 0, nil},
 	{"HNSW freeze", roles.Set(roles.Worker), false, "", 1, 0, nil},
-	{"background index builds", roles.Set(roles.Worker), false, "", dispatchIndexBuildConnections, 0, nil},
+	{dispatchIndexBuildRow, roles.Set(roles.Worker), false, "", 6, 0, nil},
 	{"listener: hub", roles.All, false, "", 1, 0, nil},
 	{"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, nil},
 }
@@ -246,18 +251,26 @@ func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
 	return *row.field(sizes)
 }
 
-func (row dispatchPoolRow) indexBuildsShare(mask roles.Set) int {
-	if row.setting == dispatchSharedPoolSetting && mask.Has(roles.Worker) {
-		return dispatchIndexBuildConnections
+func (row dispatchPoolRow) countedBeside(mask roles.Set) (connections int, pools string) {
+	if row.setting != dispatchSharedPoolSetting {
+		return 0, ""
 	}
-	return 0
+	var names []string
+	for _, beside := range &dispatchPoolTable {
+		if (beside.name == dispatchLivePoolRow || beside.name == dispatchIndexBuildRow) && mask&beside.roles != 0 {
+			connections += beside.defaultSize
+			names = append(names, fmt.Sprintf("the %d of its %s", beside.defaultSize, beside.name))
+		}
+	}
+	return connections, strings.Join(names, " and ")
 }
 
 func (row dispatchPoolRow) floorFor(mask roles.Set) int {
 	if row.setting == dispatchLeasePoolSetting {
 		return leaseCallersFor(mask)
 	}
-	return row.floor + row.indexBuildsShare(mask)
+	beside, _ := row.countedBeside(mask)
+	return row.floor + beside
 }
 
 func (row dispatchPoolRow) defaultFor(mask roles.Set) int {
@@ -284,8 +297,8 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 			return refuse("pool %s (%s) has no caller for roles %s", row.name, row.setting, mask)
 		}
 		if *size < floor {
-			if share := row.indexBuildsShare(mask); share != 0 {
-				return refuse("pool %s (%s) size %d is below its floor of %d: an entry whose roles include worker takes the %d connections of its background index builds out of the shared pool; raise it to %d or more, or unset it", row.name, row.setting, *size, floor, share, floor)
+			if beside, pools := row.countedBeside(mask); beside != 0 {
+				return refuse("pool %s (%s) size %d is below its floor of %d: an entry of the roles %s takes %s out of this size; raise it to %d or more, or unset it", row.name, row.setting, *size, floor, mask, pools, floor)
 			}
 			return refuse("pool %s (%s) size %d is below its floor of %d", row.name, row.setting, *size, floor)
 		}
@@ -313,7 +326,8 @@ func dispatchRoleDemand(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
 		if override := row.override(sizes); override != nil {
 			size = *override
 		}
-		total += size - row.indexBuildsShare(mask)
+		beside, _ := row.countedBeside(mask)
+		total += size - beside
 	}
 	return total
 }

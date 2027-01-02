@@ -3,6 +3,7 @@ package asof_test
 import (
 	"cmp"
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -34,8 +35,8 @@ func counting[P interface {
 // configuration of, each under its name in store.PoolTable, and a pool of that table with no row
 // fails the test. Two entries of the table have none, since store.Pool hands out no connection of
 // theirs: the health retirement allowance and the HNSW freeze's own connection. Two events stand in
-// the log, one of them at the cut. The shared pool, the outbox's, the display tree fill's and the
-// delivery relay's count one. Every other pool gives no connection, and a listener is refused before
+// the log, one of them at the cut. The shared pool, the live pages', the outbox's, the display
+// tree fill's and the delivery relay's count one. Every other pool gives no connection, and a listener is refused before
 // its dial, which a cancelled context would fail another way. With no cut each serves: it counts two
 // events, or, for the pools that hand no connection to their caller, the health probe reads the
 // newest migration and a GitHub lane holds its slot's one advisory lock.
@@ -45,8 +46,8 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 	seedTheCut(t, database)
 	pool := database.Pool
 	atCut := asof.WithCut(t.Context(), mustCut(t, "2026-11-10T00:00:00Z"))
-	if err := pool.OpenRelay(); err != nil {
-		t.Fatalf("open the relay's pool: %v", err)
+	if err := errors.Join(pool.OpenRelay(), pool.OpenLive()); err != nil {
+		t.Fatalf("open the relay's pool and the live pages': %v", err)
 	}
 	var migrated int
 	if err := pool.QueryRow(t.Context(), "select max(version) from schema_migrations").Scan(&migrated); err != nil {
@@ -110,6 +111,10 @@ func TestEveryPoolRowAtACut(t *testing.T) {
 			}
 			defer func() { _ = tx.Rollback(context.Background()) }()
 			err = tx.QueryRow(ctx, countEvents).Scan(&n)
+			return n, err
+		}},
+		"live pages": {count: func(ctx context.Context) (n int, err error) {
+			err = pool.Live().QueryRow(ctx, countEvents).Scan(&n)
 			return n, err
 		}},
 		"display tree fill": {count: counting(t, pool.TextTrees)},

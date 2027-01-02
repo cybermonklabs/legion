@@ -241,6 +241,8 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-horizon"
 		case "event wakes":
 			name = "dispatch-event-wakes"
+		case "live pages":
+			name = "dispatch-live"
 		case "rooms":
 			name = "dispatch-rooms"
 		case "document checks":

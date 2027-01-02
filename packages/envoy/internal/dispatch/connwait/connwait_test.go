@@ -481,6 +481,45 @@ func TestAGroupRunsOneReadUnderEachCallersOwnBound(t *testing.T) {
 	})
 }
 
+func TestWorkBesideTheRequestsJoinsNoReadThatARequestBegan(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var reads connwait.Group
+		request, beside := requestOn(t.Context()), connwait.BesideRequests(t.Context())
+		runs, free := 0, make(chan struct{})
+		count := func(context.Context) (any, error) { runs++; return runs, nil }
+		held := func(ctx context.Context) (any, error) { <-free; return count(ctx) }
+		answerOf := func(who string, answers <-chan singleflight.Result) any {
+			t.Helper()
+			synctest.Wait()
+			select {
+			case got := <-answers:
+				return got.Val
+			default:
+				t.Errorf("%s waits for a read that somebody else began", who)
+				return nil
+			}
+		}
+
+		requests, _, leave := reads.DoChan(request, "key", held)
+		defer leave()
+		synctest.Wait()
+		own, _, leaveOwn := reads.DoChan(beside, "key", count)
+		defer leaveOwn()
+		if got := answerOf("work beside the requests", own); got != 1 {
+			t.Errorf("work beside the requests got the answer of run %v, want 1, its own", got)
+		}
+		joined, _, leaveJoined := reads.DoChanForAll(beside, "key", count)
+		defer leaveJoined()
+		close(free)
+		for who, answers := range map[string]<-chan singleflight.Result{"the request": requests, "work beside the requests that must not run twice": joined} {
+			if got := answerOf(who, answers); got != 2 {
+				t.Errorf("%s got the answer of run %v, want 2, the one that the request began", who, got)
+			}
+		}
+	})
+}
+
 func TestBoundsThatNoWaitCouldKeepAreRefused(t *testing.T) {
 	t.Parallel()
 	for _, refused := range []connwait.Bounds{{}, {First: time.Second}, {First: 2 * time.Second, Later: time.Second}, {First: -1, Later: 1}} {

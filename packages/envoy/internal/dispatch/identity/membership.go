@@ -39,7 +39,8 @@ type Membership struct {
 // Confirm answers how much longer email's membership stands, and asks the issuer again where its
 // confirmation is MembershipMaxAge old. Where the same account's newer sign-in or another process's
 // confirmation replaced the sign-in it asked about, it answers for what the row holds now: the
-// issuer may give a new refresh token with each refresh, after which it refuses the old one.
+// issuer may give a new refresh token with each refresh, after which it refuses the old one. For that
+// reason the check of an open socket shares a renewal that a request began, and no other read of one.
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {
 	return m.confirm(ctx, email, false)
 }
@@ -61,7 +62,7 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 	if m.fresh(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
-	answers, joined, leave := m.refreshes.DoChan(ctx, email, func(ctx context.Context) (any, error) {
+	answers, joined, leave := m.refreshes.DoChanForAll(ctx, email, func(ctx context.Context) (any, error) {
 		return m.refresh(ctx, email)
 	})
 	defer leave()
