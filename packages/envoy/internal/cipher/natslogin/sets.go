@@ -94,7 +94,7 @@ func (s *Sets) Start(ctx context.Context, login *Login, deps natscallout.Deps, a
 	}
 	s.today.Store(service)
 	if nats.NativeURLs != nil {
-		s.answerNewServers(ctx, login, OnNewServers(deps), answering)
+		go s.answerNewServers(ctx, login, OnNewServers(deps), answering)
 	}
 	go func() {
 		level, err := service.Answering(ctx)
