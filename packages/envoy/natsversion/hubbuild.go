@@ -65,7 +65,20 @@ func (s Service) Known() bool {
 	return s == ServiceCatchUp || s == ServiceFanOut || s == ServiceRoleService
 }
 
-var hubRule = HubRule{}
+var (
+	notificationLogServersBuild     = HubBuild{Version: "2.15.4", GitCommit: "7018043"}
+	nextNotificationLogServersBuild = HubBuild{Version: "2.15.4", GitCommit: "ef3146f"}
+	mailboxServersBuild             = HubBuild{Version: "2.15.4", GitCommit: "4eafb22"}
+)
+
+var hubRule = HubRule{
+	Patched: []HubBuild{notificationLogServersBuild, nextNotificationLogServersBuild, mailboxServersBuild},
+	Marks: []HubBuildMark{
+		{Build: notificationLogServersBuild, Members: []string{"fix-numbered-old-block-get"}},
+		{Build: nextNotificationLogServersBuild, Members: []string{"fix-numbered-old-block-get"}},
+		{Build: mailboxServersBuild, Members: []string{"fix-numbered-old-block-get"}},
+	},
+}
 
 var (
 	imageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)

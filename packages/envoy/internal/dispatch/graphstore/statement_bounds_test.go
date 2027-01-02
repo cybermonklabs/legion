@@ -37,12 +37,12 @@ func TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 		for index := range nodes {
 			id := fmt.Sprintf("%s#b%d", document, index)
 			nodes[index] = Node{
-				Kind: "block", ID: id, Supertag: "block",
+				Type: TypeBlock, ID: id,
 				Visibility: VisibilityProject, State: StateLive,
 				MadeAt: at, MadeBy: who, SourceEvent: event,
 			}
 			relations[index] = Tuple{
-				FromKind: "block", FromID: id, Kind: "in_document", ToKind: "artifact", ToID: document,
+				FromKind: "block", FromID: id, Kind: LinkInDocument, ToKind: "artifact", ToID: document,
 				At: at, Who: who, SourceEvent: event, Asserted: true,
 			}
 		}

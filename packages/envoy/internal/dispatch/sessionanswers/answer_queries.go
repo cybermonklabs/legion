@@ -1,14 +1,17 @@
 package sessionanswers
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // recipientsArm is the select of S1 (reached_by_destination): the event of each row of
 // event_recipients that addresses the session $1 as a session, of a person's event of the five
-// types created since the window's start $2, by its type, the id its payload names and the
-// resolution an ask.resolved carries. Its tests of the row repeat the predicate of
+// types created since an hour before the window's start $2, by its type, the id its payload names
+// and the resolution an ask.resolved carries. An event's created_at is its transaction's now(),
+// which precedes the clock_timestamp() of the comment it names, so itemRows holds each item to the
+// window by the item's own time. Its tests of the row repeat the predicate of
 // event_recipients_session (a session's row of a person's words) and name both of its keys, the
 // addressee and the event's time, so the planner reads the session's rows in the window from that
 // index alone and each row's event by its primary key. The row alone holds the arm's tests of the
@@ -35,7 +38,7 @@ func recipientsArm(atCut bool, bound string) string {
 		from event_recipients r
 		join events e on e.id = r.event_id
 		where r.addressee_kind = '` + model.RecipientKindSession + `' and r.person_words
-		  and r.addressee = $1 and r.event_at >= $2`
+		  and r.addressee = $1 and r.event_at >= ` + deliveredSince
 	if atCut {
 		return arm + ` and r.event_at <= $3::timestamptz
 		  and (r.at_commit or (select case when d.id is not null then d.published_at else e.published_at end
@@ -63,19 +66,19 @@ func answerBound(event, bound string) string {
 //   - S1 (reached_by_destination, recipientsArm): events a person wrote of a type that carries a
 //     person's words to a session - ask.answered, comment.created, message.created,
 //     message.answered (a reply to a message) and ask.resolved, of which the list takes the
-//     declines alone (an ask a person chose not to answer) - created since the window's start,
-//     of which event_recipients holds a row that addresses the session: the route, claimant,
-//     credit, author, follower and answer-party rows the write records at the event's commit,
-//     and the rows the outbox's lookup path records for an event with no mark once the
-//     session's copy reached the session and those the catch-up pass records for an event an
-//     older build wrote or published, each of which records a copy that reached the session. A
-//     role's row names no session, so the list never holds what an issue's role: route
-//     delivered. A row is listed from its write, whatever then becomes of the event's copies: an
-//     item whose copy the outbox could not send after the write's commit is still the session's
-//     to read. The arm reads the session's rows in the window through event_recipients_session,
+//     declines alone (an ask a person chose not to answer) - created since an hour before the
+//     window's start, of which event_recipients holds a row that addresses the session: the route,
+//     claimant, credit, author, follower and answer-party rows the write records at the event's
+//     commit, and the rows the outbox's lookup path records for an event with no mark once the
+//     session's copy reached the session and those the catch-up pass records for an event an older
+//     build wrote or published, each of which records a copy that reached the session. A role's
+//     row names no session, so the list never holds what an issue's role: route delivered. A row
+//     is listed from its write, whatever then becomes of the event's copies: an item whose copy
+//     the outbox could not send after the write's commit is still the session's to read. The arm
+//     reads the session's rows in the window through event_recipients_session,
 //     partial on a session's rows of a person's words and keyed by (addressee, event_at), and each
-//     row's event through events_pkey, so it reads no row of another session, none before the
-//     window and none it cannot list.
+//     row's event through events_pkey, so it reads no row of another session and none before that
+//     hour.
 //   - S2 (message_ids' second and third arms): the session's message deliveries the listener
 //     took: targeted messages, direct or on an issue, and broadcast copies. `sent` is one it
 //     handed to the running session, `queued` one it stored for a session that is not running
@@ -99,15 +102,15 @@ func answerBound(event, bound string) string {
 //     session that the comment's create, or the edit that added the mention, committed, while their
 //     attempts are pending (pendingIntents).
 //
-// A delivery row's created_at, and an intent's, is its transaction's now(), which for a first
-// attempt can precede the comment's or message's own clock_timestamp() created_at by as long as
-// that transaction ran, so the window is applied to the comment or message and not to its
-// delivery. Each delivery arm and each intent arm still reads only the session's rows created
-// since an hour before the window, a range of its index on (session_id, created_at desc) or on
-// (target, created_at), so a long-lived session's earlier deliveries - a session that receives
-// every broadcast copy holds tens of thousands - are not read on every request: a delivery of an
-// item in the window was created in or after the transaction that wrote the item, and no such
-// transaction runs for an hour.
+// The created_at of an event, of a delivery row and of an intent is its transaction's now(), which
+// for a post's own event or first attempt can precede the comment's or message's own
+// clock_timestamp() created_at by as long as that transaction ran, so the window is applied to the
+// comment or message and not to its event or its delivery. Each arm still reads only the session's
+// rows created since an hour before the window, a range of its index on (addressee, event_at), on
+// (session_id, created_at desc) or on (target, created_at), so a long-lived session's earlier
+// deliveries - a session that receives every broadcast copy holds tens of thousands - are not read
+// on every request: a delivery of an item in the window was created in or after the transaction
+// that wrote the item, and no such transaction runs for an hour.
 //
 // Each source names a row by its id, and each kind's ids are a set, so an item reached several ways
 // is one row. Every row is then read at its current words: an ask's current answer as every read
@@ -169,7 +172,7 @@ var asOfFilter = sourceFilter{movedPosts: "$5::text[]"}
 // bound is not empty, its sources narrowed by filter.
 func presentQuery(commandOutcomes bool, bound string, filter sourceFilter) string {
 	return `
-	with reached_by_destination as (` + recipientsArm(false, bound) + `
+	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(false, bound) + `
 	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, filter, bound) + itemRows("$3", false, bound) + itemOrder
 }
 
@@ -185,7 +188,7 @@ var commandCutQuery = queryAtCut(true)
 
 func queryAtCut(commandOutcomes bool) string {
 	return `
-	with reached_by_destination as (` + recipientsArm(true, "") + `
+	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(true, "") + `
 	), ` + itemSources(cutAnswerEvents, commandOutcomes, true, cutSources, "") + itemRows("$4", true, "") + itemOrder
 }
 

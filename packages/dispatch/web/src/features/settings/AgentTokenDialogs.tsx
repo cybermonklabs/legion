@@ -8,6 +8,7 @@ import { usePanelParts } from "../../components/panel-parts-store";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { AppDialogActions } from "../shell/AppDialog";
 import { ModalForm } from "../shell/ModalForm";
 import {
   DEFAULT_EXPIRY,
@@ -115,7 +116,7 @@ export function EditTokenDialog({
         )}
       </fieldset>
       {refusal}
-      <div className="flex items-center justify-end gap-2">
+      <AppDialogActions>
         {editable ? (
           <>
             <Button onClick={onCancel}>Cancel</Button>
@@ -126,7 +127,7 @@ export function EditTokenDialog({
         ) : (
           <Button onClick={onCancel}>Close</Button>
         )}
-      </div>
+      </AppDialogActions>
     </ModalForm>
   );
 }
@@ -305,7 +306,7 @@ export function NewTokenDialog({
         </div>
       </div>
       {refused === undefined ? null : <QueryError {...refused} />}
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <AppDialogActions>
         <Button onClick={onCancel}>Cancel</Button>
         <Button
           pending={minting}
@@ -323,7 +324,7 @@ export function NewTokenDialog({
         >
           {minting ? "Creating token…" : "Create token"}
         </Button>
-      </div>
+      </AppDialogActions>
     </ModalForm>
   );
 }

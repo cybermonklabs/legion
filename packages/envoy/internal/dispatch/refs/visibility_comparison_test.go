@@ -157,9 +157,6 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := graphseedtest.SeedSupertags(ctx, tx, authorComparedTestKind, credentialComparedTestKind); err != nil {
-		t.Fatalf("seed the test kinds' types: %v", err)
-	}
 	name := func(login string) *string { return &login }
 
 	aliceCookie := model.Actor{Kind: "user", ID: "alice"}
@@ -189,15 +186,19 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 	unowneds := []string{"the session nobody owns", "that session, proved for a workload"}
 
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
-	node := func(kind, id, visibility string, madeBy model.Actor) graphstore.Node {
-		return graphstore.Node{
-			Kind: kind, ID: id, Supertag: kind, Visibility: visibility, State: graphstore.StateLive,
+	type seededNode struct {
+		kind string
+		graphstore.Node
+	}
+	node := func(kind, id, visibility string, madeBy model.Actor) seededNode {
+		return seededNode{kind: kind, Node: graphstore.Node{
+			ID: id, Visibility: visibility, State: graphstore.StateLive,
 			MadeAt: at, MadeBy: madeBy, SourceEvent: graphstore.NoEvent,
-		}
+		}}
 	}
 	nodes := []struct {
 		name   string
-		node   graphstore.Node
+		node   seededNode
 		readBy []string
 	}{
 		{"a project node of the author kind", node(authorComparedTestKind, "project", graphstore.VisibilityProject, aliceCookie),
@@ -236,14 +237,8 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 			unowneds},
 	}
 	for _, written := range nodes {
-		if written.node.Kind == graphstore.KindComment {
-			if err := graphseedtest.SeedAuthorOnly(ctx, tx, written.node); err != nil {
-				t.Fatalf("seed %s: %v", written.name, err)
-			}
-			continue
-		}
-		if err := graphstore.Write(ctx, tx, []graphstore.Node{written.node}, nil); err != nil {
-			t.Fatalf("write %s: %v", written.name, err)
+		if err := graphseedtest.SeedRow(ctx, tx, written.node.kind, written.node.kind, written.node.Node); err != nil {
+			t.Fatalf("seed %s: %v", written.name, err)
 		}
 	}
 
@@ -274,14 +269,14 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 		}},
 	}
 	for _, written := range nodes {
-		kind := graphstore.AddressKind(written.node.Kind, written.node.ID)
+		kind := graphstore.AddressKind(written.node.kind, written.node.ID)
 		for _, reader := range readers {
 			want := slices.Contains(written.readBy, reader.name)
 			for _, form := range forms {
-				if form.storeKinds && written.node.Kind == graphstore.KindComment {
+				if form.storeKinds && written.node.kind == graphstore.KindComment {
 					continue
 				}
-				got := form.read(t, reader.who, kind, written.node.Kind, written.node.ID)
+				got := form.read(t, reader.who, kind, written.node.kind, written.node.ID)
 				t.Logf("%s, read by %s through %s: found %t", written.name, reader.name, form.name, got)
 				if got != want {
 					t.Errorf("%s, read by %s through %s, answers found %t, want %t", written.name, reader.name, form.name, got, want)

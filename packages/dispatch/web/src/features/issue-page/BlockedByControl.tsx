@@ -160,7 +160,7 @@ export function IssueLine({
   title: string | undefined;
 }): ReactNode {
   return (
-    <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
+    <span className="block w-full min-w-0 [overflow-wrap:anywhere]" data-issue-line={issueKey}>
       <Link
         className={`dispatch-inline-link mr-2 font-semibold ${ROW_LINK} ${pageInkText}`}
         to={buildIssuePath({ key: issueKey, kind: "issue" })}

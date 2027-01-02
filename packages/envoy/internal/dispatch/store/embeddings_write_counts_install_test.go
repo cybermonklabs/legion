@@ -474,13 +474,12 @@ func TestInstallsThatRaceEndWithTheThreeTriggersAndOneTime(t *testing.T) {
 	}
 }
 
-// TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp: with the triggers in
+// TestWritesBehindAHolderOfEmbeddingsAreCounted: with the triggers in
 // place and embeddings held (holdEmbeddings), as a vacuum to prevent wraparound holds it, an insert,
 // an update that replaces a vector and a delete by a session that knows nothing of the counts, as a
 // process of the build rolled back to writes, commit within two seconds and are counted: the
-// triggers and the table stay whatever build serves. The rollback script, run then, gives up at its
-// own lock_timeout within two seconds, with the lock-timeout error, and drops nothing.
-func TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp(t *testing.T) {
+// triggers and the table stay whatever build serves.
+func TestWritesBehindAHolderOfEmbeddingsAreCounted(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openWriteCountsStore(t)
@@ -509,23 +508,6 @@ func TestWritesBehindAHolderOfEmbeddingsAreCountedAndTheRollbackScriptGivesUp(t 
 	}
 	if got, want := writeCountsAt(t, database, started), map[string]int64{"insert": 1, "update_vector": 1, "delete": 1}; !mapsEqual(got, want) {
 		t.Fatalf("the writes behind the holder counted %v, want %v", got, want)
-	}
-	script, err := migrationFiles.ReadFile("migrations/20261224022140_embeddings_write_counts.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	scriptStarted := time.Now()
-	_, err = conn.Exec(ctx, string(script))
-	if took := time.Since(scriptStarted); err == nil || !strings.Contains(err.Error(), "lock timeout") || took > 2*time.Second {
-		t.Fatalf("the rollback script behind the holder answered %v after %v; want the lock-timeout error within 2s", err, took)
-	}
-	if n := writeCountTriggers(t, database); n != 3 {
-		t.Fatalf("after the rollback script gave up, embeddings carries %d write-count triggers, want the 3", n)
 	}
 }
 

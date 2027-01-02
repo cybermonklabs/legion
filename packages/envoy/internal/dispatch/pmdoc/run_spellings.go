@@ -492,9 +492,16 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 			continue
 		}
 		for offset := range len(node.Text) {
-			colons = colons || node.Text[offset] == ':' && urlSchemeColon(node.Text, offset)
-			dots = dots || node.Text[offset] == '.' && wwwDot(node.Text, offset)
-			ats = ats || node.Text[offset] == '@'
+			switch node.Text[offset] {
+			case ':':
+				colons = colons || urlSchemeColon(node.Text, offset)
+			case '.':
+				dots = dots || wwwDot(node.Text, offset)
+			case '@':
+				ats = true
+			default:
+				continue
+			}
 			if colons && dots && ats {
 				return colons, dots, ats
 			}

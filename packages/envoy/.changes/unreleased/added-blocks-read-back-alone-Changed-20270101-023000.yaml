@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  An edit that adds a paragraph, a list item, a table row or other blocks reads back only the blocks
+  it changes, each with its neighbours, where it used to render and read the whole document for each
+  such operation. An edit whose blocks make half of the document or more still reads the whole
+  document, and so does the first edit after a question was answered or closed. What an edit writes
+  and what it refuses stay the same.
+time: 2027-01-01T02:30:00Z
+custom:
+    Issue: added-blocks-read-back-alone

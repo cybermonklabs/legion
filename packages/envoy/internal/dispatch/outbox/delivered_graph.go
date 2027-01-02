@@ -175,7 +175,7 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 			toKind = graphstore.KindSession
 		}
 		write.claims = append(write.claims, graphstore.Claim{
-			FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.TupleHeldBy,
+			FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.LinkHeldBy,
 			ToKind: toKind, ToID: claim.holder,
 			At: claim.resolvedAt, Who: graphWriter, SourceEvent: claim.event,
 		})
@@ -259,7 +259,7 @@ func addressedRoles(event model.Event) []string {
 
 func deliveredTo(fromKind, fromID, toKind, toID string, at time.Time, event int64) graphstore.Tuple {
 	return graphstore.Tuple{
-		FromKind: fromKind, FromID: fromID, Kind: graphstore.TupleDeliveredTo,
+		FromKind: fromKind, FromID: fromID, Kind: graphstore.LinkDeliveredTo,
 		ToKind: toKind, ToID: toID,
 		At: at, Who: graphWriter, SourceEvent: event, Asserted: true,
 	}
@@ -267,7 +267,7 @@ func deliveredTo(fromKind, fromID, toKind, toID string, at time.Time, event int6
 
 func partOf(fromKind, fromID, toKind, toID string, at time.Time, event int64) graphstore.Claim {
 	return graphstore.Claim{
-		FromKind: fromKind, FromID: fromID, Kind: graphstore.TuplePartOf,
+		FromKind: fromKind, FromID: fromID, Kind: graphstore.LinkPartOf,
 		ToKind: toKind, ToID: toID,
 		At: at, Who: graphWriter, SourceEvent: event,
 	}

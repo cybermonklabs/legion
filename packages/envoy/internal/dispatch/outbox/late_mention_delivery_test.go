@@ -202,7 +202,7 @@ func answerMention(t *testing.T, database *store.Store, broker *events.Broker, c
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-			FromKind: graphstore.KindComment, FromID: commentID, Kind: graphstore.TupleDeliveredTo,
+			FromKind: graphstore.KindComment, FromID: commentID, Kind: graphstore.LinkDeliveredTo,
 			ToKind: graphstore.KindSession, ToID: session,
 			At: answered.CreatedAt, Who: replier, SourceEvent: answered.ID, Asserted: true,
 		}})
