@@ -79,7 +79,7 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   It has no valid login, so it cannot count.
   The order prints the status of the answer, or null without one.
 
-- `do ISSUE bar ROLE` ends the program of the role's agent in the issue's pod at each start, for 30 minutes or until `do ISSUE unbar ROLE`.
+- `do ISSUE bar ROLE` ends the program of the role's agent in the issue's pod at each start, for an hour or until `do ISSUE unbar ROLE`.
   It sends SIGKILL to each `claude`, `omp` or `codex` whose `LEGION_ROLE` is that role, and looks again every 100 milliseconds.
   The launcher goes on answering.
 

@@ -16,7 +16,7 @@
 #                 works. It has one run for each entry of saves in lib/agent-restart-save.sh, each in DIR/RUN. --run RUN
 #                 does that run alone
 #   frozen-pod    the pod of the issue stops answering, or only seems to. It has one run for each entry of RUNS below
-#                 and of STOPS and BARS in lib/agent-restart-stop.sh and lib/agent-restart-bar.sh, each with an issue
+#                 and of stops and bars in lib/agent-restart-stop.sh and lib/agent-restart-bar.sh, each with an issue
 #                 of its own in DIR/RUN. --run RUN does that run alone
 #   hung-call     a call of an agent never ends, or only takes long. It has one run for each entry of CALLS below, each
 #                 with an issue of its own in DIR/RUN. The deployment has tool_call_limit_seconds 120,
@@ -26,7 +26,7 @@
 #                 alone
 #
 # On pods, for each case FILE is scripts/e2e/agent-restart-texts/RUN.md for claude-code and RUN-NAME.md for each other
-# NAME, also when --spec-file is missing, and the runs of STOPS and BARS take the text of paused. They need claude-code
+# NAME, also when --spec-file is missing, and the runs of stops and bars take the text of paused. They need claude-code
 # or omp as NAME, since no other conversation can be read. save-failure reads no conversation, so it takes codex too.
 # Each needs AGENT_STAGING: the absolute path of scripts/e2e/agent-staging.ts on staging or on a copy, or of a stand-in,
 # which causes each fault and reads what happened. Its head has its calls. The runs daemon-down, daemon-stops,
@@ -1474,7 +1474,7 @@ finish() {
     [ ! -d "$dir" ] || cp -- "$turn_dir/turn" "$dir/turn.txt" 2>/dev/null || true
     rm -rf -- "$turn_dir"
   fi
-  [ -z "$barred" ] || staging "do" unbar "$barred" || printf 'the program of the %s can still be ended at each start, for up to 30 minutes\n' "$barred" >&2
+  [ -z "$barred" ] || staging "do" unbar "$barred" || printf 'the program of the %s can still be ended at each start, for up to an hour\n' "$barred" >&2
   for place in "$dir/child" "$dir/second" "$dir"; do
     [ -e "$place/manifest.json" ] || continue
     # A signal can end staging-run.ts before it removes its lock, and each later command then fails.
