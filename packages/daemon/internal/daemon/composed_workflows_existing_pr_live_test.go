@@ -115,6 +115,7 @@ func composedExistingPullRequest(t *testing.T) {
 	})
 
 	r.flow(t, "person-pull", func(t *testing.T) {
+		defer r.logDeaths(t)
 		if contributorStatus != http.StatusOK {
 			t.Fatalf("UNKNOWN: Dispatch refused the plan of an implementer, a reviewer and the owner's acceptance: HTTP %d %s", contributorStatus, contributorAnswer)
 		}
@@ -156,6 +157,19 @@ func (r *existingRun) flow(t *testing.T, name string, body func(*testing.T)) {
 		defer func() { r.t = outer }()
 		body(t)
 	})
+}
+
+func (r *existingRun) logDeaths(t *testing.T) {
+	if !t.Failed() {
+		return
+	}
+	r.notices.mu.Lock()
+	defer r.notices.mu.Unlock()
+	for _, message := range r.notices.accepted {
+		if strings.Contains(message.Payload, "worker-died") {
+			t.Logf("%s %s", message.Topic, message.Payload)
+		}
+	}
 }
 
 func (r *existingRun) botPull(branch string) composedPull {
