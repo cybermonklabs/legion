@@ -91,6 +91,8 @@
   ],
   "TaskLaunchEligible": ["GET /api/v2/issues/{key}/runs/{run}/launches/{number}"],
   "TaskLaunchText": ["GET /api/v2/issues/{key}/runs/{run}/launches/{number}"],
+  "PostTaskLaunchNotice": ["POST /api/v2/issues/{key}/runs/{run}/launches/{number}/notices"],
+  "ReplayTaskLaunchNotice": ["PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/notices"],
   "CloseTaskRelease": ["POST /api/v2/issues/{key}/tasks/{task}/release/close"],
   "OpenTaskRelease": ["POST /api/v2/issues/{key}/tasks/{task}/release/open"],
   "HandBackTaskRelease": ["POST /api/v2/issues/{key}/tasks/{task}/release/open"],

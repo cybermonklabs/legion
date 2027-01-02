@@ -626,7 +626,6 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.PostTaskLaunchNotice(ctx, callLaunch, "session", callProof, approvalNoticeKey, approvalNoticeText))
 		},
 		answer:   approvalNoticeAnswer,
-		routes:   []string{"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/notices"},
 		refusals: []string{"RUN_REPORT_CONFLICT", "RUN_REPORT_NOT_FOUND"},
 	},
 	"ReplayTaskLaunchNotice": {
@@ -634,7 +633,6 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.ReplayTaskLaunchNotice(ctx, callLaunch, "session", callProof, approvalNoticeKey, approvalNoticeText))
 		},
 		answer:   approvalNoticeAnswer,
-		routes:   []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/notices"},
 		refusals: []string{"RUN_REPORT_CONFLICT", "RUN_REPORT_NOT_FOUND"},
 	},
 	"CloseTaskRelease": {
