@@ -38,7 +38,7 @@ func TestMergeWindowTailAnswersTheOldRoutesBytes(t *testing.T) {
 		(repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at)
 		values ($1, 'main', 'base', $2, '2026-12-07T09:58:00Z', '2026-12-07T09:58:00Z')`,
 		tailRepo, []string{checknames.MergeWindowCheck})
-	apitest.SeedExec(t, db, "the read of its queue", `insert into merge_window_queues (repo, read_at, entries) values ($1, '2026-12-07T09:59:00Z',
+	apitest.SeedExec(t, db, "the read of its queue", `insert into merge_bot_queue_reads (repo, read_at, groups, entries) values ($1, '2026-12-07T09:59:00Z', '[]',
 		'[{"number": 7, "head": "head-7", "group": "group-7", "position": 1, "state": "AWAITING_CHECKS"},
 		  {"position": 2, "state": "QUEUED"}, {"number": 9, "head": "head-9", "position": 3, "state": "QUEUED", "against_held": true}]')`, tailRepo)
 
@@ -163,9 +163,9 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeWindowsTail(t *testing.
 			makeVault(t, "public")
 			apitest.SeedExec(t, rig.Database, "the read of the repository", `update merge_window_repositories
 				set required_checks = $1, read_at = now() - make_interval(secs => $2)`, state.required, state.readAgo.Seconds())
-			apitest.SeedExec(t, rig.Database, "no read of the queue", `delete from merge_window_queues`)
+			apitest.SeedExec(t, rig.Database, "no read of the queue", `delete from merge_bot_queue_reads`)
 			if state.queue != nil {
-				apitest.SeedExec(t, rig.Database, "the read of the queue", `insert into merge_window_queues (repo, read_at, entries) values ($1, now(), $2)`,
+				apitest.SeedExec(t, rig.Database, "the read of the queue", `insert into merge_bot_queue_reads (repo, read_at, groups, entries) values ($1, now(), '[]', $2)`,
 					tailRepo, "["+strings.Join(state.queue, ",")+"]")
 			}
 

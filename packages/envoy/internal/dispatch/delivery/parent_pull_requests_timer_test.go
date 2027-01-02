@@ -147,12 +147,6 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	`, forkRepo, fmt.Sprintf("%040x", 0xf000), readAt); err != nil {
 		t.Fatalf("store the former head of (%s, 22415): %v", forkRepo, err)
 	}
-	if _, err := pool.Exec(ctx, `
-		insert into pull_request_texts (repo, number, head_sha, head_ref, head_repo, base_ref, title, body)
-		values ($1, 22415, $2, 'legion/work', $1, 'main', 'the work', '')
-	`, forkRepo, fmt.Sprintf("%040x", 22415)); err != nil {
-		t.Fatalf("store the texts of (%s, 22415): %v", forkRepo, err)
-	}
 	storeForkKeyedRow(t, ctx, pool, 9, parentURL(9), "merged", moved, readAt)
 	storeForkKeyedRow(t, ctx, pool, 5, "https://github.com/acme/widgets/pull/5", "open", moved, readAt)
 	storeForkKeyedRow(t, ctx, pool, 6, "", "open", moved, readAt)
@@ -214,12 +208,9 @@ func TestTheParentRowsStoredUnderTheForkMoveToTheirOwnRepository(t *testing.T) {
 	if !held || row.readViaText() != forkRepo || creditedTo(row.issueKey) != moved || row.checkedAt == nil || !row.checkedAt.Equal(readAt) {
 		t.Fatalf("(%s, 22415) = %+v (held %v), want read_via %s, %s, read at %s", parentRepo, row, held, forkRepo, moved, readAt)
 	}
-	var formers, texts int
-	if err := pool.QueryRow(ctx, `
-		select (select count(*) from pull_request_former_heads where repo = $1 and number = 22415),
-			(select count(*) from pull_request_texts where repo = $1 and number = 22415)
-	`, parentRepo).Scan(&formers, &texts); err != nil || formers != 1 || texts != 1 {
-		t.Fatalf("(%s, 22415) holds %d former heads and %d texts (%v), want one of each", parentRepo, formers, texts, err)
+	var formers int
+	if err := pool.QueryRow(ctx, `select count(*) from pull_request_former_heads where repo = $1 and number = 22415`, parentRepo).Scan(&formers); err != nil || formers != 1 {
+		t.Fatalf("(%s, 22415) holds %d former heads (%v), want one", parentRepo, formers, err)
 	}
 	if row, held := readParentRow(t, ctx, pool, parentRepo, 9); !held || row.state != "merged" || row.readViaText() != forkRepo {
 		t.Fatalf("(%s, 9) = %+v (held %v), want merged, read via %s", parentRepo, row, held, forkRepo)

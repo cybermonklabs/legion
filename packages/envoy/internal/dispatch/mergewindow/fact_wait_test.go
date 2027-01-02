@@ -1165,7 +1165,8 @@ func (r *unreadStackRig) judge() time.Time {
 	r.h.Reconcile()
 	now := r.h.Clock.Now()
 	r.h.Exec(`update merge_window_repositories set read_at = $1`, now)
-	r.h.Exec(`update merge_window_queues set read_at = $1`, now)
+	r.h.Exec(`update merge_bot_queue_reads q set read_at = $1
+		where read_at = (select max(read_at) from merge_bot_queue_reads where repo = q.repo)`, now)
 	return r.h.Pass()
 }
 
