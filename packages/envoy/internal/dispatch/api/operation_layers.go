@@ -77,7 +77,7 @@ func (s *server) keyedByRule(route core.ApiRoute, rule routing.KeyedRule) core.K
 	if rule.Unkeyed {
 		return core.KeyedRoute{Unkeyed: true, NeverKeyed: !rule.KeyedInInvocation}
 	}
-	keyed := s.withRecovery(route.Keyed(), route, rule.Recovery, route.Hooks.AuthorizeStoredSuccess != nil)
+	keyed := s.withRecovery(core.KeyedRoute{}, route, rule.Recovery, route.Hooks.AuthorizeStoredSuccess != nil)
 	keyed.Resumes, keyed.Fault = keyed.Resumes || rule.Resumes, ruleFault(route, rule)
 	if check := rule.ReadsRow; check != nil {
 		keyed.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
