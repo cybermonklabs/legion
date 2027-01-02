@@ -216,11 +216,24 @@ func (s *stage) give(side rolelease.Side) {
 	}
 }
 
+// outcome is what the role service notes of the end of a copy before it tells anybody and deletes it.
+func outcome(e rolemove.Message, ended string, at time.Time) *rolelease.Outcome {
+	return &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: e.Mailbox, Ended: ended, Sequence: e.Sequence, EndedAt: at}
+}
+
+// confirm takes the receipt. The role service notes it, and deletes the copy later.
 func (s *stage) confirm(l *letter) {
 	if !l.seen || l.read {
 		return
 	}
 	l.read = true
+	if l.from == rolelease.SideService {
+		s.tell("the service notes the receipt of %s", l.id)
+		s.w.Service.Change(func(e rolemove.Message) bool { return e.StoredID == l.storedID && e.Outcome == nil }, func(e *rolemove.Message, _ uint64) {
+			e.Outcome = outcome(*e, rolelease.EndConfirmed, s.now)
+		})
+		return
+	}
 	gone := s.w.Side(l.from).Take(func(e rolemove.Message) bool { return e.StoredID == l.storedID })
 	s.tell("%s is read, its copy at %s stood: %v", l.id, l.from, gone)
 }
@@ -240,7 +253,7 @@ func (s *stage) beginEnd(side rolelease.Side, e rolemove.Message) {
 	case side == rolelease.SideService:
 		s.tell("%s ends at the service", e.ID)
 		s.w.Service.Change(is, func(x *rolemove.Message, _ uint64) {
-			x.Outcome = &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: x.Mailbox, Ended: rolelease.EndExpired}
+			x.Outcome = outcome(*x, rolelease.EndExpired, s.now)
 		})
 	case !s.note.Place.Done(e.Sequence, e.At, e.StoredID):
 		s.acts = append(s.acts, &act{
@@ -271,9 +284,11 @@ func (s *stage) moveOnEnd(a *act) {
 func (s *stage) tellEnd(side rolelease.Side, which func(rolemove.Message) bool) {
 	for _, e := range s.w.Side(side).Mail() {
 		if which(e) && (e.End != nil || e.Outcome != nil) {
-			notice, _ := rolelease.NoticeOf(e.Record, rolelease.EndExpired)
-			s.w.Listener.Tell(notice)
-			s.tell("the sender hears that %s has ended", e.ID)
+			if e.Outcome == nil || e.Outcome.Ended != rolelease.EndConfirmed {
+				notice, _ := rolelease.NoticeOf(e.Record, rolelease.EndExpired)
+				s.w.Listener.Tell(notice)
+				s.tell("the sender hears that %s has ended", e.ID)
+			}
 			s.w.Side(side).Take(func(x rolemove.Message) bool { return x.ID == e.ID })
 		}
 	}
@@ -446,6 +461,9 @@ func (s *stage) step(r *runner) bool {
 	var acts []string
 	for _, a := range r.last.Actions {
 		acts = append(acts, short(a))
+		if o := a.Notice.Message.Outcome; a.Kind == rolemove.ActionNotice && o != nil && o.Ended == rolelease.EndConfirmed {
+			s.fail("the sender of %s hears of an unread end, and the service took its receipt", a.Notice.Message.ID)
+		}
 	}
 	s.tell("the mover %d: step %d, %s %s %s", r.State.Number, r.State.Step, strings.Join(acts, " and "), r.last.End, r.last.Cause)
 	return r.last.End != ""

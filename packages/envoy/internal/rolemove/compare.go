@@ -354,13 +354,7 @@ func (m *mover) hasEnded(e Message) bool {
 func (m *mover) noticesOf(over []Message) []Action {
 	var plan []Action
 	for _, e := range over {
-		reason := ""
-		switch {
-		case e.End != nil:
-			reason = e.End.Reason
-		case e.Outcome != nil:
-			reason = noticeReason(e)
-		}
+		reason := untold(e)
 		notice, somebody := rolelease.NoticeOf(e.Record, reason)
 		if reason != "" && somebody && !slices.Contains(m.Told, nameOf(e)) {
 			plan = append(plan, Action{Kind: ActionNotice, Side: rolelease.SideListener, Notice: NoticeWrite{
@@ -408,7 +402,7 @@ func (m *mover) holdersToWrite() []Action {
 	here := map[rolelease.Role]bool{}
 	for _, h := range m.side(m.Leaving).Holders {
 		here[h.Lease.Role] = true
-		if old := there[h.Lease.Role]; !sameHolder(h, old) || m.hasNewPerson(h, old) {
+		if old := there[h.Lease.Role]; !sameHolder(h, old) || m.hasNewPersonOrView(h, old) {
 			plan = append(plan, m.writeHolder(m.receiving(), m.carried(h, old, m.receiving())))
 		}
 	}
@@ -428,19 +422,32 @@ func sameHolder(a, b Holder) bool {
 	if x == nil || y == nil {
 		return x == y
 	}
-	return x.Session == y.Session && x.Process == y.Process && x.ClaimedAt.Equal(y.ClaimedAt) && a.Lease.Epoch == b.Lease.Epoch &&
-		a.isHandedBack() == b.isHandedBack()
+	return sameClaim(a, b) && a.isHandedBack() == b.isHandedBack()
 }
 
-// hasNewPerson says that the listeners name another person for the holder that both sides have. They can record the person
-// after the copy. On a way back the two can differ for good, since the listeners take the person from their own records
-// and not from what a mover writes.
-func (m *mover) hasNewPerson(h, old Holder) bool {
-	return m.receiving() == rolelease.SideService && h.Lease.Holder != nil && h.Lease.Holder.Principal != "" &&
-		h.Lease.Holder.Principal != old.Lease.Holder.Principal
+func sameClaim(a, b Holder) bool {
+	x, y := a.Lease.Holder, b.Lease.Holder
+	return x != nil && y != nil && x.Session == y.Session && x.Process == y.Process && x.ClaimedAt.Equal(y.ClaimedAt) &&
+		a.Lease.Epoch == b.Lease.Epoch
 }
 
-// carried is the record of h for the side to, where old stands.
+// hasNewPersonOrView says that the listeners name another person for the holder that both sides have, or other projects
+// that it sees. They can record both after the copy. On a way back the two sides can differ for good, since the listeners
+// take both from their own records and not from what a mover writes.
+func (m *mover) hasNewPersonOrView(h, old Holder) bool {
+	if m.receiving() != rolelease.SideService || h.Lease.Holder == nil {
+		return false
+	}
+	from, known := h.Lease.Holder, old.Lease.Holder
+	return from.Principal != "" && from.Principal != known.Principal || from.Sees.Known && !sameView(from.Sees, known.Sees)
+}
+
+func sameView(a, b rolelease.Visibility) bool {
+	return a.Known == b.Known && a.Limited == b.Limited && slices.Equal(a.Projects, b.Projects)
+}
+
+// carried is the record of h for the side to, where old stands. What old knows of the same claim stays where h does not
+// know it. The context of h stays out: the listeners have none, and while a holder has one no move leaves the service.
 func (m *mover) carried(h, old Holder, to rolelease.Side) Holder {
 	if h.Lease.Holder == nil {
 		old.Lease.Role, old.Lease.Epoch = h.Lease.Role, max(h.Lease.Epoch, old.Lease.Epoch)
@@ -449,6 +456,16 @@ func (m *mover) carried(h, old Holder, to rolelease.Side) Holder {
 	from := h.Lease.Holder
 	holder := rolelease.Holder{
 		Session: from.Session, Process: from.Process, Principal: from.Principal, Sees: from.Sees, ClaimedAt: from.ClaimedAt, HandedBackAt: from.HandedBackAt,
+	}
+	if sameClaim(h, old) {
+		known := old.Lease.Holder
+		holder.Context = known.Context
+		if holder.Principal == "" {
+			holder.Principal = known.Principal
+		}
+		if !holder.Sees.Known {
+			holder.Sees = known.Sees
+		}
 	}
 	if h.isHandedBack() && holder.HandedBackAt.IsZero() {
 		holder.HandedBackAt = m.now()
