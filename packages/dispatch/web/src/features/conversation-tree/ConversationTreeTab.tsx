@@ -499,7 +499,6 @@ function ReadersTree({
   const pane = useRef<HTMLDivElement>(null);
   const paneRoom = useRef<HTMLDivElement>(null);
   const [paneAbove, setPaneAbove] = useState<HTMLDivElement | null>(null);
-  useRowsBelowStill(paneAbove, pane, paneRoom);
   const anchorState = useRef({ above, itemOf, lineOf, list, selected, visible });
   anchorState.current = { above, itemOf, lineOf, list, selected, visible };
   const keeper = useRef({
