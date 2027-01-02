@@ -200,6 +200,7 @@ func TestADeleteThatNamesTheRevisionOfItsWordsDeletesOverThatRevisionAlone(t *te
 	t.Parallel()
 	rig := newTreeOrderRig(t)
 	address := rig.post("The first words.", "dispatch://"+rig.issue, "")
+	rig.comment("alice", map[string]any{"body": "It keeps the thread.", "reply_to": addressedNode(address).ID})
 	route := wordsRoutes[1]
 	read := rig.wordsRevision("the page's read", address)
 	apitest.WantStatus(t, "an edit from another tab", rig.patchWords(route, address, route.edit("Words from another tab.")), http.StatusOK)
