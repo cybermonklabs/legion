@@ -20,6 +20,10 @@
     "block_id": {
       "type": "string"
     },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
     "node": {
       "$ref": "#/components/schemas/DecisionEntryNode"
     },
@@ -55,6 +59,7 @@
   },
   "required": [
     "node",
+    "created_at",
     "artifact_id",
     "block_id",
     "text",

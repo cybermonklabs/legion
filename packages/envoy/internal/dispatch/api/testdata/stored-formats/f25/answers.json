@@ -3764,6 +3764,7 @@
                 "kind": "person"
               },
               "block_id": "tb-reading",
+              "created_at": "<time 4>",
               "node": {
                 "id": "FMT-1/notes-md#tb-reading",
                 "kind": "block"

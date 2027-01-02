@@ -152,6 +152,7 @@ const WRITE_UP: IssueDecisions = {
           artifact_id: SPEC_DOCUMENT.id,
           authored_by: { id: READER, kind: "person" },
           block_id: WRITE_UP_BLOCK.id,
+          created_at: "2027-01-02T10:00:00Z",
           node: { id: `${SPEC_DOCUMENT.ref_key}#${WRITE_UP_BLOCK.id}`, kind: "block" },
           text: "The reader keeps it as it is.",
         },
