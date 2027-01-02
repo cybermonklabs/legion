@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -264,15 +265,26 @@ func TestSearchDropsTheOldVersionOfAFileItCannotRead(t *testing.T) {
 // the file by its old text. The transaction ends, and the retry, which the parser ends again, takes the
 // old item out. A third version that the parser reads is found.
 //
+// The statement_timeout ends the worker's wait for the held item. The worker runs on a pool of its
+// own whose sessions start at 5 s, where the role's default is store.RoleStatementTimeout, so the
+// pass beside the held item waits 5 s and not 30 s.
+//
 // Negative control: a worker that waits for the held item fails its pass, and the other file is not
 // written.
 func TestAFileWhoseItemAMoveHoldsDelaysNoOtherRow(t *testing.T) {
 	t.Parallel()
+	const heldWait = 5 * time.Second
 	ctx := testwait.Context(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory(), SearchItemsWorkerRuns: true})
 	issue := testserver.FileIssue(t, handler)
 	fake := clocktest.New(fileTextClockStart)
-	worker := search.SearchItemsWorkerForTest(database, nil, fake)
+	bounded := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["statement_timeout"] = fmt.Sprint(heldWait.Milliseconds())
+	})
+	if got := storetest.StatementTimeoutIn(t, bounded.Pool, "on the worker's pool"); got != heldWait {
+		t.Fatalf("the worker's pool starts its sessions at statement_timeout %s, want %s", got, heldWait)
+	}
+	worker := search.SearchItemsWorkerForTest(bounded, nil, fake)
 	upload := func(name, text string) string {
 		t.Helper()
 		file, number := testserver.UploadFileVersion(t, handler, issue, name, "text/plain", []byte(text))
