@@ -14,10 +14,6 @@ import (
 	"time"
 )
 
-func Retry(ctx context.Context, doer Doer, _ Clock, req *http.Request) (*http.Response, error) {
-	return doer.Do(req.Clone(ctx))
-}
-
 type retryClock struct {
 	now    time.Time
 	pauses []time.Duration
