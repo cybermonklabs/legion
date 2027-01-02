@@ -85,7 +85,7 @@ from test_reports r
 cross join lateral (
     select ($4::bigint = 0 or r.repository_id = $4) and ($5::bigint = 0 or r.repository_owner_id = $5) as compatible
 ) scope
-where lower(r.repository) = lower($1) and r.tested_sha = $2
+where lower(r.repository) = lower($1) and r.commit_sha = $2
   and ($3 = '' or r.project = $3)
   and (r.run_kind <> 'pull_request' or $6::bigint = 0 or r.pull_request = $6)
 order by r.run_id desc, r.run_attempt desc, r.id desc`

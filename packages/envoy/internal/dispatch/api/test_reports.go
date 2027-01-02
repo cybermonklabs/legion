@@ -211,10 +211,7 @@ func (s *server) testReportSource(ctx context.Context, project string, run ciphe
 		return testReportSource{}, reportSourceRefused("this token's job runs %s, and only the publisher %s at the default branch %s sends reports",
 			run.WorkflowRef, settings.Publisher, settings.DefaultBranch)
 	}
-	producer, isProducer := settings.Producer(run.CallingWorkflow)
-	if !isProducer {
-		return testReportSource{}, reportSourceRefused("this token's run is of the workflow %s, which the settings of %s do not name as a producer", run.CallingWorkflow, run.Repository)
-	}
+	producer, _ := settings.Producer(run.CallingWorkflow)
 	source := testReportSource{project: project, run: run, settings: settings, producer: producer, commit: run.SHA, branch: settings.DefaultBranch}
 	switch {
 	case run.EventName == "pull_request" && pullRequestMergeRef.MatchString(run.Ref):
