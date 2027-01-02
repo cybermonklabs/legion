@@ -82,14 +82,7 @@ func (rig *hiddenBlockerRig) apply(t *testing.T, ctx context.Context, fact intak
 
 func (rig *hiddenBlockerRig) read(t *testing.T) context.Context {
 	t.Helper()
-	begun, _ := rig.admission.BeginReread(t.Context())
-	return rig.admission.ReadTaskAdmission(begun, rig.blocked)
-}
-
-func (rig *hiddenBlockerRig) owesReread(t *testing.T) bool {
-	t.Helper()
-	_, owes := rig.admission.BeginReread(t.Context())
-	return owes
+	return rig.admission.ReadTaskAdmission(t.Context(), rig.blocked)
 }
 
 func (rig *hiddenBlockerRig) owedPass(t *testing.T, read context.Context) {
@@ -193,8 +186,8 @@ func TestAnIssueWhoseReadFailsInTheAskedRereadIsReadAgainAlone(t *testing.T) {
 	if !slices.Equal(rig.owed, []string{slotlessBlocked}) {
 		t.Fatalf("the asked reread owed a read of its own to %v, want %s alone, whose read failed", rig.owed, slotlessBlocked)
 	}
-	if owed, paid, _ := rig.admission.OwedPasses(); owed > paid || rig.owesReread(t) {
-		t.Fatalf("the failed read left %d passes owed above %d paid and a reread of each issue owed %t, want neither", owed, paid, rig.owesReread(t))
+	if owed, paid, _ := rig.admission.OwedPasses(); owed > paid || rig.admission.OwesReread() {
+		t.Fatalf("the failed read left %d passes owed above %d paid and a reread of each issue owed %t, want neither", owed, paid, rig.admission.OwesReread())
 	}
 
 	rig.admission.owe(false)
@@ -220,7 +213,7 @@ func TestOnlyDispatchsOwnAskOwesAReread(t *testing.T) {
 		"the ask of a different project": intake.ProjectUpdated{Project: "OTHR", Seq: 3, RankRevision: new(int64(9)), AsksReread: true},
 	} {
 		rig.apply(t, t.Context(), fact)
-		if rig.owesReread(t) {
+		if rig.admission.OwesReread() {
 			t.Errorf("%s asked for a reread of the issues, want none", name)
 		}
 	}

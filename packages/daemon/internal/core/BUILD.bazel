@@ -2,10 +2,7 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "core",
-    srcs = [
-        "children_wait.go",
-        "core.go",
-    ],
+    srcs = ["core.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/core",
     visibility = ["//packages/daemon:__subpackages__"],
 )

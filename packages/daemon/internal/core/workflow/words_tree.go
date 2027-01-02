@@ -68,6 +68,10 @@ func heldCause(from Phase, ended string, movedBack bool, replaced string) string
 	return fmt.Sprintf("the %s completed %s", ended, from)
 }
 
+func childrenWaitReason(parent, cause string, open []OpenChild) string {
+	return fmt.Sprintf("%s, while these Dispatch children of %s were open: %s", cause, parent, openChildNames(open))
+}
+
 func startNamed(t Task, place int64) string {
 	step := t.Line[place-1]
 	if step.Phase == StepPhase && step.Role != "" {

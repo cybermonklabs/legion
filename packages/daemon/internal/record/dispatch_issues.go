@@ -4,13 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -208,58 +205,33 @@ func (s *Postgres) TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project st
 	return removed, true, nil
 }
 
-const hiddenIssueWords = "an issue that Dispatch does not show"
-
 // ForgetDispatchIssue takes key, an issue of another project that Dispatch no longer shows to project, out of what
-// project's issues wait on: the copy's row of it, its name among their blockers, and its name in a wait on children. In the
-// words of a worker's standing wait, other words take its place, and the wait keeps it among the blockers that it ends with.
-// The copy then takes the blockers of such an issue again from a reading at the sequence it holds, since a key that
-// Dispatch shows again raises no sequence of the issue it blocks, and still refuses an older one. Where key's own project
-// keeps records in this database, the row stays, since the daemon of that project reads it, and a parent of key still waits.
+// project's issues wait on: the copy's row of it, its name among their blockers, and its name in a wait on children. The
+// copy then takes the blockers of such an issue again from a reading at the sequence it holds, since a key that Dispatch
+// shows again raises no sequence of the issue it blocks, and still refuses an older one. Where key's own project keeps
+// records in this database, the row stays, since the daemon of that project reads it, and a parent of key still waits.
 func (s *Postgres) ForgetDispatchIssue(ctx context.Context, tx pgx.Tx, project, key string) error {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err
 	}
-	write := func(statement string, more ...any) error {
-		tag, err := tx.Exec(ctx, statement, append([]any{project, key}, more...)...)
+	const childNamed = `'\m' || $2::text || ' \([a-z_]+\)'`
+	for _, statement := range []string{
+		`delete from dispatch_issues held where held.key = $2 and held.project <> $1
+			and not exists (select from issues own where own.project = held.project)`,
+		`update dispatch_issues set blockers = array_remove(blockers, $2),
+			blockers_seq = least(blockers_seq, greatest(dispatch_seq - 1, 0))
+			where project = $1 and $2 = any(blockers)`,
+		`update issues set row_version = row_version + 1, children_wait_children = array_remove(children_wait_children, $2),
+			children_wait_reason = regexp_replace(regexp_replace(children_wait_reason,
+				', while these Dispatch children of \S+ were open: ' || ` + childNamed + ` || '$', ''),
+				` + childNamed + ` || ', |, ' || ` + childNamed + `, '', 'g')
+			where project = $1 and $2 = any(children_wait_children)`,
+	} {
+		tag, err := tx.Exec(ctx, statement, project, key)
 		if err != nil {
 			return fmt.Errorf("take %s out of what %s waits on: %w", key, project, err)
 		}
 		noteRowsWritten(ctx, tag)
-		return nil
-	}
-	if err := write(`delete from dispatch_issues held where held.key = $2 and held.project <> $1
-		and not exists (select from issues own where own.project = held.project)`); err != nil {
-		return err
-	}
-	if err := write(`update dispatch_issues set blockers = array_remove(blockers, $2),
-		blockers_seq = least(blockers_seq, greatest(dispatch_seq - 1, 0))
-		where project = $1 and $2 = any(blockers)`); err != nil {
-		return err
-	}
-	if err := write(`update step_starts set declared_wait = jsonb_set(declared_wait, '{waitingOn}',
-			to_jsonb(regexp_replace(declared_wait->>'waitingOn', '\m' || $2::text || '\M', $3::text, 'g')))
-		where declared_wait->>'waitingOn' ~ ('\m' || $2::text || '\M') and not (declared_wait ? 'endedAt')
-		and issue in (select key from issues where project = $1)`, hiddenIssueWords); err != nil {
-		return err
-	}
-	rows, err := tx.Query(ctx, `select key, children_wait_reason from issues where project = $1 and $2 = any(children_wait_children)`, project, key)
-	if err != nil {
-		return fmt.Errorf("read the waits of %s on %s: %w", project, key, err)
-	}
-	reasons := make(map[string]string)
-	var parent, reason string
-	if _, err := pgx.ForEachRow(rows, []any{&parent, &reason}, func() error {
-		reasons[parent] = core.WithoutWaitedChild(reason, parent, key)
-		return nil
-	}); err != nil {
-		return fmt.Errorf("read the waits of %s on %s: %w", project, key, err)
-	}
-	for _, parent := range slices.Sorted(maps.Keys(reasons)) {
-		if err := write(`update issues set row_version = row_version + 1, children_wait_reason = $4,
-			children_wait_children = array_remove(children_wait_children, $2) where project = $1 and key = $3`, parent, reasons[parent]); err != nil {
-			return err
-		}
 	}
 	return nil
 }

@@ -96,34 +96,28 @@ func (a *Admission) leftUnadopted() []string {
 	return a.leftQueued
 }
 
-type rereadKey struct{}
-
-// BeginReread takes how many rereads Dispatch has asked for (intake.ProjectUpdated), before its caller reads an issue, and
-// says whether one of them is still to be made. An owed pass under the returned context has made those, and a later one
-// stays owed.
-func (a *Admission) BeginReread(ctx context.Context) (context.Context, bool) {
+// OwesReread says whether Dispatch has asked for a reread (intake.ProjectUpdated) since admission last read each issue of
+// the project.
+func (a *Admission) OwesReread() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return context.WithValue(ctx, rereadKey{}, a.rereadsAsked), a.rereadsMade < a.rereadsAsked
-}
-
-// AskedSince says whether Dispatch has asked for a reread since BeginReread gave ctx, so that what its caller read may be of
-// an issue that Dispatch shows no longer.
-func (a *Admission) AskedSince(ctx context.Context) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return begunReread(ctx) < a.rereadsAsked
-}
-
-func begunReread(ctx context.Context) uint64 {
-	begun, _ := ctx.Value(rereadKey{}).(uint64)
-	return begun
+	return a.rereadsMade < a.rereadsAsked
 }
 
 func (a *Admission) askReread() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.rereadsAsked++
+}
+
+func rereadSince(ctx context.Context, asked uint64) bool {
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	for _, read := range readings {
+		if read.rereadsAsked < asked {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *Admission) oweFailedReads(ctx context.Context) {
@@ -139,13 +133,12 @@ func (a *operation) beginPass(ctx context.Context, settled bool) *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
 	}
-	begun := begunReread(ctx)
 	a.mu.Lock()
 	seen, paysWrite, paysRepair := a.owed, a.owedByWrite > a.paid, a.owedByRepair > a.paid
 	rereadsMade := a.rereadsMade
-	rereads := a.fact.owedPass && rereadsMade < begun
+	rereads := a.fact.owedPass && rereadsMade < a.rereadsAsked && rereadSince(ctx, a.rereadsAsked)
 	if rereads {
-		rereadsMade = begun
+		rereadsMade = a.rereadsAsked
 	}
 	if len(a.retainedListings) != 0 || !settled && len(a.leftQueued) != 0 || rereadsMade < a.rereadsAsked {
 		seen = a.paid

@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -18,17 +18,9 @@ import (
 
 func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time) {
 	eventID := fmt.Sprintf("controller-tick:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
-	handlers := append([]intake.Handler{currentReads{w.admission}}, w.handlers...)
-	for {
-		begun, _ := w.admission.BeginReread(ctx)
-		_, err := intake.ApplyFact(begun, w.pool, "controller", eventID, w.observeWaitedOn(begun), handlers...)
-		if errors.Is(err, errRereadAsked) {
-			continue
-		}
-		if err != nil {
-			w.log.Warn("apply the controller wake tick failed", "error", err)
-		}
-		break
+	fact := w.observeWaitedOn(ctx)
+	if _, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...); err != nil {
+		w.log.Warn("apply the controller wake tick failed", "error", err)
 	}
 	if w.logCapabilities != nil {
 		w.logCapabilities()
@@ -37,17 +29,6 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 	if w.taskIssues != nil {
 		w.taskIssues.requestRoster()
 	}
-}
-
-var errRereadAsked = errors.New("Dispatch asked for a reread after the fact's issues were read")
-
-type currentReads struct{ admission *admit.Admission }
-
-func (c currentReads) Apply(ctx context.Context, _ pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	if c.admission.AskedSince(ctx) {
-		return intake.Result{}, errRereadAsked
-	}
-	return intake.Result{}, nil
 }
 
 func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.ControllerTick {
@@ -154,9 +135,9 @@ func (w *workflowRuntime) readWaited(ctx context.Context, keys, parents []string
 		}
 		return w.readSingly(ctx, observed, single)
 	}
-	observed := make([]intake.IssueStatus, 0, len(keys))
+	observed := w.readSingly(ctx, make([]intake.IssueStatus, 0, len(keys)), single)
 	if !listProject {
-		return w.readSingly(ctx, observed, single)
+		return observed
 	}
 	summaries, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
@@ -167,14 +148,14 @@ func (w *workflowRuntime) readWaited(ctx context.Context, keys, parents []string
 				own = append(own, key)
 			}
 		}
-		return w.readSingly(ctx, observed, append(own, single...))
+		return w.readSingly(ctx, observed, own)
 	}
 	for _, summary := range summaries {
 		if blockers.Taken(w.dispatchProject, summary, keys, parents) {
 			observed = append(observed, w.observedSummary(summary))
 		}
 	}
-	return w.readSingly(ctx, observed, single)
+	return observed
 }
 
 func (w *workflowRuntime) observedSummary(summary dispatch.IssueSummary) intake.IssueStatus {
@@ -196,7 +177,7 @@ func (w *workflowRuntime) forgetUnreadableWaits(ctx context.Context) {
 		w.log.Warn("could not read which issues of other projects this project waits on, so the next controller tick reads them", "error", err)
 		return
 	}
-	w.readSingly(ctx, nil, blockers.ForeignKeys(w.dispatchProject, reads.IssueKeys))
+	w.readSingly(ctx, nil, slices.DeleteFunc(reads.IssueKeys, func(key string) bool { return blockers.OwnKey(w.dispatchProject, key) }))
 }
 
 func (w *workflowRuntime) forgetWaitOn(ctx context.Context, key string) {
