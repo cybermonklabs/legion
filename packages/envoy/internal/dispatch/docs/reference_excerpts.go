@@ -826,7 +826,7 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if stored == nil {
 		return excerptReadMismatch, nil
 	}
-	if cut != nil && !stored.holdsWordsUnder(schema, *cut) {
+	if cut != nil && !stored.holdsUnder(schema, *cut) {
 		var cursor int64
 		if err := tx.QueryRow(ctx, `
 			select doc_update_version from artifact_versions where artifact_id = $1 and number = $2

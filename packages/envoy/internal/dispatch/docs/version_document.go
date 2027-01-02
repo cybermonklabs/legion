@@ -113,7 +113,7 @@ func (s *Service) foldVersionDocument(ctx context.Context, artifactID string) (v
 	if err != nil {
 		return versionDocument{}, false, err
 	}
-	return newest.documentOf(storable, reading.holdsWords)
+	return newest.documentOf(storable, reading.holds)
 }
 
 func (v versionWithEnd) documentOf(tree *pmdoc.Node, holds func(rendering string) bool) (versionDocument, bool, error) {

@@ -123,12 +123,26 @@ func (r *versionReading) readsAs(markdown string) bool {
 }
 
 func (r *versionReading) holds(rendering string) bool {
-	return r.Text == rendering || pmdoc.OtherRenderer(r.RendererVersion) && pmdoc.MayHold(r.RendererVersion, r.Text, rendering) && r.readsAs(rendering)
+	return r.holdsWithAskState(rendering) || r.withoutAskState(rendering, (*versionReading).holdsWithAskState)
 }
 
 func (r *versionReading) holdsUnder(schema pmdoc.Schema, rendering string) bool {
-	return r.holds(rendering) ||
-		!pmdoc.OtherRenderer(r.RendererVersion) && r.digest != schema.Digest() && r.readsAs(rendering)
+	held := func(r *versionReading, rendering string) bool {
+		return r.holdsWithAskState(rendering) ||
+			!pmdoc.OtherRenderer(r.RendererVersion) && r.digest != schema.Digest() && r.readsAs(rendering)
+	}
+	return held(r, rendering) || r.withoutAskState(rendering, held)
+}
+
+func (r *versionReading) holdsWithAskState(rendering string) bool {
+	return r.Text == rendering || pmdoc.OtherRenderer(r.RendererVersion) && pmdoc.MayHold(r.RendererVersion, r.Text, rendering) && r.readsAs(rendering)
+}
+
+func (r *versionReading) withoutAskState(rendering string, held func(bare *versionReading, rendering string) bool) bool {
+	bare := &versionReading{Stored: r.Stored, digest: r.digest}
+	bare.Text = pmdoc.WithoutAskState(r.Text)
+	bareRendering := pmdoc.WithoutAskState(rendering)
+	return (bare.Text != r.Text || bareRendering != rendering) && held(bare, bareRendering)
 }
 
 func (r *versionReading) parses() bool {

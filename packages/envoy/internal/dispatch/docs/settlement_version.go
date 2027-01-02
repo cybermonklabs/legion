@@ -149,10 +149,7 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	versioning := contentChanged
-	if contentChanged {
-		versioning = !st.latest.holds(markdown)
-	}
+	versioning := contentChanged && !st.latest.holds(markdown)
 	// kept for one release: stored-ask-state
 	if contentChanged && !versioning {
 		if versioning, err = st.latest.reading().owesAskState(ctx, tx, room, markdown); err != nil {
@@ -275,10 +272,7 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 	if written != nil {
 		version = &written.version
 	} else {
-		if st.latest.Number == 0 {
-			return nil, false, nil
-		}
-		if !st.latest.holds(markdown) {
+		if st.latest.Number == 0 || !st.latest.holds(markdown) {
 			return nil, false, nil
 		}
 		if err := oweDocumentIndex(ctx, st.tx, st.room, s.markingRule); err != nil {

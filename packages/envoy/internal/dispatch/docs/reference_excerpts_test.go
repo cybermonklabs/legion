@@ -89,6 +89,25 @@ func TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain(t *testing.T
 	}
 }
 
+func TestAnExcerptIsCutFromATextThatDiffersFromItsVersionInTheStateOfAQuestionAlone(t *testing.T) {
+	t.Parallel()
+	service, document, version, _, _ := newExcerptSchemaRetryService(t, "See dispatch://DOC-1 here.\n\n:::ask{#way urgency=\"med\" multiple=\"false\"}\nWhich way?\n:::\n")
+	database := service.store
+	tag, err := database.Pool.Exec(t.Context(), `
+		update artifact_versions set markdown = replace(markdown, 'multiple="false"}', 'multiple="false" state="answered"}')
+		where artifact_id = $1 and number = $2 and markdown like '%multiple="false"}%'`, document, version)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store the version with the state of its question: %v, %v", tag, err)
+	}
+
+	if documents, _, err := service.ReconcileReferenceExcerpts(t.Context()); err != nil || documents != 1 {
+		t.Fatalf("the pass recorded the excerpts of %d documents (%v), want the one", documents, err)
+	}
+	if cut := excerptVersionOf(t, database, document); cut == nil || *cut != version {
+		t.Errorf("the excerpt is cut at version %v, want %d", cut, version)
+	}
+}
+
 type unreadableDocumentStore struct {
 	VersionedStore
 	unreadable map[string]bool

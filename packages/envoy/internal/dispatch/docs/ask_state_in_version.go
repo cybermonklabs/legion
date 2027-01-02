@@ -16,29 +16,12 @@ func (v latestVersionRow) reading() *versionReading {
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
-	return v.reading().holdsWords(rendering)
-}
-
-func (r *versionReading) holdsWords(rendering string) bool {
-	return r.holds(rendering) || r.withoutAskState(rendering, (*versionReading).holds)
-}
-
-func (r *versionReading) holdsWordsUnder(schema pmdoc.Schema, rendering string) bool {
-	return r.holdsUnder(schema, rendering) || r.withoutAskState(rendering, func(bare *versionReading, rendering string) bool {
-		return bare.holdsUnder(schema, rendering)
-	})
-}
-
-func (r *versionReading) withoutAskState(rendering string, holds func(bare *versionReading, rendering string) bool) bool {
-	bare := &versionReading{Stored: r.Stored, digest: r.digest}
-	bare.Text = pmdoc.WithoutAskState(r.Text)
-	bareRendering := pmdoc.WithoutAskState(rendering)
-	return (bare.Text != r.Text || bareRendering != rendering) && holds(bare, bareRendering)
+	return v.reading().holds(rendering)
 }
 
 // kept for one release: stored-ask-state
 func (r *versionReading) owesAskState(ctx context.Context, tx pgx.Tx, artifactID, rendering string) (bool, error) {
-	if r.holds(rendering) {
+	if r.holdsWithAskState(rendering) {
 		return false, nil
 	}
 	if r.Admit() != nil {

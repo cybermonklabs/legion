@@ -83,7 +83,7 @@ func judgeLive(latest, settling bool) liveText {
 }
 
 func judgeDocument(ctx context.Context, q store.Queryer, artifactID string, schema pmdoc.Schema, live renderedDocument, latest *versionReading, cursor int64, settling bool) (liveText, error) {
-	judged := judgeLive(latest.holdsWordsUnder(schema, live.markdown), settling)
+	judged := judgeLive(latest.holdsUnder(schema, live.markdown), settling)
 	loaded, held := live.loaded, live.loaded.Version == 0 && live.tokenErr == nil
 	if held {
 		loaded.Version = max(cursor, 1)

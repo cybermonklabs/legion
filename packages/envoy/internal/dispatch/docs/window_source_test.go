@@ -44,6 +44,8 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 	const typed = both + "\nThird paragraph, typed later.\n"
 	const unparsable = ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n"
 	const dashes, stars = "- alpha\n- beta\n", "* alpha\n* beta\n"
+	const answered = ":::ask{#way urgency=\"med\" multiple=\"false\" state=\"answered\"}\nWhich way?\n:::\n"
+	asked := pmdoc.WithoutAskState(answered)
 	const older, latest = 1, 2
 	undecodable := errors.Join(ErrDocumentUnloadable, errors.New("the history does not decode"))
 	for _, test := range []struct {
@@ -74,6 +76,9 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 			live: &blockNames{looseList, []string{"list", "one", "two", "three"}}, renderer: pmdoc.RendererVersion - 1, stored: respelledLooseList, version: latest,
 			rows: blockNames{looseList, []string{"list", "one", "two", "another"}},
 			text: looseList, want: map[string]string{"list": strings.TrimSpace(looseList), "one": "first", "two": "second", "three": "third"}},
+		{name: "the latest version, which alone holds the state of a question", live: &blockNames{asked, []string{"way", "words"}},
+			stored: answered, version: latest, rows: blockNames{answered, []string{"way", "words"}},
+			text: asked, want: map[string]string{"way": strings.TrimSpace(asked), "words": "Which way?"}},
 		{name: "a text ahead of the latest version", live: &blockNames{typed, []string{"a", "b", "c"}}, settling: true,
 			stored: both, version: latest, rows: blockNames{both, []string{"a", "b"}},
 			text: both, want: map[string]string{"a": "First paragraph.", "b": "Second paragraph."}},
@@ -115,7 +120,11 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 			if test.live != nil {
 				source.live, source.liveBlocks = namedBlocks(t, test.live.markdown, test.live.ids...)
 				source.readable = true
-				source.judged = judgeLive(source.latest().holdsWordsUnder(source.schema, source.live), source.settling)
+				live := renderedDocument{markdown: source.live, tokenErr: errors.New("a live text whose stored update is not known")}
+				var err error
+				if source.judged, err = judgeDocument(t.Context(), nil, "", source.schema, live, source.latest(), 0, source.settling); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if test.rows.markdown != "" {
 				text, blocks := namedBlocks(t, test.rows.markdown, test.rows.ids...)
