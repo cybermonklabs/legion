@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenertest"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -19,20 +21,22 @@ import (
 func TestATakeBackReachesTheSessionThatTookAKeptAnswer(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
-		name string
-		late bool
+		name    string
+		late    bool
+		lostAck bool
 	}{
 		{name: "receipt before take-back"},
 		{name: "receipt after take-back", late: true},
+		{name: "listener lost the forward acknowledgement", late: true, lostAck: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
-			requireKeptAnswerTakeBack(t, scenario.late)
+			requireKeptAnswerTakeBack(t, scenario.late, scenario.lostAck)
 		})
 	}
 }
 
-func requireKeptAnswerTakeBack(t *testing.T, late bool) {
+func requireKeptAnswerTakeBack(t *testing.T, late, lostAck bool) {
 	t.Helper()
 	const (
 		issue   = "T-1"
@@ -85,7 +89,13 @@ func requireKeptAnswerTakeBack(t *testing.T, late bool) {
 		t.Fatalf("the answer already reached the future holder %d times", got)
 	}
 
-	listener := listenertest.Start(t, listenertest.Options{Binary: onceProgram(t, "envoy-listener", "listener"), NATSURL: rig.url, MachineID: "kept-answer-listener", Token: token})
+	listenerURL := rig.url
+	var proxy *testnats.Proxy
+	if lostAck {
+		proxy = testnats.StartProxy(t, rig.url)
+		listenerURL = proxy.URL()
+	}
+	listener := listenertest.Start(t, listenertest.Options{Binary: onceProgram(t, "envoy-listener", "listener"), NATSURL: listenerURL, MachineID: "kept-answer-listener", Token: token})
 	showWhenFailed(t, "the kept-answer listener", listener.Process)
 	listener.WaitForOutput(t, `"msg":"envoy-listener ready (NATS connected)"`)
 	client := &http.Client{Timeout: 5 * time.Second}
@@ -114,13 +124,37 @@ func requireKeptAnswerTakeBack(t *testing.T, late bool) {
 		})
 		post("/v1/roles/set", listenerwire.RoleSetRequest{SessionID: session, Role: role})
 	}
-	claim(former)
-	testwait.Eventually(t, "the listener to hand the kept answer to the former holder and advance the cursor", func() bool {
-		cursor, err := rig.client.ReadKeptRoleCursor(testwait.Context(t), role)
-		return err == nil && cursor.Cursor.Kept >= kept[0].Sequence && copies(former, answered.ID) == 1
-	})
+	if lostAck {
+		forward := proxy.Withhold(contracts.LegacyAgentSubject(former), fmt.Sprintf(`"source_event_id":%q`, fmt.Sprint(answered.ID)))
+		defer forward.Release()
+		claim(former)
+		testwait.Receive(t, "the listener to publish the forward", forward.Held())
+		answer := proxy.WithholdDelivery("", `"stream":"`+bus.Stream+`"`)
+		t.Cleanup(answer.Drop)
+		forward.Release()
+		testwait.Receive(t, "JetStream to acknowledge storage with the reply held", answer.Held())
+		if got := copies(former, answered.ID); got != 1 {
+			t.Fatalf("the stream stored the answer for the former holder %d times, want once", got)
+		}
+	} else {
+		claim(former)
+		testwait.Eventually(t, "the listener to hand the kept answer to the former holder and advance the cursor", func() bool {
+			cursor, err := rig.client.ReadKeptRoleCursor(testwait.Context(t), role)
+			return err == nil && cursor.Cursor.Kept >= kept[0].Sequence && copies(former, answered.ID) == 1
+		})
+	}
 	rig.release(t, role, former)
 	claim(current)
+	if lostAck {
+		if err := listener.Cmd.Process.Kill(); err != nil {
+			t.Fatalf("stop the listener while its acknowledgement is withheld: %v", err)
+		}
+		testwait.Receive(t, "the listener to stop", listener.Exited)
+		cursor, err := rig.client.ReadKeptRoleCursor(ctx, role)
+		if err != nil || cursor.Cursor.Kept >= kept[0].Sequence {
+			t.Fatalf("the stopped listener recorded the forward as confirmed: %+v (%v)", cursor, err)
+		}
+	}
 	if got := rig.roleClaim(t, role).HolderSessionID; got != current {
 		t.Fatalf("role %s names %q, want %q", role, got, current)
 	}
