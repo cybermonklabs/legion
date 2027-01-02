@@ -4,3 +4,7 @@
 4.1 added: shown by TestALostKeyedSessionStartsTheNextTaskFreshAndTellsTheArchitectOnce, whose launch of the next task fails on the kept dead session.
 4.2 added: shown by TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker/different_model_needs_a_fresh_process.
 5 other_test: TestAChildJoinMergesOnlyAfterTheChildArchitectAcceptsIt proves "Count acceptance from a non-architect session. The recorded acceptance has the wrong author.": it asserts that the child's architect is the recorded author of the acceptance, and under 5.patch (Dispatch drops its assigned-architect check on an acceptance task) the parent's architect's launch of the child's acceptance is answered 200, not 403 RUN_REPORT_FORBIDDEN; the listed TestOwnerTaskUsesArchitectIdentityAndKeepsItsAlreadyConfirmedBinding checks only an owner task's launch agent key, submits no acceptance and reads no author.
+1 second patch: 1.2.patch drops key cd from D when D needs C of the same key; the keys test fails where the two cd tasks must share one session.
+3 second patch: 3.2.patch holds a task launched into the issue's shared directory while another agent of the issue is in its turn; the keys test fails inside its 20 s bound where C and A must work there at once.
+5 second patch: 5.2.patch launches the acceptance in an agent of its own and drops Dispatch's assigned-architect check; the keys test reads the acceptance Dispatch recorded and fails at its author.
+4.1 and 4.2 keep their rows: under 4.1 the second test waits 2 minutes for D, which is past a 60 s row.
