@@ -51,3 +51,61 @@ func AnswerKey(recipient, delivery, route, origin string) string {
 	digest := sha256.Sum256(append(b, ']'))
 	return hex.EncodeToString(digest[:16])
 }
+
+const AnswerTerminalWireLimit = 8 << 10
+
+const (
+	AnswerTerminalRead = "read"
+	AnswerTerminalSeal = "seal"
+)
+
+// AnswerTerminalSubject identifies the exact receiving assignment whose writer may be fenced.
+type AnswerTerminalSubject struct {
+	Assignment string       `json:"assignment"`
+	Revision   string       `json:"revision"`
+	Question   string       `json:"question"`
+	Claim      string       `json:"claim"`
+	Session    string       `json:"session"`
+	Principal  string       `json:"principal"`
+	Attempt    int          `json:"attempt"`
+	Origin     AnswerOrigin `json:"answer_origin"`
+}
+
+func (s AnswerTerminalSubject) Valid() bool {
+	if s.Attempt < 1 || s.Attempt > 1<<31-1 || s.Origin.Recipient != "role:"+s.Claim ||
+		(s.Origin.Route != AnswerMessageReply && s.Origin.Route != AnswerCommentReply) || !s.Origin.Valid() {
+		return false
+	}
+	for _, part := range []string{s.Assignment, s.Revision, s.Question, s.Claim, s.Session, s.Principal, s.Origin.Origin, s.Origin.Delivery} {
+		if len(part) == 0 || len(part) > 256 || strings.TrimSpace(part) != part || strings.ContainsAny(part, "\t\r\n\x00") {
+			return false
+		}
+	}
+	return true
+}
+
+type AnswerTerminalRequest struct {
+	Subject   AnswerTerminalSubject `json:"subject"`
+	Challenge string                `json:"challenge"`
+	Operation string                `json:"operation"`
+}
+
+func (r AnswerTerminalRequest) Valid() bool {
+	if r.Operation != AnswerTerminalRead && r.Operation != AnswerTerminalSeal {
+		return false
+	}
+	if !r.Subject.Valid() || len(r.Challenge) < 20 || len(r.Challenge) > 64 {
+		return false
+	}
+	for _, c := range r.Challenge {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+type AnswerTerminalResponse struct {
+	Request              AnswerTerminalRequest `json:"request"`
+	ExitedWithoutRequest bool                  `json:"exited_without_request"`
+}
