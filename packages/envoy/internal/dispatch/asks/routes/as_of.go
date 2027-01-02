@@ -26,14 +26,14 @@ func refuseListAtCut(ctx context.Context, in *askops.ListInput) error {
 		apiform.RefuseFormAtCut(ctx, in.Source != "", "source", "the question map of a document is read at the present only"),
 	)
 	scopes := len(in.Project)
-	if in.AuthorSession != "" {
+	if in.Agent != "" || in.AuthorSession != "" {
 		scopes++
 	}
 	switch {
 	case refused != nil:
 		return refused
 	case scopes != 1 || slices.Contains(in.Project, ""):
-		return apicode.Refuse(apicode.AsOfNotServed, "project, author_session: a list at a past time is of one project or of one session; send one project or an author_session")
+		return apicode.Refuse(apicode.AsOfNotServed, "project, author_session: a list at a past time is of one project or of one agent; send one project or an agent, whose older name is author_session")
 	case in.Sort != "created_at":
 		return apicode.Refuse(apicode.AsOfNotServed, "sort: a list at a past time is in the order of created_at, the oldest first, and the default is sort=priority; send sort=created_at")
 	}
