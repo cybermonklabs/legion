@@ -896,6 +896,14 @@ func TestAWayBackLeavesACopyThatNobodyCanRead(t *testing.T) {
 		s.w.Service.Break(isID("m3"), true)
 		return s, s.w.Service.Mail()[1].StoredID
 	}
+	ended := func(s *stage) (ids []string) {
+		for _, e := range s.w.Service.Mail() {
+			if e.Outcome.EndedIn(e.Mailbox) {
+				ids = append(ids, e.StoredID)
+			}
+		}
+		return ids
+	}
 	t.Run("without a word", func(t *testing.T) {
 		t.Parallel()
 		s, id := broken(t)
@@ -921,6 +929,36 @@ func TestAWayBackLeavesACopyThatNobodyCanRead(t *testing.T) {
 		s.ends(s.start(rolelease.SideListener), rolemove.EndDone)
 		if got := s.waiting(rolelease.SideListener); !slices.Equal(got, []string{"m2", "m4"}) {
 			s.fail("after a move there and back wait %v", got)
+		}
+	})
+	t.Run("with the word, and only the leader was asked", func(t *testing.T) {
+		t.Parallel()
+		s, id := broken(t)
+		s.w.Service.LeaderAlone = []string{id}
+		r := s.start(rolelease.SideListener)
+		r.State.Leave = []string{id}
+		s.ends(r, rolemove.EndBlocked, id, "m3", sender, "not each other server was asked")
+		s.stays(rolelease.SideService)
+		if got := ended(s); len(got) > 0 {
+			s.fail("%q have ended", got)
+		}
+	})
+	t.Run("one more in the stop, where only the leader was asked", func(t *testing.T) {
+		t.Parallel()
+		s, id := broken(t)
+		later := s.w.Service.Mail()[2].StoredID
+		s.w.Service.LeaderAlone = []string{later}
+		r := s.start(rolelease.SideListener)
+		r.State.Leave = []string{id, later}
+		s.stops(r)
+		s.w.Service.Break(isID("m4"), true)
+		if d := s.until(r, record(roles.GroupService)); !strings.Contains(d.Cause, later) || !strings.Contains(d.Cause, "not each other server was asked") {
+			s.fail("the stop is given up with %q", d.Cause)
+		}
+		s.ends(r, rolemove.EndBlocked, later, "not each other server was asked")
+		s.stays(rolelease.SideService)
+		if got, told := ended(s), s.w.Listener.Told(); len(got)+len(told) > 0 {
+			s.fail("%q have ended, and the senders heard %+v, though the stop was given up", got, told)
 		}
 	})
 	t.Run("one more in the stop", func(t *testing.T) {

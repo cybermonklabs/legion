@@ -171,7 +171,7 @@ func (m *mover) unfit() []string {
 		}
 	}
 	for _, u := range here.Unreadable {
-		if !u.Ended && !slices.Contains(m.Leave, u.StoredID) {
+		if !u.Ended && (u.LeaderAlone || !slices.Contains(m.Leave, u.StoredID)) {
 			all = append(all, cannotBeRead(u))
 		}
 	}
@@ -179,7 +179,10 @@ func (m *mover) unfit() []string {
 }
 
 func cannotBeRead(u Unreadable) string {
-	return fmt.Sprintf("no server can read the copy %s for the role %s: the message %q of the sender %q", u.StoredID, u.Role.Key(), u.ID, u.From)
+	if u.LeaderAlone {
+		return fmt.Sprintf("the leader of %s cannot read the copy %s for the role %s, and not each other server was asked for it: the message %q of the sender %q", u.Store, u.StoredID, u.Role.Key(), u.ID, u.From)
+	}
+	return fmt.Sprintf("no server of %s can read the copy %s for the role %s: the message %q of the sender %q", u.Store, u.StoredID, u.Role.Key(), u.ID, u.From)
 }
 
 // missing says which store of a side lists more messages than its reading has, beside the copies that it names as
@@ -305,7 +308,7 @@ func (m *mover) compare() difference {
 	d.copies = m.copiesOf(slices.DeleteFunc(slices.Clone(unread), func(e Message) bool { return stands[nameOf(e)] }), m.receiving())
 	d.notices = m.noticesOf(over)
 	for _, u := range m.side(m.Leaving).Unreadable {
-		if slices.Contains(m.Leave, u.StoredID) && !u.Ended {
+		if slices.Contains(m.Leave, u.StoredID) && !u.Ended && !u.LeaderAlone {
 			d.ends = append(d.ends, Action{Kind: ActionEnd, Side: m.Leaving, End: u})
 		}
 	}

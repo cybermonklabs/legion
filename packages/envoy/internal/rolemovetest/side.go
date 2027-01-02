@@ -18,11 +18,12 @@ import (
 
 const leaseValues = 3
 
-// Side is one side's stores. A test changes Gaps and Limit before a mover reads: Limit is the largest frame that the
-// side takes, and 0 for any.
+// Side is one side's stores. A test changes Gaps, Limit and LeaderAlone before a mover reads: Limit is the largest frame
+// that the side takes, and 0 for any. LeaderAlone are the ids of the copies for which only the leader was asked.
 type Side struct {
-	Gaps  []rolemove.Gap
-	Limit int
+	Gaps        []rolemove.Gap
+	Limit       int
+	LeaderAlone []string
 
 	world   *World
 	is      rolelease.Side
@@ -323,6 +324,7 @@ func (s *Side) Read(_ context.Context, request rolemove.ReadRequest) rolemove.Si
 			case s.is == rolelease.SideService:
 				u := rolemove.Unreadable{
 					Role: e.Role, StoredID: e.StoredID, Store: e.Store, Sequence: 1, Subject: e.Subject, Ended: e.Outcome.EndedIn(e.Mailbox),
+					LeaderAlone: slices.Contains(s.LeaderAlone, e.StoredID),
 				}
 				if knowsSender {
 					u.ID, u.From = e.ID, e.Record.From.Session

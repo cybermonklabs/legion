@@ -1065,6 +1065,35 @@ func TestAGroupGoesBackPastCopiesThatNobodyCanRead(t *testing.T) {
 	})
 }
 
+// TestACopyIsLeftBehindOnlyIfNoOtherServerCanHaveIt has a leader that is not the only server of its stream.
+func TestACopyIsLeftBehindOnlyIfNoOtherServerCanHaveIt(t *testing.T) {
+	t.Parallel()
+	onStack(t, func(t *testing.T, r *moveRig) {
+		require.Equal(t, "moved", r.call(toService...).word)
+		r.send(r.world.Service, "m1", "m2")
+		r.world.Service.Break(func(m rolemove.Message) bool { return m.ID == "m2" }, true)
+		withWord := append(slices.Clone(toListener), "--leave="+r.file("leave", r.leaveLine(r.call(toListener...).out)))
+
+		unread := r.world.Service.Mail()[1]
+		require.Regexp(t, "^ENVOY_ROLE_MAILBOXES_[0-3]$", unread.Store.String())
+		r.world.Service.LeaderAlone = []string{unread.StoredID}
+		for name, args := range map[string][]string{"without the list": toListener, "with it": withWord} {
+			end := r.call(args...)
+			require.Equal(t, 4, end.code, "%s: %s", name, end.out)
+			require.Equal(t, standing{"service", "no"}, end.standing, name)
+			require.Contains(t, end.out, "nobody may leave them behind", name)
+			require.Contains(t, end.out, unread.Store.String()+": the copy "+unread.StoredID+" for the role ", name)
+			require.NotContains(t, end.out, `{"role_move_leave"`, name)
+		}
+		require.Empty(t, r.world.Listener.Told(), "no message has ended")
+
+		r.world.Service.LeaderAlone = nil
+		end := r.call(withWord...)
+		require.Equal(t, "moved", end.word, end.out)
+		require.Equal(t, []string{"m1"}, r.waiting(r.world.Listener))
+	})
+}
+
 var copiesLine = regexp.MustCompile(`(?m)^(\S+Z) It copies since (\S+Z), and (\d+) messages are left now\.(.*)$`)
 
 func TestAMoveThatOnlyCopiesShowsIt(t *testing.T) {

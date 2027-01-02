@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemove"
 	"github.com/sjawhar/envoy/internal/rolemove/atleader"
 	"github.com/sjawhar/envoy/internal/rolerecord"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -51,7 +52,7 @@ func (s *Side) WriteCutoff(ctx context.Context, write rolemove.CutoffWrite) role
 
 // WriteCopy stores a copy in the role's mail. A stream of role mail takes one message for each subject, so it refuses a
 // copy that stands there already. The id that the sender gave goes into a header, since the text of a message that was
-// never an envelope names another id, or none.
+// never an envelope names another id, or none. The name of the message goes into one too.
 func (s *Side) WriteCopy(ctx context.Context, write rolemove.CopyWrite) rolemove.WriteResult {
 	m := write.Message
 	number := topology.RoleMailStreamOf(m.Role.Project, m.Role.Name)
@@ -60,8 +61,8 @@ func (s *Side) WriteCopy(ctx context.Context, write rolemove.CopyWrite) rolemove
 		return atleader.Refused("the copy names no cutoff of its own in the mail of its role")
 	case m.StoredID == "" || strings.ContainsAny(m.StoredID, ".*> \t\r\n"):
 		return atleader.Refused(fmt.Sprintf("%q is no id of a copy", m.StoredID))
-	case m.ID == "" || m.Record.Move == 0 || m.First.IsZero():
-		return atleader.Refused("the copy needs the id of its message, the number of its move and its first time")
+	case m.Name == "" || m.ID == "" || m.Record.Move == 0 || m.First.IsZero():
+		return atleader.Refused("the copy needs the name and the id of its message, the number of its move and its first time")
 	}
 	meta, err := rolerecord.Meta(m.Record)
 	if err != nil {
@@ -71,6 +72,7 @@ func (s *Side) WriteCopy(ctx context.Context, write rolemove.CopyWrite) rolemove
 	for name, value := range meta {
 		header.Set(name, value)
 	}
+	header.Set(native.RoleMoveNameHeader, m.Name)
 	header.Set(idHeader, base64.StdEncoding.EncodeToString([]byte(m.ID)))
 	header.Set(bus.KeptSinceHeader, strconv.FormatInt(m.First.UnixMilli(), 10))
 	subject := number.Prefix() + m.Role.Project + "." + m.Role.Name + "." + m.StoredID
@@ -103,17 +105,26 @@ func (s *Side) Delete(ctx context.Context, write rolemove.MailDelete) rolemove.W
 	}
 	from := atleader.Stream{Request: s.stores, Name: number.Name()}
 	purged, result := from.Purge(ctx, write.Subject)
-	if result.State != rolemove.WriteDone || purged > 0 {
+	isRefused := result.State == rolemove.WriteRefused
+	if result.State == rolemove.WriteUnknown || purged > 0 {
 		return result
 	}
 	listed, err := from.Count(ctx, write.Subject)
 	switch {
-	case err != nil:
+	case err != nil && !isRefused:
 		return rolemove.WriteResult{State: rolemove.WriteUnknown, Cause: err.Error()}
-	case listed.Subjects[write.Subject] > 0:
-		return atleader.Refused(fmt.Sprintf("the leader of %s lists %s and cannot delete it", number.Name(), write.Subject))
+	case listed.Subjects[write.Subject] == 0:
+		return result
 	}
-	return result
+	if isRefused {
+		if _, err := from.Last(ctx, write.Subject); !atleader.NoMessage(err) {
+			return result
+		}
+	}
+	return rolemove.WriteResult{
+		State: rolemove.WriteRefused, Failure: rolemove.FailureCopyStays,
+		Cause: strings.TrimSuffix(fmt.Sprintf("the leader of %s lists %s and cannot delete it: %s", number.Name(), write.Subject, result.Cause), ": "),
+	}
 }
 
 // WriteNotice refuses: each notice lies in the log.

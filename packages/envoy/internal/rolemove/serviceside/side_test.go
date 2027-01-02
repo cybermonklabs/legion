@@ -165,8 +165,10 @@ func text(key string) []byte {
 	return body
 }
 
+func nameOf(id string) string { return rolelease.CopyID(moved.From, id, reviewer) }
+
 func copyOf(id string) rolemove.Message {
-	return rolemove.Message{Role: reviewer, ID: id, First: noon.Add(-time.Hour), Record: moved, StoredID: "copy-" + id, Frame: text(id)}
+	return rolemove.Message{Role: reviewer, ID: id, Name: nameOf(id), First: noon.Add(-time.Hour), Record: moved, StoredID: "copy-" + id, Frame: text(id)}
 }
 
 func (f *fixture) copies(cutoff rolemove.OwnCutoff, names ...string) {
@@ -266,11 +268,11 @@ func TestAWriteNamesTheCutoffOfItsOwnStore(t *testing.T) {
 	}
 	f.refused("a holder with the mail's", f.side.WriteHolder(t.Context(), rolemove.HolderWrite{Cutoff: mail, Holder: rolemove.Holder{Lease: leaseFor("ses_a")}}), "", "no cutoff of its own")
 	for what, change := range map[string]func(*rolemove.Message){
-		"no id": func(m *rolemove.Message) { m.ID = "" }, "no move": func(m *rolemove.Message) { m.Record.Move = 0 }, "no first time": func(m *rolemove.Message) { m.First = time.Time{} },
+		"no id": func(m *rolemove.Message) { m.ID = "" }, "no name": func(m *rolemove.Message) { m.Name = "" }, "no move": func(m *rolemove.Message) { m.Record.Move = 0 }, "no first time": func(m *rolemove.Message) { m.First = time.Time{} },
 	} {
 		m := copyOf("a")
 		change(&m)
-		f.refused("a copy with "+what, f.side.WriteCopy(t.Context(), rolemove.CopyWrite{Cutoff: mail, Message: m}), "", "the copy needs the id")
+		f.refused("a copy with "+what, f.side.WriteCopy(t.Context(), rolemove.CopyWrite{Cutoff: mail, Message: m}), "", "the copy needs the name")
 	}
 	for _, id := range []string{"", "a.b", "*", "a b"} {
 		m := copyOf("a")
@@ -297,7 +299,7 @@ func TestACopyComesBackAsItWentIn(t *testing.T) {
 		if want := noon.Add(-time.Duration(2-i) * time.Minute); !m.First.Equal(want) {
 			t.Errorf("message %q was first stored at %s, want %s", m.ID, m.First, want)
 		}
-		if !reflect.DeepEqual(m.Record, moved) || m.Role != reviewer || m.Store != mailAt || m.Mailbox != number.Name()+"-identity" || m.Sequence == 0 || m.At.IsZero() {
+		if !reflect.DeepEqual(m.Record, moved) || m.Name != nameOf(m.ID) || m.Role != reviewer || m.Store != mailAt || m.Mailbox != number.Name()+"-identity" || m.Sequence == 0 || m.At.IsZero() {
 			t.Errorf("the message came back as %+v", m)
 		}
 	}

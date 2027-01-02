@@ -167,7 +167,9 @@ func TestACopyThatTheServerCannotDeleteIsNotCalledDeleted(t *testing.T) {
 	f.copies(f.cut(mailAt, 7, 0), "a")
 	f.answersTo("$JS.API.STREAM.PURGE."+number.Name(), `{"success":true,"purged":0}`)
 	gone := rolemove.MailDelete{Store: mailAt, Subject: number.Prefix() + reviewer.Key() + ".copy-a"}
-	f.refused("a deletion that took nothing", f.side.Delete(t.Context(), gone), "", "cannot delete it")
+	f.refused("a deletion that took nothing", f.side.Delete(t.Context(), gone), rolemove.FailureCopyStays, "the leader of "+number.Name()+" lists "+gone.Subject+" and cannot delete it")
+	f.answersTo("$JS.API.STREAM.PURGE."+number.Name(), `{"error":{"code":500,"err_code":10110,"description":"stream purge not permitted"}}`)
+	f.refused("a deletion that the stream forbids", f.side.Delete(t.Context(), gone), "", "not permitted")
 }
 
 func TestABusyCutoffIsNamed(t *testing.T) {

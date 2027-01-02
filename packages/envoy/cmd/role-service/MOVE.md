@@ -95,7 +95,9 @@ Without one, do it by hand:
 1. Read what each server holds of these streams:
 
    - `ENVOY_NOTIFICATIONS`, the listeners' log,
+
    - `ENVOY_ROLE_MAILBOXES_0` to `_3`, the role mail of the role service,
+
    - `KV_envoy_roles` and `KV_envoy_role_leases`, which say who holds each role on either side.
      If such a record is hidden, its role has no holder after the move, and no alarm tells of it.
 
@@ -377,26 +379,35 @@ The release notes say which releases know them, and "Move to the role service, a
 
 ### The way back past a message that cannot be read
 
-The role service keeps its messages in stores of its own, `ENVOY_ROLE_MAILBOXES_0` to `_3`, each on three servers.
-The command reads a store from the server that leads it.
-If that server cannot read a message, the command does not stop the group.
-It ends with code 4, names each such message with its store, and prints one line of JSON that holds all of them with their role, their message id and their sender.
+The role service keeps its messages in four stores of its own, `ENVOY_ROLE_MAILBOXES_0` to `_3`, each on three servers.
+One of the three leads a store, and the command reads the store from that one alone.
+If the leader cannot read a message, the command does not stop the group: the group stays at the role service and works there.
+The command ends with code 4 and prints a line for each such message, with its store, its role, its message id and its sender:
 
-**Leave no message behind before each of the three servers has led the store once: another server can still have what this one has lost.**
-The leader alone is asked, so a line of JSON from one run says nothing of the other two servers.
-Give the lead to another server with a token of the login `stepdown`, and start the Job again:
+```text
+ENVOY_ROLE_MAILBOXES_2: the copy <id> for the role ACME.tester, which is the message "<message id>" of the sender "<session>"
+```
+
+**Another server can still have what the leader has lost, so let another one lead that store.**
+Give it the lead with a token of the login `stepdown`, and start the Job again:
 
 ```sh
 nats req --server "$NATIVE_NATS_URLS" --inbox-prefix _INBOX_envoy_stepdown \
-  '$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_0' '{"placement":{"preferred":"<server>"}}'
+  '$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_ROLE_MAILBOXES_2' '{"placement":{"preferred":"<server>"}}'
 ```
 
 The lead can change again by itself during the move.
-The command then stops again if the new leader cannot read a message that is not on your list.
+The command then stops again if the new leader cannot read a message, and the group stays at the role service.
 
-If no server can read every message, repair the store if you can: **a message that you leave behind reaches nobody.**
-Otherwise give the lead to the server that can read the most, and take the line that the command prints then.
-The command tells the sender and the holder of the role that the message ended unread, as far as they are known.
+If none of the three can read every message of the store, this release has no way back past that message.
+Repair the store first, as your deployment's guide for a server that lost files says.
+
+#### A store on one server alone
+
+On a stack for tests, a store can stand on one server.
+If that server cannot read a message, nobody has it any more, and **a message that you leave behind reaches nobody.**
+The command ends with code 4 as well, and prints one line of JSON that names all such messages.
+It tells the sender and the holder of the role that the message ended unread, as far as they are known.
 
 To leave the messages behind, save that line as a file, and give it back:
 

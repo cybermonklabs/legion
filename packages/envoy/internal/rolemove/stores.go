@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // ReadState says what became of a question to a store.
@@ -45,6 +46,9 @@ const (
 	// FailureCutoffBusy refuses a write while another one on the same cutoff is still on its way. The same write can go
 	// out again a few milliseconds later. A cutoff that has changed refuses without a name.
 	FailureCutoffBusy WriteFailure = "cutoff_busy"
+	// FailureCopyStays refuses the deletion of a copy that the leader still lists and cannot delete, as one whose file it
+	// has lost. The same deletion ends so again, and the copy stays.
+	FailureCopyStays WriteFailure = "copy_stays"
 )
 
 // WriteResult is the answer to one write. Revision is the sequence that the store gave it. Cause says in words why it was
@@ -117,7 +121,7 @@ func (s Store) String() string {
 	case StoreLog:
 		return fmt.Sprintf("the log, number %d", s.Number)
 	case StoreMailbox:
-		return fmt.Sprintf("the role mail, number %d", s.Number)
+		return topology.RoleMailStream(s.Number).Name()
 	case StoreClaims:
 		return "the listeners' holder records"
 	}
@@ -225,18 +229,20 @@ type Holder struct {
 	NoProcess  bool
 }
 
-// Unreadable is a copy in a stream of role mail that the stream's leader lists and that no server of the set can read. ID
-// and From, the session that sent it, are empty where the outcome of its send is gone too. Ended says that the outcome
-// names an end.
+// Unreadable is a copy in a stream of role mail that the stream's leader lists and cannot read. LeaderAlone says that the
+// stream has other servers, which nobody has asked for it. One of them can still have it, so nobody may end it. ID and
+// From, the session that sent it, are empty where the outcome of its send is gone too. Ended says that the outcome names
+// an end.
 type Unreadable struct {
-	Role     rolelease.Role
-	StoredID string
-	ID       string
-	From     string
-	Store    Store
-	Sequence uint64
-	Subject  string
-	Ended    bool
+	Role        rolelease.Role
+	StoredID    string
+	ID          string
+	From        string
+	Store       Store
+	Sequence    uint64
+	Subject     string
+	LeaderAlone bool
+	Ended       bool
 }
 
 // Lane is the record of a lane in the log: up to Through its messages are done. Open says that it also names a gap, or an

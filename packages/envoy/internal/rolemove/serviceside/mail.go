@@ -12,13 +12,13 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemove"
 	"github.com/sjawhar/envoy/internal/rolemove/atleader"
 	"github.com/sjawhar/envoy/internal/rolerecord"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -28,6 +28,7 @@ const idHeader = "Envoy-Role-Message-Id"
 const lowestSequence = 1
 
 type mailRead struct {
+	mailbox    string
 	cutoff     rolemove.CutoffRead
 	position   rolemove.Position
 	messages   []rolemove.Message
@@ -71,6 +72,7 @@ func (s *Side) readMail(ctx context.Context, number topology.RoleMailStream, q q
 	if mailbox == "" {
 		return read, fmt.Errorf("the stream %s has no identity", shelf.from.Name)
 	}
+	read.mailbox = mailbox
 	read.cutoff = rolemove.CutoffRead{Store: at, Keeps: 1}
 	read.position = rolemove.Position{Store: at, Sequence: shelf.last, At: shelf.lastAt}
 	for subject, values := range shelf.held {
@@ -99,13 +101,15 @@ func (s *Side) readMail(ctx context.Context, number topology.RoleMailStream, q q
 		case ours(subject):
 			return read, fmt.Errorf("the leader of %s lists the cutoff %s and cannot read it", shelf.from.Name, subject)
 		case ok && q.asks(role):
-			read.unreadable = append(read.unreadable, rolemove.Unreadable{Role: role, StoredID: id, Store: at, Sequence: lowestSequence, Subject: subject})
+			read.unreadable = append(read.unreadable, rolemove.Unreadable{
+				Role: role, StoredID: id, Store: at, Sequence: lowestSequence, Subject: subject, LeaderAlone: listed.Servers > 1,
+			})
 		}
 	}
 	slices.SortFunc(read.cutoff.Values, func(a, b rolemove.CutoffValue) int { return cmp.Compare(a.Revision, b.Revision) })
 	read.position.Read = len(read.messages)
 	read.position.Listed = len(read.messages) + len(read.unreadable)
-	return read, s.outcomes(ctx, mailbox, read)
+	return read, nil
 }
 
 func cutoffValue(f atleader.Found) rolemove.CutoffValue {
@@ -132,6 +136,9 @@ func (s *Side) message(f atleader.Found, role rolelease.Role, id string) (m role
 		return m, true, fmt.Errorf("the copy %s for the role %s is from Dispatch, and the options say that this stack has none", id, role.Key())
 	}
 	m = rolemove.Message{Role: role, First: f.At, Record: record, StoredID: id, Subject: f.Subject, Sequence: f.Seq, At: f.At, Frame: f.Data}
+	if record.Move > 0 {
+		m.Name = f.Header.Get(native.RoleMoveNameHeader)
+	}
 	if millis, err := strconv.ParseInt(f.Header.Get(bus.KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		m.First = time.UnixMilli(millis)
 	}
@@ -150,28 +157,46 @@ func (s *Side) message(f atleader.Found, role rolelease.Role, id string) (m role
 	return m, true, nil
 }
 
-func (s *Side) outcomes(ctx context.Context, mailbox string, read mailRead) error {
-	asks, ctx := errgroup.WithContext(ctx)
-	asks.SetLimit(atOnce)
-	for i := range read.messages {
-		asks.Go(func() error {
-			noted, err := s.outcome(ctx, read.messages[i].StoredID)
-			read.messages[i].Outcome = noted.outcome
-			return err
-		})
+func (s *Side) outcomesOf(ctx context.Context, mail []mailRead, sent []rolemove.Sent) (ended []string, err error) {
+	wanted := map[string]bool{}
+	for _, read := range mail {
+		for _, m := range read.messages {
+			wanted[m.StoredID] = true
+		}
+		for _, u := range read.unreadable {
+			wanted[u.StoredID] = true
+		}
 	}
-	for i := range read.unreadable {
-		asks.Go(func() error {
-			u := &read.unreadable[i]
-			noted, err := s.outcome(ctx, u.StoredID)
-			u.Ended = noted.outcome.EndedIn(mailbox)
-			if noted.outcome != nil && noted.outcome.Sent != nil {
-				u.ID, u.From = noted.outcome.Sent.DedupeKey, noted.outcome.Sent.From.Session
+	for _, name := range sent {
+		wanted[name.ID] = true
+	}
+	if err := s.noted.bringUp(ctx, wanted, s.outcome); err != nil {
+		return nil, err
+	}
+	byName := map[rolemove.Sent]bool{}
+	for _, read := range mail {
+		for i := range read.messages {
+			m := &read.messages[i]
+			if m.Outcome = s.noted.known[m.StoredID].outcome; m.Outcome.EndedIn(read.mailbox) {
+				byName[rolemove.Sent{Role: m.Role, ID: cmp.Or(m.Name, rolelease.CopyID(m.Record.From, m.ID, m.Role))}] = true
 			}
-			return err
-		})
+		}
+		for i := range read.unreadable {
+			u := &read.unreadable[i]
+			outcome := s.noted.known[u.StoredID].outcome
+			u.Ended = outcome.EndedIn(read.mailbox)
+			if outcome != nil && outcome.Sent != nil {
+				u.ID, u.From = outcome.Sent.DedupeKey, outcome.Sent.From.Session
+			}
+		}
 	}
-	return asks.Wait()
+	for _, name := range sent {
+		mailbox := mail[topology.RoleMailStreamOf(name.Role.Project, name.Role.Name)].mailbox
+		if byName[name] || s.noted.known[name.ID].outcome.EndedIn(mailbox) {
+			ended = append(ended, name.ID)
+		}
+	}
+	return ended, nil
 }
 
 type noted struct {
@@ -194,12 +219,16 @@ func (s *Side) outcome(ctx context.Context, id string) (noted, error) {
 	if err != nil {
 		return noted{}, fmt.Errorf("read the outcome of the copy %s: %w", id, err)
 	}
+	return notedIn(f), nil
+}
+
+func notedIn(f atleader.Found) noted {
 	found := noted{revision: f.Seq, at: f.At}
 	if deletion(f) {
-		return found, nil
+		return found
 	}
 	if said, err := rolelease.DecodeOutcome(f.Data); err == nil {
 		found.outcome = &said
 	}
-	return found, nil
+	return found
 }
