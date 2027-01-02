@@ -398,11 +398,17 @@ func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64
 // answer: it sends If-None-Match, so GitHub answers 304 Not Modified when nothing changed, which
 // costs none of the rate limit. A 304 is a status the caller reads, with an empty body, never an
 // error. An empty etag sends no If-None-Match header, which is an unconditional read.
-func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag string, limit int64) ([]byte, int, http.Header, error) {
+//
+// final is the path, without its query, of the last request that GitHub's redirects led to, and path's own where there was no
+// redirect: GitHub sends a read under a repository's old name on to /repositories/{id}. It stands beside an error too, and is a
+// whole URL where a redirect left the API.
+func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag string, limit int64) (body []byte, status int, header http.Header, final string, err error) {
 	if c == nil {
-		return nil, 0, nil, ErrNoAppKey
+		return nil, 0, nil, "", ErrNoAppKey
 	}
-	return c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
+	body, status, header, err = c.readREST(Unconditional(ctx), http.MethodGet, c.base+path, token,
+		restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true, final: &final})
+	return body, status, header, final, err
 }
 
 //carry:part graphql.go

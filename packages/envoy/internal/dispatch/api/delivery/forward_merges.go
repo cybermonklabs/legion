@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -61,6 +63,16 @@ func (s *Server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 		notRead("the conflict worker is not configured")
 		return
 	}
+	hidden, err := s.hidesRepository(r.Context(), owner+"/"+repo)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if hidden {
+		notRead("Dispatch could not obtain repository contents access: " +
+			githubapp.Reason(fmt.Errorf("%w on %s/%s", githubapp.ErrNoInstallation, owner, repo)))
+		return
+	}
 	token, _, err = s.Deps.GitHub.RepositoryContentsToken(r.Context(), owner, repo)
 	if err != nil {
 		notRead("Dispatch could not obtain repository contents access: " + githubapp.Reason(err))
@@ -97,6 +109,21 @@ func (s *Server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 	answer.BaseMergesOnly = got.BaseMergesOnly
 	answer.ConflictMerges = got.ConflictMerges
 	routing.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) hidesRepository(ctx context.Context, repository string) (bool, error) {
+	if s.Deps.GitHub == nil {
+		return false, nil
+	}
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return false, err
+	}
+	if missesProject, err := core.MissesProject(ctx, s.Deps.Store.Pool, viewer); err != nil || !missesProject {
+		return false, err
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	return delivery.HidesLinkedRepository(ctx, s.Deps.Store.Pool, repository, viewer.Sees)
 }
 
 func forwardMergeWorkerReason(reason string) string {

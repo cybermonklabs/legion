@@ -30,15 +30,17 @@ import (
 //     issue still names the key;
 //   - for the checks and the workflow runs of a commit that is, or was, the head of such pull requests
 //     alone, also where the head is stored under a name that the repository had before;
-//   - for a repository that only VAULT names, by an issue or as its default, also by a name that it had before
-//     and that HUB's issue names, which is answered before GitHub is asked, and where VAULT names it by
-//     another name than the asked one alone and nobody names the asked one.
+//   - for a repository that only VAULT names, by an issue or as its default, also under the name that it
+//     had before, to which GitHub answers with a redirect, and by one that HUB's issue names, which is
+//     answered before GitHub is asked, and where VAULT names it by another name than the asked one alone
+//     and nobody names the asked one.
 //
 // GitHub's own 404 comes instead for such a number under the name that its repository had before, and
-// for an issue under the number that it had before. It also comes in a repository that only VAULT names,
-// for a number that an issue of HUB's holds or links, where GitHub does not have the number or where only
-// GitHub's title names VAULT's key. A pull request of HUB's under another name of the repository than the asked
-// one opens no commit: neither where VAULT's has the commit under the asked name, nor in VAULT's repository.
+// for an issue under the number that it had before, where both members see the repository. It also comes
+// in a repository that only VAULT names, for a number that an issue of HUB's holds or links, where GitHub
+// does not have the number or where only GitHub's title names VAULT's key. A pull request of HUB's under
+// another name of the repository than the asked one opens no commit: neither where VAULT's has the commit
+// under the asked name, nor in VAULT's repository.
 //
 // Beside each stands what both members go on reading: a number that an issue of HUB's holds or links, in
 // VAULT's own repository too, also by the address of its files or of a comment, one that only begins a
@@ -156,7 +158,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	}
 	for _, kind := range []string{"pulls", "issues"} {
 		missing[proxyRead{number(oldWeb, kind, 801), ""}] = number(oldWeb, kind, 888)
-		missing[proxyRead{number(oldVault, kind, 901), ""}] = number(oldVault, kind, 888)
+		missing[proxyRead{number(oldVault, kind, 901), ""}] = number(none, kind, 901)
 		missing[proxyRead{number(vault, kind, 907), ""}] = number(web, kind, 888)
 		missing[proxyRead{number(vault, kind, 908), ""}] = number(web, kind, 888)
 		missing[proxyRead{number(burrow, kind, 901), ""}] = number(none, kind, 901)
@@ -184,7 +186,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	for _, commit := range []string{hiddenHead, hiddenFormer, strings.ToUpper(hiddenHead)} {
 		missing[proxyRead{runs(web, commit), ""}] = runs(web, proxyNoCommit)
 	}
-	for _, repo := range []string{vault, "Acme/Vault"} {
+	for _, repo := range []string{vault, "Acme/Vault", oldVault} {
 		for _, path := range []func(repo string) string{
 			func(repo string) string { return number(repo, "pulls", 901) }, func(repo string) string { return number(repo, "issues", 902) },
 			func(repo string) string { return number(repo, "pulls", 905) },
@@ -198,7 +200,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		{number(web, "issues", 809), ""}, {number(web, "issues", 805), ""}, {number(web, "pulls", 812), ""}, {number(web, "pulls", 819), ""}, {number(web, "issues", 819), ""}, {number(web, "pulls", 823), ""},
 		{checks(web, sharedHead), ""}, {checks(web, sharedFormer), ""}, {checks(web, noHead), ""}, {checks(web, looseHead), ""}, {runs(web, looseHead), ""}, {runs(web, sharedHead), ""}, {runs(web, noHead), ""},
 		{number(vault, "issues", 903), ""}, {number(vault, "pulls", 918), ""}, {number(vault, "issues", 919), ""}, {number(vault, "pulls", 904), ""}, {checks(vault, visibleHead), ""}, {runs(vault, visibleHead), ""},
-		{number(oldWeb, "pulls", 802), ""}, {number(oldWeb, "issues", 802), ""}, {number(oldVault, "issues", 903), ""},
+		{number(oldWeb, "pulls", 802), ""}, {number(oldWeb, "issues", 802), ""}, {number(oldVault, "issues", 903), ""}, {checks(oldVault, visibleHead), ""}, {runs(oldVault, visibleHead), ""},
 		{number(vault, "pulls", 906), ""}, {checks(vault, linkedHead), ""}, {runs(vault, linkedHead), ""},
 		{number("acme/lair", "pulls", 901), ""}, {number("acme/lair", "issues", 901), ""}, {"repos/acme/open/pulls/901", ""}, {checks("acme/open", noHead), ""}, {runs("acme/open", noHead), ""},
 	}
@@ -241,7 +243,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	setProxyVisibility(t, database, "VAULT", model.ProjectPrivate)
 	requireBefore("the listed member once VAULT is private", proxyListed, all)
 	requireBefore("the outsider once VAULT is private", proxyOutside, slices.Concat(open, gone))
-	named := regexp.MustCompile(`acme/(vault|burrow|warren|nest|drey|none)|no commit found for sha: [0-9a-f]+`)
+	named := regexp.MustCompile(`acme/(vault|old-vault|burrow|warren|nest|drey|none)|no commit found for sha: [0-9a-f]+`)
 	for read, answer := range answers(proxyOutside, hidden) {
 		twin := proxyRead{missing[read], ""}
 		if want := answers(proxyOutside, []proxyRead{twin})[twin]; named.ReplaceAllString(strings.ToLower(answer), "") != named.ReplaceAllString(strings.ToLower(want), "") {
