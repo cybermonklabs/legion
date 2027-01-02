@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+set +x
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
 note() { printf '  %s\n' "$*"; }
@@ -60,6 +61,7 @@ cleanup() {
     echo "could not remove the run's work directory $work" >&2
     kept=1
   fi
+  printf 'first-message-pod-kind: cleanup status=%s\n' "$kept"
   [ "$kept" -eq 0 ] || [ "$status" -ne 0 ] || status=1
   exit "$status"
 }

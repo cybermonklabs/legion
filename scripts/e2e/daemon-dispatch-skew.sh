@@ -14,7 +14,7 @@ step() {
 }
 # shellcheck disable=SC2329 # invoked by the EXIT trap
 cleanup() {
-  local status=$? tree listed leaked scan removed=false
+  local status=$? cleanup_status=0 tree listed leaked scan removed=false
   trap - EXIT
   trap '' INT TERM HUP
   step cleanup-start
@@ -22,6 +22,7 @@ cleanup() {
     TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 5 90 "$skew_postgres" remove --name "$pg" \
       --evidence "$pg_evidence" --private "$pg_private" || {
       echo "daemon-dispatch-skew: could not remove the container $pg" >&2
+      cleanup_status=1
       [ "$status" -ne 0 ] || status=3
     }
     step pg-removed
@@ -29,15 +30,18 @@ cleanup() {
   for tree in "${worktrees[@]}"; do
     if ! listed=$(git -C "$root" worktree list --porcelain); then
       echo "daemon-dispatch-skew: UNKNOWN: could not read the worktree registry of $root, so cannot tell whether $tree is still registered" >&2
+      cleanup_status=1
       [ "$status" -ne 0 ] || status=3
     elif grep -Fxq "worktree $tree" <<<"$listed"; then
       removed=true
       git -C "$root" worktree remove --force "$tree" || {
         echo "daemon-dispatch-skew: could not remove the worktree $tree" >&2
+        cleanup_status=1
         [ "$status" -ne 0 ] || status=3
       }
     elif [ -e "$tree" ]; then
       echo "daemon-dispatch-skew: $tree exists but git lists no worktree there" >&2
+      cleanup_status=1
       [ "$status" -ne 0 ] || status=3
     fi
   done
@@ -47,17 +51,21 @@ cleanup() {
     leaked=$(grep -rlF -f "$work/password" -- "$out" 2>/dev/null) || scan=$?
     if [ -n "$leaked" ]; then
       echo "daemon-dispatch-skew: the generated database password is in $(paste -sd ' ' <<<"$leaked")" >&2
+      cleanup_status=1
       status=3
     elif [ "$scan" -gt 1 ]; then
       echo "daemon-dispatch-skew: UNKNOWN: could not scan --out for the generated database password (grep exited $scan)" >&2
+      cleanup_status=1
       status=3
     fi
   fi
   if [ -n "$work" ] && ! rm -rf -- "$work"; then
     echo "daemon-dispatch-skew: could not remove the scratch directory $work" >&2
+    cleanup_status=1
     [ "$status" -ne 0 ] || status=3
   fi
   step cleanup-done
+  printf 'daemon-dispatch-skew: cleanup status=%s\n' "$cleanup_status"
   if [ "$verdict_printed" = false ] || [ "$status" -gt 1 ]; then
     [ "$status" != 0 ] || status=3
     echo "SKEW FAIL (exit $status)"
@@ -385,7 +393,7 @@ connections=$(pg_query 'show max_connections') || {
   redact <"$work/psql.stderr" >&2 || true
   die "$address:5432, $pg's address on Docker's bridge network, could not be reached from this process (above): the tests reach Postgres there, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine; run in a build Job with --job otherwise"
 }
-[ "$connections" = 1039 ] || die "$pg allows $connections connections, want 1039"
+[ "$connections" = 1039 ] || die "$pg allows $(psql_value "$connections") connections, want 1039"
 echo "postgres $pg on $address:5432, max_connections $connections"
 shown_dsn=${dsn/":$password@"/"@"}
 [[ $shown_dsn != *"$password"* ]] || die 'could not redact the test DSN'

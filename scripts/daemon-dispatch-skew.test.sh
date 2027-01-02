@@ -63,7 +63,8 @@ case $name in
       shift
     done
     case $sql in
-      'show max_connections') echo 1039 ;;
+      'show max_connections')
+        if [ "$FIXTURE_MODE" = connections-password ]; then printf '%s\n' "$PGPASSWORD"; else echo 1039; fi ;;
       'select pg_current_wal_lsn()')
         case $FIXTURE_MODE in
           wal-unreadable) echo 'ERROR:  fixture: permission denied for function pg_current_wal_lsn' >&2; exit 1 ;;
@@ -392,6 +393,7 @@ check "$case_name: gives the Postgres password in the file postgres.env, which o
 check "$case_name: turns Testcontainers' reaper off for the start and the removal, whatever its caller set" "$(is "$(cat "$case_dir/reaper.start" "$case_dir/reaper.remove" 2>/dev/null | paste -sd ' ')" 'true true')"
 check "$case_name: keeps the Postgres evidence under --out and the private files in its scratch directory" "$(contains "$(arg_after --evidence) $(arg_after --private)" "^$case_dir/out/postgres $case_dir/tmp/daemon-dispatch-skew\.[A-Za-z0-9]\{8\}/postgres-private$")"
 check "$case_name: removes the container it started" "$(is "$(grep -cxF -- "$(arg_after --name)" "$case_dir/skew-postgres.args")" 2)"
+check "$case_name: reports completed cleanup" "$(is "$(said 'daemon-dispatch-skew: cleanup status=0')" 1)"
 password=$(case_password)
 first_password=$password
 check "$case_name: generates a password of 32 hexadecimal digits" "$(is "$(grep -Ec '^[0-9a-f]{32}$' <<<"$password")" 1)"
@@ -490,6 +492,7 @@ mode=leak
 case_name='a failed test that prints its database URL'
 run --daemon-ref historical --dispatch-ref current --group 2
 expect_status 1
+check "$case_name: reports completed cleanup despite the failed test" "$(is "$(said 'daemon-dispatch-skew: cleanup status=0')" 1)"
 password=$(case_password)
 check "$case_name: keeps the failure details" "$(contains "$output" 'fixture failure details')"
 r='\[redacted\]'
@@ -499,6 +502,14 @@ check "$case_name: prints no copy of the password" "$(is "$(grep -cF -e "${passw
 check "$case_name: writes no copy of the password under --out" "$(is "$(holds "${password:-no password}" "$case_dir/out")" 0)"
 check "$case_name: generated a password to look for" "$(is "$(grep -Ec '^[0-9a-f]{32}$' <<<"$password")" 1)"
 argv_clean
+
+mode=connections-password
+case_name='the max_connections query returns the database password'
+run --daemon-ref historical --dispatch-ref current --group 2
+expect_status 3
+password=$(case_password)
+check "$case_name: prints the rejected value with its password redacted" "$(contains "$output" 'allows \[redacted\] connections, want 1039')"
+check "$case_name: prints no copy of the password" "$(is "$(grep -cF -e "${password:-no password}" <<<"$output" || true)" 0)"
 
 mode=leak-file
 case_name='a file under --out that holds the password'

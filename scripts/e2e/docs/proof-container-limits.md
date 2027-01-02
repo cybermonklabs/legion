@@ -8,6 +8,7 @@ The host-records preflight selects both Pi and Claude and stops before cluster c
 
 Use an isolated Linux amd64 host with a Docker socket, bridge access from the host, and a filesystem visible to Docker for bind mounts.
 The kind rig also needs Docker support for privileged containers.
+Run the observer with Python 3.11 or later.
 Install the tools and checkout dependencies listed in [first-message-pod-kind.md](first-message-pod-kind.md) and [host-records-pod-kind.md](host-records-pod-kind.md).
 Put scratch space outside the checkout.
 
@@ -24,7 +25,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/e2e/proof_container_limits.py \
 Use `--phase skew` to run the PostgreSQL arms without a worker image, `--phase preflight` for the image reads, or `--phase first-message` for the kind arms.
 For a split build, pass `--skew-helper` for `skew-postgres` built at the proof commit, and pass the pinned artifacts together via `--skew-test-binary` and `--skew-dispatch-dir`.
 The latter directory holds `dispatch` built with `-tags testhooks` from the selected Dispatch commit.
-Keep `daemon.commit`, a file containing the full daemon commit from the binary's build, beside the daemon test binary.
+Keep `daemon.commit` and `SHA256SUMS` from the build beside the daemon test binary.
+The runner checks the recorded commit and the binary's SHA-256 before using it.
 
 The Docker observer inspects the short-lived containers between creation and start, then checks that their IDs disappeared.
 The first-message arms plant a file with a different owner, check that the cleanup container changes its owner, and check that the enclosing script removes the scratch directory and its credential files.

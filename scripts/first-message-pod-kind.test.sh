@@ -387,6 +387,7 @@ part_full() {
   pg=$(pg_name)
   total=$(lines "$fx/docker.log" '.')
   check "full run: passes" "$(is "$status" 0)"
+  check "full run: reports completed cleanup" "$(is "$(lines "$fx/out" '^first-message-pod-kind: cleanup status=0$')" 1)"
   check "full run: PostgreSQL was named first-message-pod-pg-<pid>" "$(contains "$pg" '^first-message-pod-pg-[0-9][0-9]*$')"
   if [ "$total" -eq 0 ]; then echo "UNKNOWN: no docker call was logged in $fx/docker.log"; fi
   check "full run: Docker was called" "$([ "$total" -gt 0 ] && echo true || echo false)"
@@ -457,6 +458,7 @@ part_credentials_kept_work() {
   run_case
   left=$(work_dirs)
   check "work directory that cannot be removed: the run fails" "$(is "$status" 1)"
+  check "work directory that cannot be removed: reports failed cleanup" "$(is "$(lines "$fx/out" '^first-message-pod-kind: cleanup status=1$')" 1)"
   check "work directory that cannot be removed: named" "$(contains "$(<"$fx/err")" "could not remove the run's work directory")"
   check "work directory that cannot be removed: it is still there" "$([ -n "$left" ] && [ -d "$left" ] && echo true || echo false)"
   check "work directory that cannot be removed: no credential file is left in it" \

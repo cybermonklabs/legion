@@ -2,6 +2,7 @@
 """Observe the Docker containers created by the Legion end-to-end scripts."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -52,6 +53,28 @@ def check_image(commit, revision, image_id):
     require(commit == revision, "image source revision does not match the checkout")
     require(re.fullmatch(DIGEST, image_id), "image inspection has no immutable image ID")
 
+def check_legion_version(version, commit):
+    lines = version.splitlines()
+    require(lines and lines[0] == f"legion (devel) commit {commit}",
+            "the Legion version does not match the worker build")
+
+
+def check_daemon_binary(binary, commit):
+    require(binary.with_name("daemon.commit").read_text().strip() == commit,
+            "the daemon test binary's build record does not name the pinned revision")
+    pattern = rf"^([0-9a-f]{{64}})  {re.escape(binary.name)}$"
+    hashes = re.findall(pattern, binary.with_name("SHA256SUMS").read_text(), re.MULTILINE)
+    with binary.open("rb") as file:
+        actual = hashlib.file_digest(file, "sha256").hexdigest()
+    require(hashes == [actual], "the daemon test binary does not match its build hash")
+
+
+def check_cleanup_status(log, script):
+    prefix = f"{script}: cleanup status="
+    require([line for line in log.splitlines() if line.startswith(prefix)] == [prefix + "0"],
+            f"{script}: cleanup did not complete")
+
+
 
 def check_reads(observed):
     require(sorted(observed) == sorted(READ_COMMANDS.values()), "did not observe all six distinct image reads")
@@ -71,19 +94,22 @@ def check_test(output, name):
     require(events == [f"=== RUN   {name}", f"--- PASS: {name} ("], f"{name}: no ordered passing terminal result")
 
 
-def command(args, env=None, *, capture_stderr=False):
-    return subprocess.run(args, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
+def command(args, env=None, *, capture_stderr=False, timeout=None):
+    return subprocess.run(args, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, timeout=timeout,
                           stderr=subprocess.STDOUT if capture_stderr else subprocess.DEVNULL, check=False)
 
 
-def output(args, description, env=None):
-    result = command(args, env)
+def output(args, description, env=None, *, timeout=None):
+    try:
+        result = command(args, env, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise Failure(f"{description}: timed out") from error
     require(result.returncode == 0, f"{description}: exit {result.returncode}")
     return result.stdout.rstrip("\n")
 
 
 def docker_read(docker, *args, env=None):
-    return output([docker, *args], "Docker " + args[0], env)
+    return output([docker, *args], "Docker " + args[0], env, timeout=60)
 
 
 def option(args, flag):
@@ -249,6 +275,7 @@ def skew_arm(args, env, arm, positive):
                              run, env, expected=0 if positive else 1,
                              diagnostic=None if positive else "SUMMARY UNKNOWN: no test reported a result")
     check_sanitized(log)
+    check_cleanup_status(log, "daemon-dispatch-skew")
     for line in (f"daemon   {args.daemon_ref} = {args.daemon_ref}",
                  f"dispatch {args.dispatch_ref} = {args.dispatch_ref}"):
         require(line in log.splitlines(), "local skew did not record both pinned revisions")
@@ -351,6 +378,7 @@ def run(args):
             env.update(LIMITS_IMAGE=args.image, LEGION_E2E_IMAGE=args.image)
         for key in ("DOCKER_CONTEXT", "LEGION_E2E_LOCAL_IMAGE", "HOST_RECORDS_VALIDATE_ONLY", "GOFLAGS",
                     "LEGION_E2E_RACE", "DAEMON_DISPATCH_SKEW_PG_PREFIX", "SKEW_ARM_EVIDENCE",
+                    "BASH_ENV", "SHELLOPTS",
                     "SKEW_ARM_PRIVATE", "SKEW_POSTGRES", "SKEW_PG_TAG"):
             env.pop(key, None)
         shim = tmp / "bin"
@@ -381,8 +409,7 @@ def run(args):
             require(f"\tbuild\tvcs.revision={args.commit}" in build.splitlines() and
                     "\tbuild\tvcs.modified=false" in build.splitlines(), "the skew helper was not built from the proof commit")
             if args.skew_test_binary:
-                require((args.skew_test_binary.parent / "daemon.commit").read_text().strip() == args.daemon_ref,
-                        "the daemon test binary's build record does not name the pinned revision")
+                check_daemon_binary(args.skew_test_binary, args.daemon_ref)
                 dispatch_binary = args.skew_dispatch_dir / "dispatch"
                 build = output(["go", "version", "-m", dispatch_binary], "read Dispatch build identity", env)
                 require(f"\tbuild\tvcs.revision={args.dispatch_ref}" in build.splitlines() and
@@ -429,6 +456,7 @@ def first_message(args, docker, path, env, failure):
         password = password_path.read_text()
         require(re.fullmatch(r"[0-9a-f]{32}", password), "first-message credential observation was missing")
         check_sanitized(log, password)
+        check_cleanup_status(log, "first-message-pod-kind")
         for file in evidence.rglob("*"):
             if file.is_file() and not file.is_symlink():
                 check_sanitized(file.read_text(errors="replace"), password)
@@ -472,11 +500,13 @@ def preflight(args, arm, docker, image_id):
     receipt = (images / "preflight.txt").read_text().splitlines()
     require(f"image_id={image_id}" in receipt and f"commit={args.commit}" in receipt and "hosts=claude,pi" in receipt,
             "preflight did not confirm both host pins from the proof image")
+    legion = (images / "version.txt").read_text().strip()
+    check_legion_version(legion, args.commit)
     manifest = json.loads((images / "claude-code-package.json").read_text())
     lock = json.loads((images / "claude-code-package-lock.json").read_text())
     claude_package = "@anthropic-ai/claude-code"
     values = {
-        "legion": (images / "version.txt").read_text().strip(),
+        "legion": legion,
         "claude_package": manifest["dependencies"][claude_package],
         "claude_lock": lock["packages"]["node_modules/" + claude_package]["version"],
         "claude_plugin": (images / "claude-envoy-dist-build-commit").read_text().strip(),

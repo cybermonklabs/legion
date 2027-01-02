@@ -16,6 +16,9 @@ from proof_container_limits import (
     check_removed,
     check_sanitized,
     check_test,
+    check_cleanup_status,
+    check_daemon_binary,
+    check_legion_version,
 )
 
 PRE_LIMITS = "a36b15a51102e8f934ec429abef365979e0aa263"
@@ -189,6 +192,35 @@ class ProofControls(unittest.TestCase):
                        start + passed + f"--- FAIL: {name} (0.00s)\n"):
             with self.subTest(output=output), self.assertRaisesRegex(Failure, "terminal"):
                 check_test(output, name)
+
+
+    def test_a_failed_cleanup_cannot_be_hidden_by_a_failed_driver(self):
+        check_cleanup_status("driver exited 27\nfirst-message-pod-kind: cleanup status=0\n",
+                             "first-message-pod-kind")
+        for status in ("", "first-message-pod-kind: cleanup status=1\n",
+                       "first-message-pod-kind: cleanup status=0\nfirst-message-pod-kind: cleanup status=1\n"):
+            with self.subTest(status=status), self.assertRaisesRegex(Failure, "cleanup did not complete"):
+                check_cleanup_status("driver exited 27\n" + status, "first-message-pod-kind")
+
+    def test_revision_receipt_cannot_authorize_a_replaced_daemon_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "daemon.test"
+            path.write_bytes(b"hello")
+            revision = "1" * 40
+            path.with_name("daemon.commit").write_text(revision + "\n")
+            path.with_name("SHA256SUMS").write_text(
+                "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824  daemon.test\n"
+            )
+            check_daemon_binary(path, revision)
+            path.write_bytes(b"other")
+            with self.assertRaisesRegex(Failure, "build hash"):
+                check_daemon_binary(path, revision)
+
+    def test_right_revision_with_wrong_legion_version_is_refused(self):
+        revision = "1" * 40
+        check_legion_version(f"legion (devel) commit {revision}\n", revision)
+        with self.assertRaisesRegex(Failure, "Legion version"):
+            check_legion_version(f"legion 99.99.99 commit {revision}\n", revision)
 
 
 if __name__ == "__main__":
