@@ -1,0 +1,21 @@
+package going
+
+import "sync"
+
+// THROWAWAY: the planted leak of the memory run's control (INFRA-1588, c28). Each created run keeps
+// 512 KiB that nothing frees, so a reading by c28's method must name soakControlKeep. Never committed.
+var (
+	soakControlMu   sync.Mutex
+	soakControlKept [][]byte
+)
+
+//go:noinline
+func soakControlKeep() {
+	kept := make([]byte, 512<<10)
+	for i := range kept {
+		kept[i] = byte(i)
+	}
+	soakControlMu.Lock()
+	soakControlKept = append(soakControlKept, kept)
+	soakControlMu.Unlock()
+}
