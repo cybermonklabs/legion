@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/nativeclient"
 )
 
-const changedElsewhere = "changed_elsewhere"
-
 var notFollowedSince = map[string]string{
 	native.SessionTopicReasonNotATopic:            "this is not written as a topic",
 	native.SessionTopicReasonPrivateLane:          "this is mail to single agents or roles, or Envoy's own, and nobody else gets it",
@@ -79,7 +77,9 @@ func CheckTopics(topics []string) error {
 }
 
 func (l *topicList) names(subject string) bool {
-	return slices.ContainsFunc(l.wants, func(topic string) bool { return contracts.FilterCovers(topic, subject) })
+	return slices.ContainsFunc(l.wants, func(topic string) bool {
+		return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return contracts.FilterCovers(form, subject) })
+	})
 }
 
 func (l *topicList) change(topic string, ends bool) nativeclient.TopicChange {
@@ -118,7 +118,7 @@ func (l *topicList) takes(n nativeclient.SessionNews) {
 		}
 	}
 	for _, off := range n.TakenOff {
-		if off.Reason != changedElsewhere {
+		if off.Reason != nativeclient.ChangedElsewhere {
 			l.not[off.Topic] = wordsFor(notFollowedSince, off.Reason)
 		}
 	}
@@ -133,8 +133,10 @@ func (l *topicList) takes(n nativeclient.SessionNews) {
 		}
 		maps.DeleteFunc(l.stays, func(topic string, _ bool) bool { return !slices.Contains(l.followed, topic) })
 	}
+	elsewhere := slices.Concat(n.TakenOff, n.TakenOn)
 	for _, c := range answered {
 		switch isFollowed := slices.Contains(l.followed, c.Topic); {
+		case slices.Contains(elsewhere, nativeclient.TopicNotice{Topic: c.Topic, Reason: nativeclient.ChangedElsewhere}):
 		case c.Ends && isFollowed:
 			l.stays[c.Topic] = true
 		case !c.Ends && !isFollowed && l.not[c.Topic] == "":

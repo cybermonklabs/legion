@@ -120,6 +120,22 @@ func TestHost_AMessageIsHandledOnlyAfterTheProgramsWord(t *testing.T) {
 	})
 }
 
+func TestHost_AChangeOfTheListWaitsForNoTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes, team)
+		synctest.Wait()
+		var ids []string
+		l.host.WholeList(t.Context(), func(changes []nativeclient.TopicChange, _ bool, _ error) { _, ids = saysOf(changes) })
+		synctest.Wait()
+		if len(ids) != 2 {
+			t.Errorf("the library gets %q for the whole list at once, want 2 changes", ids)
+		}
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: listOf(pushes, team, dropped), Answered: ids}, func(error) {})
+		synctest.Wait()
+		wantsChanges(t, "at once", l.changes, "end "+dropped)
+	})
+}
+
 func TestHost_AMessageForTheRecordAloneDoesNotReachTheProgram(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)

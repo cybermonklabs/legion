@@ -588,7 +588,10 @@ The six share one module, which pins their dependency versions, and one image; t
   It keeps nothing on a disk, and confirms a message or a gap to Envoy only once the program has answered its POST with a 2xx status.
   Of two copies of one program only the one that started last works, as the read service's answers to their heartbeats say.
   The older one confirms nothing and leaves the list of topics alone, since both share one place and one list: what it confirms never reaches the newer one.
-  Without an answer a copy hands on only messages of its own topics, so a read service that is away holds up no message that the program asked for.
+  It goes on once it hears that the newer one has ended, and ends after ten minutes, also while the read service is away.
+  A copy that has heard of no newer one hands on messages of its own topics without an answer.
+  A gap or a message of another topic waits for an answer, and holds up what stands behind it.
+  An end of a topic that the older copy sent just before the newer one started can reach the list after the newer one's: the newer one follows the topic again by itself, and no gap names the messages in between.
   It makes no consumer of its own on the log: a private project's messages stand on the same topics as all others, and NATS checks a denied topic when a message is sent live and not when a consumer hands out a stored one.
   It is a program of its own beside `envoy`, since `envoy topic follow` already means an agent's own topics.
 

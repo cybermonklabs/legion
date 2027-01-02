@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,7 +23,10 @@ func mailOn(topic, id string) nativeclient.Item {
 }
 
 func TestNewerCopy_WhatACopyHandsOnAfterEachWord(t *testing.T) {
-	const ownPush, other = "notifications.github.acme.app.push", "notifications.team.old"
+	const (
+		ownPush, other  = "notifications.github.acme.app.push", "notifications.team.old"
+		issue, newsOfIt = "notifications.dispatch.issue.ACME-1.>", "notifications.dispatch.issue.ACME.ACME-1.comment.created"
+	)
 	for name, run := range map[string]struct {
 		isNewer, isFresh bool
 		own, others      []string
@@ -45,9 +49,10 @@ func TestNewerCopy_WhatACopyHandsOnAfterEachWord(t *testing.T) {
 				"a gap in the mail, which has no topic":  {nativeclient.Item{Mail: &nativeclient.SessionItem{Gap: &nativeclient.SessionGap{}}}, 0, run.others},
 				"a message that is given a second time":  {again(mailOn(ownPush, "e-1")), 10 * time.Second, run.own},
 				"a message of a topic below the own one": {mailOn(ownPush+".main.extra", "e-1"), 10 * time.Second, run.own},
+				"a message of an own topic's newer form": {mailOn(newsOfIt, "e-1"), 10 * time.Second, run.own},
 			} {
 				synctest.Test(t, func(t *testing.T) {
-					l := newLibrary(t, pushes)
+					l := newLibrary(t, pushes, issue)
 					synctest.Wait()
 					var asked []time.Duration
 					l.mu.Lock()
@@ -209,6 +214,48 @@ func TestNewerCopy_AStopWaitsForNoWord(t *testing.T) {
 	})
 }
 
+func TestNewerCopy_AStopIsNoEndOfTheNewerOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var lines []string
+		asked := 0
+		n := newNewerCopy(clock.Real(), func(line string) { lines = append(lines, line) }, func(error) {}, func(ctx context.Context, _ time.Duration) (bool, bool) {
+			if asked++; asked == 1 {
+				return true, true
+			}
+			<-ctx.Done()
+			return false, false
+		})
+		ctx, stop := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, stop)
+		n.watches(ctx)
+		if asked != 2 || len(lines) != 1 || !strings.Contains(lines[0], "a newer copy of this program runs") {
+			t.Errorf("after %d questions the older copy says %q at its stop, want that a newer one runs and no more", asked, lines)
+		}
+	})
+}
+
+func TestNewerCopy_AnOlderCopyWithoutMailHearsOfTheNewerOnesEndAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		synctest.Wait()
+		l.says(true, true)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		stillRuns := true
+		l.mu.Lock()
+		l.word = func(maxAge time.Duration) (bool, bool) {
+			stillRuns = stillRuns && maxAge == beatsWithin
+			return stillRuns, true
+		}
+		l.mu.Unlock()
+		time.Sleep(askedEvery)
+		synctest.Wait()
+		if l.said("has ended, so this one goes on") != 1 {
+			t.Errorf("the older copy says %q, and its last heartbeat is no fresh word", l.lines)
+		}
+	})
+}
+
 func TestNewerCopy_AnOlderCopyLeavesTheListToTheNewerOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes, team, agents)
@@ -223,7 +270,7 @@ func TestNewerCopy_AnOlderCopyLeavesTheListToTheNewerOne(t *testing.T) {
 		l.says(true, true)
 		saves(nativeclient.SessionNews{
 			List:     listOf(pushes, dropped),
-			TakenOff: []nativeclient.TopicNotice{{Topic: team, Reason: changedElsewhere}}, TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: changedElsewhere}},
+			TakenOff: []nativeclient.TopicNotice{{Topic: team, Reason: nativeclient.ChangedElsewhere}}, TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: nativeclient.ChangedElsewhere}},
 		})
 		time.Sleep(time.Minute)
 		l.says(true, false)

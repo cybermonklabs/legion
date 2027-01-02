@@ -168,6 +168,34 @@ func TestTopicList_ATopicWithoutAnyAnswerIsNamed(t *testing.T) {
 	wantsChanges(t, "when such a topic has gone and comes again", takes(l, nativeclient.SessionNews{List: listOf(pushes, dropped)}), "end "+dropped)
 }
 
+func TestTopicList_AChangeBeforeTheWholeListIsWaitedForNoMore(t *testing.T) {
+	t.Parallel()
+	l := newTopicList([]string{pushes, team})
+	l.whole()
+	_, ids := saysOf(l.whole())
+	l.takes(nativeclient.SessionNews{List: listOf(pushes, team), Answered: ids})
+	if !l.isSettled() {
+		t.Error("the list is not settled, though Envoy has answered each change of the newest whole list")
+	}
+}
+
+func TestTopicList_ATopicThatAnotherCopyChangedBeforeTheAnswerIsChangedAgain(t *testing.T) {
+	t.Parallel()
+	elsewhere := func(topic string) []nativeclient.TopicNotice {
+		return []nativeclient.TopicNotice{{Topic: topic, Reason: nativeclient.ChangedElsewhere}}
+	}
+	l := newTopicList([]string{pushes, team})
+	_, ids := saysOf(l.whole())
+	ids = wantsChanges(t, "once another copy has ended a topic that Envoy had taken", takes(l, nativeclient.SessionNews{
+		List: listOf(pushes, dropped), Answered: ids, TakenOff: elsewhere(team), TakenOn: elsewhere(dropped),
+	}), "follow "+team, "end "+dropped)
+	ids = wantsChanges(t, "once another copy has followed a topic that Envoy had ended", takes(l, nativeclient.SessionNews{
+		List: listOf(pushes, team, dropped), Answered: ids, TakenOn: elsewhere(dropped),
+	}), "end "+dropped)
+	wantsChanges(t, "once the list is its own", takes(l, nativeclient.SessionNews{List: listOf(pushes, team), Answered: ids}))
+	wantsReport(t, "once the list is its own", l, []string{pushes, team}, nil)
+}
+
 func TestTopicList_ARefusedTopicThatIsFollowedLaterIsRefusedNoMore(t *testing.T) {
 	t.Parallel()
 	l := newTopicList([]string{pushes, team})
@@ -177,7 +205,7 @@ func TestTopicList_ARefusedTopicThatIsFollowedLaterIsRefusedNoMore(t *testing.T)
 	l.takes(nativeclient.SessionNews{List: listOf(pushes, team)})
 	wantsReport(t, "once the topic is followed", l, []string{pushes, team}, nil)
 	wantsChanges(t, "once another copy has ended it", takes(l, nativeclient.SessionNews{
-		List: listOf(pushes), TakenOff: []nativeclient.TopicNotice{{Topic: team, Reason: changedElsewhere}},
+		List: listOf(pushes), TakenOff: []nativeclient.TopicNotice{{Topic: team, Reason: nativeclient.ChangedElsewhere}},
 	}), "follow "+team)
 }
 

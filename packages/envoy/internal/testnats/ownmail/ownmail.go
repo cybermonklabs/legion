@@ -67,7 +67,7 @@ func CreateStores(t testing.TB, admin *nats.Conn, private string) {
 }
 
 // CompareLists writes what the read service stores once it has compared every session's list with fan-out's, and before
-// which it says of no message that it was handled. Fan-out runs before.
+// which it says of no message that it was handled. Fan-out's record of the log's loss is in the store before.
 func CompareLists(t testing.TB, admin *nats.Conn) {
 	t.Helper()
 	js, err := admin.JetStream(testnats.MaxWait(t))

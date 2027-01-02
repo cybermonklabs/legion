@@ -9,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -22,37 +21,15 @@ import (
 //
 // ctx alone does not bound it, for the reason that ReadSession gives.
 func NewerProcess(ctx context.Context, js jetstream.JetStream, sid, own string, since time.Time) (string, error) {
-	op := "read the newer processes of " + sid
-	ctx, cancel := withinDefault(bus.ShareLeaderAsks(ctx), js)
-	defer cancel()
-	conn := js.Conn()
-	before := conn.LastError()
-	prefix := apiPrefix(js.Options())
-	info := prefix + "STREAM.INFO." + presenceStream
-	legacy, err := bus.JetStreamOn(conn, nats.APIPrefix(prefix))
-	if err != nil {
-		return "", failure(op, err, nil, nil)
-	}
-	for unread := ""; ; {
-		subjects, _, err := processSubjects(ctx, conn, info, keyPrefix+sid+".*")
-		if err != nil {
-			return "", failure(op, err, conn, before, info)
-		}
-		if slices.Contains(subjects, unread) {
-			return "", listedUnread(op, unread)
-		}
-		id, missing, err := newestOf(ctx, legacy, subjects, own, since)
-		if err != nil {
-			return "", failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
-		}
-		if missing == "" {
-			return id, nil
-		}
-		unread = missing
-	}
+	newest := ""
+	err := eachListing(ctx, js, sid, "read the newer processes of "+sid, func(ctx context.Context, legacy nats.JetStreamContext, subjects []string, _ uint64) (unread []string, again bool, err error) {
+		newest, unread, err = newestOf(ctx, legacy, subjects, own, since)
+		return unread, false, err
+	})
+	return newest, err
 }
 
-func newestOf(ctx context.Context, legacy nats.JetStreamContext, subjects []string, own string, since time.Time) (id, missing string, err error) {
+func newestOf(ctx context.Context, legacy nats.JetStreamContext, subjects []string, own string, since time.Time) (id string, unread []string, err error) {
 	ids := map[string]string{}
 	var newer []string
 	for _, subject := range subjects {
@@ -65,16 +42,16 @@ func newestOf(ctx context.Context, legacy nats.JetStreamContext, subjects []stri
 	for some := range slices.Chunk(newer, leaderGetsInFlight) {
 		messages, err := leaderMessages(ctx, legacy, some)
 		if err != nil {
-			return "", "", err
+			return "", nil, err
 		}
 		for i, message := range messages {
 			if message == nil {
-				return "", some[i], nil
+				return "", some[i : i+1], nil
 			}
 			if entry, ok := entryOf(message); ok && !entry.StoredAt.Before(since) {
-				return entry.ClientInstanceID, "", nil
+				return entry.ClientInstanceID, nil, nil
 			}
 		}
 	}
-	return "", "", nil
+	return "", nil, nil
 }

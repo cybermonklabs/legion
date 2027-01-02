@@ -7,10 +7,12 @@
 //
 // It holds no rule on topics: what Envoy answers says which of them count.
 //
-// One copy of a program does the work at a time: the one that started last. An older one hears of it from Envoy, asks
-// before each POST and before each change of the list, and stands back while the newer one runs. What the older one
-// confirmed would never reach the newer one. So without a fresh word of Envoy a copy hands on only messages of its own
-// topics, and leaves the list as it is.
+// One copy of a program does the work at a time: the one that started last. Each asks Envoy for a newer one before each
+// POST and before each change of the list, since what an older copy confirmed would never reach the newer one. A copy
+// that has heard of a newer one hands on nothing until it hears that the newer one has ended, and ends itself after ten
+// minutes, also while Envoy is silent. A copy that has heard of none hands on messages of its own topics without a fresh
+// word of Envoy. A gap, a message of another topic and a change of the list wait for that word, and so does each message
+// that stands behind such a gap or message.
 //
 // A program's rights name no project, so today the library never says to it that a project is gone
 // (nativeclient.WordProjectGone) or that mail of one can be missing (nativeclient.SessionNews.Missing). The host answers
@@ -98,6 +100,8 @@ func CheckAddress(to string) error {
 // Run follows the topics until ctx ends, and then returns nil. It gives back what the program has not taken before it
 // returns.
 //
+// The copy's id is made before the first sign-in, which can wait for long: the id says which of two copies started last.
+//
 // It tells Envoy that the program was never moved from an old path: a program has none, and Envoy serves no session that
 // leaves this out.
 func Run(ctx context.Context, s Settings) error {
@@ -105,6 +109,7 @@ func Run(ctx context.Context, s Settings) error {
 	if err := errors.Join(CheckAddress(s.To), CheckTopics(s.Topics)); err != nil {
 		return err
 	}
+	instance := uuid.Must(uuid.NewV7()).String()
 	f := &follower{Settings: s}
 	first, err := f.firstSignIn(ctx)
 	if err != nil {
@@ -131,7 +136,6 @@ func Run(ctx context.Context, s Settings) error {
 		session: func() sessionOf { <-started; return session },
 		newer:   newer, clock: s.Clock, isDue: make(chan struct{}, 1),
 	}
-	instance := uuid.Must(uuid.NewV7()).String()
 	session, err = nativeclient.Start(nativeclient.Config{
 		Session: f.program, ClientInstanceID: instance, Host: h, Rights: rights, Dial: f.dial, Clock: s.Clock, Log: s.Log,
 		Presence: presence, Mail: &nativeclient.SessionMail{ListConfirmedAt: s.Clock.Now()}, NewerWanted: true,

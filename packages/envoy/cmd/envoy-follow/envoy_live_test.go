@@ -20,19 +20,18 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
-	"github.com/sjawhar/envoy/internal/testnats/ownmail"
+	"github.com/sjawhar/envoy/internal/testnats/ownmail/mailservices"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/testnatscallout"
@@ -67,26 +66,16 @@ func startEnvoy(t *testing.T) *envoy {
 	if e.js, err = e.admin.JetStream(testnats.MaxWait(t)); err != nil {
 		t.Fatal(err)
 	}
-	e.makesTheStores(t)
 	e.letsIn(t, keys)
-	e.startsFanOut(t)
-	ownmail.CompareLists(t, e.admin)
-	e.stopReading = e.startsTheReadService(t, clock.Real())
+	e.stopReading = mailservices.Start(t, e.services(t, clock.Real()), privateProject)
 	return e
 }
 
-func (e *envoy) makesTheStores(t *testing.T) {
+func (e *envoy) services(t *testing.T, c clock.Clock) mailservices.Settings {
 	t.Helper()
-	ownmail.CreateStores(t, e.admin, privateProject)
-	for _, reader := range topology.FanoutReaders() {
-		if _, err := e.js.AddConsumer(reader.Stream, &reader.Consumer.Config, nats.Context(testnats.Context(t))); err != nil {
-			t.Fatalf("make the reader %s of %s: %v", reader.Consumer.Config.Durable, reader.Stream, err)
-		}
-	}
-	oldMail := topology.CatchupOldMail().Config
-	if _, err := e.js.AddConsumer(native.MailboxStream, &oldMail, nats.Context(testnats.Context(t))); err != nil {
-		t.Fatalf("make the reader of old mail: %v", err)
-	}
+	_, fanOut := testnatscallout.ServiceToken(t, fanoutAccount, c.Now())
+	_, reads := testnatscallout.ServiceToken(t, readAccount, c.Now())
+	return mailservices.Settings{Servers: e.urls, Admin: e.admin, FanOutToken: fanOut, ReadToken: reads}
 }
 
 func accountOf(token string) (string, time.Time, time.Time, error) {
@@ -156,35 +145,6 @@ func logsWhenFailed(t *testing.T, who string, log fmt.Stringer) {
 	})
 }
 
-func (e *envoy) startsFanOut(t *testing.T) {
-	t.Helper()
-	_, token := testnatscallout.ServiceToken(t, fanoutAccount, time.Now())
-	log := &logtest.Buffer{}
-	logsWhenFailed(t, "fan-out", log)
-	values := service.Values{LogURLs: e.urls, TokenFile: token, QuietCopies: 1}
-	fanout := service.New(values, slog.New(slog.NewJSONHandler(log, nil)), clock.Real(), service.Copying(values))
-	ownmail.Run(t, "fan-out", fanout.Run, fanout.Handler())
-	for slice := range native.FanoutSlices {
-		key, err := native.FanoutPlaceKey(slice)
-		if err != nil {
-			t.Fatal(err)
-		}
-		testwait.Eventually(t, fmt.Sprintf("the first place of slice %d", slice), func() bool {
-			_, err := e.js.GetLastMsg("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+"."+key)
-			return err == nil
-		})
-	}
-}
-
-func (e *envoy) startsTheReadService(t *testing.T, c clock.Clock) (stop func()) {
-	t.Helper()
-	_, token := testnatscallout.ServiceToken(t, readAccount, c.Now())
-	log := &logtest.Buffer{}
-	logsWhenFailed(t, "the read service", log)
-	reads := catchup.New(catchup.Values{NATSURLs: e.urls, TokenFile: token, OldMailBytes: 1 << 30}, slog.New(slog.NewJSONHandler(log, nil)), c)
-	return ownmail.Run(t, "the read service", reads.Run, reads.Handler())
-}
-
 func (e *envoy) passes(t *testing.T, d time.Duration, program string, removed int) {
 	t.Helper()
 	e.stopReading()
@@ -208,7 +168,8 @@ func (e *envoy) passes(t *testing.T, d time.Duration, program string, removed in
 	if _, err := kvpublish.Update(testnats.Context(t), e.admin, synced, []byte(time.Now().Add(d).UTC().Format(time.RFC3339)), kept.Sequence); err != nil {
 		t.Fatal(err)
 	}
-	e.stopReading = e.startsTheReadService(t, clocktest.Ahead(clock.Real(), d))
+	later := clocktest.Ahead(clock.Real(), d)
+	e.stopReading = mailservices.Read(t, e.services(t, later), later)
 }
 
 func (e *envoy) mailOf(t *testing.T, program string) (numbers []uint64) {
@@ -260,6 +221,19 @@ func (e *envoy) changesOfTheList(t *testing.T, program string) uint64 {
 		t.Fatal(err)
 	}
 	return info.State.Subjects[subject]
+}
+
+func (e *envoy) listOf(t *testing.T, program string) []string {
+	t.Helper()
+	last, err := e.js.GetLastMsg(bus.Stream, native.SessionListPrefix+program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := listentry.Decode(last.Header, last.Data)
+	if err != nil {
+		t.Fatalf("the list of %s is %q (%v)", program, last.Data, err)
+	}
+	return entry.List.Topics
 }
 
 func (e *envoy) copiesOf(t *testing.T, program string) []string {

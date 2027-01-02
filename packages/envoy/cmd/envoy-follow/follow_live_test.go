@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -176,20 +177,26 @@ func copyRefusal() error {
 
 func (e *envoy) starts(t *testing.T, p *receiver, topics ...string) *process {
 	t.Helper()
-	out := &logtest.Buffer{}
-	logsWhenFailed(t, "envoy-follow of "+p.account, out)
-	return e.startsInto(t, out, p, topics...)
+	return e.startsWith(t, tokenFile(t, p.account), p, topics...)
 }
 
-func (e *envoy) startsInto(t *testing.T, out io.Writer, p *receiver, topics ...string) *process {
+func (e *envoy) startsWith(t *testing.T, token string, p *receiver, topics ...string) *process {
+	t.Helper()
+	out := &logtest.Buffer{}
+	logsWhenFailed(t, "envoy-follow of "+p.account, out)
+	c := e.startsInto(t, out, token, p, topics...)
+	c.out = out
+	return c
+}
+
+func (e *envoy) startsInto(t *testing.T, out io.Writer, token string, p *receiver, topics ...string) *process {
 	t.Helper()
 	if err := copyRefusal(); err != nil {
 		t.Fatal(err)
 	}
 	c := &process{command: exec.Command(os.Args[0], append(topics, "--to", p.url)...), ended: make(chan error, 1)}
-	c.out, _ = out.(*logtest.Buffer)
 	c.command.Env = []string{
-		childSetting + "=1", "TEST_TIMEOUT=", serversSetting + "=" + strings.Join(e.urls, ","), natscred.ServiceTokenFileEnvVar + "=" + tokenFile(t, p.account),
+		childSetting + "=1", "TEST_TIMEOUT=", serversSetting + "=" + strings.Join(e.urls, ","), natscred.ServiceTokenFileEnvVar + "=" + token,
 	}
 	c.command.Stdout, c.command.Stderr = out, out
 	if err := c.command.Start(); err != nil {
@@ -240,6 +247,7 @@ func TestFollow(t *testing.T) {
 		"a gap that was not confirmed comes again with its event_id":                            unconfirmedGap,
 		"an account that Envoy does not let in is named":                                        notLetIn,
 		"a program gets its messages also where nobody reads what the command says":             unread,
+		"a copy that signs in late is still older than one that started after it":               signsInLate,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -418,16 +426,35 @@ func unread(t *testing.T, e *envoy) {
 	}
 	_ = reader.Close()
 	defer func() { _ = writer.Close() }()
-	c := e.startsInto(t, writer, p, "notifications.dispatch.issue.EPSILON.>")
+	c := e.startsInto(t, writer, tokenFile(t, p.account), p, "notifications.dispatch.issue.EPSILON.>")
 	p.awaits(t, "the gap of its first start", func() bool { return len(p.gaps()) == 1 })
 	e.comments(t, "EPSILON", "unread")
 	p.awaits(t, "unread", func() bool { return len(p.of("e-unread")) == 1 })
 	c.stops(t)
 }
 
+func signsInLate(t *testing.T, e *envoy) {
+	const topic, newerRuns = "notifications.dispatch.issue.ZETA.>", "a newer copy of this program runs"
+	first, second := newReceiver(t, "waiting"), newReceiver(t, "waiting")
+	token := filepath.Join(t.TempDir(), "token")
+	older := e.startsWith(t, token, first, topic)
+	older.says(t, "this program cannot sign in, and tries again")
+	newer := e.startsFollowing(t, second, topic)
+	writesToken(t, token, first.account)
+	older.says(t, newerRuns)
+	e.comments(t, "ZETA", "late")
+	second.awaits(t, "late", func() bool { return len(second.of("e-late")) == 1 })
+	if said := newer.out.String(); strings.Contains(said, newerRuns) {
+		t.Errorf("the copy that started last says %q", said)
+	}
+	if got := first.of("e-late"); len(got) != 0 {
+		t.Errorf("the older copy hands on %v too", got)
+	}
+}
+
 func TestFollow_AnOlderCopyStandsBackWhileANewerOneRuns(t *testing.T) {
 	t.Parallel()
-	const ownTopic, oneMore = "notifications.dispatch.issue.ACME.>", "notifications.dispatch.issue.BETA.>"
+	const ownTopic, oneMore, oneLess = "notifications.dispatch.issue.ACME.>", "notifications.dispatch.issue.BETA.>", "notifications.dispatch.issue.GAMMA.>"
 	e := startEnvoy(t)
 	first, second := newReceiver(t, "rolled"), newReceiver(t, "rolled")
 	program := programOf(t, first.account)
@@ -435,12 +462,13 @@ func TestFollow_AnOlderCopyStandsBackWhileANewerOneRuns(t *testing.T) {
 		t.Helper()
 		p.awaits(t, text, func() bool { return slices.Contains(p.taken("message"), "e-"+text) })
 	}
-	older := e.startsFollowing(t, first, ownTopic)
+	older := e.startsFollowing(t, first, ownTopic, oneLess)
 	e.comments(t, "ACME", "roll-1")
 	gets(first, "roll-1")
 	newer := e.startsFollowing(t, second, ownTopic, oneMore)
 	changes := e.changesOfTheList(t, program)
 
+	e.comments(t, "GAMMA", "less-1")
 	e.comments(t, "BETA", "more-1")
 	gets(second, "more-1")
 	older.says(t, "a newer copy of this program runs")
@@ -465,10 +493,12 @@ func TestFollow_AnOlderCopyStandsBackWhileANewerOneRuns(t *testing.T) {
 	e.passes(t, 6*time.Minute, program, 0)
 	gets(first, "roll-4")
 	older.says(t, "the newer copy of this program has ended, so this one goes on")
-	testwait.Eventually(t, "the older copy to take its own list back", func() bool { return e.changesOfTheList(t, program) > changes })
+	testwait.Eventually(t, "the older copy to take its own list back", func() bool { return slices.Equal(e.listOf(t, program), []string{ownTopic, oneLess}) })
 	e.comments(t, "BETA", "more-2")
+	e.comments(t, "GAMMA", "less-2")
 	e.comments(t, "ACME", "roll-5")
 	gets(first, "roll-5")
+	gets(first, "less-2")
 	if len(first.of("e-more-2")) != 0 {
 		t.Error("the program gets a message of a topic that only the newer copy followed")
 	}
