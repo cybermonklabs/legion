@@ -526,9 +526,25 @@ func anchorField(after bool) string {
 	return "before"
 }
 
-func replacementMarkdown(valid pmdoc.ValidDocument, r pmdoc.Range, find, with string, byMarker bool) (text string, level int, err error) {
+func replacementMarkdown(valid pmdoc.ValidDocument, at pmdoc.TextblockAt, r pmdoc.Range, field, find, with string, spelled pmdoc.Spelling, byMarker bool) (text string, level int, err error) {
 	own, ok := valid.MarkerAt(r.From)
-	if !ok || own.Kind == pmdoc.MarkerNone {
+	if !ok {
+		return with, 0, nil
+	}
+	if spelled.ReadsMarkdown() {
+		quote, text, taken := at.WithoutNamedMarkers(find, with)
+		switch {
+		case !taken:
+			byMarker = byMarker && quote == find
+			find, with = quote, text
+		case own.Kind == pmdoc.MarkerNone:
+			return text, 0, nil
+		default:
+			text, err = itemText(valid, r, field, with, text)
+			return text, 0, err
+		}
+	}
+	if own.Kind == pmdoc.MarkerNone {
 		return with, 0, nil
 	}
 	written, width := pmdoc.LeadingBlockMarker(with)
@@ -543,23 +559,27 @@ func replacementMarkdown(valid pmdoc.ValidDocument, r pmdoc.Range, find, with st
 		return with[width:], 0, nil
 	}
 	if byMarker {
-		text := with[width:]
-		bare := text
-		if _, found, boxWidth := pmdoc.LeadingTaskCheckbox(text); found && valid.TaskItemAt(r.From) {
-			bare = text[boxWidth:]
-		}
-		if strings.TrimSpace(bare) == "" {
-			return "", 0, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
-				"with %q is the selected item's marker with no text after it, which would empty the item; give the item's new text after the marker, or pass an empty with to delete the item's text on purpose",
-				with,
-			)}
-		}
-		return text, 0, nil
+		text, err := itemText(valid, r, field, with, with[width:])
+		return text, 0, err
 	}
-	return "", 0, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
-		"with begins with a marker of the same kind as the matched block's own (%s, which the block renders as %q), so the result would carry it twice; omit the marker to replace the block's text, backslash-escape it (%s) to keep prose that merely looks like a marker, or write the block's new text on the first line and the new blocks on the lines under it (`p\\n- q` gives the block the text `p` and writes the list under it)",
-		written.Kind, own.Markdown(), escapedMarkerExample(with, width),
+	return "", 0, &ErrInvalidOp{Field: field, Reason: fmt.Sprintf(
+		"%s begins with a marker of the same kind as the matched block's own (%s, which the block renders as %q), so the result would carry it twice; omit the marker to replace the block's text, backslash-escape it (%s) to keep prose that merely looks like a marker, or write the block's new text on the first line and the new blocks on the lines under it (`p\\n- q` gives the block the text `p` and writes the list under it)",
+		field, written.Kind, own.Markdown(), escapedMarkerExample(with, width),
 	)}
+}
+
+func itemText(valid pmdoc.ValidDocument, r pmdoc.Range, field, with, text string) (string, error) {
+	bare := text
+	if _, found, boxWidth := pmdoc.LeadingTaskCheckbox(text); found && valid.TaskItemAt(r.From) {
+		bare = text[boxWidth:]
+	}
+	if strings.TrimSpace(bare) == "" {
+		return "", &ErrInvalidOp{Field: field, Reason: fmt.Sprintf(
+			"%s %q is the selected item's marker with no text after it, which would empty the item; give the item's new text after the marker, or pass an empty %s to delete the item's text on purpose",
+			field, with, field,
+		)}
+	}
+	return text, nil
 }
 
 func escapedMarkerExample(with string, width int) string {
@@ -696,7 +716,7 @@ func crossedSpan(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, remo
 }
 
 func writtenOver(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, spelled pmdoc.Spelling, byMarker bool) pmdoc.Written {
-	read, err := readReplacementWith(tree, at, r, op, byMarker)
+	read, err := readReplacementWith(tree, at, r, op, spelled, byMarker)
 	if err != nil {
 		return pmdoc.Written{}
 	}
@@ -1126,7 +1146,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 	if code {
 		with = codeReplacement(withoutDroppedEdgeSpace(op.Find, op.With, at, r))
 	} else {
-		read, err := readReplacementWith(tree, at, r, op, byMarker)
+		read, err := readReplacementWith(tree, at, r, op, spelled, byMarker)
 		if err != nil {
 			return nil, err
 		}
@@ -1258,9 +1278,9 @@ func (read replacementWith) textOf(tree *batchTree, at pmdoc.TextblockAt, r pmdo
 	return with, invalidMarkdownOp("with", err)
 }
 
-func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, byMarker bool) (replacementWith, error) {
+func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, spelled pmdoc.Spelling, byMarker bool) (replacementWith, error) {
 	written := withoutDroppedEdgeSpace(op.Find, op.With, at, r)
-	replacement, level, err := replacementMarkdown(tree.valid, r, op.Find, written, byMarker)
+	replacement, level, err := replacementMarkdown(tree.valid, at, r, "with", op.Find, written, spelled, byMarker)
 	if err != nil {
 		return replacementWith{}, err
 	}

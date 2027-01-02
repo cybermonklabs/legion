@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +14,7 @@ const (
 	MarkerHeading MarkerKind = "heading"
 	MarkerOrdered MarkerKind = "ordered list"
 	MarkerBullet  MarkerKind = "bullet list"
+	markerQuote   MarkerKind = "blockquote"
 )
 
 type BlockMarker struct {
@@ -207,6 +209,155 @@ func addSpanOf(node *Node, pos, end int, ids map[string]struct{}, spans map[stri
 func (at TextblockAt) OneLine() bool {
 	parent := at.Ancestors[0]
 	return at.Node.Type == "heading" || parent.Type == "table_cell" || parent.Type == "table_header"
+}
+
+// WithoutNamedMarkers is quote and text, each without the list and quote markers that both open with and
+// that the line of this textblock has. own says whether one of them is the marker beside the textblock's text.
+// Both stay whole where text opens with other markers than quote, and where the only marker to take is that
+// of the list item whose text the textblock is.
+func (at TextblockAt) WithoutNamedMarkers(quote, text string) (restOfQuote, restOfText string, own bool) {
+	opening := strings.TrimLeft(quote, " \t\n")
+	named, own := at.namedMarkers(opening)
+	count, written := len(named), openingMarkers(text)
+	if count == 0 || len(written) < count || !slices.Equal(written[:count], named) {
+		return quote, text, false
+	}
+	if own && count == 1 && named[0] != markerQuote {
+		return quote, text, false
+	}
+	return withoutOpeningMarkers(opening, count), withoutOpeningMarkers(text, count), own
+}
+
+// OpensWithMarker says whether the first line of markdown opens with the marker of a list item or a blockquote.
+func OpensWithMarker(markdown string) bool {
+	return len(openingMarkers(markdown)) > 0
+}
+
+// NamesOwnMarker says whether quote opens with the marker of the list item or blockquote whose text the textblock is.
+func (at TextblockAt) NamesOwnMarker(quote string) bool {
+	_, own := at.namedMarkers(strings.TrimLeft(quote, " \t\n"))
+	return own
+}
+
+func (at TextblockAt) namedMarkers(opening string) (named []MarkerKind, own bool) {
+	named, line := openingMarkers(opening), at.lineMarkers()
+	count := 0
+	for _, kind := range line {
+		if count < len(named) && named[count] == kind {
+			count++
+		}
+	}
+	return named[:count], count > 0 && named[count-1] == line[len(line)-1]
+}
+
+func (at TextblockAt) lineMarkers() []MarkerKind {
+	var markers []MarkerKind
+	if at.Node.Type == "heading" {
+		markers = append(markers, MarkerHeading)
+	}
+	inner, opens := at.Node, true
+	for index, holder := range at.Ancestors {
+		written := holder.Children
+		if holder.Type == "list_item" && opensWithUnwrittenParagraph(holder) {
+			written = written[1:]
+		}
+		opens = opens && written[0] == inner
+		switch holder.Type {
+		case "blockquote":
+			markers = append(markers, markerQuote)
+		case "list_item":
+			if opens && at.Ancestors[index+1].Type == "ordered_list" {
+				markers = append(markers, MarkerOrdered)
+			} else if opens {
+				markers = append(markers, MarkerBullet)
+			}
+		case "bullet_list", "ordered_list":
+		default:
+			opens = false
+		}
+		inner = holder
+	}
+	slices.Reverse(markers)
+	return markers
+}
+
+func openingMarkers(markdown string) []MarkerKind {
+	first, _, _ := strings.Cut(LineFeeds(markdown), "\n")
+	var markers []MarkerKind
+	for _, block := range openedMarkers(scanBlocks(first, false).opened) {
+		markers = append(markers, block.marker())
+	}
+	return markers
+}
+
+func openedMarkers(opened []*scanBlock) []*scanBlock {
+	var markers []*scanBlock
+	for _, block := range opened {
+		switch block.kind {
+		case scanQuote, scanItem:
+			markers = append(markers, block)
+		case scanList:
+		default:
+			return markers
+		}
+	}
+	return markers
+}
+
+func (block *scanBlock) marker() MarkerKind {
+	switch {
+	case block.kind == scanQuote:
+		return markerQuote
+	case block.parent.char == '.' || block.parent.char == ')':
+		return MarkerOrdered
+	default:
+		return MarkerBullet
+	}
+}
+
+func withoutOpeningMarkers(markdown string, count int) string {
+	lines := strings.Split(LineFeeds(markdown), "\n")
+	scan, document := newBlockScan(lines), &scanBlock{kind: scanDocument}
+	var open []*scanBlock
+	rest := make([]string, 0, len(lines)+1)
+	for index, written := range lines {
+		scan.index = index
+		scan.readLine(document, &scanLine{text: written})
+		if index == 0 {
+			open = openedMarkers(scan.opened)[:count]
+		}
+		closed := slices.IndexFunc(open, func(block *scanBlock) bool { return !slices.Contains(scan.opened, block) })
+		if closed >= 0 {
+			open = open[:closed]
+			if strings.TrimSpace(written) != "" && rest[len(rest)-1] != "" {
+				rest = append(rest, "")
+			}
+		}
+		line := scanLine{text: written}
+		for _, block := range open {
+			if !line.takeMarker(block, index == 0) {
+				break
+			}
+		}
+		rest = append(rest, line.rest())
+	}
+	return strings.Join(rest, "\n")
+}
+
+func (line *scanLine) takeMarker(block *scanBlock, opens bool) bool {
+	if block.kind == scanQuote {
+		return quoteMarker(line)
+	}
+	width := block.offset
+	if !opens {
+		indent, _ := line.indent()
+		if indent < width && !line.blank() {
+			return false
+		}
+		width = min(indent, width)
+	}
+	line.skip(width)
+	return true
 }
 
 func (d ValidDocument) SetHeadingLevel(position, level int) (*Node, error) {

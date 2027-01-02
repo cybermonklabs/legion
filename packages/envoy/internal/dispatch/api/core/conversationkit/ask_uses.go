@@ -135,7 +135,7 @@ func (s askServer) Quote(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner asking.Owner, quote *model.AnchorInput, askID string, who model.Actor,
 ) (asking.Quoted, error) {
 	quoting := core.OwnerOf(owner.IssueKey, owner.ArtifactID)
-	before, name, err := Of(s.Server).resolveAnchor(ctx, tx, quoting, quote, docs.MarkAsk, askID, who)
+	before, name, _, err := Of(s.Server).resolveAnchor(ctx, tx, quoting, quote, docs.MarkSpec{Kind: docs.MarkAsk, ID: askID, By: who})
 	if err != nil || before == nil {
 		return asking.Quoted{}, err
 	}

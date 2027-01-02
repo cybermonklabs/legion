@@ -14,64 +14,61 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner core.Owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, error) {
+func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner core.Owner, input *model.AnchorInput, mark docs.MarkSpec) (anchor *model.Anchor, artifactName, replaceWith string, err error) {
 	if input == nil {
-		return nil, "", nil
+		return nil, "", mark.ReplaceWith, nil
 	}
-	artifact, err := s.anchorDocument(ctx, tx, owner, input, kind)
+	artifact, err := s.anchorDocument(ctx, tx, owner, input, mark.Kind)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	if input.SourceSnapshot != nil {
 		snapshot, err := core.QuoteSnapshotBytes(*input.SourceSnapshot)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
-		return nil, "", s.Deps.Docs.VerifyQuoteSnapshot(ctx, artifact.ID, snapshot)
+		return nil, "", mark.ReplaceWith, s.Deps.Docs.VerifyQuoteSnapshot(ctx, artifact.ID, snapshot)
 	}
 	mutation := core.GoingMutation(ctx)
-	if mutation != nil && kind == docs.MarkSuggestion {
+	if mutation != nil && mark.Kind == docs.MarkSuggestion {
 		if input.Quote == nil {
-			return nil, "", core.ErrGoingMutation
+			return nil, "", "", core.ErrGoingMutation
 		}
 		ctx, err = mutation.GuardDocument(ctx, artifact)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 	}
 
-	anchor := model.Anchor{ArtifactID: artifact.ID}
+	anchor, replaceWith = &model.Anchor{ArtifactID: artifact.ID}, mark.ReplaceWith
 	var anchored docs.Anchored
 	if input.Quote != nil || input.BlockRange != nil {
-		anchor.MarkID = rowID
+		anchor.MarkID = mark.ID
 		var quote string
 		if input.Quote != nil {
 			quote = *input.Quote
 		}
-		anchored, err = s.Deps.Docs.MarkQuote(ctx, artifact.ID, docs.MarkSpec{
-			Kind:       kind,
-			ID:         rowID,
-			By:         actor,
-			BlockRange: input.BlockRange,
-		}, quote, input.Occurrence)
+		mark.BlockRange = input.BlockRange
+		anchored, err = s.Deps.Docs.MarkQuote(ctx, artifact.ID, mark, quote, input.Occurrence)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
+		replaceWith = anchored.ReplaceWith
 	} else {
 		anchor.MarkID = *input.MarkID
-		if anchored, err = s.Deps.Docs.VerifyMark(ctx, artifact.ID, kind, anchor.MarkID); err != nil {
-			return nil, "", err
+		if anchored, err = s.Deps.Docs.VerifyMark(ctx, artifact.ID, mark.Kind, anchor.MarkID); err != nil {
+			return nil, "", "", err
 		}
-		anchored, err = s.Deps.Docs.JoinMark(ctx, artifact.ID, kind, anchor.MarkID, anchored)
+		anchored, err = s.Deps.Docs.JoinMark(ctx, artifact.ID, mark.Kind, anchor.MarkID, anchored)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 	}
 	anchor.Quote = anchored.Quote
 	if anchored.BlockID != "" {
 		anchor.BlockID = &anchored.BlockID
 	}
-	return &anchor, artifact.Name, nil
+	return anchor, artifact.Name, replaceWith, nil
 }
 
 func (s *Server) snapshotAnchor(ctx context.Context, anchor *model.Anchor, actor model.Actor) (*docs.VersionResult, error) {

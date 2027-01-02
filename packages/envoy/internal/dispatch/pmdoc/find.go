@@ -867,6 +867,9 @@ func (t flattenedText) spelling(match quoteMatch) Spelling {
 	return Spelling{units: units}
 }
 
+// ReadsMarkdown says whether the quote matches only as Markdown reads it, so that the markers it opens with are no text of the match.
+func (s Spelling) ReadsMarkdown() bool { return len(s.units) > 0 }
+
 func (s Spelling) writes(mark Mark, from, to int) (markup, own bool) {
 	kind := markTypeMarkup(mark.Type)
 	if kind == 0 {
