@@ -25,6 +25,7 @@ import {
 import { createFollowWriter, type FollowWriter } from "@legion/envoy-client/host/removals"
 import {
   relayPosition,
+  type SavedFollows,
   savedFollows,
   withoutEmptyTopics,
 } from "@legion/envoy-client/host/saved-follows"
@@ -467,9 +468,11 @@ export async function takeOverClaudeRecords(options: {
   }
 }
 
-export function claudeRecordReplay(view: RecordView): ReplayStateFile {
-  const { state = { topics: [] }, position = { follows: {} } } = savedFollows(view)
-  return { ledger: [], state, consumer: position }
+export type RestoredFollows = ReplayStateFile & Partial<Pick<SavedFollows, "lastAskAt">>
+
+export function claudeRecordReplay(view: RecordView): RestoredFollows {
+  const { state = { topics: [] }, position = { follows: {} }, lastAskAt } = savedFollows(view)
+  return { ledger: [], state, consumer: position, lastAskAt }
 }
 
 export interface RecordStateWriter extends ReplayStateWriter {
@@ -498,7 +501,10 @@ export function claudeRecordStateWriter(
     inOrder: write,
     saved: async (known) => known ?? restored.state,
     current: async () => savedFollows(await runtime.read()),
-    append: (change, askedAt) => runtime.append([runtime.record("follow-change", change, askedAt)]),
+    append: (lines) =>
+      runtime.append(
+        lines.map(({ change, askedAt }) => runtime.record("follow-change", change, askedAt)),
+      ),
     appendIf: runtime.appendIf,
   })
   const withOwnTimes = (snapshot: ReplayStateFile["consumer"]) =>

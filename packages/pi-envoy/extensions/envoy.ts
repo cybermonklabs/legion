@@ -529,6 +529,7 @@ import {
   replayNotices,
   withRepeatNote,
 } from "../src/missed-messages";
+import { hostJob } from "../src/omp-job-ends";
 import { ompToolDescriber, readToolStartsAhead } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
 import { createEntryRuntime, noticeDetails } from "../src/record-runtime";
@@ -5937,6 +5938,13 @@ function installDelivery(
     if (vars.hasRelayedSubagentTopics) parentFollowSince.set(subject, Math.min(at ?? since, since));
     return true;
   };
+  const followSaved = (subject: string, saved: SavedFollows | undefined): void => {
+    const since = saved?.position?.follows[subject] ?? 0;
+    followOnly(subject, since);
+    const askedAt = saved?.lastAskAt.get(subject);
+    if (askedAt !== undefined)
+      topicTurns.follow([subject], Math.max(since, Math.min(askedAt, Date.now())));
+  };
   const followNew = (topic: string): readonly string[] =>
     expandSubscriptionTopics([topic]).filter((subject) => followOnly(subject));
   const follow = (topic: string): boolean => followNew(topic).length > 0;
@@ -7095,6 +7103,7 @@ function installDelivery(
     drainingFollows,
     askedFollowSince,
     followOnly,
+    followSaved,
     followAnew,
     followNew,
     follow,
@@ -7549,6 +7558,8 @@ function installAgentStream(
     const tip = transcriptEntryId(branch.at(-1));
     if (tip !== undefined) agentStreamTip.set(ring, tip);
     else agentStreamTip.delete(ring);
+    const jobs = context.getAsyncJobSnapshot?.();
+    if (jobs) ring.hostJobs(subject, () => [...jobs.recent, ...jobs.running].map(hostJob), true);
     const announced = ring.restore(
       projectStreamBranch(ring, branch, branch.slice(liveStart), context, session, dispatchIdOf),
       dispatchIdOf,
@@ -7834,6 +7845,11 @@ function installAgentStream(
   const agentStreamChildren = new AgentStreamChildren({
     describeFailure: replyFailure,
     describeTools: () => ompToolDescriber({ branch: () => undefined }),
+    ended: (record) =>
+      hostAgentRegistry !== undefined &&
+      !hostAgentRoster().some(
+        (agent) => agent.sessionFile === record && agent.status === "running"
+      ),
   });
   const sessionFile = () => vars.activeSessionContext?.sessionManager.getSessionFile();
   const subagentTranscripts = new SubagentTranscripts({
@@ -7865,6 +7881,7 @@ function installAgentStream(
       subagentTranscripts.clear();
     },
     agents: () => hostAgentRoster().filter(({ kind }) => kind === "sub"),
+    settledJobs: () => vars.activeSessionContext?.getAsyncJobSnapshot?.()?.recent ?? [],
   });
   later.agentStreamWork = agentStreamWork;
   const rereadPlanSoon = (context: SessionContext): void => {
@@ -7925,6 +7942,8 @@ function installAgentStream(
   const refreshAgentStreamContext = (session: string): void => {
     if (session === "") return;
     const context = vars.activeSessionContext;
+    const settled = () => (context?.getAsyncJobSnapshot?.()?.recent ?? []).map(hostJob);
+    for (const [id, ring] of agentStreams) ring.hostJobs(agentStreamFramesSubject(id), settled);
     if (context === undefined || typeof context.getContextUsage !== "function") return;
     let usage: ContextUsage | undefined;
     try {
@@ -10083,7 +10102,7 @@ function installReconcile(
     registrationFollows,
     drainingFollows,
     askedFollowSince,
-    followOnly,
+    followSaved,
     dropFollow,
     unfollow,
     ledger,
@@ -10316,9 +10335,8 @@ function installReconcile(
     const { unlisted } = relay;
     if (unlisted === undefined) return;
     handle.check();
-    const followedAt = relay.restored.position?.follows;
     for (const topic of unlisted.topics) {
-      followOnly(topic, followedAt?.[topic] ?? 0);
+      followSaved(topic, relay.restored);
       roleTopicFollows.claimOwn(topic);
     }
     followed.ask(unlisted.asked ?? []);
@@ -10417,18 +10435,19 @@ function installReconcile(
       );
     }
     handle.check();
+    const restored =
+      native === undefined ? vars.relay?.restored : savedFollows(await native.records.view());
     const still = await savedNow();
     handle.check();
     const stillOwn = new Set(rememberedTopics(still?.topics).map(normalizeSubscriptionTopic));
     const notRememberedAsOwn = new Set(still?.unfollowed);
-    const followedAt = vars.relay?.restored.position?.follows;
     for (const [topic, decided] of fates) {
       if (decided !== "follow" || released.includes(topic)) continue;
       const isGone = own.has(topic) || notRememberedAsOwn.has(topic) || isLeft(topic);
       if (isGone && !stillOwn.has(topic)) continue;
       if (childTopicHeld(topic) && !parentTopicHeld(topic, stillOwn) && !parentTopicHeld(topic))
         continue;
-      if (!followed.has(topic)) followOnly(topic, followedAt?.[topic] ?? 0);
+      if (!followed.has(topic)) followSaved(topic, restored);
       roleTopicFollows.claimOwn(topic);
     }
     followed.ask(still?.asked ?? []);

@@ -488,6 +488,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_public_view_isolation_test": [
         "TestAReadersConditionsSeeNoHiddenRowOfARepositoryPublicView",
     ],
+    "telemetry_containers_github_deliveries_public_test": [
+        "TestLegionReaderReadsAPublicRepositorysDeliveriesAlone",
+    ],
     "telemetry_containers_public_view_isolation_projects_test": [
         "TestAReadersConditionsSeeNoHiddenRowOfAProjectPublicView",
     ],
@@ -535,6 +538,7 @@ _PART_BUDGETS = {
     "telemetry_containers_blocker_waits_test": ("small", 60),
     "telemetry_containers_one_snapshot_test": ("small", 60),
     "telemetry_containers_public_view_isolation_test": ("small", 60),
+    "telemetry_containers_github_deliveries_public_test": ("small", 60),
     "telemetry_containers_public_view_isolation_projects_test": ("small", 60),
     "telemetry_containers_public_view_isolation_derived_test": ("small", 60),
     "telemetry_containers_public_view_isolation_derived_ci_test": ("small", 60),
@@ -688,6 +692,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_blocker_waits_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_one_snapshot_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_github_deliveries_public_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_projects_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_derived_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_public_view_isolation_derived_ci_test": _MIGRATED_CLICKHOUSE,

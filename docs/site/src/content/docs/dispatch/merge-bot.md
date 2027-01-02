@@ -256,10 +256,10 @@ first merge of a landing step, and for each later unit before its merge.
 A head whose required gate does not read open stays out of the group as
 `design_gate_not_open`. An absent or unknown publication holds the head too. If the
 bot cannot read the gate, it leaves the issue's facts unread and holds the head.
-Dispatch stores a publication's `open` only from the issue's Legion daemon's own broker token (it
-holds `legion-status` and proves the daemon's session). Any other publication, a shared token that
-names the daemon's session included, records one with `open` absent where the issue has none, and
-else replaces the stored gate list but keeps `open`, the daemon's closed verdict included.
+Dispatch takes a publication only from the Legion daemon of the issue's project, on the daemon's own
+broker token (it names the project, holds `legion-status` and proves the daemon's session). It refuses
+any other publication with `403` (`STEP_WRITER` where no other rule refuses it first), a shared token
+that names the daemon's session included, and the stored gate list and `open` stay as they are.
 
 The same [Ready](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/ready.go)
 facts reach [Build](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/group.go)
@@ -738,11 +738,40 @@ where the bot has no build tester or the manager gives no answer: it stays in fl
 tests nothing else in that repository. So leave `DISPATCH_MERGE_BOT_NEW_STAGING_TESTER` unset or
 `github`.
 
+A staging tested on the build service has one more stall, [buildStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go).
+Each pass of any bot whose read of the push's build gives no error stamps the push with the
+database time (`merge_bot_staging_pushes.build_read_at`); the store keeps a stamp less than a
+minute old. A read that is not due counts: it gives no error only while that process's last due
+read gave none, and its watch saw no change. A pass that fails, on a push that is sent and that no
+bot stamped for **30 minutes** after the send or the last stamp, ends the staging stalled. So the
+end comes at the first such failed pass after those 30 minutes, which the staging interval and the
+longer claim below can put a few minutes later. Where the manager stops answering just after a good
+read of a Job that waits for admission, with no change for the watch to see, the stamps go on until
+that Job's next due read, at its admission limit, and the 30 minutes count from there. A bot whose
+every read fails, because it has no build tester or no worker reader, its Job template does not
+decode or the manager does not answer it, so does not end a build that another bot reads. While
+that bot's last pass on the staging failed, it waits two step intervals longer than the staging
+interval before it claims the next staging step (4 minutes at the defaults), so a bot that can read
+the build, and that reaches the repository in each of its steps, claims the step first and keeps
+stamping it. This is a priority, not a promise: a bot whose steps run long can still come after the
+failing one. The longer wait ends with the staging. The stamp and the end have one order: a stamp
+takes the staging's row until its write commits, and the end holds the row while it compares the
+stamp, so the end refuses a stamp that committed first, and a stamp that waited for an end that
+ended the staging stamps nothing. The end refuses a push whose build
+journal holds a start of a Job: the manager's admission (`job_admitted`), a worker's copy of the Job
+(`job_worker`) or a pod of it (`pod_seen`, `pod_end`). The store writes such a start of a staging
+in flight only while no end holds the staging's row, and holds the row until the write commits, so
+a start that another bot writes after the read that judged the stall still refuses the end. A start
+that a bot sees on the build service while the end holds the row is written after the end: no
+lock of the store holds the build service back. A Job that is only intended or created has not
+started. This rule does not end a started build whose reads fail.
+
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
-SHA, push number, run, send time, completion time, and the number of the push's stored lost works
-and whether it holds a stored timeout. Another process's progress, a recovery or a timeout it stored
-included, prevents a stale stall result. Other transitions compare their expected phase. A lost conditional build
-write requests a fresh state read instead of ending the old snapshot stalled.
+SHA, push number, run, send time, completion time, the last good read of its build, and the number
+of the push's stored lost works and whether it holds a stored timeout. Another process's progress,
+a recovery, a timeout or a good read it stored included, prevents a stale stall result. Other
+transitions compare their expected phase. A lost conditional build write requests a fresh state
+read instead of ending the old snapshot stalled.
 
 ## Holds and cooldowns
 

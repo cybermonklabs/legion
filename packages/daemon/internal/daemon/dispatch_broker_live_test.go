@@ -2671,6 +2671,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 		"PutStepCommits":       {steprecord.CodeWriter, daemonOnly},
 		"PutPlan":              {steprecord.CodeWriter, daemonOnly},
 		"PutAttestation":       {steprecord.CodeWriter, daemonOnly},
+		"PutDesignGates":       {steprecord.CodeWriter, fmt.Sprintf("only %s's own proven daemon writes the design gates of %s's issues, and %s is no daemon's session", rigP, rigP, other.session)},
 		"PutRoleHolders":       {"ROLE_HOLDER_FORBIDDEN", daemonOnly},
 		"PutProjectController": {"ROLE_HOLDER_FORBIDDEN", fmt.Sprintf("only %s's daemon or a person may clear %s's controller, and %s is neither", rigP, rigP, other.session)},
 		"ReplyOnAsk":           {"ACTOR_SESSION_MISMATCH", notItsSession},

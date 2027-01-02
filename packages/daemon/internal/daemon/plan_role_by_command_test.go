@@ -86,8 +86,8 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 		{name: "today's way: a retro where only the reviewer is set", task: retro, claude: all, byCommand: []claim.Role{claim.RoleReviewer},
 			roleType: "review", own: "skill://legion-retro"},
 		{name: "today's way: a reviewer where no role is set", task: ofPlan("checker", stepplan.TypeReview), claude: all, own: planRolePrompt},
-		{name: "today's way: a reviewer where reviewers run on Oh My Pi", task: ofPlan("checker", stepplan.TypeReview),
-			claude: []claim.Role{claim.RoleTester}, byCommand: all, own: planRolePrompt},
+		{name: "an implementer of the plan where implementers run on Oh My Pi", task: ofPlan("porter", stepplan.TypeImplementation),
+			claude: []claim.Role{claim.RoleTester}, byCommand: []claim.Role{claim.RoleImplementer}, servesAs: claim.RoleImplementer, own: planRolePrompt},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -99,7 +99,7 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			way := nextAgentWay(launches.agentRole, launches.runtime, worker.Token, resolved.typeServes)
+			way := nextAgentWay(agentPrograms(launches.agentRole, launches.backendFor), launches.runtime, worker.Token, resolved.typeServes)
 			task.Way = &way
 			spec, err := launches.SpawnSpec(withTaskLaunch(t.Context(), task), worker)
 			if err != nil {
@@ -108,6 +108,9 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 			program, backend := "", runtime.BackendOmp
 			if tc.servesAs != "" {
 				program, backend = shimwire.AgentProgramClaudeCode, runtime.BackendClaude
+			}
+			if tc.servesAs != "" && !slices.Contains(tc.claude, tc.servesAs) {
+				program, backend = shimwire.AgentProgramOhMyPi, runtime.BackendOmp
 			}
 			if spec.ServesAs != tc.servesAs || spec.AgentProgram != program || runtime.Of(spec.Backend) != backend {
 				t.Errorf("the start serves as %q with the agent program %q on %s, want %q, %q and %s",
@@ -206,7 +209,7 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 			board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
 			byCommand := []claim.Role{tc.servesAs}
 			p.sup.deps.Specs = planRoleSpecs(t, p.project, claim.RolesByCommand, byCommand)
-			p.w.dispatch, p.w.agentProgramRole = board, func(role claim.Role) bool { return role == tc.servesAs }
+			p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == tc.servesAs }, onClaudeCode)
 			p.deliverSettled()
 			p.started(pacedLaunchHead)
 			if spec := p.rt.CallsOf("Spawn")[0].Spec; spec.ServesAs != tc.servesAs || spec.AgentProgram != shimwire.AgentProgramClaudeCode {
@@ -267,8 +270,8 @@ func TestATaskOfAPlansRoleFollowsWhatTheLauncherOfItsPodCanRun(t *testing.T) {
 			launches := planRoleSpecs(t, p.project, claim.RolesByCommand, []claim.Role{claim.RoleReviewer})
 			launches.runtime, launches.oldPods, launches.agentRun, launches.log = pods, &sync.Map{}, runs.ordered, quietLogger()
 			p.sup.deps.Runtime, p.sup.deps.Specs = pods, launches
-			p.sup.deps.AgentRun, p.sup.deps.TaskByCommand = runs.ordered, taskByCommand(reviewers, pods, runs)
-			p.w.dispatch, p.w.agentRuns, p.w.agentProgramRole = board, runs, reviewers
+			p.sup.deps.AgentRun, p.sup.deps.TaskByCommand = runs.ordered, taskByCommand(agentPrograms(reviewers, onClaudeCode), pods, runs)
+			p.w.dispatch, p.w.agentRuns, p.w.agentProgramOf = board, runs, agentPrograms(reviewers, onClaudeCode)
 
 			pods.replacePod("pod-old")
 			worker, err := claim.AgentToken(p.project, custodyTestIssue, claim.Agent(taskAgentKey(*p.dispatch.snapshot, p.dispatch.snapshot.Attempts[0])))
@@ -337,7 +340,7 @@ func TestTheSettingOfAClaimIsTheOneOfTheRoleThatItServesAs(t *testing.T) {
 		{"no role by command", nil, "checker", claim.RoleReviewer, false},
 	} {
 		c := supervise.Claim{Role: tc.role, SessionRun: supervise.SessionRun{ServesAs: tc.as}}
-		if got := configuredByCommand(tc.programRole, c); got != tc.want {
+		if got := configuredByCommand(agentPrograms(tc.programRole, onClaudeCode), c); got != tc.want {
 			t.Errorf("%s: by command is %t, want %t", tc.name, got, tc.want)
 		}
 	}

@@ -178,7 +178,7 @@ Each has the state that the read gives it.
 The list is never cut.
 The steps are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
 Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
-A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
+A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`, unless the person is a limited member.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.
 Where the repeat comes without the reason, it reads the steps again, so it can name a step that has landed since.
 Where the steps would take the refusal past that size, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.

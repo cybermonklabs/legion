@@ -5,6 +5,7 @@ package search_test
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -16,8 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+<<<<<<< 67fb0b2af7dedd700c861a896af9c729b438a8ed
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+=======
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+>>>>>>> refs/scratch/main28
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // copiedKinds are the kinds that a search at a cut compares by their copies, in the order of the fill.
@@ -32,12 +39,38 @@ type copiedSearch struct {
 
 func newCopiedSearch(t *testing.T) *copiedSearch {
 	t.Helper()
+	var database string
+	t.Cleanup(func() { untilDropped(t, database) })
 	built := newCutReadsCorpus(t, cutScenarioCounts, cutReadsCorpusOptions{unindexed: true})
+	if err := built.database.Pool.QueryRow(t.Context(), `select current_database()`).Scan(&database); err != nil {
+		t.Fatal(err)
+	}
 	sql, err := asof.Bind(searchkit.SearchAsOfMeaningQueryForTest(store.TextVersions{Cut: built.cut.Time()}, false, 0), built.cut)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return &copiedSearch{cutReadsCorpus: built, sql: sql, vector: apitest.QueryVector()}
+}
+
+func untilDropped(t *testing.T, database string) {
+	t.Helper()
+	if database == "" {
+		return
+	}
+	ctx, cancel := testdb.DropContext(t)
+	defer cancel()
+	server, err := testdb.Connect(ctx, storetest.DatabaseURLEnv, os.Getenv(storetest.DatabaseURLEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = server.Close(ctx) }()
+	testwait.Eventually(t, "the test's database to be dropped, which the next test's needs the room of", func() bool {
+		var stands bool
+		if err := server.QueryRow(ctx, `select exists (select from pg_database where datname = $1)`, database).Scan(&stands); err != nil {
+			t.Fatal(err)
+		}
+		return !stands
+	})
 }
 
 // ofOneProject is the search of the corpus's largest project alone.

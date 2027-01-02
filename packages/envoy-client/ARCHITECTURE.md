@@ -401,7 +401,19 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Where Envoy ends one spelling and the session still follows the other, that time stays.
   So a follow that Envoy refuses still counts as the agent's newer ask for the topic, and a person's removal from before that ask does not end it.
   The agent's own follow counts from its ask, also where the topic had a later time before, since the clock can have been set back.
-  Where a start or a role follows the topic once more, the later of the two times counts, and one that lies ahead of the clock counts as now.
+  Where a start or a role follows the topic once more, the later of the two times counts, and the one from before counts as now where it lies ahead of the clock.
+  The native path saves no relay position, so at a start the time comes from the saved line with the name that the agent used (`lastAskAt` of `savedFollows`).
+  That line counts for each topic that the name stands for, and the time in a relay position counts where it is later.
+  A saved line with a name has the time of the ask, also where the line waits for the relay's position, since a request from between the two would otherwise count as older.
+  A process that brings topics back after another one's removal saves them all in one write, each with its own time, so a stop during that save leaves none of them out.
+  Four lines still have the time of their writing: that of a follow made while an earlier follow is being saved, that of a name from the native path that is saved once more on the relay, that of a repeated follow on Oh My Pi's relay (`followAlways`), and that of the names that a session hands over to the native path (`saveAsked`).
+  At a start, a saved ask that lies ahead of the clock counts as now, and the time in a relay position does not, so that on the relay a start with a clock that is behind keeps the topic.
+  Three orders with a wrong clock still end wrongly.
+  On the native path, after a follow with a clock that ran ahead, a request from before the next start is passed over after that start.
+  On the native path, a start with a clock that is behind ends a topic by a request from before the follow.
+  On the relay, after a follow with a clock that ran ahead, requests are passed over until the clock has caught up.
+  An ask for a name that the agent has asked for already saves no line on that path, so after a start only the first ask counts.
+  A topic that only a role or Envoy's list brought has no such line, so an older request still ends it after a start.
   A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
 
 - Handled identities stay for the conversation's lifetime without count eviction.
@@ -1958,9 +1970,7 @@ It may end a follow only where the follow was made at most 2 s after the removal
 A removal for which the first two hold also excuses a follow that the host left out, whichever of the two reached the session first.
 So a call that a host sends again for a removal it took before excuses nothing, whichever process sends it.
 The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
-Oh My Pi's search leaves out one known loss, by its six exact steps and the judge's exact words: a topic that is followed a second time keeps the time of its first follow, and after a move a removal stored between the two ends it.
-A row in Pi's `harness-explore.test.ts` turns red once that loss is gone.
-Claude Code's search leaves out no loss, and new seeds can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
+Neither host's search leaves out a loss, and new seeds of Claude Code's can still find one after a removal by Dispatch, so whoever runs it by hand compares a red order with that kind first.
 `test/reference-host.test.ts` plants one fault at a time in a small host and names the row that fails for it.
 A `test.failing` row is a loss that a host still has.
 `HARNESS_EXPLORE_PRODUCT=1 bun test --timeout 800000 harness-explore` in the package of a host searches its schedules for more of them, which the suite does not do.

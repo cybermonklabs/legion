@@ -8,13 +8,13 @@ import type { DecisionResponse, RecordResponse } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { PageTitle } from "../../components/PageHeader";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, pressClearance, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import {
   BOX_SIGN_IN_APPROVE,
   signInScopeStartsTicked,
   signInScopesText,
-} from "../settings/dispatch-scope-choices";
+} from "../../lib/dispatch-scope-choices";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { dangerText, pressClearance, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";

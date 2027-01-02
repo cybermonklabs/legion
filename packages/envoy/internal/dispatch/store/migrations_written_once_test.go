@@ -79,6 +79,7 @@ const firstOfRequestRoles = "20261225163000"
 
 // writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
 var writtenAgain = map[string]string{
+	"function asks_row_security_propagate":                           "the first one passes a question's keys on to answer_agreements, and the later one stands in the file that renames that table to agreements",
 	"function artifacts_row_security_propagate":                      "the first one knows doc_room_state without its key columns, and would refuse every change of a document's keys if it wrote them",
 	"function comment_side_table_watermark":                          "the release that made it answers for a table without error_author, which a later release adds",
 	"function delivery_runs_changed":                                 "the later one only also passes over jobs_final_attempt_verified, which its own file adds in the same step, so no row has that column while the first one stands",

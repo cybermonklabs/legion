@@ -133,6 +133,11 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	watchInTurn(p)
 	turnRepeatOf(ctx).leavePlace()
 	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: step.Options, step: &stepWait{step: step, pass: backgroundPassOf(ctx)}}
+	w.start = func(ctx context.Context, _ pgx.Tx) (context.Context, func(), error) {
+		bounded, end := context.WithCancelCause(ctx)
+		w.step.limit = &holdLimit{end: end}
+		return bounded, func() { end(nil) }, nil
+	}
 	w.opening = func(ctx context.Context, tx pgx.Tx) error { return step.Opening(ctx, tx, w.step.most) }
 	waiting := ctx
 	if step.Wait > 0 {

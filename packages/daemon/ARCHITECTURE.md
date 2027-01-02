@@ -756,11 +756,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   So the issue gets back the admission slot that it gave up for the wait, and the start of the retry, which lifts the stop, can need that slot.
   The word of a wait that ended just before the stop stays in the outbox until then.
 
+- A new session gives a blocked issue no leave to start: a stopped or ended worker whose step needs an admission slot, and that is retried in a fresh session, waits until its issue holds one, as a retry in its own session does.
+  A worker whose step needs no slot, or that has no open step, starts at once.
+  The retry leaves the old session behind at once, so the new session hears nothing of a wait that the old one declared.
+
 - A turn is no work of the agent when it is a compaction or when its program asks the model nothing in it, such as `/context`, which Claude Code answers itself.
   The agent hears nothing of such a turn, so a declared wait stands and still wakes the agent, and the time since which the issue is quiet goes on.
   The launcher says so with `unasked` in its state and in the end of the turn, and says the state again without it at the first request to the model.
   A turn that a person stopped is work, also before its first request: its end never says `unasked`, so it ends the wait.
   A launcher that does not send the field counts each turn except a compaction as work.
+  Each later state names the last turn that the launcher sent as `unasked` or as a compaction (`lastUnasked`), so a daemon that starts again knows which turn ran when the daemon before it stopped.
+  When that turn has asked the model meanwhile and the store has no time of work for it, the daemon saves one at the launcher's first state or at the end of the turn.
+  A later turn that first asks the model while no daemon runs gets none.
 
 - An agent that takes its tasks by command gets one message for each launch, and the daemon repeats none on a timer (`taskwayNotices`).
   The idempotency key names the issue, the attempt and the launch, and Envoy gives a message whose key it knows to nobody a second time.

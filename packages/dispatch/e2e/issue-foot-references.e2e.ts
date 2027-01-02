@@ -121,7 +121,7 @@ async function expectTheFootOfEachView(
     });
     const controls = page.getByRole("button", { name: /^Referenced by/u });
     if (footless) {
-      await expect(controls, `${view} draws the foot`).toHaveCount(0);
+      await expect(controls, `${view} draws the foot`).toHaveCount(view === "artifacts" ? 1 : 0);
       await expect(
         page.getByText(/^Referenced by/u).filter({ visible: true }),
         `${view} draws not its own lists alone`

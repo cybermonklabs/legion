@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -370,7 +371,7 @@ func TestTheDryRunPrintsTheRoleTheSessionHolds(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("the dry run as %s: status=%d body=%s", each.session, response.Code, response.Body.String())
 		}
-		if line := apitest.DecodeBody[issues.CheckResultDryRunForTest](t, response).Line; !strings.Contains(line, each.want) {
+		if line := apitest.DecodeBody[results.CheckResultDryRunForTest](t, response).Line; !strings.Contains(line, each.want) {
 			t.Fatalf("the dry run as %s printed %q, want %q", each.session, line, each.want)
 		}
 	}
@@ -513,13 +514,13 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 	dry["actor"] = map[string]any{"kind": "session", "id": apitest.BrokerTestSession}
 	dryRun := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", dry)
 	apitest.RequireTaken(t, "the unproven dry run", dryRun, http.StatusOK)
-	if line := apitest.DecodeBody[issues.CheckResultDryRunForTest](t, dryRun).Line; !strings.Contains(line, noRoleLine) {
+	if line := apitest.DecodeBody[results.CheckResultDryRunForTest](t, dryRun).Line; !strings.Contains(line, noRoleLine) {
 		t.Fatalf("the unproven dry run printed %q, want %q", line, noRoleLine)
 	}
 
 	staleDryRun := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", token, unnamed("k1", "pass", apitest.HeadCommit)))
 	apitest.RequireTaken(t, "preview with only a shared-token holder", staleDryRun, http.StatusOK)
-	if line := apitest.DecodeBody[issues.CheckResultDryRunForTest](t, staleDryRun).Line; !strings.Contains(line, noRoleLine) {
+	if line := apitest.DecodeBody[results.CheckResultDryRunForTest](t, staleDryRun).Line; !strings.Contains(line, noRoleLine) {
 		t.Errorf("the stale-holder dry run printed %q, want %q", line, noRoleLine)
 	}
 
