@@ -3,6 +3,7 @@ import type { Browser, Locator, Page } from "@playwright/test";
 
 import { claimIssue, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { gotoIssue, phase, viewportAt } from "./issue-page";
+import { focusThePage } from "./issue-page-g";
 import { childrenSection } from "./issue-page-i";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -219,6 +220,11 @@ test("by keyboard alone the section pages its rows, folds and stays folded after
   await phase(browser, seedChildren, async (page, seeded) => {
     await openConversation(page, seeded.many);
     await expect(rows(page)).toHaveCount(20);
+    await expect(
+      page.getByTestId("tree-tab").getByRole("textbox", { name: "Row words" }),
+      "the empty Conversation does not open its first line on arrival"
+    ).toBeFocused();
+    await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("h");
     await expect(page).toHaveURL(new RegExp(`/issues/${seeded.many}/children$`));
