@@ -5,8 +5,9 @@ body: |-
   first server error. The request histogram's `5xx` series appear only at that first error, and a
   monitoring system does not show the first value of such a series. For the same reason
   `envoy_dispatch_events_committed_total`, `envoy_dispatch_live_delivery_seconds` and
-  `envoy_dispatch_db_pool_acquire_seconds` now start at 0 too. An error between a server's start and
-  the first reading of its metrics still does not show: look for it in the server's log.
+  `envoy_dispatch_db_pool_acquire_seconds` now start at 0 too. An error between the moment a server
+  opens its routes and the next reading of its metrics still does not show: look for it in the server's
+  log.
 time: 2027-01-01T23:00:00Z
 custom:
   Issue: INFRA-7159

@@ -103,6 +103,9 @@ func serverErrorsAtStart(t *testing.T) map[string]string {
 		answered[unnamed] = []string{""}
 	}
 	answered["/assets/{chunk}.js.map"] = []string{http.MethodGet}
+	for _, tried := range []string{"/api/v2/artifacts/{id}/asks", "/api/v2/issues/{key}/asks"} {
+		answered[tried+"?dry_run=true"] = []string{http.MethodPost}
+	}
 	series := map[string]string{}
 	for route, methods := range answered {
 		if slices.Contains(methods, "") {
