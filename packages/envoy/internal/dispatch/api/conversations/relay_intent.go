@@ -695,7 +695,7 @@ func (s *Server) stampTry(
 			cause = new(intentFailure(intent, outcome))
 		case rolesend.LastingCause(core.Deref(cause)) == "":
 			cause = nil
-		case send.throughRoleService:
+		case send.toRole:
 			cause = new(rolesend.UnconfirmedCause)
 		}
 	}
@@ -756,8 +756,6 @@ func intentStateForOutcome(outcome SendOutcome) string {
 	switch {
 	case outcome.failure != "":
 		return model.IntentFailed
-	case outcome.kept:
-		return model.IntentKept
 	case outcome.queued:
 		return model.IntentQueued
 	default:
@@ -777,15 +775,12 @@ func (s *Server) retries(
 	}
 	intent.FirstTriedAt = state.firstTried
 	deadline := state.deadline(intent, attempt.createdAt(), now)
-	return s.intentShouldRetry(intent, attempt.createdAt(), deadline, outcome, now), nil
+	return s.intentShouldRetry(intent, deadline, outcome, now), nil
 }
 
 func (s *Server) intentShouldRetry(
-	intent model.DeliveryIntent, attemptCreatedAt, deadline time.Time, outcome SendOutcome, now time.Time,
+	intent model.DeliveryIntent, deadline time.Time, outcome SendOutcome, now time.Time,
 ) bool {
-	if outcome.roleNotKept {
-		return now.Sub(attemptCreatedAt) < roleHolderWait
-	}
 	nextDelay := retry.Delay(intent.AttemptCount + 1)
 	if !waitsForItsLimit(outcome) {
 		window := cmp.Or(s.Deps.ListenerTakeoverWindow, listenerTakeoverWindow)
@@ -799,7 +794,7 @@ func (s *Server) intentShouldRetry(
 }
 
 func waitsForItsLimit(outcome SendOutcome) bool {
-	return intentMayRetry(outcome) && !outcome.roleNotKept &&
+	return intentMayRetry(outcome) &&
 		(outcome.queueUnanswered || !strings.HasPrefix(outcome.failure, contracts.NoLiveSession))
 }
 
@@ -807,7 +802,7 @@ func intentMayRetry(outcome SendOutcome) bool {
 	if outcome.answer != nil {
 		return rolesend.DecidePost(*outcome.answer) == rolesend.TryAgain
 	}
-	return outcome.failure != "" && (outcome.roleNotKept || retryableDeliveryFailure(outcome.failure))
+	return outcome.failure != "" && retryableDeliveryFailure(outcome.failure)
 }
 
 func (s *Server) deferHeldIntent(

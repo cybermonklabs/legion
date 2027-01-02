@@ -124,33 +124,19 @@ type Deps struct {
 	// waits that double up to controllerWatchRetryBound. Nil watches nothing, and each turn as the
 	// holder with RoleClaims set then logs that no watch is wired.
 	WatchControllerClaims func(ctx context.Context, wake func(project string)) error
-	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
-	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
-	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
-	// copies they name and the stream's identity (passKeptExpiries). cmd/dispatch passes the
-	// bus.ReplyPath it publishes through (Publisher), whose grant covers those reads, so the
-	// publisher hold's test of that connection covers them too. A nil reader makes no handover at
-	// all, as a nil role reader is errNoRoleReaders: the kept copy then waits for the listener's
-	// next handover of the lane - the role's next claim, a keep, the registration that makes a
-	// session holding the role live again or the claim route's refresh that does, or the sweep
-	// (handOverKept) - which is what this package's tests that publish through a stand-in with no
-	// stream behind it leave it to. A nil reader reads no notice either. New bounds each of its
-	// calls at probeTimeout (boundedKeptLanes).
+	// KeptLanes is where the expiry pass reads the notices of the copies that a kept lane let go at the
+	// end of their hour, and the stream's identity (passKeptExpiries). cmd/dispatch passes the
+	// bus.ReplyPath it publishes through (Publisher), whose grant covers those reads. A nil reader
+	// reads no notice. New bounds each of its calls at probeTimeout (boundedKeptLanes).
 	KeptLanes KeptLaneReader
-	// RoleSender sends each event's copy for a role through Envoy's role service, a copy that is kept
-	// again among them. Nil leaves them to the forwards and keeps of this package. No copy goes from
-	// one way to the other. It is the API server's own (core.Deps.RoleSender).
-	RoleSender rolesend.Sender
-	// RolesAtService is for a caller that sends nothing and so has no RoleSender (OldestOwed,
-	// SelectWriteDestinations): whether the publisher that it answers for sends to roles through the role
-	// service. That publisher skips or holds back copies of a comment that one at the listener sends, and the
-	// service keeps a copy whose holder does not respond. An outbox that sends says it by its RoleSender.
-	RolesAtService     bool
+	// RoleSender sends each event's copy for a role through Envoy's role service. A caller that sends
+	// nothing (OldestOwed, SelectWriteDestinations) leaves it nil. It is the API server's own
+	// (core.Deps.RoleSender).
+	RoleSender         rolesend.Sender
 	PrivateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
-	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set
-	// wherever KeptLanes or RoleSender is.
+	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered).
 	Undelivered rolesend.UndeliveredWriter
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
@@ -174,9 +160,8 @@ type Deps struct {
 	// this package's tests do, whose two stores are one pool.
 	IntentStore *store.Store
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
-	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
-	// held pending, an event's or an expired copy's, by that holder's state
-	// (countRoleForwardHeld). cmd/dispatch registers both on the process's metrics registry, so a
+	// reason (countPublishFailure), and RoleForwardsHeld an event's copy for a role that the
+	// resolution of the role's holder held pending, by that holder's state (countRoleForwardHeld). cmd/dispatch registers both on the process's metrics registry, so a
 	// denied or refused destination shows on /metrics rather than only in the log, and an event
 	// held for a holder that stopped answering is read as the wait it is rather than paging whoever
 	// alerts on publish failures.
@@ -204,8 +189,8 @@ type Deps struct {
 	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
 	// claimTimeout, through context.WithTimeout) and the renewal of the intents' claims
 	// (intentClaimRenewEvery) run on the wall clock, and the publisher hold's
-	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
-	// clock below).
+	// deadline and the sends for a role are read on clocks of their own (Outbox.holdClock, clock
+	// below).
 	Clock clock.Clock
 	// Logger is where the outbox writes each line of settling an event a batch sent (settleEvent):
 	// the ERROR line of an event it backs off (backOff), for a publish that failed or a row it could
@@ -221,10 +206,7 @@ type Deps struct {
 	prior   *priorSends
 	late    *lateCopies
 	take    uuid.UUID
-	// clock is the role-forward clock: it judges a resolution's fence and the
-	// stream's acknowledgement (roleForward.forward), and sets the timestamp
-	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it
-	// past the forward's fence or acknowledgement window while the forward waits.
+	// clock dates the sends for a role and what came of them. Nil uses time.Now.
 	clock func() time.Time
 	depsHooks
 	// holdDeadline is the publisher hold's deadline, for a send that waits before it leaves
@@ -273,7 +255,6 @@ func (d Deps) queryer() store.Queryer {
 	return d.Store.Pool
 }
 
-// now reads the role-forward clock, or time.Now unless a test set one.
 func (d Deps) now() time.Time {
 	if d.clock != nil {
 		return d.clock()
@@ -293,12 +274,11 @@ func (d Deps) log() *slog.Logger {
 
 // countPublishFailure counts one destination of a publish attempt that did not reach it, under
 // reason: "denied" for a send the server refused under this connection's own publish permissions,
-// "refused" for one NATS refuses however often it is retried, "unanswered" for a forward NATS
-// took whose stored copy the stream did not acknowledge (roleForward.forward), "role_service" for a
-// send that the role service did not take, and "failed" for every other failure (sendChains). A
-// batch's role forward held pending, and an expired copy's, are counted by countRoleForwardHeld and
-// under none of these. Every increment goes through here: a Deps built without a counter - the
-// package's own tests - then counts nothing instead of dereferencing nil.
+// "refused" for one NATS refuses however often it is retried, "role_service" for a send that the
+// role service did not take, and "failed" for every other failure (sendChains). A copy for a role
+// that is held pending is counted by countRoleForwardHeld and under none of these. Every increment
+// goes through here: a Deps built without a counter - the package's own tests - then counts nothing
+// instead of dereferencing nil.
 func (d Deps) countPublishFailure(reason string) {
 	if d.PublishFailures == nil {
 		return
@@ -306,9 +286,9 @@ func (d Deps) countPublishFailure(reason string) {
 	d.PublishFailures.Inc([2]string{"reason", reason})
 }
 
-// countRoleForwardHeld counts one role forward its holder's resolution held pending with nothing
-// sent, under the holder's state it was held on: session.Unresponsive, or heldStateUndated or
-// heldStateUnresolved where the resolution reached no state of the holder's (forwardOf). It is no
+// countRoleForwardHeld counts one copy for a role that its holder's resolution held pending with
+// nothing sent, under the holder's state it was held on: session.Unresponsive, or heldStateUndated or
+// heldStateUnresolved where the resolution reached no state of the holder's (eventRoleForward). It is no
 // publish failure: nothing left this process, so nothing of the bus failed, and the event waits
 // for the session to answer (sendChains, waitForHolders). A Deps built without the counter counts
 // nothing, as countPublishFailure does.
@@ -341,10 +321,9 @@ func probeInBackground(sender bus.Sender) <-chan error {
 
 // lostToContextEnd reports whether err is ctx's own end rather than a failure of the work that
 // met it: this process stopping, or a window that ran out of time. It is the one test the batch
-// makes of a send that came back with nothing of NATS in it (sendChains), that an event's
-// destination resolution makes of a read that did not answer (resolveDestinations), and that the
-// handover behind a keep makes before it logs a read or a forward that failed (handOverKept),
-// since what the stop cut short is the batch's to say and not each of theirs.
+// makes of a send that came back with nothing of NATS in it (sendChains) and that an event's
+// destination resolution makes of a read that did not answer (resolveDestinations), since what the
+// stop cut short is the batch's to say and not each of theirs.
 func lostToContextEnd(ctx context.Context, err error) bool {
 	return ctx.Err() != nil && errors.Is(err, ctx.Err())
 }
@@ -399,16 +378,13 @@ func probeFails(ctx context.Context, unanswered []*lateProbe) bool {
 // (bus.ErrUnavailable) is no fault of its event, and its event is released with no attempt
 // counted, to be sent again on the reconnect's wake. A send NATS denied
 // (bus.ErrPublishDenied), did not acknowledge on a connection still current
-// (bus.ErrNotAcknowledged: no acknowledgement in time, no responders, no acknowledgement of a role
-// forward's stored copy), a role route whose
-// holder could not be resolved or is stale (roleForward), or a send that failed some other way
+// (bus.ErrNotAcknowledged: no acknowledgement in time, no responders), a role route whose
+// holder could not be resolved (roleForward), or a send that failed some other way
 // backs its event off with the attempt counted and the error recorded. A batch with a send that
 // failed for the connection either way then looks at the connection: a client that has
 // reconnected since the batch began (its connection changed and it is connected again) releases
 // the not-acknowledged events too and keeps the hold, since the resend follows on the
-// reconnect's wake; otherwise a batch a keep of which answered that its handover's probe of the
-// window's connection failed (errHandoverProbeFailed, handOverKept) takes that probe's answer and
-// makes no second one, and every other batch probes its window's connection.
+// reconnect's wake; otherwise the batch probes its window's connection.
 //
 // A probe that answers leaves the events of the sends that met bus.ErrUnavailable with no
 // reconnect to wait for: a send's wait for a connection can end at a deadline that a renewal of the
@@ -766,9 +742,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	sendChains(ctx, deps, hold, holder, window, chains, settleOwners)
 
 	connectionFailed, unavailable := false, false
-	// probeFailed is the answer of a keep whose handover already probed this window's connection
-	// and found it not answering (errHandoverProbeFailed), nil when no send answered so.
-	var probeFailed error
 	for _, event := range events {
 		for _, send := range event.sends {
 			switch {
@@ -777,9 +750,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			case send.connection:
 				connectionFailed = true
 				unavailable = unavailable || errors.Is(send.err, bus.ErrUnavailable)
-				if probeFailed == nil && errors.Is(send.err, errHandoverProbeFailed) {
-					probeFailed = send.err
-				}
 			}
 		}
 	}
@@ -790,11 +760,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		switch {
 		case replaced():
 			slog.Info("dispatch outbox: the batch's connection was replaced, so the sends it failed are released for the resend on the new one")
-			releaseUnacknowledged = true
-		case probeFailed != nil:
-			slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer the probe a keep's handover made of it",
-				"error", probeFailed)
-			result.natsLost = true
 			releaseUnacknowledged = true
 		default:
 			var err error

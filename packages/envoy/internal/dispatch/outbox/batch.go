@@ -759,14 +759,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 		default:
 			// Counted under the reason the send came to (countPublishFailure): a send the server
-			// refused under this connection's own publish permissions is a denial; a forward NATS
-			// took whose stored copy the stream did not acknowledge is unanswered, which the
-			// request reports as not acknowledged with its publish confirmed; every other failure
-			// is a failure, an unconfirmed publish among them and a forward the stream refused
-			// the copy of (a full stream's bus.ErrStreamFull), which is no copy that might yet
-			// exist: the stream answered, that it stored nothing. A role forward its holder's
-			// resolution held pending is none of them: it sent nothing and nothing failed, so it
-			// is counted a hold under that holder's state (countRoleForwardHeld) and is no
+			// refused under this connection's own publish permissions is a denial, and every other
+			// failure is a failure, an unconfirmed publish among them. A copy for a role that its
+			// holder's resolution held pending is none of them: it sent nothing and nothing failed,
+			// so it is counted a hold under that holder's state (countRoleForwardHeld) and is no
 			// publish failure.
 			switch hold := send.heldByHolder(); {
 			case errors.Is(err, bus.ErrPublishDenied):
@@ -777,8 +773,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				deps.countPublishFailure("send_window")
 			case send.awaitsRoleService():
 				deps.countPublishFailure("role_service")
-			case forwardUnanswered(send.dest.forward != nil, err):
-				deps.countPublishFailure("unanswered")
 			default:
 				deps.countPublishFailure("failed")
 			}
@@ -877,17 +871,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		deps.countWindow(answered)
 		deps.noteBatches(answered)
 	}
-}
-
-// forwardUnanswered reports whether a role forward NATS took is left unanswered rather than
-// failed: it was a forward, its publish was confirmed, and the stream gave no answer to the copy
-// it took (bus.ErrNotAcknowledged), so a copy may yet stand for the holder's consumer. An error
-// that carries bus.ErrPublishUnconfirmed beside that one says the publish itself was never
-// confirmed, so nothing is known to stand and it counts a failure, as every send that is no
-// forward does. One rule for the two switches that count a send that did not reach a session,
-// the batch's (sendChains) and the expiry pass's (judgeSend), so the two cannot drift apart.
-func forwardUnanswered(forward bool, err error) bool {
-	return forward && errors.Is(err, bus.ErrNotAcknowledged) && !errors.Is(err, bus.ErrPublishUnconfirmed)
 }
 
 func publishCopy(sender bus.Sender, subject string, item contracts.Envelope) <-chan error {

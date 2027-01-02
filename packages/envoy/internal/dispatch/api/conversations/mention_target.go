@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 type ResolvedMention struct {
@@ -19,7 +18,6 @@ type ResolvedMention struct {
 	attemptSessionID string
 	holderEpoch      uint64
 	redirect         *handoffRedirect[ResolvedMention]
-	unheldRole       string
 	nobodyHolds      bool
 	// namesExactly has the attempt name this session, or none, in place of the one it named before.
 	// Without it an attempt keeps the first session it named.
@@ -41,11 +39,10 @@ func resolvedMention(target, delivery string, found DeliveryTarget) ResolvedMent
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
 		title: found.title, attemptSessionID: found.sessionID, holderEpoch: found.holderEpoch,
-		unheldRole: found.unheldRole, nobodyHolds: found.nobodyHolds,
+		nobodyHolds: found.nobodyHolds,
 	}
 	if found.redirect != nil {
 		item.redirect = &handoffRedirect[ResolvedMention]{
-			keepForRole:    found.redirect.keepForRole,
 			listenerAnswer: resolvedMention(target, delivery, found.redirect.listenerAnswer),
 		}
 	}
@@ -53,21 +50,6 @@ func resolvedMention(target, delivery string, found DeliveryTarget) ResolvedMent
 		item.SessionID = new(found.sessionID)
 	}
 	return item
-}
-
-func keptForIssueRole(target ResolvedMention, issueKey *string) (kept ResolvedMention, ok bool) {
-	if issueKey == nil || target.unheldRole == "" {
-		return target, false
-	}
-	project, issue, _, valid := legionclaim.CutClaimToken(target.unheldRole)
-	issueProject, _, hasNumber := strings.Cut(*issueKey, "-")
-	if !valid || !hasNumber || issue != *issueKey || !strings.EqualFold(project, issueProject) {
-		return target, false
-	}
-	return ResolvedMention{
-		Target: target.Target, Delivery: target.Delivery, nobodyHolds: target.nobodyHolds,
-		redirect: &handoffRedirect[ResolvedMention]{keepForRole: target.unheldRole, listenerAnswer: target},
-	}, true
 }
 
 func (s *Server) mentionResolutionFor(
@@ -93,16 +75,6 @@ func (s *Server) mentionResolutionFor(
 		resumed.redirect = recheck.redirect
 	}
 	return resumed, pending.ResolveError
-}
-
-func (s *Server) commentMentionResolution(
-	ctx context.Context, target ResolvedMention, pending *model.CommentDelivery, issueKey *string,
-) (ResolvedMention, *string) {
-	resolved, resolveError := s.mentionResolutionFor(ctx, target, pending)
-	if kept, ok := keptForIssueRole(resolved, issueKey); ok {
-		return kept, nil
-	}
-	return resolved, resolveError
 }
 
 func refusedMentionAnswer(mention ResolvedMention, pending *model.CommentDelivery, refused *ResolvedMention) *ResolvedMention {

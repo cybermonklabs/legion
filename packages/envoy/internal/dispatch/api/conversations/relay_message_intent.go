@@ -33,8 +33,10 @@ type MessageRelay struct {
 	title   string
 	pending PendingMessageDelivery
 
-	target             ResolvedMention
-	throughRoleService bool
+	target ResolvedMention
+	// toRole is whether Envoy's role service chooses who gets the message. A finding of CI for a role goes to
+	// the one session that its fix waits for, so Dispatch sends that one itself.
+	toRole bool
 }
 
 func (m *MessageRelay) load(ctx context.Context) (bool, error) {
@@ -144,9 +146,9 @@ func (m *MessageRelay) resolve(ctx context.Context, protected access.ProtectedPr
 }
 
 func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *RelaySettle, error) {
-	checked := strings.HasPrefix(m.Intent.DedupeID, legionkit.TaskFixFindingIntentPrefix)
-	m.throughRoleService = (&Server{Server: m.S}).throughRoleService(conversationkit.MessageTarget(m.Message.Target), checked)
-	if m.throughRoleService && !state.mayHaveArrived(m.Intent) {
+	role := routeRole(conversationkit.MessageTarget(m.Message.Target))
+	m.toRole = role != "" && !strings.HasPrefix(m.Intent.DedupeID, legionkit.TaskFixFindingIntentPrefix)
+	if m.toRole && !state.mayHaveArrived(m.Intent) {
 		m.read.SessionID = ""
 	}
 	resolved, err := m.resolve(ctx, state.protected)
@@ -156,10 +158,11 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	m.target = resolved
 	kept := m.target
 	switch {
-	case m.throughRoleService:
+	case m.toRole:
 		kept = kept.naming(m.read.SessionID)
 	case m.target.namesNobody:
-		kept = kept.naming("")
+		m.target.ResolveError = unheldRoleText(role)
+		kept = m.target.naming("")
 	}
 	stands, err := (&Server{Server: m.S}).newerMessageAttemptInAnotherModeStands(ctx, m.Intent, m.read.Delivery)
 	if err != nil {
@@ -185,7 +188,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	pending.anyPrivate, pending.protected = state.anyPrivate, state.protected
 	m.Message, m.pending = pending.message, pending
 	target := pending.resolved
-	if m.throughRoleService || m.target.namesNobody {
+	if m.toRole || m.target.namesNobody {
 		target = m.target
 	}
 	var directSend *listenerwire.DirectSend
@@ -200,7 +203,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.Message.ID},
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
-		directSend: directSend, throughRoleService: m.throughRoleService,
+		directSend: directSend, toRole: m.toRole,
 		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited,
 		publicationNumber: pending.publicationNumber,
 	}, nil, nil
@@ -252,13 +255,13 @@ func (m *MessageRelay) nameHolder(ctx context.Context, tx pgx.Tx) error {
 		where message_id = $1 and attempt = $2 and state = 'pending' and session_id = ''
 		  and `+intentClaimHeldHere("$4"),
 		m.Intent.PostID, m.pending.attempt, m.target.holder(), m.Intent.ID,
-		(&Server{Server: m.S}).heldEpoch(m.Intent.Target, m.target.holderEpoch))
+		heldEpoch(m.Intent.Target, m.target.holderEpoch))
 	return err
 }
 
 func (m *MessageRelay) answer(ctx context.Context, outcome SendOutcome, state relayAttemptState) (relayAnswer, error) {
 	named := &m.pending.resolved
-	if m.throughRoleService && !m.target.namesNobody && named.attemptSessionID == "" && m.target.ResolveError == "" {
+	if m.toRole && !m.target.namesNobody && named.attemptSessionID == "" && m.target.ResolveError == "" {
 		named.attemptSessionID, named.title, named.holderEpoch = m.target.attemptSessionID, m.target.title, m.target.holderEpoch
 	}
 	if refused := outcome.refused; refused != nil {
@@ -467,7 +470,7 @@ func (s *Server) renewMessageIntentClaimTx(
 	var number *int
 	err = tx.QueryRow(ctx, messageIntentClaimSQL,
 		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID, pending.resolved.namesExactly,
-		s.heldEpoch(pending.resolved.Target, pending.resolved.holderEpoch),
+		heldEpoch(pending.resolved.Target, pending.resolved.holderEpoch),
 	).Scan(&claimedAt, &sessionID, &number, nil, nil, nil, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

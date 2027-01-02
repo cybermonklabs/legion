@@ -12,7 +12,6 @@ import (
 
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 func (s *Server) ResolveDeliveryTarget(ctx context.Context, route model.Route, delivery string) DeliveryTarget {
@@ -24,7 +23,7 @@ func (s *Server) ResolveDeliveryTarget(ctx context.Context, route model.Route, d
 	if route.Kind == "role" {
 		target, err = s.Deps.Envoy.Role(ctx, route.ID)
 		if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
-			return unheldRoleTarget(route.ID, err)
+			return DeliveryTarget{resolveError: deliveryErrorText(err), nobodyHolds: true}
 		}
 	} else {
 		target, err = s.Deps.Envoy.SessionIncludingStopped(ctx, route.ID)
@@ -53,12 +52,10 @@ type DeliveryTarget struct {
 	sessionID, title, resolveError string
 	holderEpoch                    uint64
 	redirect                       *handoffRedirect[DeliveryTarget]
-	unheldRole                     string
 	nobodyHolds                    bool
 }
 
 type handoffRedirect[A any] struct {
-	keepForRole    string
 	listenerAnswer A
 }
 
@@ -70,18 +67,6 @@ func unknownSessionTarget(sessionID string, err error) DeliveryTarget {
 	return DeliveryTarget{sessionID: sessionID, redirect: &handoffRedirect[DeliveryTarget]{listenerAnswer: answer}}
 }
 
-func unheldRoleTarget(roleToken string, err error) DeliveryTarget {
-	answer := DeliveryTarget{resolveError: deliveryErrorText(err), nobodyHolds: true}
-	if !dispatchenvoy.RoleAnswers(err) {
-		if _, _, _, ok := legionclaim.CutClaimToken(roleToken); ok {
-			answer.unheldRole = roleToken
-		}
-		return answer
-	}
-	return DeliveryTarget{nobodyHolds: true, redirect: &handoffRedirect[DeliveryTarget]{keepForRole: roleToken, listenerAnswer: answer}}
-}
-
-// unheldRoleText is what the listener answers for a role that no session holds.
 func unheldRoleText(role string) string { return "no holder for role " + role }
 
 const listenerNotConfiguredText = "envoy listener: ENVOY_URL is not configured"

@@ -23,8 +23,7 @@
 // routes that reach a session, or to the rows recordBatch writes, changes what those agents are
 // shown.
 //
-// Where Deps.RoleSender is set, each copy of an event for a role goes through Envoy's role service
-// (roleForward.sendThroughRoleService), and none goes back to the forwards and keeps. Envoy keeps a
+// Each copy of an event for a role goes through Envoy's role service (roleForward.send). Envoy keeps a
 // copy for a silent holder as it does for a role that nobody holds, so only a holder that could not be
 // read holds a copy back. The controller feed alone waits for a running controller.
 //
@@ -33,13 +32,11 @@
 // role, and the graph is not told that the former holder holds it.
 //
 // A copy that the service did not take is a wait of its own event (roleServiceWait), and never an
-// error of the bus: bus.ErrUnavailable says that the bus is away, and stops the batch. A copy that is
-// kept again waits for the answer of the one before it for the same role (keepAgainInTurn), so that
-// the role reads its events in order.
+// error of the bus: bus.ErrUnavailable says that the bus is away, and stops the batch.
 //
 // The service repeats a refusal for 72 hours to every send under the same id. So a copy that may go again
 // after one takes the next number of its event and role before it goes out (takeNewID), at most once a
-// minute, and a copy that is kept again takes the number after the newest (expiryClaimQuery).
+// minute.
 //
 // A copy that the service gave up ends before its batch is recorded (endUntakenSends): the refused
 // destination and the comment about it commit together. That transaction locks the event's issue or
@@ -54,13 +51,10 @@
 // delivery state, and reads the marks in a later statement: a statement that waits for a row lock
 // still reads every other table as it stood when the statement began.
 //
-// The expiry pass starts the keeps of one role side by side, so the record of what a batch handed
-// to a holder never moves back to a copy before the one it names (keptHandovers).
-//
 // Before its first send, a batch writes for each role that it is about to try when that try begins
-// (openRoleTries), and its record closes those tries. The expiry pass's claim opens the try of each copy
-// that it keeps again. So the limit of a role's copy counts from before its first send, and a process
-// that stops before its record leaves an open try, which every later end tells as a doubt.
+// (openRoleTries), and its record closes those tries. So the limit of a role's copy counts from before
+// its first send, and a process that stops before its record leaves an open try, which every later end
+// tells as a doubt.
 //
 // An event counts as sent once its copy is on the kept lane. So a later event of the same issue,
 // forwarded straight to the role's holder, can pass a copy that the batch left there: where the
@@ -69,14 +63,7 @@
 // that the claim starts has reached the copy. A publisher that takes over between the two events
 // holds the later one back no more than the one before it.
 //
-// The outbox reads the kept-lane copy that each expiry notice (bus.KeptExpiredSubjectPrefix) names.
-// nats-server's removal by age passes over a message that it cannot read. That message stays the
-// stream's first, and every later one that leaves by age counts as removed from inside the stream.
-// So before the outbox refuses a notice or fails on its copy, it asks for the first message that the
-// server can read (noticedCopy). Where that one lies past the copy, the outbox takes the notice: the
-// copy left, or it is part of a damaged start of the stream, which never leaves by age and would
-// hold back every notice for good. Any other unreadable copy fails the pass: its notice, and every
-// later one behind it, waits for a next pass that can read the copy or finds the first readable
-// message past it. Where another server holds the copy whole, that is the first pass after that
-// server leads the stream.
+// A copy that leaves its kept lane at the end of its hour is told by an expiry notice
+// (bus.KeptExpiredSubjectPrefix). The expiry pass ends the copy on it and queues the comment that tells
+// its author, and it never keeps a copy again.
 package outbox

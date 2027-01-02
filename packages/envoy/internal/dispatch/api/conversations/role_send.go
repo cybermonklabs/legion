@@ -12,16 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-// throughRoleService is whether a post for route goes to Envoy's role service, by the setting and not by who
-// asks: a process that serves the API alone has no RoleSender.
-func (s *Server) throughRoleService(route string, checked bool) bool {
-	return s.Deps.RolesAtService && routeRole(route) != "" && !checked
-}
-
 // naming is m for an attempt that names session, or nobody where session is empty. The role service
 // chooses the holder itself, so what Dispatch reads before a send decides nothing, and the attempt keeps
-// none of it. The listener's way sends to the session that an attempt names and to no other, so one that
-// was named for a read alone would lose the post at a turn to it, where that session has gone.
+// none of it.
 func (m ResolvedMention) naming(session string) ResolvedMention {
 	if m.attemptSessionID != session {
 		m.title, m.holderEpoch = "", 0
@@ -54,7 +47,12 @@ func (m ResolvedMention) holderRead() (session *string, epoch *int64) {
 	return &m.attemptSessionID, epoch
 }
 
+const noRoleServiceText = "Dispatch runs without NATS, so it reaches no role"
+
 func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome {
+	if s.Deps.RoleSender == nil {
+		return SendOutcome{failure: noRoleServiceText}
+	}
 	role := routeRole(d.route)
 	envelope := rolePostEnvelope(d.resolvedDelivery, role)
 	sentAt := time.Now()

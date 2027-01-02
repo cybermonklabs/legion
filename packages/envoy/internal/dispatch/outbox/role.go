@@ -62,8 +62,8 @@ const (
 
 // roleResolution is one role's holder as a batch resolved it, and when: at is the publisher's
 // clock as the read answered (resolveRoles). The forward made of it carries that time
-// (forwardOf), so a batch dates its forwards, and the role's claim its record states, by when the
-// holder was read (resolveRoleHolders, deliveredGraph).
+// (eventRoleForward), so a batch dates its forwards, and the role's claim its record states, by when
+// the holder was read (resolveRoleHolders, deliveredGraph).
 type roleResolution struct {
 	resolution roleresolution.Resolution
 	err        error
@@ -110,9 +110,7 @@ func eventRoleForward(event *batchEvent, role string, result roleResolution) *ro
 // (Deps.RoleClaims) and the holder's record (Deps.Sessions), and the holder judged by the state its
 // own last registration puts it in, with a holder that is not answering logged and its claim left
 // exactly as it is. A resolution a store missing beside ENVOY_STREAMS_OPERATOR_MADE=1 stops is
-// logged too, since its error names the store and the step that makes it. It is the one resolution
-// a batch's open (resolveRoleHolders) and the handover behind a keep (handOverKept) share, so the
-// liveness rule and those lines are written once.
+// logged too, since its error names the store and the step that makes it.
 func resolveRole(ctx context.Context, deps Deps, role string) (roleresolution.Resolution, error) {
 	if deps.roleHolder != nil {
 		return deps.roleHolder(ctx, role)
@@ -264,7 +262,7 @@ func (h *holderReads) resolveCopies(ctx context.Context, deps Deps, events []*ba
 
 // resolveRoleHolders resolves the holder of every role a batch's events route to and have not
 // reached yet, once per role and every role at once, within ctx (resolveRole), and gives each
-// such role destination its forward (forwardOf) and each delivery intent of a role its holder. It
+// such role destination its forward (eventRoleForward) and each delivery intent of a role its holder. It
 // reads Deps.RoleClaims and Deps.Sessions and writes to neither: a holder that is not answering
 // keeps its claim. Events that are not due are resolved too: their unreached role destinations
 // hold later events back from the holder.

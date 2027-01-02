@@ -31,8 +31,6 @@ type CommentRelay struct {
 	target     ResolvedMention
 	recorded   model.CommentDelivery
 	renewed    AttemptClaim
-
-	throughRoleService bool
 }
 
 var commentAttemptLeftToLaterRelease = `
@@ -166,8 +164,8 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	if unnamed, err := c.endUnnamed(ctx, state); err != nil || unnamed != nil {
 		return resolvedDelivery{}, unnamed, err
 	}
-	c.throughRoleService = (&Server{Server: c.S}).throughRoleService(c.Intent.Target, false)
-	if c.throughRoleService {
+	toRole := routeRole(c.Intent.Target) != ""
+	if toRole {
 		c.read.ResolveError = nil
 		if !state.mayHaveArrived(c.Intent) {
 			c.read.SessionID = nil
@@ -181,21 +179,15 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	if c.Intent.AttemptCount > 0 && c.read.SessionID == nil {
 		resolveFrom = nil
 	}
-	target, resolveError := (&Server{Server: c.S}).commentMentionResolution(ctx,
-		ResolvedMention{Target: c.Intent.Target, Delivery: c.read.Delivery}, resolveFrom, comment.IssueKey)
+	target, resolveError := (&Server{Server: c.S}).mentionResolutionFor(ctx,
+		ResolvedMention{Target: c.Intent.Target, Delivery: c.read.Delivery}, resolveFrom)
 	target, err = (&Server{Server: c.S}).judgedHolder(ctx, c.Intent.Target, target, state.protected)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
 	kept := target
-	switch {
-	case c.throughRoleService:
+	if toRole {
 		kept, resolveError = target.naming(core.Deref(c.read.SessionID)), nil
-	case target.namesNobody:
-		kept, resolveError = target.naming(""), nil
-		if target.ResolveError != "" {
-			resolveError = &target.ResolveError
-		}
 	}
 	recorded, renewed, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, kept, state.claim, resolveError)
 	if err != nil {
@@ -232,7 +224,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		project: created.Project, target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
-		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited, throughRoleService: c.throughRoleService,
+		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited, toRole: toRole,
 	}, nil, nil
 }
 
@@ -264,7 +256,7 @@ func (c *CommentRelay) nameHolder(ctx context.Context, tx pgx.Tx) error {
 		where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and session_id is null
 		  and `+intentClaimHeldHere("$5"),
 		c.Intent.PostID, c.Intent.Target, c.Intent.Attempt, c.target.holder(), c.Intent.ID,
-		(&Server{Server: c.S}).heldEpoch(c.Intent.Target, c.target.holderEpoch))
+		heldEpoch(c.Intent.Target, c.target.holderEpoch))
 	return err
 }
 
@@ -272,7 +264,7 @@ func (c *CommentRelay) createdAt() time.Time { return c.read.CreatedAt }
 
 func (c *CommentRelay) answer(_ context.Context, outcome SendOutcome, _ relayAttemptState) (relayAnswer, error) {
 	answered := listenerAnswered{sessionID: c.recorded.SessionID, resolveError: c.recorded.ResolveError}
-	if holder := c.target.holder(); c.throughRoleService && answered.sessionID == nil && holder != "" {
+	if holder := c.target.holder(); routeRole(c.Intent.Target) != "" && answered.sessionID == nil && holder != "" {
 		answered.sessionID, answered.epoch = &holder, c.target.holderEpoch
 	}
 	if answer := refusedMentionAnswer(c.target, &c.read, outcome.refused); answer != nil {
@@ -429,7 +421,7 @@ func (s *Server) RecordCommentIntentResolution(
 		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
 		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
 		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID, target.namesExactly,
-		s.heldEpoch(target.Target, target.holderEpoch)),
+		heldEpoch(target.Target, target.holderEpoch)),
 		&renewed.claimedAt, nil, nil, nil, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{

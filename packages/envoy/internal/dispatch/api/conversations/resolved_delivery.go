@@ -23,11 +23,9 @@ type SendOutcome struct {
 	duplicate       bool
 	queued          bool
 	queueUnanswered bool
-	kept            bool
 	failure         string
 	refused         *ResolvedMention
 	reached         string
-	roleNotKept     bool
 	notSent         bool
 	sendMade        bool
 	destination     string
@@ -69,8 +67,8 @@ type resolvedDelivery struct {
 	protected      access.ProtectedProjects
 	byLimited      bool
 
-	throughRoleService bool
-	publicationNumber  *int
+	toRole            bool
+	publicationNumber *int
 }
 
 type PreparedDelivery struct{ resolvedDelivery }
@@ -88,7 +86,7 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 	if failure := s.loginFailure(ctx, d); failure != "" {
 		return PreparedDelivery{}, SendOutcome{failure: failure}
 	}
-	if target.ResolveError != "" && !d.throughRoleService {
+	if target.ResolveError != "" && !d.toRole {
 		return PreparedDelivery{}, SendOutcome{failure: target.ResolveError}
 	}
 	session := ""
@@ -164,50 +162,18 @@ func (s *Server) judgedHolder(
 	return found, nil
 }
 
-// SendResolvedDelivery sends d and says what became of it. The listener takes a post for a role before anybody judges the
-// login of its holder, so one that no login of the holder gets counts as waiting for the role. The role service judges the
-// login first, so its answer stands.
+// SendResolvedDelivery sends d and says what became of it.
 func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) SendOutcome {
-	outcome := s.sendPrepared(ctx, d)
-	if d.throughRoleService || outcome.notSent {
-		return outcome
-	}
-	namesNobody := d.target.namesNobody
-	if outcome.reached != "" {
-		lacks, err := s.lacksLogin(ctx, outcome.reached, d.protected)
-		if err != nil {
-			slog.Error("dispatch: read whether the session that took a post for its role has used a login that gets it",
-				apirefusal.LogFields(err)...)
-		}
-		namesNobody = lacks || err != nil
-	}
-	switch {
-	case !namesNobody:
-	case outcome.failure == "":
-		outcome.queued, outcome.reached = true, ""
-	case !retryableDeliveryFailure(outcome.failure) || strings.HasPrefix(outcome.failure, contracts.NoLiveSession):
-		outcome.failure, outcome.refused = unheldRoleText(routeRole(d.route)), nil
-	}
-	return outcome
-}
-
-func (s *Server) sendPrepared(ctx context.Context, d PreparedDelivery) SendOutcome {
-	if d.throughRoleService {
+	if d.toRole {
 		return s.sendToRole(ctx, d)
 	}
 	target := d.target
-	if target.redirect != nil && target.redirect.keepForRole != "" {
-		return s.publishForRole(ctx, d)
-	}
 	if target.SessionID == nil {
 		return SendOutcome{failure: contracts.NoLiveSession}
 	}
 	input := listenerSendInput(
 		*target.SessionID, target.Delivery, d.body, d.idempotencyKey, d.urgency, d.wanted, d.frame, d.connectedOnly,
 	)
-	if target.redirect == nil {
-		input.Role = routeRole(d.route)
-	}
 	input.DirectSend, input.Project, input.Private = d.directSend, d.project, d.private
 	input.LimitPassed = d.sendLimitPassed
 	sentAt := time.Now()
@@ -227,15 +193,10 @@ func sendAnswer(d resolvedDelivery, send dispatchenvoy.SendResult, err error) Se
 		return refusedWith(&target.redirect.listenerAnswer)
 	}
 	if err != nil {
-		return SendOutcome{failure: listenerFailureText(err), roleNotKept: errors.Is(err, dispatchenvoy.ErrRoleNotKept)}
+		return SendOutcome{failure: listenerFailureText(err)}
 	}
 	queued := send.State == dispatchenvoy.SendStateStopped
-	destination := "session"
-	if send.Kept {
-		destination = "role_kept"
-	} else if routeRole(d.route) != "" {
-		destination = "role_forward"
-	}
+	const destination = "session"
 	if target.redirect != nil && queued {
 		outcome := refusedWith(&target.redirect.listenerAnswer)
 		outcome.destination = destination
@@ -244,7 +205,7 @@ func sendAnswer(d resolvedDelivery, send dispatchenvoy.SendResult, err error) Se
 	if send.Duplicate {
 		return SendOutcome{duplicate: true, queued: queued, destination: destination}
 	}
-	return SendOutcome{envelopeID: &send.EnvelopeID, queued: queued, kept: send.Kept, destination: destination}
+	return SendOutcome{envelopeID: &send.EnvelopeID, queued: queued, destination: destination}
 }
 
 func listenerFailureText(err error) string {
@@ -287,37 +248,6 @@ func deliveryExpectsReply(delivery string, wanted contracts.ExpectsReply) contra
 		return contracts.ExpectsReplyRequired
 	}
 	return wanted
-}
-
-func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOutcome {
-	kept := d.target.redirect
-	if d.connectedOnly {
-		return refusedWith(&kept.listenerAnswer)
-	}
-	carried, _ := model.EventBody(d.body)
-	sentAt := time.Now()
-	published, err := s.Deps.Envoy.PublishToRole(ctx, dispatchenvoy.RolePublishInput{
-		Role:           kept.keepForRole,
-		Post:           d.post,
-		Message:        carried,
-		Payload:        d.frame,
-		IdempotencyKey: d.idempotencyKey,
-		Urgency:        core.Deref(d.urgency),
-		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
-		LimitPassed:    d.sendLimitPassed,
-	})
-	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
-		return SendOutcome{notSent: true}
-	}
-	if err != nil {
-		return SendOutcome{failure: listenerFailureText(err), sendMade: true}
-	}
-	roundTrip, destination := time.Since(sentAt), "role_forward"
-	if published.Kept {
-		destination = "role_kept"
-	}
-	return SendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session,
-		destination: destination, sendMade: true, roundTrip: roundTrip}
 }
 
 const receiptTimeoutText = contracts.ReceiptTimeoutCause

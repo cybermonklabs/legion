@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/roleholder"
 )
 
 type createDeliveryInput struct {
@@ -756,8 +755,6 @@ func (s *Server) storedSessionTitle(ctx context.Context, sessionID string) strin
 	return titles[sessionID]
 }
 
-const roleHolderWait = roleholder.KeptRoleWindow
-
 type MessageReplyInput struct {
 	posts.MessageReply
 	Actor *model.Actor `json:"actor"`
@@ -919,7 +916,7 @@ func (s *Server) answerMessageAttempt(
 	}
 	target := conversationkit.MessageTarget(message.Target)
 	epoch, takesKept := by.epochFor(target, attempt.SessionID, attempt.State, actor.ID, storedEpoch)
-	epoch = s.heldEpoch(target, epoch)
+	epoch = heldEpoch(target, epoch)
 	if superseded, err = s.raiseRole(r.Context(), tx, target, epoch); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -959,7 +956,7 @@ func (s *Server) answerMessageAttempt(
 	if intentNamesActor {
 		attempt.SessionID = actor.ID
 	}
-	session := s.answeredBy(target, attempt.SessionID, attempt.State, actor.ID)
+	session := answeredBy(target, attempt.SessionID, attempt.State, actor.ID)
 	sessionEpoch := epochBeside(session, actor.ID, epoch, storedEpoch)
 	if err := CommandOutcomeRefusal(input.CommandOutcome != nil, message, attempt, actor); err != nil {
 		s.WriteHandlerError(w, r, err)

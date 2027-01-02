@@ -241,7 +241,7 @@ func (s *Server) answerCommentAttempt(
 		return
 	}
 	epoch, takesKept := by.epochFor(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID, storedEpoch)
-	epoch = s.heldEpoch(attempt.Target, epoch)
+	epoch = heldEpoch(attempt.Target, epoch)
 	if superseded, err = s.raiseRole(r.Context(), tx, attempt.Target, epoch); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -284,7 +284,7 @@ func (s *Server) answerCommentAttempt(
 		core.WriteError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
-	session := s.answeredBy(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID)
+	session := answeredBy(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID)
 	sessionEpoch := epochBeside(session, actor.ID, epoch, storedEpoch)
 	if attempt.ReplyID != nil {
 		reply, err := conversationkit.Of(s.Server).LoadComment(r.Context(), tx, *attempt.ReplyID)

@@ -26,16 +26,10 @@ func AttemptIsFor(attemptSession, session string) bool {
 
 // answeredBy is the session that an attempt for target names once replier's first reply or report is recorded.
 // Whoever answers has the post, so an attempt that names nobody names it. So does one of a role that is still
-// pending at the role service: the session it names may have had nothing, since the answer to that send was
-// lost. At the listener's way an attempt of a role names the session that its send goes to, or nobody, and an
-// answer changes neither. A call that records no answer names nobody. A session that an attempt names may
-// answer it for good (AttemptIsFor).
-func (s *Server) answeredBy(target, named, state, replier string) string {
-	throughService := s.throughRoleService(target, false)
-	if routeRole(target) != "" && !throughService {
-		return named
-	}
-	if named == "" || throughService && state == model.DeliveryStatePending {
+// pending: the session it names may have had nothing, since the answer to that send was lost. A call that
+// records no answer names nobody. A session that an attempt names may answer it for good (AttemptIsFor).
+func answeredBy(target, named, state, replier string) string {
+	if named == "" || routeRole(target) != "" && state == model.DeliveryStatePending {
 		return replier
 	}
 	return named
@@ -176,15 +170,15 @@ func (s *Server) answerForRole(ctx context.Context, actor model.Actor, by roleRe
 		"another session has held %s and acted for it since this session did, so this answer is not the role's", route)
 }
 
-func (s *Server) heldEpoch(target string, epoch uint64) uint64 {
-	if !s.throughRoleService(target, false) {
+func heldEpoch(target string, epoch uint64) uint64 {
+	if routeRole(target) == "" {
 		return 0
 	}
 	return epoch
 }
 
 func (s *Server) raiseRole(ctx context.Context, tx pgx.Tx, target string, epoch uint64) (superseded string, err error) {
-	if s.heldEpoch(target, epoch) == 0 {
+	if heldEpoch(target, epoch) == 0 {
 		return "", nil
 	}
 	role := routeRole(target)
@@ -198,7 +192,7 @@ func (s *Server) raiseRole(ctx context.Context, tx pgx.Tx, target string, epoch 
 func (s *Server) fenceAnswered(
 	ctx context.Context, tx pgx.Tx, target string, answered listenerAnswered, lock func() error,
 ) (epoch uint64, superseded bool, err error) {
-	epoch = s.heldEpoch(target, answered.epoch)
+	epoch = heldEpoch(target, answered.epoch)
 	if !answered.raises || epoch == 0 {
 		return epoch, false, nil
 	}

@@ -29,9 +29,8 @@ const (
 	// the hold up, so that a process whose NATS works can publish instead.
 	natsLossGrace = 3 * time.Second
 	// probeTimeout bounds the flush that tells a connection that is gone or silent from one whose
-	// server still answers: after a batch's sends failed for the connection (scanBatch), after the
-	// handover behind a keep failed (handOverKept), before a holder that gave the hold up for NATS
-	// lost tries it again (answering), and in the expiry pass (watchExpiryPass;
+	// server still answers: after a batch's sends failed for the connection (scanBatch), before a
+	// holder that gave the hold up for NATS lost tries it again (answering), and in the expiry pass (watchExpiryPass;
 	// passKeptExpiriesWhileNATSAnswers holds how soon a silence there gives the hold up). It is
 	// also the bound of each read the outbox makes through Deps.KeptLanes (boundedKeptLanes), so a
 	// read a silence holds gives up probeTimeout after it began.
@@ -41,9 +40,9 @@ const (
 	// connection went unanswered (answering).
 	holdRetry = time.Second
 	// concurrentBatches is how many batches a holder runs side by side (scan). A batch waits for
-	// every answer of its sends, and a role forward waits roleForwardAckTimeout for the stream's
-	// acknowledgement, which may never come, so one batch at a time would hold every other
-	// owner's events back for that whole wait. Four lets a wake and a released owner start work
+	// every answer of its sends, and a send for a role waits for the role service's answer, which
+	// may never come, so one batch at a time would hold every other owner's events back for that
+	// whole wait. Four lets a wake and a released owner start work
 	// while a batch waits, and keeps the statements of the batches in flight, which run one at a
 	// time (lanes), from queueing deeply on the outbox pool's two connections.
 	concurrentBatches = 4
