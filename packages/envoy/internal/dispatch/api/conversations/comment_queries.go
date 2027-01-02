@@ -66,7 +66,9 @@ func (s *Server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, who, read.Comment)
+	query := r.URL.Query()
+	attempt, _ := strconv.Atoi(query.Get("delivery_attempt"))
+	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, who, read.Comment, query.Get("delivery_session"), query.Get("delivery_target"), attempt)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -77,17 +79,11 @@ func (s *Server) getComment(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment displaymodel.ShapedComment) (string, error) {
-	if r.URL.RawQuery == "" {
-		return "", nil
-	}
+func (s *Server) commentDeliveryPredecessor(r *http.Request, caller model.Actor, comment displaymodel.ShapedComment, session, target string, attempt int) (string, error) {
 	if _, historical := asof.CutFrom(r.Context()); historical {
 		return "", nil
 	}
-	query := r.URL.Query()
-	session, target := query.Get("delivery_session"), query.Get("delivery_target")
-	attempt, err := strconv.Atoi(query.Get("delivery_attempt"))
-	if session == "" || target == "" || err != nil || attempt < 1 {
+	if session == "" || target == "" || attempt < 1 {
 		return "", nil
 	}
 	route, err := model.ParseRoute(target)
@@ -184,7 +180,10 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	}
 	var applySides func()
 	var applyCut func() map[string]bool
-	reply := asof.ElementsOf("/replies")
+	head, reply := "/comment", asof.ElementsOf("/replies")
+	if opts.v2 {
+		head = ""
+	}
 	stages := func(q core.Queryer, send func(*pgx.Batch) pgx.BatchResults) error {
 		if err := send(&first).Close(); err != nil {
 			return err
@@ -199,7 +198,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		}
 		applyCut = conversationkit.QueueCommentsAtTheCut(ctx, &second, comments, func(index int) string {
 			if index == 0 {
-				return "/comment"
+				return head
 			}
 			return reply(index - 1)
 		}, opts.trees)
@@ -236,7 +235,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	applySides()
 	undatedBlocks := applyCut()
 	root := &comments[0]
-	root.AnchorPosition, err = docs.PositionOf(ctx, s.Deps.Docs, root.Anchor, "/comment", undatedBlocks[root.ID])
+	root.AnchorPosition, err = docs.PositionOf(ctx, s.Deps.Docs, root.Anchor, head, undatedBlocks[root.ID])
 	if err != nil {
 		return conversationkit.CommentRead{}, nil, err
 	}

@@ -141,6 +141,10 @@
         "null"
       ]
     },
+    "replaced_session": {
+      "description": "The session that the attempt named by delivery_target and delivery_attempt went to, where the caller's own session has taken over the role from it, or the session of a direct post that the caller's session has replaced.",
+      "type": "string"
+    },
     "replies": {
       "items": {
         "$ref": "#/components/schemas/CommentWithTrees"

@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Seven `/api/v2` reads of comments and messages answer a past time, as their `/api/v1` reads do:
+  `GET /api/v2/comments/{id}`, `GET /api/v2/comments/{id}/corrections`, `GET /api/v2/messages/{id}`,
+  `GET /api/v2/messages/{id}/corrections`, `GET /api/v2/issues/{key}/comments`,
+  `GET /api/v2/issues/{key}/messages` and `GET /api/v2/artifacts/{id}/comments`. Each takes `as_of`,
+  an RFC 3339 time with an offset, and each answers a read-only token that carries a cut as of that
+  cut. The answer names the time in `Dispatch-As-Of`, and in `Dispatch-As-Of-Absent` each member that
+  the records of that time do not give. Before, these routes refused `as_of` with
+  `400 QUERY_KEY_UNKNOWN` and such a token with `403 AS_OF_TOKEN_NOT_SERVED`.
+
+  A post or an issue that was made after that time is 404. At a past time the reads of one comment and
+  of one message refuse `include=blocks` with `400 AS_OF_NOT_SERVED`.
+time: 2027-01-02T03:55:00Z
+custom:
+  Issue: INFRA-10465
