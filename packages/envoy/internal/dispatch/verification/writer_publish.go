@@ -46,7 +46,10 @@ func (w *Writer) publish(ctx context.Context, lease *pgxpool.Conn, repo string, 
 		return mergewindow.PublishOutcome{}, err
 	}
 	out, publishErr := w.Publisher.Publish(ctx, lease, repo, batch)
-	after, err := w.postedRuns(ctx, lease, repo, heads)
+	var after map[string]postedRun
+	if err = w.logReadFault(); err == nil {
+		after, err = w.postedRuns(ctx, lease, repo, heads)
+	}
 	if err != nil {
 		return out, fmt.Errorf("read the runs the publisher posted: %w (publish: %v)", err, publishErr)
 	}
