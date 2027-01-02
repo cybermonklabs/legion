@@ -4,6 +4,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { pageOf } from "../../test/page-answer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-resolved-priority");
 
@@ -201,8 +202,8 @@ const server = Bun.serve({
         ],
       });
     }
-    if (pathname === "/api/v1/whoami") {
-      return Response.json({ kind: "agent", owner: ASSIGNEE, service: null, scopes: ["person"] });
+    if (pathname === "/api/v2/me") {
+      return Response.json({ ...WHOAMI_NO_CUT, person: ASSIGNEE });
     }
     if (pathname === "/api/v2/me/inbox") {
       const items = [

@@ -1,4 +1,4 @@
-import type { SpecSource } from "@legion/contracts";
+import type { SpecSource } from "@legion/contracts/dispatch-api-v2";
 import { type CommandContext, type DispatchToolResult, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
 

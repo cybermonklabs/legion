@@ -5,6 +5,7 @@ import { pageOf } from "../../test/page-answer";
 import { problemAnswer } from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-issues-across-projects");
 const TOKEN = fixtureSecret("dsp");
@@ -57,13 +58,8 @@ const server = Bun.serve({
       );
       return Response.json(pageOf(rows, url));
     }
-    if (pathname === "/api/v1/whoami") {
-      return Response.json({
-        kind: "agent",
-        owner: "bob@example.com",
-        service: null,
-        scopes: ["person"],
-      });
+    if (pathname === "/api/v2/me") {
+      return Response.json({ ...WHOAMI_NO_CUT, person: "bob@example.com" });
     }
     if (pathname === "/api/v1/asks/open") {
       return Response.json({

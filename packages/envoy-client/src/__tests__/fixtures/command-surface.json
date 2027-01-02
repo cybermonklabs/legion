@@ -151,7 +151,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1476,7 +1476,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1927,7 +1927,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2457,7 +2457,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2822,7 +2822,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3595,7 +3595,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3699,7 +3699,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3796,7 +3796,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/CORE/spec-sources",
+          "path": "/api/v2/projects/CORE/spec-sources?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3995,7 +3995,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/whoami",
+          "path": "/api/v2/me",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4006,7 +4006,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Session session-1 acts for person@example.com: issues you create without an assignee are assigned to person@example.com."
+        "Session session-1 acts for person@example.com: issues you create without an assignee are assigned to person@example.com. Its credential holds the scope person."
       ]
     }
   ]
