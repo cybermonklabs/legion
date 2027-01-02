@@ -22,12 +22,13 @@ func issueSubjects(project, key string) []conversationkit.EventSubject {
 }
 
 func (s *Server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
-	if subscribers, ok := s.issueSubscribers(w, r, r.PathValue("key")); ok {
+	if subscribers, ok := s.issueSubscribers(w, r); ok {
 		routing.WriteJSON(w, http.StatusOK, subscribers)
 	}
 }
 
-func (s *Server) issueSubscribers(w http.ResponseWriter, r *http.Request, key string) ([]conversationkit.Subscriber, bool) {
+func (s *Server) issueSubscribers(w http.ResponseWriter, r *http.Request) ([]conversationkit.Subscriber, bool) {
+	key := r.PathValue("key")
 	project, ok := s.RequireSeenIssue(w, r, key)
 	if !ok {
 		return nil, false
