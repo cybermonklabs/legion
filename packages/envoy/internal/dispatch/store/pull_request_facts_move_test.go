@@ -486,7 +486,7 @@ func TestBothBuildsShareTheFactsOfAPullRequest(t *testing.T) {
 func TestAnInsertOfTheFactsHoldsTheLockOfTheirHead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	db := openTestStore(t)
+	db := openMigratedTestStore(t, migrationBefore(t, pullFactsDropVersion))
 	for number, insert := range map[int]struct {
 		name, sql    string
 		stored, free bool
