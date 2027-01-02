@@ -23,6 +23,7 @@ interface Line {
 
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 const isCodeBlock = (node: ProseMirrorNode | null) => node?.type.name === "code_block";
+const INSIDE_A_LINE = /[\r\u0085\u2028\u2029]/g;
 const ENDS_A_WORD = /\s$|[。．！？｡](?:(?![。．！？｡])\p{P})*$/u;
 
 export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, MarkedSentence> {
@@ -132,7 +133,7 @@ function lineFinder(text: string, codeMasked: string): (at: number) => Line {
     if (held !== undefined) return held;
     const next = text.indexOf("\n", from);
     const to = next < 0 ? text.length : next;
-    const ends = [...sentences.segment(codeMasked.slice(from, to))]
+    const ends = [...sentences.segment(codeMasked.slice(from, to).replace(INSIDE_A_LINE, " "))]
       .filter(({ segment }) => ENDS_A_WORD.test(segment))
       .map(({ index, segment }) => index + segment.length);
     const line = { ends, from, seen: unseenAsSpaces(text.slice(from, to)) };

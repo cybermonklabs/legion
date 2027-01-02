@@ -1,8 +1,8 @@
 // Package sentence finds the sentences of a document: where one ends, and which of them an accepted suggestion changed.
 //
-// A sentence stands in one line of one block: a hard break, a line of code and the end of a text block end it too. No
-// stop inside code or HTML ends one. Words without a letter, such as a number between two stops, are no sentence of
-// their own beside others: they belong to the next one, or at the end of the line to the last.
+// A sentence stands in one line of one block: a hard break, a line break in the text, such as one of code, and the end
+// of a text block end it too. No stop inside code or HTML ends one. Words without a letter, such as a number between two
+// stops, are no sentence of their own beside others: they belong to the next one, or at the end of the line to the last.
 package sentence
 
 import (
@@ -149,17 +149,17 @@ func read(doc *pmdoc.Node) reading {
 	visit = func(node *pmdoc.Node, code bool) {
 		shown, held := words(node)
 		switch {
-		case held && code:
+		case node.Type == "text":
 			for index, part := range strings.Split(shown, lineBreak) {
 				if index > 0 {
 					written.WriteString(lineBreak)
 					masked.WriteString(lineBreak)
 					opens = lineBreak
 				}
-				add(part, true)
+				add(part, code || pmdoc.HasMark(node, "inlineCode"))
 			}
 		case held:
-			add(shown, node.Type == "html" || pmdoc.HasMark(node, "inlineCode"))
+			add(shown, node.Type == "html")
 		case node.Type == "hardbreak" && opens == "":
 			opens = lineBreak
 		case len(node.Children) > 0:
@@ -184,7 +184,7 @@ func (r reading) beside(space span) []span {
 		return nil
 	}
 	first, last := r.lineAt(space.from), r.lineAt(space.to-1)
-	if strings.HasSuffix(r.text[:space.to], lineBreak) {
+	if r.lines[last].to < space.to {
 		last++
 	}
 	var beside []span

@@ -220,6 +220,14 @@ describe.each([
   });
 });
 
+test("a long run of a character that nobody can see is drawn at once", () => {
+  const startedAt = performance.now();
+  const { text } = drawn(open("replace", "Friday"), "\u200b".repeat(200_000));
+  const took = performance.now() - startedAt;
+  expect(text.split("U+200B")).toHaveLength(200_001);
+  expect(took).toBeLessThan(2_000);
+});
+
 test("new words with Markdown stand as they were written, as the old and the new words do", () => {
   expect(drawn(open("replace", "the `old` day"), "**Monday**, see `deploy`")).toEqual({
     comes: ["**Monday**, see `deploy`"],

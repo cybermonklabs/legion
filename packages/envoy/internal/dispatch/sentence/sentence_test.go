@@ -22,6 +22,18 @@ func parsed(t *testing.T, markdown string) *pmdoc.Node {
 	return doc
 }
 
+const rawBreak = "\u00b6"
+
+func parsedWithRawBreaks(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	doc := parsed(t, markdown)
+	pmdoc.Walk(doc, func(node *pmdoc.Node) bool {
+		node.Text = strings.ReplaceAll(node.Text, rawBreak, lineBreak)
+		return true
+	})
+	return doc
+}
+
 func placeOf(t *testing.T, doc *pmdoc.Node, words ...string) pmdoc.Range {
 	t.Helper()
 	var place pmdoc.Range
@@ -229,12 +241,13 @@ func TestAfterOfSpacesStaysInTheirBlock(t *testing.T) {
 		{"at the end of a block", "```\ngo home[  ]\n```\n\nCy writes.", "go home"},
 		{"an empty line at the start of a block", "Bo reads.\n\n```\n[\n]go home\n```", "go home"},
 		{"an empty line at the end of a block", "```\ngo home\n[\n]\n```\n\nCy writes.", ""},
+		{"a raw line break at the end of a block", "Bo reads.[" + rawBreak + "]\n\nCy writes.", "Bo reads."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			marks := parsed(t, test.marked)
 			place := pmdoc.Range{From: placeOf(t, marks, "[").From, To: placeOf(t, marks, "]").From - 1}
-			before := parsed(t, strings.NewReplacer("[", "", "]", "").Replace(test.marked))
+			before := parsedWithRawBreaks(t, strings.NewReplacer("[", "", "]", "").Replace(test.marked))
 			valid, err := pmdoc.ValidateDocument(before, "Splice")
 			if err != nil {
 				t.Fatal(err)
@@ -257,8 +270,9 @@ func TestAfterOfEveryPlaceIsWholeText(t *testing.T) {
 		"- Bo \U0001F600  reads.\n- \u00a0 Ana\n",
 		"| A | \u00e9 |\n| --- | --- |\n|  | On \u00a0 |\n",
 		"One\\\n\u2003 two <b> x</b>\n\n```\n  \n```",
+		"Ana" + rawBreak + "Bo" + rawBreak + "\n\n" + rawBreak + "Cy" + rawBreak,
 	} {
-		doc := parsed(t, markdown)
+		doc := parsedWithRawBreaks(t, markdown)
 		valid, err := pmdoc.ValidateDocument(doc, "Splice")
 		if err != nil {
 			t.Fatal(err)
@@ -301,6 +315,7 @@ var (
 		"Ana \U0001F600 rests. Gus **reads** a paper. Cy\\\nwrites here. Di sings.",
 		"Ana reads <KEY> now. Gus writes <b>less</b> today. <i>Di</i> sings.",
 		"| Day | Work |\n| --- | --- |\n| Early. Later. | Rest now. |\n| 300 | Go on. |\n",
+		"Ana rests. Bo" + rawBreak + "reads. Cy writes." + rawBreak + "\n\nDi" + rawBreak + rawBreak + "sings. Ed",
 	}
 )
 
@@ -361,7 +376,7 @@ func TestAfterKeepsTheText(t *testing.T) {
 	for _, sample := range samples {
 		t.Run(sample, func(t *testing.T) {
 			t.Parallel()
-			before := parsed(t, sample)
+			before := parsedWithRawBreaks(t, sample)
 			valid, err := pmdoc.ValidateDocument(before, "Splice")
 			if err != nil {
 				t.Fatal(err)

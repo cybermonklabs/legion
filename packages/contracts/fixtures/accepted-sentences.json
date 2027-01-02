@@ -56,6 +56,13 @@
     "command": "New.\u200b"
   },
   {
+    "name": "the second of two blank Braille patterns between two sentences goes",
+    "text": ["Bo reads. \u2800", "\u2800", "Ana rests."],
+    "with": "",
+    "card": ["Bo reads. \u2800", "Ana rests."],
+    "command": "Bo reads. \u2800Ana rests."
+  },
+  {
     "name": "a sentence goes and leaves a zero-width space behind",
     "text": ["", "One.", "\u200b Two. Three."],
     "with": "",
@@ -138,6 +145,48 @@
     "with": ",",
     "card": ["Bo reads", ""],
     "command": "Bo reads, Ana rests."
+  },
+  {
+    "name": "a raw line break inside a paragraph becomes a space",
+    "text": ["Bo reads. Ana rests", "\n", "on Friday. Cy writes."],
+    "with": " ",
+    "card": ["Ana rests", "on Friday."],
+    "command": "Ana rests on Friday."
+  },
+  {
+    "name": "a raw line break at the end of a paragraph goes",
+    "text": ["Bo reads. Ana rests.", "\n", ""],
+    "with": "",
+    "card": ["Ana rests.", ""],
+    "command": "Ana rests."
+  },
+  {
+    "name": "a raw line break at the start of a paragraph goes",
+    "text": ["", "\n", "One. Two."],
+    "with": "",
+    "card": ["", "One."],
+    "command": "One."
+  },
+  {
+    "name": "a sentence with the space behind it is replaced without one before a raw line break",
+    "text": ["", "One. ", "Ana\nBo. Cy."],
+    "with": "x",
+    "card": ["", "Ana"],
+    "command": "xAna"
+  },
+  {
+    "name": "every other separator of lines stands inside the sentence, as a space does",
+    "text": ["On ", "Friday", " Ana\rgoes\u0085home\u2028and\u2029rests. Cy writes."],
+    "with": "Monday",
+    "card": ["On ", " Ana\rgoes\u0085home\u2028and\u2029rests."],
+    "command": "On Monday Ana\rgoes\u0085home\u2028and\u2029rests."
+  },
+  {
+    "name": "words beside a raw line break change",
+    "text": ["Bo reads\nAna ", "rests", "\nCy writes"],
+    "with": "works",
+    "card": ["Ana ", ""],
+    "command": "Ana works"
   },
   {
     "name": "a line of code goes with both of its line breaks",

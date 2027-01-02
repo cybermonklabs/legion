@@ -34,7 +34,7 @@ function characterCode(character: string): string {
 
 function Unseen({ text }: { readonly text: string }): ReactNode {
   if (text === "") return <span className="sr-only">white space</span>;
-  return [...text.matchAll(/ +|[^ ]/gu)].map(({ 0: run, index: at }) => (
+  return [...text.matchAll(/ +|[^ ]+/gu)].map(({ 0: run, index: at }) => (
     <Fragment key={at}>
       {at === 0 ? null : " "}
       {run.startsWith(" ") ? (
@@ -43,7 +43,7 @@ function Unseen({ text }: { readonly text: string }): ReactNode {
           <span className="sr-only">white space</span>
         </>
       ) : (
-        characterCode(run)
+        Array.from(run, characterCode).join(" ")
       )}
     </Fragment>
   ));
