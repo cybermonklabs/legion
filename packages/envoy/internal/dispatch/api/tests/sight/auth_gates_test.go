@@ -26,8 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -327,7 +327,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of an issue", Gate: "sightkit.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue, nil)},
 		{What: "a person's read of an issue's subscribers", Gate: "sightkit.IssueProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/subscribers", nil)},
 		{What: "a person's read of an issue's references", Gate: "sightkit.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/references", nil)},
-		{What: "a person's read of an issue's events", Gate: "core.(*Server).EventSeesUnknownReplySource", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
+		{What: "a person's read of an issue's events", Gate: "sightkit.MissesProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
 		{What: "which results those events may name", Gate: "core.(*Server).readableResultRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events?exclude_types=issue.updated", nil)},
 		{What: "which questions and documents they may cite", Gate: "core.(*Server).readableIDs", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events?exclude_types="+model.CheckStateChangedEventType, nil)},
 		{What: "a person's read of what an issue waits on", Gate: "sightkit.LegionWaitsSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/issues/"+own.Issue+"?include=legion", nil)},
@@ -351,7 +351,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of a deleted document's block", Gate: "graphkit.hidesBlock", Status: http.StatusGone, Send: asPerson(http.MethodGet, "/api/v1/references?to="+url.QueryEscape(goneBlock), nil)},
 		{What: "a person's reranked search of a key alone", Gate: "searchkit.(*Server).ReadSearchEngineOf", Status: http.StatusOK, Send: rerankedKeySearch(own.Issue)},
 		{What: "a person's reranked search of a key whose project is hidden from them", Gate: "searchkit.SearchParameters.keysAloneReadable", Status: http.StatusOK, Send: rerankedKeySearch(hidden.Issue)},
-		{What: "a person's read of the search's coverage", Gate: "search.(*Server).searchCoverage", Status: http.StatusNotFound, Send: asPerson(http.MethodGet, "/api/v2/search-coverage", nil)},
+		{What: "a person's read of the search's coverage", Gate: "sightkit.MissesProject", Status: http.StatusNotFound, Send: asPerson(http.MethodGet, "/api/v2/search-coverage", nil)},
 		{What: "a person's search of issues for one exact key", Gate: "searchkit.(*Server).readIssueKey", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/search?kind=issue&q="+own.Issue, nil)},
 		{What: "a person's record of the search hit they opened", Gate: "refs.TargetNodes", Status: http.StatusCreated, Send: asPerson(http.MethodPost, "/api/v2/search-records/"+searched+"/opened-hits",
 			map[string]any{"kind": "document", "id": own.Document, "rank": 1})},
@@ -469,16 +469,16 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 				_, err := reader.Titled(ctx, "Open the widget ("+own.Issue+")", "")
 				return err
 			})},
-		{What: "a write on a node no issue holds", Gate: "issues.findWrittenNode", Status: http.StatusNotFound, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
+		{What: "a write on a node no issue holds", Gate: "nodes.findWrittenNode", Status: http.StatusNotFound, Send: inside(apitest.NewDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
 			caller := model.BrowserActor(person)
 			ctx = core.WithRequestViewerForTest(ctx, caller)
 			reader, err := api.ServerGraphReaderForTest(rig.Served, ctx, caller)
 			if err == nil {
-				_, _, err = issues.FindWrittenNodeForTest(ctx, api.ServerDepsForTest(rig.Served).Store.Pool, reader.Reader(), own.Issue, "comment/"+uuid.NewString())
+				_, _, err = nodes.FindWrittenNodeForTest(ctx, api.ServerDepsForTest(rig.Served).Store.Pool, reader.Reader(), own.Issue, "comment/"+uuid.NewString())
 			}
 			return err
 		})},
-		{What: "a person's pointer to a check from a node no issue holds", Gate: "issues.findWrittenNode", Status: http.StatusNotFound,
+		{What: "a person's pointer to a check from a node no issue holds", Gate: "nodes.findWrittenNode", Status: http.StatusNotFound,
 			Send: asPerson(http.MethodPost, issue+apitest.NodePath("comment/"+uuid.NewString(), "pointers"), map[string]any{
 				"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": refs.BlockRef("dispatch://"+own.Issue+"/artifact/verification-md", "k1"),
 			})},

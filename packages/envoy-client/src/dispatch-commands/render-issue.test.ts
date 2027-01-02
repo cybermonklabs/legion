@@ -47,7 +47,8 @@ function summaryWith(read: CheckInRead): string[] {
   return issueSummary(
     issue,
     [],
-    { refusal: "unavailable", incoming: "unavailable" },
+    "unavailable",
+    "unavailable",
     [],
     [],
     "unavailable",

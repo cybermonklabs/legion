@@ -512,7 +512,7 @@ describe("DispatchClient's writes", () => {
       new TypeError("fetch failed"),
       refusal(503, "UNAVAILABLE", "dispatch is restarting"),
       json(routeAnswer("POST /api/v2/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
-      json(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1 })),
+      json(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 1 })),
       json(posted),
     ]);
     const dispatch = client(fetchImpl, pacing().retry);

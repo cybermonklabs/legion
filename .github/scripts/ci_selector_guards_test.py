@@ -652,6 +652,17 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
 
+    def test_the_lock_classes_follow_the_daemon_and_the_model(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        classes = 'packages/daemon/internal/platform/pg/lockorder'
+        selected = {f'//{classes}:lockorder_test'}
+        for package, expected in (
+            ('packages/daemon', selected), ('packages/daemon/internal/admit', selected), ('packages/daemon/cmd/legiond', selected),
+            ('tests/models', selected), ('packages/envoy/internal/store', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, {classes: '100644'}, set(), False))
+
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
         server = 'packages/envoy/cmd/dispatch'
         dead_code = 'packages/envoy/checks/dead-code'
@@ -1608,6 +1619,21 @@ class ReachedGraphTestsTest(unittest.TestCase):
             selected, _ = self.select({self.store}, moved_packages, head=moved_tree, base=moved_tree,
                                       base_packages=moved_packages, reads_graph=True, reached={medium})
             self.assertEqual({f'//{self.store}:small_test', medium}, selected)
+
+    def test_a_test_that_graph_tests_names_at_dispatch_internal_is_kept_like_the_others(self):
+        """The changed packages are compared by their names below DISPATCH, so a label at DISPATCH_MODULE is too."""
+        moved_tree = {self.moved(label): value for label, value in self.base.items()}
+        moved_packages = {label[2:].partition(':')[0] for label in moved_tree}
+        named = {self.moved(label) for label in self.selector['GRAPH_TESTS']}
+        medium = self.moved(self.medium)
+        head = {label: value for label, value in moved_tree.items() if label != medium}
+        with mock.patch.dict(self.selector['select'].__globals__, {'GRAPH_TESTS': named}):
+            with self.assertRaises(SystemExit) as refusal:
+                self.select({self.sight}, moved_packages, head=head, base=moved_tree, base_packages=moved_packages,
+                            reads_graph=True)
+            self.assertIn(f'GRAPH_TESTS names {medium},', str(refusal.exception))
+            web = self.selector['DISPATCH_WEB']
+            self.assertFalse(self.selector['reads_dispatch_graph'](moved_packages, {web: '100644'}, {(web, 'x')}))
 
     def test_the_graph_takes_a_test_of_graph_tests_at_dispatch_internal(self):
         moved_sight = self.moved(f'//{self.sight}:x')[2:].partition(':')[0]
