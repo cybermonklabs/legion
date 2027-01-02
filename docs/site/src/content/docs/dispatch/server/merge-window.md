@@ -428,9 +428,12 @@ An installation's new runs post in four classes, in this order, whatever the del
 
 1. A verdict that revokes a recorded pass, so GitHub does not show two conflicting pull requests as passing.
    A refused write can leave the old success visible until a later pass.
+
 2. A merge group's run: its entry is already in the queue, its check holds the queue, and it has no delivery rank.
    Queue-position ordering selects the first eligible slot among groups; it does not guarantee a post before destruction or timeout when the create and patch limits stay exhausted.
+
 3. The first run at a head where none is recorded.
+
 4. A run that replaces the conclusion recorded at its head.
 
 In a class, successes post before the other verdicts.
