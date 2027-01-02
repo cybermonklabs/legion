@@ -158,6 +158,7 @@ type QuoteFinder struct {
 	err      error
 	text     flattenedText
 	textRead bool
+	words    [2]wordSigns
 	parts    *blockParts
 }
 
@@ -1057,16 +1058,11 @@ func normalizedMarkdownQuoteMatches(text flattenedText, quote *flattenedText) []
 	return matches
 }
 
-// markupCheck holds one mark of a quote against a text: a bit for each rune of the quote that carries the mark, and one for each
-// rune of the text that lacks it. The quote's mark holds at a match if no rune has both. A quote can match a text that repeats
-// itself at nearly every rune, so to read each match rune by rune would take the square of the text's length.
 type markupCheck struct {
 	carried []uint64
 	text    lackingRunes
 }
 
-// lackingRunes holds the bits of a text's runes that lack a mark, and for each word of them the first word from there on that has a
-// bit, with one entry more for the end.
 type lackingRunes struct {
 	bits []uint64
 	next []int

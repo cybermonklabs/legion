@@ -318,7 +318,19 @@ func placeTrials() []placeTrial {
 		},
 		{
 			name: "a suggestion, with its sentence between two others", kind: MarkSuggestion, markdown: between("You must register."), quote: "must",
-			ops: replace("You must register.", "Welcome! You must register. Guests leave."),
+			ops: replace("You must register.", "Welcome! You must register. Guests leave."), orphaned: true,
+		},
+		{
+			name: "a suggestion, with another sentence before its own", kind: MarkSuggestion, markdown: between("Doctors must sign."), quote: "must",
+			ops: replace("Doctors must sign.", "Nobody reads this rule any more. Doctors must sign."), orphaned: true,
+		},
+		{
+			name: "a suggestion, with another word before a point inside its sentence", kind: MarkSuggestion, markdown: between("Ship order No. 5 today. The truck waits."), quote: "5",
+			ops: replace("Ship order No. 5 today. The truck waits.", "Cancel order No. 5 today. The truck waits."), orphaned: true,
+		},
+		{
+			name: "a suggestion, with another address of the link beside it", kind: MarkSuggestion, markdown: between("Approve [this request](/a)."), quote: "Approve",
+			ops: replace("Approve [this request](/a).", "Approve [this request](/b)."), orphaned: true,
 		},
 		{
 			name: "a suggestion, with its paragraph written again", kind: MarkSuggestion, markdown: between("You must register."), quote: "must",
@@ -352,7 +364,7 @@ func placeTrials() []placeTrial {
 			ops: []model.EditOp{{Op: "replace", Find: "You must", With: "You"}, {Op: "replace", Find: "register.", With: "register. Guests must leave."}}, orphaned: true,
 		},
 		{
-			name: "a suggestion, the first of two replaces takes its word out and the second writes its sentence again", kind: MarkSuggestion,
+			name: "a suggestion, the first of two replaces takes its word out and the second writes its paragraph again", kind: MarkSuggestion,
 			markdown: between("You must register."), quote: "must",
 			ops: []model.EditOp{{Op: "replace", Find: "You must", With: "You"}, {Op: "replace", Find: "You register.", With: "You must register."}},
 		},
@@ -361,8 +373,12 @@ func placeTrials() []placeTrial {
 			suggested: "You must register.", accepted: "You should register. Guests must leave.", orphaned: true,
 		},
 		{
-			name: "a suggestion, beside an accepted one that writes its sentence again", kind: MarkSuggestion, markdown: between("You must register."), quote: "must",
-			suggested: "You must register.", accepted: "Welcome. You must register.",
+			name: "a suggestion, beside an accepted one that writes its sentence again behind another", kind: MarkSuggestion, markdown: between("You must register."), quote: "must",
+			suggested: "You must register.", accepted: "Welcome. You must register.", orphaned: true,
+		},
+		{
+			name: "a suggestion, beside an accepted one that writes its paragraph again", kind: MarkSuggestion, markdown: between("You must register."), quote: "must",
+			suggested: "You must register.", accepted: "You must register.",
 		},
 		{
 			name: "a comment, with letters of several bytes before and in the quote", markdown: between("Äpfel. Die Köchin 🍞 backt."), quote: "Köchin 🍞",
@@ -370,7 +386,7 @@ func placeTrials() []placeTrial {
 		},
 		{
 			name: "a suggestion, with letters of several bytes before and in the quote", kind: MarkSuggestion, markdown: between("Äpfel. Die Köchin 🍞 backt."), quote: "Köchin 🍞",
-			ops: replace("Äpfel. Die Köchin 🍞 backt.", "Süße Äpfel. Die Köchin 🍞 backt."),
+			ops: replace("Äpfel. Die Köchin 🍞 backt.", "Äpfel. Die Köchin 🍞 backt."),
 		},
 	}
 }
@@ -471,6 +487,10 @@ func TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace(t *testing.T) {
 		},
 		{
 			name: "a comment, an ask and a suggestion on the same words", op: replace(bakery, "At noon. "+bakery),
+			rows: []placeRow{{kind: MarkComment, quote: oven}, {kind: MarkAsk, quote: oven}, {kind: MarkSuggestion, quote: oven, orphaned: true}},
+		},
+		{
+			name: "a comment, an ask and a suggestion on the same words, and the same text again", op: replace(bakery, bakery),
 			rows: []placeRow{{kind: MarkComment, quote: oven}, {kind: MarkAsk, quote: oven}, {kind: MarkSuggestion, quote: oven}},
 		},
 	}
@@ -483,13 +503,17 @@ func TestEachRowOnTheWordsOfAnEditKeepsItsOwnPlace(t *testing.T) {
 	for _, kind := range []MarkKind{MarkComment, MarkAsk, MarkSuggestion} {
 		trials = append(
 			trials,
-			trial{name: "a replace around the " + string(kind), op: replace(bakery, bakery+" The cat sleeps."), rows: []placeRow{{kind: kind, quote: oven}}},
+			trial{name: "a replace around the " + string(kind), op: replace(bakery, bakery+" The cat sleeps."), rows: []placeRow{{kind: kind, quote: oven, orphaned: kind == MarkSuggestion}}},
 			trial{
 				name: "a replace over the end of the " + string(kind), op: replace(loaves, "the oven, and the rolls rise."),
 				rows:     []placeRow{{kind: kind, quote: oven, torn: map[MarkKind]string{MarkSuggestion: "The baker lights "}[kind]}},
 				accepted: map[MarkKind]string{MarkSuggestion: "The kettle boils at dawn. The cook heats it, and the rolls rise."}[kind],
 			},
-			trial{name: "a replace over the start of the " + string(kind), op: replace("at dawn. The baker", "at noon. The baker"), rows: []placeRow{{kind: kind, quote: oven}}},
+			trial{
+				name: "a replace over the start of the " + string(kind), op: replace("at dawn. The baker", "at noon. The baker"),
+				rows:     []placeRow{{kind: kind, quote: oven, torn: map[MarkKind]string{MarkSuggestion: " lights the oven,"}[kind]}},
+				accepted: map[MarkKind]string{MarkSuggestion: "The kettle boils at noon. The cook heats it, and the loaves rise."}[kind],
+			},
 			trial{name: "a replace that writes another end of the " + string(kind), op: replace(loaves, "a fire, and the loaves rise."), rows: []placeRow{{kind: kind, quote: oven, holds: "The baker lights "}}},
 			trial{name: "a replace that writes the words of the " + string(kind) + " twice", op: replace(bakery, oven+" and again. "+oven), rows: []placeRow{{kind: kind, quote: oven, orphaned: true}}},
 			trial{name: "a replace that takes the words of the " + string(kind) + " out", op: replace(bakery, "Nothing of it."), rows: []placeRow{{kind: kind, quote: oven, orphaned: true}}},
@@ -583,7 +607,7 @@ func blocksByText(t *testing.T, tree *pmdoc.Node, ops []model.EditOp) []model.Ed
 	return named
 }
 
-func TestABlockWithoutTextInPlaceOfCommentedWordsIsRefusedByTheIDOfTheComment(t *testing.T) {
+func TestABlockWithoutTextInPlaceOfCommentedWordsIsRefusedInALaterOperation(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, bakeryAfter)
@@ -595,10 +619,57 @@ func TestABlockWithoutTextInPlaceOfCommentedWordsIsRefusedByTheIDOfTheComment(t 
 		{Op: "replace", Find: "The baker lights the oven,", With: "---"},
 	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
 	var invalid *ErrInvalidOp
-	if !errors.As(err, &invalid) || !strings.HasPrefix(invalid.Error(), "operation 1: ") || !strings.Contains(invalid.Reason, "the open comment "+commentID) {
-		t.Errorf("a rule in place of the commented words = %v, want the second operation refused with the comment's id", err)
+	if !errors.As(err, &invalid) || !strings.HasPrefix(invalid.Error(), "operation 1: ") || !strings.Contains(invalid.Reason, "open comment or ask") {
+		t.Errorf("a rule in place of the commented words = %v, want the second operation refused", err)
 	}
 	if after := drawnTree(liveTree(t, service, artifactID)); after != before {
 		t.Errorf("the refused edit left\n%s\nwant\n%s", after, before)
+	}
+}
+
+func TestALongerBatchKeepsNoMoreOfWhatItReadBack(t *testing.T) {
+	t.Parallel()
+	for name, markdown := range map[string]string{
+		"a row of a table":   "| Who | What |\n| --- | --- |\n| The cook | Salts the soup. |\n| The baker | The kettle is hot. |\n| The miller | Grinds the rye. |\n",
+		"a child of a block": ":::callout{#note kind=\"note\"}\nThe cook salts the soup.\n\nThe kettle is hot.\n\nThe miller grinds the rye.\n:::\n",
+	} {
+		for _, commented := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, commented %t", name, commented), func(t *testing.T) {
+				t.Parallel()
+				tree, err := pmdoc.ParseWithBlockIDs(markdown, pmdoc.MintBlockID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if commented {
+					for _, block := range textblocksOf(tree) {
+						if strings.HasPrefix(pmdoc.TextContent(block), "The kettle") {
+							tree = withCommentOn(tree, "c1", rangeOfWords(tree, block.ID(), 0, 2))
+						}
+					}
+				}
+				comments := len(pmdoc.ListMarks(tree))
+				kept := func(operations int) (readings, blocks int) {
+					ops := make([]model.EditOp, operations)
+					for at := range ops {
+						ops[at] = model.EditOp{Op: "replace", Find: "The kettle is hot.", With: "The kettle is cold."}
+						if at%2 == 1 {
+							ops[at].Find, ops[at].With = ops[at].With, ops[at].Find
+						}
+					}
+					batch, err := runBatch(newBatchTree(tree), ops, nil, newBlockReadBacks(), notInTransaction)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if placed := len(pmdoc.ListMarks(batch.tree)); placed != comments {
+						t.Fatalf("%d comments have a place after %d operations, want %d", placed, operations, comments)
+					}
+					return len(batch.backs.read), len(batch.backs.before)
+				}
+				readings, blocks := kept(3)
+				if moreReadings, moreBlocks := kept(61); moreReadings != readings || moreBlocks != blocks {
+					t.Errorf("a batch of 61 operations keeps %d readings of %d blocks, want %d of %d as one of 3", moreReadings, moreBlocks, readings, blocks)
+				}
+			})
+		}
 	}
 }

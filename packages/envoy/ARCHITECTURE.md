@@ -772,15 +772,16 @@ The six share one module, which pins their dependency versions, and one image; t
   For an inserted suggestion it never looks for the quote.
   In each paragraph that it changes, it looks for all the text from the first marked piece to the last, and where that text has no certain place, the pieces lose their mark: a mark on words of somebody else would let a reject remove them.
 
-- An agent's edit and an accepted suggestion give new text only the marks that covered all of the text it replaces, so `pmdoc.KeepPlaces` puts the mark of a comment, a suggestion or an ask back on words that the new text holds again.
+- An agent's edit and an accepted suggestion give new text only the marks that covered all of the text it replaces, so `KeepPlaces` of `pmdoc.PlaceKeeper` puts the mark of a comment, a suggestion or an ask back on words that the new text holds again.
   It runs after each operation.
   The mark goes back only where its words stood exactly once in their block before the operation, and stand exactly once after it in the block with that id and the blocks that the operation made.
   It goes back on all its words or on none, and never on a part of a longer word.
   Where the block with that id has the same text before and after the operation, the mark keeps its offset in it, also where its words stand there twice.
-  Where one operation of an edit takes the words out and a later one writes them again, `pmdoc.KeepLostPlaces` puts the mark back after the last operation, by the same rule and only in the block that held it.
+  Where one operation of an edit takes the words out and a later one writes them again, `KeepLostPlaces` of `pmdoc.PlaceKeeper` puts the mark back after the last operation, by the same rule and only in the block that held it.
   A mark over several blocks comes back there in the block that lost its words where each other block that still holds the mark holds all its words of it.
-  An accept changes the words that a suggestion stands on, so a suggestion goes back only in the block that held it, and only where its whole sentence there is the same before and after, white space apart.
-  A sentence ends at a word that ends in `.`, `!` or `?`, or at the edge of its textblock.
+  An accept changes the words that a suggestion stands on, so a suggestion goes back only at its offset in the block that held it, and only where the whole text of that block reads as before.
+  The two texts are compared as Markdown: another space, another address of a link, another image, another footnote and words struck out each keep the suggestion from going back.
+  A suggestion over several blocks goes back only where each of them reads as before.
   A comment or an ask can come to stand on the same words in another sentence, or in a block that the operation made.
   In every other case the mark stays as the operation left it.
   A comment can stand in two blocks: where a page types inside the commented words at the same moment as an agent's edit moves these words to another block, the typed letters keep the mark in the old block, and the words have it in the new one.

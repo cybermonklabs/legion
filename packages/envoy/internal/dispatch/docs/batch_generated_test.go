@@ -209,7 +209,8 @@ func TestABatchReadsNoNewBlockBeforeItHasItsID(t *testing.T) {
 		block.SetID(fmt.Sprint("p", index+1))
 		tree.Children = append(tree.Children, block)
 	}
-	requireTheBatchOfDocumentsOfItsOwn(t, "moves, and a block that a replace splits", tree, []model.EditOp{
+	tree = withCommentOn(tree, "c0", rangeOfWords(tree, "p1", 0, 2))
+	requireTheBatchOfDocumentsOfItsOwn(t, "moves, and a commented block that a replace splits", tree, []model.EditOp{
 		{Op: "move", Block: "p3", After: "block:p4"},
 		{Op: "move", Block: "p3", Before: "block:p4"},
 		{Op: "move", Block: "p4", After: "block:p2"},
