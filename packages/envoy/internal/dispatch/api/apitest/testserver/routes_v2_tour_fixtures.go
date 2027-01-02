@@ -176,11 +176,6 @@ func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {
 	return newRouteTourOn(t, register, nil, nil)
 }
 
-func NewRouteTourOnStore(t *testing.T, database *store.Store) *RouteTour {
-	t.Helper()
-	return newRouteTourOn(t, nil, nil, database)
-}
-
 func NewRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
 	return newRouteTourOn(t, nil, queryTracer, nil)
