@@ -181,7 +181,7 @@ function page(status: number, statusText: string): Response {
 
 const actor = { kind: "session" as const, id: "session-1" };
 const comment = { body: "Shipped.", actor };
-const posted = routeAnswer<CommentWriteResponse>("POST /api/v1/issues/{key}/comments", {
+const posted = routeAnswer<CommentWriteResponse>("POST /api/v2/issues/{key}/comments", {
   id: "comment-1",
   issue_key: "DSP-1",
   body: "Shipped.",
@@ -366,8 +366,8 @@ describe("DispatchClient's writes", () => {
     await dispatch.syncArchitectureSources("DSP", "acme/infra");
     await dispatch.writeHandoff("DSP-1", "implement", { actor, body: '{"schemaVersion":1}' });
     await dispatch.getIssue("DSP-1", []);
-    await dispatch.followCommentThread("comment-1", "session-1", actor);
-    await dispatch.unfollowCommentThread("comment-1", "session-1", actor);
+    await dispatch.sendRoute("PUT", "/api/v1/comments/comment-1", "{}");
+    await dispatch.sendRoute("DELETE", "/api/v1/comments/comment-1", "{}");
 
     const keys = sent.map((request): string | undefined => request.headers["Idempotency-Key"]);
     expect(sent.map((request) => request.method)).toEqual([
@@ -434,18 +434,25 @@ describe("DispatchClient's writes", () => {
     expect(new Set(keys).size).toBe(keys.length);
     expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([
       "acceptCommentDelivery",
+      "acceptSuggestion",
       "answerAsk",
       "claimIssue",
       "deleteArtifact",
+      "deleteComment",
       "deleteMessage",
       "followAsk",
+      "followCommentThread",
+      "rejectSuggestion",
       "releaseIssueClaim",
+      "reopenComment",
       "reportUnsubscribeRequest",
       "reportWorkflowRun",
       "resolveAsk",
+      "resolveComment",
       "retractResult",
       "sendRoute",
       "unfollowAsk",
+      "unfollowCommentThread",
       "writePersonWait",
     ]);
     expect(changes.filter(({ key }) => key === null)).toEqual(
@@ -552,7 +559,7 @@ describe("DispatchClient's writes", () => {
     expect(key).toBeString();
     for (const request of sent) {
       expect(request.method).toBe("POST");
-      expect(request.url).toBe("http://dispatch.test/api/v1/issues/DSP-1/comments");
+      expect(request.url).toBe("http://dispatch.test/api/v2/issues/DSP-1/comments");
       expect(request.headers["Idempotency-Key"]).toBe(key as string);
       expect(request.body).toBe(JSON.stringify(comment));
     }
@@ -577,8 +584,8 @@ describe("DispatchClient's writes", () => {
       await expect(client(fetchImpl, retry).comment("DSP-1", comment)).resolves.toEqual(posted);
 
       expect(sent.map((request) => `${request.method} ${request.url}`)).toEqual([
-        "POST http://dispatch.test/api/v1/issues/DSP-1/comments",
-        "POST http://dispatch.test/api/v1/issues/DSP-1/comments",
+        "POST http://dispatch.test/api/v2/issues/DSP-1/comments",
+        "POST http://dispatch.test/api/v2/issues/DSP-1/comments",
       ]);
       expect(new Set(sent.map((request) => request.headers["Idempotency-Key"])).size).toBe(1);
       expect(pauses).toEqual([1_000]);
@@ -1356,10 +1363,10 @@ describe("DispatchClient's writes", () => {
   test("an unkeyed write that fails in transport, at its deadline or with Dispatch's 5xx is unsettled", async () => {
     const follow = (fetchImpl: typeof fetch, signal?: AbortSignal) =>
       failure(
-        client(fetchImpl, pacing().retry, signal).followCommentThread(
-          "comment-1",
-          "session-1",
-          actor
+        client(fetchImpl, pacing().retry, signal).sendRoute(
+          "PUT",
+          "/api/v1/comments/comment-1/followers/session-1",
+          JSON.stringify({ actor })
         )
       );
     const put = "PUT http://dispatch.test/api/v1/comments/comment-1/followers/session-1";
@@ -1588,7 +1595,7 @@ describe("DispatchClient's writes", () => {
     const { fetchImpl, sent } = scripted(
       [
         stall,
-        refusal(404, "NOT_FOUND", "no route for POST /api/v1/issues/DSP-1/comments"),
+        refusal(404, "NO_ROUTE", "no route for POST /api/v2/issues/DSP-1/comments"),
         replayed(),
       ],
       { namesNoKey: (request) => !(request !== 2) }
@@ -1608,7 +1615,7 @@ describe("DispatchClient's writes", () => {
   test("a write whose later sends all meet no route after a silent attempt is unsettled", async () => {
     const { retry, stall } = stalling();
     const noRoute = () =>
-      refusal(404, "NOT_FOUND", "no route for POST /api/v1/issues/DSP-1/comments");
+      refusal(404, "NO_ROUTE", "no route for POST /api/v2/issues/DSP-1/comments");
     const { fetchImpl } = scripted([stall, ...Array.from({ length: 10 }, noRoute)], {
       namesNoKey: (request) => !(request === 1),
     });
@@ -1706,7 +1713,7 @@ describe("DispatchClient's writes", () => {
   test("the deadline during a no-route wait after a silent attempt leaves the write unsettled", async () => {
     const { retry, stall } = stalling();
     const { fetchImpl } = scripted(
-      [stall, refusal(404, "NOT_FOUND", "no route for POST /api/v1/issues/DSP-1/comments")],
+      [stall, refusal(404, "NO_ROUTE", "no route for POST /api/v2/issues/DSP-1/comments")],
       { namesNoKey: (request) => !(request === 1) }
     );
 
@@ -2230,7 +2237,7 @@ describe("DispatchClient's writes", () => {
           name: "DispatchWriteUnsettledError",
           key,
           message: expect.stringMatching(
-            /^POST http:\/\/dispatch\.test\/api\/v1\/issues\/DSP-1\/comments answered 201 .*naming no key back/
+            /^POST http:\/\/dispatch\.test\/api\/v2\/issues\/DSP-1\/comments answered 201 .*naming no key back/
           ),
         }),
       }),
