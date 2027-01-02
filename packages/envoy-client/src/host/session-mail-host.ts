@@ -605,7 +605,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     entry: OpenMail | undefined,
     asks: "records" | "rows" = "records"
   ): (() => void) => {
-    if (heldMail === undefined || entry?.person === undefined) return () => undefined;
+    const isPersons = entry?.rendered.dispatchActor?.kind === "user";
+    if (heldMail === undefined || entry?.person === undefined || !isPersons) return () => undefined;
     if (asks === "rows" && !heldMail.rowsInRecords) return () => undefined;
     const wait = waits.get(entry) ?? {
       open: 0,
@@ -1463,7 +1464,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return { by: kind === "unseen" ? undefined : "outcome", current };
   };
   const standingOf = async (entry: OpenMail): Promise<Standing> => {
-    const { identity, mail, signal } = entry;
+    const { identity, mail, person, signal } = entry;
+    if (person !== undefined) await counted(entry, view());
     await checked;
     const held = await heldBy(identity, entry);
     const { handOvers, native } = held.current;
