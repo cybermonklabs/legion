@@ -1170,10 +1170,10 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	want := map[string]any{
 		"ok": false, "db": false, "nats": nil, "outbox_nats": nil, "outbox_inbox": nil, "outbox_inbox_refused": nil, "outbox_one_at_a_time": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
-		"role_delivery": "", "role_service_replies": nil,
+		"role_delivery": "", "role_service_replies": nil, "session_delivery": "", "refused": []any{},
 	}
 	for field, value := range want {
-		if got, found := health[field]; !found || got != value {
+		if got, found := health[field]; !found || !reflect.DeepEqual(got, value) {
 			t.Fatalf("healthz %s = %#v (present %t), want %#v", field, got, found, value)
 		}
 	}
@@ -1782,7 +1782,11 @@ func TestMain(m *testing.M) {
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
-				return testwait.Run(m)
+				templatesFailed := makeReleaseOneTemplates(m)
+				if code := testwait.Run(m); code != 0 || !templatesFailed {
+					return code
+				}
+				return 1
 			}, !lazy, filled...)
 		})
 		wait()
@@ -1909,9 +1913,9 @@ func TestVersionsSubcommandExitCodes(t *testing.T) {
 func TestWriteRebuildRefsReport(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	writeRebuildRefsReport(&output, refs.Rebuild{Documents: 4, Asks: 3, Comments: 2, Messages: 1, Orphans: 5, Edges: 9, BlocksOwed: 4, ItemsOwed: 6})
+	writeRebuildRefsReport(&output, refs.Rebuild{Documents: 4, Asks: 3, Comments: 2, Orphans: 5, Edges: 9, BlocksOwed: 4, ItemsOwed: 6})
 	requireReportCounts(t, output.String(), map[string]int{
-		"documents": 4, "asks": 3, "comments": 2, "messages": 1, "orphans": 5, "edges": 9,
+		"documents": 4, "asks": 3, "comments": 2, "orphans": 5, "edges": 9,
 		"blocks_owed": 4, "items_owed": 6,
 	})
 }

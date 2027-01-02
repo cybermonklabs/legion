@@ -364,11 +364,11 @@ func asOfSearchReads(path string) func(w *AsOfWorld) []apitest.AsOfRead {
 			{
 				Target: path + "?" + url.Values{"q": {apitest.AsOfEditedMessageWord}, "keywords_only": {"true"}}.Encode(),
 				FixedSearch: func(apitest.AsOfReader) []apitest.AsOfFixedSearchHit {
-					return []apitest.AsOfFixedSearchHit{w.hitOfTheParent("message", w.editedMessage,
+					return []apitest.AsOfFixedSearchHit{w.hitOfTheParent("comment", w.editedMessage,
 						"The draft as edited before the cut: a <mark>plover</mark>.")}
 				},
 				KnownMatches: func(apitest.AsOfReader) []apitest.AsOfKnownMatch {
-					return []apitest.AsOfKnownMatch{{Field: "world.editedMessage", Kind: "message", ID: w.editedMessage}}
+					return []apitest.AsOfKnownMatch{{Field: "world.editedMessage", Kind: "comment", ID: w.editedMessage}}
 				},
 			},
 			{

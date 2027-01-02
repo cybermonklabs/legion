@@ -36,6 +36,7 @@ import { PagePalette, usePageWords, useTooltips } from "../../components/tooltip
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { focusIsLoose } from "../../lib/roving";
 import { pageFailedText, textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
@@ -52,7 +53,6 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf } from "../refs/text-references";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
-import { focusIsLoose } from "../shell/roving";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { doubtedNote, endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";

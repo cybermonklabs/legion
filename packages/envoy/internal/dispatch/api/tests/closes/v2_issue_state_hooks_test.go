@@ -114,10 +114,10 @@ func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testi
 					create trigger atomic_state_readback_failure after update on issues
 					for each row execute function atomic_state_readback_failure();`)
 			} else {
-				apitest.SeedExec(t, database, "a trigger refusing the reason message", `
+				apitest.SeedExec(t, database, "a trigger refusing the reason comment", `
 					create function atomic_state_write_failure() returns trigger language plpgsql as $$
 					begin raise exception 'the reason cannot be inserted'; end $$;
-					create trigger atomic_state_write_failure before insert on messages
+					create trigger atomic_state_write_failure before insert on comments
 					for each row execute function atomic_state_write_failure();`)
 			}
 			testserver.AwaitBackgroundWrites(t, served)
@@ -137,7 +137,7 @@ func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testi
 			if after, kept := apitest.RecordedAskAuthor(t, database, issue.PrimaryArtifactID, "rollback-state"); !kept || !reflect.DeepEqual(after, author) {
 				t.Errorf("the refused close consumed the original author: %+v, recorded %t", after, kept)
 			}
-			table := "messages"
+			table := "comments"
 			if readback {
 				table = "issues"
 			}
