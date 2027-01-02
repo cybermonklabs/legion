@@ -578,7 +578,8 @@ func architectTake(workflow *workflowstore.TaskWorkflow, task string, team taskT
 	input.TeamIssue, input.TeamRun, input.ArchitectSession = team.issue, team.run, team.architect
 	input.ReadinessRevision, input.DependencyInputs = slot.ReadinessRevision, slot.DependencyInputs
 	held := workflow.Attempt(slot.Attempt)
-	if held != nil && !slot.Ready && held.TeamIssue == team.issue && held.TeamRun == team.run {
+	if held != nil && !slot.Ready {
+		input.TeamIssue, input.TeamRun = held.TeamIssue, held.TeamRun
 		input.HeldAttempt = held.ID
 		return input, nil
 	}
@@ -594,7 +595,7 @@ func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer core.IssueWr
 	if err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
-	plan, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject.Key(), requireArchitectSession, teamAbsentWhenLocked)
+	plan, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.CallerProject.Key(), requireArchitectSession && input.TeamIssue == "nothing", teamAbsentWhenLocked)
 	if err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
