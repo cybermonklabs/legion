@@ -10,8 +10,8 @@ import {
   SESSION_SEND_CLOSE_WAIT_MS,
   type SessionSend,
   type SessionSendOutcome,
-  SessionSendRefused,
   type SessionSendRefusal,
+  SessionSendRefused,
   type SessionSendReply,
   type SessionSendText,
   type SessionSendWait,
@@ -108,13 +108,13 @@ interface Open {
   readonly id: string;
   readonly to: SendTarget;
   readonly form: (rights: CanonicalScope) => SessionSend;
-  readonly first: PromiseWithResolvers<SendAnswer>;
+  readonly answer: (answer: SendAnswer) => void;
   formed: { readonly send: SessionSend; readonly context: string } | undefined;
   bytes: number;
   tries: number;
   notBefore: number;
   reason: string;
-  later: PromiseWithResolvers<SendEnd> | undefined;
+  later: ((end: SendEnd) => void) | undefined;
   cancel: () => void;
   forget: () => void;
 }
@@ -162,11 +162,12 @@ export class OwnSends implements SessionSends {
     }
     const bytes = sizeOf(formed?.send.body ?? request.said.text);
     if (!sessionSendFits(this.#open.size, this.#bytes, bytes)) return refused("full");
+    const first = Promise.withResolvers<SendAnswer>();
     const open: Open = {
       id,
       to: request.to,
       form,
-      first: Promise.withResolvers(),
+      answer: first.resolve,
       formed,
       bytes,
       tries: 0,
@@ -180,7 +181,7 @@ export class OwnSends implements SessionSends {
     this.#bytes += bytes;
     if (this.#link === undefined) this.#keep(open);
     else this.#try(open);
-    return open.first.promise;
+    return first.promise;
   };
 
   close = (withinMs = SESSION_SEND_CLOSE_WAIT_MS): Promise<readonly GivenUpSend[]> => {
@@ -311,9 +312,10 @@ export class OwnSends implements SessionSends {
   #keep(open: Open): void {
     if (open.later !== undefined) return;
     const { id, reason } = open;
-    open.later = Promise.withResolvers();
+    const later = Promise.withResolvers<SendEnd>();
+    open.later = later.resolve;
     this.#options.log("warn", sessionSendLine("kept", id));
-    open.first.resolve({ id, outcome: "kept", reason, later: open.later.promise });
+    open.answer({ id, outcome: "kept", reason, later: later.promise });
   }
 
   #refuse(open: Open, reason: SessionSendRefusal, detail?: string): void {
@@ -335,7 +337,7 @@ export class OwnSends implements SessionSends {
       if (wasKept) this.#options.log("info", sessionSendLine("stored", end.id));
     } else if (wasKept || end.outcome === "given-up")
       this.#options.log("warn", `Envoy send not stored: ${end.id} (${end.reason})`);
-    (open.later ?? open.first).resolve(end);
+    (open.later ?? open.answer)(end);
     this.#lookForClose();
   }
 

@@ -112,7 +112,7 @@ test("a message kept for a project that the session loses is refused once it has
   b.change(rightsTo("OPS"));
   await b.run(1_000);
   expect(word.end).toMatchObject({ outcome: "refused", reason: "outside_grant" });
-  expect(b.logs.at(-1)).toMatch(/^Envoy send not stored: \w{32} \(outside_grant\)$/);
+  expect(b.logs).toContain(`Envoy send not stored: ${word.end?.id} (outside_grant)`);
 });
 
 test("a message to a role goes out under the session's present rights with its own id", async () => {
@@ -168,9 +168,7 @@ test("a full store refuses the new message and loses none that it keeps", async 
   const b = await started();
   b.connection?.break();
   await b.run(10);
-  const kept = await Promise.all(
-    Array.from({ length: 1_000 }, () => b.links.sends.send(toPeer()))
-  );
+  const kept = await Promise.all(Array.from({ length: 1_000 }, () => b.links.sends.send(toPeer())));
   expect(new Set(kept.map(({ outcome }) => outcome))).toEqual(new Set(["kept"]));
   expect(await b.sent(toPeer())).toMatchObject({ outcome: "refused", reason: "full" });
   b.connection?.comeBack();

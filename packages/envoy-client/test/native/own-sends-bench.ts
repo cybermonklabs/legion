@@ -158,7 +158,7 @@ export class SendsBench {
       return;
     }
     if (turn === "nobody listens") {
-      this.#server.publish(reply, "", { headers: headers(503) });
+      this.#server.publish(reply, "", { headers: headers(503, "No Responders") });
       return;
     }
     if (turn === "is full") {

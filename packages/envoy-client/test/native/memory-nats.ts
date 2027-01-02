@@ -95,7 +95,8 @@ export class MemoryConnection {
     if (this.#isClosed) throw new Error("the connection is closed");
     if (!this.#isUp) return;
     const data = typeof payload === "string" ? new TextEncoder().encode(payload) : payload;
-    if (data.length > this.#hub.mostBytes) throw new InvalidArgumentError("the payload is too large");
+    if (data.length > this.#hub.mostBytes)
+      throw new InvalidArgumentError("the payload is too large");
     if (this.#hub.refusesPublish(subject)) {
       const error = new PermissionViolationError(
         `Permissions Violation for Publish to "${subject}"`,
