@@ -343,7 +343,7 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 			commentID := apitest.DecodeBody[struct {
 				ID string `json:"id"`
 			}](t, comment).ID
-			edited := write(http.MethodPost, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/edits", map[string]any{
+			edited := write(http.MethodPost, "/api/v2/artifacts/"+created.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]string{{"op": "replace", "find": credential.first, "with": credential.second}},
 			})
 			if edited.Code != http.StatusOK {
@@ -359,7 +359,7 @@ func TestAWriteIsProvenOnlyWhereTheCredentialProvedItsSession(t *testing.T) {
 				Comment commentAuthor `json:"comment"`
 			}](t, read).Comment.Author, credential.proven)
 			for _, number := range []string{"1", "2"} {
-				version := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+created.PrimaryArtifactID+"/versions/"+number, nil)
+				version := rig.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+created.PrimaryArtifactID+"/versions/"+number, nil)
 				if version.Code != http.StatusOK {
 					t.Fatalf("read version %s: status=%d body=%s", number, version.Code, version.Body.String())
 				}
