@@ -53,7 +53,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("e.project_key")+`
      and `+searchLabelReadable("e.project_key", false)+`
      and `+refs.VisibleKindGated("issue", "e.id", searchParam(seen))+`
-     and (select `+unfiltered+` from q)`, "e.embedding <=> $9::vector", "$7") +
+     and (select `+unfiltered+` from q)`, "e.embedding <=> $9::vector, e.id", "$7") +
 		`meaning_issue_unlabelled as materialized (
   select e.id as issue_key, e.embedding <=> $9::vector as distance
     from embeddings e
@@ -72,7 +72,7 @@ meaning_issue_nearest as (
     union all
     select issue_key, distance from meaning_issue_unlabelled
   ) nearest
-   order by distance
+   order by distance, issue_key
    limit $7
 ),
 ` + searchMeaningJoinedIssues("meaning_issue_filtered", scope, window, seen, `
