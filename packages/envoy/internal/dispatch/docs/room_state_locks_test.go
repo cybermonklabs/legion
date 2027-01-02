@@ -589,7 +589,7 @@ func TestNoParkedAppendCompactionOrQueuedPruneHoldsASessionLockOnAPooledConnecti
 		parked := parkedUpdate(305)
 
 		mark := tracer.mark()
-		if _, err := versioned.AppendParkedUpdate(ctx, artifactID, parked); err != nil {
+		if _, err := versioned.AppendParkedUpdate(ctx, artifactID, BrowserUpdate{Update: parked}); err != nil {
 			t.Fatalf("AppendParkedUpdate: %v", err)
 		}
 		assertSingleTxWriterLock(t, "parked append", tracer.since(mark), artifactID, "dispatch-room-appends", false)
@@ -864,7 +864,7 @@ func TestTheBuildBeforesSessionLockHoldsOffEveryRoomWriter(t *testing.T) {
 		database, versioned, artifactID := seedDocument(t, 328, 1)
 		parked := parkedUpdate(329)
 		heldOff(t, database, artifactID, "the parked append", func() error {
-			_, err := versioned.AppendParkedUpdate(ctx, artifactID, parked)
+			_, err := versioned.AppendParkedUpdate(ctx, artifactID, BrowserUpdate{Update: parked})
 			return err
 		})
 	})
