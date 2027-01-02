@@ -180,7 +180,7 @@ func hiddenRowsKeyedWrites() []hiddenRowsKeyedWrite {
 			target: func(base hiddenRowsBase) string { return "/api/v1/issues/" + base.host + "/asks" }, status: http.StatusCreated,
 			body: body(map[string]any{"question": "Aurora tidewater question for the survey?"})},
 		{name: "a document edit's kept decision-block checks", method: http.MethodPost, key: "hidden-rows-edit",
-			target: func(base hiddenRowsBase) string { return "/api/v1/artifacts/" + base.document + "/edits" }, status: http.StatusOK,
+			target: func(base hiddenRowsBase) string { return "/api/v2/artifacts/" + base.document + "/edits" }, status: http.StatusOK,
 			body: body(apitest.InsertAtEnd(":::ask{#survey}\nIs the aurora tidewater survey due?\n:::"))},
 		{name: "an issue create's kept advice", method: http.MethodPost, key: "hidden-rows-create",
 			target: fixed("/api/v1/issues"), status: http.StatusCreated,
@@ -624,7 +624,7 @@ func (w *hiddenTwinWorld) changeRowsOfAnotherProject(t *testing.T) {
 	t.Helper()
 	id := func(item string) string { return strings.SplitN(item, " ", 2)[1] }
 	w.write(t, http.MethodPatch, "/api/v1/issues/"+id(w.added.issue), map[string]any{"title": "Concealed aurora tidewater private issue revised"}, "alice", http.StatusOK)
-	w.write(t, http.MethodPost, "/api/v1/artifacts/"+id(w.added.document)+"/edits", apitest.InsertAtEnd("Concealed tidewater tidewater revised paragraph."), "alice", http.StatusOK)
+	w.write(t, http.MethodPost, "/api/v2/artifacts/"+id(w.added.document)+"/edits", apitest.InsertAtEnd("Concealed tidewater tidewater revised paragraph."), "alice", http.StatusOK)
 	apitest.SettleNow(t, w.documents(), w.database, id(w.added.document))
 	w.write(t, http.MethodPatch, "/api/v1/comments/"+id(w.added.comment), map[string]any{"body": "Concealed tidewater tidewater aurora revised comment."}, "alice", http.StatusOK)
 	w.write(t, http.MethodPatch, "/api/v1/asks/"+id(w.added.openAsk), map[string]any{"question": "Concealed aurora tidewater open question, revised?"}, "alice", http.StatusOK)

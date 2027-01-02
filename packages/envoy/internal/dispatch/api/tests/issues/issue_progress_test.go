@@ -81,7 +81,7 @@ func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ticking", "- [ ] write it\n- [ ] test it\n\nA paragraph.\n\n- plain\n")
 	apitest.WantCount(t, "tasks before", apitest.ProgressOf(t, handler, issue.Key).Tasks, 0, 2)
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{
 			{"op": "replace", "find": "write it", "with": "[x] write it"},
 			{"op": "replace", "find": "A paragraph.", "with": "[x] A paragraph."},
@@ -93,7 +93,7 @@ func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 		t.Fatalf("tick item: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 2)
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK {
 		t.Fatalf("read text: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -105,7 +105,7 @@ func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 	}
 	apitest.WantCount(t, "tasks after the tick", apitest.ProgressOf(t, handler, issue.Key).Tasks, 1, 2)
 
-	unticked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	unticked := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": "write it", "with": "[ ] write it again"}},
 		"actor": apitest.SessionActor(),
 	})
@@ -116,7 +116,7 @@ func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 	apitest.WantCount(t, "tasks after the untick", apitest.ProgressOf(t, handler, issue.Key).Tasks, 0, 2)
 
 	for _, with := range []string{"[x] ", "[ ]\t", "[x]   "} {
-		refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops":   []map[string]string{{"op": "replace", "find": "write it again", "with": with}},
 			"actor": apitest.SessionActor(),
 		})
