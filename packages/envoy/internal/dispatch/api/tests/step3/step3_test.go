@@ -1550,26 +1550,26 @@ func TestStep3Explain(t *testing.T) {
 	step3Measure(t)
 }
 
-// step3Seen keeps the statements that the server sends, with what it sends them with.
-type step3Seen struct {
+// step3Sent keeps the statements that the server sends, with what it sends them with.
+type step3Sent struct {
 	mu  sync.Mutex
 	all []storetest.RecordedStatement
 }
 
-func (r *step3Seen) keep(sql string, args []any) {
+func (r *step3Sent) keep(sql string, args []any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.all = append(r.all, storetest.RecordedStatement{SQL: sql, Args: slices.Clone(args)})
 }
 
-func (r *step3Seen) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (r *step3Sent) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	r.keep(data.SQL, data.Args)
 	return ctx
 }
 
-func (r *step3Seen) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (r *step3Sent) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (r *step3Seen) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+func (r *step3Sent) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if data.Batch != nil {
 		for _, queued := range data.Batch.QueuedQueries {
 			r.keep(queued.SQL, queued.Arguments)
@@ -1578,12 +1578,12 @@ func (r *step3Seen) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 	return ctx
 }
 
-func (r *step3Seen) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (r *step3Sent) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (r *step3Seen) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (r *step3Sent) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // largest is the longest statement over the documents since the last call: the search itself.
-func (r *step3Seen) largest() (found storetest.RecordedStatement) {
+func (r *step3Sent) largest() (found storetest.RecordedStatement) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, one := range r.all {
@@ -1635,7 +1635,7 @@ func step3Explained(raw []byte) (planning, running float64, pages map[string]flo
 
 func (b *step3Bench) explain(database *store.Store, searches []step3Search) {
 	b.t.Helper()
-	seen := &step3Seen{}
+	seen := &step3Sent{}
 	traced := storetest.Reopened(b.t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = seen })
 	handler, _, _, _ := testserver.NewRegisteredTestServer(b.t, testserver.TestServerOptions{Store: traced, CutStatementBound: time.Minute, Logger: slog.New(slog.DiscardHandler)})
 	kept := b.handler

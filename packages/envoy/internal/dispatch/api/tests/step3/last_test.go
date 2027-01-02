@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package step3_test
 
 import (
