@@ -117,7 +117,7 @@ func stepsOfTheReleaseBefore() []string {
 
 func stepsThatLeft() []string {
 	var steps []string
-	for name, table := range withLeftTables(RowSecurityClasses, droppedTables) {
+	for name, table := range withLeftTables(RowSecurityClasses) {
 		if table.Leaving != "" {
 			steps = append(steps, name)
 		}

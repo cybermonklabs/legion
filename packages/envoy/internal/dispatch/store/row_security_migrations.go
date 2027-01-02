@@ -343,11 +343,17 @@ var droppedTables = RowSecurityList{
 	"comment_thread_follows": {GeneratorMarks: GeneratorMarks{onePlan: true, primaryKeyRead: true}, Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, Targets: from{secondProjectOf(commentOf("comment_id"))}, EachTarget: true, KeysOfParent: true, Surface: "content", Activated: true, Leaving: "20270102034217_thread_follows_leave_the_key_fill"},
 	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+	"decision_keeps": {
+		Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")},
+		Owner: `'person:' || t.kept_by`, Writer: true, WriterActor: "jsonb_build_object('kind', 'user', 'id', t.kept_by)",
+		Surface: "content", Activated: true, LockOrder: 2800, GeneratorMarks: GeneratorMarks{onePlan: true, primaryKeyRead: true},
+		Leaving: "20270102034500_kept_decisions_leave_the_key_fill",
+	},
 }
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
-	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
+	classes := beforeLaterStages(beforeDirectPosts(RowSecurityClasses))
 	for name, table := range droppedTables {
 		if table.Leaving == "" {
 			classes[name] = table
