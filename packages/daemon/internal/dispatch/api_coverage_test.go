@@ -397,6 +397,8 @@ func TestEachPathOutsideTheClientIsNamed(t *testing.T) {
 var codesOfNoCall = map[string]string{
 	"NO_ROUTE":      "Dispatch answers it for a path that no route serves, so no route lists it",
 	"invalid_grant": "the login service answers it, and not Dispatch",
+	"429":           "a model provider answers it to an agent, and the launcher reports it in the end of the turn",
+	"529":           "a model provider answers it to an agent, and the launcher reports it in the end of the turn",
 }
 
 func TestEachRefusalCodeTheDaemonReadsIsInDispatchsDocument(t *testing.T) {
