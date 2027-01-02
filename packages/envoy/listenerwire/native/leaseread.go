@@ -67,7 +67,8 @@ type RoleLeaseHolder struct {
 	// connections that sent no instance id.
 	ClientInstanceID string
 	HolderState      HolderState
-	// LastSeen is when the holder was last seen, in Unix milliseconds, nil where it has no presence.
+	// LastSeen is when the holder was last seen, in Unix milliseconds. It is nil where the holder has no
+	// presence, and where the private-project rule withholds the registration that the time is of.
 	LastSeen *int64
 	// HandedBack reports whether the holder gave the role back, which frees it after one live window.
 	HandedBack bool
