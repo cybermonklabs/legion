@@ -363,8 +363,8 @@ func (r *workerAloneRig) checkSearchIndexReport() {
 func (r *workerAloneRig) seedDisplayTrees() {
 	doc := r.seedDocument("display-tree", "Display tree document.")
 	for _, stmt := range []string{
-		`insert into architecture_sources (project_key, repo, branch, installation_id, created_by, last_sync_at, last_commit, succeeded_at)
-			values ('ACME', 'acme/display-tree', 'main', 77, ` + workerAloneActor + `, now(), '` + takeoverArchitecture + `', now())`,
+		`insert into architecture_sources (project_key, repo, branch, installation_id, created_by, last_sync_at, last_commit, succeeded_at, answered_at)
+			values ('ACME', 'acme/display-tree', 'main', 77, ` + workerAloneActor + `, now(), '` + takeoverArchitecture + `', now(), now())`,
 		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
 		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
 			select 'ACME', 'display-tree', 'Display tree', 'Display tree component prose.', snapshot.id, source.id
