@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
-
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -235,12 +235,30 @@ func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 	return RequireTaskSourceApproval(ctx, tx, workflow, approval)
 }
 
+// TesterWaitNoticeKeyPrefix identifies the single notice about a tester report that is still waiting.
+const TesterWaitNoticeKeyPrefix = "task-tester-wait:"
+
+// TesterMissingRevision explains what will let a report without a tested revision continue.
+func TesterMissingRevision(placement *report.Placement) string {
+	if placement.PullRequest <= 0 {
+		return "Dispatch has no usable tested revision from the launch. The task stays in testing."
+	}
+	pull := fmt.Sprintf("`%s#%d`", placement.Repository, placement.PullRequest)
+	if placement.RepositoryID <= 0 || placement.PullID <= 0 {
+		return "Dispatch has no known identity for the pull request its launch names, " + pull +
+			". The task stays in testing. A new launch can report an explicit tested commit or use a confirmed pull request with known identity."
+	}
+	return "Dispatch has no usable head recorded for " + pull +
+		". The task stays in testing. Dispatch will continue when a signed GitHub event records a usable head for this pull request."
+}
+
 // taskReportDecision keeps the scheduler's rules (production checks on their recorded merge,
 // review commits, held retros) and ReportCustody's rule that every current non-testing checker
 // names the commit bound to its launch. The recorded checks decide a testing task, whatever verdict
 // its report states. A live report that names no commit is judged at its pull request's head now.
 // A live test report at another commit is refused with both commits, so its tester can tell why.
-func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, task workflowstore.PlanTask, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (core.TaskDecision, error) {
+func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, task workflowstore.PlanTask, placement *report.Placement, facts report.Facts, historical bool, completionHead *string) (core.TaskDecision, error) {
+	liveSubmission := completionHead != nil
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
@@ -299,7 +317,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		}
 		head := workflowstore.TestedHead(placement, facts.Commit)
 		if liveSubmission && !historical {
-			head = workflow.CompletionHead(placement, facts.Commit)
+			head = *completionHead
 		}
 		result.Decision, result.Serial, result.Tested = workflow.TestingDecision(a, placement, head)
 		if facts.Verdict != "" {

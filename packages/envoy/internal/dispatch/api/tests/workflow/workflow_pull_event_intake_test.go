@@ -68,6 +68,15 @@ const signedPullBase = "0000000000000000000000000000000000000001"
 
 func startSignedPullIntake(t *testing.T, rig testserver.TaskWorkflowRig) func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body string, changeHead ...func(map[string]any)) {
 	t.Helper()
+	observe := startSignedPullIntakeWithBefore(t, rig)
+	return func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body string, changeHead ...func(map[string]any)) {
+		t.Helper()
+		observe(repo, number, repositoryID, pullID, at, action, body, "", changeHead...)
+	}
+}
+
+func startSignedPullIntakeWithBefore(t *testing.T, rig testserver.TaskWorkflowRig) func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body, before string, changeHead ...func(map[string]any)) {
+	t.Helper()
 	rig.ServeRepositoryRead(apitest.SettlementRepo)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), apitest.SettlementRepo)
 
@@ -126,7 +135,7 @@ func startSignedPullIntake(t *testing.T, rig testserver.TaskWorkflowRig) func(re
 
 	const secret = "report-pull-webhook-test"
 	route := webhooktest.GitHubHandler(secret, "@legion", "", publisher, nil)
-	return func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body string, changeHead ...func(map[string]any)) {
+	return func(repo string, number int, repositoryID, pullID int64, at time.Time, action, body, before string, changeHead ...func(map[string]any)) {
 		t.Helper()
 		owner, name, _ := strings.Cut(repo, "/")
 		repository := map[string]any{"id": repositoryID, "full_name": repo, "name": name, "owner": map[string]any{"login": owner}}
@@ -145,7 +154,11 @@ func startSignedPullIntake(t *testing.T, rig testserver.TaskWorkflowRig) func(re
 			pull["state"], pull["merged"] = "closed", true
 			pull["merge_commit_sha"], pull["merged_at"] = apitest.TaskWorkflowHead, at.Format(time.RFC3339)
 		}
-		payload, err := json.Marshal(map[string]any{"action": action, "number": number, "repository": repository, "pull_request": pull})
+		event := map[string]any{"action": action, "number": number, "repository": repository, "pull_request": pull}
+		if before != "" {
+			event["before"] = before
+		}
+		payload, err := json.Marshal(event)
 		if err != nil {
 			t.Fatal(err)
 		}

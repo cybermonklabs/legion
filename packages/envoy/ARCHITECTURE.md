@@ -2190,7 +2190,16 @@ The six share one module, which pins their dependency versions, and one image; t
   A correctly bound late report from a closed task or retired task launch creates a historical receipt without advancing the plan.
   For a late tester report, Dispatch uses the applicable results at its tested revision once.
   If they are inconclusive, it tells the architect and does not decide the report later.
-  A current tester report that names no tested commit, from a launch with no revision, stays in testing, and Dispatch tells the architect once.
+  A current tester report uses the commit it names.
+  When the report omits the commit and the launch is bound to a pull request, Dispatch fixes the tested revision to a usable head recorded for both IDs of that pull at acceptance, or to the first such head recorded by signed intake while the report waits.
+  A later push does not change the tested revision.
+  An unbound launch uses its launch revision when the report omits the commit.
+  A current report without a tested revision stays in testing, and Dispatch tells the architect once.
+  Each report this build writes records whether it awaits a tested head.
+  Reports written by an earlier build before or during an upgrade or rollback leave that field unset.
+  Dispatch cannot establish the tested head for a waiting report whose earlier writer stored the launch revision in its place.
+  Dispatch preserves that receipt and revision and tells the architect once to rerun the test.
+  If the pull request closes without merging, its waiting report becomes stale and stays stale if the pull request reopens.
   Accepting a report does not certify its work.
   Older daemons and plugins keep using the legacy handoff and step records.
 

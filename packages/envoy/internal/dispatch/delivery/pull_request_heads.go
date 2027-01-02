@@ -8,11 +8,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 //carry:part stored_heads.go
@@ -507,6 +509,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	} else if applied && head.AttributionComplete {
 		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
 			return headWritten{}, err
+		}
+	}
+	if applied && head.FromEvent && head.PullRepositoryID > 0 && head.PullRequestID > 0 &&
+		commitid.Valid(head.HeadSHA) && !commitid.Zero(head.HeadSHA) {
+		if err := workflowstore.PinWaitingTesterReports(ctx, tx, head.Repo, head.Number, head.PullRepositoryID, head.PullRequestID, head.HeadSHA); err != nil {
+			return headWritten{}, fmt.Errorf("pin tester reports for %s#%d: %w", head.Repo, head.Number, err)
 		}
 	}
 	return written, nil

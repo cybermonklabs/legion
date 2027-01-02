@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")  # keep
 load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
 
 # gazelle:build_tags testhooks
@@ -96,6 +96,30 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# keep
+go_test_part(
+    name = "bound_tester_pull_head_test",
+    size = "small",
+    timeout = "short",
+    of = "workflow_test",
+    args = [
+        "-test.run",
+        anchored(["TestBoundTesterWaitsForItsExactPullHead"]),
+    ],
+    deadline = 60,
+    shared = True,
+    tags = [
+        "manual",
+        "resources:memory:2500",
+    ],
+    tools = [
+        "git",
+        "postgresql",
+        "source_tree",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/workflowstore:__pkg__"],
 )
 
 test_parts()

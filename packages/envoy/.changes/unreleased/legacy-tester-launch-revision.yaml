@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  When an earlier server used the launch revision for a waiting tester report, Dispatch keeps the receipt and asks the architect to rerun the test. A pull request closed without merging makes the report stale, even if the pull request later reopens.
+time: 2027-01-02T10:46:12Z
+custom:
+  Issue: INFRA-3570

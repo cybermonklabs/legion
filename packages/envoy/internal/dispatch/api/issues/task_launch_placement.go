@@ -397,6 +397,16 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		place.Revision = pull.Head
 	}
+	if assigned == nil && task.Testing() && place.Repository != "" && place.PullRequest > 0 &&
+		commitid.Valid(place.Revision) && !commitid.Zero(place.Revision) {
+		current, err := pullHead(report.ResultPullRequest{Repository: place.Repository, Number: place.PullRequest})
+		if err != nil {
+			return nil, err
+		}
+		if current.Identified() && !current.Ambiguous && current.Head == place.Revision {
+			place.RepositoryID, place.PullID = current.RepositoryID, current.PullRequestID
+		}
+	}
 	if workspace != "issue" {
 		if place.Revision == "" && defaultHead.repository == place.Repository {
 			place.Revision = defaultHead.revision

@@ -45,7 +45,7 @@ func (w *TaskWorkflow) changedCheckAwaitsRun(a *TaskAttempt) bool {
 		return false
 	}
 	if w.TaskForAttempt(a).Testing() {
-		return w.checkAwaitsRun(a, latest.Placement, testedHead(a, latest.Placement))
+		return w.checkAwaitsRun(a, latest.Placement, w.testedHead(a, latest.Placement))
 	}
 	return w.reviewCheckRunOwed(a)
 }

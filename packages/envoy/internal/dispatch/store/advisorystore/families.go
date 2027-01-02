@@ -368,10 +368,10 @@ var (
 		StatementCaptures: []StatementCapture{{Tried | Shared, Transaction, "e54d6530"}, {Tried, Transaction, "a2ce8e9a"}},
 	}
 	PullRequestHeadIdentity = Row{
-		Name: "pull-request-head-identity", Key: single(extendedHash(pullRequestHeadIdentityPrefix)), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "Plan selection and publication of the original pull request's head, including its first observation under a new repository name.",
+		Name: "pull-request-head-identity", Key: single(extendedHash(pullRequestHeadIdentityPrefix)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "Plan selection and publication of the original pull request's head, including its first observation under a new repository name. A live tester report that omits its commit holds the key shared while it reads the head and records its report. If the signed head write commits first, acceptance can use that head. If it commits after a waiting receipt, the write can pin that receipt.",
 		ChanceMeeting: chance64,
-		Statements:    []Statement{{Exclusive, Transaction, pullRequestHeadIdentitiesSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, pullRequestHeadIdentitiesSQL}, {Shared, Transaction, pullRequestHeadIdentitiesSharedSQL}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

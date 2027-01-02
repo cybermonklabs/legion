@@ -61,10 +61,11 @@ func taskIDOverlap(a, b []string) bool {
 // a pull request that holds a failed check, or one whose checks could still fail, is the own pull
 // request of no attested input.
 type TestingResult struct {
-	Head      string
-	NotPassed []string
-	Failed    []string
-	Traced    bool
+	Head             string
+	NotPassed        []string
+	Failed           []string
+	Traced           bool
+	AwaitingPullHead bool
 }
 
 // TestingFailureTargets names the attested inputs a failed test fails: those its report names, or
@@ -117,7 +118,7 @@ func (w *TaskWorkflow) UntracedTestFailures() []UntracedTestFailure {
 		if _, single := TaskFailureTargets(w, a, nil); single {
 			continue
 		}
-		decision, _, tested := w.TestingDecision(a, latest.Placement, testedHead(a, latest.Placement))
+		decision, _, tested := w.TestingDecision(a, latest.Placement, w.testedHead(a, latest.Placement))
 		if decision == report.TaskFail && !tested.Traced {
 			failures = append(failures, UntracedTestFailure{Attempt: a, Head: tested.Head, Checks: tested.NotPassed})
 		}
@@ -139,7 +140,7 @@ func (w *TaskWorkflow) reportFailureTargets(a *TaskAttempt) ([]string, bool) {
 	if !w.TaskForAttempt(a).Testing() || launch == nil || launch.Placement == nil || uint64(launch.Number) != a.Report.Launch {
 		return TaskFailureTargets(w, a, a.Report.FailedTasks)
 	}
-	_, _, tested := w.TestingDecision(a, launch.Placement, testedHead(a, launch.Placement))
+	_, _, tested := w.TestingDecision(a, launch.Placement, w.testedHead(a, launch.Placement))
 	return TestingFailureTargets(w, a, a.Report.FailedTasks, tested)
 }
 
@@ -193,15 +194,19 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 		decision = report.TaskPass
 	}
 	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0),
-		tested_commit = coalesce(nullif($4, ''), tested_commit), checks_not_passed = $5 where id = $1`,
-		r.ID, decision, serial, tested.Head, tested.NotPassed); err != nil {
+		tested_commit = coalesce(tested_commit, nullif($4, '')), checks_not_passed = $5,
+		awaiting_tested_pull_head = case when awaiting_tested_pull_head is not null then $6::boolean end where id = $1`,
+		r.ID, decision, serial, tested.Head, tested.NotPassed, tested.AwaitingPullHead); err != nil {
 		return err
 	}
 	a.Report, a.Decision, a.CheckSerial, a.ChecksNotPassed = &r, decision, serial, tested.NotPassed
-	if tested.Head != "" {
+	if a.TestedCommit == "" && tested.Head != "" {
 		a.TestedCommit = tested.Head
 	}
 	w.rememberTaskDecision(a.ID, decision)
+	state := w.byAttempt[a.ID]
+	state.awaitingTestedPullHead = tested.AwaitingPullHead
+	w.byAttempt[a.ID] = state
 	if decision == report.TaskFail && len(r.FailedTasks) == 0 && PlanTask(a.Definition).Testing() && len(failed) != 0 {
 		failure := &testedTaskFailure{Receipt: r.ID, Targets: failed}
 		if _, err := tx.Exec(ctx, `update workflow_task_attempts set task = jsonb_set(task, '{tested_failure}', $3::jsonb)

@@ -445,32 +445,41 @@ func captureMode(s Statement) Mode {
 
 func checkPullRequestHeadIdentity(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	ctx := t.Context()
-	holder, err := pool.Begin(ctx)
-	must(t, err)
-	defer holder.Rollback(ctx)
-	const repositoryID, pullID int64 = 4294967297, 8589934594
-	_, err = LockPullRequestHeadIdentities([]int64{repositoryID, repositoryID}, []int64{pullID, pullID + 1}).Exec(ctx, holder)
-	must(t, err)
-	probe, err := pool.Begin(ctx)
-	must(t, err)
-	defer probe.Rollback(ctx)
-	for _, sample := range []struct {
-		repositoryID, pullID int64
-		free                 bool
-	}{
-		{repositoryID, pullID, false},
-		{repositoryID, pullID + 1, false},
-		{repositoryID, pullID + 2, true},
-		{repositoryID + 1, pullID, true},
-	} {
-		var free bool
-		must(t, probe.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtextextended(
-			'pull-request-head-identity:' || $1::bigint::text || ':' || $2::bigint::text, 0))`,
-			sample.repositoryID, sample.pullID).Scan(&free))
-		if free != sample.free {
-			t.Errorf("pull identity (%d, %d) free = %v, want %v", sample.repositoryID, sample.pullID, free, sample.free)
-		}
+	for _, mode := range []Mode{Exclusive, Shared} {
+		t.Run(modeName(mode), func(t *testing.T) {
+			ctx := t.Context()
+			holder, err := pool.Begin(ctx)
+			must(t, err)
+			defer holder.Rollback(ctx)
+			const repositoryID, pullID int64 = 4294967297, 8589934594
+			repositories, pulls := []int64{repositoryID, repositoryID}, []int64{pullID, pullID + 1}
+			hold := lockPullRequestHeadIdentities(mode, repositories, pulls)
+			_, err = hold.Exec(ctx, holder)
+			must(t, err)
+			probe, err := pool.Begin(ctx)
+			must(t, err)
+			defer probe.Rollback(ctx)
+			for _, sample := range []struct {
+				repositoryID, pullID int64
+				free                 bool
+			}{
+				{repositoryID, pullID, false},
+				{repositoryID, pullID + 1, false},
+				{repositoryID, pullID + 2, true},
+				{repositoryID + 1, pullID, true},
+			} {
+				var free, shareable bool
+				must(t, probe.QueryRow(ctx, `
+					select pg_try_advisory_xact_lock(key), pg_try_advisory_xact_lock_shared(key)
+					from (select hashtextextended('pull-request-head-identity:' || $1::bigint::text || ':' || $2::bigint::text, 0) as key) identity`,
+					sample.repositoryID, sample.pullID).Scan(&free, &shareable))
+				wantShareable := sample.free || mode == Shared
+				if free != sample.free || shareable != wantShareable {
+					t.Errorf("pull identity (%d, %d) free = %v, shareable = %v, want %v and %v",
+						sample.repositoryID, sample.pullID, free, shareable, sample.free, wantShareable)
+				}
+			}
+		})
 	}
 }
 
