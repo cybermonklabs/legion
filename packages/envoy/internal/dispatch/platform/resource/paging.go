@@ -35,7 +35,7 @@ func (paging Paging) Orders() []keyset.Order { return []keyset.Order{paging.orde
 // query key that the input does not declare.
 func (Paging) Refusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidInput},
+		{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 		{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
 		{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 	}
