@@ -13,7 +13,7 @@ With [`agent-restart.sh --case daemon-restart`](agent-restart.md), [`agent-recov
 
 ## One run
 
-The implementer runs slow commands, declares a wait, runs three more, goes on when its time has come, and reports.
+The implementer runs slow commands, ends a turn in the middle of its work, declares a wait, runs three more, goes on when its time has come, and reports.
 One process is killed six times in that run, each time right after the agent's disk has a new write:
 
 1. a message is in the conversation; the script sends that message itself
@@ -57,7 +57,9 @@ It does not show a launcher that forgets an open turn: that needs a build of Leg
 ## What it needs
 
 `AGENT_STAGING` is the absolute path of [`agent-staging.ts`](../agent-staging.ts); [its guide](agent-staging.md) says what that needs.
-`launch_failure_limit` of the project must allow the restarts: an agent whose starts fail that often within an hour is not started again.
+`launch_failure_limit` of the project must be at least 3, as it is when nobody sets it.
+An agent that dies that often in the middle of its work, without one finished turn between the deaths, is not started again, and its architect is told.
+Of the six kills at most two come one after the other without a finished turn, because the agent ends one turn between the start and the wait.
 
 ## Results
 
