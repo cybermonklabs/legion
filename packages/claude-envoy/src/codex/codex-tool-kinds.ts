@@ -12,13 +12,19 @@ import {
 } from "@legion/contracts"
 import {
   type AgentStreamToolDescriber,
+  type AgentStreamWorkEnd,
   agentStreamPlan,
   agentStreamPlanUpdate,
 } from "@legion/pi-shared/agent-stream-tools"
 import { fields, firstLine, planFinished, text } from "../agent-work"
 import { rememberBoundedEntry } from "../bounded-set"
 import type { CodexNestedCall } from "./codex-rows"
-import { type CodexFileChange, type CodexTranscriptEvent, commandLine } from "./codex-transcript"
+import {
+  type CodexFileChange,
+  type CodexTranscriptEvent,
+  commandLine,
+  PROCESS_RUNNING,
+} from "./codex-transcript"
 import { planOf } from "./codex-work"
 
 export const CODEX_CALLS_KEPT = 16_384
@@ -75,6 +81,7 @@ export interface CodexCallFacts {
   readonly endedAt?: number
   readonly exitCode?: number
   readonly ran?: boolean
+  readonly recordedAt?: number
   readonly diff?: AgentStreamDiff
 }
 
@@ -186,6 +193,7 @@ export class CodexToolFacts {
     this.#calls.set(event.callId, {
       ...known,
       ran: event.exitCode !== CODEX_ENDED_IT,
+      recordedAt: event.at,
       ...(event.startedAt === undefined ? {} : { startedAt: event.startedAt }),
       ...(event.endedAt === undefined ? {} : { endedAt: event.endedAt }),
       ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
@@ -298,6 +306,25 @@ const CODEX_ENDED_IT = -1
 const STOPPED_OUTPUT =
   /^(?:aborted by user after \d+\.\ds|Wall time: \d+\.\d seconds\naborted by user|aborted before dispatch)$/
 
+function resultText(content: unknown): string {
+  const output = Array.isArray(content) && content.length === 1 ? content[0] : undefined
+  return text(fields(output)?.["text"]) ?? ""
+}
+
+export function codexCommandEnd(
+  callId: string,
+  facts: CodexCallFacts | undefined,
+  resultAt: number,
+): AgentStreamWorkEnd | undefined {
+  if (facts?.recordedAt === undefined) return undefined
+  return {
+    at: Math.max(facts.recordedAt, resultAt),
+    id: callId,
+    status: facts.exitCode === 0 ? "completed" : "failed",
+    ...(facts.endedAt === undefined ? {} : { endedAt: facts.endedAt }),
+  }
+}
+
 export function codexToolDescriber(
   lookup: (callId: string) => CodexCallFacts | undefined,
 ): AgentStreamToolDescriber {
@@ -314,12 +341,9 @@ export function codexToolDescriber(
       return { kind, ...(view === undefined ? {} : { view }) }
     },
     result: ({ content, isError, toolCallId, toolName }) => {
-      const output = Array.isArray(content) && content.length === 1 ? content[0] : undefined
       const found = facts(toolCallId, toolName)
       const stopped =
-        found !== undefined &&
-        found.ran !== true &&
-        STOPPED_OUTPUT.test(text(fields(output)?.["text"]) ?? "")
+        found !== undefined && found.ran !== true && STOPPED_OUTPUT.test(resultText(content))
       const view =
         found === undefined
           ? undefined
@@ -329,6 +353,20 @@ export function codexToolDescriber(
         ...(found?.endedAt === undefined ? {} : { endedAt: found.endedAt }),
         ...(view === undefined ? {} : { view }),
       }
+    },
+    work: ({ content, timestamp, toolCallId, toolName }) => {
+      const found = facts(toolCallId, toolName)
+      if (
+        found === undefined ||
+        found.name !== "exec_command" ||
+        codexToolKind(found.name, found.namespace) !== "execute" ||
+        !PROCESS_RUNNING.test(resultText(content))
+      ) {
+        return {}
+      }
+      const end =
+        typeof timestamp === "number" ? codexCommandEnd(toolCallId, found, timestamp) : undefined
+      return { work: [toolCallId], ...(end === undefined ? {} : { ends: [end] }) }
     },
     started: (callId) => lookup(callId)?.startedAt,
   }

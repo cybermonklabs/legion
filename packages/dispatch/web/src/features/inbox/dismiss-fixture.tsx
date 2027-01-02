@@ -18,7 +18,7 @@ import {
   myInboxCountQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { KeymapProvider } from "../shell/KeymapProvider";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { answersPage, answersV2Of, threadsV2Of } from "./done-fixture";
 import { Inbox } from "./Inbox";
 
