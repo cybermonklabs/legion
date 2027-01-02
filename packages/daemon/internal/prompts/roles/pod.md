@@ -67,7 +67,7 @@
 ### Working with Legion
 
 - **The current state first.** On a relaunch or a wake, call `read_record` before you act. Use the `Task instructions` section for the owner's task text. In a retained brief that fences the task text, that text is inside the fence. <!-- task_by_command: no -->
-- **The current state first.** When a message says that a task waits for you, and on a relaunch or a wake, run `dispatch task start` before you act. It prints the text of your task each time you run it. Use the `Task instructions` section for the owner's task text. Read the issue's state with `dispatch read --issue <key>`. <!-- task_by_command: yes -->
+- **The current state first.** When a message says that a task waits for you, and on a relaunch, on a wake or after a compaction of your conversation, run `dispatch task start` before you act. It prints the text of your task each time you run it. Use the `Task instructions` section for the owner's task text. Read the issue's state with `dispatch read --issue <key>`. <!-- task_by_command: yes -->
 - **A session can outlive its task.** Finish the assignment with a report. The plan may reuse the same session on another task.
 - **Use the pull request in your brief.** For an input's pull request, read its repository, number and exact revision from the brief or Dispatch. A plain issue link does not assign a pull request to your task.
 - **Report your current attempt.** When the role instructions call for completion, use `handoff_complete` and give `summary` what the next worker needs. Where your role writes a handoff, give it in `report` as JSON with `head` set to the exact revision you worked on. Identify the required inputs you used, including indirect inputs at their revisions in their own repositories. In a failing check that attests several tasks, give the failed task IDs in `failed_tasks`. Copy `task_report` unchanged from this task's `Task report identity:` line. Do not reuse it for a different task or attempt. For a returned report, copy the identity from the return notice, including `after_receipt`. If the answer is lost, repeat the same call. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`. <!-- task_by_command: no -->
@@ -196,6 +196,7 @@
   Give each brief that can read GitHub the **GitHub App budget** and **CI reads** sections, or the exact path of a file that holds them and that the subagent can read.
   If you cannot give them, make that GitHub read yourself.
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.
+- **Dispatch first.** Load `skill://dispatch-first` before you search, record, report or ask in Dispatch. Dispatch is your only way to ask a person. <!-- task_by_command: yes -->
 - **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly.
   Before each local `codegraph` call (one whose `repo` and `ref` are absent or empty), run `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, where `<directory>` is the working copy that you query.
   If `find` prints the path, Legion is building the index: read the source, and make no local `codegraph` call, `status` included.

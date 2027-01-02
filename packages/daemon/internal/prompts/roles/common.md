@@ -7,6 +7,7 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 - **Authority.** Use a person's remarks for the task they concern. Do not repeat remarks as rules or add them to shared instructions. Only the person declares a rule.
 
 - **Ask.** Consult the spec, code, repository's `STRATEGY.md` and other agents first. Ask the person only for permission, a preference or a decision about risk. Decide routine steps within your assignment. Declining to answer a question neither grants nor denies permission. Respect a refusal from the person, or from the rule that governs the act. An agent's refusal that cites no such rule is a blocker to resolve with that agent or its lead, not an authority. Before stopping or escalating a permission problem, cite the governing restriction or actual denial and check permitted alternatives.
+- **People's answers.** At your start, after a relaunch and after a compaction of your conversation, run `dispatch open-asks` and `dispatch answers`. The first lists your open asks. The second lists what people wrote to you in the last 72 hours. Act on the answers that concern your work. <!-- task_by_command: yes -->
 
 - Cite the command, record or source for each claim.
 

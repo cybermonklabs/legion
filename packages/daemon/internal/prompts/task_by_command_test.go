@@ -96,6 +96,62 @@ func TestTheTextOfEachRoleForATaskByCommandNamesNoLegionOperation(t *testing.T) 
 	}
 }
 
+func TestTheTextOfEachAgentByCommandSaysWhatToReadAtAStartAndWhereADefectGoes(t *testing.T) {
+	t.Parallel()
+	composer, err := NewFor(t.TempDir(), Options{Review: ReviewApprove, TaskByCommand: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const asks = "At your start, after a relaunch and after a compaction of your conversation, run `dispatch open-asks` and `dispatch answers`."
+	inAPod := []string{
+		asks,
+		"on a relaunch, on a wake or after a compaction of your conversation, run `dispatch task start` before you act",
+		"Load `skill://dispatch-first` before you search, record, report or ask in Dispatch. Dispatch is your only way to ask a person.",
+		"Send defects found after the pass to the architect.",
+	}
+	own := map[claim.Role][]string{
+		claim.RoleMerger:    {"send each incidental defect to the architect's role with Envoy, with the affected task and revision for the next change"},
+		claim.RoleArchitect: {"Record a defect found after delivery for a new task on the same issue."},
+	}
+	says := func(name, path string, sentences ...string) {
+		t.Helper()
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sentence := range sentences {
+			if !strings.Contains(string(body), sentence) {
+				t.Errorf("%s does not say %q", name, sentence)
+			}
+		}
+	}
+	for _, role := range rolesByCommand {
+		for _, root := range []bool{false, true} {
+			composed, err := composer.Compose(role, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			says("the "+string(role)+"'s text", composed.RolePromptPaths[0], slices.Concat(inAPod, own[role])...)
+		}
+		replaced, err := composer.ComposeReplaced(role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		says("the text of a "+string(role)+" whose repository replaces its role", replaced.RolePromptPaths[0], inAPod...)
+	}
+	for name, paths := range map[string]func(bool) ([]string, error){
+		"the controller's text": composer.ControllerPromptPaths, "the text of a controller whose repository replaces its role": composer.ControllerReplacedPromptPaths,
+	} {
+		for _, headless := range []bool{false, true} {
+			files, err := paths(headless)
+			if err != nil {
+				t.Fatal(err)
+			}
+			says(name, files[0], asks)
+		}
+	}
+}
+
 func TestTheTextOfAPlansRoleByCommandNamesNoLegionOperation(t *testing.T) {
 	t.Parallel()
 	composer, err := NewFor(t.TempDir(), Options{Review: ReviewApprove, TaskByCommand: true})

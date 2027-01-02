@@ -166,6 +166,20 @@ func TestTheShownPullRequestIsTheOneThatTheRoleReports(t *testing.T) {
 	}
 }
 
+func TestARoleThatReportsACommitOfItsOwnIsToldToPushItFirst(t *testing.T) {
+	t.Parallel()
+	const push = "Push first. Then report the commit that `origin` holds."
+	for _, task := range []Task{{Role: "implementer"}, {Role: "joiner"}, {Role: "checker", Type: "implementation"}, {Role: "checker", Type: "joining"}} {
+		before, _, shown := strings.Cut(task.ReportSection(), "```sh\n")
+		if !shown || !strings.Contains(before, push) {
+			t.Errorf("the report section of %+v does not say %q before the command that reports", task, push)
+		}
+	}
+	if section := (Task{Role: "tester", Judges: []string{"retry"}}).ReportSection(); strings.Contains(section, push) {
+		t.Errorf("the report section of a tester says %q, and a tester reports the commit of its launch", push)
+	}
+}
+
 func TestACheckOfSeveralTasksIsAskedWhichOfThemFailed(t *testing.T) {
 	t.Parallel()
 	for _, role := range []string{"planner", "implementer", "tester", "reviewer"} {
