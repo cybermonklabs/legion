@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -319,6 +320,27 @@ func TestAReadOfSeveralRecordsNamesTheRoutesOfItsReadsOnItsLine(t *testing.T) {
 	}
 	if line, _ := lineOf(reads[0], "/api/v1/comments/{id}"); len(apitest.MembersNamed(line, "member_routes")) != 0 {
 		t.Errorf("the line of a read sent alone names member_routes: %s", line)
+	}
+}
+
+func TestAMemberReadsFromTheStoreOfItsOwnRoute(t *testing.T) {
+	t.Parallel()
+	owners, requests := &store.Store{}, &store.Store{}
+	s := &api.ServerForTest{Server: &core.Server{Deps: core.Deps{Store: owners, Requests: requests}}}
+	var read *store.Store
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/comments/{id}", func(w http.ResponseWriter, r *http.Request) {
+		read = s.StoreOf(r.Context())
+		_, _ = w.Write([]byte(`{}`))
+	})
+	(*api.ServerReferenceReadsForTest(s)) = mux
+	around := core.OnRequestPoolForTest(context.Background())
+	if s.StoreOf(around) != requests {
+		t.Fatal("the read of several records is not on the request pool, so this test holds nothing")
+	}
+	api.ServerReferenceReadForTest(s, around, httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/reference-reads", nil), "/api/v1/comments/one")
+	if read != owners {
+		t.Error("a member whose route is not on the request pool read from it")
 	}
 }
 

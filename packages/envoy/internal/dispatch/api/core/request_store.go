@@ -18,6 +18,12 @@ func (s *Server) StoreOf(ctx context.Context) *store.Store {
 	return s.Deps.Store
 }
 
+// WithoutRequestPool is ctx for another route that a handler serves inside its own request: that route chooses its store by its
+// own declaration, and not by the one of the route around it.
+func WithoutRequestPool(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requestPoolKey{}, false)
+}
+
 // OnRequestPool gives next a context whose store is the request pool's (StoreOf), and whose viewer is the one that the server's
 // own checks judge the request by, with the one project that the caller's token writes to.
 func (s *Server) OnRequestPool(next http.HandlerFunc) http.HandlerFunc {

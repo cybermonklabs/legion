@@ -104,7 +104,7 @@ func (s *Server) readReferences(
 		var found bool
 		if query.Direction == "out" && ref.Kind == "artifact" {
 			address := query.ID
-			if node, found, err = graphkit.DocumentAtAddress(r.Context(), s.Deps.Store.Pool, who, address); err != nil {
+			if node, found, err = graphkit.DocumentAtAddress(r.Context(), s.StoreOf(r.Context()).Pool, who, address); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return GraphReferencesRead{}, false
 			}
@@ -118,7 +118,7 @@ func (s *Server) readReferences(
 			if query.Direction == "in" {
 				nodeCtx = refs.WithResultNodes(nodeCtx)
 			}
-			if node, found, err = refs.Node(nodeCtx, s.Deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in"); err != nil {
+			if node, found, err = refs.Node(nodeCtx, s.StoreOf(r.Context()).Pool, who, query.Kind, query.ID, query.Direction == "in"); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return GraphReferencesRead{}, false
 			}
@@ -210,7 +210,7 @@ func (s *Server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		return ref, false
 	}
 	viewer := refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: projects, Documents: true}
-	whole, err := s.WholeID(r.Context(), s.Deps.Store.Pool, kind, scope, written, who, viewer)
+	whole, err := s.WholeID(r.Context(), s.StoreOf(r.Context()).Pool, kind, scope, written, who, viewer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return ref, false
@@ -331,7 +331,7 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, caller model.Actor, 
 		scope.Document = parsed.String()
 		s.QuestionMapHooks.RunBeforeDocument()
 		var viewer model.Viewer
-		mapMeta, viewer, err = refs.QuestionMapSeen(ctx, s.Deps.Store.Pool, caller, scope.Document, s.QuestionBlocksCache)
+		mapMeta, viewer, err = refs.QuestionMapSeen(ctx, s.StoreOf(ctx).Pool, caller, scope.Document, s.QuestionBlocksCache)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
@@ -347,7 +347,7 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, caller model.Actor, 
 	} else if !refs.QueueScopeOf(first, who, kind, id, &scope) && scope.Document == "" {
 		return scope, refs.QuestionMapMeta{}, nil
 	}
-	snapshot, err := s.Deps.Store.Pool.ReadSnapshot(ctx, first)
+	snapshot, err := s.StoreOf(ctx).Pool.ReadSnapshot(ctx, first)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}
@@ -397,7 +397,7 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 }
 
 func (s *Server) movedDocumentNode(ctx context.Context, who model.Actor, refKey string, document model.GraphNode) (model.GraphNode, error) {
-	pool := s.Deps.Store.Pool
+	pool := s.StoreOf(ctx).Pool
 	reached, moved, err := graphstore.MovedTo(ctx, pool, refKey)
 	if err != nil || !moved {
 		return document, err
@@ -410,7 +410,7 @@ func (s *Server) movedDocumentNode(ctx context.Context, who model.Actor, refKey 
 }
 
 func (s *Server) itemBlockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
-	pool := s.Deps.Store.Pool
+	pool := s.StoreOf(ctx).Pool
 	kind := refs.ItemKind(ref.Item)
 	noun := itemBlockNoun(ref.Item)
 	item, found, err := refs.Node(ctx, pool, who, ref.Item, ref.ID, true)
@@ -584,7 +584,7 @@ func (s *Server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		if list.edges, err = refs.Edges(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query); err != nil {
+		if list.edges, err = refs.Edges(ctx, oneTripTx{Tx: tx, pool: s.StoreOf(ctx).Pool}, who, query); err != nil {
 			return err
 		}
 		if err = list.readExcerpts(ctx, tx, who, query); err != nil || !trees {

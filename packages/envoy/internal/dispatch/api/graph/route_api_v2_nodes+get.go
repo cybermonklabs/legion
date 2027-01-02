@@ -11,8 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/nodes", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
-		Read:  s.DeclaredRead("GET /api/v1/people/{login}/nodes"),
+		Sight: routing.SightFiltered, OnRequestPool: true,
+		Read: s.DeclaredRead("GET /api/v1/people/{login}/nodes"),
 		Description: "The nodes of one person, newest first, read from the node and tuple store across projects: " +
 			"what they wrote and what reached a session of theirs, but for a session that the reader may not see. person=<login> names the person and is required " +
 			"(400 INVALID_QUERY without it). Each row carries the node's kind and id, the relations that put it on " +

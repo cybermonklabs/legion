@@ -195,7 +195,7 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 		!servesReadVersion(r, target.Path) || path.Clean(target.Path) != target.Path {
 		return nil, "", referenceReadRefusal(r, read)
 	}
-	sub := r.Clone(apirefusal.WithRoutePolicy(ctx, nil))
+	sub := r.Clone(core.WithoutRequestPool(apirefusal.WithRoutePolicy(ctx, nil)))
 	sub.Method = http.MethodGet
 	sub.URL = &url.URL{Path: target.Path, RawPath: target.RawPath, RawQuery: target.RawQuery}
 	sub.RequestURI = read
