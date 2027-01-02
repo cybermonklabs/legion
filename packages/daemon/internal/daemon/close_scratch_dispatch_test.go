@@ -1148,16 +1148,7 @@ func testScratchDispatchRootReadmission(t *testing.T, controller, missed, direct
 	}
 	deliver := func(revision int64) {
 		t.Helper()
-		for _, event := range scratchEventsOf(t, board.base, issue) {
-			if event.Seq == revision {
-				if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq,
-					Kind: event.Type, Lifecycle: true}); err != nil {
-					t.Fatalf("deliver %s at %d: %v", event.Type, revision, err)
-				}
-				return
-			}
-		}
-		t.Fatalf("Dispatch has no event at revision %d", revision)
+		deliverScratchEvent(t, queue, board.base, issue, revision)
 	}
 	if !missed {
 		deliver(closed.Revision)

@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A read of Dispatch after the verified close of a root no longer erases that close. Comments and the
+  end of a task move a closed root past its close, and a listing shows no close disposition. So a
+  consumer gap, a worker's give-up read or an admission listing applied the listed close as an
+  ordinary close. The person's later todo then readmitted the root as a new issue instead of starting
+  its next change, and the daemon could ask Dispatch to close the reopened root before its architect's
+  turn. The listed close now keeps the verified close that the record took, when that close is still
+  the root's newest close. The automatic close of a reopened root also reads Dispatch's record of the
+  verified close and the todo as Dispatch sent them, not as the admission filter left them, so it
+  still waits for the architect after the status moves on, where a listing took the close before its
+  close event, and after a todo from the controller.
+time: 2027-01-02T07:19:04Z
+custom:
+  Issue: INFRA-7352
