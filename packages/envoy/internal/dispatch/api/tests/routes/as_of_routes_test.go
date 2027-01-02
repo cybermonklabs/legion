@@ -142,7 +142,11 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		if !slices.Contains([]core.CallerKindForTest{core.CallerNoticeDaemonForTest, core.CallerReportDaemonForTest, core.CallerFenceRaiserForTest, core.CallerProjectDaemonForTest}, route.Caller.Kind) {
 			return testserver.AsOfProbe(route, query, reader)
 		}
-		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))
+		body := testserver.RouteProbeBodyValue(route)
+		if route.Caller.Kind == core.CallerFenceRaiserForTest {
+			body = map[string]any{"epoch": 1}
+		}
+		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, body)
 		request.URL.RawQuery = query
 		request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
 		return request

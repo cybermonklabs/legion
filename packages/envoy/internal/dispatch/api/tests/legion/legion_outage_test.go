@@ -621,7 +621,7 @@ func TestLegionOutageRecoversALostAnswer(t *testing.T) {
 				if first.Code != http.StatusOK {
 					t.Fatalf("the write that %s: %d %s", write.key, first.Code, first.Body)
 				}
-				wrote := func() (counts [3]int) {
+				wrote := func() (counts [3]int64) {
 					for at, rows := range []string{"issues where project_key=$1", "comments c join issues i on i.key = c.issue_key where i.project_key=$1", "events where project_key=$1"} {
 						counts[at] = apitest.CountRows(t, r.Database, "select count(*) from "+rows, apitest.BrokerTestProject)
 					}
