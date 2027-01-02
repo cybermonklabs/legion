@@ -164,14 +164,40 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 		}
 		for name, schema := range before.Components.Schemas {
 			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
-			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
-				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
+			was, now := withoutOutputPlaces(t, name, schema), withoutOutputPlaces(t, name, after.Components.Schemas[name])
+			if !shared && !sameJSON(t, was, now) {
+				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, was)
 			}
-			if differences := routing.ClientShapeDiff(schema, after.Components.Schemas[name]); len(differences) > 0 {
+			if differences := routing.ClientShapeDiff(was, now); len(differences) > 0 {
 				t.Errorf("the schema %s differs in the joined document: %v", name, differences)
 			}
 		}
 	}
+}
+
+// withoutOutputPlaces is the schema called name without the places where humadoc.Places lets the two parts differ.
+func withoutOutputPlaces(t *testing.T, name string, schema json.RawMessage) json.RawMessage {
+	t.Helper()
+	var stated map[string]any
+	if err := json.Unmarshal(schema, &stated); err != nil {
+		t.Fatalf("read the schema %s: %v", name, err)
+	}
+	for _, place := range humadoc.Places() {
+		steps := strings.Split(place, "/")
+		if steps[0] != name {
+			continue
+		}
+		holder, last := stated, len(steps)-1
+		for _, step := range steps[1:last] {
+			holder, _ = holder[step].(map[string]any)
+		}
+		delete(holder, steps[last])
+	}
+	encoded, err := json.Marshal(stated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }
 
 func sameJSON(t *testing.T, a, b json.RawMessage) bool {

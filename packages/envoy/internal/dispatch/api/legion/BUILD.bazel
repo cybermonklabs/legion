@@ -20,6 +20,7 @@ go_library(
         "bridge_shared_testhooks.go",
         "design_gate_changes.go",
         "handoffs.go",
+        "issue_calls.go",
         "legion_board.go",
         "legion_fence.go",
         "legion_observations.go",
@@ -77,6 +78,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchops/issuecalls",
         "//packages/envoy/dispatchsettings",
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
