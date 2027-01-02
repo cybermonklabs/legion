@@ -66,11 +66,13 @@ while IFS=$'\t' read -r options packages; do
   plugin=(gotests "${options[@]}" -keep "$state/keep" -where /etc/hosts -where /etc/resolv.conf)
   cd "$root/$MODULE"
   "${plugin[@]}" -list "${packages[@]}" > "$work/tests.$start"
+  step "the plug-in lists the tests of ${#packages[@]} packages with ${options[*]:-no options}"
   units=()
   [[ ${RUN:-} == 1 ]] || mapfile -t units < <(awk '$1 != "maker" {print "program " $1}' "$work/tests.$start" | sort -u)
   incremental-engine run --store "$state/store" --root "$PWD" "${units[@]}" -- "${plugin[@]}" -p "${P:-4}" "${packages[@]}" > "$work/ran.$start" ||
     echo "before-bazel: the engine's run ended with $?, and Bazel tests what has no record"
   awk '{n[$1]++} /^failed/ {print "before-bazel: " substr($0, 1, 300)} END {for (word in n) printf "before-bazel: %s %d\n", word, n[word]}' "$work/ran.$start" >&2
+  step "the engine's run of ${#units[@]} units"
   incremental-engine status --store "$state/store" --root "$PWD" -- "${plugin[@]}" -says "$work/says.$start" "${packages[@]}" > "$work/status.$start"
   cd "$root"
   says+=(-says "$work/says.$start") status+=(-status "$work/status.$start")
