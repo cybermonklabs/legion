@@ -17,6 +17,7 @@ import { borderDefault, card, textMutedOnSurface } from "../../../theme/shell-cl
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { BarBox, BoxFoot } from "../../search/BarBox";
 import { usePanelScope, useWatchPageSelection } from "../../search/usePanelScope";
+import { keepPanelBox, keptPanelBox } from "../going-drafts";
 import { HISTORY_PATH, HISTORY_TITLE } from "../history/history-route";
 import { askOpenRun, panelHandsBack } from "../open-ask";
 import { NewReply } from "../plan-card/NewReply";
@@ -88,7 +89,7 @@ function PanelBody({
   const login = useQuery(whoAmIQuery()).data?.login;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const taken = useRef<string | undefined>(undefined);
-  const [firstDraft, setFirstDraft] = useState(state.draft ?? "");
+  const [firstDraft, setFirstDraft] = useState(() => state.draft ?? keptPanelBox(login, undefined));
   const follow = useFollowInPlace();
   const panel = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -158,7 +159,8 @@ function PanelBody({
     if (taking.kind === "ask" && login === undefined) return;
     taken.current = taking.key;
     if (taking.kind === "run") {
-      keepRun(taking.run);
+      const { draft, id } = taking.run;
+      keepRun(draft?.trim() ? taking.run : { ...taking.run, draft: keptPanelBox(login, id) });
       askOpenRun(taking.run.id, "panel");
       return;
     }
@@ -184,6 +186,9 @@ function PanelBody({
   const box = changeBar.box;
   const starts = box === undefined && taking === undefined;
   const boxValue = box?.value ?? firstDraft;
+  useEffect(() => {
+    keepPanelBox(login, shownId, boxValue);
+  }, [boxValue, login, shownId]);
   const askFirst = () => {
     const words = firstDraft.trim();
     if (words === "") return;
