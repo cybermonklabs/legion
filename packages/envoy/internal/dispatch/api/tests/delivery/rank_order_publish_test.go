@@ -363,11 +363,15 @@ func TestAReadOfAnOrderThatNeverReturnsEndsAndIsTriedAgain(t *testing.T) {
 		t.Fatalf("hold the table of the links: %v", err)
 	}
 	wake := runPublisher(t, testserver.DirectServer(core.Deps{Store: rig.database, Events: rig.events, Clock: fake}))
+	started := time.Now()
 	wake <- struct{}{}
 	apitest.WaitForDatabaseLocks(t, holder, 1)
 	saved := fake.Now()
 	fake.Set(saved.Add(5 * time.Second))
 	fake.AwaitArmedAt(t, "the rest after the read that was ended", saved.Add(6*time.Second))
+	if held := time.Since(started); held >= store.RoleStatementTimeout {
+		t.Errorf("the read ended after %s, by the database's limit of %s and not by the publisher's", held, store.RoleStatementTimeout)
+	}
 	apitest.WaitForDatabaseLocks(t, holder, 0)
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatalf("give the table of the links back: %v", err)

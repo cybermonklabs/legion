@@ -56,7 +56,7 @@ func movesEachProjectSet(t *testing.T, rig *dependencyRig, project string, link 
 	for i := range changes {
 		changes[i] = func() { link(planting("ahead", "behind")(t, rig, fmt.Sprintf("%s%c", project, 'A'+i)).key("behind")) }
 	}
-	stale := newStaleReads(t, len(changes), func(sql string) bool { return strings.Contains(sql, "with recursive reached(key) as (") },
+	stale := newStaleReads(t, len(changes), func(sql string) bool { return strings.Contains(sql, "with recursive seeds(key, gate") },
 		func(sql string) bool { return strings.Contains(sql, "public.owner_lock(") })
 	return stale.during(t, begin(stale), changes...)
 }

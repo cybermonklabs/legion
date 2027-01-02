@@ -628,8 +628,8 @@ func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *t
 
 // TestAWriteOfTheStatusThatAnIssueHasReopensItsParentAndMovesTheOrder: an issue that still has the
 // time of its close beside an open status counts as closed, so a write of that same status reopens it
-// and the closed issue above it. The order then holds both, so the write locks their project although
-// the status that it gives changes nothing.
+// and the closed issue above it. The order then holds both, so an order follows although the status
+// that the write gives changes nothing.
 func TestAWriteOfTheStatusThatAnIssueHasReopensItsParentAndMovesTheOrder(t *testing.T) {
 	t.Parallel()
 	for _, writer := range ruleStatusWriters {

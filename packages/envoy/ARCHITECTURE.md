@@ -2949,6 +2949,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Of an issue's status the order sees only four groups, so a step within one group stages nothing (`deliveryrank.StatusMoves`), and an issue is judged by a blocker's close and parent alone (`deliveryrank.AffectedProjects`): a change of what `rankInputs` reads is a change of those two functions and of the writes that stage.
   The publisher reads the order in a snapshot without the project's lock, so no write waits for it, and then deletes only the rows that the snapshot held.
   It stores an order only where those rows still waited, since a server of an earlier build that took them read the order later, and only above the revision of the last published one.
+  An order that was read before a reread is not stored after it either: after a reread the daemon takes any order, and nothing later would correct an old one.
   It never compares the keys: an order can go away and come back, and a daemon that read it in between needs the event.
   It takes the project's lock and the row in `projects` in its opening, so a save of the project never waits behind a publisher that waits for that row.
 

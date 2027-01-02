@@ -438,6 +438,8 @@ func TestAWriteStagesOnlyAProjectWhoseOrderHoldsAnIssueThatItAffects(t *testing.
 		{"the blocker's exit from the order", blocker, map[string]any{"status": "backlog"}, []string{"CORE"}},
 		{"the waiter's entry into the order", waiter, map[string]any{"status": "in_progress"}, []string{"SIDE"}},
 		{"the links that the waiter has", waiter, map[string]any{"blocked_by": []string{blocker}}, nil},
+		{"a list without the waiter's blocker", waiter, map[string]any{"blocked_by": []string{}}, []string{"SIDE"}},
+		{"a list with the blocker again", waiter, map[string]any{"blocked_by": []string{blocker}}, []string{"SIDE"}},
 		{"a second waiter, outside the order, on the blocker", outside, map[string]any{"needs_add": []string{blocker}}, nil},
 		{"the second waiter's removal of its link", outside, map[string]any{"blocked_by": []string{}}, nil},
 		{"a board move", placed[2], map[string]any{"rank": map[string]string{"before": placed[1]}}, []string{"EDGE"}},
@@ -479,8 +481,8 @@ func TestAStateWriteStagesOnlyForItsStepsThatMoveAnOrder(t *testing.T) {
 	apitest.SeedExec(t, database, "the parent in the order, the child outside it",
 		`update issues set status = case key when $2 then 'backlog' else 'in_progress' end where key = any($1)`, []string{parent, child}, child)
 	requireStaged(t, database, "a parent's step within the order with its child's entry into another", []string{"SIDE"}, func() {
-		change := apitest.StatusChangeOf(parent, map[string]any{"status": "testing", "include_children": true})
-		apitest.RequireTaken(t, change.String(), apitest.DispatchRequest(t, handler, change.Method, change.Path, change.Body, "alice"), http.StatusOK)
+		apitest.RequireTaken(t, "the parent's state with its child", apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+parent+"/state",
+			map[string]any{"state": "testing", "include_children": true}, "alice"), http.StatusOK)
 	})
 }
 
