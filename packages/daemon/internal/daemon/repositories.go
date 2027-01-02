@@ -1039,7 +1039,7 @@ func (w *workflowRuntime) heldPastBound() bool {
 	if w.recoveryHeldSince.IsZero() {
 		w.recoveryHeldSince = w.refresherClock().Now()
 	}
-	return w.refresherClock().Now().Sub(w.recoveryHeldSince) >= w.reads().holdBound
+	return w.refresherClock().Now().Sub(w.recoveryHeldSince) >= w.reads().holdBound/2
 }
 
 func (w *workflowRuntime) settleRecovery(names []string, waits map[string]map[string]releaseWait, marks map[string]uint64) (answered []string, told map[string]releaseWait, dropped []letGo) {
