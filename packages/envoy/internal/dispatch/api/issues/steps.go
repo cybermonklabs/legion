@@ -65,6 +65,9 @@ func FirstStepRecordsOf(ctx context.Context, q store.Queryer, keys []string, pla
 	if err != nil {
 		return nil, err
 	}
+	if err := nativeReader.WithEnds(ctx, q, runs); err != nil {
+		return nil, err
+	}
 	tasksByIssue := make(map[string][]model.StepTask, len(keys))
 	budgets := make(map[string]map[string]int, len(nativeCounts))
 	for _, key := range keys {

@@ -55,7 +55,7 @@ var scopeSourcesOneSeedQuery = `
 
 var scopeSourcesSeedArms = []struct{ name, index string }{
 	{"the comments anchored to the document", "comments_anchor_artifact"},
-	{"the comments the document owns", "comments_artifact_id"},
+	{"the comments the document owns", "comments_artifact_created"},
 	{"the replies to the document's asks", "comments_ask_id"},
 	{"the comments of the issue the document is the spec of", "comments_issue_created"},
 }

@@ -733,7 +733,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
 	}
-	l.ompRules = session.NestedFiles
+	l.ompRules, l.envoyProgram = session.NestedFiles, session.EnvoyProgram
 	command := launcherCommand(l, r)
 	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
 		dir, err := workspace.TaskDir(l.workspace, task.Name)
@@ -2446,6 +2446,12 @@ func ownedBySandbox(refs []metav1.OwnerReference, uid types.UID) bool {
 
 func (r *Runtime) lockPod(ctx context.Context, sandbox string) (func(), error) {
 	return r.takeTurn(ctx, r.podTurns, sandbox)
+}
+
+func (r *Runtime) turnHeld(sandbox string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.podTurns[sandbox]) != 0
 }
 
 func (r *Runtime) tryLockPod(sandbox string) (func(), bool) {

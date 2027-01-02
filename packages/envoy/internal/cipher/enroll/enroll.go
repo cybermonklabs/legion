@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -146,6 +147,7 @@ type Service struct {
 	Store   *store.Store
 	Lease   time.Duration
 	Carry   time.Duration
+	Skew    time.Duration
 	Pod     identity.PodVerifier
 	Issuers []oidc.NamedIssuer
 
@@ -222,7 +224,7 @@ type TokenLogin struct {
 }
 
 func (s *Service) IssueTokenLogin(ctx context.Context, login TokenLogin) (uuid.UUID, error) {
-	tx, err := s.Store.Pool.Begin(ctx)
+	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -235,6 +237,9 @@ func (s *Service) IssueTokenLogin(ctx context.Context, login TokenLogin) (uuid.U
 }
 
 func (s *Service) IssueTokenLoginTx(ctx context.Context, tx pgx.Tx, login TokenLogin) (uuid.UUID, error) {
+	if err := serviceends.Admit(ctx, tx, s.loginOrigin(&login.Subject, login.PodUID, login.Expires)); err != nil {
+		return uuid.Nil, err
+	}
 	var operator *string
 	if login.Operator != "" {
 		operator = new(record.CanonicalLogin(login.Operator))
@@ -286,8 +291,9 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 	var recordID, service, subject, issuer, operator *string
 	var dispatchScopes *[]string
 	var expiresAt time.Time
-	err := s.Store.Pool.QueryRow(ctx, `select key_thumbprint, record_id, service, subject, issuer, operator, dispatch_scopes, expires_at from launcher_credentials where id=$1 and revoked_at is null`, lid).
-		Scan(&thumbprint, &recordID, &service, &subject, &issuer, &operator, &dispatchScopes, &expiresAt)
+	var podUID string
+	err := s.Store.Pool.QueryRow(ctx, `select key_thumbprint, record_id, service, subject, issuer, operator, dispatch_scopes, expires_at, coalesce(pod_uid,'') from launcher_credentials where id=$1 and revoked_at is null`, lid).
+		Scan(&thumbprint, &recordID, &service, &subject, &issuer, &operator, &dispatchScopes, &expiresAt, &podUID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -299,6 +305,9 @@ func (s *Service) AuthenticateLauncher(ctx context.Context, lid string) (string,
 	}
 	if !proof.MatchesPresentedKey(ctx, thumbprint) {
 		return thumbprint, true, nil
+	}
+	if ended, err := s.loginEnded(ctx, s.loginOrigin(subject, podUID, expiresAt)); err != nil || ended {
+		return "", false, err
 	}
 	if subject != nil {
 		if *service == podperson.LoginService {
@@ -470,10 +479,9 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	in.ID = uuid.New()
 	in.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond)
 
-	const maxAttempts = 3
 	for range maxAttempts {
 		result, retry, err := s.createAttempt(ctx, cred, in)
-		if retry {
+		if retry || errors.Is(err, errLoginMoved) {
 			continue
 		}
 		return result, err
@@ -537,10 +545,7 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 		return Enrollment{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	err = tx.QueryRow(ctx, `select 1 from launcher_credentials where id=$1 and revoked_at is null for share`, cred.ID).Scan(nil)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Enrollment{}, false, ErrUnauthenticated
-	}
+	origins, err := s.admitCreate(ctx, tx, cred, in)
 	if err != nil {
 		return Enrollment{}, false, err
 	}
@@ -573,6 +578,9 @@ func (s *Service) createAttempt(ctx context.Context, cred Credential, in Enrollm
 		paired = s.Sessions.PairedWith(*in.name)
 	}
 	if err := s.adopt(ctx, tx, in, paired, record.LauncherActor(cred.ID.String())); err != nil {
+		return Enrollment{}, false, err
+	}
+	if err := serviceends.RefuseEnded(ctx, tx, origins...); err != nil {
 		return Enrollment{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -760,7 +768,32 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 	if err != nil {
 		return err
 	}
+	if len(predecessors) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(predecessors))
+	for i, from := range predecessors {
+		ids[i] = from.ID
+	}
+	// The query above reads the ends as they were before it waited for the predecessors' locks.
+	rows, err = tx.Query(ctx, `select e.id from enrollments e
+		where e.id = any($1) and (e.revoked_at is null or e.dormant_since is not null) and `+ofEndedPod, ids)
+	if err != nil {
+		return err
+	}
+	ending, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
 	for _, from := range predecessors {
+		if slices.Contains(ending, from.ID) {
+			if from.Session {
+				if err := copyWithheld(ctx, tx, from.ID, in.ID, actor, from.Dormant); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		rule := "session"
 		if !from.Session {
 			rule = "claim"
@@ -795,6 +828,17 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 	return nil
 }
 
+// copyWithheld tells the enrollment to what a person withheld from the session of from, which runs in an ended pod
+// (ofEndedPod), so that its pod gets none of it without asking again. from stays as it is for its own end.
+func copyWithheld(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, dormant bool) error {
+	copied, err := tx.Exec(ctx, `insert into withheld_secrets (enrollment_id, name, created_at)
+		select $2, name, created_at from withheld_secrets where enrollment_id=$1 on conflict do nothing`, from, to)
+	if err != nil || copied.RowsAffected() == 0 {
+		return err
+	}
+	return auditAdoption(ctx, tx, from, to, actor, dormant, "session", 0, 0, copied.RowsAffected())
+}
+
 func moveHeld(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, byClaim bool, session *string) (grants, requests int64, err error) {
 	movedGrants, err := tx.Exec(ctx, `with moved as (
 			update grants set enrollment_id=$2 where enrollment_id=$1 returning id
@@ -823,15 +867,18 @@ func auditAdoption(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor str
 }
 
 func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrollment) (Enrollment, bool, error) {
-	tx, err := s.Store.Pool.Begin(ctx)
+	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Enrollment{}, false, err
 	}
 	defer tx.Rollback(ctx)
+	if _, err := s.admitCreate(ctx, tx, cred, in); err != nil {
+		return Enrollment{}, false, err
+	}
 	var existing Enrollment
 	var live bool
-	err = tx.QueryRow(ctx, `select id, thumbprint, lease_expires_at, enrollment_lease_live(lease_expires_at) from enrollments
-		where launcher_credential_id=$1 and runtime_id=$2 and slot=$3 and revoked_at is null for update`, cred.ID, in.RuntimeID, in.Slot).
+	err = tx.QueryRow(ctx, `select e.id, e.thumbprint, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at) and not `+ofEndedSession("$4")+` from enrollments e
+		where e.launcher_credential_id=$1 and e.runtime_id=$2 and e.slot=$3 and e.revoked_at is null for update`, cred.ID, in.RuntimeID, in.Slot, loginAccount(s.Subjects, cred.Subject)).
 		Scan(&existing.ID, &existing.Thumbprint, &existing.LeaseExpires, &live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Enrollment{}, true, nil
@@ -877,7 +924,7 @@ func (s *Service) endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind,
 	var owner *string
 	if mode == endMayCarry {
 		if err := tx.QueryRow(ctx, `select coalesce(e.session_id,'') <> '' and e.carry_principal is not null and (
-				`+holdsForItsSession+`), e.owner
+				`+holdsForItsSession+`) and not `+ofEndedPod+`, e.owner
 			from enrollments e where e.id=$1`, id).Scan(&dormant, &owner); err != nil {
 			return endedEnrollment{}, err
 		}
@@ -925,7 +972,7 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 	var session *string
 	err := tx.QueryRow(ctx, `select e.id, e.session_id from enrollments e
 		where e.owner=$1 and e.owner like '`+claimOwnerPrefix+`%' and e.revoked_at is null and e.id <> $2
-			and enrollment_lease_live(e.lease_expires_at)
+			and enrollment_lease_live(e.lease_expires_at) and not `+ofEndedPod+`
 		order by e.created_at desc, e.id limit 1 for update skip locked`, owner, id).Scan(&to, &session)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return endedEnrollment{}, nil
@@ -1099,38 +1146,79 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 	return claims, nil
 }
 
+type shownPod struct {
+	token   bool
+	claims  identity.PodClaims
+	checked bool
+	owner   string
+	err     error
+}
+
 func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, error) {
-	withToken := podToken != ""
-	var claims identity.PodClaims
-	var podOwner string
-	var podChecked bool
-	var podErr error
-	if withToken {
+	shown := shownPod{token: podToken != ""}
+	if shown.token {
 		var err error
-		if claims, err = s.verifyPodToken(ctx, podToken); err != nil {
+		if shown.claims, err = s.verifyPodToken(ctx, podToken); err != nil {
 			return Renewal{}, err
 		}
-		if s.Persons.Rostered(claims.Issuer, claims.Subject) {
-			podOwner, podErr = s.Persons.PersonOfPod(ctx, podToken, claims)
-			podChecked = true
+		if s.Persons.Rostered(shown.claims.Issuer, shown.claims.Subject) {
+			shown.owner, shown.err = s.Persons.PersonOfPod(ctx, podToken, shown.claims)
+			shown.checked = true
 		}
 	}
-	tx, err := s.Store.Pool.Begin(ctx)
+	for range maxAttempts {
+		renewal, err := s.renewAttempt(ctx, id, shown)
+		if !errors.Is(err, errLoginMoved) {
+			return renewal, err
+		}
+	}
+	return Renewal{}, fmt.Errorf("renew the enrollment %s: exhausted retries: %w", id, errLoginMoved)
+}
+
+func (s *Service) admitRenewal(ctx context.Context, tx pgx.Tx, id string) (login uuid.UUID, live bool, err error) {
+	var kind, runtimeID string
+	err = tx.QueryRow(ctx, `select kind, runtime_id, launcher_credential_id from enrollments
+		where id=$1 and revoked_at is null and enrollment_lease_live(lease_expires_at)`, id).Scan(&kind, &runtimeID, &login)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, ErrNotLive
+	}
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	live, err = s.admitLogin(ctx, tx, login, func(login serviceends.Origin) []serviceends.Origin {
+		if kind == "pod" {
+			return []serviceends.Origin{runtimeOrigin(kind, runtimeID)}
+		}
+		return []serviceends.Origin{login}
+	})
+	switch {
+	case !errors.Is(err, serviceends.ErrEnded):
+		return login, live, err
+	case kind == "pod":
+		return uuid.Nil, false, fmt.Errorf("%w: %w", ErrNotLive, err)
+	}
+	return uuid.Nil, false, fmt.Errorf("%w: %w", ErrMachineLoginEnded, err)
+}
+
+func (s *Service) renewAttempt(ctx context.Context, id string, shown shownPod) (Renewal, error) {
+	tx, err := s.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return Renewal{}, err
 	}
 	defer tx.Rollback(ctx)
+	login, credLive, err := s.admitRenewal(ctx, tx, id)
+	if err != nil {
+		return Renewal{}, err
+	}
 
 	var kind string
 	var subject, operator *string
 	var cred Credential
-	var credLive bool
 	renewal := Renewal{}
-	err = tx.QueryRow(ctx, `select e.kind, e.runtime_id, e.slot, e.subject, e.operator,
-			c.operator, c.service, c.subject, c.revoked_at is null and c.expires_at > now()
+	err = tx.QueryRow(ctx, `select e.kind, e.runtime_id, e.slot, e.subject, e.operator, c.operator, c.service, c.subject
 		from enrollments e join launcher_credentials c on c.id = e.launcher_credential_id
-		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) for update of e`, id).
-		Scan(&kind, &renewal.RuntimeID, &renewal.Slot, &subject, &operator, &cred.Operator, &cred.Service, &cred.Subject, &credLive)
+		where e.id=$1 and c.id=$2 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) for update of e`, id, login).
+		Scan(&kind, &renewal.RuntimeID, &renewal.Slot, &subject, &operator, &cred.Operator, &cred.Service, &cred.Subject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Renewal{}, ErrNotLive
 	}
@@ -1141,10 +1229,10 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		return Renewal{}, err
 	}
 	switch {
-	case kind != "pod" && withToken:
+	case kind != "pod" && shown.token:
 		return Renewal{}, ErrPodIdentity
-	case kind == "pod" && withToken:
-		if claims.PodUID != renewal.RuntimeID || subject == nil || claims.Subject != *subject {
+	case kind == "pod" && shown.token:
+		if shown.claims.PodUID != renewal.RuntimeID || subject == nil || shown.claims.Subject != *subject {
 			return Renewal{}, ErrPodIdentity
 		}
 	case kind == "pod" && s.podPersonLogin(cred):
@@ -1161,18 +1249,18 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 	}
 	if kind == "pod" && s.podPersonLogin(cred) {
 		switch {
-		case !podChecked:
-			return Renewal{}, fmt.Errorf("%w: the enrollment is a person's pod's, and its account %s is no person's pod's now", ErrOperatorMismatch, claims.Subject)
-		case podErr != nil:
-			return Renewal{}, podErr
-		case operator == nil || podOwner != *operator:
-			return Renewal{}, fmt.Errorf("%w: the owner label of the pod %s names %s now, and its enrollment acts for %s; the pod logs in again", ErrOperatorMismatch, claims.PodUID, podOwner, loginOperator(operator))
+		case !shown.checked:
+			return Renewal{}, fmt.Errorf("%w: the enrollment is a person's pod's, and its account %s is no person's pod's now", ErrOperatorMismatch, shown.claims.Subject)
+		case shown.err != nil:
+			return Renewal{}, shown.err
+		case operator == nil || shown.owner != *operator:
+			return Renewal{}, fmt.Errorf("%w: the owner label of the pod %s names %s now, and its enrollment acts for %s; the pod logs in again", ErrOperatorMismatch, shown.claims.PodUID, shown.owner, loginOperator(operator))
 		}
 	}
 	renewal.LeaseExpires = time.Now().Add(s.Lease).Truncate(time.Microsecond)
 	if _, err := tx.Exec(ctx, `update enrollments set lease_expires_at=$2,
 		pod_token_renewed_at = case when $3 then coalesce(pod_token_renewed_at, now()) else pod_token_renewed_at end
-		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && withToken); err != nil {
+		where id=$1`, id, renewal.LeaseExpires, kind == "pod" && shown.token); err != nil {
 		return Renewal{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1611,36 +1699,56 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor, reaso
 }
 
 func (s *Service) RetireCredential(ctx context.Context, id, actor string) error {
+	credential, err := uuid.Parse(id)
+	if err != nil {
+		return fmt.Errorf("read the id of the credential to retire: %w", err)
+	}
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var host string
-	var service *string
-	var live bool
-	err = tx.QueryRow(ctx, `select host, service, revoked_at is null and expires_at > now() from launcher_credentials
-		where id = $1 for no key update`, id).Scan(&host, &service, &live)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNoCredential
-	}
-	if err != nil {
-		return err
-	}
-	if !live {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
-		return err
-	}
-	if err := oauthstore.RetireCredentialTokens(ctx, tx, id); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.retired',$1,
-		jsonb_strip_nulls(jsonb_build_object('credential_id',$2::text,'host',$3::text,'service',$4::text)))`, actor, id, host, service); err != nil {
+	if _, err := retireTx(ctx, tx, []uuid.UUID{credential}, actor); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// retireTx ends the logins of ids with their own tokens, and answers how many of them still ran. It sends the
+// same few statements for any number of them: no index finds a login's access tokens, so each statement for one
+// login alone would read the whole table.
+func retireTx(ctx context.Context, tx pgx.Tx, ids []uuid.UUID, actor string) (ended int, err error) {
+	rows, err := tx.Query(ctx, `select id, revoked_at is not null from launcher_credentials where id = any($1) order by id for no key update`, ids)
+	if err != nil {
+		return 0, err
+	}
+	var id uuid.UUID
+	var revoked bool
+	var retiring []uuid.UUID
+	found, err := pgx.ForEachRow(rows, []any{&id, &revoked}, func() error {
+		if !revoked {
+			retiring = append(retiring, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if int(found.RowsAffected()) < len(ids) {
+		return 0, ErrNoCredential
+	}
+	if len(retiring) == 0 {
+		return 0, nil
+	}
+	if err := oauthstore.RetireCredentialTokens(ctx, tx, retiring); err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, `with ended as (
+			update launcher_credentials set expires_at = now() where id = any($1) and expires_at > now() returning id, host, service)
+		insert into audit (kind, actor, detail)
+		select 'launcher_credential.retired', $2::text, jsonb_strip_nulls(jsonb_build_object('credential_id', id::text, 'host', host, 'service', service))
+			from ended order by id`, retiring, actor)
+	return int(tag.RowsAffected()), err
 }
 
 const ReuseActor = "broker:refresh-token-reuse"
@@ -1761,24 +1869,35 @@ func (s *Service) endCredential(ctx context.Context, tx pgx.Tx, id, host string,
 	return tokens, nil
 }
 
+// Lookup answers what the proof of an enrollment's key is checked against, and whether the enrollment is live. One
+// that an end takes is live no more once the end is stored, also while its lease still runs: a request locks the row
+// of its enrollment, so an ended one that were let in could keep the end from that row.
 func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return proof.Enrollment{}, false, nil
 	}
 	var row proof.Enrollment
-	var live bool
+	var live, ended bool
+	var login *string
 	err := s.Store.Pool.QueryRow(ctx, `select e.thumbprint, e.revoked_at is null and enrollment_lease_live(e.lease_expires_at),
-		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects
+		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects, `+EndColumns+`
 		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, id).
-		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Issuer, &row.Projects)
+		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Issuer, &row.Projects, &ended, &login)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return proof.Enrollment{}, false, nil
 	}
 	if err != nil {
 		return proof.Enrollment{}, false, err
 	}
+	live = live && !ended
 	if live && !proof.MatchesPresentedKey(ctx, row.Thumbprint) {
 		return row, true, nil
+	}
+	if live {
+		if ended, err = SessionEnded(ctx, s.Store.Pool, s.Subjects, id, login); err != nil {
+			return proof.Enrollment{}, false, err
+		}
+		live = !ended
 	}
 	if live && loginOperator(row.Service) == podperson.LoginService && row.Subject != nil && row.Operator != nil {
 		issuerName := s.issuerName(row.Issuer)

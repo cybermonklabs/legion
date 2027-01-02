@@ -877,6 +877,31 @@ func TestTheLauncherHelloSaysThatItTakesAStartThroughACP(t *testing.T) {
 	}
 }
 
+func TestTheLauncherSaysThatItRunsEnvoysProgramOnlyWhenItCan(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	program, text := filepath.Join(dir, "envoy-agent"), filepath.Join(dir, "text")
+	for path, mode := range map[string]os.FileMode{program: 0o755, text: 0o644} {
+		if err := os.WriteFile(path, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, program, roles string
+		want                 bool
+	}{
+		{name: "the program and a roles directory", program: program, roles: dir, want: true},
+		{name: "an image without the program", program: filepath.Join(dir, "missing"), roles: dir},
+		{name: "a file that nobody can run", program: text, roles: dir},
+		{name: "no roles directory, so the agent could pass as a person", program: program},
+	} {
+		m := &manager{cfg: Config{EnvoyProgram: tc.program, RolesDir: tc.roles}, role: "implementer"}
+		if got := m.runsEnvoyProgram(); got != tc.want {
+			t.Errorf("%s: the launcher says %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)

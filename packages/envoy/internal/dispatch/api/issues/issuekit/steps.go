@@ -79,6 +79,7 @@ func IssueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	if err != nil {
 		return IssueStepsFacts{}, err
 	}
+	steps, _ = workflowstore.WithNativeEnds(steps, native)
 	read := IssueStepTasks(key, versions, steps)
 	if includeDoneAt {
 		facts.Passes = make(map[string]workflowstore.RecordedStepPass)
