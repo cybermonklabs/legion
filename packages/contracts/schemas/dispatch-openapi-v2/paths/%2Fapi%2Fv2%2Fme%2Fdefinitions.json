@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "GET /definitions takes the place of this route. The caller's own definitions (POST /definitions), one page of them, the newest first: {items, total, limit, offset}, items limit definitions (1 to 200, default 50) from offset, and total how many the caller has; no other person's. It needs the person scope.",
+    "description": "GET /definitions takes the place of this route. The caller's own definitions (POST /definitions), one page of them, the newest first: {items, total, limit, offset}, items limit definitions (1 to 200, default 50) from offset, and total how many the caller has; no other person's. It needs the person scope. A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them.",
     "operationId": "getApiV2MeDefinitions",
     "parameters": [
       {
@@ -144,6 +144,7 @@
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TIMEOUT": 503,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,

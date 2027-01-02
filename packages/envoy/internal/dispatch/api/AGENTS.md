@@ -70,7 +70,7 @@ If the route that takes its place does not exist yet, your feature is its first 
    It says who may call (`Caller`), what a caller gets to see (`Sight`, see below), what goes in (`Query`, `Body`) and out (`Shape`), and each way the handler can refuse (`Refusals`).
    Unless its `Sight` is `SightOpenOnly` or `SightDeployment`, set `OnRequestPool` too, and ask `s.StoreOf(r.Context())` for the store in the handler.
    The row policies of the database then hold what the handler reads and writes.
-   Many routes that you may copy still ask `s.Deps.Store`, `s.ReadyPool()`, `s.Database()` or `s.BeginInTurn`.
+   Many routes that you may copy still ask `s.Deps.Store`, `s.ReadyPool()` or `s.Database()`.
    Each of them gets around those policies without an error, for a read as well as for a write.
    Only a route that takes an `Idempotency-Key` leaves the field out for now, and gets an empty file in `api/testdata/owner-pool-routes/`.
    For a page, put `core.PageQuery` into the type of the query and answer `core.NewPage`.

@@ -172,7 +172,7 @@ func TestTheHiddenSessionFunctionStoresTheRuleOfTheClause(t *testing.T) {
 	rule := hiddenSessionSQL("$1", "reader.session", "reader.unseen", func(keyExpr string) string {
 		return `public.dispatch_project_hidden_private(` + keyExpr + `, reader.sees)`
 	})
-	holdsTheRenderedBody(t, "dispatch_session_hidden", `select reader.blind or not reader.every_row and `+rule+`
+	holdsTheRenderedBody(t, "dispatch_session_hidden", "session_id", `select reader.blind or not reader.every_row and `+rule+`
 		from (
 			select
 				viewer.*,

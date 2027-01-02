@@ -67,7 +67,7 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 // second reader and as the agent whose token names the public project alone, one form for each node
 // as the first, and those of X as the third, a limited member of the public project. Each answer of the last three,
 // normalized by its world, must be the same on both databases, and carry an ETag on both or on
-// neither; and a read must not err alike on both, but for the two of /api/v1 that refuse a limited member. The first reader may read
+// neither; and a read must not err alike on both, but for those that refuse a limited member. The first reader may read
 // every row, so her answers on the two databases differ: the comparison of hers must fail, or the
 // normalizer erases a difference. To stay within the 60 s of a small target, both databases are
 // seeded at once, eight reads go at a time and each connection keeps the plan of a statement
@@ -272,6 +272,12 @@ func referencesAccessServer(t *testing.T) (apitest.ReferencesAccessDatabase, ref
 	}}
 }
 
+func refusesALimitedMember(path string) bool {
+	return slices.ContainsFunc([]string{"/api/v1/references?", "/api/v1/reference-targets?", "/api/v1/block-links?", "/api/v2/block-links?"}, func(read string) bool {
+		return strings.HasPrefix(path, read)
+	})
+}
+
 func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, compares func(apitest.ReferencesAccessRead) bool) {
 	t.Helper()
 	paired := map[string]apitest.ReferencesAccessRead{}
@@ -367,7 +373,7 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 				firstReaderDiffers++
 			}
 			continue
-		case read.Login == apitest.ReferencesAccessThirdReader && (strings.HasPrefix(read.Path, "/api/v1/references?") || strings.HasPrefix(read.Path, "/api/v1/reference-targets?")):
+		case read.Login == apitest.ReferencesAccessThirdReader && refusesALimitedMember(read.Path):
 			if fullStatus != http.StatusForbidden || withoutStatus != http.StatusForbidden || fullTagged || withoutTagged {
 				t.Errorf("%s answers %d (an ETag: %t) on the seed and %d (%t) without the second reader's rows, want 403 and no ETag on both",
 					read.Name, fullStatus, fullTagged, withoutStatus, withoutTagged)
