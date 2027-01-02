@@ -29,3 +29,16 @@ A small database can hold a sort or a hash in memory that a large one writes to 
 Where a route answers 404 or an empty page to a reader who may see none of it, test that answer too, as such a reader, and time it at the size that the route must hold.
 The pages can keep their limits while the refusal reads everything.
 A refusal whose time grows with the data also tells the reader that the thing exists.
+
+## A page that checks candidates in order
+
+A read that fills a page by checking candidates, newest first, costs what it passes over, not what it shows.
+Data whose newest candidates are all rows makes each way to choose the next check look good.
+So put many candidates that give no row in front as well, and limit how many the read checks.
+`TestReferencedByFirstPageChecksOnlyItsOwnCandidates` (`packages/envoy/internal/dispatch/refs/referenced_by_test.go`) does both.
+
+## A read that must take all it needs from an index
+
+A plan names the index also when the read still fetches each row from the table for one column that the index lacks.
+Where a read must leave the table alone, ask the plan for the node type `Index Only Scan`, as `TestTheLinksIntoANodeAreReadByTheIndexesThatHoldTheirSources` (`packages/envoy/internal/dispatch/refs/link_targets_test.go`) does.
+To ask for no heap fetches too, run `apitest.VacuumUntilAllVisible` on the table first: one vacuum can leave pages that are not marked all-visible.

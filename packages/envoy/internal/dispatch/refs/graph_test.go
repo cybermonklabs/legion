@@ -482,8 +482,8 @@ var (
 )
 
 // edgesSourceColumns names, for each link table, the column that keys the item its links start
-// in, which heldByABlock's probe of that table tests (blockHolds): an Index Cond that names it is
-// a probe's. refs has none.
+// in, which heldByABlock's probe of that table tests: an Index Cond that names it is a probe's.
+// refs has none.
 var edgesSourceColumns = map[string]*regexp.Regexp{
 	"refs":               nil,
 	"block_refs":         namesSourceDocument,
@@ -505,7 +505,7 @@ var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_
 // id, as text or not.
 var (
 	condKeysToKind         = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_kind = `)
-	condKeysToID           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
+	condKeysToID           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?(?:to_id|\(to_id\)::text) = `)
 	condKeysSourceDocument = regexp.MustCompile(`\(\((?:[a-z_][a-z0-9_]*\.)?artifact_id\)::text = `)
 	namesSourceDocument    = regexp.MustCompile(`\bartifact_id\b`)
 	condKeysRepliesToBlock = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?replies_to_block = `)

@@ -522,14 +522,14 @@ var keptCountKeysSQL = func() string {
 	sources := []string{
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
-			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,
+			from targets t join refs r on r.to_kind = t.to_kind and ` + LinkTargetID("refs", "r") + ` = t.to_id`,
 		`select 'block', b.from_node from targets t join block_refs b on b.to_kind = t.to_kind and b.to_id = t.to_id`,
 		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id
 			and g.from_kind = 'block' collate "C" and g.to_kind <> 'value'`,
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
-		sources = append(sources, `select '`+kind.BlockKind()+`', r.from_node from targets t join `+tables.refs+` r on r.to_kind = t.to_kind and r.to_id = t.to_id`)
+		sources = append(sources, `select '`+kind.BlockKind()+`', `+linkFromNode(tables.refs, "r")+` from targets t join `+tables.refs+` r on r.to_kind = t.to_kind and `+LinkTargetID(tables.refs, "r")+` = t.to_id`)
 	}
 	return `
 		with targets (to_kind, to_id) as (

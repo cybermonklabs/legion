@@ -48,14 +48,14 @@ func blockKindList(kinds ...string) string {
 func heldByABlock(alias string) string {
 	return mentionHeld(alias, func(table, column string) string {
 		return `exists (
-		select 1 from ` + table + ` b where b.to_kind = ` + alias + `.to_kind and b.to_id = ` + alias + `.to_id
+		select 1 from ` + table + ` b where b.to_kind = ` + alias + `.to_kind and ` + LinkTargetID(table, "b") + ` = ` + alias + `.to_id
 		and b.` + column + `::text = ` + alias + `.from_id)`
 	})
 }
 
 func heldByABlockOfTheIssue(alias, param string) string {
 	return mentionHeld(alias, func(table, column string) string {
-		return alias + `.from_id in (select b.` + column + `::text from ` + table + ` b where b.to_kind = 'issue' and b.to_id = ` + param + `)`
+		return alias + `.from_id in (select b.` + column + `::text from ` + table + ` b where b.to_kind = 'issue' and ` + LinkTargetID(table, "b") + ` = ` + param + `)`
 	})
 }
 
@@ -161,7 +161,7 @@ const itemBlockCurrent = `b.position is not null`
 func keyedBlockArm(blockKind, ids, source string) string {
 	arms := []string{
 		`select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
-				from refs r where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id`,
+				from refs r where r.to_kind = '` + blockKind + `' and ` + LinkTargetID("refs", "r") + ` = k.node_id`,
 		`select 'block', b.from_node, b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq
 				from block_refs b where b.to_kind = '` + blockKind + `' and b.to_id = k.node_id
 				and (b.to_types is null or block_ref_listed(b.to_types, b.to_id)) and ` + rowNamesNoNode(`b.node_kind`),
@@ -170,7 +170,7 @@ func keyedBlockArm(blockKind, ids, source string) string {
 		tables, _ := item.tables()
 		arms = append(arms, `select '`+item.BlockKind()+`', r.from_node, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
 				from `+tables.refs+` r
-				where r.to_kind = '`+blockKind+`' and r.to_id = k.node_id`)
+				where r.to_kind = '`+blockKind+`' and `+LinkTargetID(tables.refs, "r")+` = k.node_id`)
 	}
 	// A reply names a block of an item, never a document's block.
 	for _, item := range itemKinds {

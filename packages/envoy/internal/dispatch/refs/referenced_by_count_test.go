@@ -38,7 +38,7 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a test for each kind the registry resolves that writes a link to an issue", func(t *testing.T) {
+	t.Run("each kind the registry resolves that writes a link to an issue is counted", func(t *testing.T) {
 		var linksAnIssue []string
 		for _, arm := range backlinkArms["issue"] {
 			if len(arm.storedFrom) > 0 {
@@ -53,10 +53,10 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 			}
 		}
 		writesNoLink := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return slices.Contains(linksAnIssue, kind) })
-		want := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return slices.Contains(writesNoLink, kind) })
+		want := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return kind == BlockNodeKind || slices.Contains(writesNoLink, kind) })
 		if tested := registryKinds(func(entry nodeKind) bool { return entry.countTest != nil }); !slices.Equal(tested, want) {
 			t.Errorf("the count tests that a source resolves to a node for the kinds %v; want %v, the kinds nodeRegistry resolves but %v, "+
-				"which no arm of backlinkArms[\"issue\"] and no source sourceRead reads writes: give each of them the test of its loader (withCountTest)",
+				"which no arm of backlinkArms[\"issue\"] and no source sourceRead reads writes, and the document's block, which countedRows.documentBlocks counts: give each of them the test of its loader (withCountTest)",
 				tested, want, writesNoLink)
 		}
 	})

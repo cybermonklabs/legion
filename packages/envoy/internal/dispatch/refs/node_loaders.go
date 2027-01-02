@@ -301,7 +301,7 @@ var artifactRowIdentity = func() rowIdentity {
 	}
 }()
 
-var _ = declareNodeKind("block", resolvedKind(loadBlockNodes).withAccess(blockSourceReadable).withCountTest(referencedByBlockTest))
+var _ = declareNodeKind("block", resolvedKind(loadBlockNodes).withAccess(blockSourceReadable))
 
 // loadBlockNodes resolves block nodes, addressed '<document ref_key>#<block id>', from the
 // current blocks of their documents' latest indexed versions. A block no current version holds

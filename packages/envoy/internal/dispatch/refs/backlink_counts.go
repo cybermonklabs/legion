@@ -769,12 +769,11 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	if len(excludeKinds) > 0 {
 		exclude = ` and not (r.kind = any($4))`
 	}
-	counted, join, keyed, _ := target.read(`r.to_id`)
-	// rest is the arm's own tests of its row, and source its test of the node its mention comes
-	// from.
-	arm := func(relation, rest, source string) string {
-		return `select ` + counted + ` from ` + relation + join + `
-			where r.to_kind = '` + target.kind + `' and ` + keyed + ` and ` + rest + exclude + ` and ` + source
+	arm := func(table, source string) string {
+		counted, _, _, _ := target.read(`r.to_id`)
+		_, join, keyed, _ := target.read(LinkTargetID(table, "r"))
+		return `select ` + counted + ` from ` + table + ` r` + join + `
+			where r.to_kind = '` + target.kind + `' and ` + keyed + exclude + ` and ` + source
 	}
 	arms := []string{
 		heldMentionsArm(target, exclude),
@@ -784,9 +783,8 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		// with no limit is listed without the call; this arm repeats both, so the count is the
 		// rows the list shows. A pointer whose target is retyped out of its allowed types leaves
 		// the count the moment it leaves the list, with no rewrite of either.
-		arm(`block_refs r`, `(r.to_types is null or block_ref_listed(r.to_types, r.to_id))
-			and `+rowNamesNoNode(`r.node_kind`),
-			VisibleKind("block", `r.from_node`, backlinkSeen)),
+		arm("block_refs", `(r.to_types is null or block_ref_listed(r.to_types, r.to_id))
+			and `+rowNamesNoNode(`r.node_kind`)+` and `+VisibleKind("block", `r.from_node`, backlinkSeen)),
 		blockTupleArm(target, excludeKinds),
 	}
 	// An answered ask's shaped, its tie to a block of its issue, which the store states from the
@@ -796,21 +794,19 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 	if target.kind == BlockNodeKind {
 		arms = append(arms, askShapedArm(target, excludeKinds))
 	}
-	// One arm per item kind over the links its blocks hold: <kind>_block_refs_to
-	// (to_kind, to_id, (<item>::text)).
+	// One arm per item kind over the links its blocks hold.
 	for _, item := range itemKinds {
 		if target.kind == "issue" && target.blocks == "" && item == ItemComment {
 			arms = append(arms, issueCommentBlockArm(target, exclude))
 			continue
 		}
 		tables, _ := item.tables()
-		arms = append(arms, arm(tables.refs+` r`, `true`,
-			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
+		arms = append(arms, arm(tables.refs, VisibleKind(item.BlockKind(), linkFromNode(tables.refs, "r"), backlinkSeen)))
 	}
 	return arms
 }
 
-// heldMentionsArm is the refs arm, read through refs_to (to_kind, to_id): every mention whose
+// heldMentionsArm is the refs arm: every mention whose
 // source is a node kind this build reads, but the item mentions a block of that item holds,
 // whose blocks' own edges are counted in their place (heldByABlock). heldByABlock belongs on
 // this arm alone: it is gated on kind = 'mentions' and from_kind in artifact, comment, message,
@@ -835,7 +831,7 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 	}
 	return target.readOnce(func(toIDIs string) string {
 		return `select r.to_id, r.from_kind, r.from_id from refs r
-			where r.to_kind = '` + target.kind + `' and r.to_id` + toIDIs + ` and r.from_kind = any($2)` + exclude + `
+			where r.to_kind = '` + target.kind + `' and ` + LinkTargetID("refs", "r") + toIDIs + ` and r.from_kind = any($2)` + exclude + `
 			and not ` + heldByABlock("r") + `
 			offset 0`
 	}, VisibleEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen))

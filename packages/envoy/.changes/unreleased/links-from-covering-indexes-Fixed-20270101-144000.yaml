@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  After a while without a read, the first page of "Referenced by" of an issue that thousands of comments mention takes less than a third of the pages from disk that it took, and the number beside it a little more than half. The number also reads each document only once, however many of its blocks mention the issue. Where comments mention the issue, a page also needs one check of its links, not two. And a page reads far fewer links to get past many that give no row.
+
+  These reads, the counts of backlinks and the reference summary find links by the indexes `refs_to_source` and `comment_block_refs_to_source`. Let a release that has both indexes build them before you deploy this one: until they stand, these reads scan whole tables.
+time: 2027-01-01T14:40:00Z
+custom:
+  Issue: INFRA-7284

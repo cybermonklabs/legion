@@ -547,7 +547,8 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 	}{
 		{"create the issue", `
 			insert into issues (key, project_key, number, title, created_by, rank)
-			values ('ACME-1', 'ACME', 1, 'The issue', '{"kind":"user","id":"alice"}', 'U')`, nil},
+			values ('ACME-1', 'ACME', 1, 'The issue', '{"kind":"user","id":"alice"}', 'U'),
+			       ('ACME-2', 'ACME', 2, 'The one that holds the comments', '{"kind":"user","id":"alice"}', 'V')`, nil},
 		{"create the documents", `
 			insert into artifacts (project_key, slug, name, kind, created_by)
 			select 'ACME', 'doc-' || d || '-md', 'doc-' || d, 'doc', '{"kind":"user","id":"alice"}'
@@ -585,6 +586,19 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 			select 'block', 'ACME/doc-' || ((k - 1) % $2::int + 1) || '-md#r' || k, 'mentions', 'issue', 'ACME-1',
 			       $3::timestamptz + make_interval(days => 1, secs => k), '{"kind":"user","id":"alice"}', 0, false
 			from generate_series(1, $1::int) k`, []any{firstPageRemoved, firstPageDocuments, referencedByEpoch}},
+		{"write the comments", `
+			insert into comments (issue_key, author, body, created_at)
+			select 'ACME-2', '{"kind":"user","id":"alice"}', 'A comment.', $2::timestamptz + make_interval(mins => 200000 + c)
+			from generate_series(1, $1::int) c`, []any{firstPageComments, referencedByEpoch}},
+		{"index the comments' blocks", `
+			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at)
+			select id, 'b1', 'comment/' || id || '#b1', 0, 'paragraph', 'sha', 'A block.', created_at, 1, created_at from comments`, nil},
+		{"write the links of the comments' blocks", `
+			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind, created_at)
+			select id, 'b1', 'comment/' || id || '#b1', 'issue', 'ACME-1', 'mentions', created_at from comments`, nil},
+		{"write each comment's own link", `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at)
+			select 'comment', id::text, 'issue', 'ACME-1', 'mentions', created_at from comments`, nil},
 	} {
 		if _, err := tx.Exec(ctx, step.statement, step.args...); err != nil {
 			t.Fatalf("%s: %v", step.what, err)
@@ -593,7 +607,7 @@ func writeFirstPageSeed(t *testing.T, pool *store.Pool) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, refs, block_refs, graph_tuples"); err != nil {
+	if _, err := pool.Exec(ctx, "analyze projects, issues, artifacts, graph_nodes, document_blocks, refs, block_refs, comments, comment_blocks, comment_block_refs, graph_tuples"); err != nil {
 		t.Fatalf("analyze the seed: %v", err)
 	}
 	var links, tuples int

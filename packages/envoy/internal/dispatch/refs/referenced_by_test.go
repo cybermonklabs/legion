@@ -280,7 +280,7 @@ func TestReferencedByPageBreaksTiesInTodaysOrder(t *testing.T) {
 func referencedByArmNames() []string {
 	var names []string
 	for _, arm := range graphViewArms {
-		if entry, registered := nodeRegistry[arm.fromKind]; registered && entry.countTest == nil {
+		if entry, registered := nodeRegistry[arm.fromKind]; registered && entry.countTest == nil && arm.fromKind != BlockNodeKind {
 			continue
 		}
 		if arm.toKind == "" || arm.toKind == "issue" {
@@ -303,7 +303,7 @@ func referencedByStoredArmName(kind, fromKind string) string {
 // to_kind is a column or an issue (graphViewArms, which
 // TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow holds to the view's own text), and each
 // arm of the store alone backlinkArms declares for an issue, by each kind it reads. An arm out of a
-// kind the count holds no test for is left out: no write links that kind to an issue. The seed
+// kind the count neither tests nor counts by its documents is left out: no write links that kind to an issue. The seed
 // writes one edge of each (newReferencedByArmsFixture), and each is a row of the joined pages; an
 // arm either list gains with no edge seeded there fails the case, naming the arm.
 func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T) {
@@ -329,6 +329,68 @@ func TestEveryArmThatPointsAtAnIssueFeedsTheReferencedByCandidates(t *testing.T)
 	if len(joined) != len(arms) {
 		t.Errorf("the joined pages hold %d rows for the %d arms: %s", len(joined), len(arms), edgeNames(joined))
 	}
+}
+
+// Of the tuples of each relation the store holds (TupleKinds) into an issue, out of each kind of source the count counts,
+// the list and its count hold the ones graph_edges answers. The candidates and the count state the view's
+// classes of tuples by hand (edgeTuple, edgeTupleStands). A block is in a document and an ask is followed by a session,
+// so neither relation ends at an issue, and the one relation the store states out of a document ends at an interaction.
+// A link whose newest tuple withdraws it is in neither.
+func TestEachTupleIntoAnIssueThatTheViewAnswersIsListedAndCounted(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seed := beginReferencedBySeed(t, database)
+	createReferenceProject(t, seed.tx, "ACME")
+	seed.issue("ACME-1", nil, seed.at(0))
+	seed.issue("ACME-2", nil, seed.at(1))
+	document, refKey := seed.document("", "cites-md", seed.at(2))
+	blockOf := map[string]string{BlockNodeKind: "b1", "ask": "b2"}
+	for _, block := range blockOf {
+		seed.oldBlockLink(document, refKey, block, "A block.", "ACME-2", seed.at(2))
+	}
+	comment, ask := seed.comment("ACME-2", nil, seed.at(3)), seed.ask("ACME-2", seed.at(4))
+	sources := [][2]string{
+		{"comment", comment}, {"ask", ask}, {"message", seed.message("ACME-2", seed.at(5))},
+		{BlockNodeKind, refKey + "#b1"}, {graphstore.KindLens, referencedByLens}, {graphstore.KindConstraint, referencedByConstraint},
+	}
+	for at, source := range sources {
+		if source[0] != "comment" && source[0] != "ask" {
+			seed.storeNode(source[0], source[1], "ACME", seed.at(6+at))
+		}
+	}
+	for _, table := range []string{"comments", "asks"} {
+		execFixture(t, seed.tx, "name the nodes of "+table, `update `+table+` set node_kind = rtrim('`+table+`', 's'), node_address = id::text`)
+	}
+	kinds := slices.DeleteFunc(TupleKinds(), func(kind string) bool {
+		return kind == graphstore.TupleInDocument || kind == graphstore.TupleFollowedBy
+	})
+	for kindAt, kind := range kinds {
+		for sourceAt, source := range sources {
+			at := seed.at(20 + len(sources)*kindAt + sourceAt)
+			seed.storeTuple(source[0], source[1], kind, "issue", "ACME-1", at)
+			if source[1] == refKey+"#b1" || source[0] == "ask" && kind == graphstore.TupleShaped {
+				execFixture(t, seed.tx, "state the link "+kind+" of "+source[1], `
+					insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, created_version, created_at)
+					values ($1::uuid, $2, $3, $4, $5, 'issue', 'ACME-1', $6, 1, $7)`,
+					document, blockOf[source[0]], refKey+"#"+blockOf[source[0]], source[0], source[1], kind, at)
+			}
+		}
+	}
+	const withdrawn = "66666666-6666-4666-8666-666666666669"
+	seed.storeNode(graphstore.KindConstraint, withdrawn, "ACME", seed.at(1))
+	seed.storeTuple(graphstore.KindConstraint, withdrawn, graphstore.TuplePartOf, "issue", "ACME-1", seed.at(1))
+	execFixture(t, seed.tx, "withdraw a link", `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, false from graph_tuples where from_id = $1`, withdrawn)
+	seed.commit()
+	query := referencedByQueryFor("ACME-1", ReferencedByDetails, referencedByAllBob)
+	want := referencedByR3(t, database.Pool, referencedByAllBob, query, 0).list
+	if len(want.edges) < len(kinds) {
+		t.Fatalf("the view answers %d of the links the seed wrote, fewer than one for each of %d relations: %s", len(want.edges), len(kinds), edgeNames(want.edges))
+	}
+	requirePagesJoinTo(t, ctx, database.Pool, referencedByAllBob.who, query, 20, want)
+	requireCountIsTheRowsItsPagesHold(t, database, referencedByAllBob.who, query, want)
 }
 
 // The source key of each shape of link production's read of an issue answered
@@ -469,14 +531,17 @@ const (
 	firstPageDocuments = 129
 	firstPageBlocks    = 24
 	firstPageRemoved   = 897
+	firstPageComments  = 30
 )
 
-// On an issue of 3,096 block links and 4,890 tuples written by SQL, each document's blocks
-// interleaved in time with every other's, ReferencedByRows' first page of 20 rows sends one check on
-// each surface, of no more than the candidates of the sources its page holds and one batch
-// (referencedByFirstChecks), counted from the candidates the check names to the whole read's
-// statement (checkRead) as the statement recorder sees them; and ReferencedByCount counts every link.
-// The test logs each read's time and asserts none.
+// On an issue of 3,126 block links and 4,890 tuples written by SQL, whose newest links are those of 30 comments,
+// ReferencedByRows' first page of 20 rows sends one check on each surface, of no more than the candidates of the
+// sources its page holds and one batch (referencedByFirstChecks), counted from the candidates the check names to the
+// whole read's statement (checkRead) as the statement recorder sees them; and ReferencedByCount counts every link.
+// Each comment links the issue twice, itself and from its block, and only the block's link is a row, so a page passes
+// two candidates for each row. When the newest links are instead each document's own, which its blocks' links replace as
+// rows, the page passes them without a check of the later links of each document. The test logs each read's time and
+// asserts none.
 func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -486,7 +551,8 @@ func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the candidates: %v", err)
 	}
-	for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
+	firstPage := func(surface ReferencedBySurface) (page ReferencedByPage, checked, checks int) {
+		t.Helper()
 		recorder := &statementRecorder{Queryer: database.Pool}
 		started := time.Now()
 		page, err := ReferencedByRows(ctx, recorder, referencedByBob.who, referencedByQueryFor("ACME-1", surface, referencedByBob), 0, 20)
@@ -494,7 +560,6 @@ func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 			t.Fatalf("read the first page on the %s: %v", surface, err)
 		}
 		elapsed := time.Since(started)
-		checked, checks := 0, 0
 		for _, statement := range recorder.statements {
 			if len(statement.args) > 0 && statement.args[0] == pgx.QueryExecModeDescribeExec &&
 				strings.Contains(statement.sql, "from graph_edges g where g.to_kind = 'issue'") {
@@ -503,6 +568,14 @@ func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 				checks++
 			}
 		}
+		t.Logf("the first page on the %s: %s, %d statements, %d of %d candidates checked", surface, elapsed, len(recorder.statements), checked, len(candidates))
+		if len(page.Edges) != 20 || !page.More {
+			t.Fatalf("the first page on the %s holds %d rows and says more %v; want 20 and more", surface, len(page.Edges), page.More)
+		}
+		return page, checked, checks
+	}
+	for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
+		page, checked, checks := firstPage(surface)
 		own := map[string]bool{}
 		for _, edge := range page.Edges {
 			own[firstPageCandidateKey(edge.Node)] = true
@@ -513,17 +586,12 @@ func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 				ofOwn++
 			}
 		}
-		t.Logf("the first page on the %s: %s, %d statements, %d of %d candidates checked, %d of them of its sources",
-			surface, elapsed, len(recorder.statements), checked, len(candidates), ofOwn)
-		if len(page.Edges) != 20 || !page.More {
-			t.Fatalf("the first page on the %s holds %d rows and says more %v; want 20 and more", surface, len(page.Edges), page.More)
-		}
 		if checked == 0 || checked > ofOwn+referencedByFirstChecks {
 			t.Errorf("the first page on the %s checked %d candidates; want at most the %d of its sources and a batch of %d",
 				surface, checked, ofOwn, referencedByFirstChecks)
 		}
 		if checks != 1 {
-			t.Errorf("the first page on the %s sent %d checks; every candidate of its sources is a row, so one check fills it", surface, checks)
+			t.Errorf("the first page on the %s sent %d checks; half the candidates of its sources are rows, so one check fills it", surface, checks)
 		}
 	}
 	started := time.Now()
@@ -532,8 +600,14 @@ func TestReferencedByFirstPageChecksOnlyItsOwnCandidates(t *testing.T) {
 		t.Fatalf("count the list: %v", err)
 	}
 	t.Logf("the count of the list on the details: %s", time.Since(started))
-	if count != firstPageDocuments*firstPageBlocks {
-		t.Errorf("the count is %d; the seed wrote %d block links", count, firstPageDocuments*firstPageBlocks)
+	if links := firstPageDocuments*firstPageBlocks + firstPageComments; count != links {
+		t.Errorf("the count is %d; the seed wrote %d block links", count, links)
+	}
+	if _, err := database.Pool.Exec(ctx, `update refs set created_at = $1::timestamptz + interval '1 year' where from_kind = 'artifact'`, referencedByEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, checked, _ := firstPage(ReferencedByDetails); checked > 4*firstPageDocuments {
+		t.Errorf("behind the own links of %d documents, the first page checked %d candidates", firstPageDocuments, checked)
 	}
 }
 

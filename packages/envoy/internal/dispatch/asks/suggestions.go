@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -115,7 +116,7 @@ select * from write_suggestions
  where outcome = 'ignored' and source_artifact_id is not null and source_artifact_id = any($3::text[]::uuid[])
    and created_at <= now() - $4::float8 * interval '1 second'`
 
-const suggestionActedOnByCitation = `
+var suggestionActedOnByCitation = `
 with candidates as (%s),
 pending as (
   select id, source_issue_key, source_artifact_id, suggested_kind, suggested_id, created_at
@@ -129,7 +130,7 @@ update write_suggestions ws
   join lateral (
     select r.from_kind
       from refs r
-     where r.to_kind = p.suggested_kind and r.to_id = p.suggested_id and r.created_at > p.created_at
+     where r.to_kind = p.suggested_kind and ` + refs.LinkTargetID("refs", "r") + ` = p.suggested_id and r.created_at > p.created_at
        and (
          (r.from_kind = 'artifact' and exists(select 1 from artifacts a where a.id::text = r.from_id
             and (a.issue_key = p.source_issue_key or a.id = p.source_artifact_id)))

@@ -131,8 +131,6 @@ const (
 	onPurpose = ` and r.kind <> 'mentions'`
 )
 
-var onPurposeIndexed = []string{"refs", "comment_block_refs"}
-
 var (
 	linksOutQuery    = sync.OnceValue(func() string { return linksOut(noLinkTime, everyKind) })
 	linksInQuery     = sync.OnceValue(func() string { return linksIn(nil, noLinkTime, everyKind) })
@@ -244,26 +242,22 @@ func linksIn(viewer func() string, created, kinds string) string {
 		`select 'artifact', o.ref_key from own_documents o where o.visible`,
 	}
 	ranges := []string{`select 'block', ` + nodeIDRange(`o.ref_key`) + `, 'artifact', o.ref_key from own_documents o where o.visible`}
-	byKeys := func(table, columns, from, names string) string {
-		id := `r.to_id`
-		if kinds == onPurpose && slices.Contains(onPurposeIndexed, table) {
-			id += ` collate "C"`
-		}
+	byKeys := func(table, columns, names string) string {
 		return `select r.*, r.to_kind, r.to_id
 			from keys k
 			cross join lateral (
 				select ` + columns + `
-				from ` + from + `
-				where r.to_kind = k.kind and ` + id + ` = any(k.ids)` + kinds + `
+				from ` + table + ` r
+				where r.to_kind = k.kind and ` + LinkTargetID(table, "r") + ` = any(k.ids)` + kinds + `
 				offset 0
 			) r (` + names + `)`
 	}
-	byRange := func(table, columns, from, names string) string {
+	byRange := func(table, columns, names string) string {
 		return `select '` + table + `', r.*, g.via_kind, g.via_id
 			from ranges g
 			cross join lateral (
 				select ` + columns + `
-				from ` + from + `
+				from ` + table + ` r
 				where r.to_kind in ` + blockNodeKinds + ` and r.to_kind = g.kind
 				  and r.to_id collate "C" >= g.low and r.to_id collate "C" < g.high` + kinds + `
 				offset 0
@@ -273,10 +267,10 @@ func linksIn(viewer func() string, created, kinds string) string {
 	refsColumns := `r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id`
 	documentColumns := `'artifact', r.artifact_id::text, r.kind, r.to_kind, r.to_id,
 					` + blockRefLinked("r", declaredPointerTargets("r")) + ` and ` + unhiddenKind(BlockNodeKind, `r.from_node`, closureSeen) + `, ` + created
-	blockLinks := []string{byKeys(`block_refs`, documentColumns, `block_refs r`, blockNames)}
+	blockLinks := []string{byKeys("block_refs", documentColumns, blockNames)}
 	rangeReads := []string{
-		byRange("refs", refsColumns+`, true, `+created, `refs r`, blockNames),
-		byRange("block_refs", documentColumns, `block_refs r`, blockNames),
+		byRange("refs", refsColumns+`, true, `+created, blockNames),
+		byRange("block_refs", documentColumns, blockNames),
 	}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
@@ -287,10 +281,9 @@ func linksIn(viewer func() string, created, kinds string) string {
 		targets = append(targets, `select '`+string(item)+`', o.id::text from `+own+` o`)
 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
-					` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen) + `, ` + created
-		from := tables.refs + ` r`
-		blockLinks = append(blockLinks, byKeys(tables.refs, columns, from, blockNames))
-		rangeReads = append(rangeReads, byRange(tables.refs, columns, from, blockNames))
+					` + unhiddenKind(item.BlockKind(), linkFromNode(tables.refs, "r"), closureSeen) + `, ` + created
+		blockLinks = append(blockLinks, byKeys(tables.refs, columns, blockNames))
+		rangeReads = append(rangeReads, byRange(tables.refs, columns, blockNames))
 	}
 	readable := ""
 	if viewer != nil {
@@ -336,7 +329,7 @@ func linksIn(viewer func() string, created, kinds string) string {
 		links (from_kind, from_id, kind, via_kind, via_id, created_at) as (
 			select r.from_kind, r.from_id, r.kind, r.via_kind, r.via_id, r.created_at
 			from (
-				` + byKeys(`refs`, refsColumns+`, `+created, `refs r`, refsNames) + `
+				` + byKeys("refs", refsColumns+`, `+created, refsNames) + `
 				union all
 				select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.via_kind, r.via_id from ranged r where r.link_table = 'refs'
 			) r (from_kind, from_id, kind, to_kind, to_id, created_at, via_kind, via_id)

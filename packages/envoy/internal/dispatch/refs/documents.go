@@ -49,7 +49,7 @@ func DocumentIsCited(ctx context.Context, q store.Queryer, artifactID, refKey st
 	var cited bool
 	if err := q.QueryRow(ctx, `
 		select exists(select 1 from refs r
-		              where ((r.to_kind = 'artifact' and r.to_id = $3) or (r.to_kind = 'block' and r.to_id like $4))
+		              where ((r.to_kind = 'artifact' and `+LinkTargetID("refs", "r")+` = $3) or (r.to_kind = 'block' and `+LinkTargetID("refs", "r")+` like $4))
 		                and not (r.from_kind = 'artifact' and r.from_id = $2))
 		       or exists(select 1 from block_refs b
 		                 where ((b.to_kind = 'artifact' and b.to_id = $3) or (b.to_kind = 'block' and b.to_id like $4))

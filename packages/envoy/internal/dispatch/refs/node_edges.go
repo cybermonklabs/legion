@@ -8,11 +8,11 @@ import (
 )
 
 func nodeEdges(end, kind, id string) string {
-	address := id
+	at := `g.from_id = ` + id
 	if end == "to" {
-		address = `(select ` + id + `::text)`
+		at = edgesInto(`(select ` + id + `::text)`)
 	}
-	view := `graph_edges g where g.` + end + `_kind = '` + kind + `' and g.` + end + `_id = ` + address
+	view := `graph_edges g where g.` + end + `_kind = '` + kind + `' and ` + at
 	replaced, arms := keyedEdges(end, kind, id)
 	if len(arms) == 0 {
 		return view

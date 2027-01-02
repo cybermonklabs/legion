@@ -47,11 +47,11 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	}
 	for _, statement := range []string{
 		`insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
-		 select $1::uuid,'b'||n,$1::text||'#b'||n,n,'paragraph','sha','excerpt',1,now() from generate_series(1,3000) n where $2 <> ''`,
+		 select $1::uuid,'b'||n,'comment/'||$1::text||'#b'||n,n,'paragraph','sha','excerpt',1,now() from generate_series(1,3000) n where $2 <> ''`,
 		`insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
-		 select $1::uuid,'b'||n,$1::text||'#b'||n,'issue',$2,'mentions' from generate_series(1,3000) n`,
+		 select $1::uuid,'b'||n,'comment/'||$1::text||'#b'||n,'issue',$2,'mentions' from generate_series(1,3000) n`,
 		`insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
-		 select $1::uuid,'noise'||n,$1::text||'#noise'||n,'issue','NOISE-'||n,'mentions' from generate_series(1,10000) n where $2 <> ''`,
+		 select $1::uuid,'noise'||n,'comment/'||$1::text||'#noise'||n,'issue','NOISE-'||n,'mentions' from generate_series(1,10000) n where $2 <> ''`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement, comment, fixture.Key); err != nil {
 			t.Fatal(err)

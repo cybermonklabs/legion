@@ -3,8 +3,8 @@ package refs
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 	return `select r.to_id from (
 		with links as materialized (
-			select r.to_id, r.from_node from comment_block_refs r
-			where r.to_kind = 'issue' and r.to_id` + target.addressed() + exclude + `
+			select r.to_id, ` + linkFromNode("comment_block_refs", "r") + ` as from_node from comment_block_refs r
+			where r.to_kind = 'issue' and ` + LinkTargetID("comment_block_refs", "r") + target.addressed() + exclude + `
 		)
 		select r.to_id from links r
 		where ` + issueCommentBlockVisibility() + `
@@ -25,11 +25,11 @@ func heldIssueMentionsArm(target backlinkTarget, exclude string) string {
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		held += "\nunion all\n" + `select '` + string(item) + `', ` + tables.item + `::text, to_id from ` +
-			tables.refs + ` where to_kind = 'issue' and to_id` + addressed
+			tables.refs + ` b where b.to_kind = 'issue' and ` + LinkTargetID(tables.refs, "b") + addressed
 	}
 	rows := `with candidates as materialized (
 		select r.to_id, r.from_kind, r.from_id, r.kind from refs r
-		where r.to_kind = 'issue' and r.to_id` + addressed + ` and r.from_kind = any($2)` + exclude + `
+		where r.to_kind = 'issue' and ` + LinkTargetID("refs", "r") + addressed + ` and r.from_kind = any($2)` + exclude + `
 	), held as materialized (` + held + `)
 	select r.to_id, r.from_kind, r.from_id from candidates r where r.kind <> 'mentions'
 	union all

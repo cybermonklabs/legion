@@ -331,7 +331,7 @@ func storedExcerptsStatement() string {
 	return `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
 		join artifacts a on a.id = r.from_id::uuid
-		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
+		where r.to_kind = (select $1::text) and ` + LinkTargetID("refs", "r") + ` = (select $2::text) and r.from_kind = 'artifact'
 		  and r.from_id = any($4)
 		  and r.excerpt_text is not null and r.excerpt_version is not null
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)

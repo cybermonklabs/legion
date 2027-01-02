@@ -1272,7 +1272,7 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 			}
 			b.Queue(what, `
 				insert into `+tables.blocks+` (`+tables.item+`, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at`+maker+`)
-				select $1::uuid, b.id, '`+string(kind)+`/' || $1::uuid::text || '#' || b.id, b.position, b.type, b.sum, b.excerpt, $2, $3, $4`+makerValue+`
+				select $1::uuid, b.id, `+itemBlockName(kind, `$1::uuid`, `b.id`)+`, b.position, b.type, b.sum, b.excerpt, $2, $3, $4`+makerValue+`
 				from unnest($5::text[], $6::int[], $7::text[], $8::text[], $9::text[], $10::text[]) as b (id, position, type, sum, excerpt, made_by)
 				on conflict (`+tables.item+`, block_id) do update set
 					position = excluded.position,
@@ -1295,7 +1295,7 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) {
 			// one time Dispatch holds for its text, where a comment's are made at none (null).
 			b.Queue(what, `
 				insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-				select $1::uuid, b.id, 'message/' || $1::uuid::text || '#' || b.id, b.position, b.type, b.sum, b.excerpt, $2, $2
+				select $1::uuid, b.id, `+itemBlockName(ItemMessage, `$1::uuid`, `b.id`)+`, b.position, b.type, b.sum, b.excerpt, $2, $2
 				from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[]) as b (id, position, type, sum, excerpt)
 				on conflict (message_id, block_id) do update set
 					position = excluded.position,
@@ -1374,7 +1374,7 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
 		`+namedLinks("", "")+`
 		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
-		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
+		select $1::uuid, p.block_id, `+itemBlockName(kind, `$1::uuid`, `p.block_id`)+`, p.to_kind, p.to_id, p.kind,
 		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
 		from p
 		left join refs r on r.from_kind = $6 and r.from_id = any(array[p.owner_id::text]) and `+isNamedTarget+`
