@@ -299,7 +299,7 @@ func (p *plugin) process(ctx context.Context, w work, tests []string, r *ran) (p
 			bad = append(bad, test+": "+outcomes[test].word)
 		}
 	}
-	if ended != nil {
+	if ended != nil && verdict != allPassed {
 		bad = append(bad, "the process ended with "+ended.Error())
 	}
 	if len(bad) > 0 {
