@@ -3,6 +3,7 @@
 package access
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -22,6 +23,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass: routing.ScopeSession,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.TestHookOK{}, Params: publishFrameQuery{},
-		Request: map[string]any{}, OptionalRequest: true,
+		Request: map[string]json.RawMessage{}, OptionalRequest: true,
 	},
 })
