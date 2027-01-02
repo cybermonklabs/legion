@@ -625,14 +625,18 @@ func (s *Server) putIssuePlanV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := core.V2Body[core.PlanRecordInput](r)
-	s.putIssuePlanFrom(w, r, body, func(stored workflowstore.Plan) bool {
+	s.putIssuePlanFrom(w, r, body, repeatsPlan(body))
+}
+
+func repeatsPlan(body core.PlanRecordInput) func(workflowstore.Plan) bool {
+	return func(stored workflowstore.Plan) bool {
 		if stored.Document != nil && stored.TaskForm() && slices.ContainsFunc(stored.Tasks, func(task workflowstore.PlanTask) bool {
 			return task.Text == ""
 		}) {
 			return false
 		}
 		return apiform.ChangesNothing(body, core.PlanHeld(body, stored), apiform.NoSetterRecorded, "")
-	})
+	}
 }
 
 var PriorityInvalidRefusal = apicode.Refusal{Condition: apicode.PriorityInvalid, Code: apicode.InvalidPriority}

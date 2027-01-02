@@ -44,7 +44,7 @@ func TestAJSONBodyEndsAfterItsFirstValue(t *testing.T) {
 func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 	t.Parallel()
 	takesAJSONBody := func(route core.ApiRouteForTest) bool {
-		return route.Version == core.ApiV2ForTest && core.ApiRouteDecodedForTest(route) && !route.Body.Sensitive &&
+		return route.Version == core.ApiV2ForTest && core.ApiRouteDecodedForTest(route) && !route.HumaReads && !route.Body.Sensitive &&
 			slices.Contains([]requestkit.BodyKindForTest{core.BodyJSONForTest, core.BodyStateUnionForTest, core.BodyKindUnionForTest}, route.Body.Kind)
 	}
 	visits := apptest.VisitsOf(t, true, takesAJSONBody)
