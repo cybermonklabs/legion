@@ -1,0 +1,5 @@
+kind: Fixed
+body: In Done in the Inbox beside the reading pane, End now reaches the list's last row. Before, the list stopped part of the way down, the keyboard focus fell out of the list, and the next End did nothing, so Show more stayed out of reach.
+time: 2027-01-02T10:07:31.883893567Z
+custom:
+    Issue: INFRA-9221
