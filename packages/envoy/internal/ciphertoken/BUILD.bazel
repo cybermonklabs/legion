@@ -16,12 +16,14 @@ go_library(
         "heldtoken.go",
         "hub.go",
         "introspect.go",
+        "login.go",
         "principal.go",
         "shape.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/ciphertoken",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/fileerr",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -62,6 +64,7 @@ go_test(
         "googleaccounts_test.go",
         "heldtoken_test.go",
         "legion_daemon_prefix_test.go",
+        "login_test.go",
         "lost_projects_test.go",
         "mail_projects_test.go",
         "membership_held_test.go",
@@ -79,6 +82,7 @@ go_test(
     shards = 1,  # keep
     tools = ["quint"],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",

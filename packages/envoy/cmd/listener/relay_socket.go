@@ -341,6 +341,7 @@ func (socket *relaySocket) read() {
 	go socket.watch()
 	go socket.pump()
 	for {
+		// arch: receives id=listener-websocket-nats-relay at="Envoy listener"
 		kind, data, err := conn.ReadMessage()
 		if err != nil {
 			recorded := 0

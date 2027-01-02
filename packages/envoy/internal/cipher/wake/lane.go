@@ -72,6 +72,7 @@ func (l *Lane) send(ctx context.Context, owed owedWake) error {
 	if err != nil {
 		return refusedError{fmt.Errorf("encode the envelope: %w", err)}
 	}
+	// arch: sends id=broker-listener-session-wake in="Secrets broker" to="Envoy listener" via="NATS (JetStream)" crosses="The secret request ID and its final status" when="BROKER_ENVOY_WAKE_LANE=brokerwake for new notices"
 	if _, err := l.js.PublishMsg(ctx, &nats.Msg{
 		Subject: subject,
 		Header:  nats.Header{jetstream.MsgIDHeader: {msgID}, jetstream.ExpectedStreamHeader: {bus.Stream}},

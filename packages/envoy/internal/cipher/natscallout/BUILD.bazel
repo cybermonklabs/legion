@@ -247,7 +247,6 @@ go_library(
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/natshold",
-        "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",

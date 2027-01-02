@@ -28,6 +28,7 @@ func bucketIsolationRows() []bucketIsolationRow {
 	return []bucketIsolationRow{
 		{method: "POST", pattern: "/v1/oauth/introspect", body: "token=unknown", contentType: "application/x-www-form-urlencoded", introspection: true},
 		{method: "POST", pattern: "/v1/oauth/introspect/batch", body: `{"tokens":["unknown"]}`, introspection: true},
+		{method: "POST", pattern: hubsLoginPath, body: "token=unknown&left_ms=30000", contentType: "application/x-www-form-urlencoded", introspection: true},
 		{method: "POST", pattern: "/v1/oauth/revoke", body: "token=unknown", contentType: "application/x-www-form-urlencoded"},
 		{method: "GET", pattern: "/v1/pending", query: "?approver=" + testApprover},
 		{method: "GET", pattern: "/v1/pending/count", query: "?approver=" + testApprover},
@@ -76,6 +77,8 @@ func (row bucketIsolationRow) call(t *testing.T, ts *testServer, client *http.Cl
 	switch row.pattern {
 	case "/v1/grant-log":
 		bearer = ts.accountToken(t, reviewAccount, "", time.Hour)
+	case hubsLoginPath:
+		bearer = ts.accountToken(t, hubsLoginAccount, "", time.Hour)
 	case "/v1/oauth/exchange/pod-sessions", "/v1/oauth/exchange/pod-sessions/release":
 		bearer = ts.accountToken(t, daemonAccount, "", time.Hour)
 	}
@@ -99,6 +102,7 @@ func bucketIsolationServer(t *testing.T) (*testServer, *http.Client) {
 		d.IntrospectionLimit = &ratelimit.Limit{Every: time.Hour, Burst: 3}
 		d.TrustedProxyHeader = "X-Forwarded-For"
 		d.APIAccounts[inCluster(reviewAccount)] = ciphertest.Caller(t, "access-review")
+		d.APIAccounts[inCluster(hubsLoginAccount)] = api.NATSLoginAccount()
 	})
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
