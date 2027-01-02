@@ -172,18 +172,22 @@ func equivalentFallbackVersions(ctx context.Context, q store.Queryer, check *dis
 	if err != nil {
 		return nil, fmt.Errorf("read fallback versions of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
 	}
-	stamps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (checkWordStamp, error) {
-		var stamp checkWordStamp
+	type stamp struct {
+		version int
+		digest  string
+	}
+	stamps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (stamp, error) {
+		var stamp stamp
 		err := row.Scan(&stamp.version, &stamp.digest)
 		return stamp, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read fallback versions of check %s at %s in %s: %w", check.BlockID, sha, repo, err)
 	}
-	var words CheckWordsMemo
+	var words docs.CheckWordsMemo
 	matching := make([]int32, 0, len(stamps))
 	for _, stamp := range stamps {
-		moved, err := words.checkWordsMoved(ctx, q, check, &displaymodel.CheckResult{CheckVersion: stamp.version, CheckSHA256: stamp.digest})
+		moved, err := words.Moved(ctx, q, check, &displaymodel.CheckResult{CheckVersion: stamp.version, CheckSHA256: stamp.digest})
 		if err != nil {
 			return nil, err
 		}
@@ -332,7 +336,7 @@ func (r *ciSupersessionReads) load(ctx context.Context, q store.Queryer) error {
 		}
 		before := historical.block(ask.key.block, version, digest)
 		after := current.block(ask.key.block, ask.check.Version, ask.check.SHA256)
-		if before != "" && after != "" && EqualCheckWords(before, after) {
+		if before != "" && after != "" && docs.EqualCheckWords(before, after) {
 			r.marked[ask.key] = true
 		}
 	}
@@ -358,7 +362,7 @@ func (t fallbackCheckText) block(id string, version int, digest string) string {
 	if err != nil {
 		return ""
 	}
-	text := checkTextsOfTree(tree)[id]
+	text := docs.CheckTextsOfTree(tree)[id]
 	if text != "" && refs.BlockTextSum(text) == digest {
 		return text
 	}

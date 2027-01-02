@@ -20,7 +20,6 @@ go_library(
         "results_as_of.go",
         "results_branch_bases.go",
         "results_carry.go",
-        "results_check_words.go",
         "results_ci.go",
         "results_ci_absence.go",
         "results_ci_attester.go",
@@ -48,7 +47,6 @@ go_library(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
-        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",

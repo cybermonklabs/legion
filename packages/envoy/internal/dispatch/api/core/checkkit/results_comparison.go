@@ -76,7 +76,7 @@ type ComparisonReader struct {
 	Used              core.UsedAnswers `json:"-" dispatch:"private"`
 	server            *core.Server
 	storeReads        *delivery.StoreReads
-	words             CheckWordsMemo
+	words             docs.CheckWordsMemo
 	ReadOnly          bool `json:"-" dispatch:"private"`
 	resultBases       bool
 	at                string

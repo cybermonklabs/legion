@@ -145,11 +145,20 @@ func ciRepoRule(check CheckAttributes) string {
 	return ""
 }
 
+// CheckWords are a check's words as a write or a read holds them: the block index's changed
+// version that holds them, 0 where no indexed version holds them yet, the sum of their text, and
+// their text, "" where the block index's text of Version stands for it.
+type CheckWords struct {
+	Version int
+	SHA256  string
+	Text    string
+}
+
 // CICheckRuleIn is the rule that a check carrying a ci_check breaks, or "": a rule of CICheckRule,
 // or a result recorded by hand against the check's words as they stand, whose text sum words
 // answers. A result recorded against other words, such as the check's words from before its
 // ci_check, is the check's history and breaks no rule.
-func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes, words func() string) (string, error) {
+func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID string, check CheckAttributes, words func() (CheckWords, error)) (string, error) {
 	if rule := CICheckRule(check); rule != "" {
 		return rule, nil
 	}
@@ -160,7 +169,7 @@ func CICheckRuleIn(ctx context.Context, q store.Queryer, artifactID, blockID str
 	return ciCheckRuleRecorded, nil
 }
 
-func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string, words func() string) (bool, error) {
+func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID string, words func() (CheckWords, error)) (bool, error) {
 	var sums []string
 	if err := q.QueryRow(ctx, `
 		select coalesce(array_agg(distinct check_sha256), '{}') from check_results
@@ -171,28 +180,35 @@ func ciCheckRecorded(ctx context.Context, q store.Queryer, artifactID, blockID s
 	if len(sums) == 0 {
 		return false, nil
 	}
-	sum := words()
-	return sum != "" && slices.Contains(sums, sum), nil
+	now, err := words()
+	if err != nil {
+		return false, err
+	}
+	return now.SHA256 != "" && slices.Contains(sums, now.SHA256), nil
 }
 
 type checkWords struct {
-	tree *pmdoc.Node
-	sums map[string]string
+	tree  *pmdoc.Node
+	texts map[string]string
 }
 
-func (w *checkWords) of(blockID string) func() string {
-	return func() string {
-		if w.sums == nil {
-			w.sums = map[string]string{}
+func (w *checkWords) of(blockID string) func() (CheckWords, error) {
+	return func() (CheckWords, error) {
+		if w.texts == nil {
+			w.texts = map[string]string{}
 			if markdown, offsets, err := pmdoc.RenderWithBlockOffsets(w.tree); err == nil {
 				for _, offset := range offsets {
-					if _, held := w.sums[offset.ID]; offset.Type == "check" && !held {
-						w.sums[offset.ID] = refs.BlockTextSum(markdown[offset.From:offset.To])
+					if _, held := w.texts[offset.ID]; offset.Type == "check" && !held {
+						w.texts[offset.ID] = markdown[offset.From:offset.To]
 					}
 				}
 			}
 		}
-		return w.sums[blockID]
+		text, held := w.texts[blockID]
+		if !held {
+			return CheckWords{}, nil
+		}
+		return CheckWords{SHA256: refs.BlockTextSum(text), Text: text}, nil
 	}
 }
 
