@@ -30,8 +30,8 @@ const (
 func TestIssueCreateProductionKind(t *testing.T) {
 	in := readIssueCreateInputs(t)
 	arms := []issueCreateArm{
-		{name: "control", dispatch: in.controlDispatch, namespace: in.controlNamespace},
-		{name: "candidate", dispatch: in.candidateDispatch, namespace: "legion"},
+		{name: "control", dispatch: in.controlDispatch, namespace: in.controlNamespace, selectionOnly: true},
+		{name: "candidate", dispatch: in.candidateDispatch, namespace: "legion", selectionOnly: true},
 	}
 	for _, arm := range arms {
 		if !t.Run(arm.name, func(t *testing.T) {
@@ -48,6 +48,8 @@ func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm, contro
 	r, standin, architect, controller := f.r, f.standin, f.architect, f.controller
 	ctx := testwait.Context(t)
 	project := r.cfg.Project
+	architectClaim := firstMessagePodClaim(t, r, architect)
+	controllerClaim := firstMessagePodClaim(t, r, controller)
 	standin.script(architect, "architect", "", []issueCreateStep{
 		{id: "icp-architect-whoami", command: "dispatch api --path /api/v1/whoami"},
 		{id: "icp-architect-create", command: "dispatch issue --project " + project + " --title '" + issueCreateProbeTitle + "' --force"},
@@ -77,8 +79,6 @@ func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm, contro
 		t.Fatalf("publish the controller's turn: %v", err)
 	}
 	awaitScript("the controller's scripted calls", controller, 10*time.Minute)
-	architectClaim, _ := firstMessageRecordedClaim(t, r, architect)
-	controllerClaim, _ := firstMessageRecordedClaim(t, r, controller)
 	issueCreatePods(t, r, f.client, arm.namespace, controllerPod, architectClaim, controllerClaim)
 
 	got := readIssueCreateResults(t, r, standin, f.front, architectClaim, controllerClaim)

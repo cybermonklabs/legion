@@ -36,11 +36,11 @@ func RequireRefused(t *testing.T, response *httptest.ResponseRecorder, status in
 		t.Fatalf("RequireRefused needs a refusal code; an answer with no code is checked by its status alone")
 	}
 	if response.Code != status {
-		t.Fatalf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), status, code)
+		t.Fatalf("want %d %s, got status=%d body=%s", status, code, response.Code, response.Body.String())
 	}
 	refusal := DecodeBody[RefusalAnswer](t, response)
 	if refusal.Code != code {
-		t.Fatalf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), status, code)
+		t.Fatalf("want %d %s, got status=%d body=%s", status, code, response.Code, response.Body.String())
 	}
 	for _, name := range names {
 		if !graphstoretest.NamesAsAWord(refusal.Error, name) {

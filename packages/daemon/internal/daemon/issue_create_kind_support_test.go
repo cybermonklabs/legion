@@ -622,8 +622,11 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 func (s *issueCreateStandin) launch(m roleProfileMessages) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if token := ownTopic(m.systemText(), func(token string) bool { _, ok := s.scripts[token]; return ok }); token != "" {
-		return token
+	if _, addressing, ok := strings.Cut(m.systemText(), "Legion addressing: your role topic is `notifications.role."); ok {
+		if token, _, complete := strings.Cut(addressing, "`"); complete && s.scripts[token] != nil {
+			return token
+		}
+		return ""
 	}
 	if !strings.Contains(m.userText(), ControllerStartMessage) {
 		return ""
