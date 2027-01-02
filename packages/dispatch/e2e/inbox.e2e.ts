@@ -1386,6 +1386,22 @@ async function answerPeople(page: Page, people: readonly string[]): Promise<void
   });
 }
 
+async function markedChoice(search: Locator): Promise<readonly { at: number; seen: boolean }[]> {
+  const id = await search.getAttribute("aria-activedescendant");
+  return search
+    .page()
+    .locator(`[id="${id}"]`)
+    .evaluateAll((rows) =>
+      rows.map((row) => {
+        const { bottom, left, top, width } = row.getBoundingClientRect();
+        const seen = [top + 4, bottom - 4].every((y) =>
+          row.contains(document.elementFromPoint(left + width / 2, y))
+        );
+        return { at: Number(row.getAttribute("aria-posinset")), seen };
+      })
+    );
+}
+
 // SLOW(>=2s): it opens a menu of 1,290 people, and goes to both ends and the middle of it.
 test("a menu of 1,290 people draws only the choices in sight, and the arrows, a scroll, the search and Enter reach each of them @phone @webkit", async ({
   browser,
@@ -1412,21 +1428,13 @@ test("a menu of 1,290 people draws only the choices in sight, and the arrows, a 
       expect(await options.count(), `the choices drawn ${when}`).toBeLessThan(80);
     await expectFewDrawn("at first");
 
-    const marked = async () => {
-      const id = await search.getAttribute("aria-activedescendant");
-      return page.locator(`[id="${id}"]`).evaluateAll((rows) =>
-        rows.map((row) => {
-          const { height, left, top, width } = row.getBoundingClientRect();
-          const over = document.elementFromPoint(left + width / 2, top + height / 2);
-          return { at: Number(row.getAttribute("aria-posinset")), seen: row.contains(over) };
-        })
-      );
-    };
     const expectMarked = async (at: number, when: string) => {
-      await expect.poll(marked, `the marked choice ${when}`).toEqual([{ at, seen: true }]);
+      await expect
+        .poll(() => markedChoice(search), `the marked choice ${when}`)
+        .toEqual([{ at, seen: true }]);
       await expectFewDrawn(when);
     };
-    const opensOn = (await marked())[0]?.at ?? 0;
+    const opensOn = (await markedChoice(search))[0]?.at ?? 0;
     expect(opensOn, "the place the list opens on").toBeLessThanOrEqual(3);
     for (let press = 0; press < opensOn; press += 1) await search.press("ArrowUp");
     await expectMarked(all, "after Up from the first");
@@ -1513,6 +1521,70 @@ test("a menu of 1,290 people opens with a picked person from its middle in sight
     await alice.close();
   }
 });
+
+for (const menu of ["the Inbox's filter", "an issue's assignee"] as const) {
+  // SLOW(>=2s): it opens a menu of 1,290 people twice, and goes to its end.
+  test(`in ${menu}, the picked person a menu opens on and the last one after Up stay in sight under people of several lines @webkit`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const issue = await createIssue({ assignee: "alice", project: "CORE", title: "Alice's issue" });
+    const people = manyPeople().map((login, at) =>
+      [776, 1289].some((end) => at < end && at >= end - 20)
+        ? `${login}.of-the-northern-survey-team@field-office.example.com`
+        : login
+    );
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const search = page.getByRole("combobox", { name: "Search people" });
+      const openOn = async (place: number) => {
+        await page.unrouteAll({ behavior: "wait" });
+        await answerPeople(
+          page,
+          people.map((login, at) => (at === place ? "alice" : login))
+        );
+        if (menu === "the Inbox's filter") {
+          await page.goto("/?assignee=alice");
+          await openAssigneeFilter(page);
+        } else {
+          await page.goto(`/issues/${issue.key}`);
+          await listTrigger(page, `Assignee of ${issue.key}`).click();
+        }
+        await expect(page.getByRole("option").first()).toHaveAttribute("aria-setsize", /^129\d$/);
+      };
+      const expectMarkedAfterItsNeighbour = async (when: string) => {
+        const [{ at } = { at: 0 }] = await markedChoice(search);
+        const neighbour = page.locator(`[role="option"][aria-posinset="${at - 1}"]`);
+        await expect(neighbour, `the person before the marked one, ${when}`).toContainText(
+          "northern-survey-team"
+        );
+        await frameAndTask(page);
+        await frameAndTask(page);
+        expect(
+          (await neighbour.boundingBox())?.height,
+          "the height of a person of several lines"
+        ).toBeGreaterThan(40);
+        expect.soft(await markedChoice(search), `the marked choice ${when}`).toEqual([
+          { at, seen: true },
+        ]);
+      };
+
+      await openOn(776);
+      await expect.poll(async () => (await markedChoice(search))[0]?.at).toBeGreaterThan(700);
+      await expectMarkedAfterItsNeighbour("where the menu opens");
+
+      await openOn(0);
+      await expect.poll(async () => (await markedChoice(search))[0]?.at).toBeLessThan(5);
+      const first = (await markedChoice(search))[0]?.at ?? 0;
+      for (let press = 0; press < first; press += 1) await search.press("ArrowUp");
+      await expect.poll(async () => (await markedChoice(search))[0]?.at).toBeGreaterThan(1_289);
+      await expectMarkedAfterItsNeighbour("after Up from the first");
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 test("clearing the filter lists every question, and the Unassigned filter lists none of them", async ({
   browser,
