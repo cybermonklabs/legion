@@ -53,6 +53,7 @@ type RouteRow struct {
 	FullMembersOnly         bool
 	OnRequestPool           bool
 	SessionPath             string
+	Owner                   routing.OwnerKeys
 	IDs                     *routing.IDRoute
 	Read                    routing.Read
 	CallerIntrospection     bool

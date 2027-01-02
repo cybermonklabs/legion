@@ -37,7 +37,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"ApproveOnly": true, "ApproveStates": true, "ApproveApprovalAsks": true, "Delegation": true, "DelegationState": true,
 		"DelegationRead": true, "DryRunKey": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
-		"TargetsPathIssue": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
+		"TargetsPathIssue": true, "OutsideTeam": true, "OwnProjectOnly": true, "CacheControl": true, "HidesRow": true, "Owner": true,
 	}
 	excluded := map[string]string{
 		"Description":            "the declaration's prose",
@@ -149,7 +149,7 @@ func routeFromPolicy(method, pattern string, p routing.Policy, query any, body r
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach, FullMembersOnly: p.FullMembersOnly, OnRequestPool: p.OnRequestPool,
 		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
-		SessionPath: p.SessionPath, IDs: p.IDs, HidesRow: p.HidesRow, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
+		SessionPath: p.SessionPath, Owner: p.Owner, IDs: p.IDs, HidesRow: p.HidesRow, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
 		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
 		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, SessionOwnsKey: p.SessionOwnsKey, NoSession: p.NoSession, Resumes: p.Resumes,
 		RequiresRequestKey: p.RequiresRequestKey, SharedKeysOf: p.SharedKeysOf, NoWriteRecipients: p.NoWriteRecipients, KeptAnswer: p.KeptAnswer,

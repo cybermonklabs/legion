@@ -99,6 +99,8 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 		missing(&core.ReplayedRefusal{ResponseWriter: w, Hidden: true}, r)
 		return false
 	}
+	owner := routing.OwnerIn(r.Context())
+	ownerHeld := owner != nil && holdsOwnerRow(owner.Of)
 	ofResult := names == routing.KeptCheck || names == routing.KeptDryRun
 	notThere := (missing != nil || ofResult) && held.Status != nil && *held.Status == http.StatusNotFound
 	var err error
@@ -106,7 +108,8 @@ func (s *Server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	case notThere && names != routing.KeptReminder, route.JudgesStoredSuccess(held):
 	case ofResult && (refused || names == routing.KeptDryRun):
 		err = s.refuseUnplacedCheck(r)
-	case requestkit.SightReadsPathRow(mounted.Sight) && (names == routing.KeptUnstated || refused && names != routing.KeptReminder):
+	case ownerHeld && names == routing.KeptNoProject:
+	case (ownerHeld || requestkit.SightReadsPathRow(mounted.Sight)) && (names == routing.KeptUnstated || refused && names != routing.KeptReminder):
 	default:
 		err = s.refuseKept(w, r, names, held)
 	}
