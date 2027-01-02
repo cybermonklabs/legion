@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -272,12 +273,22 @@ func (s *Server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	budget.WarnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
 	maps.Copy(prefixes, placed)
 	contents := make(map[refs.Target]string, len(texts))
+	var shown []refs.Target
+	var wholeTexts []core.BlockText
 	for target, whole := range texts {
 		if target.Kind == graphstore.KindLensBlock {
 			contents[target] = whole
 			continue
 		}
-		contents[target] = core.BlockTextContent(whole, target.Kind == "block", prefixes[target])
+		shown = append(shown, target)
+		wholeTexts = append(wholeTexts, core.BlockText{Text: whole, Document: target.Kind == "block", Prefix: prefixes[target]})
+	}
+	shownContents, err := core.BlockTextContents(ctx, s.Deps.Text, wholeTexts)
+	if err != nil {
+		return docs.NoAnswer("", err)
+	}
+	for index, target := range shown {
+		contents[target] = shownContents[index]
 	}
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {

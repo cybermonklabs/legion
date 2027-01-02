@@ -812,7 +812,7 @@ func IsCIResultCheck(ctx context.Context, q core.Queryer, check ResolvedCheck) (
 	}
 	var rule string
 	err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
-		rule, err = docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes, func() string { return check.SHA256 })
+		rule, err = docs.CICheckRuleIn(ctx, q, check.ArtifactID, check.BlockID, check.Attributes, func() ([]string, error) { return []string{check.SHA256}, nil })
 		return err
 	})
 	return rule == "" && err == nil, err

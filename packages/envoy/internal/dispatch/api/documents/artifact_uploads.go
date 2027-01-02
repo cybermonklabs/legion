@@ -530,7 +530,7 @@ func (s *Server) storeArtifact(
 	}
 	var blocks *displaymodel.DocumentBlocks
 	if kind == "doc" {
-		blocks = documentkit.DocumentBlocksFor(documentReadBack, documentMarkdown)
+		blocks = documentkit.DocumentBlocksFor(r.Context(), s.Deps.Text, documentReadBack, documentMarkdown)
 	}
 	if advice != nil {
 		advice.DocumentBlocks = blocks

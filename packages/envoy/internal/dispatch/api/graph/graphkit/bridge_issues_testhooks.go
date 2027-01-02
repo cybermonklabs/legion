@@ -3,7 +3,10 @@
 package graphkit
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
@@ -19,8 +22,8 @@ const DuplicateMinTermsForTest = duplicateMinTerms
 
 const DuplicateTitleWordsSQLForTest = duplicateTitleWordsSQL
 
-func FootnotesCalledInForTest[K comparable](parse footnoteParse, texts map[K]DrawnText) map[K]core.BlockTreeSource {
-	return footnotesCalledIn(parse, texts)
+func FootnotesCalledInForTest[K comparable](ctx context.Context, codec doctext.Codec, parse footnoteParse, texts map[K]DrawnText) (map[K]core.BlockTreeSource, error) {
+	return footnotesCalledIn(ctx, codec, parse, texts)
 }
 
 var ReadFootnoteParseForTest = readFootnoteParse

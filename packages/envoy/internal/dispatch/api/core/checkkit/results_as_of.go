@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -36,19 +35,21 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}
-	tree, err := docs.ReadStoredVersion(ctx, s.Deps.Text, artifact.ID, stored)
+	document, err := documentkit.ReadVersionText(ctx, s.Deps.Text, artifact.ID, stored)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the check blocks of document %s: %w", artifact.ID, err)
 	}
-	checks := documentkit.CheckBlocksOfTree(artifact.ID, tree, texts, trees)
+	spelled := document.Texts("check")
+	maps.Copy(spelled, texts)
+	checks, err := documentkit.CheckBlocksOfTree(ctx, s.Deps.Text, artifact.ID, document.Tree, spelled, trees)
+	if err != nil {
+		return nil, nil, err
+	}
 	if len(checks) == 0 {
 		return []displaymodel.CheckBlock{}, nil, nil
 	}
 	AddressChecks(checks, artifact)
-	words := &checkWordsAtTheCut{version: stored.Number, texts: make(map[string]string)}
-	maps.Copy(words.texts, checkTextsOfTree(tree))
-	maps.Copy(words.texts, texts)
-	return checks, words, nil
+	return checks, &checkWordsAtTheCut{version: stored.Number, texts: spelled}, nil
 }
 
 func (w *checkWordsAtTheCut) hasOrdinaryResult(ctx context.Context, q store.Queryer, codec doctext.Codec, check *displaymodel.CheckBlock) (bool, error) {

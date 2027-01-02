@@ -23,4 +23,9 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/checkapply/checkapply_test.tsv",
     embed = [":checkapply"],
+    deps = [
+        "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/doctext/doctexttest",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
 )

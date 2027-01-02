@@ -200,8 +200,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		if admit && taskResult.joinedProof != nil {
 			taskResult.verificationBasis = checkapply.VerificationBasis{
 				Artifact: body.VerificationArtifactID, Branch: row.ApplicabilityBranch(),
-				Checks: checkapply.RequiredWordsFor(checkkit.CheckapplyChecks(atHead), applicable),
-			}
+			}.Holding(checkkit.CheckapplyChecks(atHead), applicable)
 			for _, check := range atHead {
 				if check.When == docs.CheckWhenBeforeMerge && slices.Contains(applicable, check.BlockID) &&
 					check.PassStands.Answer == model.PassStandsYes {

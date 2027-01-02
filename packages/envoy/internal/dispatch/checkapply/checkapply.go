@@ -14,9 +14,9 @@ type branchSet interface {
 type Check struct {
 	ID, When, CIRepo string
 	Branches         []string
-	// RequiredWords is the check's RequiredWords, which VerificationBasis reads and ChecksForPR
+	// RequiredWords and Words are the check's sums, which VerificationBasis reads and ChecksForPR
 	// does not.
-	RequiredWords string
+	RequiredWords, Words string
 }
 
 type check struct {

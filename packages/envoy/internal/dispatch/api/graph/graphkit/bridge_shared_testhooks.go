@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -28,7 +29,7 @@ const DuplicateNudgeScoreForTest = duplicateNudgeScore
 const DuplicateRefuseScoreForTest = duplicateRefuseScore
 
 func FootnoteParseOfForTest(ctx context.Context, markdown, artifactID string, ranged bool) footnoteParse {
-	parse, err := footnoteParseOf(ctx, markdown, artifactID, ranged)
+	parse, err := footnoteParseOf(ctx, doctext.Go(), markdown, artifactID, ranged)
 	if err != nil {
 		panic(err)
 	}
@@ -62,8 +63,6 @@ type StateTargetFieldsForTest struct {
 func StoredEndIdForTest(v *StoredEnd) string { return v.Id }
 
 func StoredEndKindForTest(v *StoredEnd) string { return v.Kind }
-
-var StoredMarkdownForTest = storedMarkdown
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

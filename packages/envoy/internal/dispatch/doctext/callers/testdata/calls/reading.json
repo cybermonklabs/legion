@@ -1,4 +1,10 @@
 {
+	"internal/dispatch/docs/ask_blocks.go": {
+		"newAskMarkdown": [
+			"pmdoc.NewSpanBudget",
+			"pmdoc.SpanBudget.Render"
+		]
+	},
 	"internal/dispatch/docs/ask_text.go": {
 		"Service.askedFrom": [
 			"docs.renderDocumentTree",

@@ -687,7 +687,7 @@ func ownWords(ctx context.Context, codec doctext.Codec, block *pmdoc.Node) (stri
 		}
 		own.Attrs.Block[name] = value
 	}
-	return refs.DecisionWords(&own)
+	return refs.DecisionWords(ctx, codec, &own)
 }
 
 func plainText(node *pmdoc.Node) string {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -213,11 +214,12 @@ func HoldsTypedBlocks(blocks []pmdoc.BlockOffset) bool {
 	return false
 }
 
-func DecisionWords(decision *pmdoc.Node) (string, error) {
+func DecisionWords(ctx context.Context, codec doctext.Codec, decision *pmdoc.Node) (string, error) {
 	content, _ := pmdoc.TypedContent(decision)
 	own := *decision
 	own.Children = content
-	return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{&own}})
+	writing, err := doctext.WriteShown(ctx, codec, doctext.Run{Blocks: []*pmdoc.Node{&own}, Place: doctext.Whole})
+	return writing.Markdown, err
 }
 
 func TypedBlockID(node *pmdoc.Node) string {
