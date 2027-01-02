@@ -1555,7 +1555,7 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		hint.Reload = true
-		hint.BySession = event.Type == report.TaskChangedEvent && event.Actor.Kind == "session" && !event.daemonActor()
+		hint.BySession = false
 	case "issue.updated", "issue.closed":
 		payload, err := taskLifecyclePayloadOf(event)
 		if err != nil {
